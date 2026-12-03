@@ -1,0 +1,1539 @@
+# Legacy source inventory
+
+Baseline HEAD: `0e4e4ee96e52916cf4e753b1fe68fc76c47aa662`. Observed 2026-12-03, including the current uncommitted source. Read-only static scan; paths are relative to `../roxifile`. This is a source inventory, not evidence that the features work. Dynamic route registrations, composed permissions, migration alterations, and behavior still require manual review. No legacy environment values or data were copied.
+
+## Route source files (8)
+
+- `routes/api.php`
+- `routes/channels.php`
+- `routes/console.php`
+- `routes/files.php`
+- `routes/settings.php`
+- `routes/shared-copies.php`
+- `routes/shared-playlist-extras.php`
+- `routes/web.php`
+
+### Static route declarations
+
+- `routes/api.php:9` — `Route::post('v1/ai/text-to-speech', TextToSpeechController::class)`
+- `routes/api.php:15` — `Route::post('v1/admin/telegram/proxy-probe', [TelegramProxyController::class, 'probe'])`
+- `routes/api.php:19` — `Route::get('v1/admin/telegram/proxy-probe/history', [TelegramProxyController::class, 'probeHistory'])`
+- `routes/files.php:80` — `Route::prefix('s/{token}')->where(['token' => '[a-f0-9]{64}'])->name('public-shares.')->group(function (): void {`
+- `routes/files.php:81` — `Route::get('/', [PublicFileShareController::class, 'show'])->middleware('throttle:60,1,share-show')->name('show');`
+- `routes/files.php:82` — `Route::post('unlock', [PublicFileShareController::class, 'unlock'])->middleware('throttle:8,1,share-unlock')->name('unlock');`
+- `routes/files.php:83` — `Route::post('files/{file}/prepare', [PublicFileShareController::class, 'prepare'])->whereNumber('file')->middleware('throttle:10,1,share-prepare')->name('prepare');`
+- `routes/files.php:84` — `Route::get('files/{file}/status', [PublicFileShareController::class, 'status'])->whereNumber('file')->middleware('throttle:60,1,share-status')->name('status');`
+- `routes/files.php:85` — `Route::post('files/{file}/download', [PublicFileShareController::class, 'download'])->whereNumber('file')->middleware('throttle:20,1,share-download')->name('download');`
+- `routes/files.php:88` — `Route::prefix('r/{token}')->where(['token' => '[a-f0-9]{64}'])->name('public-file-requests.')->group(function (): void {`
+- `routes/files.php:89` — `Route::get('/', [PublicFileRequestController::class, 'show'])->middleware('throttle:60,1,file-request-show')->name('show');`
+- `routes/files.php:90` — `Route::post('unlock', [PublicFileRequestController::class, 'unlock'])->middleware('throttle:8,1,file-request-unlock')->name('unlock');`
+- `routes/files.php:91` — `Route::post('submit', [PublicFileRequestController::class, 'submit'])->middleware('throttle:10,1,file-request-submit')->name('submit');`
+- `routes/files.php:92` — `Route::get('receipts/{receipt}', [PublicFileRequestController::class, 'status'])->where('receipt', '[a-f0-9]{64}')->middleware('throttle:60,1,file-request-status')->name('status');`
+- `routes/files.php:95` — `Route::middleware(['auth'])->group(function (): void {`
+- `routes/files.php:97` — `Route::post('media/chat-playlists', [ChatMusicPlaylistController::class, 'store'])->middleware('throttle:10,1')->name('media.chat-playlists.store');`
+- `routes/files.php:98` — `Route::post('media/chat-playlists/{playlist}/sync', [ChatMusicPlaylistController::class, 'sync'])->whereNumber('playlist')->middleware('throttle:30,1')->name('media.chat-playlists.sync');`
+- `routes/files.php:99` — `Route::get('media/chat-playlists/{playlist}/queue', [ChatMusicPlaylistController::class, 'queue'])->whereNumber('playlist')->name('media.chat-playlists.queue');`
+- `routes/files.php:100` — `Route::get('media/chat-playlists/{playlist}/tracks', [ChatMusicPlaylistController::class, 'tracks'])->whereNumber('playlist')->name('media.chat-playlists.tracks');`
+- `routes/files.php:101` — `Route::match(['POST', 'DELETE'], 'media/playlists/{playlist}/chat-tracks/{track}', [ChatMusicPlaylistController::class, 'membership'])->whereNumber(['playlist', 'track'])->name('media.playlists.chat-tracks');`
+- `routes/files.php:102` — `Route::patch('media/chat-tracks/{track}/preference', [ChatMusicPlaylistController::class, 'preference'])->whereNumber('track')->name('media.chat-tracks.preference');`
+- `routes/files.php:103` — `Route::post('media/chat-tracks/{track}/playback', [ChatMusicPlaylistController::class, 'playback'])->whereNumber('track')->name('media.chat-tracks.playback');`
+- `routes/files.php:104` — `Route::get('media/chat-tracks/{track}/stream', [ChatMusicPlaylistController::class, 'stream'])->whereNumber('track')->name('media.chat-tracks.stream');`
+- `routes/files.php:105` — `Route::get('media/chat-discovery/connections', [ChatMusicDiscoveryController::class, 'index'])->name('media.chat-discovery.connections');`
+- `routes/files.php:106` — `Route::get('media/chat-discovery/connections/{account}/chats', [ChatMusicDiscoveryController::class, 'chats'])->whereNumber('account')->middleware('throttle:10,1')->name('media.chat-discovery.chats');`
+- `routes/files.php:107` — `Route::put('media/tracks/{file}/tags', [SetMediaTagsController::class, 'file'])->whereNumber('file')->name('media.tracks.tags');`
+- `routes/files.php:108` — `Route::put('media/chat-tracks/{track}/tags', [SetMediaTagsController::class, 'track'])->whereNumber('track')->name('media.chat-tracks.tags');`
+- `routes/files.php:109` — `Route::put('media/playlists/{playlist}/tags', [SetMediaTagsController::class, 'playlist'])->whereNumber('playlist')->name('media.playlists.tags');`
+- `routes/files.php:110` — `Route::prefix('shared-playlists')->middleware(RequireVerifiedSharingAccount::class)->name('shared-playlists.')->group(function (): void {`
+- `routes/files.php:111` — `Route::get('/', [SharedPlaylistController::class, 'index'])->name('index');`
+- `routes/files.php:112` — `Route::post('/', [SharedPlaylistController::class, 'store'])->middleware('throttle:10,1,playlist-create')->name('store');`
+- `routes/files.php:113` — `Route::get('candidates', [SharedPlaylistController::class, 'candidates'])->middleware('throttle:30,1,playlist-candidates')->name('candidates');`
+- `routes/files.php:114` — `Route::prefix('{token}')->where(['token' => '[a-f0-9]{64}'])->group(function (): void {`
+- `routes/files.php:115` — `Route::get('/', [SharedPlaylistController::class, 'show'])->name('show');`
+- `routes/files.php:116` — `Route::put('/', [SharedPlaylistController::class, 'update'])->name('update');`
+- `routes/files.php:117` — `Route::delete('/', [SharedPlaylistController::class, 'revoke'])->name('revoke');`
+- `routes/files.php:118` — `Route::post('members', [SharedPlaylistController::class, 'member'])->middleware('throttle:20,1,playlist-member')->name('members.store');`
+- `routes/files.php:119` — `Route::delete('members/{member}', [SharedPlaylistController::class, 'removeMember'])->whereNumber('member')->name('members.destroy');`
+- `routes/files.php:120` — `Route::post('entries', [SharedPlaylistController::class, 'add'])->middleware('throttle:20,1,playlist-add')->name('entries.store');`
+- `routes/files.php:121` — `Route::delete('entries/unavailable', [SharedPlaylistController::class, 'prune'])->name('entries.prune');`
+- `routes/files.php:122` — `Route::put('entries/order', [SharedPlaylistController::class, 'order'])->name('entries.order');`
+- `routes/files.php:123` — `Route::delete('entries/{entry}', [SharedPlaylistController::class, 'remove'])->whereNumber('entry')->name('entries.destroy');`
+- `routes/files.php:124` — `Route::post('reaction', [SharedPlaylistController::class, 'reaction'])->name('reaction');`
+- `routes/files.php:125` — `Route::post('clone', [SharedPlaylistController::class, 'clone'])->middleware('throttle:10,1,playlist-clone')->name('clone');`
+- `routes/files.php:126` — `Route::post('entries/{entry}/prepare', [SharedPlaylistController::class, 'prepare'])->whereNumber('entry')->middleware('throttle:30,1,playlist-prepare')->name('entries.prepare');`
+- `routes/files.php:127` — `Route::get('entries/{entry}/status', [SharedPlaylistController::class, 'status'])->whereNumber('entry')->middleware('throttle:120,1,playlist-status')->name('entries.status');`
+- `routes/files.php:128` — `Route::get('entries/{entry}/stream', [SharedPlaylistController::class, 'stream'])->whereNumber('entry')->middleware('throttle:120,1,playlist-stream')->name('entries.stream');`
+- `routes/files.php:131` — `Route::get('offline/scope', fn (Request $request, OfflineScope $scope) => response()->json($scope->forUser($request->user()))->header('Cache-Control', 'private, no-store'))->middleware('throttle:120,1')->name('offline.scope');`
+- `routes/files.php:132` — `Route::match(['GET', 'PUT'], 'offline/recovery-anchor/{manifest}', OfflineRecoveryAnchorController::class)->whereUuid('manifest')->middleware('throttle:120,1')->name('offline.recovery-anchor');`
+- `routes/files.php:133` — `Route::get('offline/pin-members/{kind}/{id}', OfflinePinMembersController::class)->whereIn('kind', ['file', 'folder', 'playlist', 'favorites', 'chat'])->whereNumber('id')->middleware('throttle:120,1')->name('offline.pin-members');`
+- `routes/files.php:134` — `Route::get('media', [MediaLibraryController::class, 'index'])->name('media.index');`
+- `routes/files.php:135` — `Route::patch('media/library', [MediaLibraryController::class, 'directory'])->name('media.library');`
+- `routes/files.php:136` — `Route::post('media/playlists', [MediaLibraryController::class, 'store'])->name('media.playlists.store');`
+- `routes/files.php:137` — `Route::patch('media/playlists/{playlist}', [MediaLibraryController::class, 'update'])->whereNumber('playlist')->name('media.playlists.update');`
+- `routes/files.php:138` — `Route::delete('media/playlists/{playlist}', [MediaLibraryController::class, 'destroy'])->whereNumber('playlist')->name('media.playlists.destroy');`
+- `routes/files.php:139` — `Route::post('media/folders', [MediaLibraryController::class, 'storeFolder'])->name('media.folders.store');`
+- `routes/files.php:140` — `Route::patch('media/folders/{folder}', [MediaLibraryController::class, 'updateFolder'])->whereNumber('folder')->name('media.folders.update');`
+- `routes/files.php:141` — `Route::delete('media/folders/{folder}', [MediaLibraryController::class, 'destroyFolder'])->whereNumber('folder')->name('media.folders.destroy');`
+- `routes/files.php:142` — `Route::patch('media/tracks/{file}', [MediaLibraryController::class, 'track'])->name('media.tracks.update');`
+- `routes/files.php:144` — `Route::post('media/tracks/{file}/playback', [MediaLibraryController::class, 'playback'])->name('media.tracks.playback');`
+- `routes/files.php:146` — `Route::prefix('workspaces')->middleware(RequireVerifiedSharingAccount::class)->name('workspaces.')->group(function (): void {`
+- `routes/files.php:147` — `Route::get('/', [WorkspaceController::class, 'index'])->name('index');`
+- `routes/files.php:148` — `Route::post('/', [WorkspaceController::class, 'store'])->middleware('throttle:10,1,workspace-create')->name('store');`
+- `routes/files.php:149` — `Route::prefix('{workspace}')->whereNumber('workspace')->group(function (): void {`
+- `routes/files.php:150` — `Route::get('/', [WorkspaceController::class, 'show'])->name('show');`
+- `routes/files.php:151` — `Route::put('/', [WorkspaceController::class, 'update'])->name('update');`
+- `routes/files.php:152` — `Route::delete('/', [WorkspaceController::class, 'archive'])->name('archive');`
+- `routes/files.php:153` — `Route::post('members', [WorkspaceController::class, 'member'])->middleware('throttle:20,1,workspace-member')->name('members.store');`
+- `routes/files.php:154` — `Route::delete('members/{member}', [WorkspaceController::class, 'removeMember'])->whereNumber('member')->name('members.destroy');`
+- `routes/files.php:155` — `Route::post('comments', [WorkspaceController::class, 'comment'])->middleware('throttle:30,1,workspace-comment')->name('comments.store');`
+- `routes/files.php:156` — `Route::post('read', [WorkspaceController::class, 'read'])->name('read');`
+- `routes/files.php:157` — `Route::post('folders', [WorkspaceController::class, 'folder'])->name('folders.store');`
+- `routes/files.php:158` — `Route::post('files', [WorkspaceController::class, 'upload'])->middleware('throttle:20,1,workspace-upload')->name('files.upload');`
+- `routes/files.php:159` — `Route::patch('files/{file}', [WorkspaceController::class, 'edit'])->whereNumber('file')->name('files.update');`
+- `routes/files.php:160` — `Route::delete('files/{file}', [WorkspaceController::class, 'trash'])->whereNumber('file')->name('files.destroy');`
+- `routes/files.php:161` — `Route::post('files/{file}/prepare', [WorkspaceController::class, 'prepare'])->whereNumber('file')->middleware('throttle:20,1,workspace-prepare')->name('files.prepare');`
+- `routes/files.php:162` — `Route::get('files/{file}/status', [WorkspaceController::class, 'status'])->whereNumber('file')->middleware('throttle:120,1,workspace-status')->name('files.status');`
+- `routes/files.php:163` — `Route::post('files/{file}/download', [WorkspaceController::class, 'download'])->whereNumber('file')->middleware('throttle:30,1,workspace-download')->name('files.download');`
+- `routes/files.php:166` — `Route::middleware(RequireVerifiedSharingAccount::class)->group(function (): void {`
+- `routes/files.php:167` — `Route::get('file-requests', [FileRequestController::class, 'index'])->name('file-requests.index');`
+- `routes/files.php:168` — `Route::post('file-requests', [FileRequestController::class, 'store'])->middleware('throttle:10,1,file-request-create')->name('file-requests.store');`
+- `routes/files.php:169` — `Route::put('file-requests/{fileRequest}', [FileRequestController::class, 'update'])->whereNumber('fileRequest')->name('file-requests.update');`
+- `routes/files.php:170` — `Route::delete('file-requests/{fileRequest}', [FileRequestController::class, 'revoke'])->whereNumber('fileRequest')->name('file-requests.revoke');`
+- `routes/files.php:171` — `Route::get('file-requests/{fileRequest}/submissions', [FileRequestController::class, 'submissions'])->whereNumber('fileRequest')->name('file-requests.submissions');`
+- `routes/files.php:174` — `Route::prefix('encrypted-collections')->name('encrypted-collections.')`
+- `routes/files.php:177` — `Route::get('manage', [EncryptedCollectionController::class, 'page'])->name('manage');`
+- `routes/files.php:178` — `Route::get('/', [EncryptedCollectionController::class, 'index'])->name('index');`
+- `routes/files.php:179` — `Route::post('/', [EncryptedCollectionController::class, 'store'])->name('store');`
+- `routes/files.php:180` — `Route::get('{collection}', [EncryptedCollectionController::class, 'show'])->whereUuid('collection')->name('show');`
+- `routes/files.php:181` — `Route::post('{collection}/members', [EncryptedCollectionController::class, 'invite'])->whereUuid('collection')->name('invite');`
+- `routes/files.php:182` — `Route::post('{collection}/entries', [EncryptedCollectionController::class, 'add'])->whereUuid('collection')->name('add');`
+- `routes/files.php:183` — `Route::delete('{collection}/{kind}/{target}', [EncryptedCollectionController::class, 'retire'])->whereUuid(['collection', 'target'])->whereIn('kind', ['member', 'entry'])->name('retire-item');`
+- `routes/files.php:184` — `Route::delete('{collection}', [EncryptedCollectionController::class, 'retire'])->whereUuid('collection')->name('retire');`
+- `routes/files.php:187` — `Route::prefix('encrypted-grants')->name('encrypted-grants.')`
+- `routes/files.php:190` — `Route::get('manage', [EncryptedGrantController::class, 'page'])->name('manage');`
+- `routes/files.php:191` — `Route::get('source/{file}', [EncryptedGrantController::class, 'source'])->whereNumber('file')->middleware('throttle:30,1,encrypted-grant-source')->name('source');`
+- `routes/files.php:192` — `Route::post('library-copy', UploadProtectedGrantCopyController::class)->middleware('throttle:10,1,encrypted-grant-copy')->name('library-copy');`
+- `routes/files.php:193` — `Route::get('destinations', [EncryptedGrantController::class, 'destinations'])->middleware('throttle:30,1,encrypted-grant-destinations')->name('destinations');`
+- `routes/files.php:194` — `Route::get('received', [EncryptedGrantController::class, 'received'])->middleware('throttle:60,1,encrypted-grant-received')->name('received');`
+- `routes/files.php:195` — `Route::get('/', [EncryptedGrantController::class, 'index'])->middleware('throttle:60,1,encrypted-grant-list')->name('index');`
+- `routes/files.php:196` — `Route::post('/', [EncryptedGrantController::class, 'store'])->middleware('throttle:10,1,encrypted-grant-create')->name('store');`
+- `routes/files.php:197` — `Route::delete('{grant}', [EncryptedGrantController::class, 'revoke'])->whereUuid('grant')->middleware('throttle:30,1,encrypted-grant-revoke')->name('revoke');`
+- `routes/files.php:198` — `Route::post('{grant}/challenge/{operation}', [EncryptedGrantController::class, 'challenge'])->whereUuid('grant')->whereIn('operation', ['prepare', 'status', 'key', 'download'])->middleware('throttle:60,1,encrypted-grant-challenge')->name('challenge');`
+- `routes/files.php:199` — `Route::post('{grant}/access/{operation}', [EncryptedGrantController::class, 'access'])->whereUuid('grant')->whereIn('operation', ['prepare', 'status', 'key', 'download'])->middleware('throttle:60,1,encrypted-grant-access')->name('access');`
+- `routes/files.php:202` — `Route::get('shares', [FileShareController::class, 'index'])->name('shares.index');`
+- `routes/files.php:203` — `Route::post('shares', [FileShareController::class, 'store'])->middleware('throttle:20,1')->name('shares.store');`
+- `routes/files.php:204` — `Route::put('shares/{share}', [FileShareController::class, 'update'])->whereNumber('share')->name('shares.update');`
+- `routes/files.php:205` — `Route::delete('shares/{share}', [FileShareController::class, 'revoke'])->whereNumber('share')->name('shares.revoke');`
+- `routes/files.php:206` — `Route::get('shares/{share}/activity', [FileShareController::class, 'activity'])->whereNumber('share')->name('shares.activity');`
+- `routes/files.php:207` — `Route::get('files', ListFilesController::class)->middleware(ProtectSharingResponse::class)->name('files.index');`
+- `routes/files.php:208` — `Route::get('saved-file-searches', [SavedFileSearchController::class, 'index'])->name('saved-file-searches.index');`
+- `routes/files.php:209` — `Route::post('saved-file-searches', [SavedFileSearchController::class, 'store'])->name('saved-file-searches.store');`
+- `routes/files.php:210` — `Route::put('saved-file-searches/{view}', [SavedFileSearchController::class, 'update'])->whereNumber('view')->name('saved-file-searches.update');`
+- `routes/files.php:211` — `Route::delete('saved-file-searches/{view}', [SavedFileSearchController::class, 'destroy'])->whereNumber('view')->name('saved-file-searches.destroy');`
+- `routes/files.php:214` — `Route::get('directories', ListDirectoriesController::class)->name('directories.index');`
+- `routes/files.php:215` — `Route::post('directories', CreateDirectoryController::class)->name('directories.store');`
+- `routes/files.php:216` — `Route::put('directories/{directory}/tags', SetDirectoryTagsController::class)->name('directories.tags.update');`
+- `routes/files.php:217` — `Route::patch('directories/{directory}/rename', RenameDirectoryController::class)->name('directories.rename');`
+- `routes/files.php:218` — `Route::patch('directories/{directory}/move', MoveDirectoryController::class)->name('directories.move');`
+- `routes/files.php:219` — `Route::delete('directories/{directory}', DeleteDirectoryController::class)->name('directories.destroy');`
+- `routes/files.php:220` — `Route::post('directories/{directory}/restore', RestoreDirectoryController::class)->name('directories.restore')->withTrashed();`
+- `routes/files.php:221` — `Route::delete('directories/{directory}/purge', PurgeDirectoryController::class)->name('directories.purge')->withTrashed();`
+- `routes/files.php:224` — `Route::prefix('files/tus')->name('files.tus.')->group(function (): void {`
+- `routes/files.php:225` — `Route::get('/', [TusUploadController::class, 'index'])->middleware('throttle:30,1,tus-list')->name('index');`
+- `routes/files.php:228` — `Route::post('register', [TusUploadController::class, 'register'])->middleware('throttle:20,1,tus-create')->name('register');`
+- `routes/files.php:229` — `Route::post('/', [TusUploadController::class, 'store'])->middleware('throttle:20,1,tus-create')->name('store');`
+- `routes/files.php:230` — `Route::match(['HEAD'], '{upload}', [TusUploadController::class, 'head'])->whereUuid('upload')->middleware('throttle:120,1,tus-head')->name('head');`
+- `routes/files.php:231` — `Route::patch('{upload}', [TusUploadController::class, 'patch'])->whereUuid('upload')->middleware('throttle:1200,1,tus-patch')->name('patch');`
+- `routes/files.php:232` — `Route::post('{upload}/retry', [TusUploadController::class, 'retry'])->whereUuid('upload')->middleware('throttle:10,1,tus-retry')->name('retry');`
+- `routes/files.php:233` — `Route::delete('{upload}', [TusUploadController::class, 'destroy'])->whereUuid('upload')->middleware('throttle:60,1,tus-delete')->name('destroy');`
+- `routes/files.php:235` — `Route::post('files/upload', UploadFileController::class)->middleware('throttle:20,1')->name('files.upload');`
+- `routes/files.php:236` — `Route::post('files/{file}/prepare-download', PrepareDownloadController::class)->middleware('throttle:30,1')->name('files.prepare-download');`
+- `routes/files.php:237` — `Route::get('files/{file}/stream-download', StreamDownloadFileController::class)->middleware('throttle:30,1')->name('files.stream-download');`
+- `routes/files.php:238` — `Route::post('file-operations/{operation}/retry', RetryFileOperationController::class)->middleware('throttle:20,1')->name('file-operations.retry');`
+- `routes/files.php:239` — `Route::post('file-operations/{operation}/cancel', CancelFileOperationController::class)->name('file-operations.cancel');`
+- `routes/files.php:240` — `Route::get('file-operations', ListFileOperationsController::class)->name('file-operations.index');`
+- `routes/files.php:241` — `Route::post('files/{file}/copy', CopyFileController::class)->middleware('throttle:20,1')->name('files.copy');`
+- `routes/files.php:242` — `Route::get('files/{file}/download', DownloadFileController::class)->name('files.download');`
+- `routes/files.php:243` — `Route::patch('files/{file}/protected-metadata', UpdateProtectedMetadataController::class)->middleware(ProtectSharingResponse::class)->name('files.protected-metadata');`
+- `routes/files.php:244` — `Route::patch('files/{file}/rename', RenameFileController::class)->name('files.rename');`
+- `routes/files.php:245` — `Route::patch('files/{file}/move', MoveFileController::class)->name('files.move');`
+- `routes/files.php:246` — `Route::patch('files/{file}/description', UpdateFileDescriptionController::class)->name('files.description');`
+- `routes/files.php:247` — `Route::delete('files/{file}', DeleteFileController::class)->name('files.destroy');`
+- `routes/files.php:248` — `Route::post('files/{file}/restore', RestoreFileController::class)->name('files.restore')->withTrashed();`
+- `routes/files.php:249` — `Route::delete('files/{file}/purge', PurgeFileController::class)->name('files.purge')->withTrashed();`
+- `routes/files.php:251` — `Route::post('files/bulk/tags', BulkAttachTagsController::class)->name('files.bulk-tags');`
+- `routes/files.php:252` — `Route::patch('files/bulk/tags', BulkChangeFileTagsController::class)->name('files.bulk-tags.change');`
+- `routes/files.php:253` — `Route::post('files/bulk/move', BulkMoveFilesController::class)->name('files.bulk-move');`
+- `routes/files.php:254` — `Route::post('files/bulk/delete', BulkDeleteFilesController::class)->name('files.bulk-delete');`
+- `routes/files.php:257` — `Route::get('tags', ListTagsController::class)->name('tags.index');`
+- `routes/files.php:258` — `Route::post('tags', CreateTagController::class)->name('tags.store');`
+- `routes/files.php:259` — `Route::patch('tags/{tag}', UpdateTagController::class)->name('tags.update');`
+- `routes/files.php:260` — `Route::delete('tags/{tag}', DeleteTagController::class)->name('tags.destroy');`
+- `routes/files.php:261` — `Route::post('files/{file}/tags', AttachTagsController::class)->name('files.tags.attach');`
+- `routes/files.php:262` — `Route::delete('files/{file}/tags/{tag}', DetachTagController::class)->name('files.tags.detach');`
+- `routes/files.php:265` — `Route::get('telegram/connections', TelegramConnectionsPageController::class)->middleware(ProtectSharingResponse::class)->name('telegram.connections');`
+- `routes/files.php:266` — `Route::post('telegram/connections/roxi', StartRoxiProvisioningController::class)->middleware('throttle:6,1')->name('telegram.roxi.start');`
+- `routes/files.php:267` — `Route::post('telegram/connections/invite', StartInviteConnectionController::class)->middleware('throttle:6,1')->name('telegram.invite.start');`
+- `routes/files.php:268` — `Route::post('telegram/connections/bot', CreateBotConnectionController::class)->middleware('throttle:6,1')->name('telegram.bot.start');`
+- `routes/files.php:269` — `Route::post('telegram/connections/personal', CreatePersonalTelegramConnectionController::class)->middleware('throttle:6,1,telegram-personal-login:')->name('telegram.personal.start');`
+- `routes/files.php:270` — `Route::patch('telegram/connections/{connection}', UpdateTelegramConnectionController::class)->name('telegram.connections.update');`
+- `routes/files.php:271` — `Route::post('telegram/connections/{connection}/encryption', ConfigureConnectionEncryptionController::class)`
+- `routes/files.php:273` — `Route::delete('telegram/connections/{connection}', DeleteTelegramConnectionController::class)->name('telegram.connections.destroy');`
+- `routes/files.php:274` — `Route::post('telegram/connections/{connection}/provisioning-code', RegenerateProvisioningCodeController::class)`
+- `routes/files.php:276` — `Route::post('telegram/connections/{connection}/provisioning-confirmation', ConfirmRoxiProvisioningController::class)`
+- `routes/files.php:278` — `Route::post('telegram/connections/{connection}/verify', VerifyTelegramConnectionController::class)`
+- `routes/files.php:280` — `Route::post('telegram/connections/{connection}/storage-chat', SetupRoxiStorageChatController::class)`
+- `routes/files.php:282` — `Route::patch('telegram/connections/{connection}/credentials', UpdateBotCredentialsController::class)`
+- `routes/files.php:284` — `Route::post('telegram/connections/{connection}/personal-login/code', SubmitPersonalTelegramLoginCodeController::class)`
+- `routes/files.php:286` — `Route::post('telegram/connections/{connection}/personal-login/password', SubmitPersonalTelegramLoginPasswordController::class)`
+- `routes/files.php:288` — `Route::post('telegram/connections/{connection}/personal-reconnect', ReconnectPersonalTelegramConnectionController::class)`
+- `routes/files.php:291` — `Route::get('telegram/worker-status', TelegramWorkerStatusController::class)->name('telegram.worker-status');`
+- `routes/files.php:292` — `Route::post('telegram/worker/start', StartTelegramWorkerController::class)`
+- `routes/settings.php:20` — `Route::middleware(['auth'])->group(function () {`
+- `routes/settings.php:21` — `Route::get('settings', fn () => redirect()->route('profile.edit'));`
+- `routes/settings.php:23` — `Route::prefix('settings/users')->name('settings.users.')->middleware(['can:manage-users', RequirePassword::class])->group(function () {`
+- `routes/settings.php:24` — `Route::get('/', [UserManagementController::class, 'index'])->name('index');`
+- `routes/settings.php:25` — `Route::post('/', [UserManagementController::class, 'store'])->name('store');`
+- `routes/settings.php:26` — `Route::put('personal-account-quota', [UserManagementController::class, 'updatePersonalQuota'])->name('personal-quota');`
+- `routes/settings.php:27` — `Route::patch('{user}', [UserManagementController::class, 'update'])->name('update');`
+- `routes/settings.php:28` — `Route::post('{user}/verify-email', [UserManagementController::class, 'verifyEmail'])->name('verify-email');`
+- `routes/settings.php:29` — `Route::delete('{user}', [UserManagementController::class, 'destroy'])->name('destroy');`
+- `routes/settings.php:32` — `Route::prefix('settings/mail')->name('settings.mail.')->middleware(['can:manage-users', RequirePassword::class])->group(function () {`
+- `routes/settings.php:33` — `Route::get('/', [MailSettingsController::class, 'index'])->name('index');`
+- `routes/settings.php:34` — `Route::put('/', [MailSettingsController::class, 'update'])->name('update');`
+- `routes/settings.php:35` — `Route::delete('/', [MailSettingsController::class, 'destroy'])->name('destroy');`
+- `routes/settings.php:36` — `Route::post('test', [MailSettingsController::class, 'test'])->middleware('throttle:3,1')->name('test');`
+- `routes/settings.php:39` — `Route::prefix('settings/connections')->name('settings.connections.')->middleware(['can:administer-telegram-connections', RequirePassword::class])->group(function () {`
+- `routes/settings.php:40` — `Route::get('/', [AdminTelegramConnectionController::class, 'index'])->name('index');`
+- `routes/settings.php:41` — `Route::put('roxi-sharing', UpdateRoxiSharingController::class)->name('roxi-sharing');`
+- `routes/settings.php:42` — `Route::patch('{connection}', [AdminTelegramConnectionController::class, 'update'])->name('update');`
+- `routes/settings.php:43` — `Route::post('{connection}/verify', [AdminTelegramConnectionController::class, 'verify'])->name('verify');`
+- `routes/settings.php:44` — `Route::delete('{connection}', [AdminTelegramConnectionController::class, 'destroy'])->name('destroy');`
+- `routes/settings.php:47` — `Route::prefix('settings/proxies')->name('settings.proxies.')->middleware(['can:start-telegram-worker', RequirePassword::class])->group(function () {`
+- `routes/settings.php:48` — `Route::get('/', [TelegramProxyController::class, 'index'])->name('index');`
+- `routes/settings.php:49` — `Route::post('/', [TelegramProxyController::class, 'store'])->name('store');`
+- `routes/settings.php:50` — `Route::put('default', [TelegramProxyController::class, 'setDefault'])->name('default');`
+- `routes/settings.php:51` — `Route::post('probe', [TelegramProxyController::class, 'probe'])->middleware('throttle:6,1,telegram-proxy-probe:')->name('probe');`
+- `routes/settings.php:52` — `Route::get('probe/history', [TelegramProxyController::class, 'probeHistory'])->middleware('throttle:30,1,telegram-proxy-history:')->name('probe.history');`
+- `routes/settings.php:53` — `Route::patch('{proxy}', [TelegramProxyController::class, 'update'])->name('update');`
+- `routes/settings.php:54` — `Route::delete('{proxy}', [TelegramProxyController::class, 'destroy'])->name('destroy');`
+- `routes/settings.php:57` — `Route::get('settings/profile', [ProfileController::class, 'edit'])->name('profile.edit');`
+- `routes/settings.php:58` — `Route::patch('settings/profile', [ProfileController::class, 'update'])->name('profile.update');`
+- `routes/settings.php:60` — `Route::get('settings/telegram', TelegramSettingsController::class)->name('telegram.settings');`
+- `routes/settings.php:61` — `Route::post('settings/telegram/accounts/{connection}/login-status', PollPersonalTelegramLoginController::class)`
+- `routes/settings.php:63` — `Route::put('settings/telegram/proxy', UpdateTelegramWorkerSettingsController::class)`
+- `routes/settings.php:67` — `Route::get('settings/telegram/roxi-login/confirm', [RoxiLoginController::class, 'confirmAccess'])`
+- `routes/settings.php:71` — `Route::prefix('settings/telegram/roxi-login')->middleware([`
+- `routes/settings.php:76` — `Route::post('phone', [RoxiLoginController::class, 'start'])->name('phone');`
+- `routes/settings.php:77` — `Route::post('code', [RoxiLoginController::class, 'completeCode'])->name('code');`
+- `routes/settings.php:78` — `Route::post('password', [RoxiLoginController::class, 'completePassword'])->name('password');`
+- `routes/settings.php:79` — `Route::post('cancel', [RoxiLoginController::class, 'cancel'])->name('cancel');`
+- `routes/settings.php:83` — `Route::middleware(['auth'])->group(function () {`
+- `routes/settings.php:84` — `Route::delete('settings/profile', [ProfileController::class, 'destroy'])->name('profile.destroy');`
+- `routes/settings.php:86` — `Route::prefix('settings/sharing-devices')->name('settings.sharing-devices.')->middleware([ProtectSharingResponse::class, 'verified', RequirePassword::using('password.confirm', 300)])->group(function () {`
+- `routes/settings.php:87` — `Route::get('/', [SharingDeviceController::class, 'index'])->name('index');`
+- `routes/settings.php:88` — `Route::get('devices', [SharingDeviceController::class, 'listing'])->middleware('throttle:60,1')->name('listing');`
+- `routes/settings.php:89` — `Route::post('challenge', [SharingDeviceController::class, 'begin'])->middleware('throttle:10,1')->name('begin');`
+- `routes/settings.php:90` — `Route::post('confirm', [SharingDeviceController::class, 'finish'])->middleware('throttle:10,1')->name('finish');`
+- `routes/settings.php:91` — `Route::delete('{fingerprint}', [SharingDeviceController::class, 'destroy'])->where('fingerprint', '[a-f0-9]{64}')->middleware('throttle:10,1')->name('destroy');`
+- `routes/settings.php:94` — `Route::prefix('settings/trusted-recipients')->name('settings.trusted-recipients.')->middleware([ProtectSharingResponse::class, 'verified', RequirePassword::using('password.confirm', 300)])->group(function () {`
+- `routes/settings.php:95` — `Route::get('/', [SharingContactController::class, 'index'])->name('index');`
+- `routes/settings.php:96` — `Route::get('inventory', [SharingContactController::class, 'inventory'])->middleware('throttle:60,1,sharing-contact-inventory')->name('inventory');`
+- `routes/settings.php:97` — `Route::put('card', [SharingContactController::class, 'change'])->middleware('throttle:10,1,sharing-contact-change')->name('change');`
+- `routes/settings.php:98` — `Route::post('status', [SharingContactController::class, 'status'])->middleware('throttle:120,1,sharing-contact-status')->name('status');`
+- `routes/settings.php:103` — `Route::get('settings/security', [SecurityController::class, 'edit'])`
+- `routes/settings.php:107` — `Route::put('settings/password', [SecurityController::class, 'update'])`
+- `routes/settings.php:115` — `Route::get('.well-known/passkey-endpoints', function () {`
+- `routes/shared-copies.php:6` — `Route::middleware('auth')->group(function (): void {`
+- `routes/shared-copies.php:7` — `Route::get('shared-copy-options', [SaveSharedFileController::class, 'options'])->middleware('throttle:60,1,shared-copy-options')->name('shared-copies.options');`
+- `routes/shared-copies.php:8` — `Route::post('s/{token}/files/{file}/save', [SaveSharedFileController::class, 'link'])->where(['token' => '[a-f0-9]{64}', 'file' => '[0-9]+'])->middleware('throttle:20,1,shared-copy')->name('shared-copies.link');`
+- `routes/shared-copies.php:9` — `Route::post('workspaces/{workspace}/files/{file}/save', [SaveSharedFileController::class, 'workspace'])->whereNumber(['workspace', 'file'])->middleware('throttle:20,1,shared-copy')->name('shared-copies.workspace');`
+- `routes/shared-playlist-extras.php:10` — `Route::post('shared-playlists/{token}/entries/{entry}/playback', SharedPlaylistPlaybackController::class)`
+- `routes/shared-playlist-extras.php:13` — `Route::prefix('p/{token}')->where(['token' => '[a-f0-9]{64}'])->name('shared-playlist-extras.guest.')->group(function (): void {`
+- `routes/shared-playlist-extras.php:14` — `Route::get('/', [GuestSharedPlaylistController::class, 'show'])->middleware('throttle:30,1,guest-playlist')->name('show');`
+- `routes/shared-playlist-extras.php:15` — `Route::post('entries/{entry}/prepare', [GuestSharedPlaylistController::class, 'prepare'])->whereNumber('entry')->middleware('throttle:10,1,guest-playlist-prepare')->name('prepare');`
+- `routes/shared-playlist-extras.php:16` — `Route::get('entries/{entry}/status', [GuestSharedPlaylistController::class, 'status'])->whereNumber('entry')->middleware('throttle:60,1,guest-playlist-status')->name('status');`
+- `routes/shared-playlist-extras.php:17` — `Route::get('entries/{entry}/stream', [GuestSharedPlaylistController::class, 'stream'])->whereNumber('entry')->middleware('throttle:60,1,guest-playlist-stream')->name('stream');`
+- `routes/shared-playlist-extras.php:19` — `Route::prefix('shared-playlists/{token}/cover')->where(['token' => '[a-f0-9]{64}'])->name('shared-playlist-extras.cover.')->group(function (): void {`
+- `routes/shared-playlist-extras.php:20` — `Route::get('/', [SharedPlaylistCoverController::class, 'show'])->middleware('throttle:120,1,shared-cover')->name('show');`
+- `routes/shared-playlist-extras.php:21` — `Route::post('/', [SharedPlaylistCoverController::class, 'store'])->middleware(['auth', 'throttle:10,1,shared-cover-edit'])->name('store');`
+- `routes/shared-playlist-extras.php:22` — `Route::delete('/', [SharedPlaylistCoverController::class, 'destroy'])->middleware(['auth', 'throttle:10,1,shared-cover-edit'])->name('destroy');`
+- `routes/shared-playlist-extras.php:25` — `Route::post('shared-playlists/{token}/entries/{entry}/save', [SaveSharedFileController::class, 'playlist'])->where(['token' => '[a-f0-9]{64}', 'entry' => '[0-9]+'])->middleware(['auth', 'throttle:20,1,shared-copy'])->name('shared-playlist-extras.save');`
+- `routes/shared-playlist-extras.php:26` — `Route::put('shared-playlists/{token}/entries/{entry}/copy-permission', [SharedPlaylistController::class, 'copyPermission'])->where(['token' => '[a-f0-9]{64}', 'entry' => '[0-9]+'])->middleware(['auth', 'throttle:30,1,shared-copy-consent'])->name('shared-playlist-extras.copy-permission');`
+- `routes/web.php:11` — `Route::post('locale', UpdateLocaleController::class)->name('locale.update');`
+- `routes/web.php:13` — `Route::middleware('guest')->prefix('auth/google')->name('auth.google.')->group(function () {`
+- `routes/web.php:14` — `Route::get('redirect', [GoogleAuthenticationController::class, 'redirect'])->name('redirect');`
+- `routes/web.php:15` — `Route::get('callback', [GoogleAuthenticationController::class, 'callback'])->name('callback');`
+- `routes/web.php:18` — `Route::middleware(['auth'])->group(function () {`
+- `routes/web.php:19` — `Route::get('dashboard', ListeningDashboardController::class)->name('dashboard');`
+- `routes/web.php:22` — `Route::get('documentation', function () {`
+
+Static route/group declaration lines: 251.
+
+## Database migrations (77)
+
+- `database/migrations/0001_01_01_000000_create_users_table.php`
+- `database/migrations/0001_01_01_000001_create_cache_table.php`
+- `database/migrations/0001_01_01_000002_create_jobs_table.php`
+- `database/migrations/2024_01_01_000000_create_passkeys_table.php`
+- `database/migrations/2025_08_14_170933_add_two_factor_columns_to_users_table.php`
+- `database/migrations/2026_09_06_000001_create_telegram_accounts_table.php`
+- `database/migrations/2026_09_06_000002_create_telegram_connections_table.php`
+- `database/migrations/2026_09_06_000003_create_directories_files_and_tags_tables.php`
+- `database/migrations/2026_09_06_000004_create_file_operations_and_worker_status_tables.php`
+- `database/migrations/2026_09_22_185405_add_metadata_to_files_table.php`
+- `database/migrations/2026_09_29_161942_drop_teams_tables.php`
+- `database/migrations/2026_09_29_163856_add_invite_provisioning_to_telegram_connections_table.php`
+- `database/migrations/2026_09_30_161338_add_is_super_admin_to_users_table.php`
+- `database/migrations/2026_10_27_123908_add_deletion_batch_to_files_and_directories.php`
+- `database/migrations/2026_10_27_123909_add_execution_lease_to_file_operations.php`
+- `database/migrations/2026_10_27_124650_add_polling_cursor_to_telegram_accounts.php`
+- `database/migrations/2026_10_27_125104_add_last_reconciled_at_to_files.php`
+- `database/migrations/2026_10_27_131526_add_deletion_requested_at_to_users_table.php`
+- `database/migrations/2026_10_27_142811_enforce_unique_connected_invite_targets.php`
+- `database/migrations/2026_10_28_092455_allow_multiple_invite_chats_per_telegram_account.php`
+- `database/migrations/2026_10_28_143435_add_contents_encryption_to_connections_and_files.php`
+- `database/migrations/2026_10_29_132220_create_telegram_import_requests_table.php`
+- `database/migrations/2026_10_29_180958_add_details_to_telegram_import_requests_table.php`
+- `database/migrations/2026_10_30_031259_add_bot_media_to_telegram_import_requests_table.php`
+- `database/migrations/2026_11_01_125916_create_agent_conversations_table.php`
+- `database/migrations/2026_11_02_114752_add_google_id_to_users_table.php`
+- `database/migrations/2026_11_14_055248_create_media_library_tables.php`
+- `database/migrations/2026_11_14_103057_add_playlist_folders.php`
+- `database/migrations/2026_11_14_104237_add_media_details_and_artwork.php`
+- `database/migrations/2026_11_14_154516_create_media_playback_events_table.php`
+- `database/migrations/2026_11_14_154910_add_smart_rules_to_media_playlists.php`
+- `database/migrations/2026_11_15_111934_add_trigram_indexes_to_file_search.php`
+- `database/migrations/2026_11_15_112725_add_personal_telegram_account_indexes.php`
+- `database/migrations/2026_11_16_095914_add_uuid_to_files_table.php`
+- `database/migrations/2026_11_16_122448_add_locale_to_users_table.php`
+- `database/migrations/2026_11_23_085834_create_telegram_worker_settings_table.php`
+- `database/migrations/2026_11_29_060454_add_description_to_telegram_accounts_table.php`
+- `database/migrations/2026_11_29_063000_allow_multiple_personal_telegram_accounts.php`
+- `database/migrations/2026_11_29_070000_add_connection_limit_to_users_table.php`
+- `database/migrations/2026_11_29_080000_create_telegram_proxies_table.php`
+- `database/migrations/2026_11_29_080100_add_proxy_bypass_to_telegram_connections_table.php`
+- `database/migrations/2026_11_29_130000_create_media_sources_and_tracks.php`
+- `database/migrations/2026_11_29_130100_use_accounts_for_media_sources.php`
+- `database/migrations/2026_11_29_140000_backfill_chat_music_history.php`
+- `database/migrations/2026_11_29_150000_add_media_playlist_lookup_indexes.php`
+- `database/migrations/2026_11_29_154514_add_organization_fields_to_tags_table.php`
+- `database/migrations/2026_11_29_161323_add_parent_id_to_tags_table.php`
+- `database/migrations/2026_11_29_161500_create_directory_tags_table.php`
+- `database/migrations/2026_11_29_161941_create_tag_aliases_table.php`
+- `database/migrations/2026_11_29_163133_create_media_tag_pivots.php`
+- `database/migrations/2026_11_29_164043_add_preferences_to_media_tracks_table.php`
+- `database/migrations/2026_11_29_164617_add_listening_time_to_media_playback_events.php`
+- `database/migrations/2026_11_29_165400_create_saved_file_searches_table.php`
+- `database/migrations/2026_11_29_170633_create_file_shares_tables.php`
+- `database/migrations/2026_11_29_173317_create_shared_workspaces_tables.php`
+- `database/migrations/2026_11_29_174914_create_file_requests_tables.php`
+- `database/migrations/2026_11_29_180141_create_shared_media_playlists_tables.php`
+- `database/migrations/2026_11_29_181446_create_shared_file_copies_table.php`
+- `database/migrations/2026_11_29_182441_add_guest_and_artwork_settings_to_shared_playlists.php`
+- `database/migrations/2026_11_29_182817_add_copy_permissions_to_shared_playlist_entries.php`
+- `database/migrations/2026_11_29_190000_create_mail_settings_table.php`
+- `database/migrations/2026_11_30_011725_create_offline_recovery_anchors_table.php`
+- `database/migrations/2026_11_30_060000_create_sharing_devices_tables.php`
+- `database/migrations/2026_11_30_070000_create_sharing_contact_cards_table.php`
+- `database/migrations/2026_11_30_080000_create_encrypted_file_grants_tables.php`
+- `database/migrations/2026_11_30_090000_add_presentation_to_encrypted_file_grants.php`
+- `database/migrations/2026_11_30_100000_create_encrypted_collections.php`
+- `database/migrations/2026_11_30_110939_add_description_to_telegram_connections_table.php`
+- `database/migrations/2026_11_30_112904_add_personal_telegram_account_limits.php`
+- `database/migrations/2026_12_02_092845_create_resumable_uploads_table.php`
+- `database/migrations/2026_12_02_094433_add_protected_source_to_resumable_uploads_table.php`
+- `database/migrations/2026_12_02_100036_add_telegram_part_checkpoint_to_resumable_uploads_table.php`
+- `database/migrations/2026_12_02_105436_add_generation_recovery_to_resumable_uploads_table.php`
+- `database/migrations/2026_12_02_110936_add_publication_checkpoint_to_resumable_uploads_table.php`
+- `database/migrations/2026_12_02_220000_create_resumable_upload_parts_table.php`
+- `database/migrations/2026_12_03_120000_create_telegram_proxy_probe_history_table.php`
+- `database/migrations/2026_12_03_140000_add_resumable_forward_capacity.php`
+
+### Static table creation sites
+
+- `users` — `database/migrations/0001_01_01_000000_create_users_table.php:14`
+- `password_reset_tokens` — `database/migrations/0001_01_01_000000_create_users_table.php:24`
+- `sessions` — `database/migrations/0001_01_01_000000_create_users_table.php:30`
+- `cache` — `database/migrations/0001_01_01_000001_create_cache_table.php:14`
+- `cache_locks` — `database/migrations/0001_01_01_000001_create_cache_table.php:20`
+- `jobs` — `database/migrations/0001_01_01_000002_create_jobs_table.php:14`
+- `job_batches` — `database/migrations/0001_01_01_000002_create_jobs_table.php:24`
+- `failed_jobs` — `database/migrations/0001_01_01_000002_create_jobs_table.php:37`
+- `passkeys` — `database/migrations/2024_01_01_000000_create_passkeys_table.php:14`
+- `telegram_accounts` — `database/migrations/2026_09_06_000001_create_telegram_accounts_table.php:14`
+- `telegram_connections` — `database/migrations/2026_09_06_000002_create_telegram_connections_table.php:14`
+- `directories` — `database/migrations/2026_09_06_000003_create_directories_files_and_tags_tables.php:15`
+- `files` — `database/migrations/2026_09_06_000003_create_directories_files_and_tags_tables.php:36`
+- `tags` — `database/migrations/2026_09_06_000003_create_directories_files_and_tags_tables.php:72`
+- `file_tags` — `database/migrations/2026_09_06_000003_create_directories_files_and_tags_tables.php:82`
+- `file_operations` — `database/migrations/2026_09_06_000004_create_file_operations_and_worker_status_tables.php:14`
+- `telegram_connection_attempts` — `database/migrations/2026_09_06_000004_create_file_operations_and_worker_status_tables.php:33`
+- `telegram_worker_status` — `database/migrations/2026_09_06_000004_create_file_operations_and_worker_status_tables.php:44`
+- `teams` — `database/migrations/2026_09_29_161942_drop_teams_tables.php:24`
+- `team_members` — `database/migrations/2026_09_29_161942_drop_teams_tables.php:33`
+- `team_invitations` — `database/migrations/2026_09_29_161942_drop_teams_tables.php:42`
+- `telegram_import_requests` — `database/migrations/2026_10_29_132220_create_telegram_import_requests_table.php:11`
+- `media_libraries` — `database/migrations/2026_11_14_055248_create_media_library_tables.php:11`
+- `media_playlists` — `database/migrations/2026_11_14_055248_create_media_library_tables.php:16`
+- `media_track_preferences` — `database/migrations/2026_11_14_055248_create_media_library_tables.php:24`
+- `media_playlist_folders` — `database/migrations/2026_11_14_103057_add_playlist_folders.php:14`
+- `media_playback_events` — `database/migrations/2026_11_14_154516_create_media_playback_events_table.php:14`
+- `telegram_worker_settings` — `database/migrations/2026_11_23_085834_create_telegram_worker_settings_table.php:14`
+- `telegram_proxies` — `database/migrations/2026_11_29_080000_create_telegram_proxies_table.php:12`
+- `media_sources` — `database/migrations/2026_11_29_130000_create_media_sources_and_tracks.php:11`
+- `media_tracks` — `database/migrations/2026_11_29_130000_create_media_sources_and_tracks.php:21`
+- `media_playlist_tracks` — `database/migrations/2026_11_29_130000_create_media_sources_and_tracks.php:33`
+- `directory_tags` — `database/migrations/2026_11_29_161500_create_directory_tags_table.php:11`
+- `tag_aliases` — `database/migrations/2026_11_29_161941_create_tag_aliases_table.php:11`
+- `media_chat_playback_events` — `database/migrations/2026_11_29_164617_add_listening_time_to_media_playback_events.php:14`
+- `saved_file_searches` — `database/migrations/2026_11_29_165400_create_saved_file_searches_table.php:11`
+- `file_shares` — `database/migrations/2026_11_29_170633_create_file_shares_tables.php:11`
+- `file_share_items` — `database/migrations/2026_11_29_170633_create_file_shares_tables.php:30`
+- `file_share_events` — `database/migrations/2026_11_29_170633_create_file_shares_tables.php:35`
+- `workspaces` — `database/migrations/2026_11_29_173317_create_shared_workspaces_tables.php:11`
+- `workspace_members` — `database/migrations/2026_11_29_173317_create_shared_workspaces_tables.php:22`
+- `workspace_events` — `database/migrations/2026_11_29_173317_create_shared_workspaces_tables.php:31`
+- `file_requests` — `database/migrations/2026_11_29_174914_create_file_requests_tables.php:11`
+- `file_request_submissions` — `database/migrations/2026_11_29_174914_create_file_requests_tables.php:31`
+- `shared_playlists` — `database/migrations/2026_11_29_180141_create_shared_media_playlists_tables.php:11`
+- `shared_playlist_members` — `database/migrations/2026_11_29_180141_create_shared_media_playlists_tables.php:27`
+- `shared_playlist_entries` — `database/migrations/2026_11_29_180141_create_shared_media_playlists_tables.php:34`
+- `shared_playlist_reactions` — `database/migrations/2026_11_29_180141_create_shared_media_playlists_tables.php:47`
+- `shared_file_copies` — `database/migrations/2026_11_29_181446_create_shared_file_copies_table.php:11`
+- `mail_settings` — `database/migrations/2026_11_29_190000_create_mail_settings_table.php:11`
+- `offline_recovery_anchors` — `database/migrations/2026_11_30_011725_create_offline_recovery_anchors_table.php:11`
+- `sharing_devices` — `database/migrations/2026_11_30_060000_create_sharing_devices_tables.php:11`
+- `sharing_device_challenges` — `database/migrations/2026_11_30_060000_create_sharing_devices_tables.php:21`
+- `sharing_contact_cards` — `database/migrations/2026_11_30_070000_create_sharing_contact_cards_table.php:11`
+- `encrypted_file_grants` — `database/migrations/2026_11_30_080000_create_encrypted_file_grants_tables.php:11`
+- `encrypted_grant_challenges` — `database/migrations/2026_11_30_080000_create_encrypted_file_grants_tables.php:33`
+- `encrypted_grant_events` — `database/migrations/2026_11_30_080000_create_encrypted_file_grants_tables.php:43`
+- `encrypted_collections` — `database/migrations/2026_11_30_100000_create_encrypted_collections.php:11`
+- `encrypted_collection_members` — `database/migrations/2026_11_30_100000_create_encrypted_collections.php:21`
+- `encrypted_collection_entries` — `database/migrations/2026_11_30_100000_create_encrypted_collections.php:32`
+- `telegram_quota_settings` — `database/migrations/2026_11_30_112904_add_personal_telegram_account_limits.php:15`
+- `resumable_uploads` — `database/migrations/2026_12_02_092845_create_resumable_uploads_table.php:12`
+- `resumable_upload_capacity` — `database/migrations/2026_12_02_092845_create_resumable_uploads_table.php:29`
+- `resumable_upload_parts` — `database/migrations/2026_12_02_220000_create_resumable_upload_parts_table.php:15`
+- `telegram_proxy_probe_history` — `database/migrations/2026_12_03_120000_create_telegram_proxy_probe_history_table.php:11`
+
+Unique statically detected creation names: 65. Not a live schema dump.
+
+## Backend models (15)
+
+- `app/Domains/Files/Models/Directory.php`
+- `app/Domains/Files/Models/File.php`
+- `app/Domains/Files/Models/FileOperation.php`
+- `app/Domains/Files/Models/ResumableUpload.php`
+- `app/Domains/Files/Models/Tag.php`
+- `app/Domains/Files/Models/TagAlias.php`
+- `app/Domains/Identity/Models/MailSetting.php`
+- `app/Domains/Identity/Models/User.php`
+- `app/Domains/Telegram/Models/TelegramAccount.php`
+- `app/Domains/Telegram/Models/TelegramConnection.php`
+- `app/Domains/Telegram/Models/TelegramConnectionAttempt.php`
+- `app/Domains/Telegram/Models/TelegramImportRequest.php`
+- `app/Domains/Telegram/Models/TelegramProxy.php`
+- `app/Domains/Telegram/Models/TelegramWorkerSettings.php`
+- `app/Domains/Telegram/Models/TelegramWorkerStatus.php`
+
+## Background jobs (4)
+
+- `app/Domains/Telegram/Jobs/ProcessPersonalTelegramLoginJob.php`
+- `app/Domains/Telegram/Jobs/RevokePersonalTelegramConnectionJob.php`
+- `app/Domains/Telegram/Jobs/TelegramOperationJob.php`
+- `app/Domains/Telegram/Jobs/VerifyTelegramConnectionJob.php`
+
+## Console commands (14)
+
+- `app/Console/Commands/CleanupResumableUploadsCommand.php`
+- `app/Console/Commands/MakeSuperAdminCommand.php`
+- `app/Console/Commands/ReconcileResumableUploadCommand.php`
+- `app/Console/Commands/SecurityPreflightCommand.php`
+- `app/Console/Commands/TelegramCleanupAccountsCommand.php`
+- `app/Console/Commands/TelegramCleanupUploadsCommand.php`
+- `app/Console/Commands/TelegramEncryptedQaPreflightCommand.php`
+- `app/Console/Commands/TelegramProxyProbeCommand.php`
+- `app/Console/Commands/TelegramPrunePendingInvitesCommand.php`
+- `app/Console/Commands/TelegramReconcileCommand.php`
+- `app/Console/Commands/TelegramRecoverOperationsCommand.php`
+- `app/Console/Commands/TelegramRoxiLoginCommand.php`
+- `app/Console/Commands/TelegramVerifyStaleConnectionsCommand.php`
+- `app/Console/Commands/TelegramWorkerCommand.php`
+
+## Policies (6)
+
+- `app/Domains/Files/Policies/DirectoryPolicy.php`
+- `app/Domains/Files/Policies/FileOperationPolicy.php`
+- `app/Domains/Files/Policies/FilePolicy.php`
+- `app/Domains/Files/Policies/TagPolicy.php`
+- `app/Domains/Telegram/Policies/TelegramAccountPolicy.php`
+- `app/Domains/Telegram/Policies/TelegramConnectionPolicy.php`
+
+## HTTP middleware (10)
+
+- `app/Http/Middleware/EnsureTtsApiKey.php`
+- `app/Http/Middleware/HandleAppearance.php`
+- `app/Http/Middleware/HandleInertiaRequests.php`
+- `app/Http/Middleware/ProtectSharingResponse.php`
+- `app/Http/Middleware/ProtectWebShell.php`
+- `app/Http/Middleware/RejectDeletingAccount.php`
+- `app/Http/Middleware/RequireEncryptedGrantCandidate.php`
+- `app/Http/Middleware/RequireVerifiedSharingAccount.php`
+- `app/Http/Middleware/SetLocale.php`
+- `app/Http/Middleware/VerifyOfflineScope.php`
+
+
+## Backend domain source (465)
+
+- `app/Domains/Files/Actions/AccessFileShare.php`
+- `app/Domains/Files/Actions/AccessWorkspace.php`
+- `app/Domains/Files/Actions/ApplyFileConditions.php`
+- `app/Domains/Files/Actions/AttachTags.php`
+- `app/Domains/Files/Actions/BulkChangeFileTags.php`
+- `app/Domains/Files/Actions/CleanupUserStorage.php`
+- `app/Domains/Files/Actions/CopyFile.php`
+- `app/Domains/Files/Actions/CreateDirectory.php`
+- `app/Domains/Files/Actions/CreateTag.php`
+- `app/Domains/Files/Actions/DeleteDirectory.php`
+- `app/Domains/Files/Actions/DeleteFile.php`
+- `app/Domains/Files/Actions/DeleteTag.php`
+- `app/Domains/Files/Actions/DetachTag.php`
+- `app/Domains/Files/Actions/DownloadFile.php`
+- `app/Domains/Files/Actions/EnsureStorageCapacity.php`
+- `app/Domains/Files/Actions/ForwardResumableUploadPart.php`
+- `app/Domains/Files/Actions/GenerateSpeech.php`
+- `app/Domains/Files/Actions/ListFileOperations.php`
+- `app/Domains/Files/Actions/ListOfflineFileMembers.php`
+- `app/Domains/Files/Actions/ManageEncryptedCollections.php`
+- `app/Domains/Files/Actions/ManageEncryptedGrants.php`
+- `app/Domains/Files/Actions/ManageFileOperation.php`
+- `app/Domains/Files/Actions/ManageFileRequests.php`
+- `app/Domains/Files/Actions/ManageFileShares.php`
+- `app/Domains/Files/Actions/ManageOfflineRecoveryAnchor.php`
+- `app/Domains/Files/Actions/ManageResumableUpload.php`
+- `app/Domains/Files/Actions/ManageSavedFileSearches.php`
+- `app/Domains/Files/Actions/ManageTagAliases.php`
+- `app/Domains/Files/Actions/ManageWorkspaces.php`
+- `app/Domains/Files/Actions/MoveDirectory.php`
+- `app/Domains/Files/Actions/MoveFile.php`
+- `app/Domains/Files/Actions/PurgeDirectory.php`
+- `app/Domains/Files/Actions/PurgeFile.php`
+- `app/Domains/Files/Actions/QueueTelegramMetadata.php`
+- `app/Domains/Files/Actions/RenameDirectory.php`
+- `app/Domains/Files/Actions/RenameFile.php`
+- `app/Domains/Files/Actions/RenameTag.php`
+- `app/Domains/Files/Actions/RestoreDirectory.php`
+- `app/Domains/Files/Actions/RestoreFile.php`
+- `app/Domains/Files/Actions/RevokeEncryptedGrantsForDevice.php`
+- `app/Domains/Files/Actions/RevokeEncryptedGrantsForFiles.php`
+- `app/Domains/Files/Actions/SaveSharedFile.php`
+- `app/Domains/Files/Actions/SearchFiles.php`
+- `app/Domains/Files/Actions/SetDirectoryTags.php`
+- `app/Domains/Files/Actions/StreamDownloadFile.php`
+- `app/Domains/Files/Actions/SubmitFileRequest.php`
+- `app/Domains/Files/Actions/UpdateFileDescription.php`
+- `app/Domains/Files/Actions/UpdateProtectedMetadata.php`
+- `app/Domains/Files/Actions/UploadFile.php`
+- `app/Domains/Files/Actions/UploadProtectedGrantCopy.php`
+- `app/Domains/Files/Actions/ValidateTagParent.php`
+- `app/Domains/Files/Data/BulkChangeFileTagsData.php`
+- `app/Domains/Files/Data/BulkTagFilesData.php`
+- `app/Domains/Files/Data/CopyFileData.php`
+- `app/Domains/Files/Data/CreateDirectoryData.php`
+- `app/Domains/Files/Data/CreateResumableUploadData.php`
+- `app/Domains/Files/Data/EncryptedGrantData.php`
+- `app/Domains/Files/Data/FileConditionTree.php`
+- `app/Domains/Files/Data/FileRequestData.php`
+- `app/Domains/Files/Data/FileShareData.php`
+- `app/Domains/Files/Data/GenerateSpeechData.php`
+- `app/Domains/Files/Data/ProtectedMetadataData.php`
+- `app/Domains/Files/Data/QueueTelegramMetadataData.php`
+- `app/Domains/Files/Data/SaveSharedFileData.php`
+- `app/Domains/Files/Data/SavedFileSearchData.php`
+- `app/Domains/Files/Data/SearchFilesData.php`
+- `app/Domains/Files/Data/SetDirectoryTagsData.php`
+- `app/Domains/Files/Data/SubmitFileRequestData.php`
+- `app/Domains/Files/Data/TagData.php`
+- `app/Domains/Files/Data/UpdateFileDescriptionData.php`
+- `app/Domains/Files/Data/UploadFileData.php`
+- `app/Domains/Files/Enums/FileOperationStatus.php`
+- `app/Domains/Files/Enums/FileOperationType.php`
+- `app/Domains/Files/Enums/FileStatus.php`
+- `app/Domains/Files/Enums/FileType.php`
+- `app/Domains/Files/Events/FileDeleteCompleted.php`
+- `app/Domains/Files/Events/FileDeleteFailed.php`
+- `app/Domains/Files/Events/FileDeleteStarted.php`
+- `app/Domains/Files/Events/FileOperationEvent.php`
+- `app/Domains/Files/Events/FileUploadCompleted.php`
+- `app/Domains/Files/Events/FileUploadFailed.php`
+- `app/Domains/Files/Events/FileUploadProgress.php`
+- `app/Domains/Files/Events/FileUploadStarted.php`
+- `app/Domains/Files/Http/Controllers/AttachTagsController.php`
+- `app/Domains/Files/Http/Controllers/BulkAttachTagsController.php`
+- `app/Domains/Files/Http/Controllers/BulkChangeFileTagsController.php`
+- `app/Domains/Files/Http/Controllers/BulkDeleteFilesController.php`
+- `app/Domains/Files/Http/Controllers/BulkMoveFilesController.php`
+- `app/Domains/Files/Http/Controllers/CancelFileOperationController.php`
+- `app/Domains/Files/Http/Controllers/CopyFileController.php`
+- `app/Domains/Files/Http/Controllers/CreateDirectoryController.php`
+- `app/Domains/Files/Http/Controllers/CreateTagController.php`
+- `app/Domains/Files/Http/Controllers/DeleteDirectoryController.php`
+- `app/Domains/Files/Http/Controllers/DeleteFileController.php`
+- `app/Domains/Files/Http/Controllers/DeleteTagController.php`
+- `app/Domains/Files/Http/Controllers/DetachTagController.php`
+- `app/Domains/Files/Http/Controllers/DownloadFileController.php`
+- `app/Domains/Files/Http/Controllers/EncryptedCollectionController.php`
+- `app/Domains/Files/Http/Controllers/EncryptedGrantController.php`
+- `app/Domains/Files/Http/Controllers/FileRequestController.php`
+- `app/Domains/Files/Http/Controllers/FileShareController.php`
+- `app/Domains/Files/Http/Controllers/ListDirectoriesController.php`
+- `app/Domains/Files/Http/Controllers/ListFileOperationsController.php`
+- `app/Domains/Files/Http/Controllers/ListFilesController.php`
+- `app/Domains/Files/Http/Controllers/ListTagsController.php`
+- `app/Domains/Files/Http/Controllers/MoveDirectoryController.php`
+- `app/Domains/Files/Http/Controllers/MoveFileController.php`
+- `app/Domains/Files/Http/Controllers/OfflinePinMembersController.php`
+- `app/Domains/Files/Http/Controllers/OfflineRecoveryAnchorController.php`
+- `app/Domains/Files/Http/Controllers/PrepareDownloadController.php`
+- `app/Domains/Files/Http/Controllers/PublicFileRequestController.php`
+- `app/Domains/Files/Http/Controllers/PublicFileShareController.php`
+- `app/Domains/Files/Http/Controllers/PurgeDirectoryController.php`
+- `app/Domains/Files/Http/Controllers/PurgeFileController.php`
+- `app/Domains/Files/Http/Controllers/RenameDirectoryController.php`
+- `app/Domains/Files/Http/Controllers/RenameFileController.php`
+- `app/Domains/Files/Http/Controllers/RestoreDirectoryController.php`
+- `app/Domains/Files/Http/Controllers/RestoreFileController.php`
+- `app/Domains/Files/Http/Controllers/RetryFileOperationController.php`
+- `app/Domains/Files/Http/Controllers/SaveSharedFileController.php`
+- `app/Domains/Files/Http/Controllers/SavedFileSearchController.php`
+- `app/Domains/Files/Http/Controllers/SetDirectoryTagsController.php`
+- `app/Domains/Files/Http/Controllers/StreamDownloadFileController.php`
+- `app/Domains/Files/Http/Controllers/TextToSpeechController.php`
+- `app/Domains/Files/Http/Controllers/TusUploadController.php`
+- `app/Domains/Files/Http/Controllers/UpdateFileDescriptionController.php`
+- `app/Domains/Files/Http/Controllers/UpdateProtectedMetadataController.php`
+- `app/Domains/Files/Http/Controllers/UpdateTagController.php`
+- `app/Domains/Files/Http/Controllers/UploadFileController.php`
+- `app/Domains/Files/Http/Controllers/UploadProtectedGrantCopyController.php`
+- `app/Domains/Files/Http/Controllers/WorkspaceController.php`
+- `app/Domains/Files/Http/Requests/BulkAttachTagsRequest.php`
+- `app/Domains/Files/Http/Requests/BulkChangeFileTagsRequest.php`
+- `app/Domains/Files/Http/Requests/CopyFileRequest.php`
+- `app/Domains/Files/Http/Requests/CreateEncryptedGrantRequest.php`
+- `app/Domains/Files/Http/Requests/EncryptedCollectionRequest.php`
+- `app/Domains/Files/Http/Requests/EncryptedGrantProofRequest.php`
+- `app/Domains/Files/Http/Requests/GenerateSpeechRequest.php`
+- `app/Domains/Files/Http/Requests/ListFilesRequest.php`
+- `app/Domains/Files/Http/Requests/RegisterProtectedTusUploadRequest.php`
+- `app/Domains/Files/Http/Requests/SaveFileRequest.php`
+- `app/Domains/Files/Http/Requests/SaveFileSearchRequest.php`
+- `app/Domains/Files/Http/Requests/SaveFileShareRequest.php`
+- `app/Domains/Files/Http/Requests/SaveSharedFileRequest.php`
+- `app/Domains/Files/Http/Requests/SaveTagRequest.php`
+- `app/Domains/Files/Http/Requests/SetDirectoryTagsRequest.php`
+- `app/Domains/Files/Http/Requests/StoreFileRequest.php`
+- `app/Domains/Files/Http/Requests/SubmitFileRequestRequest.php`
+- `app/Domains/Files/Http/Requests/TusUploadRequest.php`
+- `app/Domains/Files/Http/Requests/UpdateFileDescriptionRequest.php`
+- `app/Domains/Files/Http/Requests/UpdateProtectedMetadataRequest.php`
+- `app/Domains/Files/Http/Requests/WorkspaceRequest.php`
+- `app/Domains/Files/Models/Directory.php`
+- `app/Domains/Files/Models/File.php`
+- `app/Domains/Files/Models/FileOperation.php`
+- `app/Domains/Files/Models/ResumableUpload.php`
+- `app/Domains/Files/Models/Tag.php`
+- `app/Domains/Files/Models/TagAlias.php`
+- `app/Domains/Files/Policies/DirectoryPolicy.php`
+- `app/Domains/Files/Policies/FileOperationPolicy.php`
+- `app/Domains/Files/Policies/FilePolicy.php`
+- `app/Domains/Files/Policies/TagPolicy.php`
+- `app/Domains/Files/Rules/SavedFileConditions.php`
+- `app/Domains/Files/Services/DirectoryPathService.php`
+- `app/Domains/Files/Services/EncryptedFileFormat.php`
+- `app/Domains/Files/Services/EncryptedGrantEnvelope.php`
+- `app/Domains/Files/Services/EncryptedGrantTransactions.php`
+- `app/Domains/Files/Services/PipelinedUploadSpool.php`
+- `app/Domains/Files/Services/ResumableForwardCapacity.php`
+- `app/Domains/Files/Services/ResumablePartLedger.php`
+- `app/Domains/Files/Services/TusTransferPresentation.php`
+- `app/Domains/Identity/Actions/AuthenticateWithGoogle.php`
+- `app/Domains/Identity/Actions/CreateNewUser.php`
+- `app/Domains/Identity/Actions/DeleteUserProfile.php`
+- `app/Domains/Identity/Actions/MakeSuperAdmin.php`
+- `app/Domains/Identity/Actions/ManageSharingContacts.php`
+- `app/Domains/Identity/Actions/ManageSharingDevices.php`
+- `app/Domains/Identity/Actions/ManageUsers.php`
+- `app/Domains/Identity/Actions/ResetUserPassword.php`
+- `app/Domains/Identity/Actions/UpdateUserLocale.php`
+- `app/Domains/Identity/Actions/UpdateUserPassword.php`
+- `app/Domains/Identity/Actions/UpdateUserProfile.php`
+- `app/Domains/Identity/Concerns/PasswordValidationRules.php`
+- `app/Domains/Identity/Concerns/ProfileValidationRules.php`
+- `app/Domains/Identity/Data/GoogleIdentityData.php`
+- `app/Domains/Identity/Data/LocaleData.php`
+- `app/Domains/Identity/Data/ManageUserData.php`
+- `app/Domains/Identity/Data/PersonalTelegramQuotaData.php`
+- `app/Domains/Identity/Data/SharingContactCardData.php`
+- `app/Domains/Identity/Data/SharingContactStatusData.php`
+- `app/Domains/Identity/Data/SharingDeviceEnrollmentData.php`
+- `app/Domains/Identity/Data/SharingDeviceProofData.php`
+- `app/Domains/Identity/Data/UpdateProfileData.php`
+- `app/Domains/Identity/Data/UpdateUserPasswordData.php`
+- `app/Domains/Identity/Http/Controllers/GoogleAuthenticationController.php`
+- `app/Domains/Identity/Http/Controllers/Settings/MailSettingsController.php`
+- `app/Domains/Identity/Http/Controllers/Settings/ProfileController.php`
+- `app/Domains/Identity/Http/Controllers/Settings/SecurityController.php`
+- `app/Domains/Identity/Http/Controllers/Settings/SharingContactController.php`
+- `app/Domains/Identity/Http/Controllers/Settings/SharingDeviceController.php`
+- `app/Domains/Identity/Http/Controllers/Settings/UserManagementController.php`
+- `app/Domains/Identity/Http/Controllers/UpdateLocaleController.php`
+- `app/Domains/Identity/Http/Requests/Settings/ManageUserRequest.php`
+- `app/Domains/Identity/Http/Requests/Settings/PasswordUpdateRequest.php`
+- `app/Domains/Identity/Http/Requests/Settings/ProfileDeleteRequest.php`
+- `app/Domains/Identity/Http/Requests/Settings/ProfileUpdateRequest.php`
+- `app/Domains/Identity/Http/Requests/Settings/SharingContactCardRequest.php`
+- `app/Domains/Identity/Http/Requests/Settings/SharingContactStatusRequest.php`
+- `app/Domains/Identity/Http/Requests/Settings/SharingDeviceEnrollmentRequest.php`
+- `app/Domains/Identity/Http/Requests/Settings/SharingDeviceProofRequest.php`
+- `app/Domains/Identity/Http/Requests/Settings/TwoFactorAuthenticationRequest.php`
+- `app/Domains/Identity/Http/Requests/Settings/UpdatePersonalTelegramQuotaRequest.php`
+- `app/Domains/Identity/Http/Requests/UpdateLocaleRequest.php`
+- `app/Domains/Identity/Http/Responses/LoginResponse.php`
+- `app/Domains/Identity/Http/Responses/PasskeyLoginResponse.php`
+- `app/Domains/Identity/Http/Responses/RegisterResponse.php`
+- `app/Domains/Identity/Http/Responses/TwoFactorLoginResponse.php`
+- `app/Domains/Identity/Http/Responses/VerifyEmailResponse.php`
+- `app/Domains/Identity/Models/MailSetting.php`
+- `app/Domains/Identity/Models/User.php`
+- `app/Domains/Identity/Services/AuthenticationMail.php`
+- `app/Domains/Identity/Services/OfflineScope.php`
+- `app/Domains/Media/Actions/ListOfflineMediaMembers.php`
+- `app/Domains/Media/Actions/ListeningStatistics.php`
+- `app/Domains/Media/Actions/ManageMediaLibrary.php`
+- `app/Domains/Media/Actions/ManageMediaTags.php`
+- `app/Domains/Media/Actions/ManageSharedPlaylists.php`
+- `app/Domains/Media/Actions/PlaySharedTrack.php`
+- `app/Domains/Media/Actions/PrepareSharedPlaylistCover.php`
+- `app/Domains/Media/Actions/RecordMediaPlayback.php`
+- `app/Domains/Media/Actions/SharedPlaylistTracks.php`
+- `app/Domains/Media/Actions/SyncChatMusic.php`
+- `app/Domains/Media/Actions/UpdateChatTrackPreference.php`
+- `app/Domains/Media/Data/SetMediaTagsData.php`
+- `app/Domains/Media/Data/SharedChatCopySource.php`
+- `app/Domains/Media/Data/SharedPlaylistData.php`
+- `app/Domains/Media/Data/UpdateMediaLibraryData.php`
+- `app/Domains/Media/Http/Controllers/ChatMusicDiscoveryController.php`
+- `app/Domains/Media/Http/Controllers/ChatMusicPlaylistController.php`
+- `app/Domains/Media/Http/Controllers/GuestSharedPlaylistController.php`
+- `app/Domains/Media/Http/Controllers/ListeningDashboardController.php`
+- `app/Domains/Media/Http/Controllers/MediaLibraryController.php`
+- `app/Domains/Media/Http/Controllers/SetMediaTagsController.php`
+- `app/Domains/Media/Http/Controllers/SharedPlaylistController.php`
+- `app/Domains/Media/Http/Controllers/SharedPlaylistCoverController.php`
+- `app/Domains/Media/Http/Controllers/SharedPlaylistPlaybackController.php`
+- `app/Domains/Media/Http/Requests/RecordChatPlaybackRequest.php`
+- `app/Domains/Media/Http/Requests/SetMediaTagsRequest.php`
+- `app/Domains/Media/Http/Requests/SharedPlaylistRequest.php`
+- `app/Domains/Media/Http/Requests/UpdateChatTrackPreferenceRequest.php`
+- `app/Domains/Media/Http/Requests/UpdateMediaLibraryRequest.php`
+- `app/Domains/Telegram/Actions/AuthenticateRoxiTelegramAccount.php`
+- `app/Domains/Telegram/Actions/AuthorizeMusicDiscovery.php`
+- `app/Domains/Telegram/Actions/CheckConnectionQuota.php`
+- `app/Domains/Telegram/Actions/ConfigureConnectionEncryption.php`
+- `app/Domains/Telegram/Actions/ConfirmRoxiProvisioning.php`
+- `app/Domains/Telegram/Actions/CreateBotConnection.php`
+- `app/Domains/Telegram/Actions/DiscoverMusicChats.php`
+- `app/Domains/Telegram/Actions/DownloadSharedChatTrack.php`
+- `app/Domains/Telegram/Actions/EnsureRoxiAccount.php`
+- `app/Domains/Telegram/Actions/ListStorageConnectionOptions.php`
+- `app/Domains/Telegram/Actions/ManagePersonalTelegramConnection.php`
+- `app/Domains/Telegram/Actions/ManageTelegramConnection.php`
+- `app/Domains/Telegram/Actions/ManageTelegramProxies.php`
+- `app/Domains/Telegram/Actions/PollBotUpdates.php`
+- `app/Domains/Telegram/Actions/ProbeTelegramProxy.php`
+- `app/Domains/Telegram/Actions/ProcessPersonalTelegramLogin.php`
+- `app/Domains/Telegram/Actions/ReceiveTelegramImport.php`
+- `app/Domains/Telegram/Actions/ReconcileConnection.php`
+- `app/Domains/Telegram/Actions/RegenerateProvisioningCode.php`
+- `app/Domains/Telegram/Actions/RevokePersonalTelegramConnection.php`
+- `app/Domains/Telegram/Actions/SendTelegramUploadStream.php`
+- `app/Domains/Telegram/Actions/SetupRoxiStorageChat.php`
+- `app/Domains/Telegram/Actions/StartInviteConnection.php`
+- `app/Domains/Telegram/Actions/StartRoxiProvisioning.php`
+- `app/Domains/Telegram/Actions/StartTelegramWorker.php`
+- `app/Domains/Telegram/Actions/StreamTelegramFileDownload.php`
+- `app/Domains/Telegram/Actions/TransferChatMusic.php`
+- `app/Domains/Telegram/Actions/UpdateBotCredentials.php`
+- `app/Domains/Telegram/Actions/UpdateRoxiSharing.php`
+- `app/Domains/Telegram/Actions/UpdateTelegramImportDetails.php`
+- `app/Domains/Telegram/Actions/UpdateTelegramWorkerSettings.php`
+- `app/Domains/Telegram/Actions/VerifyTelegramConnection.php`
+- `app/Domains/Telegram/Contracts/PeerResolutionFailed.php`
+- `app/Domains/Telegram/Contracts/PersonalTelegramSessionClient.php`
+- `app/Domains/Telegram/Contracts/RoxiLoginSessionClient.php`
+- `app/Domains/Telegram/Contracts/TelegramDownloadStreamDriver.php`
+- `app/Domains/Telegram/Contracts/TelegramDownloadStreamTransport.php`
+- `app/Domains/Telegram/Contracts/TelegramPeerClient.php`
+- `app/Domains/Telegram/Contracts/TelegramStorageDriver.php`
+- `app/Domains/Telegram/Contracts/TelegramUploadStreamTransport.php`
+- `app/Domains/Telegram/Contracts/TelegramWorkerLauncher.php`
+- `app/Domains/Telegram/Data/CompleteRoxiLoginCodeData.php`
+- `app/Domains/Telegram/Data/CompleteRoxiLoginPasswordData.php`
+- `app/Domains/Telegram/Data/ConfigureConnectionEncryptionData.php`
+- `app/Domains/Telegram/Data/ConfirmRoxiProvisioningData.php`
+- `app/Domains/Telegram/Data/ConnectionVerification.php`
+- `app/Domains/Telegram/Data/CreateBotConnectionData.php`
+- `app/Domains/Telegram/Data/ManageTelegramProxyData.php`
+- `app/Domains/Telegram/Data/PersonalTelegramConnectionData.php`
+- `app/Domains/Telegram/Data/PersonalTelegramLoginCodeData.php`
+- `app/Domains/Telegram/Data/PersonalTelegramLoginPasswordData.php`
+- `app/Domains/Telegram/Data/PersonalTelegramReconnectData.php`
+- `app/Domains/Telegram/Data/PersonalTelegramUploadData.php`
+- `app/Domains/Telegram/Data/ResolvedPeer.php`
+- `app/Domains/Telegram/Data/RetryDecision.php`
+- `app/Domains/Telegram/Data/SendTelegramUploadStreamData.php`
+- `app/Domains/Telegram/Data/SetupRoxiStorageChatData.php`
+- `app/Domains/Telegram/Data/StartInviteConnectionData.php`
+- `app/Domains/Telegram/Data/StartRoxiLoginData.php`
+- `app/Domains/Telegram/Data/StartRoxiProvisioningData.php`
+- `app/Domains/Telegram/Data/StreamTelegramFileDownloadData.php`
+- `app/Domains/Telegram/Data/TelegramUploadResult.php`
+- `app/Domains/Telegram/Data/UpdateTelegramConnectionData.php`
+- `app/Domains/Telegram/Data/UpdateTelegramWorkerSettingsData.php`
+- `app/Domains/Telegram/Drivers/BotTelegramStorageDriver.php`
+- `app/Domains/Telegram/Drivers/FakeTelegramPeerClient.php`
+- `app/Domains/Telegram/Drivers/FakeTelegramStorageDriver.php`
+- `app/Domains/Telegram/Drivers/PersonalTelegramNotAvailable.php`
+- `app/Domains/Telegram/Drivers/PersonalTelegramStorageDriver.php`
+- `app/Domains/Telegram/Drivers/RoxiTelegramStorageDriver.php`
+- `app/Domains/Telegram/Enums/ChatType.php`
+- `app/Domains/Telegram/Enums/ConnectionAttemptResult.php`
+- `app/Domains/Telegram/Enums/ConnectionAttemptType.php`
+- `app/Domains/Telegram/Enums/PersonalTelegramLoginOutcome.php`
+- `app/Domains/Telegram/Enums/RoxiLoginStep.php`
+- `app/Domains/Telegram/Enums/TelegramAccountStatus.php`
+- `app/Domains/Telegram/Enums/TelegramConnectionStatus.php`
+- `app/Domains/Telegram/Enums/TelegramMethod.php`
+- `app/Domains/Telegram/Enums/WorkerStartOutcome.php`
+- `app/Domains/Telegram/Events/RoxiChatDetected.php`
+- `app/Domains/Telegram/Events/RoxiConnectionConnected.php`
+- `app/Domains/Telegram/Events/RoxiConnectionFailed.php`
+- `app/Domains/Telegram/Events/RoxiProvisioningStarted.php`
+- `app/Domains/Telegram/Events/TelegramAccountStatusChanged.php`
+- `app/Domains/Telegram/Events/TelegramConnectionCreated.php`
+- `app/Domains/Telegram/Events/TelegramConnectionStatusChanged.php`
+- `app/Domains/Telegram/Http/Controllers/AdminTelegramConnectionController.php`
+- `app/Domains/Telegram/Http/Controllers/ConfigureConnectionEncryptionController.php`
+- `app/Domains/Telegram/Http/Controllers/ConfirmRoxiProvisioningController.php`
+- `app/Domains/Telegram/Http/Controllers/CreateBotConnectionController.php`
+- `app/Domains/Telegram/Http/Controllers/CreatePersonalTelegramConnectionController.php`
+- `app/Domains/Telegram/Http/Controllers/DeleteTelegramConnectionController.php`
+- `app/Domains/Telegram/Http/Controllers/PollPersonalTelegramLoginController.php`
+- `app/Domains/Telegram/Http/Controllers/ReconnectPersonalTelegramConnectionController.php`
+- `app/Domains/Telegram/Http/Controllers/RegenerateProvisioningCodeController.php`
+- `app/Domains/Telegram/Http/Controllers/RoxiLoginController.php`
+- `app/Domains/Telegram/Http/Controllers/SetupRoxiStorageChatController.php`
+- `app/Domains/Telegram/Http/Controllers/StartInviteConnectionController.php`
+- `app/Domains/Telegram/Http/Controllers/StartRoxiProvisioningController.php`
+- `app/Domains/Telegram/Http/Controllers/StartTelegramWorkerController.php`
+- `app/Domains/Telegram/Http/Controllers/SubmitPersonalTelegramLoginCodeController.php`
+- `app/Domains/Telegram/Http/Controllers/SubmitPersonalTelegramLoginPasswordController.php`
+- `app/Domains/Telegram/Http/Controllers/TelegramConnectionsPageController.php`
+- `app/Domains/Telegram/Http/Controllers/TelegramProxyController.php`
+- `app/Domains/Telegram/Http/Controllers/TelegramSettingsController.php`
+- `app/Domains/Telegram/Http/Controllers/TelegramWorkerStatusController.php`
+- `app/Domains/Telegram/Http/Controllers/UpdateBotCredentialsController.php`
+- `app/Domains/Telegram/Http/Controllers/UpdateRoxiSharingController.php`
+- `app/Domains/Telegram/Http/Controllers/UpdateTelegramConnectionController.php`
+- `app/Domains/Telegram/Http/Controllers/UpdateTelegramWorkerSettingsController.php`
+- `app/Domains/Telegram/Http/Controllers/VerifyTelegramConnectionController.php`
+- `app/Domains/Telegram/Http/Requests/AdminUpdateTelegramConnectionRequest.php`
+- `app/Domains/Telegram/Http/Requests/CompleteRoxiLoginCodeRequest.php`
+- `app/Domains/Telegram/Http/Requests/CompleteRoxiLoginPasswordRequest.php`
+- `app/Domains/Telegram/Http/Requests/ConfigureConnectionEncryptionRequest.php`
+- `app/Domains/Telegram/Http/Requests/ConfirmRoxiProvisioningRequest.php`
+- `app/Domains/Telegram/Http/Requests/CreateBotConnectionRequest.php`
+- `app/Domains/Telegram/Http/Requests/ManageTelegramProxyRequest.php`
+- `app/Domains/Telegram/Http/Requests/PersonalTelegramReconnectRequest.php`
+- `app/Domains/Telegram/Http/Requests/SetupRoxiStorageChatRequest.php`
+- `app/Domains/Telegram/Http/Requests/StartInviteConnectionRequest.php`
+- `app/Domains/Telegram/Http/Requests/StartPersonalTelegramConnectionRequest.php`
+- `app/Domains/Telegram/Http/Requests/StartRoxiLoginRequest.php`
+- `app/Domains/Telegram/Http/Requests/StartRoxiProvisioningRequest.php`
+- `app/Domains/Telegram/Http/Requests/SubmitPersonalTelegramLoginCodeRequest.php`
+- `app/Domains/Telegram/Http/Requests/SubmitPersonalTelegramLoginPasswordRequest.php`
+- `app/Domains/Telegram/Http/Requests/UpdateBotCredentialsRequest.php`
+- `app/Domains/Telegram/Http/Requests/UpdateTelegramConnectionRequest.php`
+- `app/Domains/Telegram/Http/Requests/UpdateTelegramWorkerSettingsRequest.php`
+- `app/Domains/Telegram/Jobs/DeliverRoxiConfirmationCode.php`
+- `app/Domains/Telegram/Jobs/ProcessPersonalTelegramLoginJob.php`
+- `app/Domains/Telegram/Jobs/ProvisionInviteConnection.php`
+- `app/Domains/Telegram/Jobs/ReconcileTelegramStorage.php`
+- `app/Domains/Telegram/Jobs/RetractInviteCode.php`
+- `app/Domains/Telegram/Jobs/RevokePersonalTelegramConnectionJob.php`
+- `app/Domains/Telegram/Jobs/RunRoxiStorageChatSetup.php`
+- `app/Domains/Telegram/Jobs/TelegramOperationJob.php`
+- `app/Domains/Telegram/Jobs/VerifyTelegramConnectionJob.php`
+- `app/Domains/Telegram/Models/TelegramAccount.php`
+- `app/Domains/Telegram/Models/TelegramConnection.php`
+- `app/Domains/Telegram/Models/TelegramConnectionAttempt.php`
+- `app/Domains/Telegram/Models/TelegramImportRequest.php`
+- `app/Domains/Telegram/Models/TelegramProxy.php`
+- `app/Domains/Telegram/Models/TelegramWorkerSettings.php`
+- `app/Domains/Telegram/Models/TelegramWorkerStatus.php`
+- `app/Domains/Telegram/Policies/TelegramAccountPolicy.php`
+- `app/Domains/Telegram/Policies/TelegramConnectionPolicy.php`
+- `app/Domains/Telegram/Runtime/BotApiException.php`
+- `app/Domains/Telegram/Runtime/ConsoleTelegramWorkerLauncher.php`
+- `app/Domains/Telegram/Runtime/DirtyPersonalIpcRecovery.php`
+- `app/Domains/Telegram/Runtime/ErrorClassifier.php`
+- `app/Domains/Telegram/Runtime/MadelineProtoFactory.php`
+- `app/Domains/Telegram/Runtime/MadelineProtoIpcTransfer.php`
+- `app/Domains/Telegram/Runtime/MadelineProtoPartTransport.php`
+- `app/Domains/Telegram/Runtime/MadelineProtoPeerClient.php`
+- `app/Domains/Telegram/Runtime/MadelineProtoPersonalTelegramSessionClient.php`
+- `app/Domains/Telegram/Runtime/MadelineProtoRoxiLoginSessionClient.php`
+- `app/Domains/Telegram/Runtime/MadelineProtoTransferDeadline.php`
+- `app/Domains/Telegram/Runtime/MusicDialogList.php`
+- `app/Domains/Telegram/Runtime/MusicDiscoveryCapability.php`
+- `app/Domains/Telegram/Runtime/MusicDiscoveryRequestHandler.php`
+- `app/Domains/Telegram/Runtime/MusicMessageReader.php`
+- `app/Domains/Telegram/Runtime/NativeIpcRecoveryRequired.php`
+- `app/Domains/Telegram/Runtime/OperationLease.php`
+- `app/Domains/Telegram/Runtime/PartTiming.php`
+- `app/Domains/Telegram/Runtime/PersonalSessionActivity.php`
+- `app/Domains/Telegram/Runtime/PersonalSessionBusy.php`
+- `app/Domains/Telegram/Runtime/PersonalSessionFence.php`
+- `app/Domains/Telegram/Runtime/PersonalTelegramLoginException.php`
+- `app/Domains/Telegram/Runtime/PersonalTelegramMessageLookup.php`
+- `app/Domains/Telegram/Runtime/PersonalTelegramRuntimeManager.php`
+- `app/Domains/Telegram/Runtime/PersonalTelegramSessionUnavailable.php`
+- `app/Domains/Telegram/Runtime/PersonalTelegramStorageUnavailable.php`
+- `app/Domains/Telegram/Runtime/RoxiEventHandler.php`
+- `app/Domains/Telegram/Runtime/RoxiLoginException.php`
+- `app/Domains/Telegram/Runtime/RoxiRuntime.php`
+- `app/Domains/Telegram/Runtime/RuntimeNotAvailable.php`
+- `app/Domains/Telegram/Runtime/TelegramDownloadStreamRequestHandler.php`
+- `app/Domains/Telegram/Runtime/TelegramDownloadStreamToken.php`
+- `app/Domains/Telegram/Runtime/TelegramErrors.php`
+- `app/Domains/Telegram/Runtime/TelegramOperationProcessor.php`
+- `app/Domains/Telegram/Runtime/TelegramQueueConsumer.php`
+- `app/Domains/Telegram/Runtime/TelegramUploadContent.php`
+- `app/Domains/Telegram/Runtime/TelegramUploadStreamBridge.php`
+- `app/Domains/Telegram/Runtime/TelegramUploadStreamException.php`
+- `app/Domains/Telegram/Runtime/TelegramUploadStreamRequestHandler.php`
+- `app/Domains/Telegram/Runtime/TelegramUploadStreamServer.php`
+- `app/Domains/Telegram/Runtime/TelegramUploadStreamSession.php`
+- `app/Domains/Telegram/Runtime/TelegramUploadStreamToken.php`
+- `app/Domains/Telegram/Runtime/TelegramWorkerStreamRequestHandler.php`
+- `app/Domains/Telegram/Runtime/TrackedPersonalMusicStream.php`
+- `app/Domains/Telegram/Runtime/WorkerHealth.php`
+- `app/Domains/Telegram/Runtime/WorkerHeartbeat.php`
+- `app/Domains/Telegram/Runtime/WorkerLock.php`
+- `app/Domains/Telegram/Services/AmpTelegramHttpHandler.php`
+- `app/Domains/Telegram/Services/BotProvisioningService.php`
+- `app/Domains/Telegram/Services/CreateRoxiStorageChat.php`
+- `app/Domains/Telegram/Services/DiscoverRoxiStorageChats.php`
+- `app/Domains/Telegram/Services/HttpProxySocketConnector.php`
+- `app/Domains/Telegram/Services/MtprotoProbePacket.php`
+- `app/Domains/Telegram/Services/PlainSocketConnector.php`
+- `app/Domains/Telegram/Services/ProxyHostNetworkDiagnostics.php`
+- `app/Domains/Telegram/Services/RoxiProvisioningService.php`
+- `app/Domains/Telegram/Services/SyncTelegramMetadata.php`
+- `app/Domains/Telegram/Services/TelegramBotApi.php`
+- `app/Domains/Telegram/Services/TelegramMetadataProjection.php`
+- `app/Domains/Telegram/Services/TelegramProxyProbeHistory.php`
+- `app/Domains/Telegram/Services/TelegramProxyProbeTransport.php`
+- `app/Domains/Telegram/Services/TelegramProxyResolver.php`
+- `app/Domains/Telegram/Services/TelegramTempStorage.php`
+- `app/Domains/Telegram/Services/VerifyRoxiStorageChat.php`
+- `app/Domains/Telegram/Services/WorkerTelegramDownloadStreamTransport.php`
+- `app/Domains/Telegram/Services/WorkerTelegramUploadStreamTransport.php`
+- `app/Domains/Telegram/StorageManager.php`
+
+## Frontend pages (35)
+
+- `resources/js/pages/Dashboard.vue`
+- `resources/js/pages/Documentation.vue`
+- `resources/js/pages/Welcome.vue`
+- `resources/js/pages/auth/ConfirmPassword.vue`
+- `resources/js/pages/auth/ForgotPassword.vue`
+- `resources/js/pages/auth/Login.vue`
+- `resources/js/pages/auth/Register.vue`
+- `resources/js/pages/auth/ResetPassword.vue`
+- `resources/js/pages/auth/TwoFactorChallenge.vue`
+- `resources/js/pages/auth/VerifyEmail.vue`
+- `resources/js/pages/file-requests/Index.vue`
+- `resources/js/pages/files/EntryMenu.vue`
+- `resources/js/pages/files/Index.vue`
+- `resources/js/pages/media/Index.vue`
+- `resources/js/pages/settings/Appearance.vue`
+- `resources/js/pages/settings/Connections.vue`
+- `resources/js/pages/settings/EncryptedCollectionsCandidate.vue`
+- `resources/js/pages/settings/EncryptedGrantCandidate.vue`
+- `resources/js/pages/settings/EncryptedSharingDemo.vue`
+- `resources/js/pages/settings/Mail.vue`
+- `resources/js/pages/settings/OfflineStorage.vue`
+- `resources/js/pages/settings/Profile.vue`
+- `resources/js/pages/settings/Proxies.vue`
+- `resources/js/pages/settings/Security.vue`
+- `resources/js/pages/settings/SharingDevices.vue`
+- `resources/js/pages/settings/Telegram.vue`
+- `resources/js/pages/settings/TrustedRecipients.vue`
+- `resources/js/pages/settings/Users.vue`
+- `resources/js/pages/shared-playlists/Index.vue`
+- `resources/js/pages/shared-playlists/Show.vue`
+- `resources/js/pages/shares/Index.vue`
+- `resources/js/pages/tags/Index.vue`
+- `resources/js/pages/telegram/Connections.vue`
+- `resources/js/pages/workspaces/Index.vue`
+- `resources/js/pages/workspaces/Show.vue`
+
+## Frontend components (183)
+
+- `resources/js/components/AlertError.vue`
+- `resources/js/components/AppContent.vue`
+- `resources/js/components/AppHeader.vue`
+- `resources/js/components/AppLogo.vue`
+- `resources/js/components/AppLogoIcon.vue`
+- `resources/js/components/AppShell.vue`
+- `resources/js/components/AppSidebar.vue`
+- `resources/js/components/AppSidebarHeader.vue`
+- `resources/js/components/AppearanceTabs.vue`
+- `resources/js/components/Breadcrumbs.vue`
+- `resources/js/components/BrowserDownloads.vue`
+- `resources/js/components/CardInfoPopover.vue`
+- `resources/js/components/ChatMusicDiscovery.vue`
+- `resources/js/components/ChatMusicPlaylist.vue`
+- `resources/js/components/ConnectionVault.vue`
+- `resources/js/components/DeleteUser.vue`
+- `resources/js/components/FileConditionBuilder.vue`
+- `resources/js/components/FileConditionRule.vue`
+- `resources/js/components/FileShareDialog.vue`
+- `resources/js/components/Heading.vue`
+- `resources/js/components/InputError.vue`
+- `resources/js/components/LanguageSelector.vue`
+- `resources/js/components/ManagePasskeys.vue`
+- `resources/js/components/ManageTwoFactor.vue`
+- `resources/js/components/MediaControls.vue`
+- `resources/js/components/MediaCover.vue`
+- `resources/js/components/MediaDiscovery.vue`
+- `resources/js/components/MediaDownloadProgress.vue`
+- `resources/js/components/MediaExportDialog.vue`
+- `resources/js/components/MediaPagination.vue`
+- `resources/js/components/MediaPlayback.vue`
+- `resources/js/components/MediaSmartPlaylistForm.vue`
+- `resources/js/components/MediaTagEditor.vue`
+- `resources/js/components/MediaThemePicker.vue`
+- `resources/js/components/MediaTrackDetails.vue`
+- `resources/js/components/MediaTrackPreferences.vue`
+- `resources/js/components/MediaViewer.vue`
+- `resources/js/components/NavFooter.vue`
+- `resources/js/components/NavMain.vue`
+- `resources/js/components/NavUser.vue`
+- `resources/js/components/OfflineEncryptedCopy.vue`
+- `resources/js/components/OfflineMediaLibrary.vue`
+- `resources/js/components/OfflinePinButton.vue`
+- `resources/js/components/OfflinePinManager.vue`
+- `resources/js/components/PasskeyItem.vue`
+- `resources/js/components/PasskeyRegister.vue`
+- `resources/js/components/PasskeyVerify.vue`
+- `resources/js/components/PasswordInput.vue`
+- `resources/js/components/PlaceholderPattern.vue`
+- `resources/js/components/RoxiSystemConnection.vue`
+- `resources/js/components/SaveSharedFileDialog.vue`
+- `resources/js/components/SavedFileViews.vue`
+- `resources/js/components/SharedPlaylistSettings.vue`
+- `resources/js/components/TelegramAccounts.vue`
+- `resources/js/components/TextLink.vue`
+- `resources/js/components/TusTransferManager.vue`
+- `resources/js/components/TwoFactorRecoveryCodes.vue`
+- `resources/js/components/TwoFactorSetupModal.vue`
+- `resources/js/components/UserInfo.vue`
+- `resources/js/components/UserMenuContent.vue`
+- `resources/js/components/WorkspaceSettingsDialog.vue`
+- `resources/js/components/ui/alert/Alert.vue`
+- `resources/js/components/ui/alert/AlertDescription.vue`
+- `resources/js/components/ui/alert/AlertTitle.vue`
+- `resources/js/components/ui/avatar/Avatar.vue`
+- `resources/js/components/ui/avatar/AvatarFallback.vue`
+- `resources/js/components/ui/avatar/AvatarImage.vue`
+- `resources/js/components/ui/badge/Badge.vue`
+- `resources/js/components/ui/breadcrumb/Breadcrumb.vue`
+- `resources/js/components/ui/breadcrumb/BreadcrumbEllipsis.vue`
+- `resources/js/components/ui/breadcrumb/BreadcrumbItem.vue`
+- `resources/js/components/ui/breadcrumb/BreadcrumbLink.vue`
+- `resources/js/components/ui/breadcrumb/BreadcrumbList.vue`
+- `resources/js/components/ui/breadcrumb/BreadcrumbPage.vue`
+- `resources/js/components/ui/breadcrumb/BreadcrumbSeparator.vue`
+- `resources/js/components/ui/button/Button.vue`
+- `resources/js/components/ui/card/Card.vue`
+- `resources/js/components/ui/card/CardAction.vue`
+- `resources/js/components/ui/card/CardContent.vue`
+- `resources/js/components/ui/card/CardDescription.vue`
+- `resources/js/components/ui/card/CardFooter.vue`
+- `resources/js/components/ui/card/CardHeader.vue`
+- `resources/js/components/ui/card/CardTitle.vue`
+- `resources/js/components/ui/checkbox/Checkbox.vue`
+- `resources/js/components/ui/collapsible/Collapsible.vue`
+- `resources/js/components/ui/collapsible/CollapsibleContent.vue`
+- `resources/js/components/ui/collapsible/CollapsibleTrigger.vue`
+- `resources/js/components/ui/dialog/Dialog.vue`
+- `resources/js/components/ui/dialog/DialogClose.vue`
+- `resources/js/components/ui/dialog/DialogContent.vue`
+- `resources/js/components/ui/dialog/DialogDescription.vue`
+- `resources/js/components/ui/dialog/DialogFooter.vue`
+- `resources/js/components/ui/dialog/DialogHeader.vue`
+- `resources/js/components/ui/dialog/DialogOverlay.vue`
+- `resources/js/components/ui/dialog/DialogScrollContent.vue`
+- `resources/js/components/ui/dialog/DialogTitle.vue`
+- `resources/js/components/ui/dialog/DialogTrigger.vue`
+- `resources/js/components/ui/dropdown-menu/DropdownMenu.vue`
+- `resources/js/components/ui/dropdown-menu/DropdownMenuCheckboxItem.vue`
+- `resources/js/components/ui/dropdown-menu/DropdownMenuContent.vue`
+- `resources/js/components/ui/dropdown-menu/DropdownMenuGroup.vue`
+- `resources/js/components/ui/dropdown-menu/DropdownMenuItem.vue`
+- `resources/js/components/ui/dropdown-menu/DropdownMenuLabel.vue`
+- `resources/js/components/ui/dropdown-menu/DropdownMenuRadioGroup.vue`
+- `resources/js/components/ui/dropdown-menu/DropdownMenuRadioItem.vue`
+- `resources/js/components/ui/dropdown-menu/DropdownMenuSeparator.vue`
+- `resources/js/components/ui/dropdown-menu/DropdownMenuShortcut.vue`
+- `resources/js/components/ui/dropdown-menu/DropdownMenuSub.vue`
+- `resources/js/components/ui/dropdown-menu/DropdownMenuSubContent.vue`
+- `resources/js/components/ui/dropdown-menu/DropdownMenuSubTrigger.vue`
+- `resources/js/components/ui/dropdown-menu/DropdownMenuTrigger.vue`
+- `resources/js/components/ui/input/Input.vue`
+- `resources/js/components/ui/input-otp/InputOTP.vue`
+- `resources/js/components/ui/input-otp/InputOTPGroup.vue`
+- `resources/js/components/ui/input-otp/InputOTPSeparator.vue`
+- `resources/js/components/ui/input-otp/InputOTPSlot.vue`
+- `resources/js/components/ui/label/Label.vue`
+- `resources/js/components/ui/navigation-menu/NavigationMenu.vue`
+- `resources/js/components/ui/navigation-menu/NavigationMenuContent.vue`
+- `resources/js/components/ui/navigation-menu/NavigationMenuIndicator.vue`
+- `resources/js/components/ui/navigation-menu/NavigationMenuItem.vue`
+- `resources/js/components/ui/navigation-menu/NavigationMenuLink.vue`
+- `resources/js/components/ui/navigation-menu/NavigationMenuList.vue`
+- `resources/js/components/ui/navigation-menu/NavigationMenuTrigger.vue`
+- `resources/js/components/ui/navigation-menu/NavigationMenuViewport.vue`
+- `resources/js/components/ui/select/Select.vue`
+- `resources/js/components/ui/select/SelectContent.vue`
+- `resources/js/components/ui/select/SelectGroup.vue`
+- `resources/js/components/ui/select/SelectItem.vue`
+- `resources/js/components/ui/select/SelectItemText.vue`
+- `resources/js/components/ui/select/SelectLabel.vue`
+- `resources/js/components/ui/select/SelectScrollDownButton.vue`
+- `resources/js/components/ui/select/SelectScrollUpButton.vue`
+- `resources/js/components/ui/select/SelectSeparator.vue`
+- `resources/js/components/ui/select/SelectTrigger.vue`
+- `resources/js/components/ui/select/SelectValue.vue`
+- `resources/js/components/ui/separator/Separator.vue`
+- `resources/js/components/ui/sheet/Sheet.vue`
+- `resources/js/components/ui/sheet/SheetClose.vue`
+- `resources/js/components/ui/sheet/SheetContent.vue`
+- `resources/js/components/ui/sheet/SheetDescription.vue`
+- `resources/js/components/ui/sheet/SheetFooter.vue`
+- `resources/js/components/ui/sheet/SheetHeader.vue`
+- `resources/js/components/ui/sheet/SheetOverlay.vue`
+- `resources/js/components/ui/sheet/SheetTitle.vue`
+- `resources/js/components/ui/sheet/SheetTrigger.vue`
+- `resources/js/components/ui/sidebar/Sidebar.vue`
+- `resources/js/components/ui/sidebar/SidebarContent.vue`
+- `resources/js/components/ui/sidebar/SidebarFooter.vue`
+- `resources/js/components/ui/sidebar/SidebarGroup.vue`
+- `resources/js/components/ui/sidebar/SidebarGroupAction.vue`
+- `resources/js/components/ui/sidebar/SidebarGroupContent.vue`
+- `resources/js/components/ui/sidebar/SidebarGroupLabel.vue`
+- `resources/js/components/ui/sidebar/SidebarHeader.vue`
+- `resources/js/components/ui/sidebar/SidebarInput.vue`
+- `resources/js/components/ui/sidebar/SidebarInset.vue`
+- `resources/js/components/ui/sidebar/SidebarMenu.vue`
+- `resources/js/components/ui/sidebar/SidebarMenuAction.vue`
+- `resources/js/components/ui/sidebar/SidebarMenuBadge.vue`
+- `resources/js/components/ui/sidebar/SidebarMenuButton.vue`
+- `resources/js/components/ui/sidebar/SidebarMenuButtonChild.vue`
+- `resources/js/components/ui/sidebar/SidebarMenuItem.vue`
+- `resources/js/components/ui/sidebar/SidebarMenuSkeleton.vue`
+- `resources/js/components/ui/sidebar/SidebarMenuSub.vue`
+- `resources/js/components/ui/sidebar/SidebarMenuSubButton.vue`
+- `resources/js/components/ui/sidebar/SidebarMenuSubItem.vue`
+- `resources/js/components/ui/sidebar/SidebarProvider.vue`
+- `resources/js/components/ui/sidebar/SidebarRail.vue`
+- `resources/js/components/ui/sidebar/SidebarSeparator.vue`
+- `resources/js/components/ui/sidebar/SidebarTrigger.vue`
+- `resources/js/components/ui/skeleton/Skeleton.vue`
+- `resources/js/components/ui/sonner/Sonner.vue`
+- `resources/js/components/ui/spinner/Spinner.vue`
+- `resources/js/components/ui/table/Table.vue`
+- `resources/js/components/ui/table/TableBody.vue`
+- `resources/js/components/ui/table/TableCell.vue`
+- `resources/js/components/ui/table/TableHead.vue`
+- `resources/js/components/ui/table/TableHeader.vue`
+- `resources/js/components/ui/table/TableRow.vue`
+- `resources/js/components/ui/tooltip/Tooltip.vue`
+- `resources/js/components/ui/tooltip/TooltipContent.vue`
+- `resources/js/components/ui/tooltip/TooltipProvider.vue`
+- `resources/js/components/ui/tooltip/TooltipTrigger.vue`
+
+## Browser engines and composables (67)
+
+- `resources/js/composables/useAppearance.ts`
+- `resources/js/composables/useCurrentUrl.ts`
+- `resources/js/composables/useInitials.ts`
+- `resources/js/composables/useLocalization.ts`
+- `resources/js/composables/useTelegramEvents.ts`
+- `resources/js/composables/useTwoFactorAuth.ts`
+- `resources/js/lib/browserDownloadTransfer.ts`
+- `resources/js/lib/browserDownloads.ts`
+- `resources/js/lib/browserStorageAccount.ts`
+- `resources/js/lib/chatMusic.ts`
+- `resources/js/lib/contentsEncryption.ts`
+- `resources/js/lib/encryptedBrowserCopy.ts`
+- `resources/js/lib/encryptedGrantClient.ts`
+- `resources/js/lib/encryptedSharePresentation.ts`
+- `resources/js/lib/encryptedSharingDemo.ts`
+- `resources/js/lib/fileRequests.ts`
+- `resources/js/lib/fileShares.ts`
+- `resources/js/lib/flashToast.ts`
+- `resources/js/lib/localFilesystemStorage.ts`
+- `resources/js/lib/localization.d.ts`
+- `resources/js/lib/mediaCrossfade.ts`
+- `resources/js/lib/mediaDiscovery.ts`
+- `resources/js/lib/mediaDownloads.ts`
+- `resources/js/lib/mediaEqualizer.ts`
+- `resources/js/lib/mediaMetadata.ts`
+- `resources/js/lib/mediaPagination.ts`
+- `resources/js/lib/mediaPlaybackHistory.ts`
+- `resources/js/lib/mediaQueue.ts`
+- `resources/js/lib/mediaResume.ts`
+- `resources/js/lib/mediaShortcuts.ts`
+- `resources/js/lib/mediaTabTitle.ts`
+- `resources/js/lib/mediaTheme.ts`
+- `resources/js/lib/mediaTrackList.ts`
+- `resources/js/lib/mediaVisualizer.ts`
+- `resources/js/lib/mediaWaveform.ts`
+- `resources/js/lib/offlineCopyVerification.ts`
+- `resources/js/lib/offlinePinState.ts`
+- `resources/js/lib/offlinePinSync.ts`
+- `resources/js/lib/offlinePinTransfer.ts`
+- `resources/js/lib/offlineRecoveryManifest.ts`
+- `resources/js/lib/offlineRecoveryTrust.ts`
+- `resources/js/lib/offlineSha256.ts`
+- `resources/js/lib/offlineStorage.ts`
+- `resources/js/lib/offlineStorageSettings.ts`
+- `resources/js/lib/offlineStorageStream.ts`
+- `resources/js/lib/playlistNavigation.ts`
+- `resources/js/lib/savedFileViews.ts`
+- `resources/js/lib/sharedPlaylists.ts`
+- `resources/js/lib/sharingContactCrypto.ts`
+- `resources/js/lib/sharingContactStore.ts`
+- `resources/js/lib/sharingDeviceIdentity.ts`
+- `resources/js/lib/transferHistory.ts`
+- `resources/js/lib/tusCancelledHistory.ts`
+- `resources/js/lib/tusChecksum.ts`
+- `resources/js/lib/tusChecksum.worker.ts`
+- `resources/js/lib/tusIngress.ts`
+- `resources/js/lib/tusNotifications.ts`
+- `resources/js/lib/tusRecovery.ts`
+- `resources/js/lib/tusStaging.ts`
+- `resources/js/lib/tusStorageLifecycle.ts`
+- `resources/js/lib/tusTransferActions.ts`
+- `resources/js/lib/tusTransferGroups.ts`
+- `resources/js/lib/tusTransferMetrics.ts`
+- `resources/js/lib/tusUploadQueue.ts`
+- `resources/js/lib/uploadTracker.ts`
+- `resources/js/lib/utils.ts`
+- `resources/js/lib/workspaces.ts`
+
+## Tests and benchmarks (256)
+
+- `tests/Concurrency/PostgresHttpIsolation.php`
+- `tests/Concurrency/encrypted-sharing.php`
+- `tests/Concurrency/postgres-http-bootstrap.php`
+- `tests/Concurrency/prepare-postgres-http.py`
+- `tests/Concurrency/run-postgres.sh`
+- `tests/Fakes/FakePersonalTelegramSessionClient.php`
+- `tests/Feature/Auth/AuthenticationTest.php`
+- `tests/Feature/Auth/EmailVerificationTest.php`
+- `tests/Feature/Auth/GoogleAuthenticationTest.php`
+- `tests/Feature/Auth/MakeSuperAdminCommandTest.php`
+- `tests/Feature/Auth/PasswordConfirmationTest.php`
+- `tests/Feature/Auth/PasswordResetTest.php`
+- `tests/Feature/Auth/RegistrationTest.php`
+- `tests/Feature/Auth/TwoFactorChallengeTest.php`
+- `tests/Feature/Auth/VerificationNotificationTest.php`
+- `tests/Feature/ChatMusicDiscoveryTest.php`
+- `tests/Feature/ChatMusicSyncTest.php`
+- `tests/Feature/DashboardTest.php`
+- `tests/Feature/DocumentationTest.php`
+- `tests/Feature/EncryptedConnectionTest.php`
+- `tests/Feature/ExampleTest.php`
+- `tests/Feature/FileDeepLinkTest.php`
+- `tests/Feature/Files/AsyncDownloadTest.php`
+- `tests/Feature/Files/ChatFilterTest.php`
+- `tests/Feature/Files/CrossUserDenialTest.php`
+- `tests/Feature/Files/DirectoryActionsTest.php`
+- `tests/Feature/Files/DirectoryPathServiceTest.php`
+- `tests/Feature/Files/DownloadDeleteTest.php`
+- `tests/Feature/Files/EncryptedGrantTest.php`
+- `tests/Feature/Files/FileListingQueryCountTest.php`
+- `tests/Feature/Files/FileRequestTest.php`
+- `tests/Feature/Files/FileSharingTest.php`
+- `tests/Feature/Files/FileSystemModelsTest.php`
+- `tests/Feature/Files/FileSystemPoliciesTest.php`
+- `tests/Feature/Files/IndependentCopyTest.php`
+- `tests/Feature/Files/OperationControlsTest.php`
+- `tests/Feature/Files/SaveSharedFileTest.php`
+- `tests/Feature/Files/SavedFileSearchTest.php`
+- `tests/Feature/Files/SearchFilesTest.php`
+- `tests/Feature/Files/StorageLimitsTest.php`
+- `tests/Feature/Files/TagsPageTest.php`
+- `tests/Feature/Files/TagsSearchTest.php`
+- `tests/Feature/Files/TelegramStreamDownloadTest.php`
+- `tests/Feature/Files/TusIngressTest.php`
+- `tests/Feature/Files/TusTransferPresentationTest.php`
+- `tests/Feature/Files/UploadFlowTest.php`
+- `tests/Feature/Files/WorkspaceTest.php`
+- `tests/Feature/GuestSharedPlaylistTest.php`
+- `tests/Feature/HorizonAccessTest.php`
+- `tests/Feature/HorizonConfigurationTest.php`
+- `tests/Feature/LocalizationTest.php`
+- `tests/Feature/MediaLibraryTest.php`
+- `tests/Feature/OfflinePinMembersTest.php`
+- `tests/Feature/OfflineSecurityTest.php`
+- `tests/Feature/PrivateLoggingTest.php`
+- `tests/Feature/RealtimeEventsTest.php`
+- `tests/Feature/SecurityPreflightTest.php`
+- `tests/Feature/Settings/AccountCleanupTest.php`
+- `tests/Feature/Settings/ConnectionQuotaTest.php`
+- `tests/Feature/Settings/EmailDeliveryTest.php`
+- `tests/Feature/Settings/EncryptedSharingDemoTest.php`
+- `tests/Feature/Settings/OfflineStorageTest.php`
+- `tests/Feature/Settings/ProfileUpdateTest.php`
+- `tests/Feature/Settings/RoxiSharingTest.php`
+- `tests/Feature/Settings/SecurityTest.php`
+- `tests/Feature/Settings/SharingContactTest.php`
+- `tests/Feature/Settings/SharingDeviceTest.php`
+- `tests/Feature/Settings/TelegramProxyManagementTest.php`
+- `tests/Feature/Settings/TelegramProxyProbeTest.php`
+- `tests/Feature/Settings/UserManagementTest.php`
+- `tests/Feature/SharedPlaylistCopyTest.php`
+- `tests/Feature/SharedPlaylistListeningTest.php`
+- `tests/Feature/SharedPlaylistTest.php`
+- `tests/Feature/SharedSmartPlaylistTest.php`
+- `tests/Feature/Telegram/BotConnectionTest.php`
+- `tests/Feature/Telegram/BotPollingTest.php`
+- `tests/Feature/Telegram/BotTelegramStorageDriverTest.php`
+- `tests/Feature/Telegram/ChannelStorageOperationsTest.php`
+- `tests/Feature/Telegram/ConnectionManagementTest.php`
+- `tests/Feature/Telegram/EnsureRoxiAccountTest.php`
+- `tests/Feature/Telegram/FileOperationModelTest.php`
+- `tests/Feature/Telegram/HealthStatusTest.php`
+- `tests/Feature/Telegram/ImportDetailsTest.php`
+- `tests/Feature/Telegram/InviteConnectionTest.php`
+- `tests/Feature/Telegram/InviteProvisioningWorkerTest.php`
+- `tests/Feature/Telegram/OperationRecoveryTest.php`
+- `tests/Feature/Telegram/OwnerImportTest.php`
+- `tests/Feature/Telegram/PersonalPublicationRecoveryTest.php`
+- `tests/Feature/Telegram/PersonalTelegramConnectionTest.php`
+- `tests/Feature/Telegram/PersonalTelegramStorageDriverTest.php`
+- `tests/Feature/Telegram/ProcessConcurrencyTest.php`
+- `tests/Feature/Telegram/ReconciliationTest.php`
+- `tests/Feature/Telegram/RoxiLoginBootstrapTest.php`
+- `tests/Feature/Telegram/RoxiProvisioningConfirmationTest.php`
+- `tests/Feature/Telegram/RoxiStorageChatSetupTest.php`
+- `tests/Feature/Telegram/RoxiStorageRoundtripTest.php`
+- `tests/Feature/Telegram/RoxiWebLoginTest.php`
+- `tests/Feature/Telegram/SafeTelegramErrorsTest.php`
+- `tests/Feature/Telegram/StartTelegramWorkerTest.php`
+- `tests/Feature/Telegram/StorageChatConnectionTest.php`
+- `tests/Feature/Telegram/TelegramAccountModelTest.php`
+- `tests/Feature/Telegram/TelegramConnectionModelTest.php`
+- `tests/Feature/Telegram/TelegramDownloadStreamCancellationTest.php`
+- `tests/Feature/Telegram/TelegramDownloadStreamRangeTest.php`
+- `tests/Feature/Telegram/TelegramEncryptedQaPreflightTest.php`
+- `tests/Feature/Telegram/TelegramJobRoutingTest.php`
+- `tests/Feature/Telegram/TelegramOperationProcessorTest.php`
+- `tests/Feature/Telegram/TelegramPoliciesTest.php`
+- `tests/Feature/Telegram/TelegramStreamActionTest.php`
+- `tests/Feature/Telegram/TelegramWorkerStreamAdmissionTest.php`
+- `tests/Feature/Telegram/TempCleanupTest.php`
+- `tests/Feature/TelegramMetadataProjectionTest.php`
+- `tests/Feature/TelegramMetadataSyncTest.php`
+- `tests/Feature/TelegramUploadStreamBridgeTest.php`
+- `tests/Feature/TextToSpeechApiTest.php`
+- `tests/Feature/TrustedProxiesTest.php`
+- `tests/Feature/WebShellSecurityTest.php`
+- `tests/ImportRuntimeFake.php`
+- `tests/Live/EncryptedSharingIsolatedTest.php`
+- `tests/Live/ProductionLikeIsolation.php`
+- `tests/Live/QaConcurrentMusicRange.php`
+- `tests/Live/QaDaemonBenchmark.php`
+- `tests/Live/QaLivePublicationJournal.php`
+- `tests/Live/QaLivePublicationJournalTest.php`
+- `tests/Live/QaMtprotoClient.php`
+- `tests/Live/QaMtprotoRuntime.php`
+- `tests/Live/QaMtprotoRuntimeTest.php`
+- `tests/Live/QaMtprotoSession.php`
+- `tests/Live/QaPipelineBenchmark.php`
+- `tests/Live/QaPipelineBenchmarkTest.php`
+- `tests/Live/QaPipelinePartCheckpoint.php`
+- `tests/Live/QaPipelinePartCheckpointTest.php`
+- `tests/Live/QaStressRuntime.php`
+- `tests/Live/QaSyntheticMtprotoClient.php`
+- `tests/Live/QaTcpFaultRelay.php`
+- `tests/Live/encrypted-sharing-browser.mjs`
+- `tests/Live/encrypted-sharing-client.mjs`
+- `tests/Live/pipeline-crash-child.php`
+- `tests/Live/production-like-autoload.php`
+- `tests/Live/production-like-browser.mjs`
+- `tests/Live/production-like-recovery.php`
+- `tests/Live/production-like-second-session.mjs`
+- `tests/Live/production-like-stress-crypto.mjs`
+- `tests/Live/production-like-stress-worker.php`
+- `tests/Live/production-like-tus-browser-music.mjs`
+- `tests/Live/production-like-tus-client.mjs`
+- `tests/Live/production-like-tus-crypto.mjs`
+- `tests/Live/production-like-tus-fixture.php`
+- `tests/Live/production-like-tus-live-worker.php`
+- `tests/Live/production-like-tus-recovery-worker.php`
+- `tests/Live/production-like-worker.php`
+- `tests/Live/production_like_recovery.py`
+- `tests/Live/production_like_resilience.py`
+- `tests/Live/production_like_stress.py`
+- `tests/Live/production_like_tus.py`
+- `tests/Live/production_like_tus_recovery.py`
+- `tests/Live/qa-browser-budget.mjs`
+- `tests/Live/qa-primary-username-hash.php`
+- `tests/Live/qa-tcp-fault-relay-test.py`
+- `tests/Live/qa-tcp-fault-relay.py`
+- `tests/Live/run-encrypted-sharing-isolated.sh`
+- `tests/Live/run-production-like.py`
+- `tests/Live/setup-qa-mtproto.php`
+- `tests/Live/telegram-fixtures.mjs`
+- `tests/TestCase.php`
+- `tests/Unit/CleanupSchedulingTest.php`
+- `tests/Unit/ErrorClassifierTest.php`
+- `tests/Unit/ExampleTest.php`
+- `tests/Unit/FileTypeTest.php`
+- `tests/Unit/PipelinedUploadSpoolTest.php`
+- `tests/Unit/Telegram/MadelineProtoIpcTransferTest.php`
+- `tests/Unit/Telegram/MtprotoProbePacketTest.php`
+- `tests/Unit/Telegram/PartTimingTest.php`
+- `tests/Unit/Telegram/PersonalSessionActivityTest.php`
+- `tests/Unit/Telegram/PersonalSessionFenceTest.php`
+- `tests/Unit/Telegram/PersonalTelegramMessageLookupTest.php`
+- `tests/Unit/Telegram/PersonalTelegramSessionStorageTest.php`
+- `tests/Unit/Telegram/ProxyHostNetworkDiagnosticsTest.php`
+- `tests/Unit/Telegram/ProxySocketTlsTest.php`
+- `tests/frontend/browserCopyIds.test.mjs`
+- `tests/frontend/browserDownloads.browser.test.mjs`
+- `tests/frontend/chatMusic.test.mjs`
+- `tests/frontend/connectionVault.browser.test.mjs`
+- `tests/frontend/contentsEncryption.test.mjs`
+- `tests/frontend/documentation.test.mjs`
+- `tests/frontend/encryptedBrowserCopies.browser.test.mjs`
+- `tests/frontend/encryptedBrowserCopy.test.mjs`
+- `tests/frontend/encryptedGrantBrowserFixture.mjs`
+- `tests/frontend/encryptedGrantIntegration.test.mjs`
+- `tests/frontend/encryptedGrantProof.test.mjs`
+- `tests/frontend/encryptedMediaStreaming.browser.test.mjs`
+- `tests/frontend/encryptedSharePresentation.test.mjs`
+- `tests/frontend/encryptedSharingKeys.test.mjs`
+- `tests/frontend/encryptedSharingWebKit.browser.test.mjs`
+- `tests/frontend/fileManagerFilters.test.mjs`
+- `tests/frontend/fileOfflinePreview.test.mjs`
+- `tests/frontend/fileRequests.test.mjs`
+- `tests/frontend/fileShares.test.mjs`
+- `tests/frontend/languageHeader.test.mjs`
+- `tests/frontend/localFilesystemStorage.test.mjs`
+- `tests/frontend/localization.test.mjs`
+- `tests/frontend/mediaCrossfade.test.mjs`
+- `tests/frontend/mediaDiscovery.test.mjs`
+- `tests/frontend/mediaDownloads.test.mjs`
+- `tests/frontend/mediaEqualizer.test.mjs`
+- `tests/frontend/mediaExport.test.mjs`
+- `tests/frontend/mediaMetadata.test.mjs`
+- `tests/frontend/mediaPage.test.mjs`
+- `tests/frontend/mediaPagination.test.mjs`
+- `tests/frontend/mediaPlaybackHistory.test.mjs`
+- `tests/frontend/mediaPreviewLayout.browser.test.mjs`
+- `tests/frontend/mediaQueue.test.mjs`
+- `tests/frontend/mediaResume.browser.test.mjs`
+- `tests/frontend/mediaResume.test.mjs`
+- `tests/frontend/mediaShortcuts.test.mjs`
+- `tests/frontend/mediaTabTitle.test.mjs`
+- `tests/frontend/mediaTheme.test.mjs`
+- `tests/frontend/mediaViewer.browser.test.mjs`
+- `tests/frontend/mediaVisualizer.test.mjs`
+- `tests/frontend/mediaWaveform.test.mjs`
+- `tests/frontend/mixedOfflineStorage.test.mjs`
+- `tests/frontend/offlineCatalogBenchmark.mjs`
+- `tests/frontend/offlineCopyVerification.test.mjs`
+- `tests/frontend/offlineMedia.test.mjs`
+- `tests/frontend/offlineRecoveryManifest.test.mjs`
+- `tests/frontend/offlineSha256.test.mjs`
+- `tests/frontend/offlineShellCsp.browser.test.mjs`
+- `tests/frontend/offlineStorage.test.mjs`
+- `tests/frontend/offlineStorageFirefox.browser.test.mjs`
+- `tests/frontend/offlineStorageSettings.test.mjs`
+- `tests/frontend/parentDirectory.test.mjs`
+- `tests/frontend/playlistContext.browser.test.mjs`
+- `tests/frontend/protectedFileMetadata.test.mjs`
+- `tests/frontend/protectedMetadata.browser.test.mjs`
+- `tests/frontend/proxyDiagnostics.browser.test.mjs`
+- `tests/frontend/qaBrowserBudget.test.mjs`
+- `tests/frontend/rtlHome.test.mjs`
+- `tests/frontend/settingsLayout.test.mjs`
+- `tests/frontend/sharedFileCopy.test.mjs`
+- `tests/frontend/sharedPlaylists.test.mjs`
+- `tests/frontend/sharingContactCrypto.test.mjs`
+- `tests/frontend/storageChatsNavigation.test.mjs`
+- `tests/frontend/transferHistory.test.mjs`
+- `tests/frontend/tusAudit.browser.test.mjs`
+- `tests/frontend/tusAuditFixture.mjs`
+- `tests/frontend/tusIngress.test.mjs`
+- `tests/frontend/tusNotifications.test.mjs`
+- `tests/frontend/tusRecovery.browser.test.mjs`
+- `tests/frontend/tusTransferActions.test.mjs`
+- `tests/frontend/tusTransferGroups.test.mjs`
+- `tests/frontend/tusTransferManager.browser.test.mjs`
+- `tests/frontend/tusTransferMetrics.test.mjs`
+- `tests/frontend/tusUploadQueue.browser.test.mjs`
+- `tests/frontend/tusUploadQueue.test.mjs`
+- `tests/frontend/uploadTracker.test.mjs`
+- `tests/frontend/workspaces.test.mjs`
+
+## Legacy documentation (17)
+
+- `docs/ENCRYPTED-COLLECTIONS.md`
+- `docs/ENCRYPTED-GRANT-INTEGRATION.md`
+- `docs/ENCRYPTED-GRANTS.md`
+- `docs/ENCRYPTED-SHARING-CONCURRENCY.md`
+- `docs/ENCRYPTED-SHARING-PRESENTATION.md`
+- `docs/ENCRYPTED-TELEGRAM-QA.md`
+- `docs/FILE-10E-TRANSFER-UI.md`
+- `docs/FILE-10F-FRONTEND-AUDIT.md`
+- `docs/PRODUCT-SEPARATION.md`
+- `docs/PROXY-DIAGNOSTICS.md`
+- `docs/Production Specification — RoxiTel Telegram Virtual File Manager.md`
+- `docs/ROADMAP.md`
+- `docs/RUNBOOK.md`
+- `docs/SHARING-TRUST.md`
+- `docs/USER_GUIDE.en.md`
+- `docs/USER_GUIDE.fa.md`
+- `docs/localization.md`
+
+## Roadmap mapping entry points
+
+| Legacy area | Rust work packages |
+| --- | --- |
+| Identity, settings, middleware | ROXI-02A–02C, 09, 19 |
+| Telegram runtime, jobs, connections | ROXI-03A–03H, 04C, 05–09 |
+| File models, services and actions | ROXI-05–08, 10–15, 18 |
+| Media pages and actions | ROXI-16A–16I, 13, 17 |
+| Browser storage, crypto and transfers | ROXI-06, 11, 13–14, 17 |
+| All test and live harnesses | ROXI-23–25 |
+
+The existing feature parity register remains the canonical requirement register. Each requirement still needs a precise source/behavior mapping and verified status.
