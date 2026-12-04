@@ -46,6 +46,7 @@ This is a full-stack Laravel for Rust application with an Inertia + React + Type
 
 Load the relevant skill under `.agents/skills/` when working on these areas:
 
+- `upgrading-laravel-rust` — Upgrading Laravel Rust, applying release migrations, and verifying the application.
 - `writing-laravel-rust-apps` — Locating version-matched framework docs, application structure, resource handlers, action functions, and Rust style.
 - `database-and-models` — Models, typed queries, relationships, forward-only migrations, schema builder, and factories.
 - `validation-and-input` — Typed request bodies (`Valid<T>`), query structs (`Query<T>`), authorization hooks, and custom rules.
