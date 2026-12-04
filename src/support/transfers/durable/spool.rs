@@ -504,7 +504,7 @@ impl Spool {
         let root = self.root.clone();
         db::transaction(async |_| {
             let id=lease.id.0; let user=lease.user_id; let fence=lease.fence; let generation=lease.generation.get() as i64; let owner=lease.owner.as_str();
-            let row=db::query!("SELECT id FROM upload_transfers WHERE id={id} AND user_id={user} AND generation={generation} AND fence={fence} AND lease_owner={owner} AND lease_expires_at>clock_timestamp() AND state IN ('completed','cancelled') AND spool_state='cleanup_pending' FOR UPDATE").select_one().await?;
+            let row=db::query!("SELECT id FROM upload_transfers WHERE id={id} AND user_id={user} AND generation={generation} AND fence={fence} AND lease_owner={owner} AND lease_expires_at>clock_timestamp() AND state IN ('completed','cancelled') AND spool_state='cleanup_pending' AND (state='completed' OR (publication_key IS NULL AND NOT EXISTS(SELECT 1 FROM upload_transfer_parts p WHERE p.transfer_id={id} AND p.acknowledged_at IS NULL))) FOR UPDATE").select_one().await?;
             if row.is_none(){return Err(DurableError::NotOwned.into());}
             let io_guard=guard.clone();
             tokio::task::spawn_blocking(move || -> laravel::Result<()> {
@@ -643,5 +643,7 @@ async fn verified_parts(object: i64, generation: i64, plan: &PartPlan) -> larave
     Ok(parts)
 }
 
+mod retirement;
+pub use retirement::{OrphanAudit, RetirementReport};
 mod download_cache;
 pub use download_cache::{CacheAction, CacheProgress, CacheTick};

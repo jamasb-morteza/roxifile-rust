@@ -1,5 +1,8 @@
 //! Internal owner-scoped Telegram session registry.
 pub mod provider;
+pub mod proxy;
+pub mod proxy_probe;
+pub mod proxy_registry;
 pub mod publication;
 pub mod registry;
 #[cfg(feature = "grammers-client")]

@@ -108,7 +108,7 @@ async fn success(size: usize, width: u32) -> laravel::Result<()> {
         assert_ne!(sim.acknowledged_order()[0], 0);
     }
     let locator = publication::publish_and_verify(&spool, &sim, b).await?;
-    assert_eq!(locator.message_id, 101);
+    assert_eq!(locator.message_id, sim.message_id());
     assert_eq!(sim.publishes(), 1);
     let state = durable::read_finalization(b.user_id, b.transfer).await?;
     assert_eq!(state.state, "completed");
@@ -185,7 +185,7 @@ async fn local_lost_publication_ack_reconciles_without_resend(_app: Application)
     db::query!("UPDATE upload_transfers SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE id={id}")
         .update()
         .await?;
-    publication::verify_existing(&sim, b, 101).await?;
+    publication::verify_existing(&sim, b, sim.message_id()).await?;
     assert_eq!(sim.publishes(), 1);
     assert_eq!(
         durable::read_finalization(b.user_id, b.transfer).await?.state,
@@ -492,7 +492,7 @@ async fn expired_publication_intent_keeps_locator_and_never_resends(_app: Applic
             .is_none()
     );
     assert!(publication::publish_and_verify(&spool, &sim, b).await.is_err());
-    publication::verify_existing(&sim, b, 101).await?;
+    publication::verify_existing(&sim, b, sim.message_id()).await?;
     assert_eq!(sim.publishes(), 1);
     assert_eq!(
         durable::read_finalization(b.user_id, b.transfer).await?.state,
@@ -810,7 +810,7 @@ async fn expired_verification_preserves_observed_message(_app: Application) -> l
     assert_eq!(after.publication_key, before.publication_key);
     assert_eq!(after.source_digest, before.source_digest);
     assert_eq!(after.state, "needs_review");
-    assert!(publication::verify_existing(&sim, b, 101).await.is_err());
+    assert!(publication::verify_existing(&sim, b, sim.message_id()).await.is_err());
     assert_eq!(sim.publishes(), 1);
     assert!(durable::request_spool_cleanup(b.user_id, b.transfer).await.is_err());
     Ok(())
@@ -1049,7 +1049,7 @@ async fn catalog_insert_failure_rolls_back_completion(_app: Application) -> lara
         .delete()
         .await?;
     expire_worker(b).await?;
-    publication::verify_existing(&sim, b, 101).await?;
+    publication::verify_existing(&sim, b, sim.message_id()).await?;
     assert_eq!(sim.publishes(), 1);
     assert_eq!(durable::read_finalization(owner, b.transfer).await?.state, "completed");
     assert_eq!(
@@ -1982,5 +1982,214 @@ async fn qos_fair_account_dispatch_and_reserved_http_range(app: Application) -> 
     assert_eq!(sim_a.publishes(), 1);
     assert_eq!(sim_b.publishes(), 1);
     assert_eq!(sim_c.publishes(), 1);
+    Ok(())
+}
+
+/// Test-only transport relay: the local simulator speaks its own framed RPC
+/// protocol, not MTProto. Holding a gate lets us replace the route during a
+/// real in-flight part batch without relying on network timing.
+struct ProxyTestRelay {
+    address: std::net::SocketAddr,
+    accepted: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    gate: std::sync::Arc<tokio::sync::Semaphore>,
+    task: tokio::task::JoinHandle<()>,
+}
+impl ProxyTestRelay {
+    async fn start(destination: std::net::SocketAddr, held: bool) -> std::io::Result<Self> {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+        let address = listener.local_addr()?;
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let gate = Arc::new(tokio::sync::Semaphore::new(if held { 0 } else { 8 }));
+        let count = accepted.clone();
+        let permits = gate.clone();
+        let task = tokio::spawn(async move {
+            let mut clients = tokio::task::JoinSet::new();
+            loop {
+                tokio::select! {
+                    conn=listener.accept()=>{
+                        let Ok((mut incoming,_))=conn else {break;};
+                        count.fetch_add(1,Ordering::SeqCst);
+                        let permits=permits.clone();
+                        clients.spawn(async move {
+                            let _permit=permits.acquire().await.map_err(std::io::Error::other)?;
+                            let mut outgoing=tokio::net::TcpStream::connect(destination).await?;
+                            tokio::io::copy_bidirectional(&mut incoming,&mut outgoing).await
+                        });
+                    }
+                    _=clients.join_next(),if !clients.is_empty()=>{}
+                }
+            }
+        });
+        Ok(Self {
+            address,
+            accepted,
+            gate,
+            task,
+        })
+    }
+    fn count(&self) -> usize {
+        self.accepted.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    async fn wait_for_connections(&self, n: usize) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while self.count() < n {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("relay accepted current batch");
+    }
+}
+impl Drop for ProxyTestRelay {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+fn replace_proxy_fixture(path: &std::path::Path, address: std::net::SocketAddr) -> std::io::Result<()> {
+    use std::io::Write;
+    let parent = path.parent().unwrap();
+    let mut next = tempfile::NamedTempFile::new_in(parent)?;
+    next.as_file().set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    writeln!(next, "socks5://{address}")?;
+    next.as_file().sync_all()?;
+    next.persist(path)?;
+    Ok(())
+}
+
+async fn switch_proxy_fixture(fault: Fault) -> laravel::Result<()> {
+    use app::support::telegram::proxy::ProxyFile;
+    use simulator::SimulatorClient;
+    let (_root, spool, b) = fixture(4 * PART, 2).await?;
+    let sim = Simulator::start(b, Duration::from_millis(5), fault).await?;
+    let old = ProxyTestRelay::start(sim.address(), true).await?;
+    let new = ProxyTestRelay::start(sim.address(), false).await?;
+    let private = tempfile::tempdir()?;
+    std::fs::set_permissions(private.path(), std::fs::Permissions::from_mode(0o700))?;
+    let path = private.path().join("proxy");
+    replace_proxy_fixture(&path, old.address)?;
+    let control = ProxyFile::open(&path)?;
+    let first = control.read()?;
+    let client = |r: &app::support::telegram::proxy::ProxyRoute| {
+        SimulatorClient::new(r.as_str().strip_prefix("socks5://").unwrap().parse().unwrap(), b)
+    };
+    let first_client = client(&first)?;
+    let (report, change) = tokio::join!(
+        pipeline::tick(&spool, &first_client, b.user_id, b.transfer, "proxy-old", nz(2)),
+        async {
+            old.wait_for_connections(2).await;
+            assert_eq!(sim.sends(), 0);
+            replace_proxy_fixture(&path, new.address)?;
+            assert!(control.read().unwrap() != first);
+            assert_eq!(new.count(), 0);
+            old.gate.add_permits(2);
+            Ok::<(), std::io::Error>(())
+        }
+    );
+    change?;
+    let report = report?;
+    assert_eq!(old.count(), 2);
+    assert_eq!(new.count(), 0);
+    if fault == Fault::LostPartAck {
+        assert_eq!(report.outcome, TickOutcome::ReviewRequired);
+        assert_eq!(durable::read_finalization(b.user_id, b.transfer).await?.state, "paused");
+        assert!(provider::next_ready(b.user_id, b.session_id, b.dc_id).await?.is_none());
+        assert_eq!(sim.sends(), 2);
+        assert_eq!(sim.publishes(), 0);
+        return Ok(());
+    }
+    assert_eq!(report.outcome, TickOutcome::Progress);
+    assert_eq!(report.progress.confirmed.get(), (2 * PART) as u64);
+    let id = b.transfer.get();
+    let provider_id = db::query!("SELECT provider_upload_id FROM upload_transfers WHERE id={id}")
+        .scalar::<String>()
+        .await?
+        .unwrap();
+    assert_eq!(provider::next_ready(b.user_id, b.session_id, b.dc_id).await?, Some(b));
+    let second = client(&control.read()?)?;
+    let resumed = pipeline::tick(&spool, &second, b.user_id, b.transfer, "proxy-new", nz(2)).await?;
+    assert_eq!(resumed.outcome, TickOutcome::ReadyToPublish);
+    assert_eq!(resumed.progress.generation, report.progress.generation);
+    assert_eq!(old.count(), 2);
+    assert_eq!(new.count(), 2);
+    assert_eq!(sim.sends(), 4);
+    assert_eq!(
+        db::query!("SELECT provider_upload_id FROM upload_transfers WHERE id={id}")
+            .scalar::<String>()
+            .await?,
+        Some(provider_id)
+    );
+    let mut parts = sim.acknowledged_order();
+    parts.sort_unstable();
+    assert_eq!(parts, vec![0, 1, 2, 3]);
+    publication::publish_and_verify(&spool, &sim, b).await?;
+    assert_eq!(sim.publishes(), 1);
+    assert_eq!(
+        durable::read_finalization(b.user_id, b.transfer).await?.state,
+        "completed"
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn proxy_switch_mid_batch_preserves_generation_and_acknowledgements(_app: Application) -> laravel::Result<()> {
+    switch_proxy_fixture(Fault::None).await
+}
+#[laravel::test]
+async fn proxy_switch_with_uncertain_ack_does_not_replay(_app: Application) -> laravel::Result<()> {
+    switch_proxy_fixture(Fault::LostPartAck).await
+}
+
+#[laravel::test]
+async fn retirement_requires_verified_success_and_waits_for_active_reader(_app: Application) -> laravel::Result<()> {
+    let (root, spool, b) = fixture(PART + 17, 2).await?;
+    let sim = Simulator::start(b, Duration::from_millis(5), Fault::None).await?;
+    assert!(spool.request_verified_retirement(b.user_id, b.transfer).await.is_err());
+    assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
+    assert!(spool.request_verified_retirement(b.user_id, b.transfer).await.is_err());
+    publication::publish_and_verify(&spool, &sim, b).await?;
+    assert_eq!(spool.retire_spools().await?.cleaned, 0);
+    let id = b.transfer.get();
+    let key = db::query!("SELECT spool_key::text FROM upload_transfers WHERE id={id}")
+        .scalar::<String>()
+        .await?
+        .unwrap();
+    let path = root.path().join(format!("{key}.data"));
+    let held = spool.verified_source(b.user_id, id).await?;
+    assert!(
+        spool
+            .request_verified_retirement(b.user_id + 1, b.transfer)
+            .await
+            .is_err()
+    );
+    spool.request_verified_retirement(b.user_id, b.transfer).await?;
+    assert_eq!(spool.retire_spools().await?.deferred, 1);
+    assert!(path.exists());
+    assert_eq!(held.read_next(0, 5).await?, payload(0, 5));
+    drop(held);
+    db::query!("UPDATE upload_transfers SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE id={id}")
+        .update()
+        .await?;
+    assert_eq!(spool.retire_spools().await?.cleaned, 1);
+    assert!(!path.exists());
+    assert_eq!(spool.cache_status(b.user_id, id).await?.state, "missing");
+    assert_eq!(spool.request_cache(b.user_id, id).await?.state, "queued");
+    assert_eq!(
+        spool.fill_cache(&sim, b).await?,
+        app::support::transfers::durable::spool::CacheTick::Progress
+    );
+    assert_eq!(
+        spool.fill_cache(&sim, b).await?,
+        app::support::transfers::durable::spool::CacheTick::Ready
+    );
+    assert_eq!(
+        spool.verified_source(b.user_id, id).await?.read_next(0, 5).await?,
+        payload(0, 5)
+    );
+    assert_eq!(sim.publishes(), 1);
     Ok(())
 }

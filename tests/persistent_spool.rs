@@ -499,3 +499,131 @@ mod pipeline_tests {
         Ok(())
     }
 }
+
+#[laravel::test]
+async fn retirement_settles_expiry_only_after_local_io_drains(_app: Application) -> laravel::Result<()> {
+    let dir = root();
+    let s = spool(dir.path(), 8, 8);
+    let owner = user().await?;
+    let (public_id, _) = s
+        .reserve_tus(
+            owner,
+            FileSize::new(8)?,
+            nz(4),
+            nz(100),
+            nz(2),
+            TusReservationOptions {
+                metadata: String::new(),
+                ttl_seconds: 60,
+            },
+        )
+        .await?;
+    let id = durable::tus_info(owner, &public_id).await?.id;
+    let ingress = durable::acquire_ingress(owner, id, 60).await?;
+    s.append_ingress(&ingress, b(0), b"abcd".to_vec()).await?;
+    let path = data_path(dir.path(), id).await?;
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path.with_extension("lock"))?;
+    rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive)?;
+    let key = id.get();
+    db::query!("UPDATE upload_transfers SET tus_expires_at=clock_timestamp()-interval '1 second' WHERE id={key}")
+        .update()
+        .await?;
+    assert_eq!(durable::expire_incomplete_tus().await?, 1);
+    let report = s.retire_spools().await?;
+    assert_eq!((report.settled, report.cleaned, report.deferred), (0, 0, 1));
+    assert!(path.exists());
+    assert!(reserve(&s, owner, 1).await.is_err());
+    drop(lock);
+    let report = s.retire_spools().await?;
+    assert_eq!((report.settled, report.cleaned, report.deferred), (1, 1, 0));
+    assert!(!path.exists());
+    assert!(path.with_extension("lock").exists());
+    assert_eq!(durable::read_finalization(owner, id).await?.spool_state, "cleaned");
+    assert!(s.append_ingress(&ingress, b(4), b"efgh".to_vec()).await.is_err());
+    assert_eq!(s.retire_spools().await?.cleaned, 0);
+    assert!(reserve(&s, owner, 8).await.is_ok());
+    Ok(())
+}
+
+#[laravel::test]
+async fn retirement_preserves_uncertain_parts_and_active_transfers(_app: Application) -> laravel::Result<()> {
+    let dir = root();
+    let s = spool(dir.path(), 100, 100);
+    let owner = user().await?;
+    let id = reserve(&s, owner, 8).await?;
+    let writer = durable::acquire(owner, id, "writer", 60).await?;
+    durable::bind_provider_upload(&writer, "fixture:123").await?;
+    s.append(&writer, b(0), b"abcd".to_vec()).await?;
+    let (_, hash) = s.read_part(&writer, PartIndex::new(0)).await?;
+    let _claim = durable::claim(&writer, PartIndex::new(0), hash).await?;
+    assert_eq!(s.retire_spools().await?.cleaned, 0);
+    durable::request_cancellation(owner, id).await?;
+    assert_eq!(s.retire_spools().await?.settled, 0);
+    let settlement = durable::acquire_finalization(owner, id, "settler", 60).await?;
+    assert!(durable::settle_cancellation(&settlement).await.is_err());
+    assert!(durable::request_spool_cleanup(owner, id).await.is_err());
+    assert!(data_path(dir.path(), id).await?.exists());
+    assert_eq!(
+        durable::read_finalization(owner, id).await?.state,
+        "cancellation_requested"
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn retirement_reconciles_expired_cleanup_lease_after_unlink(_app: Application) -> laravel::Result<()> {
+    let dir = root();
+    let s = spool(dir.path(), 8, 8);
+    let owner = user().await?;
+    let id = reserve(&s, owner, 8).await?;
+    let writer = durable::acquire(owner, id, "writer", 60).await?;
+    s.append(&writer, b(0), b"abcd".to_vec()).await?;
+    durable::request_cancellation(owner, id).await?;
+    let settled = durable::acquire_finalization(owner, id, "settler", 60).await?;
+    durable::settle_cancellation(&settled).await?;
+    durable::request_spool_cleanup(owner, id).await?;
+    let old = durable::acquire_cleanup(owner, id, "old", 60).await?;
+    let path = data_path(dir.path(), id).await?;
+    // Simulated process loss after directory fsync, before the receipt.
+    std::fs::remove_file(&path)?;
+    std::fs::File::open(dir.path())?.sync_all()?;
+    assert!(reserve(&s, owner, 1).await.is_err());
+    let key = id.get();
+    db::query!("UPDATE upload_transfers SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE id={key}")
+        .update()
+        .await?;
+    assert_eq!(s.retire_spools().await?.cleaned, 1);
+    assert!(s.cleanup(&old).await.is_err());
+    assert_eq!(durable::read_finalization(owner, id).await?.spool_state, "cleaned");
+    assert!(reserve(&s, owner, 8).await.is_ok());
+    Ok(())
+}
+
+#[laravel::test]
+async fn retirement_audit_preserves_unknown_files_and_rejects_wrong_root(_app: Application) -> laravel::Result<()> {
+    let dir = root();
+    let s = spool(dir.path(), 100, 100);
+    let owner = user().await?;
+    let id = reserve(&s, owner, 8).await?;
+    let writer = durable::acquire(owner, id, "writer", 60).await?;
+    s.append(&writer, b(0), b"abcd".to_vec()).await?;
+    let path = data_path(dir.path(), id).await?;
+    let unowned = "00000000-0000-4000-8000-000000000001.data";
+    let unknown = dir.path().join(unowned);
+    std::fs::write(&unknown, b"preserve")?;
+    std::fs::write(dir.path().join("unrecognized"), b"preserve")?;
+    let report = s.audit_orphans(None).await?;
+    assert_eq!(report.candidates, vec![unowned.to_owned()]);
+    assert_eq!(report.unrecognized, 1);
+    assert!(report.next_after.is_none());
+    assert_eq!(s.retire_spools().await?.cleaned, 0);
+    assert_eq!(std::fs::read(&unknown)?, b"preserve");
+    assert!(path.exists());
+    let wrong = root();
+    assert!(spool(wrong.path(), 100, 100).audit_orphans(None).await.is_err());
+    assert!(spool(wrong.path(), 100, 100).retire_spools().await.is_err());
+    Ok(())
+}

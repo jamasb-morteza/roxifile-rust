@@ -158,3 +158,8 @@ The operator worker can opt into --publish to process fresh ready_to_publish wor
 ## Expired lease classification
 
 The recovery module preserves committed generation/ingress/ACK evidence, fences expired ownership and distinguishes resumable, part-review and publication-review checkpoints. The isolated crash harness demonstrates actual worker subprocess death and PostgreSQL immediate restart. Production session ownership recovery remains separate. See CRASH-RECOVERY.md.
+
+
+## ROXI-08E retirement follow-up
+
+See [SPOOL-RETIREMENT.md](SPOOL-RETIREMENT.md). The scheduled terminal cleanup and conservative cancellation/expiry settlement now reconcile known pending cleanup after lease expiry. Successful source retirement requires explicit intent; orphan inventory is read-only. Unknown files and unresolved remote claims remain retained.

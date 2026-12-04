@@ -87,3 +87,7 @@ See [LICENSE.md](LICENSE.md) for the existing repository license text.
 
 - [Remote download cache](docs/REMOTE-DOWNLOAD.md) — durable verified rehydration, parallel reads, resume, HTTP ranges, cooperative cancellation and crash-reconcilable cache removal.
 - [Transfer QoS](docs/QUALITY-OF-SERVICE.md) — weighted account dispatch, bulk pacing and reserved HTTP Range capacity.
+- [Controlled proxy switching](docs/PROXY-SWITCHING.md) — private route-file reload and joined same-session reconnect candidate.
+- [Destination verification](docs/DESTINATION-VERIFICATION.md) — immutable document checks, bounded reference refresh and full SHA-256 before completion.
+- [Spool retirement](docs/SPOOL-RETIREMENT.md) — scheduled safe cleanup, explicit verified-source retirement and read-only orphan inventory.
+- [Proxy management](docs/PROXY-MANAGEMENT.md) — encrypted registry, assigned routes and bounded local diagnostics.

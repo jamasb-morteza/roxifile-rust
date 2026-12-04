@@ -1449,25 +1449,25 @@ Support recovery from:
 
 **Task priority:** P0.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Operator-controlled private route file, cooperative dispatch-boundary drain and same-lease reconnect candidate · **Validation:** Local route-file, failed reconnect and in-flight simulator handoff tests passed; live MTProto pending · **Release:** Not ready
 
 **Dependencies:** Phases 05–07 (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** 2026-12-04: see docs/PROXY-SWITCHING.md. Version-matched Grammers sender join inspected; private route-file validation, same-owner pool replacement, identity/DC check, adaptive reset and no direct fallback implemented. Local validation: 2 route-file/URL tests, 1 real Grammers failed SOCKS5 reconnect test with retained owner/fence, 2 in-flight simulator route-switch tests, 5 session regression tests and 2 uncertain-ACK regression tests passed. Both strict all-target Clippy configurations passed. Successful live MTProto reconnect and actual remote-part retention remain pending. Baseline 578ead6 was pushed before this change; included in the transfer-hardening/proxy-management commit.
 
 Support controlled proxy changes.
 
 Define:
 
-- [ ] **ROXI-08B.01** Existing connection drain behavior.
-- [ ] **ROXI-08B.02** Cancellation behavior.
-- [ ] **ROXI-08B.03** Session ownership handoff.
-- [ ] **ROXI-08B.04** In-flight request settlement.
-- [ ] **ROXI-08B.05** Transfer checkpoint preservation.
-- [ ] **ROXI-08B.06** Reconnect verification.
-- [ ] **ROXI-08B.07** Safe transfer continuation.
+- [x] **ROXI-08B.01** Existing connection drain behavior (old sender joins before replacement; local failed-reconnect test passed).
+- [x] **ROXI-08B.02** Cancellation behavior (cooperative drain; no forced wire cancellation).
+- [x] **ROXI-08B.03** Session ownership handoff (same owner token/fence across pool replacement; local test passed).
+- [x] **ROXI-08B.04** In-flight request settlement (batch settlement and uncertain-ACK quarantine locally tested; live publication drain pending).
+- [x] **ROXI-08B.05** Transfer checkpoint preservation (generation, provider upload ID and ACK preservation verified with local simulator).
+- [ ] **ROXI-08B.06** Reconnect verification (candidate: same account/kind/DC; successful real reconnect pending).
+- [ ] **ROXI-08B.07** Safe transfer continuation (local simulator continuation verified without duplicate ACK or publication; successful real MTProto reconnect pending).
 
 Do not assume a proxy can be swapped underneath an existing authenticated connection without reconnecting.
 
@@ -1475,23 +1475,23 @@ Do not assume a proxy can be swapped underneath an existing authenticated connec
 
 **Task priority:** P0.
 
-**Implementation:** Initial Saved Messages finalization candidate · **Validation:** Local PostgreSQL/fake-provider tests; live Telegram pending · **Release:** Not ready
+**Implementation:** Hardened Saved Messages finalization with durable message receipt, atomic eligibility/authorization checks and reconciliation · **Validation:** Local PostgreSQL and full simulator regression passed · **Release:** Not ready
 
 **Dependencies:** Phases 05–07 (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** 2026-12-04: existing durable finalization intent is wired to raw sendMedia with a persisted random_id, current-generation spool/ACK rehash, authorization and expiry guards. Simulated ambiguous outcome cannot dispatch twice; operator can verify a known message without re-sending. Live destination readiness, remote part lifetime and process-kill tests remain pending.
+**Evidence / limitations / commits:** 2026-12-04: migration 2026_12_04_090000_add_telegram_publication_receipts applied to roxi_storage. Persisted positive Telegram message ID before metadata inspection; unique destination/message receipt; existing canonical locators backfilled. New-publication acquisition is atomic and excludes any prior intent. Under transfer-row and session share locks, validate complete ingress, active provider generation, ACK count, cancellation and authorization before intent; verify authorization again in the atomic completion/catalog transaction. Release a failed pre-intent lease only if no intent exists. Read-only reconciliation can use the durable receipt; no bound-transfer absence reset or resend. Seven new provider tests cover missing ACK, cancellation, stale authorization/wrong destination, receipt recovery, duplicate receipt, authorization change and catalog rollback/reconciliation. 18 provider + 12 ledger + 5 database + 35 simulator tests passed; 3 dedicated subprocess/cluster fixtures ignored. Strict default and Grammers-enabled all-target Clippy, rustfmt, git diff and CLI help passed. No live RPC, new process-kill publication receipt test, proof of remote part lifetime or general channel/bot destination readiness; the existing Saved Messages runtime verifies identity and DC but cannot guarantee remote acceptance. Included in the transfer-hardening/proxy-management commit.
 
 Finalize only after:
 
-- [ ] **ROXI-08C.01** Complete ingress.
-- [ ] **ROXI-08C.02** Integrity verification.
-- [ ] **ROXI-08C.03** Required Telegram parts acknowledged.
-- [ ] **ROXI-08C.04** Active transfer generation verified.
-- [ ] **ROXI-08C.05** Authorization revalidated where required.
-- [ ] **ROXI-08C.06** Cancellation state checked.
-- [ ] **ROXI-08C.07** Destination readiness confirmed.
+- [x] **ROXI-08C.01** Complete ingress.
+- [x] **ROXI-08C.02** Integrity verification.
+- [x] **ROXI-08C.03** Required Telegram parts acknowledged.
+- [x] **ROXI-08C.04** Active transfer generation verified.
+- [x] **ROXI-08C.05** Authorization revalidated where required.
+- [x] **ROXI-08C.06** Cancellation state checked.
+- [ ] **ROXI-08C.07** Destination readiness confirmed (Saved Messages authorization/identity/DC locally checked; remote part lifetime and live readiness pending).
 
 Use stable Telegram request identifiers where supported.
 
@@ -1503,25 +1503,25 @@ Reconcile ambiguous outcomes when Telegram succeeds but local persistence fails.
 
 **Task priority:** P0.
 
-**Implementation:** Bounded full-read destination verification candidate · **Validation:** Local fake-provider tests; live Telegram pending · **Release:** Not ready
+**Implementation:** Strict metadata contract, bounded reference refresh and final reinspection before atomic full-checksum completion · **Validation:** Local provider, library and full simulator regression passed; live Telegram pending · **Release:** Not ready
 
 **Dependencies:** Phases 05–07 (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** 2026-12-04: exact message/peer/document/filename/caption/size/DC checks, fresh remote reference, streaming 512 KiB SHA-256 checks and fenced completion. Wrong peer, wrong bytes and short read retain the spool and fail verification. Remote reference refresh, actual destination and live QA remain open.
+**Evidence / limitations / commits:** 2026-12-04: see docs/DESTINATION-VERIFICATION.md. All seven implementation criteria covered locally. Only an explicit FILE_REFERENCE_EXPIRED permits up to two read-only refreshes in one verification attempt; exact immutable document checked after refresh and again after the full SHA-256 scan. No retry of publication, no partial-hash persistence, no automatic search or metadata-only completion. 11 new provider regression cases and one new Grammers classifier test. 29 provider, 49 library and 35 simulator tests passed; 3 dedicated fixtures ignored. Strict all-target Clippy in both builds, formatting and git diff checks passed. Live reference refresh, remote interoperability and cross-DC/CDN/channel/bot support, durable publication-specific FloodWait and release gates pending. Included in the transfer-hardening/proxy-management commit.
 
 Verify the uploaded destination using suitable Telegram operations.
 
 Validate:
 
-- [ ] **ROXI-08D.01** Expected destination.
-- [ ] **ROXI-08D.02** Expected account.
-- [ ] **ROXI-08D.03** Expected message.
-- [ ] **ROXI-08D.04** File metadata.
-- [ ] **ROXI-08D.05** Size.
-- [ ] **ROXI-08D.06** Remote reference.
-- [ ] **ROXI-08D.07** Integrity where feasible.
+- [x] **ROXI-08D.01** Expected destination.
+- [x] **ROXI-08D.02** Expected account.
+- [x] **ROXI-08D.03** Expected message.
+- [x] **ROXI-08D.04** File metadata.
+- [x] **ROXI-08D.05** Size.
+- [x] **ROXI-08D.06** Remote reference.
+- [x] **ROXI-08D.07** Integrity where feasible.
 
 Do not declare success solely because a multipart upload request returned successfully.
 
@@ -1531,20 +1531,20 @@ Distinguish metadata verification from full downloaded checksum verification.
 
 **Task priority:** P0.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Bounded scheduled retirement, explicit verified-source intent, safe cancellation/expiry settlement and read-only orphan inventory · **Validation:** Local PostgreSQL/spool and simulator tests passed · **Release:** Not ready
 
 **Dependencies:** Phases 05–07 (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** 2026-12-04: see docs/SPOOL-RETIREMENT.md. Native minute scheduler, max 32 settlement and 32 cleanup candidates per pass, 60s cleanup lease, stable lock and no unresolved claim in any generation for cancellation. Explicit verified-object retirement only; retain successful sources by default. Five focused retirement tests, 16 spool + 12 ledger + 29 provider + 5 TUS + 1 targeted simulator tests (63 distinct) passed; strict Clippy both builds. Orphan inventory is read-only and unowned files require operator review; known pending cleanup reconciles after unlink/fsync and lease expiry. No actual new process kill or live Telegram rehydration, scheduler deployment, multi-host validation or arbitrary orphan deletion. No migration for this stage; included in the transfer-hardening/proxy-management commit.
 
 Delete temporary bytes only after:
 
-- [ ] **ROXI-08E.01** Durable success.
-- [ ] **ROXI-08E.02** Verified safe cancellation.
-- [ ] **ROXI-08E.03** Explicit safe expiration.
-- [ ] **ROXI-08E.04** Another documented retirement condition.
+- [x] **ROXI-08E.01** Durable success.
+- [x] **ROXI-08E.02** Verified safe cancellation.
+- [x] **ROXI-08E.03** Explicit safe expiration.
+- [x] **ROXI-08E.04** Another documented retirement condition (none enabled; documented fail-closed retention for failed/uncertain/unowned data).
 
 Prevent premature deletion.
 
@@ -1572,34 +1572,34 @@ Preserve and improve the original multi-layer proxy diagnostics.
 
 **Task priority:** P0/P1.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Partial — owner-scoped encrypted registry, assigned forwarding route, local operator commands and bounded DC2/MTProto diagnostics · **Validation:** Local library and isolated PostgreSQL tests passed · **Release:** Not ready
 
 **Dependencies:** ROXI-03D–03E; Phase 05 (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** 2026-12-04: see docs/PROXY-MANAGEMENT.md. 50 library + 5 database + 4 proxy-registry tests passed on Laravel Rust 0.1.6; strict Clippy both builds. New additive migration verified in isolated databases and applied to the development database; no live probe or scheduler deployment. Probe evidence and scheduling foundation also advances ROXI-09B. Fixed DC2 only, local proxy-host DNS only; API/HTTPS/DoH/gateway/retransmission, browser UI, other DCs and live verification pending. Existing transfer-specific gates remain open.
 
 Implement:
 
-- [ ] **ROXI-09A.01** Proxy CRUD.
-- [ ] **ROXI-09A.02** Proxy authentication.
-- [ ] **ROXI-09A.03** Proxy assignment.
-- [ ] **ROXI-09A.04** Proxy status.
-- [ ] **ROXI-09A.05** Connection-specific routing.
-- [ ] **ROXI-09A.06** Probe history.
-- [ ] **ROXI-09A.07** Probe scheduling.
-- [ ] **ROXI-09A.08** Administrative diagnostics.
+- [x] **ROXI-09A.01** Proxy CRUD.
+- [x] **ROXI-09A.02** Proxy authentication.
+- [x] **ROXI-09A.03** Proxy assignment.
+- [x] **ROXI-09A.04** Proxy status.
+- [x] **ROXI-09A.05** Connection-specific routing.
+- [x] **ROXI-09A.06** Probe history.
+- [x] **ROXI-09A.07** Probe scheduling.
+- [x] **ROXI-09A.08** Administrative diagnostics (trusted CLI; browser UI pending).
 
 Support diagnostic layers where relevant:
 
-- [ ] **ROXI-09A.09** Local proxy listener TCP connectivity.
-- [ ] **ROXI-09A.10** SOCKS5 handshake.
-- [ ] **ROXI-09A.11** Telegram DC connectivity.
-- [ ] **ROXI-09A.12** MTProto protocol-level response.
+- [x] **ROXI-09A.09** Local proxy listener TCP connectivity.
+- [x] **ROXI-09A.10** SOCKS5 handshake.
+- [x] **ROXI-09A.11** Telegram DC connectivity (fixed DC2 SOCKS CONNECT; live validation pending).
+- [x] **ROXI-09A.12** MTProto protocol-level response (unauthenticated nonce-validated resPQ; local fixture).
 - [ ] **ROXI-09A.13** Telegram API connectivity.
 - [ ] **ROXI-09A.14** Fixed external HTTPS destinations.
-- [ ] **ROXI-09A.15** DNS resolution.
+- [ ] **ROXI-09A.15** DNS resolution (proxy-host local resolution implemented; destination DNS pending).
 - [ ] **ROXI-09A.16** DNS-over-HTTPS where appropriate.
 - [ ] **ROXI-09A.17** Local gateway availability.
 - [ ] **ROXI-09A.18** TCP retransmission diagnostics where available.

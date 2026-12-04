@@ -96,10 +96,12 @@ struct State {
     sends: usize,
     publishes: usize,
     acknowledgements: Vec<u32>,
+    message_id: i32,
 }
 impl State {
-    fn new() -> io::Result<Self> {
+    fn new(message_id: i32) -> io::Result<Self> {
         Ok(Self {
+            message_id,
             upload: None,
             storage: tempfile::tempfile()?,
             parts: Vec::new(),
@@ -223,7 +225,11 @@ impl Simulator {
     pub async fn start_profile(binding: UploadBinding, profile: LinkProfile, fault: Fault) -> io::Result<Self> {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
         let addr = listener.local_addr()?;
-        let state = Arc::new(Mutex::new(State::new()?));
+        let message_id = i32::try_from(binding.transfer.get())
+            .ok()
+            .and_then(|id| id.checked_add(100))
+            .ok_or_else(|| io::Error::other("simulated message ID overflow"))?;
+        let state = Arc::new(Mutex::new(State::new(message_id)?));
         let link = Arc::new(SharedLink {
             profile,
             available: tokio::sync::Mutex::new(()),
@@ -268,6 +274,10 @@ impl Simulator {
         write_frame(&mut s, &req, data).await?;
         read_frame(&mut s).await
     }
+    pub fn message_id(&self) -> i32 {
+        self.state.lock().unwrap().message_id
+    }
+
     pub fn address(&self) -> SocketAddr {
         self.addr
     }
@@ -435,15 +445,15 @@ fn other(st: &mut State, req: Request, fault: Fault) -> (Option<Reply>, Vec<u8>)
                 st.fault_used = true;
                 return (None, vec![]);
             }
-            (Some(Reply::Published(101)), vec![])
+            (Some(Reply::Published(st.message_id)), vec![])
         }
-        Request::Inspect { message: 101 } => {
+        Request::Inspect { message } if message == st.message_id => {
             let Some((_, filename, caption)) = &st.publication else {
                 return rejected();
             };
             (
                 Some(Reply::Document {
-                    message: 101,
+                    message: st.message_id,
                     document: 202,
                     total,
                     filename: filename.clone(),
@@ -452,8 +462,9 @@ fn other(st: &mut State, req: Request, fault: Fault) -> (Option<Reply>, Vec<u8>)
                 vec![],
             )
         }
-        Request::Read { message: 101, offset }
-            if st.publication.is_some()
+        Request::Read { message, offset }
+            if message == st.message_id
+                && st.publication.is_some()
                 && offset >= 0
                 && (offset as u64) < total
                 && (offset as usize).is_multiple_of(PART) =>

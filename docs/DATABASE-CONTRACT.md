@@ -77,3 +77,8 @@ The spool is deliberately single-host/local-filesystem only. A shared PostgreSQL
 ## Telegram session registry
 
 Migration 2026_12_04_010000_create_telegram_sessions adds an owner-scoped registry with a unique verified Telegram account ID across authorized rows, fenced non-expiring owner tokens, and an authenticated encrypted session snapshot. Credentials and permanent auth keys are not stored in plaintext fields. See TELEGRAM-SESSIONS.md for key management, ownership, snapshot bounds and recovery limitations.
+
+
+The additive 2026_12_04_090000_add_telegram_publication_receipts migration adds upload_transfers.telegram_message_id, checks positive receipt IDs against a durable publication state/intent, backfills canonical bound locators, and enforces a partial unique destination/message index. The test schema now has 16 migrations. A receipt is not a verified storage object; verified bytes, digest and atomic catalog completion remain mandatory. Applied to roxi_storage on 2026-12-04; local PostgreSQL integration and simulator tests passed.
+
+The additive 2026_12_04_100000_create_proxy_registry migration adds owner-scoped telegram_proxies, a composite session assignment foreign key, and revision/token-fenced telegram_proxy_probes history. Isolated test databases now contain 17 migrations; the migration also ran successfully on roxi_storage. The route is encrypted and bound to owner, ID and revision.

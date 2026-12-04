@@ -28,6 +28,65 @@ pub async fn acquire_finalization(
     })
 }
 
+/// A new send is only eligible before any publication intent exists.
+pub(crate) async fn acquire_new_publication(user_id: i64, id: UploadId) -> laravel::Result<UploadLease> {
+    let key = id.0;
+    let owner = "telegram-publication";
+    let row = db::query!("UPDATE upload_transfers SET fence=fence+1,lease_owner={owner},lease_expires_at=clock_timestamp()+interval '300 seconds',updated_at=clock_timestamp()
+        WHERE id={key} AND user_id={user_id} AND state='ready_to_publish' AND publication_key IS NULL
+        AND lease_owner IS NULL AND spool_state='retained' AND tus_terminated_at IS NULL
+        AND total_bytes>0 AND ingress_bytes=total_bytes AND confirmed_bytes=total_bytes
+        RETURNING fence,generation").update_returning().await?.ok_or(DurableError::NotOwned)?;
+    Ok(UploadLease {
+        id,
+        user_id,
+        owner: owner.to_owned(),
+        generation: positive_generation(row.try_get("generation")?)?,
+        fence: row.try_get("fence")?,
+    })
+}
+
+/// No external publication can have happened without a durable intent.
+pub(crate) async fn release_prepublication(lease: &UploadLease) -> laravel::Result<()> {
+    let id = lease.id.0;
+    let user = lease.user_id;
+    let generation = lease.generation.get() as i64;
+    let fence = lease.fence;
+    let owner = lease.owner.as_str();
+    let changed = db::query!(
+        "UPDATE upload_transfers SET fence=fence+1,lease_owner=NULL,lease_expires_at=NULL,updated_at=clock_timestamp()
+        WHERE id={id} AND user_id={user} AND generation={generation} AND fence={fence}
+        AND lease_owner={owner} AND state='ready_to_publish' AND publication_key IS NULL"
+    )
+    .update()
+    .await?;
+    ensure_one(changed)
+}
+
+/// For bound transfers, serialize the publication decision with changes to
+/// the authorized session; never keep this lock across Telegram I/O.
+async fn check_destination(id: i64, user: i64, destination: &str) -> laravel::Result<()> {
+    let bound = db::query!(
+        "SELECT session_id,account_id,dc_id FROM telegram_upload_bindings WHERE transfer_id={id} AND user_id={user}"
+    )
+    .select_one()
+    .await?;
+    if let Some(binding) = bound {
+        let session_id: i64 = binding.try_get("session_id")?;
+        let account: i64 = binding.try_get("account_id")?;
+        let dc: i32 = binding.try_get("dc_id")?;
+        if destination != format!("telegram:saved_messages:{account}") {
+            return Err(DurableError::NotOwned.into());
+        }
+        let authorized=db::query!("SELECT id FROM telegram_sessions WHERE id={session_id} AND user_id={user}
+            AND telegram_account_id={account} AND verified_home_dc={dc} AND state='authorized' AND kind='personal' FOR SHARE").select_one().await?;
+        if authorized.is_none() {
+            return Err(DurableError::NotOwned.into());
+        }
+    }
+    Ok(())
+}
+
 /// An intent is persisted before any publication call. The same intent is kept
 /// after authoritative absence is established; never silently choose another target.
 pub async fn begin_publication(
@@ -45,8 +104,20 @@ pub async fn begin_publication(
     let generation = lease.generation.get() as i64;
     let owner = lease.owner.as_str();
     let digest = source.as_bytes().to_vec();
-    let changed=db::query!("UPDATE upload_transfers SET state='publishing',publication_key={key},destination_key={destination},source_digest={digest},updated_at=clock_timestamp() WHERE id={id} AND user_id={user} AND generation={generation} AND fence={fence} AND lease_owner={owner} AND lease_expires_at>clock_timestamp() AND state='ready_to_publish' AND (NOT tus_enabled OR (tus_terminated_at IS NULL AND (ingress_bytes=total_bytes OR tus_expires_at>clock_timestamp()))) AND provider_upload_id IS NOT NULL AND confirmed_bytes=total_bytes AND spool_state='retained' AND (publication_key IS NULL OR (publication_key={key} AND destination_key={destination} AND source_digest={digest}))").update().await?;
-    ensure_one(changed)
+    db::transaction(async |_| {
+        // Acquire the transfer row first, following the binding/ACK lock order.
+        db::query!("SELECT id FROM upload_transfers WHERE id={id} AND user_id={user} FOR UPDATE").select_one().await?.ok_or(DurableError::NotOwned)?;
+        check_destination(id,user,destination).await?;
+        let changed=db::query!("UPDATE upload_transfers SET state='publishing',publication_key={key},destination_key={destination},source_digest={digest},updated_at=clock_timestamp()
+            WHERE id={id} AND user_id={user} AND generation={generation} AND fence={fence} AND lease_owner={owner} AND lease_expires_at>clock_timestamp()
+            AND state='ready_to_publish' AND (NOT tus_enabled OR tus_terminated_at IS NULL)
+            AND provider_upload_id IS NOT NULL AND ingress_bytes=total_bytes AND confirmed_bytes=total_bytes AND spool_state='retained'
+            AND (publication_key IS NULL OR (publication_key={key} AND destination_key={destination} AND source_digest={digest}
+                AND NOT EXISTS(SELECT 1 FROM telegram_upload_bindings b WHERE b.transfer_id={id})))
+            AND EXISTS(SELECT 1 FROM upload_provider_generations g WHERE g.transfer_id={id} AND g.generation={generation} AND g.provider_upload_id=upload_transfers.provider_upload_id)
+            AND (SELECT count(*) FROM upload_transfer_parts p WHERE p.transfer_id={id} AND p.generation={generation} AND p.acknowledged_at IS NOT NULL)=part_count").update().await?;
+        ensure_one(changed)
+    }).await
 }
 
 fn ensure_one(changed: u64) -> laravel::Result<()> {
@@ -54,6 +125,37 @@ fn ensure_one(changed: u64) -> laravel::Result<()> {
         return Err(DurableError::NotOwned.into());
     }
     Ok(())
+}
+
+/// Persist the Telegram message receipt immediately after sendMedia returns,
+/// independently of fetching its document metadata or verifying its bytes.
+pub(crate) async fn record_telegram_receipt(
+    lease: &UploadLease,
+    key: &str,
+    destination: &str,
+    message_id: i32,
+) -> laravel::Result<()> {
+    if message_id <= 0 {
+        return Err(DurableError::InvalidConfiguration.into());
+    }
+    let id = lease.id.0;
+    let user = lease.user_id;
+    let generation = lease.generation.get() as i64;
+    let fence = lease.fence;
+    let owner = lease.owner.as_str();
+    let changed = db::query!(
+        "UPDATE upload_transfers SET telegram_message_id={message_id},updated_at=clock_timestamp()
+        WHERE id={id} AND user_id={user} AND generation={generation} AND fence={fence} AND lease_owner={owner}
+        AND lease_expires_at>clock_timestamp() AND state IN ('publishing','needs_review')
+        AND publication_key={key} AND destination_key={destination}
+        AND (telegram_message_id IS NULL OR telegram_message_id={message_id})
+        AND (file_identifier IS NULL OR split_part(file_identifier,':',4)=CAST({message_id} AS integer)::text)
+        AND EXISTS(SELECT 1 FROM telegram_upload_bindings b WHERE b.transfer_id={id} AND b.user_id={user}
+            AND {destination}='telegram:saved_messages:' || b.account_id::text)"
+    )
+    .update()
+    .await?;
+    ensure_one(changed)
 }
 
 /// Report an observed remote object, or reconciliation that found the same object.
@@ -67,7 +169,7 @@ pub async fn observe_publication(lease: &UploadLease, key: &str, destination: &s
     let fence = lease.fence;
     let generation = lease.generation.get() as i64;
     let owner = lease.owner.as_str();
-    let changed=db::query!("UPDATE upload_transfers SET state='verifying',file_identifier={file},updated_at=clock_timestamp() WHERE id={id} AND user_id={user} AND generation={generation} AND fence={fence} AND lease_owner={owner} AND lease_expires_at>clock_timestamp() AND state IN ('publishing','needs_review') AND publication_key={key} AND destination_key={destination} AND (file_identifier IS NULL OR file_identifier={file})").update().await?;
+    let changed=db::query!("UPDATE upload_transfers SET state='verifying',file_identifier={file},updated_at=clock_timestamp() WHERE id={id} AND user_id={user} AND generation={generation} AND fence={fence} AND lease_owner={owner} AND lease_expires_at>clock_timestamp() AND state IN ('publishing','needs_review') AND publication_key={key} AND destination_key={destination} AND (file_identifier IS NULL OR file_identifier={file}) AND (NOT EXISTS(SELECT 1 FROM telegram_upload_bindings b WHERE b.transfer_id={id}) OR (telegram_message_id IS NOT NULL AND split_part({file},':',4)=telegram_message_id::text))").update().await?;
     ensure_one(changed)
 }
 
@@ -89,7 +191,7 @@ pub async fn reconcile_absent(lease: &UploadLease, key: &str, destination: &str)
     let fence = lease.fence;
     let generation = lease.generation.get() as i64;
     let owner = lease.owner.as_str();
-    let changed=db::query!("UPDATE upload_transfers SET state='ready_to_publish',updated_at=clock_timestamp() WHERE id={id} AND user_id={user} AND generation={generation} AND fence={fence} AND lease_owner={owner} AND lease_expires_at>clock_timestamp() AND state='needs_review' AND publication_key={key} AND destination_key={destination} AND file_identifier IS NULL").update().await?;
+    let changed=db::query!("UPDATE upload_transfers SET state='ready_to_publish',updated_at=clock_timestamp() WHERE id={id} AND user_id={user} AND generation={generation} AND fence={fence} AND lease_owner={owner} AND lease_expires_at>clock_timestamp() AND state='needs_review' AND publication_key={key} AND destination_key={destination} AND file_identifier IS NULL AND telegram_message_id IS NULL AND NOT EXISTS(SELECT 1 FROM telegram_upload_bindings b WHERE b.transfer_id={id})").update().await?;
     ensure_one(changed)
 }
 
@@ -124,7 +226,11 @@ pub(crate) async fn commit_verification_with_content(
     let size = evidence.size.to_db();
     let digest = evidence.digest.as_bytes().to_vec();
     db::transaction(async |_| {
-    let changed=db::query!("UPDATE upload_transfers SET state='completed',verified_bytes={size},verified_digest={digest},destination_verified_at=clock_timestamp(),lease_owner=NULL,lease_expires_at=NULL,fence=fence+1,updated_at=clock_timestamp() WHERE id={id} AND user_id={user} AND generation={generation} AND fence={fence} AND lease_owner={owner} AND lease_expires_at>clock_timestamp() AND state='verifying' AND publication_key={key} AND destination_key={destination} AND file_identifier={file} AND total_bytes={size} AND source_digest={digest} AND confirmed_bytes=total_bytes").update().await?;
+    db::query!("SELECT id FROM upload_transfers WHERE id={id} AND user_id={user} FOR UPDATE").select_one().await?.ok_or(DurableError::NotOwned)?;
+    check_destination(id,user,destination).await?;
+    let changed=db::query!("UPDATE upload_transfers SET state='completed',verified_bytes={size},verified_digest={digest},destination_verified_at=clock_timestamp(),lease_owner=NULL,lease_expires_at=NULL,fence=fence+1,updated_at=clock_timestamp() WHERE id={id} AND user_id={user} AND generation={generation} AND fence={fence} AND lease_owner={owner} AND lease_expires_at>clock_timestamp() AND state='verifying' AND publication_key={key} AND destination_key={destination} AND file_identifier={file} AND total_bytes={size} AND source_digest={digest} AND ingress_bytes=total_bytes AND confirmed_bytes=total_bytes
+    AND (NOT EXISTS(SELECT 1 FROM telegram_upload_bindings b WHERE b.transfer_id={id})
+        OR (telegram_message_id IS NOT NULL AND split_part(file_identifier,':',4)=telegram_message_id::text))").update().await?;
     ensure_one(changed)?;
         crate::support::catalog::materialize_verified(user,id,content).await
     }).await
@@ -138,7 +244,7 @@ pub async fn settle_cancellation(lease: &UploadLease) -> laravel::Result<()> {
     let fence = lease.fence;
     let generation = lease.generation.get() as i64;
     let owner = lease.owner.as_str();
-    let changed=db::query!("UPDATE upload_transfers SET state='cancelled',cancellation_settled_at=clock_timestamp(),fence=fence+1,lease_owner=NULL,lease_expires_at=NULL,updated_at=clock_timestamp() WHERE id={id} AND user_id={user} AND generation={generation} AND fence={fence} AND lease_owner={owner} AND lease_expires_at>clock_timestamp() AND state='cancellation_requested'").update().await?;
+    let changed=db::query!("UPDATE upload_transfers SET state='cancelled',cancellation_settled_at=clock_timestamp(),fence=fence+1,lease_owner=NULL,lease_expires_at=NULL,updated_at=clock_timestamp() WHERE id={id} AND user_id={user} AND generation={generation} AND fence={fence} AND lease_owner={owner} AND lease_expires_at>clock_timestamp() AND state='cancellation_requested' AND publication_key IS NULL AND (spool_key IS NULL OR NOT EXISTS(SELECT 1 FROM upload_transfer_parts p WHERE p.transfer_id={id} AND p.acknowledged_at IS NULL))").update().await?;
     ensure_one(changed)
 }
 
@@ -146,7 +252,7 @@ pub async fn settle_cancellation(lease: &UploadLease) -> laravel::Result<()> {
 /// source until a separate reviewed recovery policy exists.
 pub async fn request_spool_cleanup(user_id: i64, id: UploadId) -> laravel::Result<()> {
     let id = id.0;
-    let changed=db::query!("UPDATE upload_transfers SET spool_state='cleanup_pending',cleanup_requested_at=COALESCE(cleanup_requested_at,clock_timestamp()),updated_at=clock_timestamp() WHERE id={id} AND user_id={user_id} AND state IN ('completed','cancelled') AND spool_state IN ('retained','cleanup_pending') AND lease_owner IS NULL").update().await?;
+    let changed=db::query!("UPDATE upload_transfers SET spool_state='cleanup_pending',cleanup_requested_at=COALESCE(cleanup_requested_at,clock_timestamp()),updated_at=clock_timestamp() WHERE id={id} AND user_id={user_id} AND state IN ('completed','cancelled') AND spool_state IN ('retained','cleanup_pending') AND lease_owner IS NULL AND (spool_key IS NULL OR state='completed' OR (publication_key IS NULL AND NOT EXISTS(SELECT 1 FROM upload_transfer_parts p WHERE p.transfer_id={id} AND p.acknowledged_at IS NULL)))").update().await?;
     ensure_one(changed)
 }
 
@@ -191,6 +297,7 @@ pub struct FinalizationSnapshot {
     pub publication_key: Option<String>,
     pub destination_key: Option<String>,
     pub file_identifier: Option<String>,
+    pub telegram_message_id: Option<i32>,
     pub source_digest: Option<Sha256Digest>,
     pub spool_state: String,
 }
@@ -198,7 +305,7 @@ pub struct FinalizationSnapshot {
 /// Recovery can reconstruct the immutable intent without relying on process memory.
 pub async fn read_finalization(user_id: i64, id: UploadId) -> laravel::Result<FinalizationSnapshot> {
     let id = id.0;
-    let row = db::query!("SELECT state,publication_key,destination_key,file_identifier,source_digest,spool_state FROM upload_transfers WHERE id={id} AND user_id={user_id}").select_one().await?.ok_or(DurableError::NotOwned)?;
+    let row = db::query!("SELECT state,publication_key,destination_key,file_identifier,telegram_message_id,source_digest,spool_state FROM upload_transfers WHERE id={id} AND user_id={user_id}").select_one().await?.ok_or(DurableError::NotOwned)?;
     let source_digest = row
         .try_get::<Option<Vec<u8>>>("source_digest")?
         .map(|bytes| {
@@ -212,6 +319,7 @@ pub async fn read_finalization(user_id: i64, id: UploadId) -> laravel::Result<Fi
         publication_key: row.try_get("publication_key")?,
         destination_key: row.try_get("destination_key")?,
         file_identifier: row.try_get("file_identifier")?,
+        telegram_message_id: row.try_get("telegram_message_id")?,
         source_digest,
         spool_state: row.try_get("spool_state")?,
     })

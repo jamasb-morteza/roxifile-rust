@@ -13,6 +13,7 @@ use std::{future::Future, time::Duration};
 
 const CHUNK: usize = 512 * 1024;
 const DEADLINE: Duration = Duration::from_secs(30);
+const MAX_REFERENCE_REFRESHES: u8 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MessageLocator {
@@ -45,6 +46,12 @@ pub enum RemoteReadError {
     #[error("Telegram requires a read wait of {0} seconds")]
     RateLimited(u32),
 }
+
+/// Only an explicit provider reference-expiry response is eligible for
+/// immediate read-only refresh. Other errors retain their existing policy.
+#[derive(Debug, thiserror::Error)]
+#[error("Telegram file reference expired")]
+pub struct FileReferenceExpired;
 
 pub struct RemoteDocument<L> {
     pub locator: MessageLocator,
@@ -101,24 +108,29 @@ pub async fn publish_and_verify(
     }
     provider::check_scope(binding.user_id, binding.transfer, transport.scope()).await?;
     let id = binding.transfer.get();
-    // Bound publication leases are never stolen by this worker.
-    let available=db::query!("SELECT EXISTS(SELECT 1 FROM upload_transfers WHERE id={id} AND state='ready_to_publish' AND publication_key IS NULL AND lease_owner IS NULL AND tus_terminated_at IS NULL AND ingress_bytes=total_bytes)").scalar::<bool>().await?;
-    if available != Some(true) {
-        return Err(ProviderError::Unavailable.into());
-    }
     let source_started = std::time::Instant::now();
-    let lease = durable::acquire_finalization(binding.user_id, binding.transfer, "telegram-publication", 300).await?;
-    let source = spool.publication_source(&lease).await?;
-    tracing::info!(target:"roxifile_bench", transfer_id=id, seconds=source_started.elapsed().as_secs_f64(), "source verification");
-    let random_id = db::query!("SELECT ('x'||substr(replace(gen_random_uuid()::text,'-',''),1,16))::bit(64)::bigint")
-        .scalar::<i64>()
-        .await?
-        .ok_or(ProviderError::Unavailable)?;
-    let req = request(binding, &source, random_id)?;
-    let key = format!("telegram:publication:{random_id}");
-    let dest = binding.destination_key();
-    provider::check_scope(binding.user_id, binding.transfer, transport.scope()).await?;
-    durable::begin_publication(&lease, &key, &dest, source.sha256).await?;
+    let lease = durable::acquire_new_publication(binding.user_id, binding.transfer).await?;
+    let preparation = async {
+        let source = spool.publication_source(&lease).await?;
+        tracing::info!(target:"roxifile_bench", transfer_id=id, seconds=source_started.elapsed().as_secs_f64(), "source verification");
+        let random_id = db::query!("SELECT ('x'||substr(replace(gen_random_uuid()::text,'-',''),1,16))::bit(64)::bigint")
+            .scalar::<i64>().await?.ok_or(ProviderError::Unavailable)?;
+        let req=request(binding,&source,random_id)?;
+        let key=format!("telegram:publication:{random_id}");
+        let dest=binding.destination_key();
+        provider::check_scope(binding.user_id,binding.transfer,transport.scope()).await?;
+        durable::begin_publication(&lease,&key,&dest,source.sha256).await?;
+        Ok::<_,laravel::Error>((source,req,key,dest))
+    }.await;
+    let (source, req, key, dest) = match preparation {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            // If an intent actually committed despite an ambiguous database
+            // error, this conditional release cannot clear that checkpoint.
+            let _ = durable::release_prepublication(&lease).await;
+            return Err(error);
+        }
+    };
 
     let result = async {
         let started = std::time::Instant::now();
@@ -127,6 +139,7 @@ pub async fn publish_and_verify(
         if message_id <= 0 {
             return Err(ProviderError::Unavailable.into());
         }
+        durable::record_telegram_receipt(&lease,&key,&dest,message_id).await?;
         verify_message(transport, binding, &lease, &key, source.size, source.sha256, message_id).await
     }
     .await;
@@ -159,6 +172,9 @@ pub async fn verify_existing(
     {
         return Err(ProviderError::Unavailable.into());
     }
+    if snapshot.telegram_message_id.is_some_and(|known| known != message_id) {
+        return Err(ProviderError::ScopeMismatch.into());
+    }
     let key = snapshot.publication_key.ok_or(ProviderError::Unavailable)?;
     let digest = snapshot.source_digest.ok_or(ProviderError::Unavailable)?;
     let progress = durable::read_progress(binding.user_id, binding.transfer).await?;
@@ -176,6 +192,31 @@ pub async fn verify_existing(
     result
 }
 
+/// The same immutable metadata contract is enforced on initial inspection,
+/// reference refresh and the last inspection before the completion commit.
+fn check_document<L>(
+    remote: &RemoteDocument<L>,
+    binding: UploadBinding,
+    message_id: i32,
+    size: FileSize,
+    random_id: i64,
+    expected: Option<MessageLocator>,
+) -> laravel::Result<()> {
+    if remote.locator.account_id != binding.account_id
+        || remote.locator.message_id != message_id
+        || message_id <= 0
+        || remote.locator.document_id == 0
+        || remote.locator.dc_id != binding.dc_id
+        || remote.size != size
+        || remote.filename != format!("roxifile-{}.bin", binding.transfer.get())
+        || remote.caption != format!("RoxiFile upload {random_id}")
+        || expected.is_some_and(|locator| remote.locator != locator)
+    {
+        return Err(ProviderError::ScopeMismatch.into());
+    }
+    Ok(())
+}
+
 async fn verify_message(
     transport: &impl PublicationTransport,
     binding: UploadBinding,
@@ -190,30 +231,38 @@ async fn verify_message(
         .and_then(|value| value.parse::<i64>().ok())
         .filter(|value| *value != 0)
         .ok_or(ProviderError::ScopeMismatch)?;
-    let filename = format!("roxifile-{}.bin", binding.transfer.get());
-    let caption = format!("RoxiFile upload {random_id}");
     let dest = binding.destination_key();
     durable::renew(lease, 300).await?;
-    let remote = tokio::time::timeout(DEADLINE, transport.inspect(message_id)).await??;
-    if remote.locator.account_id != binding.account_id
-        || remote.locator.message_id != message_id
-        || remote.locator.document_id == 0
-        || remote.locator.dc_id != binding.dc_id
-        || remote.size != size
-        || remote.filename != filename
-        || remote.caption != caption
-    {
-        return Err(ProviderError::ScopeMismatch.into());
-    }
+    let mut remote = tokio::time::timeout(DEADLINE, transport.inspect(message_id)).await??;
+    check_document(&remote, binding, message_id, size, random_id, None)?;
+    let locator = remote.locator;
     let file = remote.locator.key();
+    durable::record_telegram_receipt(lease, key, &dest, message_id).await?;
     durable::observe_publication(lease, key, &dest, &file).await?;
     let started = std::time::Instant::now();
     let mut hash = Sha256::new();
     let mut offset = 0_u64;
     let mut content = crate::support::catalog::ContentType::Unknown;
+    let mut refreshes = 0;
     while offset < size.get() {
         durable::renew(lease, 300).await?;
-        let bytes = tokio::time::timeout(DEADLINE, transport.read_chunk(&remote.location, offset as i64)).await??;
+        let bytes = match tokio::time::timeout(DEADLINE, transport.read_chunk(&remote.location, offset as i64)).await? {
+            Ok(bytes) => bytes,
+            Err(error)
+                if error.downcast_ref::<FileReferenceExpired>().is_some() && refreshes < MAX_REFERENCE_REFRESHES =>
+            {
+                refreshes += 1;
+                // This is a read, not a publication retry. Keep the existing
+                // digest and offset; never mix bytes from different documents.
+                provider::check_scope(binding.user_id, binding.transfer, transport.scope()).await?;
+                durable::renew(lease, 300).await?;
+                let refreshed = tokio::time::timeout(DEADLINE, transport.inspect(message_id)).await??;
+                check_document(&refreshed, binding, message_id, size, random_id, Some(locator))?;
+                remote = refreshed;
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
         let expected = (size.get() - offset).min(CHUNK as u64) as usize;
         if bytes.len() != expected {
             return Err(ProviderError::ScopeMismatch.into());
@@ -230,6 +279,11 @@ async fn verify_message(
         return Err(ProviderError::ScopeMismatch.into());
     }
     provider::check_scope(binding.user_id, binding.transfer, transport.scope()).await?;
+    // Check that the message still resolves to the same document after the
+    // checksum scan. This cannot guarantee future remote availability.
+    durable::renew(lease, 300).await?;
+    let final_document = tokio::time::timeout(DEADLINE, transport.inspect(message_id)).await??;
+    check_document(&final_document, binding, message_id, size, random_id, Some(locator))?;
     durable::commit_verification_with_content(
         lease,
         DestinationEvidence {
@@ -242,7 +296,7 @@ async fn verify_message(
         content,
     )
     .await?;
-    Ok(remote.locator)
+    Ok(locator)
 }
 
 #[cfg(feature = "grammers-client")]
@@ -252,6 +306,7 @@ pub(crate) mod telegram {
 
     fn read_error(error: InvocationError) -> laravel::Error {
         match error {
+            InvocationError::Rpc(error) if error.name == "FILE_REFERENCE_EXPIRED" => FileReferenceExpired.into(),
             InvocationError::Rpc(error) if matches!(error.name.as_str(), "FLOOD_WAIT" | "FLOOD_PREMIUM_WAIT") => {
                 RemoteReadError::RateLimited(error.value.unwrap_or(86401).max(1)).into()
             }
@@ -409,14 +464,14 @@ pub(crate) mod telegram {
             if doc.dc_id != self.binding.dc_id || doc.id == 0 || doc.file_reference.is_empty() || doc.size <= 0 {
                 return Err(ProviderError::ScopeMismatch.into());
             }
-            let filename = doc
-                .attributes
-                .iter()
-                .find_map(|attr| match attr {
-                    tl::enums::DocumentAttribute::Filename(f) => Some(f.file_name.clone()),
-                    _ => None,
-                })
-                .ok_or(ProviderError::Unavailable)?;
+            let mut names = doc.attributes.iter().filter_map(|attr| match attr {
+                tl::enums::DocumentAttribute::Filename(f) => Some(f.file_name.clone()),
+                _ => None,
+            });
+            let filename = names.next().ok_or(ProviderError::Unavailable)?;
+            if names.next().is_some() {
+                return Err(ProviderError::ScopeMismatch.into());
+            }
             let locator = MessageLocator {
                 account_id: self.binding.account_id,
                 message_id: id,
@@ -461,6 +516,31 @@ pub(crate) mod telegram {
     #[cfg(test)]
     mod tests {
         use super::*;
+        #[test]
+        fn only_explicit_reference_expiry_is_refreshable() {
+            let error = |name: &str| {
+                InvocationError::Rpc(grammers_client::sender::RpcError {
+                    code: 400,
+                    name: name.to_owned(),
+                    value: None,
+                    caused_by: None,
+                })
+            };
+            assert!(
+                read_error(error("FILE_REFERENCE_EXPIRED"))
+                    .downcast_ref::<FileReferenceExpired>()
+                    .is_some()
+            );
+            for name in ["FILE_REFERENCE_INVALID", "FILE_ID_INVALID", "AUTH_KEY_UNREGISTERED"] {
+                assert!(read_error(error(name)).downcast_ref::<FileReferenceExpired>().is_none());
+            }
+            assert!(
+                read_error(error("FLOOD_WAIT"))
+                    .downcast_ref::<RemoteReadError>()
+                    .is_some()
+            );
+        }
+
         #[test]
         fn sent_message_id_must_match_durable_random_id() {
             let response = || {

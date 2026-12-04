@@ -261,6 +261,19 @@ mod publication_tests {
         WrongPeer,
         WrongBytes,
         ShortRead,
+        InspectUnavailable,
+        AuthorizationChanged,
+        ReferenceExpiresOnce,
+        ReferenceAlwaysExpires,
+        ReferenceReplaced,
+        ChangedAfterRead,
+        WrongMessage,
+        WrongDc,
+        WrongFilename,
+        WrongCaption,
+        WrongSize,
+        MissingDocument,
+        ReadFloodWait,
     }
 
     struct FakePublication {
@@ -268,6 +281,8 @@ mod publication_tests {
         scope: String,
         fault: Fault,
         sends: AtomicUsize,
+        inspections: AtomicUsize,
+        reads: Mutex<Vec<(usize, i64)>>,
         intent: Mutex<Option<(i64, String, String)>>,
     }
     impl FakePublication {
@@ -277,13 +292,15 @@ mod publication_tests {
                 scope: binding.scope(),
                 fault,
                 sends: AtomicUsize::new(0),
+                inspections: AtomicUsize::new(0),
+                reads: Mutex::new(Vec::new()),
                 intent: Mutex::new(None),
             }
         }
     }
 
     impl PublicationTransport for FakePublication {
-        type Location = ();
+        type Location = usize;
         fn scope(&self) -> &str {
             &self.scope
         }
@@ -304,7 +321,11 @@ mod publication_tests {
             }
             Ok(101)
         }
-        async fn inspect(&self, id: i32) -> laravel::Result<RemoteDocument<()>> {
+        async fn inspect(&self, id: i32) -> laravel::Result<RemoteDocument<usize>> {
+            let inspection = self.inspections.fetch_add(1, Ordering::SeqCst) + 1;
+            if matches!(self.fault, Fault::InspectUnavailable) {
+                return Err(laravel::abort_with(503, "synthetic inspection failure"));
+            }
             let (_, filename, caption) = self.intent.lock().unwrap().clone().unwrap();
             Ok(RemoteDocument {
                 locator: MessageLocator {
@@ -313,17 +334,56 @@ mod publication_tests {
                     } else {
                         self.binding.account_id
                     },
-                    message_id: id,
-                    document_id: 202,
-                    dc_id: self.binding.dc_id,
+                    message_id: if matches!(self.fault, Fault::WrongMessage) {
+                        id + 1
+                    } else {
+                        id
+                    },
+                    document_id: if matches!(self.fault, Fault::MissingDocument) {
+                        0
+                    } else if inspection > 1 && matches!(self.fault, Fault::ReferenceReplaced | Fault::ChangedAfterRead)
+                    {
+                        203
+                    } else {
+                        202
+                    },
+                    dc_id: if matches!(self.fault, Fault::WrongDc) {
+                        3
+                    } else {
+                        self.binding.dc_id
+                    },
                 },
-                size: FileSize::new((PART + 4) as u64)?,
-                filename,
-                caption,
-                location: (),
+                size: FileSize::new((PART + 4 + usize::from(matches!(self.fault, Fault::WrongSize))) as u64)?,
+                filename: if matches!(self.fault, Fault::WrongFilename) {
+                    "wrong.bin".into()
+                } else {
+                    filename
+                },
+                caption: if matches!(self.fault, Fault::WrongCaption) {
+                    "wrong".into()
+                } else {
+                    caption
+                },
+                location: inspection,
             })
         }
-        async fn read_chunk(&self, _: &(), offset: i64) -> laravel::Result<Vec<u8>> {
+        async fn read_chunk(&self, location: &usize, offset: i64) -> laravel::Result<Vec<u8>> {
+            self.reads.lock().unwrap().push((*location, offset));
+            if offset != 0
+                && (matches!(self.fault, Fault::ReferenceAlwaysExpires)
+                    || (*location == 1 && matches!(self.fault, Fault::ReferenceExpiresOnce | Fault::ReferenceReplaced)))
+            {
+                return Err(publication::FileReferenceExpired.into());
+            }
+            if matches!(self.fault, Fault::ReadFloodWait) {
+                return Err(publication::RemoteReadError::RateLimited(120).into());
+            }
+            if offset != 0 && matches!(self.fault, Fault::AuthorizationChanged) {
+                let session = self.binding.session_id;
+                db::query!("UPDATE telegram_sessions SET verified_home_dc=3 WHERE id={session}")
+                    .update()
+                    .await?;
+            }
             let len = if offset == 0 { PART } else { 4 };
             let len = if matches!(self.fault, Fault::ShortRead) {
                 len - 1
@@ -383,6 +443,7 @@ mod publication_tests {
         let locator = publication::publish_and_verify(&spool, &transport, binding).await?;
         let final_state = durable::read_finalization(binding.user_id, binding.transfer).await?;
         assert_eq!(final_state.state, "completed");
+        assert_eq!(final_state.telegram_message_id, Some(101));
         assert_eq!(final_state.file_identifier.as_deref(), Some(locator.key().as_str()));
         assert_eq!(final_state.spool_state, "retained");
         assert!(
@@ -412,6 +473,7 @@ mod publication_tests {
         assert_eq!(state.state, "needs_review");
         assert!(state.publication_key.is_some());
         assert!(state.file_identifier.is_none());
+        assert!(state.telegram_message_id.is_none());
         assert!(
             publication::publish_and_verify(&spool, &transport, binding)
                 .await
@@ -502,6 +564,348 @@ mod publication_tests {
         let state = durable::read_finalization(binding.user_id, binding.transfer).await?;
         assert_eq!(state.state, "ready_to_publish");
         assert!(state.publication_key.is_none());
+        assert_eq!(
+            provider::next_publication(binding.user_id, binding.session_id, binding.dc_id).await?,
+            Some(binding)
+        );
         Ok(())
+    }
+
+    async fn assert_no_catalog(binding: provider::UploadBinding) -> laravel::Result<()> {
+        let id = binding.transfer.get();
+        assert_eq!(
+            db::query!("SELECT count(*) FROM storage_objects WHERE id={id}")
+                .scalar::<i64>()
+                .await?,
+            Some(0)
+        );
+        assert_eq!(
+            db::query!("SELECT count(*) FROM files WHERE object_id={id}")
+                .scalar::<i64>()
+                .await?,
+            Some(0)
+        );
+        Ok(())
+    }
+
+    #[laravel::test]
+    async fn receipt_survives_inspection_failure_and_rejects_other_message(_app: Application) -> laravel::Result<()> {
+        let (_dir, spool, b) = ready().await?;
+        let failed = FakePublication::new(b, Fault::InspectUnavailable);
+        assert!(publication::publish_and_verify(&spool, &failed, b).await.is_err());
+        let snapshot = durable::read_finalization(b.user_id, b.transfer).await?;
+        assert_eq!(snapshot.state, "needs_review");
+        assert_eq!(snapshot.telegram_message_id, Some(101));
+        assert!(snapshot.file_identifier.is_none());
+        assert_no_catalog(b).await?;
+        let id = b.transfer.get();
+        db::query!("UPDATE upload_transfers SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE id={id}")
+            .update()
+            .await?;
+        let recovery = FakePublication::new(b, Fault::None);
+        *recovery.intent.lock().unwrap() = failed.intent.lock().unwrap().clone();
+        assert!(publication::verify_existing(&recovery, b, 102).await.is_err());
+        let lease = durable::acquire_finalization(b.user_id, b.transfer, "receipt-test", 60).await?;
+        assert!(
+            durable::reconcile_absent(
+                &lease,
+                snapshot.publication_key.as_deref().unwrap(),
+                &b.destination_key()
+            )
+            .await
+            .is_err()
+        );
+        db::query!("UPDATE upload_transfers SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE id={id}")
+            .update()
+            .await?;
+        publication::verify_existing(&recovery, b, 101).await?;
+        assert_eq!(failed.sends.load(Ordering::SeqCst), 1);
+        assert_eq!(recovery.sends.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            db::query!("SELECT count(*) FROM files WHERE object_id={id}")
+                .scalar::<i64>()
+                .await?,
+            Some(1)
+        );
+        assert!(publication::verify_existing(&recovery, b, 101).await.is_err());
+        assert_eq!(
+            db::query!("SELECT count(*) FROM files WHERE object_id={id}")
+                .scalar::<i64>()
+                .await?,
+            Some(1)
+        );
+        Ok(())
+    }
+
+    #[laravel::test]
+    async fn finalization_catalog_failure_rolls_back_completion_and_reconciles(
+        _app: Application,
+    ) -> laravel::Result<()> {
+        let (_dir, spool, b) = ready().await?;
+        // Simulate a database-side catalog write failure, after Telegram
+        // accepted the publication and the remote bytes were verified.
+        db::query!("ALTER TABLE storage_objects ADD CONSTRAINT test_reject_catalog CHECK (false) NOT VALID")
+            .statement()
+            .await?;
+        let remote = FakePublication::new(b, Fault::None);
+        assert!(publication::publish_and_verify(&spool, &remote, b).await.is_err());
+        let state = durable::read_finalization(b.user_id, b.transfer).await?;
+        assert_eq!(state.state, "needs_review");
+        assert_eq!(state.telegram_message_id, Some(101));
+        assert!(state.file_identifier.is_some());
+        assert_no_catalog(b).await?;
+        assert!(durable::request_spool_cleanup(b.user_id, b.transfer).await.is_err());
+        db::query!("ALTER TABLE storage_objects DROP CONSTRAINT test_reject_catalog")
+            .statement()
+            .await?;
+        let id = b.transfer.get();
+        db::query!("UPDATE upload_transfers SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE id={id}")
+            .update()
+            .await?;
+        publication::verify_existing(&remote, b, 101).await?;
+        assert_eq!(remote.sends.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            db::query!("SELECT count(*) FROM storage_objects WHERE id={id}")
+                .scalar::<i64>()
+                .await?,
+            Some(1)
+        );
+        assert_eq!(
+            db::query!("SELECT count(*) FROM files WHERE object_id={id}")
+                .scalar::<i64>()
+                .await?,
+            Some(1)
+        );
+        Ok(())
+    }
+
+    #[laravel::test]
+    async fn finalization_rechecks_authorization_before_catalog_commit(_app: Application) -> laravel::Result<()> {
+        let (_dir, spool, b) = ready().await?;
+        let remote = FakePublication::new(b, Fault::AuthorizationChanged);
+        assert!(publication::publish_and_verify(&spool, &remote, b).await.is_err());
+        assert_eq!(
+            durable::read_finalization(b.user_id, b.transfer).await?.state,
+            "needs_review"
+        );
+        assert_no_catalog(b).await?;
+        assert_eq!(remote.sends.load(Ordering::SeqCst), 1);
+        Ok(())
+    }
+
+    #[laravel::test]
+    async fn finalization_cancellation_before_intent_never_publishes(_app: Application) -> laravel::Result<()> {
+        let (_dir, spool, b) = ready().await?;
+        let lease = durable::acquire_finalization(b.user_id, b.transfer, "cancel-race", 60).await?;
+        let source = spool.publication_source(&lease).await?;
+        durable::request_cancellation(b.user_id, b.transfer).await?;
+        assert!(
+            durable::begin_publication(&lease, "telegram:publication:123", &b.destination_key(), source.sha256)
+                .await
+                .is_err()
+        );
+        let remote = FakePublication::new(b, Fault::None);
+        assert!(publication::publish_and_verify(&spool, &remote, b).await.is_err());
+        assert_eq!(remote.sends.load(Ordering::SeqCst), 0);
+        assert_no_catalog(b).await?;
+        Ok(())
+    }
+
+    #[laravel::test]
+    async fn finalization_missing_active_ack_never_publishes(_app: Application) -> laravel::Result<()> {
+        let (_dir, spool, b) = ready().await?;
+        let lease = durable::acquire_finalization(b.user_id, b.transfer, "missing-ack", 60).await?;
+        let source = spool.publication_source(&lease).await?;
+        let id = b.transfer.get();
+        db::query!("DELETE FROM upload_transfer_parts WHERE transfer_id={id} AND part_index=0")
+            .delete()
+            .await?;
+        assert!(
+            durable::begin_publication(&lease, "telegram:publication:123", &b.destination_key(), source.sha256)
+                .await
+                .is_err()
+        );
+        assert!(
+            durable::read_finalization(b.user_id, b.transfer)
+                .await?
+                .publication_key
+                .is_none()
+        );
+        assert_no_catalog(b).await?;
+        Ok(())
+    }
+    #[laravel::test]
+    async fn finalization_rejects_stale_session_and_wrong_destination_at_intent(
+        _app: Application,
+    ) -> laravel::Result<()> {
+        let (_dir, spool, b) = ready().await?;
+        let lease = durable::acquire_finalization(b.user_id, b.transfer, "authorization-race", 60).await?;
+        let source = spool.publication_source(&lease).await?;
+        assert!(
+            durable::begin_publication(
+                &lease,
+                "telegram:publication:123",
+                "telegram:saved_messages:999",
+                source.sha256
+            )
+            .await
+            .is_err()
+        );
+        let session = b.session_id;
+        db::query!("UPDATE telegram_sessions SET verified_home_dc=3 WHERE id={session}")
+            .update()
+            .await?;
+        assert!(
+            durable::begin_publication(&lease, "telegram:publication:123", &b.destination_key(), source.sha256)
+                .await
+                .is_err()
+        );
+        assert!(
+            durable::read_finalization(b.user_id, b.transfer)
+                .await?
+                .publication_key
+                .is_none()
+        );
+        assert_no_catalog(b).await?;
+        Ok(())
+    }
+
+    #[laravel::test]
+    async fn receipt_is_unique_per_destination_across_transfers(_app: Application) -> laravel::Result<()> {
+        let (_dir, spool, b) = ready().await?;
+        let remote = FakePublication::new(b, Fault::None);
+        publication::publish_and_verify(&spool, &remote, b).await?;
+        let owner = b.user_id;
+        let (public_id, _) = spool
+            .reserve_tus(
+                owner,
+                FileSize::new((PART + 4) as u64)?,
+                NonZeroU32::new(PART as u32).unwrap(),
+                NonZeroU32::new(4000).unwrap(),
+                NonZeroU32::new(2).unwrap(),
+                TusReservationOptions {
+                    metadata: String::new(),
+                    ttl_seconds: 3600,
+                },
+            )
+            .await?;
+        let id = durable::tus_info(owner, &public_id).await?.id;
+        let second = provider::bind(owner, id, b.session_id).await?;
+        let ingress = durable::acquire_ingress(owner, id, 60).await?;
+        spool
+            .append_ingress(&ingress, ByteCount::ZERO, vec![7; PART + 4])
+            .await?;
+        durable::release_ingress(&ingress).await?;
+        assert_eq!(
+            pipeline::tick(
+                &spool,
+                &FakeTransport(second.scope()),
+                owner,
+                id,
+                "second",
+                NonZeroU32::new(2).unwrap()
+            )
+            .await?
+            .outcome,
+            TickOutcome::ReadyToPublish
+        );
+        let duplicate = FakePublication::new(second, Fault::None);
+        // A buggy remote adapter claims the first transfer's message ID.
+        assert!(
+            publication::publish_and_verify(&spool, &duplicate, second)
+                .await
+                .is_err()
+        );
+        assert_eq!(duplicate.sends.load(Ordering::SeqCst), 1);
+        assert!(
+            durable::read_finalization(owner, id)
+                .await?
+                .telegram_message_id
+                .is_none()
+        );
+        assert_no_catalog(second).await?;
+        assert_eq!(
+            durable::read_finalization(owner, b.transfer).await?.telegram_message_id,
+            Some(101)
+        );
+        Ok(())
+    }
+    #[laravel::test]
+    async fn destination_reference_refresh_resumes_only_failed_offset(_app: Application) -> laravel::Result<()> {
+        let (_dir, spool, b) = ready().await?;
+        let remote = FakePublication::new(b, Fault::ReferenceExpiresOnce);
+        let locator = publication::publish_and_verify(&spool, &remote, b).await?;
+        assert_eq!(locator.document_id, 202);
+        assert_eq!(remote.sends.load(Ordering::SeqCst), 1);
+        assert_eq!(remote.inspections.load(Ordering::SeqCst), 3);
+        assert_eq!(
+            *remote.reads.lock().unwrap(),
+            vec![(1, 0), (1, PART as i64), (2, PART as i64)]
+        );
+        assert_eq!(
+            durable::read_finalization(b.user_id, b.transfer).await?.state,
+            "completed"
+        );
+        Ok(())
+    }
+
+    async fn verification_refused(fault: Fault, inspections: usize, reads: usize) -> laravel::Result<()> {
+        let (_dir, spool, b) = ready().await?;
+        let remote = FakePublication::new(b, fault);
+        assert!(publication::publish_and_verify(&spool, &remote, b).await.is_err());
+        let state = durable::read_finalization(b.user_id, b.transfer).await?;
+        assert_eq!(state.state, "needs_review");
+        assert_eq!(state.telegram_message_id, Some(101));
+        assert_eq!(state.spool_state, "retained");
+        assert_eq!(remote.sends.load(Ordering::SeqCst), 1);
+        assert_eq!(remote.inspections.load(Ordering::SeqCst), inspections);
+        assert_eq!(remote.reads.lock().unwrap().len(), reads);
+        assert_no_catalog(b).await?;
+        assert!(durable::request_spool_cleanup(b.user_id, b.transfer).await.is_err());
+        Ok(())
+    }
+
+    #[laravel::test]
+    async fn destination_reference_refresh_is_bounded(_app: Application) -> laravel::Result<()> {
+        verification_refused(Fault::ReferenceAlwaysExpires, 3, 4).await
+    }
+
+    #[laravel::test]
+    async fn destination_reference_refresh_rejects_replaced_document(_app: Application) -> laravel::Result<()> {
+        verification_refused(Fault::ReferenceReplaced, 2, 2).await
+    }
+
+    #[laravel::test]
+    async fn destination_final_inspection_rejects_changed_document(_app: Application) -> laravel::Result<()> {
+        verification_refused(Fault::ChangedAfterRead, 2, 2).await
+    }
+
+    #[laravel::test]
+    async fn destination_wrong_message_refused(_app: Application) -> laravel::Result<()> {
+        verification_refused(Fault::WrongMessage, 1, 0).await
+    }
+    #[laravel::test]
+    async fn destination_wrong_dc_refused(_app: Application) -> laravel::Result<()> {
+        verification_refused(Fault::WrongDc, 1, 0).await
+    }
+    #[laravel::test]
+    async fn destination_wrong_filename_refused(_app: Application) -> laravel::Result<()> {
+        verification_refused(Fault::WrongFilename, 1, 0).await
+    }
+    #[laravel::test]
+    async fn destination_wrong_caption_refused(_app: Application) -> laravel::Result<()> {
+        verification_refused(Fault::WrongCaption, 1, 0).await
+    }
+    #[laravel::test]
+    async fn destination_wrong_size_refused(_app: Application) -> laravel::Result<()> {
+        verification_refused(Fault::WrongSize, 1, 0).await
+    }
+    #[laravel::test]
+    async fn destination_missing_document_refused(_app: Application) -> laravel::Result<()> {
+        verification_refused(Fault::MissingDocument, 1, 0).await
+    }
+    #[laravel::test]
+    async fn destination_flood_wait_does_not_refresh_or_resend(_app: Application) -> laravel::Result<()> {
+        verification_refused(Fault::ReadFloodWait, 1, 1).await
     }
 }

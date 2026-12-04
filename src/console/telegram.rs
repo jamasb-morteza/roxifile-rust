@@ -164,6 +164,12 @@ pub async fn forward(
     session_id: i64,
     api_id: i32,
     #[arg(long)] direct: bool,
+    /// Optional absolute path to a private 0600 SOCKS5 URL file, reloaded between batches.
+    #[arg(long)]
+    proxy_file: Option<String>,
+    /// Use the owner-scoped registry assignment; fail closed if missing or disabled.
+    #[arg(long)]
+    assigned_proxy: bool,
     #[arg(long, default_value_t = 4)] width: u32,
     /// Opt in to conservative adaptive width (bounded by --width).
     #[arg(long)]
@@ -189,7 +195,7 @@ pub async fn forward(
     spool_config: laravel::config::Section<crate::config::SpoolStorage>,
     console: &mut Console,
 ) -> laravel::Result<()> {
-    use crate::support::telegram::{provider, registry::SessionState};
+    use crate::support::telegram::{provider, proxy::ProxyFile, proxy_registry, registry::SessionState};
     use crate::support::transfers::{
         durable::{
             pipeline::{TickOutcome, adaptive::AdaptiveWindow},
@@ -199,7 +205,9 @@ pub async fn forward(
     };
     use std::{num::NonZeroU32, time::Duration};
     require_terminal()?;
-    if !(1..=4).contains(&download_width)
+    if (direct && (proxy_file.is_some() || assigned_proxy))
+        || (assigned_proxy && proxy_file.is_some())
+        || !(1..=4).contains(&download_width)
         || !(1..=8).contains(&account_rpc_limit)
         || (bulk_kib_per_second != 0 && !(64..=1048576).contains(&bulk_kib_per_second))
     {
@@ -227,7 +235,20 @@ pub async fn forward(
     {
         return Ok(());
     }
-    let proxy = proxy_prompt(console, direct).await?;
+    let control = proxy_file
+        .as_deref()
+        .map(|path| ProxyFile::open(std::path::Path::new(path)))
+        .transpose()?;
+    let mut active_route = if assigned_proxy {
+        Some(proxy_registry::assigned(user_id, session_id).await?.route)
+    } else {
+        control.as_ref().map(ProxyFile::read).transpose()?
+    };
+    let proxy = if let Some(route) = &active_route {
+        Some(route.as_str().to_owned())
+    } else {
+        proxy_prompt(console, direct).await?
+    };
     let spool = spool_config.open()?;
     let shutdown = console.trap_shutdown()?;
     let mut runtime = Runtime::start(user_id, session_id, api_id, proxy, direct).await?;
@@ -246,6 +267,27 @@ pub async fn forward(
         // Recheck periodically, not on every productive batch.
         let mut recovery_due = std::time::Instant::now();
         while !shutdown.is_requested() {
+            let desired = if assigned_proxy {
+                Some(proxy_registry::assigned(user_id, session_id).await?.route)
+            } else {
+                control.as_ref().map(ProxyFile::read).transpose()?
+            };
+            if let Some(desired) = desired
+                && active_route.as_ref() != Some(&desired)
+            {
+                if shutdown.is_requested() {
+                    break;
+                }
+                console.info("Proxy change requested; draining the previous sender.");
+                runtime.reconnect_proxy(desired.clone()).await?;
+                active_route = Some(desired);
+                controller = AdaptiveWindow::new(width);
+                recovery_due = std::time::Instant::now();
+                console.success("Proxy changed; account and home DC verified.");
+                // Recheck the file and shutdown before any new work, even
+                // if another replacement arrived during the handshake.
+                continue;
+            }
             if std::time::Instant::now() >= recovery_due {
                 for (id, outcome) in provider::recover_expired_work(user_id, session_id, dc).await? {
                     console.line(format!("Transfer {} recovery: {:?}", id.get(), outcome));
@@ -265,6 +307,9 @@ pub async fn forward(
                 pacer.ready(std::time::Instant::now()),
             )
             .await?;
+            if shutdown.is_requested() {
+                break;
+            }
             if let Some((slot, class, binding)) = selected {
                 order.dispatched(slot);
                 let productive = match class {
@@ -351,17 +396,24 @@ pub async fn verify_publication(
     session_id: i64,
     api_id: i32,
     transfer_id: i64,
-    message_id: i32,
+    message_id: Option<i32>,
     #[arg(long)] direct: bool,
     console: &mut Console,
 ) -> laravel::Result<()> {
-    use crate::support::{telegram::provider, transfers::durable::UploadId};
+    use crate::support::{
+        telegram::provider,
+        transfers::durable::{self, UploadId},
+    };
     require_terminal()?;
     let binding = provider::read(user_id, UploadId::from_db(transfer_id)?)
         .await?
         .filter(|b| b.session_id == session_id)
         .ok_or(SessionError::Identity)?;
-    if message_id <= 0 {
+    let snapshot = durable::read_finalization(user_id, binding.transfer).await?;
+    let message_id = message_id
+        .or(snapshot.telegram_message_id)
+        .ok_or(SessionError::Identity)?;
+    if message_id <= 0 || snapshot.telegram_message_id.is_some_and(|known| known != message_id) {
         return Err(SessionError::Identity.into());
     }
     if !console.confirm("Read and verify this existing Telegram message against the recorded upload intent? No new message will be sent.").default(false).await? {return Ok(());}

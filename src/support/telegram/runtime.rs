@@ -1,6 +1,7 @@
 //! Internal runtime. The session owner remains reserved until the sender pool is
 //! proven stopped; dropping a runtime is not proof of shutdown.
 use super::{
+    proxy::ProxyRoute,
     registry::{self, ConnectionKind, SessionError},
     session::PostgresSession,
 };
@@ -40,6 +41,7 @@ pub struct Runtime {
     runner: Option<JoinHandle<()>>,
     challenge: Challenge,
     attempts: u8,
+    api_id: i32,
 }
 
 impl Runtime {
@@ -52,19 +54,31 @@ impl Runtime {
         proxy_url: Option<String>,
         allow_direct: bool,
     ) -> laravel::Result<Self> {
-        if api_id <= 0
-            || (!allow_direct && proxy_url.is_none())
-            || proxy_url
-                .as_ref()
-                .is_some_and(|url| !url.starts_with("socks5://") || url.len() > 2048)
-        {
+        if api_id <= 0 || (!allow_direct && proxy_url.is_none()) {
             return Err(SessionError::Unavailable.into());
         }
+        let proxy_url = proxy_url
+            .as_deref()
+            .map(ProxyRoute::parse)
+            .transpose()?
+            .map(ProxyRoute::into_url);
         let context = laravel::context::Context::current().ok_or(SessionError::Unavailable)?;
         if context.is_request() {
             return Err(SessionError::Unavailable.into());
         }
         let session = Arc::new(PostgresSession::open(user_id, id).await?);
+        let (client, runner) = Self::sender(&session, api_id, proxy_url);
+        Ok(Self {
+            session,
+            client,
+            runner: Some(runner),
+            challenge: Challenge::Idle,
+            attempts: 0,
+            api_id,
+        })
+    }
+
+    fn sender(session: &Arc<PostgresSession>, api_id: i32, proxy_url: Option<String>) -> (Client, JoinHandle<()>) {
         let pool = SenderPool::with_configuration(
             session.clone(),
             api_id,
@@ -78,17 +92,15 @@ impl Runtime {
         let runner = laravel::task::spawn(pool.runner.run());
         // This runtime is for RPCs; update consumption is not enabled yet.
         drop(pool.updates);
-        Ok(Self {
-            session,
-            client,
-            runner: Some(runner),
-            challenge: Challenge::Idle,
-            attempts: 0,
-        })
+        (client, runner)
     }
 
     /// Check the real authorized identity before exposing an account as usable.
     pub async fn restore(&mut self) -> laravel::Result<AuthOutcome> {
+        self.restore_expected(None).await
+    }
+
+    async fn restore_expected(&mut self, expected: Option<(i64, i32)>) -> laravel::Result<AuthOutcome> {
         if !matches!(self.challenge, Challenge::Idle) {
             return Err(SessionError::Unavailable.into());
         }
@@ -103,7 +115,7 @@ impl Runtime {
             }
             return Ok(AuthOutcome::NotAuthorized);
         }
-        self.finish().await
+        self.finish(expected).await
     }
 
     pub async fn request_code(&mut self, phone: &str, api_hash: &str) -> laravel::Result<AuthOutcome> {
@@ -147,7 +159,7 @@ impl Runtime {
             .await
             .map_err(|_| SessionError::Remote)?
         {
-            Ok(_) => self.finish().await,
+            Ok(_) => self.finish(None).await,
             Err(SignInError::PasswordRequired(token)) => {
                 self.challenge = Challenge::Password(token);
                 self.attempts = 0;
@@ -174,7 +186,7 @@ impl Runtime {
             .await
             .map_err(|_| SessionError::Remote)?
         {
-            Ok(_) => self.finish().await,
+            Ok(_) => self.finish(None).await,
             Err(SignInError::InvalidPassword(token)) => {
                 self.challenge = Challenge::Password(token);
                 Ok(AuthOutcome::InvalidPassword)
@@ -205,10 +217,10 @@ impl Runtime {
             .await
             .map_err(|_| SessionError::Remote)?
             .map_err(|_| SessionError::Remote)?;
-        self.finish().await
+        self.finish(None).await
     }
 
-    async fn finish(&mut self) -> laravel::Result<AuthOutcome> {
+    async fn finish(&mut self, expected: Option<(i64, i32)>) -> laravel::Result<AuthOutcome> {
         self.challenge = Challenge::Blocked;
         let user = tokio::time::timeout(RPC_DEADLINE, self.client.get_me())
             .await
@@ -216,6 +228,9 @@ impl Runtime {
             .map_err(|_| SessionError::Remote)?;
         let account = user.id().bare_id().ok_or(SessionError::Identity)?;
         let home_dc = grammers_client::session::Session::home_dc_id(self.session.as_ref())?;
+        if expected.is_some_and(|identity| identity != (account, home_dc)) {
+            return Err(SessionError::Identity.into());
+        }
         registry::authorize(self.session.lease(), account, user.is_bot(), home_dc).await?;
         self.challenge = Challenge::Verified(account);
         Ok(AuthOutcome::Authorized(account))
@@ -305,6 +320,30 @@ impl Runtime {
         spool.fill_cache_parallel(&transport, binding, width).await
     }
 
+    /// Only call between settled dispatches. The old pool must join before
+    /// creating the replacement; the database owner token is never released.
+    pub async fn reconnect_proxy(&mut self, route: ProxyRoute) -> laravel::Result<()> {
+        let Challenge::Verified(account) = self.challenge else {
+            return Err(SessionError::Identity.into());
+        };
+        let dc = self.forwarding_dc()?;
+        self.challenge = Challenge::Blocked;
+        self.stop().await?;
+        // A cancelled or ambiguous session write must not be reused.
+        if grammers_client::session::Session::home_dc_id(self.session.as_ref())? != dc {
+            return Err(SessionError::Identity.into());
+        }
+        let (client, runner) = Self::sender(&self.session, self.api_id, Some(route.into_url()));
+        self.client = client;
+        self.runner = Some(runner);
+        self.challenge = Challenge::Idle;
+        if self.restore_expected(Some((account, dc))).await? != AuthOutcome::Authorized(account) {
+            self.challenge = Challenge::Blocked;
+            return Err(SessionError::Identity.into());
+        }
+        Ok(())
+    }
+
     async fn stop(&mut self) -> laravel::Result<()> {
         self.client.disconnect();
         let runner = self.runner.take().ok_or(SessionError::Shutdown)?;
@@ -317,6 +356,7 @@ impl Runtime {
 
     pub async fn shutdown(mut self) -> laravel::Result<()> {
         self.stop().await?;
+        grammers_client::session::Session::home_dc_id(self.session.as_ref())?;
         registry::release(self.session.lease()).await
     }
 
@@ -354,6 +394,76 @@ fn valid_hash(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[laravel::test(app = crate::testing::create)]
+    async fn proxy_reconnect_failure_joins_old_pool_and_keeps_owner_until_shutdown() -> laravel::Result<()> {
+        use crate::models::User;
+        use grammers_client::session::Session;
+        use laravel::db;
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
+        };
+
+        let owner = i64::try_from(User::factory().create().await?.id).unwrap();
+        let id = registry::create(owner, ConnectionKind::Personal).await?;
+        let initial = PostgresSession::open(owner, id).await?;
+        initial.set_home_dc_id(2).await?;
+        registry::authorize(initial.lease(), 123456789, false, 2).await?;
+        initial.close().await?;
+
+        // The previous lazy sender never makes a network request. Mark its
+        // identity verified only in this test, so the real reconnect code can
+        // be exercised without authenticating a real Telegram account.
+        let mut runtime = Runtime::start(owner, id, 1, Some("socks5://127.0.0.1:1".into()), false).await?;
+        let previous = runtime.runner.as_ref().unwrap().abort_handle();
+        let fence = db::query!("SELECT fence FROM telegram_sessions WHERE id={id}")
+            .scalar::<i64>()
+            .await?
+            .unwrap();
+        let denied = ProxyRoute::parse("socks5://127.0.0.1:1")?;
+        assert!(runtime.reconnect_proxy(denied).await.is_err());
+        assert!(!previous.is_finished());
+        runtime.challenge = Challenge::Verified(123456789);
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+        let route = ProxyRoute::parse(&format!("socks5://{}", listener.local_addr()?))?;
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await?;
+            let mut hello = [0; 2];
+            socket.read_exact(&mut hello).await?;
+            assert_eq!(hello[0], 5);
+            let mut methods = vec![0; hello[1] as usize];
+            socket.read_exact(&mut methods).await?;
+            assert!(methods.contains(&0));
+            socket.write_all(&[5, 255]).await?;
+            Ok::<(), std::io::Error>(())
+        });
+        let result = runtime.reconnect_proxy(route).await;
+        tokio::time::timeout(Duration::from_secs(3), server)
+            .await
+            .expect("local proxy reached")??;
+        assert!(result.is_err());
+        assert!(previous.is_finished());
+        assert!(runtime.forwarding_dc().is_err());
+        assert!(registry::info(owner, id).await?.owned);
+        assert!(registry::acquire(owner, id).await.is_err());
+        assert_eq!(
+            db::query!("SELECT fence FROM telegram_sessions WHERE id={id}")
+                .scalar::<i64>()
+                .await?,
+            Some(fence)
+        );
+        assert_eq!(
+            db::query!("SELECT verified_home_dc FROM telegram_sessions WHERE id={id}")
+                .scalar::<i32>()
+                .await?,
+            Some(2)
+        );
+        runtime.shutdown().await?;
+        assert!(!registry::info(owner, id).await?.owned);
+        Ok(())
+    }
+
     #[test]
     fn authentication_input_is_bounded() {
         assert!(valid_phone("+12345678901"));
