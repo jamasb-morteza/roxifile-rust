@@ -20,52 +20,52 @@ See [LEGACY-SOURCE-INVENTORY.md](LEGACY-SOURCE-INVENTORY.md) for observed source
 | ROXI-00C | Architecture | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Architecture baseline created; concrete contracts pending | Not run | Pending audit | In progress |
 | ROXI-00D | Technical feasibility | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Installed capability matrix and frontend build evidence | Not run | Pending audit | In progress |
 | ROXI-01A | Framework setup | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Dependency readiness endpoint added; compiles | Readiness unit test passed; fmt/check/clippy passed; live HTTP pending | Pending audit | In progress |
-| ROXI-01B | PostgreSQL | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Legacy database collision found; isolation approval pending | Not run | Pending audit | Blocked |
-| ROXI-01C | Redis | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Redis isolation approval pending | Not run | Pending audit | Blocked |
+| ROXI-01B | PostgreSQL | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Dedicated DBs, native pools, UTC precision, pg_trgm and typed BIGINT byte contract | 33 Rust + 3 Node tests passed; four migrations applied; production deployment pending | Pending audit | Local foundation complete; release pending |
+| ROXI-01C | Redis | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Redis cache/queue isolation templates created; actual configuration pending | No live Redis integration tests | Pending audit | Blocked |
 | ROXI-01D | Frontend | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Starter typecheck and production build passed | TypeScript check and Vite production build passed | Pending audit | In progress |
 | ROXI-01E | Native Laravel infrastructure | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Not verified | Not run | Pending audit | Planned |
 | ROXI-02A | Authentication | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Not verified | Not run | Pending audit | Planned |
 | ROXI-02B | Authorization | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Not verified | Not run | Pending audit | Planned |
 | ROXI-02C | Account security | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Not verified | Not run | Pending audit | Planned |
-| ROXI-03A | Grammers audit | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Not verified | Not run | Pending audit | Planned |
-| ROXI-03B | Telegram authentication | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Not verified | Not run | Pending audit | Planned |
-| ROXI-03C | Connection types | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Not verified | Not run | Pending audit | Planned |
-| ROXI-03D | Session management | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Not verified | Not run | Pending audit | Planned |
+| ROXI-03A | Grammers audit | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Source audit performed; compatibility and live gates pending | Installed source inspection and compile checks; no live QA | Pending audit | In progress; release gates pending |
+| ROXI-03B | Telegram authentication | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Internal phone/OTP/2FA/bot login, restore and logout runtime plus local CLI candidate | Live personal phone/OTP authentication and authorized identity verified; remaining flows pending | Pending audit | In progress; other auth flows pending |
+| ROXI-03C | Connection types | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Owner-scoped personal/bot registry; shared/invite and quotas pending | PostgreSQL registry tests with synthetic identities | Pending audit | In progress; release gates pending |
+| ROXI-03D | Session management | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Encrypted PostgreSQL Grammers Session implementation and controlled runtime candidate | Local PostgreSQL tests plus real encrypted session restoration and joined shutdown | Pending audit | In progress; recovery gates pending |
 | ROXI-03E | Telegram networking | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Not verified | Not run | Pending audit | Planned |
 | ROXI-03F | Telegram operations | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Not verified | Not run | Pending audit | Planned |
 | ROXI-03G | Session compatibility | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Not verified | Not run | Pending audit | Planned |
 | ROXI-03H | Telegram live feasibility tests | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Not verified | Not run | Pending audit | Planned |
 | ROXI-04A | Storage contracts | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Not verified | Not run | Pending audit | Planned |
 | ROXI-04B | Provider capabilities | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Not verified | Not run | Pending audit | Planned |
-| ROXI-04C | Telegram provider | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Not verified | Not run | Pending audit | Planned |
+| ROXI-04C | Telegram provider | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Owner-scoped multipart, durable publication intent, typed message locator and full-read verification; operator-managed worker | 11 fake-transport tests plus actual small-file upload/publication/download SHA-256 passed | Pending audit | In progress; wider provider and production contract pending |
 | ROXI-04D | Local and S3 storage | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Not verified | Not run | Pending audit | Planned |
 | ROXI-04E | Future providers | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Not verified | Not run | Pending audit | Planned |
-| ROXI-05A | Transfer domain | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Not verified | Not run | Pending audit | Planned |
-| ROXI-05B | Durable transfer state | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Not verified | Not run | Pending audit | Planned |
-| ROXI-05C | Native asynchronous pipeline | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Not verified | Not run | Pending audit | Planned |
+| ROXI-05A | Transfer domain | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Typed upload geometry, ACK reducer and upload lifecycle implemented; other domain types pending | 16 transfer unit tests passed; DB/live pending | Pending audit | In progress |
+| ROXI-05B | Durable transfer state | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Fenced checkpoint ledger, provider generation history, immutable publication intent, verification/cancellation checkpoints and persistent spool lifecycle | 12 durable-ledger + 6 spool PostgreSQL/filesystem tests; 59 total Rust tests; no live Telegram worker | Pending audit | In progress |
+| ROXI-05C | Native asynchronous pipeline | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Bounded async part batches and backpressure; no global supervisor yet | Simulated-provider PostgreSQL/filesystem tests | Pending audit | In progress |
 | ROXI-05D | Native Laravel orchestration | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Not verified | Not run | Pending audit | Planned |
 | ROXI-05E | Ownership and fencing | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Not verified | Not run | Pending audit | Planned |
 | ROXI-05F | Retry and failure handling | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Not verified | Not run | Pending audit | Planned |
-| ROXI-06A | TUS protocol | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Not verified | Not run | Pending audit | Planned |
-| ROXI-06B | Persistent spool | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Not verified | Not run | Pending audit | Planned |
-| ROXI-06C | Simultaneous browser and Telegram upload | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Not verified | Not run | Pending audit | Planned |
+| ROXI-06A | TUS protocol | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Native authenticated TUS 1.0 OPTIONS/POST/HEAD/PATCH/DELETE; creation, expiration, termination and SHA-256 checksum extensions; separate ingress fence | 3 HTTP integration tests + 5 protocol unit tests; 59 Rust tests passed; strict Clippy/fmt/diff passed | Pending audit | Implemented; partial validation |
+| ROXI-06B | Persistent spool | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Single-host private spool, quotas, disk reservations, flock, fsync-before-offset, tail recovery, committed reads, SHA256 and fenced crash-safe cleanup | 6 PostgreSQL/filesystem integration tests; included in 59 passing Rust tests; SIGKILL/load/live pipeline not run | Pending audit | Implemented; partial validation |
+| ROXI-06C | Simultaneous browser and Telegram upload | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Bounded overlapping ingress and Grammers forwarding; per-session operator worker | Real concurrent internal ingress/RPC verified, 2 MiB file completed | Pending audit | In progress; browser HTTP and production dispatch pending |
 | ROXI-06D | Protected uploads | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Not verified | Not run | Pending audit | Planned |
-| ROXI-06E | TUS recovery | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Not verified | Not run | Pending audit | Planned |
-| ROXI-07A | Low-level multipart upload | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Not verified | Not run | Pending audit | Planned |
-| ROXI-07B | Parallel part upload | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Not verified | Not run | Pending audit | Planned |
-| ROXI-07C | Durable part ledger | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Not verified | Not run | Pending audit | Planned |
-| ROXI-07D | Adaptive concurrency | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Not verified | Not run | Pending audit | Planned |
-| ROXI-07E | Download concurrency | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Not verified | Not run | Pending audit | Planned |
-| ROXI-07F | Quality of service | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Not verified | Not run | Pending audit | Planned |
-| ROXI-08A | Crash recovery | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Not verified | Not run | Pending audit | Planned |
+| ROXI-06E | TUS recovery | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Bounded incomplete expiry and HTTP resume safeguards | Duplicate PATCH/offset conflicts/expiry protection in HTTP and simulator integration | Pending audit | In progress; browser/socket/restart and cleanup gates pending |
+| ROXI-07A | Low-level multipart upload | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Raw SaveFilePart/SaveBigFilePart candidate; stable file ID, SHA256 claims and durable ACKs | Compile check; real remote part TTL/replay/finalization pending | Pending audit | In progress |
+| ROXI-07B | Parallel part upload | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Bounded fixed-width part dispatch and durable per-transfer window | Local TCP simulator matrix 1/2/4/8 and complete SHA-256 verification | Pending audit | In progress; global and DC caps pending |
+| ROXI-07C | Durable part ledger | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Durable generation and ACK ledger; guarded pre-publication reset | Simulator retained-source generation replacement and prior digest checks | Pending audit | In progress; live expiry/reconciliation pending |
+| ROXI-07D | Adaptive concurrency | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Opt-in conservative adaptive batch width | Deterministic policy unit tests and local simulator integration | Pending audit | In progress; durable history, proxy, memory and QoS pending |
+| ROXI-07E | Download concurrency | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Durable verified cache, bounded parallel reads, fenced resume, ordered HTTP streaming, cooperative cancellation, durable removal and provider pacing | Local TCP simulator and isolated PostgreSQL: resume, integrity, quotas, HTTP ranges, cancellation and removal recovery; see REMOTE-DOWNLOAD.md | Pending audit | Implemented locally; live MTProto, wire cancellation, cross-DC/CDN and release gates pending |
+| ROXI-07F | Quality of service | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Weighted account dispatch, part-RPC ceiling, opt-in bulk pacing, two reserved local HTTP Range slots | Library and local simulator regression; see QUALITY-OF-SERVICE.md | Pending audit | In progress; playback, global arbitration, publication preemption and A/B gate pending |
+| ROXI-08A | Crash recovery | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Fenced expired-lease classification, periodic PostgreSQL discovery, private-cluster process crash harness | Actual worker SIGKILL and PostgreSQL restart/reconnect passed; physical ingress crash and simulated uncertainty regressions | Pending audit | In progress; session takeover, HTTP/host and Redis workloads pending |
 | ROXI-08B | Proxy switching during active transfer | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Not verified | Not run | Pending audit | Planned |
-| ROXI-08C | Finalization | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Not verified | Not run | Pending audit | Planned |
-| ROXI-08D | Supervised destination verification | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Not verified | Not run | Pending audit | Planned |
+| ROXI-08C | Finalization | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Durable random_id, ACK/source digest rehash, raw publication candidate and no automatic resend | Simulated publication/uncertainty/reconciliation tests | Pending audit | In progress; live validation pending |
+| ROXI-08D | Supervised destination verification | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Bounded full remote download hash with exact account/message/size/metadata checks | Simulated positive, wrong account/hash and short read tests | Pending audit | In progress; live validation pending |
 | ROXI-08E | Spool retirement | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Not verified | Not run | Pending audit | Planned |
 | ROXI-09A | Proxy management and diagnostics | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Not verified | Not run | Pending audit | Planned |
 | ROXI-09B | Probe evidence and scheduling | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Not verified | Not run | Pending audit | Planned |
-| ROXI-10A | Files and folders | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Not verified | Not run | Pending audit | Planned |
-| ROXI-10B | Metadata | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Not verified | Not run | Pending audit | Planned |
+| ROXI-10A | Files and folders | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Independent object/file entries, folder target, owner-scoped copy, retained/verified cache range download, initial React file manager | Catalog tests, local simulator placement/copy/remote-cache/download/rollback tests, typecheck/build | Pending audit | In progress; live remote download, browser validation, bulk and sharing pending |
+| ROXI-10B | Metadata | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Immutable verified object metadata, original and display names, signature MIME, extension, size and timestamps | Local TCP simulator false browser MIME rejected as authority; object metadata preserved across copy | Pending audit | In progress; storage connection UI, encryption and custom metadata pending |
 | ROXI-10C | Preview | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Not verified | Not run | Pending audit | Planned |
 | ROXI-10D | File operations | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Not verified | Not run | Pending audit | Planned |
 | ROXI-10E | Advanced file features | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Not verified | Not run | Pending audit | Planned |
@@ -132,11 +132,11 @@ See [LEGACY-SOURCE-INVENTORY.md](LEGACY-SOURCE-INVENTORY.md) for observed source
 | ROXI-24A | Rust backend tests | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Not verified | Not run | Pending audit | Planned |
 | ROXI-24B | Frontend tests | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Not verified | Not run | Pending audit | Planned |
 | ROXI-24C | Fault injection | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Not verified | Not run | Pending audit | Planned |
-| ROXI-24D | Live Telegram testing | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Not verified | Not run | Pending audit | Planned |
+| ROXI-24D | Live Telegram testing | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Local-only QA bootstrap and staged live-provider command | Actual 1048593-byte staged provider QA passed; message [redacted], SHA-256 equality, 13.08 s | Pending audit | In progress; broader live QA pending |
 | ROXI-24E | Feature parity validation | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Not verified | Not run | Pending audit | Planned |
-| ROXI-25A | Benchmark fairness | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Not verified | Not run | Pending audit | Planned |
-| ROXI-25B | Measure | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Not verified | Not run | Pending audit | Planned |
-| ROXI-25C | Test scenarios | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Not verified | Not run | Pending audit | Planned |
+| ROXI-25A | Benchmark fairness | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Same-session ABBA Rust matrix; separate guarded PHP diagnostic | Four paired Rust trials and PHP DC4 diagnostic; full fairness not established | Pending audit | In progress; paired PHP/Rust comparison pending |
+| ROXI-25B | Measure | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Per-RPC and phase telemetry, local benchmark CLI | Five live Rust trials, CPU/RSS sample and PHP diagnostic; all hashes verified | Pending audit | In progress; full release metrics pending |
+| ROXI-25C | Test scenarios | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Simulator-first local fixed/adaptive widths, shared-rate, slow ingress and disk-backed large fixtures | 16/16 local tests including 50 MiB + 17 B; prior small live smoke | Pending audit | In progress; larger release and multi-account/QoS scenarios pending |
 | ROXI-25D | Performance objectives | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Not verified | Not run | Pending audit | Planned |
 | ROXI-26A | Build | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Not verified | Not run | Pending audit | Planned |
 | ROXI-26B | Deployment | Audit pending | REWRITE-PROMPT.md / ROADMAP.md | Not verified | Not run | Pending audit | Planned |

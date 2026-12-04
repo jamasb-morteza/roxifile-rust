@@ -1,0 +1,200 @@
+//! A Grammers Session implementation with encrypted PostgreSQL checkpoints.
+use super::registry::{self, SessionError, SessionLease};
+use grammers_client::session::{
+    BoxFuture, Session, SessionData,
+    types::{ChannelState, DcOption, PeerId, PeerInfo, UpdateState, UpdatesState},
+};
+use laravel::context::Context;
+use serde::{Deserialize, Serialize};
+use std::sync::{
+    RwLock, RwLockReadGuard,
+    atomic::{AtomicBool, Ordering},
+};
+use tokio::sync::Mutex;
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Snapshot {
+    home_dc: i32,
+    dcs: Vec<DcOption>,
+    peers: Vec<PeerInfo>,
+    updates: UpdatesState,
+}
+
+impl Default for Snapshot {
+    fn default() -> Self {
+        let data = SessionData::default();
+        Self {
+            home_dc: data.home_dc,
+            dcs: data.dc_options.into_values().collect(),
+            peers: Vec::new(),
+            updates: data.updates_state,
+        }
+    }
+}
+
+pub struct PostgresSession {
+    lease: SessionLease,
+    context: Context,
+    data: RwLock<Snapshot>,
+    writes: Mutex<()>,
+    uncertain: AtomicBool,
+}
+
+impl PostgresSession {
+    pub async fn open(user_id: i64, id: i64) -> laravel::Result<Self> {
+        let context = Context::current().ok_or(SessionError::Unavailable)?;
+        let lease = registry::acquire(user_id, id).await?;
+        let loaded = async {
+            let data: Option<Snapshot> = registry::load(&lease).await?;
+            if data.is_none() && lease.account_id().is_some() {
+                return Err(SessionError::Corrupt.into());
+            }
+            let data = data.unwrap_or_default();
+            if data.home_dc <= 0
+                || !data.dcs.iter().any(|d| d.id == data.home_dc)
+                || data.dcs.len() > 64
+                || data.peers.len() > 16384
+                || data.updates.channels.len() > 16384
+            {
+                return Err(SessionError::Corrupt.into());
+            }
+            Ok(data)
+        }
+        .await;
+        let data = match loaded {
+            Ok(data) => data,
+            Err(error) => {
+                // No network sender exists yet.
+                registry::release(&lease).await?;
+                return Err(error);
+            }
+        };
+        Ok(Self {
+            lease,
+            context,
+            data: RwLock::new(data),
+            writes: Mutex::new(()),
+            uncertain: AtomicBool::new(false),
+        })
+    }
+
+    pub(super) fn lease(&self) -> &SessionLease {
+        &self.lease
+    }
+
+    /// The caller owns the session value, so there cannot be another active
+    /// borrower or sender using this adapter.
+    pub async fn close(self) -> laravel::Result<()> {
+        self.context.clone().scope(registry::release(&self.lease)).await
+    }
+
+    fn read(&self) -> Result<RwLockReadGuard<'_, Snapshot>, SessionError> {
+        if self.uncertain.load(Ordering::Acquire) {
+            return Err(SessionError::Unavailable);
+        }
+        self.data.read().map_err(|_| SessionError::Corrupt)
+    }
+
+    async fn mutate(&self, apply: impl FnOnce(&mut Snapshot) + Send) -> Result<(), SessionError> {
+        let _guard = self.writes.lock().await;
+        let mut next = self.read()?.clone();
+        apply(&mut next);
+        if next.dcs.len() > 64 || next.peers.len() > 16384 || next.updates.channels.len() > 16384 {
+            return Err(SessionError::Capacity);
+        }
+        if next.home_dc <= 0 || !next.dcs.iter().any(|d| d.id == next.home_dc) {
+            return Err(SessionError::Corrupt);
+        }
+        // Cancellation or an ambiguous DB write must not permit reuse of stale auth keys.
+        self.uncertain.store(true, Ordering::Release);
+        self.context
+            .clone()
+            .scope(registry::save(&self.lease, &next))
+            .await
+            .map_err(|_| SessionError::Unavailable)?;
+        *self.data.write().map_err(|_| SessionError::Corrupt)? = next;
+        self.uncertain.store(false, Ordering::Release);
+        Ok(())
+    }
+}
+
+impl Session for PostgresSession {
+    type Error = SessionError;
+    fn home_dc_id(&self) -> Result<i32, Self::Error> {
+        Ok(self.read()?.home_dc)
+    }
+    fn dc_option(&self, id: i32) -> Result<Option<DcOption>, Self::Error> {
+        Ok(self.read()?.dcs.iter().find(|d| d.id == id).cloned())
+    }
+    fn set_home_dc_id(&self, id: i32) -> BoxFuture<'_, Result<(), Self::Error>> {
+        Box::pin(async move { self.mutate(move |s| s.home_dc = id).await })
+    }
+    fn set_dc_option(&self, option: &DcOption) -> BoxFuture<'_, Result<(), Self::Error>> {
+        let option = option.clone();
+        Box::pin(async move {
+            self.mutate(move |s| {
+                s.dcs.retain(|d| d.id != option.id);
+                s.dcs.push(option);
+            })
+            .await
+        })
+    }
+    fn peer(&self, id: PeerId) -> BoxFuture<'_, Result<Option<PeerInfo>, Self::Error>> {
+        Box::pin(async move {
+            let data = self.read()?;
+            Ok(data
+                .peers
+                .iter()
+                .find(|p| {
+                    p.id() == id
+                        || (id == PeerId::self_user()
+                            && matches!(
+                                p,
+                                PeerInfo::User {
+                                    is_self: Some(true),
+                                    ..
+                                }
+                            ))
+                })
+                .cloned())
+        })
+    }
+    fn cache_peer(&self, peer: PeerInfo) -> BoxFuture<'_, Result<(), Self::Error>> {
+        self.cache_peers(vec![peer])
+    }
+    fn cache_peers(&self, peers: Vec<PeerInfo>) -> BoxFuture<'_, Result<(), Self::Error>> {
+        Box::pin(async move {
+            self.mutate(move |s| {
+                for peer in peers {
+                    if let Some(old) = s.peers.iter_mut().find(|p| p.id() == peer.id()) {
+                        old.extend_info(&peer);
+                    } else {
+                        s.peers.push(peer);
+                    }
+                }
+            })
+            .await
+        })
+    }
+    fn updates_state(&self) -> BoxFuture<'_, Result<UpdatesState, Self::Error>> {
+        Box::pin(async move { Ok(self.read()?.updates.clone()) })
+    }
+    fn set_update_state(&self, update: UpdateState) -> BoxFuture<'_, Result<(), Self::Error>> {
+        Box::pin(async move {
+            self.mutate(move |s| match update {
+                UpdateState::All(value) => s.updates = value,
+                UpdateState::Primary { pts, date, seq } => {
+                    s.updates.pts = pts;
+                    s.updates.date = date;
+                    s.updates.seq = seq;
+                }
+                UpdateState::Secondary { qts } => s.updates.qts = qts,
+                UpdateState::Channel { id, pts } => {
+                    s.updates.channels.retain(|c| c.id != id);
+                    s.updates.channels.push(ChannelState { id, pts });
+                }
+            })
+            .await
+        })
+    }
+}

@@ -10,6 +10,7 @@
         "build:ssr": "vp build && vp build --ssr",
         "ssr": "node bootstrap/ssr/app.js",
         "types:check": "tsc --noEmit",
+        "test:byte-units": "node --test tests/frontend/byte-units.test.ts",
         "check": "vp check",
         "check:fix": "vp check --fix"
     },

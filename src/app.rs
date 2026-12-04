@@ -1,12 +1,18 @@
 use laravel::foundation::ApplicationBuilder;
 use laravel::{Application, inertia, model};
 
+use crate::config::{SpoolStorage, TelegramLogin, TusProtocol};
 use crate::http::middleware::{HandleInertiaRequests, example_middleware};
 use crate::models::User;
 use crate::routes;
 
 pub fn configure() -> ApplicationBuilder {
     Application::configure()
+        .with_config(|config, env| {
+            config.set(SpoolStorage::from_env(env));
+            config.set(TusProtocol::from_env(env));
+            config.set(TelegramLogin::from_env(env));
+        })
         .with_migrations(laravel::db::migrations!("database/migrations"))
         .with_schema(laravel::db::schema!("database/schema"))
         .with_auth(|auth, _| {

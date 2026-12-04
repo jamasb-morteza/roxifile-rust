@@ -4,5 +4,28 @@ use laravel::schedule::{self, Schedule};
 
 #[schedule::tasks]
 fn schedule(schedule: &mut Schedule) {
-    schedule.command("inspire").hourly();
+    schedule.call(expire_incomplete_uploads).every_minute();
+    schedule.call(prune_download_cache).every_minute();
+}
+
+#[cfg(feature = "grammers-client")]
+mod telegram;
+
+async fn expire_incomplete_uploads() -> laravel::Result<()> {
+    let count = crate::support::transfers::durable::expire_incomplete_tus().await?;
+    if count > 0 {
+        tracing::info!(
+            expired_uploads = count,
+            "Expired incomplete TUS uploads fenced; cancellation settlement pending"
+        );
+    }
+    Ok(())
+}
+
+async fn prune_download_cache(config: laravel::config::Section<crate::config::SpoolStorage>) -> laravel::Result<()> {
+    let count = config.open()?.prune_download_cache().await?;
+    if count > 0 {
+        tracing::info!(count, "Removed eligible verified download caches");
+    }
+    Ok(())
 }

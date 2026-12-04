@@ -15,3 +15,7 @@
 # Local environment
 .env
 /.cargo/config.local.toml
+
+# Local test configuration
+.env.testing
+.env.testing.local

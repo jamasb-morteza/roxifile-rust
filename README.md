@@ -11,8 +11,8 @@ RoxiFile is a self-hosted personal cloud drive and music platform, initially pow
 | Area | Planned capabilities |
 | --- | --- |
 | File manager | Virtual folders, upload/download, previews, bulk operations, copy/move, trash, restore, metadata and organization |
-| Telegram storage | Personal/bot/shared/invite connections, session persistence, proxy routing and diagnostics, chat discovery |
-| Transfer engine | Native TUS resumable uploads, simultaneous browser-to-server and server-to-Telegram streaming, bounded parallel/adaptive multipart transfers, durable part ledger, fencing, retries, recovery and destination verification |
+| Telegram storage | Initial personal/bot registry, encrypted PostgreSQL Session backend and interactive local auth CLI; shared/invite, live QA and routing pending |
+| Transfer engine | Native TUS 1.0 HTTP endpoints with session auth/CSRF, creation, HEAD/PATCH/DELETE, expiry, SHA-256 checksums and a durable single-host spool; bounded overlapping forwarding tested with a simulated provider; optional Grammers adapter compiled, live account routing and supervisor pending |
 | Transfer manager | Dual progress and speeds, ETA, queues, pause/resume/cancel/retry, realtime updates |
 | Search & organization | Tags, hierarchies, smart folders, saved searches, PostgreSQL fuzzy/full-text search, later semantic search |
 | Offline | OPFS, IndexedDB, local filesystem driver, selective sync, offline music, recovery and account isolation |
@@ -49,15 +49,28 @@ npm run build
 
 These are development checks, not a verified installation/deployment procedure. Application configuration and operational setup are Phase 01/26 deliverables.
 
+## Local database isolation
+
+Startup rejects PostgreSQL connections outside the dedicated Rust database/role contract. Local `roxi_storage` is provisioned and its three starter migrations and pg_trgm migration are applied. Integration tests use the separate `roxi_storage_test` base and Laravel Rust numbered copies. Run `cargo test --locked`; see [local setup](docs/LOCAL-DATABASE-SETUP.md). The original RoxiFile database is never a migration target.
+
 ## Health endpoints
 
 - `GET /up`: native process liveness.
-- `GET /api/ready`: PostgreSQL and both named Redis connections, checked concurrently with two-second timeouts. Returns HTTP 200 when ready and HTTP 503 otherwise. Only generic status is exposed. Compilation and dependency decision unit test passed; live service/outage validation requires isolated databases.
+- `GET /api/ready`: PostgreSQL and both named Redis connections, checked concurrently with two-second timeouts. Returns HTTP 200 when ready and HTTP 503 otherwise. Only generic status is exposed. Compilation and dependency decision unit test passed; PostgreSQL integration tests now pass against isolated numbered databases. Live Redis service/outage validation remains pending.
 
 ## Project tracking
 
 - [Implementation roadmap](docs/ROADMAP.md) — phased work packages, granular checklists, dependencies, acceptance and release gates.
 - [Feature parity register](docs/FEATURE-PARITY.md) — initial inventory of original requirements; detailed mapping and source audit are pending.
+- [PostgreSQL database contract](docs/DATABASE-CONTRACT.md) — pool budgeting, UTC instants and timestamp precision.
+- [Transfer engine](docs/TRANSFER-ENGINE.md) — typed upload plan, PostgreSQL checkpoints, independent ingress/worker fences, private persistent spool and Telegram pipeline boundaries.
+- [TUS protocol](docs/TUS-PROTOCOL.md) — implemented native TUS 1.0 endpoints, headers, extensions, security and known limitations.
+- [Telegram sessions](docs/TELEGRAM-SESSIONS.md) — pinned Grammers audit, encrypted PostgreSQL backend, exclusive ownership, local operator commands and remaining live gates.
+- [Telegram provider](docs/TELEGRAM-PROVIDER.md) — TUS-to-session binding, account-specific worker, DC routing and live integration gates.
+- [Performance baseline](docs/PERFORMANCE-BASELINE.md) — real Grammers ABBA and overlap evidence; guarded PHP diagnostic and comparison limitations.
+- [Local Telegram simulator](docs/TELEGRAM-SIMULATOR.md) — loopback RPC tests, fixed-width benchmark and fault injection without internet.
+- [File catalog](docs/FILE-CATALOG.md) — PostgreSQL files/folders, atomic materialization and owner-scoped metadata operations.
+- [Crash recovery](docs/CRASH-RECOVERY.md) — isolated worker SIGKILL, PostgreSQL immediate restart and fenced checkpoint recovery.
 - [Architecture baseline](docs/ARCHITECTURE.md) — proposed domains, process roles and durability boundaries.
 - [Laravel capability matrix](docs/LARAVEL-CAPABILITIES.md) — exact installed framework capabilities and risks.
 - [Legacy source inventory](docs/LEGACY-SOURCE-INVENTORY.md) — static inventory, not yet full verified parity.
@@ -71,3 +84,6 @@ Work only in this repository on the existing branch and checkout. **Never create
 ## License
 
 See [LICENSE.md](LICENSE.md) for the existing repository license text.
+
+- [Remote download cache](docs/REMOTE-DOWNLOAD.md) — durable verified rehydration, parallel reads, resume, HTTP ranges, cooperative cancellation and crash-reconcilable cache removal.
+- [Transfer QoS](docs/QUALITY-OF-SERVICE.md) — weighted account dispatch, bulk pacing and reserved HTTP Range capacity.

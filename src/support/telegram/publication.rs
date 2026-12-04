@@ -1,0 +1,480 @@
+//! Saved Messages publication and independent bounded destination verification.
+use super::provider::{self, ProviderError, UploadBinding};
+use crate::support::transfers::{
+    FileSize, Sha256Digest,
+    durable::{
+        self, DestinationEvidence,
+        spool::{PublicationSource, Spool},
+    },
+};
+use laravel::db;
+use sha2::{Digest, Sha256};
+use std::{future::Future, time::Duration};
+
+const CHUNK: usize = 512 * 1024;
+const DEADLINE: Duration = Duration::from_secs(30);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MessageLocator {
+    pub account_id: i64,
+    pub message_id: i32,
+    pub document_id: i64,
+    pub dc_id: i32,
+}
+impl MessageLocator {
+    pub fn key(self) -> String {
+        format!(
+            "telegram:saved_messages:{}:{}:{}:{}",
+            self.account_id, self.message_id, self.document_id, self.dc_id
+        )
+    }
+}
+
+pub struct PublishRequest {
+    pub file_id: i64,
+    pub random_id: i64,
+    pub parts: u32,
+    pub size: FileSize,
+    pub md5: String,
+    pub filename: String,
+    pub caption: String,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum RemoteReadError {
+    #[error("Telegram requires a read wait of {0} seconds")]
+    RateLimited(u32),
+}
+
+pub struct RemoteDocument<L> {
+    pub locator: MessageLocator,
+    pub size: FileSize,
+    pub filename: String,
+    pub caption: String,
+    pub location: L,
+}
+
+/// Internal boundary: only a verified runtime may create the live adapter.
+/// All remote results are checked before the fenced completion commit.
+pub trait PublicationTransport: Sync {
+    type Location: Send + Sync;
+    fn scope(&self) -> &str;
+    fn publish(&self, request: &PublishRequest) -> impl Future<Output = laravel::Result<i32>> + Send;
+    fn inspect(&self, message_id: i32) -> impl Future<Output = laravel::Result<RemoteDocument<Self::Location>>> + Send;
+    fn read_chunk(
+        &self,
+        location: &Self::Location,
+        offset: i64,
+    ) -> impl Future<Output = laravel::Result<Vec<u8>>> + Send;
+}
+
+fn request(binding: UploadBinding, source: &PublicationSource, random_id: i64) -> laravel::Result<PublishRequest> {
+    let (scope, id) = source
+        .provider_id
+        .rsplit_once(':')
+        .ok_or(ProviderError::ScopeMismatch)?;
+    let file_id = id.parse::<i64>().map_err(|_| ProviderError::ScopeMismatch)?;
+    if scope != binding.scope() || file_id == 0 || random_id == 0 {
+        return Err(ProviderError::ScopeMismatch.into());
+    }
+    Ok(PublishRequest {
+        file_id,
+        random_id,
+        parts: source.parts,
+        size: source.size,
+        md5: source.md5.clone(),
+        filename: format!("roxifile-{}.bin", binding.transfer.get()),
+        caption: format!("RoxiFile upload {random_id}"),
+    })
+}
+
+/// One attempt only. An existing intent (including an ambiguous result) is
+/// never automatically republished, even after worker restart.
+pub async fn publish_and_verify(
+    spool: &Spool,
+    transport: &impl PublicationTransport,
+    binding: UploadBinding,
+) -> laravel::Result<MessageLocator> {
+    if provider::read(binding.user_id, binding.transfer).await? != Some(binding) || transport.scope() != binding.scope()
+    {
+        return Err(ProviderError::ScopeMismatch.into());
+    }
+    provider::check_scope(binding.user_id, binding.transfer, transport.scope()).await?;
+    let id = binding.transfer.get();
+    // Bound publication leases are never stolen by this worker.
+    let available=db::query!("SELECT EXISTS(SELECT 1 FROM upload_transfers WHERE id={id} AND state='ready_to_publish' AND publication_key IS NULL AND lease_owner IS NULL AND tus_terminated_at IS NULL AND ingress_bytes=total_bytes)").scalar::<bool>().await?;
+    if available != Some(true) {
+        return Err(ProviderError::Unavailable.into());
+    }
+    let source_started = std::time::Instant::now();
+    let lease = durable::acquire_finalization(binding.user_id, binding.transfer, "telegram-publication", 300).await?;
+    let source = spool.publication_source(&lease).await?;
+    tracing::info!(target:"roxifile_bench", transfer_id=id, seconds=source_started.elapsed().as_secs_f64(), "source verification");
+    let random_id = db::query!("SELECT ('x'||substr(replace(gen_random_uuid()::text,'-',''),1,16))::bit(64)::bigint")
+        .scalar::<i64>()
+        .await?
+        .ok_or(ProviderError::Unavailable)?;
+    let req = request(binding, &source, random_id)?;
+    let key = format!("telegram:publication:{random_id}");
+    let dest = binding.destination_key();
+    provider::check_scope(binding.user_id, binding.transfer, transport.scope()).await?;
+    durable::begin_publication(&lease, &key, &dest, source.sha256).await?;
+
+    let result = async {
+        let started = std::time::Instant::now();
+        let message_id = tokio::time::timeout(DEADLINE, transport.publish(&req)).await??;
+        tracing::info!(target:"roxifile_bench", transfer_id=id, seconds=started.elapsed().as_secs_f64(), "publication RPC");
+        if message_id <= 0 {
+            return Err(ProviderError::Unavailable.into());
+        }
+        verify_message(transport, binding, &lease, &key, source.size, source.sha256, message_id).await
+    }
+    .await;
+    if result.is_err() {
+        // Even a timeout can mean the server accepted the message.
+        // Never retry sendMedia or retire source bytes in this situation.
+        let _ = durable::publication_uncertain(&lease).await;
+    }
+    result
+}
+
+/// Reconcile a known destination message without issuing another publication RPC.
+/// The operator supplies a message ID, but the original intent and full byte hash
+/// decide whether it can be accepted.
+pub async fn verify_existing(
+    transport: &impl PublicationTransport,
+    binding: UploadBinding,
+    message_id: i32,
+) -> laravel::Result<MessageLocator> {
+    if message_id <= 0
+        || provider::read(binding.user_id, binding.transfer).await? != Some(binding)
+        || transport.scope() != binding.scope()
+    {
+        return Err(ProviderError::ScopeMismatch.into());
+    }
+    provider::check_scope(binding.user_id, binding.transfer, transport.scope()).await?;
+    let snapshot = durable::read_finalization(binding.user_id, binding.transfer).await?;
+    if !matches!(snapshot.state.as_str(), "publishing" | "verifying" | "needs_review")
+        || snapshot.destination_key.as_deref() != Some(binding.destination_key().as_str())
+    {
+        return Err(ProviderError::Unavailable.into());
+    }
+    let key = snapshot.publication_key.ok_or(ProviderError::Unavailable)?;
+    let digest = snapshot.source_digest.ok_or(ProviderError::Unavailable)?;
+    let progress = durable::read_progress(binding.user_id, binding.transfer).await?;
+    if progress.confirmed != progress.total || progress.ingress != progress.total || progress.total.get() == 0 {
+        return Err(ProviderError::Unavailable.into());
+    }
+    let size = FileSize::new(progress.total.get())?;
+    // Only the verified, exclusively owned runtime may expose the real transport.
+    let lease =
+        durable::acquire_finalization(binding.user_id, binding.transfer, "telegram-reconciliation", 300).await?;
+    let result = verify_message(transport, binding, &lease, &key, size, digest, message_id).await;
+    if result.is_err() {
+        let _ = durable::publication_uncertain(&lease).await;
+    }
+    result
+}
+
+async fn verify_message(
+    transport: &impl PublicationTransport,
+    binding: UploadBinding,
+    lease: &durable::UploadLease,
+    key: &str,
+    size: FileSize,
+    source_digest: Sha256Digest,
+    message_id: i32,
+) -> laravel::Result<MessageLocator> {
+    let random_id = key
+        .strip_prefix("telegram:publication:")
+        .and_then(|value| value.parse::<i64>().ok())
+        .filter(|value| *value != 0)
+        .ok_or(ProviderError::ScopeMismatch)?;
+    let filename = format!("roxifile-{}.bin", binding.transfer.get());
+    let caption = format!("RoxiFile upload {random_id}");
+    let dest = binding.destination_key();
+    durable::renew(lease, 300).await?;
+    let remote = tokio::time::timeout(DEADLINE, transport.inspect(message_id)).await??;
+    if remote.locator.account_id != binding.account_id
+        || remote.locator.message_id != message_id
+        || remote.locator.document_id == 0
+        || remote.locator.dc_id != binding.dc_id
+        || remote.size != size
+        || remote.filename != filename
+        || remote.caption != caption
+    {
+        return Err(ProviderError::ScopeMismatch.into());
+    }
+    let file = remote.locator.key();
+    durable::observe_publication(lease, key, &dest, &file).await?;
+    let started = std::time::Instant::now();
+    let mut hash = Sha256::new();
+    let mut offset = 0_u64;
+    let mut content = crate::support::catalog::ContentType::Unknown;
+    while offset < size.get() {
+        durable::renew(lease, 300).await?;
+        let bytes = tokio::time::timeout(DEADLINE, transport.read_chunk(&remote.location, offset as i64)).await??;
+        let expected = (size.get() - offset).min(CHUNK as u64) as usize;
+        if bytes.len() != expected {
+            return Err(ProviderError::ScopeMismatch.into());
+        }
+        if offset == 0 {
+            content = crate::support::catalog::ContentType::detect(&bytes);
+        }
+        hash.update(&bytes);
+        offset += bytes.len() as u64;
+    }
+    let digest = Sha256Digest::from_bytes(hash.finalize().into());
+    tracing::info!(target:"roxifile_bench", transfer_id=binding.transfer.get(), seconds=started.elapsed().as_secs_f64(), bytes=offset, "destination download and hash");
+    if digest != source_digest {
+        return Err(ProviderError::ScopeMismatch.into());
+    }
+    provider::check_scope(binding.user_id, binding.transfer, transport.scope()).await?;
+    durable::commit_verification_with_content(
+        lease,
+        DestinationEvidence {
+            publication_key: key,
+            destination: &dest,
+            file_identifier: &file,
+            size,
+            digest,
+        },
+        content,
+    )
+    .await?;
+    Ok(remote.locator)
+}
+
+#[cfg(feature = "grammers-client")]
+pub(crate) mod telegram {
+    use super::*;
+    use grammers_client::{Client, InvocationError, tl};
+
+    fn read_error(error: InvocationError) -> laravel::Error {
+        match error {
+            InvocationError::Rpc(error) if matches!(error.name.as_str(), "FLOOD_WAIT" | "FLOOD_PREMIUM_WAIT") => {
+                RemoteReadError::RateLimited(error.value.unwrap_or(86401).max(1)).into()
+            }
+            _ => ProviderError::Unavailable.into(),
+        }
+    }
+
+    pub struct TelegramPublication<'a> {
+        client: &'a Client,
+        binding: UploadBinding,
+        scope: String,
+    }
+    impl<'a> TelegramPublication<'a> {
+        pub(crate) fn new(client: &'a Client, binding: UploadBinding) -> Self {
+            Self {
+                client,
+                binding,
+                scope: binding.scope(),
+            }
+        }
+    }
+
+    fn sent_id(updates: tl::enums::Updates, random_id: i64) -> laravel::Result<i32> {
+        let items = match updates {
+            tl::enums::Updates::UpdateShortSentMessage(s) => {
+                return if s.id > 0 {
+                    Ok(s.id)
+                } else {
+                    Err(ProviderError::Unavailable.into())
+                };
+            }
+            tl::enums::Updates::Updates(u) => u.updates,
+            tl::enums::Updates::Combined(u) => u.updates,
+            tl::enums::Updates::UpdateShort(u) => vec![u.update],
+            _ => return Err(ProviderError::Unavailable.into()),
+        };
+        let mut matches = items.into_iter().filter_map(|u| match u {
+            tl::enums::Update::MessageId(m) if m.random_id == random_id && m.id > 0 => Some(m.id),
+            _ => None,
+        });
+        let id = matches.next().ok_or(ProviderError::Unavailable)?;
+        if matches.next().is_some() {
+            return Err(ProviderError::Unavailable.into());
+        }
+        Ok(id)
+    }
+
+    impl PublicationTransport for TelegramPublication<'_> {
+        type Location = tl::enums::InputFileLocation;
+        fn scope(&self) -> &str {
+            &self.scope
+        }
+        async fn publish(&self, r: &PublishRequest) -> laravel::Result<i32> {
+            let parts = i32::try_from(r.parts).map_err(|_| ProviderError::Unsupported)?;
+            let file = if r.size.get() > 10 * 1024 * 1024 {
+                tl::types::InputFileBig {
+                    id: r.file_id,
+                    parts,
+                    name: r.filename.clone(),
+                }
+                .into()
+            } else {
+                tl::types::InputFile {
+                    id: r.file_id,
+                    parts,
+                    name: r.filename.clone(),
+                    md5_checksum: r.md5.clone(),
+                }
+                .into()
+            };
+            let media = tl::types::InputMediaUploadedDocument {
+                nosound_video: false,
+                force_file: true,
+                spoiler: false,
+                file,
+                thumb: None,
+                mime_type: "application/octet-stream".to_owned(),
+                attributes: vec![
+                    tl::types::DocumentAttributeFilename {
+                        file_name: r.filename.clone(),
+                    }
+                    .into(),
+                ],
+                stickers: None,
+                video_cover: None,
+                video_timestamp: None,
+                ttl_seconds: None,
+            }
+            .into();
+            let updates = self
+                .client
+                .invoke_in_dc(
+                    self.binding.dc_id,
+                    &tl::functions::messages::SendMedia {
+                        silent: true,
+                        background: false,
+                        clear_draft: false,
+                        noforwards: false,
+                        update_stickersets_order: false,
+                        invert_media: false,
+                        allow_paid_floodskip: false,
+                        peer: tl::enums::InputPeer::PeerSelf,
+                        reply_to: None,
+                        media,
+                        message: r.caption.clone(),
+                        random_id: r.random_id,
+                        reply_markup: None,
+                        entities: None,
+                        schedule_date: None,
+                        schedule_repeat_period: None,
+                        send_as: None,
+                        quick_reply_shortcut: None,
+                        effect: None,
+                        allow_paid_stars: None,
+                        suggested_post: None,
+                    },
+                )
+                .await
+                .map_err(|_| ProviderError::Unavailable)?;
+            sent_id(updates, r.random_id)
+        }
+        async fn inspect(&self, id: i32) -> laravel::Result<RemoteDocument<Self::Location>> {
+            let result = self
+                .client
+                .invoke_in_dc(
+                    self.binding.dc_id,
+                    &tl::functions::messages::GetMessages {
+                        id: vec![tl::types::InputMessageId { id }.into()],
+                    },
+                )
+                .await
+                .map_err(read_error)?;
+            let messages = match result {
+                tl::enums::messages::Messages::Messages(v) => v.messages,
+                tl::enums::messages::Messages::Slice(v) => v.messages,
+                _ => return Err(ProviderError::Unavailable.into()),
+            };
+            if messages.len() != 1 {
+                return Err(ProviderError::Unavailable.into());
+            }
+            let Some(tl::enums::Message::Message(message)) = messages.into_iter().next() else {
+                return Err(ProviderError::Unavailable.into());
+            };
+            if message.id != id
+                || !matches!(message.peer_id,tl::enums::Peer::User(ref p) if p.user_id==self.binding.account_id)
+            {
+                return Err(ProviderError::ScopeMismatch.into());
+            }
+            let Some(tl::enums::MessageMedia::Document(media)) = message.media else {
+                return Err(ProviderError::Unsupported.into());
+            };
+            let Some(tl::enums::Document::Document(doc)) = media.document else {
+                return Err(ProviderError::Unavailable.into());
+            };
+            if doc.dc_id != self.binding.dc_id || doc.id == 0 || doc.file_reference.is_empty() || doc.size <= 0 {
+                return Err(ProviderError::ScopeMismatch.into());
+            }
+            let filename = doc
+                .attributes
+                .iter()
+                .find_map(|attr| match attr {
+                    tl::enums::DocumentAttribute::Filename(f) => Some(f.file_name.clone()),
+                    _ => None,
+                })
+                .ok_or(ProviderError::Unavailable)?;
+            let locator = MessageLocator {
+                account_id: self.binding.account_id,
+                message_id: id,
+                document_id: doc.id,
+                dc_id: doc.dc_id,
+            };
+            Ok(RemoteDocument {
+                locator,
+                size: FileSize::new(doc.size as u64)?,
+                filename,
+                caption: message.message,
+                location: tl::types::InputDocumentFileLocation {
+                    id: doc.id,
+                    access_hash: doc.access_hash,
+                    file_reference: doc.file_reference,
+                    thumb_size: String::new(),
+                }
+                .into(),
+            })
+        }
+        async fn read_chunk(&self, location: &Self::Location, offset: i64) -> laravel::Result<Vec<u8>> {
+            let result = self
+                .client
+                .invoke_in_dc(
+                    self.binding.dc_id,
+                    &tl::functions::upload::GetFile {
+                        precise: false,
+                        cdn_supported: false,
+                        location: location.clone(),
+                        offset,
+                        limit: CHUNK as i32,
+                    },
+                )
+                .await
+                .map_err(read_error)?;
+            match result {
+                tl::enums::upload::File::File(file) => Ok(file.bytes),
+                _ => Err(ProviderError::Unsupported.into()),
+            }
+        }
+    }
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        #[test]
+        fn sent_message_id_must_match_durable_random_id() {
+            let response = || {
+                tl::enums::Updates::UpdateShort(tl::types::UpdateShort {
+                    update: tl::types::UpdateMessageId {
+                        id: 123,
+                        random_id: 987,
+                    }
+                    .into(),
+                    date: 0,
+                })
+            };
+            assert_eq!(sent_id(response(), 987).unwrap(), 123);
+            assert!(sent_id(response(), 988).is_err());
+        }
+    }
+}

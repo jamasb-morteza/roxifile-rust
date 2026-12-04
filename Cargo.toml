@@ -17,6 +17,17 @@ serde_json = "1"
 thiserror = "2"
 tokio = { version = "1", features = ["fs", "io-util", "macros", "time"] }
 tracing = "0.1"
+rustix = { version = "1.1", features = ["fs", "process"] }
+sha2 = "0.11"
+sha1 = "=0.11.0"
+base64 = "=0.22.1"
+grammers-client = { version = "=0.12.0", default-features = false, features = ["proxy"], optional = true }
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
+grammers-session = { version = "=0.12.0", default-features = false, features = ["serde"], optional = true }
+md5 = "=0.8.1"
+
+[dev-dependencies]
+tempfile = "3"
 
 # Line tables keep panic and backtrace locations while making builds faster and binaries smaller.
 [profile.dev]
@@ -24,3 +35,6 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+[features]
+grammers-client = ["dep:grammers-client", "dep:grammers-session"]
