@@ -11,6 +11,8 @@
         "ssr": "node bootstrap/ssr/app.js",
         "types:check": "tsc --noEmit",
         "test:byte-units": "node --test tests/frontend/byte-units.test.ts",
+        "test:frontend": "node --test tests/frontend/*.test.ts",
+        "test:browser": "node tests/frontend/file-manager-browser.mjs",
         "check": "vp check",
         "check:fix": "vp check --fix"
     },
@@ -21,6 +23,7 @@
         "@types/react": "^19.3.0",
         "@types/react-dom": "^19.3.0",
         "@vitejs/plugin-react": "^6.1.1",
+        "pdfjs-dist": "6.5.438",
         "react": "^19.3.0",
         "react-dom": "^19.3.0",
         "tailwindcss": "^4.3.3",

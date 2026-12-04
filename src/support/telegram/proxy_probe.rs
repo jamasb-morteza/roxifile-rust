@@ -1,8 +1,8 @@
-use super::{
-    proxy::ProxyRoute,
-    proxy_registry::{self, RouteSnapshot},
-};
+mod extended;
+mod runs;
+use super::{proxy::ProxyRoute, proxy_registry::RouteSnapshot};
 use laravel::db;
+pub use runs::{Availability, RunEvidence, availability, history as run_history, recover_expired};
 use std::{
     net::SocketAddr,
     time::{Duration, Instant},
@@ -22,6 +22,27 @@ pub struct Sample {
     pub outcome: &'static str,
     pub duration_ms: i64,
     pub finished_ms: i64,
+    pub http_status: Option<i16>,
+    pub answer_count: Option<i32>,
+    pub out_segments: Option<i64>,
+    pub retransmitted_segments: Option<i64>,
+}
+
+impl Sample {
+    pub fn destination(&self) -> &'static str {
+        match self.layer {
+            "dns" | "tcp" | "socks5" => "configured_proxy",
+            "dc2" | "mtproto" => "telegram_dc2",
+            "telegram_api" | "destination_dns" => "api.telegram.org",
+            "telegram_web" => "web.telegram.org",
+            "google" => "www.google.com",
+            "cloudflare" => "www.cloudflare.com",
+            "cloudflare_ip" | "doh" => "1.1.1.1",
+            "gateway" => "local_default_gateway",
+            "tcp_retransmissions" => "local_network_namespace",
+            _ => "unknown",
+        }
+    }
 }
 
 fn sample(layer: &'static str, outcome: &'static str, started: Instant) -> Sample {
@@ -30,6 +51,10 @@ fn sample(layer: &'static str, outcome: &'static str, started: Instant) -> Sampl
         outcome,
         duration_ms: started.elapsed().as_millis() as i64,
         finished_ms: now_ms(),
+        http_status: None,
+        answer_count: None,
+        out_segments: None,
+        retransmitted_segments: None,
     }
 }
 fn now_ms() -> i64 {
@@ -44,6 +69,10 @@ fn skipped(layer: &'static str) -> Sample {
         outcome: "skipped",
         duration_ms: 0,
         finished_ms: now_ms(),
+        http_status: None,
+        answer_count: None,
+        out_segments: None,
+        retransmitted_segments: None,
     }
 }
 
@@ -236,57 +265,78 @@ pub async fn measure(route: &ProxyRoute) -> Vec<Sample> {
 /// Claim a five-minute interval before network I/O. A crashed probe never
 /// holds a database transaction across a socket operation.
 pub async fn run(user: i64, id: i64) -> laravel::Result<Vec<Sample>> {
-    run_inner(user, id, false).await
+    run_inner(user, id, false, false).await
 }
-async fn run_inner(user: i64, id: i64, scheduled: bool) -> laravel::Result<Vec<Sample>> {
-    let snapshot = proxy_registry::route(user, id).await?;
-    let revision = snapshot.revision;
-    let token = db::query!(
-        "UPDATE telegram_proxies SET next_probe_at=clock_timestamp()+interval '5 minutes',probe_token=gen_random_uuid()
-        WHERE id={id} AND user_id={user} AND enabled AND revision={revision} AND next_probe_at<=clock_timestamp()
-        AND (NOT {scheduled} OR telegram_proxies.scheduled) RETURNING probe_token::text AS token"
-    )
-    .update_returning()
-    .await?;
-    let Some(row) = token else { return Ok(vec![]) };
-    let token: String = row.try_get("token")?;
-    let result = measure(&snapshot.route).await;
-    if !persist(&snapshot, &token, &result).await? {
+pub async fn run_extended(user: i64, id: i64) -> laravel::Result<Vec<Sample>> {
+    run_inner(user, id, false, true).await
+}
+async fn run_inner(user: i64, id: i64, scheduled: bool, include_extended: bool) -> laravel::Result<Vec<Sample>> {
+    let Some(claim) = runs::claim(user, id, scheduled, include_extended).await? else {
+        return Ok(vec![]);
+    };
+    let started = Instant::now();
+    let snapshot = match claim.snapshot() {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            runs::finish(
+                &claim,
+                None,
+                "configuration_error",
+                started.elapsed().as_millis() as i64,
+            )
+            .await?;
+            return Err(error);
+        }
+    };
+    let result = timeout(Duration::from_secs(60), async {
+        let mut result = measure(&snapshot.route).await;
+        if include_extended {
+            result.extend(extended::measure(&snapshot.route).await);
+        }
+        result
+    })
+    .await;
+    let elapsed = started.elapsed().as_millis() as i64;
+    let Ok(result) = result else {
+        runs::finish(&claim, None, "interrupted", elapsed).await?;
+        return Err(super::registry::SessionError::Unavailable.into());
+    };
+    if !runs::finish(&claim, Some(&result), "interrupted", elapsed).await? {
         return Err(super::registry::SessionError::Unavailable.into());
     }
     Ok(result)
 }
-async fn persist(snapshot: &RouteSnapshot, token: &str, samples: &[Sample]) -> laravel::Result<bool> {
-    let id = snapshot.id;
-    let user = snapshot.user;
-    let revision = snapshot.revision;
-    db::transaction(async |_| {
-        let current=db::query!("SELECT revision FROM telegram_proxies WHERE id={id} AND user_id={user} AND enabled AND probe_token::text={token} FOR UPDATE").scalar::<i64>().await?;
-        if current!=Some(revision){return Ok(false);}
-        for sample in samples {
-            let Sample{layer,outcome,duration_ms,finished_ms}=*sample;
-            db::query!("INSERT INTO telegram_proxy_probes(proxy_id,user_id,revision,probe_token,layer,outcome,duration_ms,started_at,finished_at)
-                VALUES({id},{user},{revision},CAST({token} AS uuid),{layer},{outcome},{duration_ms},to_timestamp(CAST({finished_ms} AS double precision)/1000)-({duration_ms}*interval '1 millisecond'),to_timestamp(CAST({finished_ms} AS double precision)/1000))").insert().await?;
-        }
-        db::query!("DELETE FROM telegram_proxy_probes WHERE proxy_id={id} AND id NOT IN
-            (SELECT id FROM telegram_proxy_probes WHERE proxy_id={id} ORDER BY id DESC LIMIT 400)").delete().await?;
-        db::query!("UPDATE telegram_proxies SET probe_token=NULL WHERE id={id} AND probe_token::text={token}").update().await?;
-        Ok(true)
-    }).await
+async fn persist_samples(id: i64, user: i64, revision: i64, token: &str, samples: &[Sample]) -> laravel::Result<()> {
+    for sample in samples {
+        let Sample {
+            layer,
+            outcome,
+            duration_ms,
+            finished_ms,
+            http_status,
+            answer_count,
+            out_segments,
+            retransmitted_segments,
+        } = *sample;
+        db::query!("INSERT INTO telegram_proxy_probes(proxy_id,user_id,revision,probe_token,layer,outcome,duration_ms,started_at,finished_at,http_status,answer_count,out_segments,retransmitted_segments)
+            VALUES({id},{user},{revision},CAST({token} AS uuid),{layer},{outcome},{duration_ms},to_timestamp(CAST({finished_ms} AS double precision)/1000)-({duration_ms}*interval '1 millisecond'),to_timestamp(CAST({finished_ms} AS double precision)/1000),{http_status},{answer_count},{out_segments},{retransmitted_segments})").insert().await?;
+    }
+    Ok(())
 }
 pub async fn scheduled() -> laravel::Result<()> {
-    let rows=db::query!("SELECT id,user_id FROM telegram_proxies WHERE enabled AND scheduled AND next_probe_at<=clock_timestamp() ORDER BY next_probe_at,id LIMIT 2").select().await?;
+    recover_expired().await?;
+    let rows=db::query!("SELECT id,user_id FROM telegram_proxies WHERE enabled AND scheduled AND next_probe_at<=clock_timestamp() AND NOT EXISTS(SELECT 1 FROM telegram_proxy_probe_runs r WHERE r.proxy_id=telegram_proxies.id AND r.state='running') ORDER BY next_probe_at,id LIMIT 2").select().await?;
     for row in rows {
         let id = row.try_get::<i64>("id")?;
         let user = row.try_get::<i64>("user_id")?;
-        if run_inner(user, id, true).await.is_err() {
+        if run_inner(user, id, true, false).await.is_err() {
             tracing::warn!(proxy_id = id, "Proxy probe deferred");
         }
     }
     Ok(())
 }
 pub async fn history(user: i64, id: i64) -> laravel::Result<Vec<Sample>> {
-    let rows=db::query!("SELECT h.layer,h.outcome,h.duration_ms,(extract(epoch FROM h.finished_at)*1000)::bigint AS finished_ms FROM telegram_proxy_probes h JOIN telegram_proxies p ON p.id=h.proxy_id AND p.user_id=h.user_id AND p.revision=h.revision WHERE h.proxy_id={id} AND h.user_id={user} ORDER BY h.id DESC LIMIT 40").select().await?;
+    let rows=db::query!("SELECT h.layer,h.outcome,h.duration_ms,h.http_status,h.answer_count,h.out_segments,h.retransmitted_segments,(extract(epoch FROM h.finished_at)*1000)::bigint AS finished_ms FROM telegram_proxy_probes h JOIN telegram_proxies p ON p.id=h.proxy_id AND p.user_id=h.user_id AND p.revision=h.revision WHERE h.proxy_id={id} AND h.user_id={user} ORDER BY h.id DESC LIMIT 40").select().await?;
     rows.into_iter()
         .map(|row| {
             let layer = match row.try_get::<String>("layer")?.as_str() {
@@ -295,6 +345,16 @@ pub async fn history(user: i64, id: i64) -> laravel::Result<Vec<Sample>> {
                 "socks5" => "socks5",
                 "dc2" => "dc2",
                 "mtproto" => "mtproto",
+                "telegram_api" => "telegram_api",
+                "telegram_web" => "telegram_web",
+                "google" => "google",
+                "cloudflare" => "cloudflare",
+                "cloudflare_ip" => "cloudflare_ip",
+                "destination_dns" => "destination_dns",
+                "doh" => "doh",
+                "gateway" => "gateway",
+                "tcp_retransmissions" => "tcp_retransmissions",
+
                 _ => return Err(super::registry::SessionError::Corrupt.into()),
             };
             let outcome = match row.try_get::<String>("outcome")?.as_str() {
@@ -310,6 +370,10 @@ pub async fn history(user: i64, id: i64) -> laravel::Result<Vec<Sample>> {
                 outcome,
                 duration_ms: row.try_get("duration_ms")?,
                 finished_ms: row.try_get("finished_ms")?,
+                http_status: row.try_get("http_status")?,
+                answer_count: row.try_get("answer_count")?,
+                out_segments: row.try_get("out_segments")?,
+                retransmitted_segments: row.try_get("retransmitted_segments")?,
             })
         })
         .collect()

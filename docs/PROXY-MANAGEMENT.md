@@ -94,3 +94,58 @@ has not been deployed or enabled against real proxies. No live probe
 was run. The comprehensive application regression suite was not rerun
 after the framework upgrade in this increment. See ROXI-09B for additional
 probe evidence and scheduling acceptance.
+
+## Extended diagnostics (ROXI-09A.13–18)
+
+Run `proxy:probe USER_ID PROXY_ID --extended` for additional observations.
+The existing five-minute claim applies to both probe modes. Scheduled
+probes continue to use the lightweight TCP/SOCKS5/DC2/MTProto mode;
+extended probes are explicit operator actions, not a background benchmark.
+
+Fixed destinations: Telegram Bot API, Telegram Web, Google generate_204,
+Cloudflare trace, and Cloudflare's 1.1.1.1 HTTPS endpoint. Reqwest uses the
+existing Rustls ring implementation, a SOCKS5h route, strict TLS certificate
+and hostname validation, no system proxy fallback, no redirects and no
+retries. Username/password bytes match the existing Grammers semantics.
+An HTTP response other than 407 indicates HTTPS reachability, not API
+authorization or a successful authenticated Telegram request. Store the
+status separately. Two concurrent HTTPS requests maximum, with a five-second
+deadline per request; the five fixed HEAD requests run in three batches.
+
+The destination DNS check uses the application's own system resolver for
+api.telegram.org. This explicit diagnostic can emit a local DNS query and
+is distinct from the DNS used by the SOCKS5h HTTPS path. DoH sends a fixed
+A query through the same selected proxy to https://1.1.1.1/dns-query and
+requires status 200, DNS JSON content type, a matching question, non-truncated
+successful response and at least one valid matching IPv4 answer. The body
+is capped at 16 KiB; CNAME-only responses do not pass.
+
+The lowest-metric usable IPv4 default gateway is derived from /proc/net/route.
+A bounded ping to that address alone is attempted without a shell or privilege
+escalation; ICMP silence is not proof of an unavailable gateway. Missing
+ping, unsupported platform or insufficient permission are skipped. The
+/proc/net/snmp TCP OutSegs and RetransSegs deltas describe the application's
+network namespace across the extended probe window, including unrelated
+traffic. Counter resets or missing counters yield skipped; these values
+are not attributed to the proxy or used to estimate transfer speed.
+
+The additive migration introduces fixed layers and typed nullable HTTP,
+DNS and TCP evidence columns. Existing probe rows remain compatible;
+history is owner-scoped and filtered to the current route revision, and the
+existing probe token fences stale results. No credentials, resolved IPs,
+response bodies or raw network errors are stored. No automatic route changes.
+
+Local validation (2026-12-04): 53 library + 5 isolated database + 5 registry
+tests passed. New tests cover fixed-target SOCKS5 failure without direct
+fallback, bounded DNS response parsing, gateway/counter parsing and reset
+handling, and typed extended history isolation and schema constraints.
+Positive TLS/HTTPS/DoH interoperability, actual ICMP and live network
+verification remain pending. A proposed local test-certificate generation
+command was blocked by the execution safety check and was not executed.
+No live probes or external DNS/gateway requests were issued for validation.
+Authenticated Telegram RPC diagnostics and administrative browser UI remain
+separate open release gates.
+
+## ROXI-09B follow-up
+
+See [PROBE-EVIDENCE.md](PROBE-EVIDENCE.md) for the new durable run history, global admission, recovery and availability contract. The previous 400-sample retention policy is superseded by 300 complete terminal run groups; the 40-sample history display remains.

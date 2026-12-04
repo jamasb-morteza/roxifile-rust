@@ -195,3 +195,192 @@ async fn proxy_probe_stale_result_is_discarded_and_duplicate_claim_refused(_app:
     );
     Ok(())
 }
+
+#[laravel::test]
+async fn extended_probe_history_is_typed_owner_scoped_and_revision_scoped(_app: Application) -> laravel::Result<()> {
+    let owner = user().await?;
+    let other = user().await?;
+    let route = ProxyRoute::parse("socks5://127.0.0.1:1080")?;
+    let id = registry::create(owner, "extended", &route).await?;
+    // Synthetic evidence only; no external DNS, gateway or HTTP traffic.
+    db::query!("INSERT INTO telegram_proxy_probes(proxy_id,user_id,revision,probe_token,layer,outcome,duration_ms,started_at,http_status,answer_count)
+        VALUES({id},{owner},1,gen_random_uuid(),'doh','ok',12,clock_timestamp(),200,1)").insert().await?;
+    db::query!("INSERT INTO telegram_proxy_probes(proxy_id,user_id,revision,probe_token,layer,outcome,duration_ms,started_at,out_segments,retransmitted_segments)
+        VALUES({id},{owner},1,gen_random_uuid(),'tcp_retransmissions','ok',30,clock_timestamp(),300,2)").insert().await?;
+    let history = probe::history(owner, id).await?;
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[0].layer, "tcp_retransmissions");
+    assert_eq!(
+        (history[0].out_segments, history[0].retransmitted_segments),
+        (Some(300), Some(2))
+    );
+    assert_eq!((history[1].http_status, history[1].answer_count), (Some(200), Some(1)));
+    assert!(probe::history(other, id).await?.is_empty());
+    assert!(db::query!("INSERT INTO telegram_proxy_probes(proxy_id,user_id,revision,probe_token,layer,outcome,duration_ms,started_at,http_status)
+        VALUES({id},{owner},1,gen_random_uuid(),'tcp','ok',1,clock_timestamp(),200)").insert().await.is_err());
+    registry::update(owner, id, "updated", &route).await?;
+    assert!(probe::history(owner, id).await?.is_empty());
+    Ok(())
+}
+
+#[laravel::test]
+async fn run_availability_measures_protocol_success_and_prerequisite_failure(_app: Application) -> laravel::Result<()> {
+    let owner = user().await?;
+    let other = user().await?;
+    let (route, server) = fake_proxy(false, false, true).await?;
+    let id = registry::create(owner, "availability", &route).await?;
+    assert_eq!(probe::availability(owner, id).await?.percent(), None);
+    probe::run(owner, id).await?;
+    server.await??;
+    let a = probe::availability(owner, id).await?;
+    assert_eq!((a.reachable, a.unreachable, a.unknown, a.running), (1, 0, 0, 0));
+    assert_eq!(a.percent(), Some(100.0));
+    let runs = probe::run_history(owner, id).await?;
+    assert_eq!(runs[0].result.as_deref(), Some("reachable"));
+    assert_eq!(runs[0].source, "manual");
+    assert!(runs[0].duration_ms.is_some());
+    assert!(runs[0].finished_ms.unwrap() >= runs[0].started_ms);
+    // Same route, listener no longer exists; failure must not be excluded
+    // because MTProto was skipped after its prerequisite failed.
+    db::query!("UPDATE telegram_proxies SET next_probe_at=clock_timestamp()-interval '1 second' WHERE id={id}")
+        .update()
+        .await?;
+    probe::run(owner, id).await?;
+    let a = probe::availability(owner, id).await?;
+    assert_eq!((a.reachable, a.unreachable, a.unknown), (1, 1, 0));
+    assert_eq!(a.percent(), Some(50.0));
+    let runs = probe::run_history(owner, id).await?;
+    assert_eq!(runs[0].failure_layer.as_deref(), Some("tcp"));
+    assert_eq!(runs[0].failure_code.as_deref(), Some("failed"));
+    assert!(probe::availability(other, id).await.is_err());
+    assert!(probe::run_history(other, id).await?.is_empty());
+    registry::update(owner, id, "replacement", &route).await?;
+    assert_eq!(probe::availability(owner, id).await?.percent(), None);
+    assert!(probe::run_history(owner, id).await?.is_empty());
+    Ok(())
+}
+
+#[laravel::test]
+async fn run_admission_caps_global_concurrency_and_refuses_duplicate_route(_app: Application) -> laravel::Result<()> {
+    let owner = user().await?;
+    let first = TcpListener::bind(("127.0.0.1", 0)).await?;
+    let second = TcpListener::bind(("127.0.0.1", 0)).await?;
+    let third = TcpListener::bind(("127.0.0.1", 0)).await?;
+    let route = |l: &TcpListener| ProxyRoute::parse(&format!("socks5://{}", l.local_addr().unwrap())).unwrap();
+    let a = registry::create(owner, "one", &route(&first)).await?;
+    let b = registry::create(owner, "two", &route(&second)).await?;
+    let c = registry::create(owner, "three", &route(&third)).await?;
+    let (one, two, driver) = tokio::join!(probe::run(owner, a), probe::run(owner, b), async {
+        let (mut one, _) = first.accept().await?;
+        let (mut two, _) = second.accept().await?;
+        let mut greeting = [0; 3];
+        one.read_exact(&mut greeting).await?;
+        two.read_exact(&mut greeting).await?;
+        assert_eq!(probe::availability(owner, a).await?.running, 1);
+        assert!(probe::run(owner, c).await?.is_empty());
+        assert!(probe::run(owner, a).await?.is_empty());
+        assert!(registry::delete(owner, a).await.is_err());
+        one.write_all(&[5, 255]).await?;
+        two.write_all(&[5, 255]).await?;
+        Ok::<_, laravel::Error>(())
+    });
+    driver?;
+    assert_eq!(one?.len(), 5);
+    assert_eq!(two?.len(), 5);
+    assert!(probe::run_history(owner, c).await?.is_empty());
+    assert_eq!(probe::availability(owner, a).await?.unreachable, 1);
+    assert_eq!(probe::availability(owner, b).await?.unreachable, 1);
+    Ok(())
+}
+
+#[laravel::test]
+async fn abandoned_probe_is_recovered_as_unknown_not_outage(_app: Application) -> laravel::Result<()> {
+    let owner = user().await?;
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+    let route = ProxyRoute::parse(&format!("socks5://{}", listener.local_addr()?))?;
+    let id = registry::create(owner, "abandoned", &route).await?;
+    let socket = tokio::select! {
+        result=probe::run(owner,id)=>panic!("probe finished before cancellation: {result:?}"),
+        accepted=async{
+            let (mut socket,_)=listener.accept().await?;
+            let mut hello=[0;3];
+            socket.read_exact(&mut hello).await?;
+            Ok::<_,std::io::Error>(socket)
+        }=>accepted?,
+    };
+    drop(socket);
+    assert_eq!(probe::availability(owner, id).await?.running, 1);
+    db::query!("UPDATE telegram_proxy_probe_runs SET deadline_at=clock_timestamp()-interval '1 second' WHERE proxy_id={id} AND state='running'").update().await?;
+    assert_eq!(probe::recover_expired().await?, 1);
+    assert_eq!(probe::recover_expired().await?, 0);
+    let a = probe::availability(owner, id).await?;
+    assert_eq!((a.reachable, a.unreachable, a.unknown, a.running), (0, 0, 1, 0));
+    assert_eq!(a.percent(), None);
+    let runs = probe::run_history(owner, id).await?;
+    assert_eq!(runs[0].state, "interrupted");
+    assert!(runs[0].duration_ms.is_none());
+    assert!(probe::history(owner, id).await?.is_empty());
+    assert!(probe::run(owner, id).await?.is_empty()); // cooldown survives recovery
+    assert_eq!(
+        db::query!("SELECT probe_token IS NULL FROM telegram_proxies WHERE id={id}")
+            .scalar::<bool>()
+            .await?,
+        Some(true)
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn corrupt_route_is_a_configuration_error_and_does_not_starve_scheduler(
+    _app: Application,
+) -> laravel::Result<()> {
+    let owner = user().await?;
+    let route = ProxyRoute::parse("socks5://127.0.0.1:1080")?;
+    let id = registry::create(owner, "corrupt", &route).await?;
+    registry::configure(owner, id, true, true).await?;
+    db::query!("UPDATE telegram_proxies SET encrypted_route='invalid' WHERE id={id}")
+        .update()
+        .await?;
+    probe::scheduled().await?;
+    let runs = probe::run_history(owner, id).await?;
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].state, "configuration_error");
+    assert_eq!(runs[0].source, "scheduled");
+    assert_eq!(probe::availability(owner, id).await?.percent(), None);
+    assert_eq!(probe::availability(owner, id).await?.unknown, 1);
+    probe::scheduled().await?;
+    assert_eq!(probe::run_history(owner, id).await?.len(), 1);
+    Ok(())
+}
+
+#[laravel::test]
+async fn run_retention_keeps_complete_groups_and_excludes_old_window(_app: Application) -> laravel::Result<()> {
+    let owner = user().await?;
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+    let route = ProxyRoute::parse(&format!("socks5://{}", listener.local_addr()?))?;
+    drop(listener);
+    let id = registry::create(owner, "retention", &route).await?;
+    // Populate old evidence without network traffic.
+    db::query!("INSERT INTO telegram_proxy_probe_runs(token,proxy_id,user_id,revision,source,mode,state,result,started_at,deadline_at,finished_at)
+        SELECT gen_random_uuid(),{id},{owner},1,'legacy','legacy','completed','reachable',
+        clock_timestamp()-interval '2 days'-n*interval '1 second',clock_timestamp()-interval '2 days',clock_timestamp()-interval '2 days'
+        FROM generate_series(1,305) n").insert().await?;
+    db::query!("INSERT INTO telegram_proxy_probes(proxy_id,user_id,revision,probe_token,layer,outcome,duration_ms,started_at)
+        SELECT proxy_id,user_id,revision,token,'mtproto','ok',1,started_at FROM telegram_proxy_probe_runs WHERE proxy_id={id}").insert().await?;
+    assert_eq!(probe::availability(owner, id).await?.percent(), None);
+    probe::run(owner, id).await?;
+    assert_eq!(
+        db::query!("SELECT count(*) FROM telegram_proxy_probe_runs WHERE proxy_id={id}")
+            .scalar::<i64>()
+            .await?,
+        Some(300)
+    );
+    assert_eq!(
+        db::query!("SELECT count(*) FROM telegram_proxy_probes WHERE proxy_id={id}")
+            .scalar::<i64>()
+            .await?,
+        Some(304)
+    );
+    assert_eq!(probe::availability(owner, id).await?.percent(), Some(0.0));
+    Ok(())
+}

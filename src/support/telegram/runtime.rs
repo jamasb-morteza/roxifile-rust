@@ -303,6 +303,23 @@ impl Runtime {
         super::publication::verify_existing(&transport, binding, message_id).await
     }
 
+    pub async fn settle_deletion(
+        &mut self,
+        spool: &crate::support::transfers::durable::spool::Spool,
+        binding: super::provider::UploadBinding,
+        mode: super::deletion::Mode,
+    ) -> laravel::Result<()> {
+        if !matches!(self.challenge,Challenge::Verified(account) if account==binding.account_id)
+            || self.session.lease().id() != binding.session_id
+            || self.session.lease().user_id() != binding.user_id
+            || self.forwarding_dc()? != binding.dc_id
+        {
+            return Err(SessionError::Identity.into());
+        }
+        let transport = super::publication::telegram::TelegramPublication::new(&self.client, binding);
+        super::deletion::settle(spool, &transport, binding, mode).await
+    }
+
     pub async fn download_cache(
         &mut self,
         spool: &crate::support::transfers::durable::spool::Spool,

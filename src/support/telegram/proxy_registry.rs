@@ -77,17 +77,25 @@ pub async fn configure(user: i64, id: i64, enabled: bool, scheduled: bool) -> la
 }
 
 pub async fn delete(user: i64, id: i64) -> laravel::Result<()> {
-    if db::query!(
-        "DELETE FROM telegram_proxies p WHERE id={id} AND user_id={user}
-        AND NOT EXISTS(SELECT 1 FROM telegram_sessions s WHERE s.proxy_id=p.id)"
-    )
-    .delete()
-    .await?
-        != 1
-    {
-        return Err(SessionError::Unavailable.into());
-    }
-    Ok(())
+    db::transaction(async |_| {
+        db::query!("SELECT singleton FROM telegram_proxy_probe_admission WHERE singleton FOR UPDATE")
+            .scalar::<bool>()
+            .await?
+            .ok_or(SessionError::Unavailable)?;
+        if db::query!(
+            "DELETE FROM telegram_proxies p WHERE id={id} AND user_id={user}
+            AND NOT EXISTS(SELECT 1 FROM telegram_sessions s WHERE s.proxy_id=p.id)
+            AND NOT EXISTS(SELECT 1 FROM telegram_proxy_probe_runs r WHERE r.proxy_id=p.id AND r.state='running')"
+        )
+        .delete()
+        .await?
+            != 1
+        {
+            return Err(SessionError::Unavailable.into());
+        }
+        Ok(())
+    })
+    .await
 }
 
 pub async fn assign(user: i64, session: i64, proxy: Option<i64>) -> laravel::Result<()> {
@@ -108,7 +116,7 @@ async fn decode(user: i64, id: i64) -> laravel::Result<RouteSnapshot> {
     decode_row(user, id, row.try_get("revision")?, row.try_get("encrypted_route")?)
 }
 
-fn decode_row(user: i64, id: i64, revision: i64, encrypted: String) -> laravel::Result<RouteSnapshot> {
+pub(super) fn decode_row(user: i64, id: i64, revision: i64, encrypted: String) -> laravel::Result<RouteSnapshot> {
     if encrypted.len() > 16384 {
         return Err(SessionError::Corrupt.into());
     }

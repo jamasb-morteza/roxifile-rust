@@ -1,0 +1,179 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import {
+    CHUNK_BYTES,
+    createUpload,
+    CreationUncertain,
+    metadata,
+    progress,
+    readOffset,
+    resourcePath,
+    retryDelay,
+    sourceFingerprint,
+    terminateUpload,
+    TusError,
+    uploadBytes,
+} from '../../resources/js/lib/tus-client.ts';
+
+const path = '/tus/01234567-89ab-cdef-0123-456789abcdef';
+const signal = () => new AbortController().signal;
+const answer = (status: number, headers: Record<string, string> = {}) =>
+    new Response(null, { status, headers: { 'Tus-Resumable': '1.0.0', ...headers } });
+const head = (offset: bigint, size: bigint, hash?: string) =>
+    answer(200, {
+        'Upload-Offset': String(offset),
+        'Upload-Length': String(size),
+        ...(hash ? { 'Upload-Metadata': metadata('a', hash) } : {}),
+    });
+void test('fingerprint covers every bounded block and size', async () => {
+    const a = new Blob([new Uint8Array(CHUNK_BYTES), new Uint8Array([1])]);
+    const b = new Blob([new Uint8Array(CHUNK_BYTES), new Uint8Array([2])]);
+    const digest = await sourceFingerprint(a, signal());
+    assert.match(digest, /^[0-9a-f]{64}$/);
+    assert.equal(digest, await sourceFingerprint(a, signal()));
+    assert.notEqual(digest, await sourceFingerprint(b, signal()));
+    assert.notEqual(digest, await sourceFingerprint(a.slice(0, CHUNK_BYTES), signal()));
+});
+void test('reconciles an ambiguous committed PATCH through HEAD, with bounded chunks', async () => {
+    const file = new Blob([new Uint8Array(CHUNK_BYTES + 3)]);
+    let committed = 0n,
+        heads = 0,
+        patches = 0;
+    const offsets: bigint[] = [],
+        delays: number[] = [];
+    await uploadBytes(
+        path,
+        file,
+        signal(),
+        (n) => offsets.push(n),
+        (n) => delays.push(n),
+        async (_path, init) => {
+            if (init.method === 'HEAD') {
+                heads++;
+                return head(committed, BigInt(file.size));
+            }
+            patches++;
+            const body = init.body as Blob;
+            assert.ok(body.size <= CHUNK_BYTES);
+            assert.equal(new Headers(init.headers).get('Upload-Offset'), String(committed));
+            const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', await body.arrayBuffer()));
+            assert.equal(
+                new Headers(init.headers).get('Upload-Checksum'),
+                'sha256 ' + Buffer.from(digest).toString('base64'),
+            );
+            committed += BigInt(body.size);
+            if (patches === 1) throw new TypeError('connection reset after commit');
+            return answer(204, { 'Upload-Offset': String(committed) });
+        },
+        async () => {},
+    );
+    assert.equal(heads, 2);
+    assert.equal(patches, 2);
+    assert.deepEqual(offsets, [0n, BigInt(CHUNK_BYTES), BigInt(file.size)]);
+    assert.deepEqual(delays, [500]);
+});
+void test('409 and 429 use authoritative offsets and bounded retry', async () => {
+    const file = new Blob(['abcd']);
+    let attempts = 0;
+    const delays: number[] = [];
+    await uploadBytes(
+        path,
+        file,
+        signal(),
+        () => {},
+        (ms) => delays.push(ms),
+        async (_path, init) => {
+            if (init.method === 'HEAD') return head(0n, 4n);
+            if (++attempts === 1) return answer(409);
+            if (attempts === 2) return answer(429, { 'Retry-After': '2' });
+            return answer(204, { 'Upload-Offset': '4' });
+        },
+        async () => {},
+    );
+    assert.deepEqual(delays, [500, 2000]);
+    assert.equal(retryDelay(100, 0), 30000);
+    let errors = 0;
+    await assert.rejects(
+        uploadBytes(
+            path,
+            file,
+            signal(),
+            () => {},
+            () => {},
+            async (_p, init) => {
+                if (init.method === 'HEAD') return head(0n, 4n);
+                errors++;
+                return answer(503);
+            },
+            async () => {},
+        ),
+        TusError,
+    );
+    assert.equal(errors, 7);
+});
+void test('wrong source identity and unsafe offsets fail closed', async () => {
+    await assert.rejects(
+        readOffset(path, 4n, signal(), async () => head(0n, 4n, 'wrong'), 'right'),
+        /source identity/,
+    );
+    await assert.rejects(
+        readOffset(path, 4n, signal(), async () => head(5n, 4n)),
+        /length mismatch/,
+    );
+    await assert.rejects(
+        readOffset(path, 4n, signal(), async () => head(0n, 5n)),
+        /length mismatch/,
+    );
+    assert.throws(() => resourcePath('https://example.com' + path));
+    assert.equal(progress('9007199254740993', '9007199254740993', false), 99);
+    assert.equal(progress('9223372036854775807', '9223372036854775807', true), 100);
+    assert.equal(progress('0', '0', true), 100);
+});
+void test('POST is not retried; storage and directory identity are passed unchanged', async () => {
+    let calls = 0;
+    await assert.rejects(
+        createUpload(
+            new File(['a'], 'فایل.txt'),
+            'a'.repeat(64),
+            '9007199254740993',
+            '9007199254740994',
+            signal(),
+            async (_p, init) => {
+                calls++;
+                if (init.method === 'OPTIONS') return answer(200, { 'Tus-Version': '1.0.0', 'Tus-Max-Size': '4' });
+                const h = new Headers(init.headers);
+                assert.equal(h.get('Roxifile-Telegram-Session'), '9007199254740993');
+                assert.equal(h.get('Roxifile-Directory'), '9007199254740994');
+                throw new TypeError('ambiguous create');
+            },
+        ),
+        CreationUncertain,
+    );
+    assert.equal(calls, 2);
+});
+void test('cancellation and interruption do not issue extra PATCH requests', async () => {
+    const controller = new AbortController();
+    let patches = 0;
+    await assert.rejects(
+        uploadBytes(
+            path,
+            new Blob(['a']),
+            controller.signal,
+            () => {},
+            () => {},
+            async (_p, init) => {
+                if (init.method === 'HEAD') return head(0n, 1n);
+                patches++;
+                controller.abort();
+                throw new TypeError('disconnected');
+            },
+            async () => {},
+        ),
+    );
+    assert.equal(patches, 1);
+    await terminateUpload(path, signal(), async (p, init) => {
+        assert.equal(p, path);
+        assert.equal(init.method, 'DELETE');
+        return answer(204);
+    });
+});

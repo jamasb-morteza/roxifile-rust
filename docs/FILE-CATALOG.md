@@ -176,3 +176,21 @@ rollback/reconciliation. No real Telegram traffic or legacy PHP change.
 ## Remote cache update
 
 The later download_cache migration adds shared per-object rehydration after verified spool cleanup. The earlier retained-only limitation is superseded by the local-tested remote cache path. See REMOTE-DOWNLOAD.md for preparation, worker option, retry, quotas, HTTP and outstanding release gates.
+
+## Bulk operations update
+
+See [BULK-OPERATIONS.md](BULK-OPERATIONS.md) for the atomic mixed file/folder mutation API and bounded recursive same-owner directory copy. The earlier bulk and directory-copy limitations are superseded for the backend; browser controls and release validation remain open.
+
+## Permanent catalog purge
+
+See [PERMANENT-DELETION.md](PERMANENT-DELETION.md) for the explicit trash-only atomic purge and pending last-reference intent contract. Remote deletion and physical quota reclamation are not implemented.
+
+The subsequent provider settlement increment in PERMANENT-DELETION.md supersedes the earlier provider-deletion limitation for the explicit local-tested operator worker. Live provider QA and automatic destructive dispatch policy remain open.
+
+## Interactive File Manager
+
+See [FILE-MANAGER-INTERACTION.md](FILE-MANAGER-INTERACTION.md) for connected selection/bulk operations, folder picker, context menu, keyboard and internal drag/drop, typed purge confirmation, deletion receipts and local Chromium fixture evidence. Earlier UI limitations are superseded for these interactions; authenticated E2E and live provider release gates remain open.
+
+See [FILE-PROPERTIES.md](FILE-PROPERTIES.md) for the verified properties projection and per-entry JSONB metadata contract.
+
+See [FILE-PREVIEW.md](FILE-PREVIEW.md) for verified inline media and text preview, shared cache admission, security headers and PDF/document rendering release limitations.

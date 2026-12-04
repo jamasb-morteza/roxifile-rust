@@ -535,6 +535,16 @@ pub struct VerifiedSource {
 }
 
 impl Spool {
+    pub(crate) async fn deletion_guard(&self, user: i64, object: i64) -> laravel::Result<Arc<File>> {
+        let identity = self.root_identity.as_str();
+        let global = self.global_limit.to_db();
+        let user_limit = self.user_limit.to_db();
+        let key=db::query!("SELECT t.spool_key::text FROM upload_transfers t JOIN storage_object_deletion_requests r ON r.object_id=t.id AND r.user_id=t.user_id
+            WHERE t.id={object} AND t.user_id={user} AND t.state='completed' AND r.state IN ('pending','needs_review')
+            AND EXISTS(SELECT 1 FROM upload_spool_budget WHERE singleton AND root_identity={identity} AND global_limit={global} AND user_limit={user_limit})").scalar::<String>().await?.ok_or(SpoolError::MissingBytes)?;
+        self.guard(&key).await
+    }
+
     pub async fn verified_source(&self, user: i64, object: i64) -> laravel::Result<VerifiedSource> {
         self.verified_source_for(user, object, crate::support::transfers::qos::ReadClass::Bulk)
             .await
@@ -551,7 +561,7 @@ impl Spool {
         let row=db::query!("SELECT t.spool_key::text AS key,t.total_bytes,t.ingress_bytes,t.confirmed_bytes,t.generation,t.part_size,t.part_count,t.window_width
             FROM storage_objects o JOIN upload_transfers t ON t.id=o.id AND t.user_id=o.user_id
             JOIN telegram_upload_bindings b ON b.transfer_id=t.id AND b.user_id=t.user_id
-            WHERE o.id={object} AND o.user_id={user} AND t.state='completed' AND (t.spool_state='retained' OR EXISTS(SELECT 1 FROM download_cache c WHERE c.object_id=o.id AND c.user_id=o.user_id AND c.state='ready' AND NOT c.removal_requested AND c.confirmed_bytes=o.size_bytes)) AND t.spool_key IS NOT NULL
+            WHERE o.id={object} AND o.user_id={user} AND NOT EXISTS(SELECT 1 FROM storage_object_deletion_requests r WHERE r.object_id=o.id AND r.user_id=o.user_id) AND t.state='completed' AND (t.spool_state='retained' OR EXISTS(SELECT 1 FROM download_cache c WHERE c.object_id=o.id AND c.user_id=o.user_id AND c.state='ready' AND NOT c.removal_requested AND c.confirmed_bytes=o.size_bytes)) AND t.spool_key IS NOT NULL
             AND t.total_bytes=o.size_bytes AND t.verified_bytes=o.size_bytes AND t.verified_digest=o.sha256 AND t.source_digest=o.sha256 AND t.destination_verified_at=o.verified_at
             AND t.ingress_bytes=t.total_bytes AND t.confirmed_bytes=t.total_bytes
             AND EXISTS (SELECT 1 FROM upload_spool_budget WHERE singleton AND root_identity={identity})").select_one().await?.ok_or(SpoolError::MissingBytes)?;
@@ -559,7 +569,7 @@ impl Spool {
         let guard = self.guard(&key).await?;
         // Cleanup may have acquired its lease before we acquired the lock.
         // Recheck state under the stable lock; never reopen a deleted source.
-        let suffix=db::query!("SELECT CASE WHEN t.spool_state='retained' THEN 'data' WHEN EXISTS(SELECT 1 FROM download_cache c WHERE c.object_id=t.id AND c.user_id=t.user_id AND c.state='ready' AND NOT c.removal_requested AND c.confirmed_bytes=t.total_bytes) THEN 'cache' END FROM upload_transfers t WHERE t.id={object} AND t.user_id={user} AND t.state='completed' AND t.spool_key::text={key}").scalar::<Option<String>>().await?.flatten().ok_or(SpoolError::MissingBytes)?;
+        let suffix=db::query!("SELECT CASE WHEN t.spool_state='retained' THEN 'data' WHEN EXISTS(SELECT 1 FROM download_cache c WHERE c.object_id=t.id AND c.user_id=t.user_id AND c.state='ready' AND NOT c.removal_requested AND c.confirmed_bytes=t.total_bytes) THEN 'cache' END FROM upload_transfers t WHERE t.id={object} AND t.user_id={user} AND t.state='completed' AND t.spool_key::text={key} AND NOT EXISTS(SELECT 1 FROM storage_object_deletion_requests r WHERE r.object_id=t.id AND r.user_id=t.user_id)").scalar::<Option<String>>().await?.flatten().ok_or(SpoolError::MissingBytes)?;
         let p = progress(&row)?;
         let (plan, _, _) = geometry(&row, p)?;
         if plan.part_count() > 4000 {

@@ -59,13 +59,23 @@ async fn list(
 }
 /// Probe the fixed DC2 tunnel through a registered proxy; no Telegram login or message.
 #[command("proxy:probe")]
-async fn probe(user_id: i64, proxy_id: i64, console: &mut Console) -> laravel::Result<()> {
-    let samples = proxy_probe::run(user_id, proxy_id).await?;
+async fn probe(user_id: i64, proxy_id: i64, #[arg(long)] extended: bool, console: &mut Console) -> laravel::Result<()> {
+    let samples = if extended {
+        proxy_probe::run_extended(user_id, proxy_id).await?
+    } else {
+        proxy_probe::run(user_id, proxy_id).await?
+    };
     if samples.is_empty() {
-        console.line("Probe not due; minimum interval is five minutes.");
+        console.line("Probe deferred: not due, already active, or both admission slots busy.");
     }
     for s in samples {
-        console.line(format!("{} {} {} ms", s.layer, s.outcome, s.duration_ms));
+        console.line(format!(
+            "{} {} {} ms{}",
+            s.layer,
+            s.outcome,
+            s.duration_ms,
+            evidence(&s)
+        ));
     }
     Ok(())
 }
@@ -74,9 +84,63 @@ async fn probe(user_id: i64, proxy_id: i64, console: &mut Console) -> laravel::R
 async fn history(user_id: i64, proxy_id: i64, console: &mut Console) -> laravel::Result<()> {
     for s in proxy_probe::history(user_id, proxy_id).await? {
         console.line(format!(
-            "{} {} {} {} ms",
-            s.finished_ms, s.layer, s.outcome, s.duration_ms
+            "{} {} {} {} ms{}",
+            s.finished_ms,
+            s.layer,
+            s.outcome,
+            s.duration_ms,
+            evidence(&s)
         ));
     }
+    Ok(())
+}
+
+fn evidence(s: &proxy_probe::Sample) -> String {
+    let mut result = format!(" destination={}", s.destination());
+    if let Some(status) = s.http_status {
+        result.push_str(&format!(" http_status={status}"));
+    }
+    if let Some(count) = s.answer_count {
+        result.push_str(&format!(" answers={count}"));
+    }
+    if let (Some(out), Some(retrans)) = (s.out_segments, s.retransmitted_segments) {
+        result.push_str(&format!(
+            " host_out_segments={out} host_retransmitted_segments={retrans}"
+        ));
+    }
+    result
+}
+
+/// Show recent run-level evidence including interrupted attempts.
+#[command("proxy:runs")]
+async fn runs(user_id: i64, proxy_id: i64, console: &mut Console) -> laravel::Result<()> {
+    for r in proxy_probe::run_history(user_id, proxy_id).await? {
+        console.line(format!(
+            "{} rev={} {} {} {} result={} started_ms={} finished_ms={} duration_ms={} failure={}/{}",
+            r.token,
+            r.revision,
+            r.source,
+            r.mode,
+            r.state,
+            r.result.as_deref().unwrap_or("-"),
+            r.started_ms,
+            r.finished_ms.map(|v| v.to_string()).unwrap_or_else(|| "-".into()),
+            r.duration_ms.map(|v| v.to_string()).unwrap_or_else(|| "-".into()),
+            r.failure_layer.as_deref().unwrap_or("-"),
+            r.failure_code.as_deref().unwrap_or("-")
+        ));
+    }
+    Ok(())
+}
+/// Observed reachability over retained runs started in the last 24 hours.
+#[command("proxy:availability")]
+async fn availability(user_id: i64, proxy_id: i64, console: &mut Console) -> laravel::Result<()> {
+    let a = proxy_probe::availability(user_id, proxy_id).await?;
+    console.line(format!("revision={} enabled={} scheduled={} next_due_ms={} reachable={} unreachable={} unknown={} running={} latest_measurement_ms={}",
+        a.revision,a.enabled,a.scheduled,a.next_due_ms,a.reachable,a.unreachable,a.unknown,a.running,a.latest_ms.map(|v|v.to_string()).unwrap_or_else(||"-".into())));
+    console.line(match a.percent() {
+        Some(p) => format!("Observed reachability: {p:.2}% (not time-based uptime)"),
+        None => "Observed reachability: unknown (no measured runs)".into(),
+    });
     Ok(())
 }

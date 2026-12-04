@@ -49,6 +49,7 @@ impl Spool {
             WHERE t.id={id} AND t.user_id={user} AND t.spool_key IS NOT NULL AND t.state='completed'
             AND t.spool_state IN ('retained','cleanup_pending') AND t.lease_owner IS NULL
             AND t.telegram_message_id IS NOT NULL AND t.file_identifier IS NOT NULL
+            AND NOT EXISTS(SELECT 1 FROM storage_object_deletion_requests r WHERE r.object_id=t.id AND r.user_id=t.user_id)
             AND EXISTS(SELECT 1 FROM storage_objects o JOIN telegram_upload_bindings b ON b.transfer_id=o.id AND b.user_id=o.user_id
                 WHERE o.id=t.id AND o.user_id=t.user_id AND o.size_bytes=t.total_bytes
                 AND o.sha256=t.source_digest AND o.sha256=t.verified_digest

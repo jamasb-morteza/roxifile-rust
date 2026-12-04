@@ -41,6 +41,9 @@ pub enum Fault {
     LostPublicationAck,
     CorruptDownload,
     ExpiredParts,
+    LostDeleteAck,
+    DeleteStillPresent,
+    AbsenceError,
 }
 
 #[derive(Serialize, Deserialize, Debug)]
@@ -62,6 +65,12 @@ enum Request {
         filename: String,
         caption: String,
         big: bool,
+    },
+    Delete {
+        message: i32,
+    },
+    Absent {
+        message: i32,
     },
     Inspect {
         message: i32,
@@ -86,6 +95,8 @@ enum Reply {
         caption: String,
     },
     Bytes,
+    Absent,
+    Present,
 }
 struct State {
     upload: Option<(i64, u32, u64, bool)>,
@@ -95,6 +106,7 @@ struct State {
     fault_used: bool,
     sends: usize,
     publishes: usize,
+    deletes: usize,
     acknowledgements: Vec<u32>,
     message_id: i32,
 }
@@ -109,6 +121,7 @@ impl State {
             fault_used: false,
             sends: 0,
             publishes: 0,
+            deletes: 0,
             acknowledgements: Vec::new(),
         })
     }
@@ -293,6 +306,14 @@ impl Simulator {
     pub fn publishes(&self) -> usize {
         self.state.lock().unwrap().publishes
     }
+    pub fn change_fixture_caption(&self, caption: String) -> String {
+        let mut state = self.state.lock().unwrap();
+        let (_, _, existing) = state.publication.as_mut().expect("published fixture");
+        std::mem::replace(existing, caption)
+    }
+    pub fn deletes(&self) -> usize {
+        self.state.lock().unwrap().deletes
+    }
     pub fn acknowledged_order(&self) -> Vec<u32> {
         self.state.lock().unwrap().acknowledgements.clone()
     }
@@ -446,6 +467,29 @@ fn other(st: &mut State, req: Request, fault: Fault) -> (Option<Reply>, Vec<u8>)
                 return (None, vec![]);
             }
             (Some(Reply::Published(st.message_id)), vec![])
+        }
+        Request::Delete { message } if message == st.message_id && st.publication.is_some() => {
+            st.deletes += 1;
+            if fault != Fault::DeleteStillPresent {
+                st.publication = None;
+            }
+            if fault == Fault::LostDeleteAck {
+                return (None, vec![]);
+            }
+            (Some(Reply::Ok), vec![])
+        }
+        Request::Absent { message } if message == st.message_id => {
+            if fault == Fault::AbsenceError {
+                return rejected();
+            }
+            (
+                Some(if st.publication.is_none() {
+                    Reply::Absent
+                } else {
+                    Reply::Present
+                }),
+                vec![],
+            )
         }
         Request::Inspect { message } if message == st.message_id => {
             let Some((_, filename, caption)) = &st.publication else {
@@ -607,6 +651,22 @@ impl PublicationTransport for Simulator {
         {
             (Reply::Bytes, data) => Ok(data),
             _ => Err(io::Error::other("simulator range missing").into()),
+        }
+    }
+}
+
+impl app::support::telegram::deletion::DeletionTransport for Simulator {
+    async fn delete_message(&self, id: i32) -> laravel::Result<()> {
+        match self.call(Request::Delete { message: id }, &[]).await? {
+            (Reply::Ok, _) => Ok(()),
+            _ => Err(io::Error::other("simulated delete failed").into()),
+        }
+    }
+    async fn absent(&self, id: i32) -> laravel::Result<bool> {
+        match self.call(Request::Absent { message: id }, &[]).await? {
+            (Reply::Absent, _) => Ok(true),
+            (Reply::Present, _) => Ok(false),
+            _ => Err(io::Error::other("simulated absence failed").into()),
         }
     }
 }

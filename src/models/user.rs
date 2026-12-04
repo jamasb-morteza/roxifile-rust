@@ -1,10 +1,10 @@
-use laravel::auth::{Authenticatable, RememberToken};
+use laravel::auth::{Authenticatable, MustVerifyEmail, RememberToken};
 use laravel::hash::PasswordHash;
 use laravel::model::{Faker, IntoCreate, create, factory, model};
 use laravel::time::Timestamp;
 
 #[model]
-#[derive(Authenticatable)]
+#[derive(Authenticatable, MustVerifyEmail)]
 pub struct User {
     pub id: u64,
     pub name: String,
@@ -33,5 +33,35 @@ impl UserFactory {
 
     pub fn unverified(self) -> Self {
         self.state(|user, _| user.email_verified_at(None::<Timestamp>))
+    }
+}
+
+impl From<&User> for laravel::mail::Address {
+    fn from(user: &User) -> Self {
+        Self::new(&user.email).with_name(&user.name)
+    }
+}
+
+pub struct UserPolicy;
+
+#[laravel::auth::policy]
+impl UserPolicy {
+    pub fn view(user: &User, target: &User) -> bool {
+        user.id == target.id
+    }
+
+    pub async fn administer(user: &User, target: &User) -> laravel::Result<bool> {
+        if user.email_verified_at.is_none() || user.id == target.id {
+            return Ok(false);
+        }
+        let Ok(owner) = i64::try_from(user.id) else {
+            return Ok(false);
+        };
+        Ok(
+            laravel::db::query!("SELECT EXISTS(SELECT 1 FROM account_administrators WHERE user_id={owner})")
+                .scalar::<bool>()
+                .await?
+                == Some(true),
+        )
     }
 }

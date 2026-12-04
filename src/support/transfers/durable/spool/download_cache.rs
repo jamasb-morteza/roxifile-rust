@@ -25,7 +25,7 @@ pub enum CacheTick {
 
 impl Spool {
     pub async fn cache_status(&self, user: i64, object: i64) -> laravel::Result<CacheProgress> {
-        let row=db::query!("SELECT o.size_bytes,t.spool_state,c.state,c.confirmed_bytes,c.removal_requested FROM storage_objects o JOIN upload_transfers t ON t.id=o.id AND t.user_id=o.user_id LEFT JOIN download_cache c ON c.object_id=o.id AND c.user_id=o.user_id WHERE o.id={object} AND o.user_id={user} AND t.state='completed'").select_one().await?.ok_or(DurableError::NotOwned)?;
+        let row=db::query!("SELECT o.size_bytes,t.spool_state,c.state,c.confirmed_bytes,c.removal_requested FROM storage_objects o JOIN upload_transfers t ON t.id=o.id AND t.user_id=o.user_id LEFT JOIN download_cache c ON c.object_id=o.id AND c.user_id=o.user_id WHERE o.id={object} AND o.user_id={user} AND t.state='completed' AND NOT EXISTS(SELECT 1 FROM storage_object_deletion_requests r WHERE r.object_id=o.id AND r.user_id=o.user_id)").select_one().await?.ok_or(DurableError::NotOwned)?;
         let size: i64 = row.try_get("size_bytes")?;
         let local = row.try_get::<String>("spool_state")? == "retained";
         let state = row
@@ -108,11 +108,11 @@ impl Spool {
         };
         // The last rate-limited attempt keeps its full provider deadline.
         // Once it expires, the exhausted cache becomes failed without another RPC.
-        let exhausted=db::query!("UPDATE download_cache SET state='failed',retry_at=NULL,updated_at=clock_timestamp() WHERE object_id={object} AND user_id={user} AND NOT removal_requested AND failures>=5 AND (state='queued' OR (state='retry_waiting' AND retry_at<=clock_timestamp()))").update().await?;
+        let exhausted=db::query!("UPDATE download_cache SET state='failed',retry_at=NULL,updated_at=clock_timestamp() WHERE object_id={object} AND user_id={user} AND NOT removal_requested AND NOT EXISTS(SELECT 1 FROM storage_object_deletion_requests r WHERE r.object_id=download_cache.object_id AND r.user_id=download_cache.user_id) AND failures>=5 AND (state='queued' OR (state='retry_waiting' AND retry_at<=clock_timestamp()))").update().await?;
         if exhausted == 1 {
             return Ok(CacheTick::Failed);
         }
-        let row=db::query!("UPDATE download_cache SET fence=fence+1,state='queued',retry_at=NULL,updated_at=clock_timestamp() WHERE object_id={object} AND user_id={user} AND NOT removal_requested AND (state='queued' OR (state='retry_waiting' AND retry_at<=clock_timestamp())) RETURNING fence,confirmed_bytes,total_bytes,failures").update_returning().await?;
+        let row=db::query!("UPDATE download_cache SET fence=fence+1,state='queued',retry_at=NULL,updated_at=clock_timestamp() WHERE object_id={object} AND user_id={user} AND NOT removal_requested AND NOT EXISTS(SELECT 1 FROM storage_object_deletion_requests r WHERE r.object_id=download_cache.object_id AND r.user_id=download_cache.user_id) AND (state='queued' OR (state='retry_waiting' AND retry_at<=clock_timestamp())) RETURNING fence,confirmed_bytes,total_bytes,failures").update_returning().await?;
         let Some(row) = row else { return Ok(CacheTick::Idle) };
         let fence: i64 = row.try_get("fence")?;
         let offset: i64 = row.try_get("confirmed_bytes")?;
@@ -272,7 +272,7 @@ pub enum CacheAction {
 impl Spool {
     async fn cache_removal_requested(&self, user: i64, object: i64) -> laravel::Result<bool> {
         Ok(
-            db::query!("SELECT removal_requested FROM download_cache WHERE object_id={object} AND user_id={user}")
+            db::query!("SELECT removal_requested OR EXISTS(SELECT 1 FROM storage_object_deletion_requests r WHERE r.object_id={object} AND r.user_id={user}) FROM download_cache WHERE object_id={object} AND user_id={user}")
                 .scalar::<bool>()
                 .await?
                 .unwrap_or(false),
@@ -427,7 +427,7 @@ impl Spool {
         })
         .await??;
         let pressure = free < self.min_free.get().saturating_mul(2);
-        let rows=db::query!("SELECT user_id,object_id FROM download_cache WHERE state='ready' AND NOT removal_requested AND ({pressure} OR last_access_at<clock_timestamp()-interval '24 hours') ORDER BY last_access_at,object_id LIMIT 8").select().await?;
+        let rows=db::query!("SELECT user_id,object_id FROM download_cache WHERE state='ready' AND NOT removal_requested AND NOT EXISTS(SELECT 1 FROM storage_object_deletion_requests r WHERE r.object_id=download_cache.object_id AND r.user_id=download_cache.user_id) AND ({pressure} OR last_access_at<clock_timestamp()-interval '24 hours') ORDER BY last_access_at,object_id LIMIT 8").select().await?;
         let mut removed = self.reconcile_download_cache_removals().await?;
         for row in rows {
             let user = row.try_get::<i64>("user_id")?;

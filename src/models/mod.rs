@@ -1,6 +1,6 @@
 mod user;
 
-pub use user::{User, UserFactory};
+pub use user::{User, UserFactory, UserPolicy};
 
 mod directory;
 mod file;

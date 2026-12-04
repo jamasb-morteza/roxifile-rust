@@ -513,6 +513,71 @@ pub(crate) mod telegram {
             }
         }
     }
+    impl super::super::deletion::DeletionTransport for TelegramPublication<'_> {
+        async fn delete_message(&self, id: i32) -> laravel::Result<()> {
+            if id <= 0 {
+                return Err(ProviderError::ScopeMismatch.into());
+            }
+            let tl::enums::messages::AffectedMessages::Messages(result) = self
+                .client
+                .invoke_in_dc(
+                    self.binding.dc_id,
+                    &tl::functions::messages::DeleteMessages {
+                        revoke: true,
+                        id: vec![id],
+                    },
+                )
+                .await
+                .map_err(read_error)?;
+            if result.pts_count <= 0 {
+                return Err(ProviderError::Unavailable.into());
+            }
+            Ok(())
+        }
+        async fn absent(&self, id: i32) -> laravel::Result<bool> {
+            if id <= 0 {
+                return Err(ProviderError::ScopeMismatch.into());
+            }
+            let result = self
+                .client
+                .invoke_in_dc(
+                    self.binding.dc_id,
+                    &tl::functions::messages::GetMessages {
+                        id: vec![tl::types::InputMessageId { id }.into()],
+                    },
+                )
+                .await
+                .map_err(read_error)?;
+            let messages = match result {
+                tl::enums::messages::Messages::Messages(v) => v.messages,
+                tl::enums::messages::Messages::Slice(v) => v.messages,
+                _ => return Err(ProviderError::Unavailable.into()),
+            };
+            explicit_absence(messages, id, self.binding.account_id)
+        }
+    }
+
+    fn explicit_absence(messages: Vec<tl::enums::Message>, id: i32, account: i64) -> laravel::Result<bool> {
+        if messages.len() != 1 || id <= 0 {
+            return Err(ProviderError::Unavailable.into());
+        }
+        match &messages[0] {
+            tl::enums::Message::Empty(m)
+                if m.id == id
+                    && m.peer_id
+                        .as_ref()
+                        .is_none_or(|peer| matches!(peer,tl::enums::Peer::User(p) if p.user_id==account)) =>
+            {
+                Ok(true)
+            }
+            tl::enums::Message::Message(m)
+                if m.id == id && matches!(&m.peer_id,tl::enums::Peer::User(p) if p.user_id==account) =>
+            {
+                Ok(false)
+            }
+            _ => Err(ProviderError::ScopeMismatch.into()),
+        }
+    }
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -539,6 +604,16 @@ pub(crate) mod telegram {
                     .downcast_ref::<RemoteReadError>()
                     .is_some()
             );
+        }
+
+        #[test]
+        fn deletion_absence_requires_exact_message_empty() {
+            let empty = |id, peer| vec![tl::enums::Message::Empty(tl::types::MessageEmpty { id, peer_id: peer })];
+            assert!(explicit_absence(empty(17, None), 17, 42).unwrap());
+            assert!(explicit_absence(empty(18, None), 17, 42).is_err());
+            assert!(explicit_absence(vec![], 17, 42).is_err());
+            assert!(explicit_absence(empty(17, Some(tl::types::PeerUser { user_id: 43 }.into())), 17, 42).is_err());
+            assert!(explicit_absence([empty(17, None), empty(17, None)].concat(), 17, 42).is_err());
         }
 
         #[test]

@@ -1,0 +1,864 @@
+// Local Chromium smoke test using the real production-built Inertia page.
+// No application database, live sessions, Telegram or external network.
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { spawn, spawnSync } from 'node:child_process';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve, extname } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { docxFixture, odtFixture, zipFixture } from './document-fixture.ts';
+
+const root = resolve('public/build');
+const manifest = JSON.parse(await readFile(join(root, 'manifest.json'), 'utf8'));
+const app = manifest['resources/js/app.tsx'];
+const folder = (id, name, parent_id = null, trashed = false) => ({ id, name, parent_id, trashed });
+const file = (id, name, directory_id = null, trashed = false) => ({
+    id,
+    name,
+    original_name: name,
+    directory_id,
+    trashed,
+    size_bytes: '9007199254740993',
+    mime_type: 'text/plain',
+    extension: 'txt',
+    sha256: '0'.repeat(64),
+    favorite: false,
+});
+let folders = [
+    folder('7', 'Projects'),
+    folder('8', 'Archive'),
+    folder('9', 'Old', null, true),
+    folder('10', 'Nested', '7'),
+];
+let files = [file('7', 'Notes.txt'), file('9007199254740993', 'Big.txt'), file('11', 'Trash.txt', null, true)];
+const png = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jC1sAAAAASUVORK5CYII=',
+    'base64',
+);
+const wave = Buffer.alloc(44 + 8000);
+wave.write('RIFF', 0);
+wave.writeUInt32LE(wave.length - 8, 4);
+wave.write('WAVEfmt ', 8);
+wave.writeUInt32LE(16, 16);
+wave.writeUInt16LE(1, 20);
+wave.writeUInt16LE(1, 22);
+wave.writeUInt32LE(8000, 24);
+wave.writeUInt32LE(8000, 28);
+wave.writeUInt16LE(1, 32);
+wave.writeUInt16LE(8, 34);
+wave.write('data', 36);
+wave.writeUInt32LE(8000, 40);
+wave.fill(128, 44);
+const unsafeText = '<script>window.previewExecuted=true;</script>\n<html>plain text</html>';
+function pdfFixture() {
+    const objects = [
+        '<< /Type /Catalog /Pages 2 0 R /OpenAction << /S /JavaScript /JS (app.alert\\(unsafe\\)) >> >>',
+        '<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>',
+        '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 5 0 R >>',
+        '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 6 0 R >>',
+        '<< /Length 25 >>\nstream\n1 0 0 rg 0 0 200 200 re f\nendstream',
+        '<< /Length 25 >>\nstream\n0 0 1 rg 0 0 200 200 re f\nendstream',
+    ];
+    let data = '%PDF-1.7\n';
+    const offsets = [0];
+    for (const [i, body] of objects.entries()) {
+        offsets.push(data.length);
+        data += i + 1 + ' 0 obj\n' + body + '\nendobj\n';
+    }
+    const xref = data.length;
+    data += 'xref\n0 ' + offsets.length + '\n0000000000 65535 f \n';
+    for (const offset of offsets.slice(1)) data += String(offset).padStart(10, '0') + ' 00000 n \n';
+    return Buffer.from(
+        data + 'trailer\n<< /Size ' + offsets.length + ' /Root 1 0 R >>\nstartxref\n' + xref + '\n%%EOF\n',
+    );
+}
+const fixturePdf = pdfFixture();
+const videoFixture = spawnSync(
+    process.env.FFMPEG ?? 'ffmpeg',
+    [
+        '-hide_banner',
+        '-loglevel',
+        'error',
+        '-f',
+        'lavfi',
+        '-i',
+        'color=c=black:s=64x64:r=10',
+        '-t',
+        '1',
+        '-c:v',
+        'libx264',
+        '-pix_fmt',
+        'yuv420p',
+        '-threads',
+        '1',
+        '-movflags',
+        'frag_keyframe+empty_moov+default_base_moof',
+        '-f',
+        'mp4',
+        'pipe:1',
+    ],
+    { timeout: 10000, maxBuffer: 256 * 1024 },
+);
+assert.equal(videoFixture.status, 0, 'FFmpeg synthetic video fixture: ' + videoFixture.stderr?.toString());
+const previews = new Map([
+    ['12', { mime: 'application/octet-stream', bytes: Buffer.from(unsafeText), name: 'literal.html' }],
+    ['13', { mime: 'image/png', bytes: png, name: 'Pixel.png' }],
+    ['14', { mime: 'audio/wav', bytes: wave, name: 'Tone.wav' }],
+    ['15', { mime: 'application/pdf', bytes: fixturePdf, name: 'Document.pdf' }],
+    ['16', { mime: 'application/mp4', bytes: videoFixture.stdout, name: 'Clip.mp4' }],
+    ['17', { mime: 'application/zip', bytes: docxFixture, name: 'Safe.docx' }],
+    ['18', { mime: 'application/zip', bytes: odtFixture, name: 'Safe.odt' }],
+    [
+        '19',
+        {
+            mime: 'application/zip',
+            bytes: zipFixture([{ name: 'word/document.xml', xml: '<!DOCTYPE x [<!ENTITY a "bad">]><x>&a;</x>' }]),
+            name: 'Bad.docx',
+        },
+    ],
+    ['20', { mime: 'application/pdf', bytes: Buffer.from('%PDF-1.7\ninvalid'), name: 'Bad.pdf' }],
+]);
+const prepared = new Set(['13', '14', '15', '16', '17', '18', '19', '20']);
+for (const [id, p] of previews)
+    files.push({
+        ...file(id, p.name, '7'),
+        mime_type: p.mime,
+        extension: p.name.split('.').at(-1),
+        size_bytes: String(p.bytes.length),
+    });
+const requests = [];
+const metadataById = new Map();
+function properties(id) {
+    const f = files.find((f) => f.id === id);
+    const m = metadataById.get(id) ?? { custom_metadata: {}, metadata_revision: '0' };
+    return {
+        ...f,
+        mime_source: 'unknown',
+        created_at_unix: '1796380000',
+        updated_at_unix: '1796380000',
+        verified_at_unix: '1796380000',
+        provider: 'telegram',
+        connection_id: '42',
+        connection_kind: 'personal',
+        connection_state: 'authorized',
+        encryption_status: 'not_managed',
+        ...m,
+    };
+}
+let failNext = false;
+let nextId = 100;
+let deletionRequests = [];
+const page = (u) => ({
+    component: 'Files/Index',
+    props: {
+        directory: u.searchParams.get('directory'),
+        trash: u.searchParams.get('trash') === '1',
+        collection: u.searchParams.get('collection'),
+        errors: {},
+    },
+    url: u.pathname + u.search,
+    version: 'fixture',
+    clearHistory: false,
+    encryptHistory: false,
+});
+const send = (res, status, data, headers = {}) => {
+    res.writeHead(status, { 'Content-Type': 'application/json', ...headers });
+    res.end(JSON.stringify(data));
+};
+const server = createServer(async (req, res) => {
+    const u = new URL(req.url, 'http://127.0.0.1');
+    try {
+        if (u.pathname.startsWith('/build/')) {
+            const path = resolve(root, u.pathname.slice(7));
+            assert.ok(path.startsWith(root + '/'));
+            const type =
+                { '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css' }[extname(path)] ??
+                'application/octet-stream';
+            res.writeHead(200, { 'Content-Type': type });
+            res.end(await readFile(path));
+            return;
+        }
+        if (u.pathname === '/files' && req.method === 'GET') {
+            if (req.headers['x-inertia']) {
+                send(res, 200, page(u), { 'X-Inertia': 'true', Vary: 'X-Inertia' });
+                return;
+            }
+            res.writeHead(200, {
+                'Content-Type': 'text/html',
+                'Content-Security-Policy':
+                    "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; script-src 'self';",
+            });
+            res.end(
+                '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="csrf-token" content="fixture-token">' +
+                    app.css.map((c) => '<link rel="stylesheet" href="/build/' + c + '">').join('') +
+                    '<script type="module" src="/build/' +
+                    app.file +
+                    '"></script></head><body><script data-page="app" type="application/json">' +
+                    JSON.stringify(page(u)) +
+                    '</script><div id="app"></div></body></html>',
+            );
+            return;
+        }
+        const parent = u.searchParams.get('directory'),
+            trash = u.searchParams.get('trash') === '1';
+        const previewMatch = u.pathname.match(
+            /^\/files\/(12|13|14|15|16|17|18|19|20)\/(preview|preview-text|download-status|download)$/,
+        );
+        if (previewMatch && ['HEAD', 'GET'].includes(req.method)) {
+            const [, id, action] = previewMatch,
+                p = previews.get(id);
+            if (action === 'download-status') {
+                send(res, 200, {
+                    state: prepared.has(id) ? 'local' : 'missing',
+                    confirmed_bytes: prepared.has(id) ? String(p.bytes.length) : '0',
+                    total_bytes: String(p.bytes.length),
+                });
+                return;
+            }
+            if (!prepared.has(id)) {
+                send(res, 503, {});
+                return;
+            }
+            if (action === 'preview-text') {
+                send(res, 200, { text: unsafeText });
+                return;
+            }
+            const headers = {
+                'Content-Type':
+                    action === 'download'
+                        ? 'application/octet-stream'
+                        : p.mime === 'application/mp4'
+                          ? 'video/mp4'
+                          : p.mime,
+                'Content-Length': String(p.bytes.length),
+                'Content-Disposition': 'inline',
+                'X-Content-Type-Options': 'nosniff',
+                'Content-Security-Policy': "sandbox; default-src 'none'; frame-ancestors 'self'",
+                'Cross-Origin-Resource-Policy': 'same-origin',
+            };
+            const match = req.headers.range?.match(/^bytes=(\d+)-(\d*)$/);
+            if (req.method === 'GET' && match) {
+                const start = Number(match[1]),
+                    end = match[2] ? Math.min(Number(match[2]), p.bytes.length - 1) : p.bytes.length - 1;
+                if (start >= p.bytes.length || end < start) {
+                    res.writeHead(416, { 'Content-Range': 'bytes */' + p.bytes.length });
+                    res.end();
+                    return;
+                }
+                res.writeHead(206, {
+                    ...headers,
+                    'Accept-Ranges': 'bytes',
+                    'Content-Range': 'bytes ' + start + '-' + end + '/' + p.bytes.length,
+                    'Content-Length': String(end - start + 1),
+                });
+                res.end(p.bytes.subarray(start, end + 1));
+            } else {
+                res.writeHead(200, { ...headers, 'Accept-Ranges': 'bytes' });
+                res.end(req.method === 'HEAD' ? undefined : p.bytes);
+            }
+            return;
+        }
+        if (req.method === 'GET') {
+            const propMatch = u.pathname.match(/^\/files\/(\d+)\/properties$/);
+            if (propMatch) {
+                send(res, 200, properties(propMatch[1]));
+                return;
+            }
+            if (u.pathname === '/files/deletion-requests') {
+                send(res, 200, { data: deletionRequests, next_cursor: null });
+                return;
+            }
+            if (u.pathname === '/directories' || u.pathname === '/files/verified') {
+                const data =
+                    u.pathname === '/directories'
+                        ? folders.filter((f) => f.parent_id === parent && f.trashed === trash)
+                        : u.searchParams.get('collection')
+                          ? files.filter(
+                                (f) =>
+                                    !f.trashed &&
+                                    (u.searchParams.get('collection') !== 'favorites' || f.favorite) &&
+                                    (u.searchParams.get('collection') !== 'duplicates' ||
+                                        files.some(
+                                            (other) =>
+                                                other.id !== f.id &&
+                                                !other.trashed &&
+                                                other.sha256 === f.sha256 &&
+                                                other.size_bytes === f.size_bytes,
+                                        )),
+                            )
+                          : files.filter((f) => f.directory_id === parent && f.trashed === trash);
+                send(res, 200, {
+                    data:
+                        u.pathname === '/files/verified'
+                            ? data.map((f) => ({ ...f, metadata_revision: properties(f.id).metadata_revision }))
+                            : data,
+                    next_cursor: null,
+                });
+                return;
+            }
+            const match = u.pathname.match(/^\/directories\/(\d+)\/breadcrumbs$/);
+            if (match) {
+                const data = [];
+                let id = match[1];
+                while (id) {
+                    const f = folders.find((f) => f.id === id);
+                    if (!f) break;
+                    data.unshift({ id: f.id, name: f.name });
+                    id = f.parent_id;
+                }
+                send(res, 200, { data });
+                return;
+            }
+            if (u.pathname === '/favicon.ico') {
+                res.writeHead(204);
+                res.end();
+                return;
+            }
+        }
+        if (req.method === 'POST' || req.method === 'PATCH') {
+            let raw = '';
+            for await (const chunk of req) raw += chunk;
+            assert.equal(req.headers['x-csrf-token'], 'fixture-token');
+            const body = raw ? JSON.parse(raw) : null;
+            requests.push({ path: u.pathname, body });
+            if (failNext) {
+                failNext = false;
+                send(res, 409, {});
+                return;
+            }
+            if (u.pathname === '/files/bulk-metadata') {
+                if (body.items.some((i) => properties(i.id).metadata_revision !== i.revision)) {
+                    send(res, 409, {});
+                    return;
+                }
+                for (const i of body.items) {
+                    const old = properties(i.id);
+                    const metadata = { ...old.custom_metadata };
+                    if (body.action === 'remove') delete metadata[body.key];
+                    else metadata[body.key] = body.value;
+                    metadataById.set(i.id, {
+                        custom_metadata: metadata,
+                        metadata_revision: String(BigInt(old.metadata_revision) + 1n),
+                    });
+                }
+                send(res, 200, { updated: body.items.length });
+                return;
+            }
+            const favMatch = u.pathname.match(/^\/files\/(\d+)\/favorite$/);
+            if (favMatch) {
+                files.find((f) => f.id === favMatch[1]).favorite = body.favorite;
+                send(res, 200, properties(favMatch[1]));
+                return;
+            }
+            const metaMatch = u.pathname.match(/^\/files\/(\d+)\/metadata$/);
+            if (metaMatch) {
+                const id = metaMatch[1];
+                const old = properties(id);
+                if (body.revision !== old.metadata_revision) {
+                    send(res, 409, {});
+                    return;
+                }
+                metadataById.set(id, {
+                    custom_metadata: Object.fromEntries(body.entries.map((e) => [e.key, e.value])),
+                    metadata_revision: String(BigInt(old.metadata_revision) + 1n),
+                });
+                send(res, 200, properties(id));
+                return;
+            }
+            if (u.pathname === '/files/bulk') {
+                for (const item of body.items) {
+                    const record = (item.kind === 'directory' ? folders : files).find((f) => f.id === item.id);
+                    assert.ok(record);
+                    if (body.action === 'move')
+                        record[item.kind === 'directory' ? 'parent_id' : 'directory_id'] = body.parent_id;
+                    else if (body.action === 'trash') record.trashed = true;
+                    else if (body.action === 'restore') record.trashed = false;
+                    else if (body.action === 'copy') {
+                        const copy = {
+                            ...record,
+                            id: String(nextId++),
+                            [item.kind === 'directory' ? 'parent_id' : 'directory_id']: body.parent_id,
+                        };
+                        (item.kind === 'directory' ? folders : files).push(copy);
+                    }
+                }
+                send(res, 200, { data: [] });
+                return;
+            }
+            if (u.pathname === '/files/purge') {
+                assert.equal(body.confirmation, 'PERMANENTLY_DELETE');
+                for (const item of body.items) {
+                    if (item.kind === 'file') files = files.filter((f) => f.id !== item.id);
+                    else folders = folders.filter((f) => f.id !== item.id);
+                }
+                deletionRequests.push({
+                    object_id: '77',
+                    size_bytes: '9007199254740993',
+                    state: 'pending_provider_deletion',
+                });
+                send(res, 200, {
+                    deleted_files: 1,
+                    deleted_directories: 0,
+                    objects_pending_provider_deletion: 1,
+                    provider_deletion_confirmed: false,
+                });
+                return;
+            }
+            if (u.pathname === '/files/12/download-status') {
+                prepared.add('12');
+                send(res, 200, {
+                    state: 'ready',
+                    confirmed_bytes: String(previews.get('12').bytes.length),
+                    total_bytes: String(previews.get('12').bytes.length),
+                });
+                return;
+            }
+            if (u.pathname.endsWith('/download-status')) {
+                send(res, 200, {
+                    state: 'ready',
+                    confirmed_bytes: '9007199254740993',
+                    total_bytes: '9007199254740993',
+                });
+                return;
+            }
+            const copy = u.pathname.match(/^\/files\/(\d+)\/copy$/);
+            if (copy) {
+                files.push({
+                    ...files.find((f) => f.id === copy[1]),
+                    id: String(nextId++),
+                    name: body.name,
+                    directory_id: body.parent_id,
+                });
+                send(res, 201, { id: String(nextId - 1) });
+                return;
+            }
+            const m = u.pathname.match(/^\/files\/(\d+)$/);
+            if (m && body.action === 'rename') {
+                files.find((f) => f.id === m[1]).name = body.name;
+                res.writeHead(204);
+                res.end();
+                return;
+            }
+        }
+        send(res, 404, {});
+    } catch (error) {
+        console.error(error);
+        send(res, 500, {});
+    }
+});
+await new Promise((r) => server.listen(0, '127.0.0.1', r));
+const base = 'http://127.0.0.1:' + server.address().port;
+const temp = await mkdtemp(join(tmpdir(), 'roxifile-browser-'));
+const profile = join(temp, 'profile');
+const child = spawn(
+    process.env.CHROMIUM ?? 'chromium',
+    [
+        '--headless',
+        '--disable-gpu',
+        '--disable-dev-shm-usage',
+        '--no-first-run',
+        '--no-default-browser-check',
+        '--disable-background-networking',
+        '--remote-debugging-address=127.0.0.1',
+        '--remote-debugging-port=0',
+        '--user-data-dir=' + profile,
+        '--window-size=1280,900',
+        'about:blank',
+    ],
+    { stdio: ['ignore', 'ignore', 'pipe'] },
+);
+let stderr = '';
+child.stderr.on('data', (d) => {
+    stderr = (stderr + d).slice(-4096);
+});
+let ws;
+try {
+    let port;
+    for (let i = 0; i < 100; i++) {
+        try {
+            port = (await readFile(join(profile, 'DevToolsActivePort'), 'utf8')).split('\n')[0];
+            break;
+        } catch {
+            if (child.exitCode !== null) throw new Error(stderr);
+            await sleep(100);
+        }
+    }
+    assert.ok(port, 'Chromium debugger did not start');
+    const tabs = await (await fetch('http://127.0.0.1:' + port + '/json/list')).json();
+    ws = new WebSocket(tabs.find((t) => t.type === 'page').webSocketDebuggerUrl);
+    await new Promise((ok, fail) => {
+        ws.addEventListener('open', ok, { once: true });
+        ws.addEventListener('error', fail, { once: true });
+    });
+    const pending = new Map();
+    let sequence = 0;
+    const runtimeErrors = [];
+    ws.addEventListener('message', (e) => {
+        const msg = JSON.parse(e.data);
+        if (msg.id) {
+            const p = pending.get(msg.id);
+            pending.delete(msg.id);
+            if (msg.error) p?.reject(Error(JSON.stringify(msg.error)));
+            else p?.resolve(msg.result);
+        }
+        if (msg.method === 'Runtime.exceptionThrown')
+            runtimeErrors.push(
+                msg.params.exceptionDetails.text + ' ' + (msg.params.exceptionDetails.exception?.description ?? ''),
+            );
+    });
+    function cdp(method, params = {}) {
+        return new Promise((resolve, reject) => {
+            const id = ++sequence;
+            pending.set(id, { resolve, reject });
+            ws.send(JSON.stringify({ id, method, params }));
+        });
+    }
+    async function evaluate(expression) {
+        const r = await cdp('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+        if (r.exceptionDetails) throw Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
+        return r.result.value;
+    }
+    async function wait(expression) {
+        for (let i = 0; i < 100; i++) {
+            if (await evaluate(expression)) return;
+            await sleep(100);
+        }
+        throw Error(
+            'Timed out: ' +
+                expression +
+                '\n' +
+                (await evaluate('document.body.innerText')) +
+                '\n' +
+                runtimeErrors.join('\n'),
+        );
+    }
+    const row = (key) => 'document.querySelector(' + JSON.stringify('tr[data-entry="' + key + '"]') + ')';
+    const clickRow = (key, opts = {}) =>
+        evaluate(
+            row(key) +
+                '.cells[1].dispatchEvent(new MouseEvent("click",' +
+                JSON.stringify({ bubbles: true, ...opts }) +
+                '))',
+        );
+    const count = () => evaluate('document.querySelectorAll("tr[aria-selected=true]").length');
+    const button = (text, scope = 'document') =>
+        evaluate(
+            'Array.from(' +
+                scope +
+                '.querySelectorAll("button")).find(b=>b.textContent.trim()===' +
+                JSON.stringify(text) +
+                ').click()',
+        );
+    const press = (key, opts = {}) =>
+        evaluate(
+            '(document.activeElement||document.body).dispatchEvent(new KeyboardEvent("keydown",' +
+                JSON.stringify({ key, bubbles: true, cancelable: true, ...opts }) +
+                '))',
+        );
+    const input = (selector, value) =>
+        evaluate(
+            '(()=>{const e=document.querySelector(' +
+                JSON.stringify(selector) +
+                ');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(e,' +
+                JSON.stringify(value) +
+                ');e.dispatchEvent(new Event("input",{bubbles:true}));})()',
+        );
+    await cdp('Runtime.enable');
+    await cdp('Page.enable');
+    await cdp('Page.navigate', { url: base + '/files' });
+    await wait(row('file:9007199254740993') + '!==null');
+    assert.equal(await count(), 0);
+    await clickRow('directory:7');
+    await clickRow('file:7', { ctrlKey: true });
+    await wait('document.querySelectorAll("tr[aria-selected=true]").length===2');
+    assert.equal(await count(), 2);
+    await clickRow('file:9007199254740993', { shiftKey: true });
+    await wait('document.querySelectorAll("tr[aria-selected=true]").length===2');
+    await press('a', { ctrlKey: true });
+    await wait('document.querySelectorAll("tr[aria-selected=true]").length===4');
+    await press('Escape');
+    await wait('document.querySelectorAll("tr[aria-selected=true]").length===0');
+    // Mixed selection and destination picker refuse the selected folder itself.
+    await clickRow('directory:7');
+    await clickRow('file:7', { ctrlKey: true });
+    await wait('document.querySelectorAll("tr[aria-selected=true]").length===2');
+    await button('Copy');
+    await wait(
+        '!!document.querySelector("dialog[open]") && document.querySelector("dialog").innerText.includes("Archive")',
+    );
+    assert.equal(
+        await evaluate(
+            'Array.from(document.querySelectorAll("dialog button")).find(b=>b.textContent.trim()==="📁 Projects").disabled',
+        ),
+        true,
+    );
+    await button('📁 Archive', 'document.querySelector("dialog")');
+    await wait('document.querySelector("dialog").innerText.includes("No subfolders")');
+    await button('Choose this folder', 'document.querySelector("dialog")');
+    await wait('!document.querySelector("dialog") && ' + row('directory:7') + '!==null');
+    assert.deepEqual(requests.at(-1), {
+        path: '/files/bulk',
+        body: {
+            action: 'copy',
+            items: [
+                { kind: 'directory', id: '7' },
+                { kind: 'file', id: '7' },
+            ],
+            parent_id: '8',
+        },
+    });
+    await clickRow('file:7');
+    await button('Copy');
+    await wait(
+        '!!document.querySelector("dialog input") && document.querySelector("dialog").innerText.includes("Archive")',
+    );
+    await input('dialog input', 'Named copy.txt');
+    await button('📁 Archive', 'document.querySelector("dialog")');
+    await wait(
+        'Array.from(document.querySelectorAll("dialog button")).some(b=>b.textContent.trim()==="Choose this folder"&&!b.disabled)',
+    );
+    await button('Choose this folder', 'document.querySelector("dialog")');
+    await wait('!document.querySelector("dialog") && ' + row('file:7') + '!==null');
+    assert.deepEqual(requests.at(-1), { path: '/files/7/copy', body: { name: 'Named copy.txt', parent_id: '8' } });
+    // Context menu and folder picker, preserving typed bigint string IDs.
+    await evaluate(
+        row('file:9007199254740993') +
+            '.dispatchEvent(new MouseEvent("contextmenu",{bubbles:true,cancelable:true,clientX:200,clientY:280}))',
+    );
+    await wait('!!document.querySelector(' + JSON.stringify('[aria-label="Entry actions"]') + ')');
+    await button('Move', 'document.querySelector(' + JSON.stringify('[aria-label="Entry actions"]') + ')');
+    await wait(
+        '!!document.querySelector("dialog[open]") && document.querySelector("dialog").innerText.includes("Archive")',
+    );
+    await button('📁 Archive', 'document.querySelector("dialog")');
+    await wait(
+        'Array.from(document.querySelectorAll("dialog button")).some(b=>b.textContent.trim()==="Choose this folder"&&!b.disabled)',
+    );
+    failNext = true;
+    await button('Choose this folder', 'document.querySelector("dialog")');
+    await wait('document.querySelector("dialog").innerText.includes("No partial bulk changes")');
+    assert.deepEqual(requests.at(-1), {
+        path: '/files/bulk',
+        body: { action: 'move', items: [{ kind: 'file', id: '9007199254740993' }], parent_id: '8' },
+    });
+    await button('Choose this folder', 'document.querySelector("dialog")');
+    await wait(row('file:9007199254740993') + '===null && !document.querySelector("dialog")');
+    // External drop cannot populate the in-memory drag selection.
+    await evaluate(
+        '(()=>{let d=new DataTransfer();d.setData("text/plain","file:7");' +
+            row('directory:7') +
+            '.dispatchEvent(new DragEvent("drop",{bubbles:true,cancelable:true,dataTransfer:d}));})()',
+    );
+    assert.equal(await evaluate('!!document.querySelector("dialog")'), false);
+    assert.equal(requests.length, 4);
+    // Internal drag/drop must require confirmation and not accept external payload.
+    await evaluate(
+        '(()=>{let d=new DataTransfer();' +
+            row('file:7') +
+            '.dispatchEvent(new DragEvent("dragstart",{bubbles:true,dataTransfer:d}));' +
+            row('directory:7') +
+            '.dispatchEvent(new DragEvent("dragover",{bubbles:true,cancelable:true,dataTransfer:d}));' +
+            row('directory:7') +
+            '.dispatchEvent(new DragEvent("drop",{bubbles:true,cancelable:true,dataTransfer:d}));})()',
+    );
+    await wait(
+        '!!document.querySelector("dialog[open]") && document.querySelector("dialog").innerText.includes("Projects")',
+    );
+    assert.equal(requests.length, 4);
+    await button('Confirm', 'document.querySelector("dialog")');
+    await wait(row('file:7') + '===null && !document.querySelector("dialog")');
+    assert.deepEqual(requests.at(-1).body, { action: 'move', items: [{ kind: 'file', id: '7' }], parent_id: '7' });
+    // Inertia link navigation, F2, download preparation, parent shortcut.
+    await evaluate(row('directory:7') + '.querySelector("a").click()');
+    await wait('location.search.includes("directory=7") && ' + row('file:7') + '!==null');
+    await clickRow('file:7');
+    await press('F2');
+    await wait('!!document.querySelector("dialog input")');
+    await input('dialog input', 'Renamed.txt');
+    await button('Confirm', 'document.querySelector("dialog")');
+    await wait(row('file:7') + '?.innerText.includes("Renamed.txt") && !document.querySelector("dialog")');
+    await clickRow('file:7');
+    await button('Properties');
+    await wait('document.querySelector("dialog")?.innerText.includes("Not managed by RoxiFile")');
+    await wait('document.querySelector("dialog")?.innerText.includes("#42")');
+    await button('Add field', 'document.querySelector("dialog")');
+    await input('dialog input[dir="ltr"]', 'project');
+    await input('dialog input:not([dir])', 'RoxiFile');
+    await button('Save metadata', 'document.querySelector("dialog")');
+    await wait('document.querySelector("dialog")?.innerText.includes("Metadata saved.")');
+    assert.deepEqual(requests.at(-1), {
+        path: '/files/7/metadata',
+        body: { revision: '0', entries: [{ key: 'project', value: 'RoxiFile' }] },
+    });
+    // A competing metadata revision is not overwritten.
+    metadataById.set('7', { custom_metadata: { project: 'another tab' }, metadata_revision: '2' });
+    await button('Save metadata', 'document.querySelector("dialog")');
+    await wait('document.querySelector("dialog")?.innerText.includes("No partial bulk changes")');
+    await button('Reload properties', 'document.querySelector("dialog")');
+    await wait('document.querySelector("dialog input:not([dir])")?.value === "another tab"');
+    await button('Close', 'document.querySelector("dialog")');
+    await wait('!document.querySelector("dialog")');
+    // Preview has no implicit download mutation; text is escaped, not executed.
+    await clickRow('file:12');
+    await button('Preview');
+    await wait('document.querySelector("dialog")?.innerText.includes("Not cached")');
+    const beforePreview = requests.length;
+    await button('Prepare preview', 'document.querySelector("dialog")');
+    await wait('document.querySelector("dialog pre")?.innerText.includes("<script>")');
+    assert.equal(requests.length, beforePreview + 1);
+    assert.equal(
+        await evaluate('window.previewExecuted===undefined && !document.querySelector("dialog pre script")'),
+        true,
+    );
+    await button('Close', 'document.querySelector("dialog")');
+    await clickRow('file:13');
+    await button('Preview');
+    await wait('document.querySelector("dialog img")?.naturalWidth===1');
+    await button('Close', 'document.querySelector("dialog")');
+    await clickRow('file:14');
+    await button('Preview');
+    await wait('document.querySelector("dialog audio")?.readyState>=1');
+    await button('Close', 'document.querySelector("dialog")');
+    await clickRow('file:16');
+    await button('Preview');
+    await wait(
+        'document.querySelector("dialog video")?.readyState>=1 && document.querySelector("dialog video")?.videoWidth===64',
+    );
+    await button('Close', 'document.querySelector("dialog")');
+    await clickRow('file:15');
+    await button('Preview');
+    await wait(
+        'document.querySelector("dialog canvas")?.width > 0 && !document.querySelector("dialog canvas").parentElement.hidden',
+    );
+    assert.equal(
+        await evaluate('document.querySelector("dialog canvas").getContext("2d").getImageData(20,20,1,1).data[0]'),
+        255,
+    );
+    await button('Next page', 'document.querySelector("dialog")');
+    await wait(
+        'document.querySelector("dialog canvas")?.width > 0 && !document.querySelector("dialog canvas").parentElement.hidden && document.querySelector("dialog canvas").getContext("2d").getImageData(20,20,1,1).data[2]===255',
+    );
+    const beforeZoom = await evaluate('document.querySelector("dialog canvas").width');
+    await button('Zoom in', 'document.querySelector("dialog")');
+    await wait(
+        '!document.querySelector("dialog canvas").parentElement.hidden && document.querySelector("dialog canvas").width > ' +
+            beforeZoom,
+    );
+    assert.equal(await evaluate('!document.querySelector("dialog iframe")'), true);
+    await button('Close', 'document.querySelector("dialog")');
+    await clickRow('file:17');
+    await button('Preview');
+    await wait('document.querySelector("dialog pre")?.innerText.includes("Verified DOCX <script> فارسی")');
+    assert.equal(
+        await evaluate('!document.querySelector("dialog pre script") && !document.querySelector("dialog pre a")'),
+        true,
+    );
+    await button('Close', 'document.querySelector("dialog")');
+    await clickRow('file:18');
+    await button('Preview');
+    await wait('document.querySelector("dialog pre")?.innerText.includes("Verified ODT فارسی")');
+    await button('Close', 'document.querySelector("dialog")');
+    await clickRow('file:19');
+    await button('Preview');
+    await wait('document.querySelector("dialog [role=alert]")?.innerText.includes("could not be displayed safely")');
+    await button('Close', 'document.querySelector("dialog")');
+    await clickRow('file:20');
+    await button('Preview');
+    await wait('document.querySelector("dialog [role=alert]")?.innerText.includes("cannot be displayed safely")');
+    await button('Close', 'document.querySelector("dialog")');
+    await button('☆', row('file:7'));
+    await wait(row('file:7') + '.querySelector(\'button[aria-label="Remove favorite"]\')!==null');
+    await button('Favorites');
+    await wait(
+        'location.search.includes("collection=favorites") && ' +
+            row('file:7') +
+            '!==null && ' +
+            row('file:13') +
+            '===null',
+    );
+    await button('★', row('file:7'));
+    await wait(row('file:7') + '===null');
+    await button('Recent additions');
+    await wait('location.search.includes("collection=recent") && ' + row('file:13') + '!==null');
+    await clickRow('file:7');
+    await clickRow('file:13', { ctrlKey: true });
+    await button('Bulk metadata');
+    await input('dialog input:not([dir]):not([type=checkbox])', 'Shared note');
+    await button('Apply metadata', 'document.querySelector("dialog")');
+    await wait('!document.querySelector("dialog") && document.body.innerText.includes("Metadata saved.")');
+    assert.equal(metadataById.get('7').custom_metadata.description, 'Shared note');
+    assert.equal(metadataById.get('7').custom_metadata.project, 'another tab');
+    assert.equal(metadataById.get('13').custom_metadata.description, 'Shared note');
+    await wait(
+        'Array.from(document.querySelectorAll("button")).some(b => b.textContent.trim() === "Matching content" && !b.disabled)',
+    );
+    assert.equal(
+        await evaluate(
+            '!!document.querySelector(\'a[href="/search"]\') && !!document.querySelector(\'a[href="/account"]\')',
+        ),
+        true,
+    );
+    await button('Matching content');
+    await wait('location.search.includes("collection=duplicates") && ' + row('file:7') + '!==null');
+    await button('Matching content');
+    await wait('location.search==="" && ' + row('directory:7') + '!==null');
+    await clickRow('directory:7');
+    await press('Enter');
+    await wait('location.search.includes("directory=7") && ' + row('file:7') + '!==null');
+    await button('Prepare download', row('file:7'));
+    await wait('!!document.querySelector(' + JSON.stringify('a[href="/files/7/download"]') + ')');
+    await clickRow('file:7');
+    await press('ArrowUp', { altKey: true });
+    await wait('location.search==="" && ' + row('directory:7') + '!==null');
+    await button('Trash');
+    await wait('location.search.includes("trash=1") && ' + row('file:11') + '!==null');
+    await clickRow('directory:9');
+    await button('Restore');
+    await wait('!!document.querySelector("dialog[open]")');
+    await button('Confirm', 'document.querySelector("dialog")');
+    await wait(row('directory:9') + '===null && ' + row('file:11') + '!==null');
+    await clickRow('file:11');
+    await press('Delete', { shiftKey: true });
+    await wait('!!document.querySelector("dialog input")');
+    assert.equal(
+        await evaluate(
+            'Array.from(document.querySelectorAll("dialog button")).find(b=>b.textContent.trim()==="Confirm").disabled',
+        ),
+        true,
+    );
+    await input('dialog input', 'PERMANENTLY_DELETE');
+    await wait(
+        '!Array.from(document.querySelectorAll("dialog button")).find(b=>b.textContent.trim()==="Confirm").disabled',
+    );
+    await button('Confirm', 'document.querySelector("dialog")');
+    await wait(
+        'document.body.innerText.includes("Provider deletion is not confirmed") && ' + row('file:11') + '===null',
+    );
+    await button('Deletion requests');
+    await wait('document.body.innerText.includes("Pending provider deletion")');
+    // Locale/RTL and mobile containment, using the same actual built CSS.
+    await button('فارسی');
+    await wait('document.querySelector("main")?.dir==="rtl" && document.body.innerText.includes("سطل زباله")');
+    await cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
+    await wait('window.innerWidth===390');
+    assert.equal(
+        await evaluate('document.documentElement.scrollWidth <= window.innerWidth'),
+        true,
+        'mobile content overflows viewport',
+    );
+    assert.deepEqual(runtimeErrors, []);
+    const image = await cdp('Page.captureScreenshot', { format: 'png' });
+    const screenshot = join(temp, 'file-manager-rtl-mobile.png');
+    await writeFile(screenshot, Buffer.from(image.data, 'base64'));
+    console.log(
+        'PASS: production Chromium interaction, selection, mixed and named copy, context menu, folder picker, conflict recovery, drag/drop, navigation, rename, download preparation, restore, purge confirmation, deletion status, file properties, revision-fenced metadata, inert text, decoded PNG/WAV/MP4, rendered PDF navigation/zoom, inert DOCX/ODT, malformed documents, favorites/recent additions, bulk metadata, matching content and mobile RTL.',
+    );
+    console.log('Synthetic fixture screenshot: ' + screenshot);
+} finally {
+    ws?.close();
+    child.kill();
+    server.close();
+    if (child.exitCode === null && child.signalCode === null) await new Promise((r) => child.once('exit', r));
+    await rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+}

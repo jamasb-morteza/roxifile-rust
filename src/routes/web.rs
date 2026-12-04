@@ -6,10 +6,43 @@ use crate::http::handlers::{download, files, tus, welcome};
 use crate::support::transfers::durable::spool::MAX_CHUNK;
 
 pub fn routes(route: &mut Router) {
+    crate::http::handlers::account::routes(route);
     route.get("/", welcome::show);
     route.get("/files", files::page);
+    route.get("/search", crate::http::handlers::search::page);
+    route.get("/search/results", crate::http::handlers::search::index);
+    route.get("/search/saved", crate::http::handlers::search::saved);
+    route
+        .patch("/search/saved/{id}", crate::http::handlers::search::update)
+        .middleware(LimitBody::bytes(8192));
+    route.get("/search/saved/{id}/results", crate::http::handlers::search::run_saved);
+    route
+        .post("/search/saved", crate::http::handlers::search::store)
+        .middleware(LimitBody::bytes(8192));
+    route
+        .delete("/search/saved/{id}", crate::http::handlers::search::destroy)
+        .middleware(LimitBody::bytes(0));
     route.get("/files/verified", files::verified);
+    route
+        .patch("/files/bulk-metadata", files::update_bulk_metadata)
+        .middleware(LimitBody::bytes(16384));
+    route.get("/files/{id}/properties", files::properties);
+    route
+        .patch("/files/{id}/favorite", files::update_favorite)
+        .middleware(LimitBody::bytes(1024));
+    route
+        .patch("/files/{id}/metadata", files::update_metadata)
+        .middleware(LimitBody::bytes(16384));
+    route.get("/files/deletion-requests", files::pending_deletions);
+    route
+        .post("/files/purge", files::purge)
+        .middleware(LimitBody::bytes(16384));
+    route
+        .post("/files/bulk", files::bulk)
+        .middleware(LimitBody::bytes(16384));
     route.on(&[Method::GET, Method::HEAD], "/files/{id}/download", download::show);
+    route.on(&[Method::GET, Method::HEAD], "/files/{id}/preview", download::preview);
+    route.get("/files/{id}/preview-text", download::preview_text);
     route
         .on(
             &[Method::GET, Method::POST],
@@ -37,6 +70,7 @@ pub fn routes(route: &mut Router) {
 
     // TUS stays in the stateful web group so session authentication and CSRF
     // protection remain active. PATCH bodies are bounded independently of file size.
+    route.get("/transfers/status", crate::http::handlers::transfer_status::index);
     route.options("/tus", tus::options);
     route.options("/tus/{id}", tus::options);
     route.post("/tus", tus::create).middleware(LimitBody::bytes(0));

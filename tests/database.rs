@@ -28,7 +28,15 @@ async fn postgres_test_database_is_isolated_and_migrated(app: Application) -> la
     assert_eq!(role_name, "roxifile_rust_test");
     assert!(server_version.parse::<u32>().unwrap_or_default() >= 160_000);
 
-    app.assert_database_count("migrations", 17).await;
+    let migration_count = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/database/migrations"))?
+        .filter_map(Result::ok)
+        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "rs"))
+        .count();
+    app.assert_database_count(
+        "migrations",
+        migration_count.try_into().expect("migration count fits u64"),
+    )
+    .await;
 
     let temporal_columns = db::query!(
         "SELECT count(*)::BIGINT AS count FROM information_schema.columns WHERE table_schema = 'public' AND data_type IN ('timestamp without time zone', 'timestamp with time zone', 'time without time zone')"

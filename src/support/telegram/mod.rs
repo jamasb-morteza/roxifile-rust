@@ -1,4 +1,5 @@
 //! Internal owner-scoped Telegram session registry.
+pub mod deletion;
 pub mod provider;
 pub mod proxy;
 pub mod proxy_probe;

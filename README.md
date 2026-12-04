@@ -91,3 +91,9 @@ See [LICENSE.md](LICENSE.md) for the existing repository license text.
 - [Destination verification](docs/DESTINATION-VERIFICATION.md) — immutable document checks, bounded reference refresh and full SHA-256 before completion.
 - [Spool retirement](docs/SPOOL-RETIREMENT.md) — scheduled safe cleanup, explicit verified-source retirement and read-only orphan inventory.
 - [Proxy management](docs/PROXY-MANAGEMENT.md) — encrypted registry, assigned routes and bounded local diagnostics.
+- [Probe evidence](docs/PROBE-EVIDENCE.md) — durable admission, recovery and observed reachability.
+- [Bulk operations](docs/BULK-OPERATIONS.md) — atomic mixed catalog operations and bounded directory copy.
+- [Permanent deletion](docs/PERMANENT-DELETION.md) — trash-only catalog purge and last-reference provider-deletion intents.
+- [File Manager interaction](docs/FILE-MANAGER-INTERACTION.md) — selection, folder picker, context menu, drag/drop, keyboard and local browser QA.
+- [File properties](docs/FILE-PROPERTIES.md) — verified metadata, storage connection and revision-fenced custom fields.
+- [File preview](docs/FILE-PREVIEW.md) — verified Range media, bounded inert text, cache preparation and sandboxed PDF candidate.

@@ -1,179 +1,1422 @@
-import { Head, Link } from '@inertiajs/react';
-import { useEffect, useState } from 'react';
+import { Head, Link, router } from '@inertiajs/react';
+import { useEffect, useRef, useState, type DragEvent, type MouseEvent, type ReactNode } from 'react';
 import { parseByteCount } from '../../lib/byte-units';
+import {
+    allLoaded,
+    allowedDrop,
+    itemKey,
+    MAX_SELECTION,
+    selectedItems,
+    selectItems,
+    type Item,
+} from '../../lib/file-selection';
+import {
+    button,
+    empty,
+    errorLabel,
+    json,
+    mutate,
+    url,
+    type Crumb,
+    type DownloadStatus,
+    type FileEntry,
+    type Folder,
+    type Locale,
+    type Page,
+} from '../../lib/catalog-ui';
+import DestinationPicker from '../../components/file-manager/DestinationPicker';
+import DeletionRequests from '../../components/file-manager/DeletionRequests';
 
-type Props = { directory: string | null; trash: boolean };
-type Folder = { id: string; name: string; parent_id: string | null; trashed: boolean };
-type FileEntry = { id: string; name: string; original_name: string; size_bytes: string; mime_type: string; extension: string | null; sha256: string; directory_id: string | null; trashed: boolean };
-type Page<T> = { data: T[]; next_cursor: string | null };
-type Crumb = Pick<Folder, 'id' | 'name'>;
-type DownloadStatus = { state: 'local' | 'missing' | 'queued' | 'retry_waiting' | 'paused' | 'removing' | 'ready' | 'failed'; confirmed_bytes: string; total_bytes: string };
-type Action = { path: string; method: 'POST' | 'PATCH'; kind: 'create' | 'rename' | 'copy' | 'move' | 'trash' | 'restore'; label: string };
-const empty = <T,>(): Page<T> => ({ data: [], next_cursor: null });
-const button = 'rounded-md border border-zinc-300 px-3 py-1.5 text-sm font-medium hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:hover:bg-zinc-800';
+import FileProperties from '../../components/file-manager/FileProperties';
 
-function url(path: string, directory: string | null, trash: boolean, before?: string) {
-    const query = new URLSearchParams();
-    if (directory) query.set('directory', directory);
-    if (trash) query.set('trash', '1');
-    if (before) query.set('before', before);
-    return query.size ? path + '?' + query.toString() : path;
-}
+import FilePreview from '../../components/file-manager/FilePreview';
 
-async function json<T>(path: string, init?: RequestInit): Promise<T> {
-    const response = await fetch(path, { ...init, credentials: 'same-origin', headers: { Accept: 'application/json', ...init?.headers } });
-    if (!response.ok) throw new Error('Request failed (' + response.status + '). Refresh or check your access.');
-    if (response.status === 204) return undefined as T;
-    return (await response.json()) as T;
-}
+type Collection = 'favorites' | 'recent' | 'duplicates';
+type Props = { directory: string | null; trash: boolean; collection?: Collection | null };
+type Entry = (Folder & { kind: 'directory' }) | (FileEntry & { kind: 'file' });
+type Operation = 'move' | 'copy' | 'trash' | 'restore' | 'purge';
+type Action =
+    | { kind: 'create' }
+    | { kind: 'rename'; item: Entry }
+    | { kind: 'properties'; item: Entry }
+    | { kind: 'preview'; item: FileEntry }
+    | { kind: 'bulk-metadata'; items: FileEntry[] }
+    | { kind: Operation; items: Entry[]; destination?: string | null; destinationName?: string };
+type Menu = { items: Entry[]; x: number; y: number };
 
 function sizeLabel(value: string) {
     const size = parseByteCount(value);
     const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
     let divisor = 1n;
     let index = 0;
-    while (index < units.length - 1 && size >= divisor * 1024n) { divisor *= 1024n; index++; }
-    return index === 0 ? size.toString() + ' B' : (size / divisor).toString() + '.' + ((size % divisor) * 10n / divisor).toString() + ' ' + units[index];
+    while (index < units.length - 1 && size >= divisor * 1024n) {
+        divisor *= 1024n;
+        index++;
+    }
+    return index === 0
+        ? size.toString() + ' B'
+        : (size / divisor).toString() + '.' + (((size % divisor) * 10n) / divisor).toString() + ' ' + units[index];
+}
+const interactive = (target: EventTarget | null) =>
+    target instanceof Element && !!target.closest('button,a,input,textarea,select,[contenteditable="true"]');
+const identity = ({ kind, id }: Item): Item => ({ kind, id });
+const itemPath = (item: Item) => (item.kind === 'directory' ? '/directories/' : '/files/') + item.id;
+
+function BulkMetadataForm({
+    locale,
+    busy,
+    onClose,
+    onSubmit,
+}: {
+    locale: Locale;
+    busy: boolean;
+    onClose: () => void;
+    onSubmit: (key: string, value: string | null) => void;
+}) {
+    const t = (en: string, fa: string) => (locale === 'fa' ? fa : en);
+    const [key, setKey] = useState('description');
+    const [value, setValue] = useState('');
+    const [remove, setRemove] = useState(false);
+    const valid =
+        /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/.test(key) && (remove || new TextEncoder().encode(value).length <= 256);
+    return (
+        <div className="space-y-3">
+            <p className="text-sm">
+                {t(
+                    'Set or remove one metadata field on every selected file. Other fields are preserved. Stale selections are rejected atomically; close and refresh before retrying.',
+                    'یک فیلد فراداده را در فایل‌های انتخابی تنظیم یا حذف کنید. سایر فیلدها حفظ می‌شوند؛ در صورت تغییر همزمان، عملیات کامل رد می‌شود.',
+                )}
+            </p>
+            <label className="block text-sm">
+                {t('Key', 'کلید')}
+                <input
+                    className="mt-1 block w-full rounded border p-2"
+                    dir="ltr"
+                    value={key}
+                    maxLength={64}
+                    disabled={busy}
+                    onChange={(e) => setKey(e.target.value)}
+                />
+            </label>
+            <label className="flex items-center gap-2 text-sm">
+                <input type="checkbox" checked={remove} disabled={busy} onChange={(e) => setRemove(e.target.checked)} />
+                {t('Remove field', 'حذف فیلد')}
+            </label>
+            {!remove && (
+                <label className="block text-sm">
+                    {t('Value', 'مقدار')}
+                    <input
+                        className="mt-1 block w-full rounded border p-2"
+                        value={value}
+                        maxLength={256}
+                        disabled={busy}
+                        onChange={(e) => setValue(e.target.value)}
+                    />
+                </label>
+            )}
+            <div className="flex flex-wrap gap-2">
+                <button
+                    className={button}
+                    disabled={busy || !valid}
+                    onClick={() => onSubmit(key, remove ? null : value)}
+                >
+                    {t('Apply metadata', 'اعمال فراداده')}
+                </button>
+                <button className={button} disabled={busy} onClick={onClose}>
+                    {t('Cancel', 'لغو')}
+                </button>
+            </div>
+        </div>
+    );
+}
+
+function Modal({
+    children,
+    title,
+    busy,
+    onClose,
+}: {
+    children: ReactNode;
+    title: string;
+    busy: boolean;
+    onClose: () => void;
+}) {
+    const ref = useRef<HTMLDialogElement>(null);
+    useEffect(() => {
+        const dialog = ref.current;
+        const previous = document.activeElement;
+        dialog?.showModal();
+        return () => {
+            dialog?.close();
+            if (previous instanceof HTMLElement && previous.isConnected) previous.focus();
+        };
+    }, []);
+    return (
+        <dialog
+            ref={ref}
+            aria-label={title}
+            onCancel={(e) => {
+                e.preventDefault();
+                if (!busy) onClose();
+            }}
+            className="m-auto max-h-[85vh] w-[min(94vw,36rem)] overflow-auto rounded-xl border border-zinc-300 bg-white p-5 text-zinc-900 shadow-xl backdrop:bg-black/40 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+        >
+            <h2 className="mb-4 text-lg font-semibold">{title}</h2>
+            {children}
+        </dialog>
+    );
 }
 
 export default function Index(props: Props) {
-    return <FileManager key={(props.directory ?? "root") + ":" + String(props.trash)} {...props} />;
+    const [locale, setLocale] = useState<Locale>('en');
+    useEffect(() => {
+        try {
+            if (localStorage.getItem('roxifile.locale') === 'fa') setLocale('fa');
+        } catch {
+            /* optional preference */
+        }
+    }, []);
+    function changeLocale(next: Locale) {
+        setLocale(next);
+        try {
+            localStorage.setItem('roxifile.locale', next);
+            window.dispatchEvent(new Event('roxifile:locale-change'));
+        } catch {
+            /* optional preference */
+        }
+    }
+    return (
+        <FileManager
+            key={(props.directory ?? 'root') + ':' + String(props.trash) + ':' + (props.collection ?? '')}
+            {...props}
+            locale={locale}
+            changeLocale={changeLocale}
+        />
+    );
 }
 
-function FileManager({ directory, trash }: Props) {
+function FileManager({
+    directory,
+    trash,
+    collection,
+    locale,
+    changeLocale,
+}: Props & { locale: Locale; changeLocale: (locale: Locale) => void }) {
+    const t = (en: string, fa: string) => (locale === 'fa' ? fa : en);
     const [folders, setFolders] = useState<Page<Folder>>(empty);
     const [files, setFiles] = useState<Page<FileEntry>>(empty);
     const [crumbs, setCrumbs] = useState<Crumb[]>([]);
     const [loading, setLoading] = useState(true);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
+    const [notice, setNotice] = useState('');
     const [revision, setRevision] = useState(0);
     const [downloads, setDownloads] = useState<Record<string, DownloadStatus>>({});
     const [action, setAction] = useState<Action | null>(null);
     const [value, setValue] = useState('');
+    const [selected, setSelected] = useState<Set<string>>(new Set());
+    const [anchor, setAnchor] = useState<string | null>(null);
+    const [menu, setMenu] = useState<Menu | null>(null);
+    const [dropTarget, setDropTarget] = useState<string | null>(null);
+    const locked = useRef(false);
+    const mounted = useRef(true);
+    const drag = useRef<Entry[]>([]);
+    const menuRef = useRef<HTMLDivElement>(null);
+    const menuTrigger = useRef<HTMLElement | null>(null);
+    const listRef = useRef<HTMLTableElement>(null);
+    const mainRef = useRef<HTMLElement>(null);
+    const headerCheck = useRef<HTMLInputElement>(null);
+    const entries: Entry[] = [
+        ...folders.data.map((f) => ({ ...f, kind: 'directory' as const })),
+        ...files.data.map((f) => ({ ...f, kind: 'file' as const })),
+    ];
+    const keys = entries.map(itemKey);
+    const selection = selectedItems(entries, selected);
+    const parent = crumbs.length > 1 ? crumbs[crumbs.length - 2].id : null;
+    const allCount = Math.min(entries.length, MAX_SELECTION);
+    const allChecked = allCount > 0 && keys.slice(0, MAX_SELECTION).every((k) => selected.has(k));
+    const unavailable = loading || busy;
+    function filesUrl(before?: string) {
+        const path = url('/files/verified', directory, trash, before);
+        return collection ? path + (path.includes('?') ? '&' : '?') + 'collection=' + collection : path;
+    }
+
+    useEffect(() => {
+        mounted.current = true;
+        return () => {
+            mounted.current = false;
+        };
+    }, []);
     useEffect(() => {
         const controller = new AbortController();
         const init = { signal: controller.signal };
-        setLoading(true); setError(''); setAction(null); setFolders(empty()); setFiles(empty()); setCrumbs([]);
+        setLoading(true);
+        setError('');
+        setAction(null);
+        setMenu(null);
+        setSelected(new Set());
+        setAnchor(null);
+        setDownloads({});
+        setFolders(empty());
+        setFiles(empty());
+        setCrumbs([]);
         void Promise.all([
-            json<Page<Folder>>(url('/directories', directory, trash), init),
-            json<Page<FileEntry>>(url('/files/verified', directory, trash), init),
-            directory ? json<{ data: Crumb[] }>('/directories/' + directory + '/breadcrumbs', init) : Promise.resolve({ data: [] }),
-        ]).then(([d, f, c]) => {
-            if (!controller.signal.aborted) { setFolders(d); setFiles(f); setCrumbs(c.data); }
-        }).catch((e: unknown) => { if (!controller.signal.aborted) setError(e instanceof Error ? e.message : 'Unable to load files.'); })
-            .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+            collection
+                ? Promise.resolve(empty<Folder>())
+                : json<Page<Folder>>(url('/directories', directory, trash), init),
+            json<Page<FileEntry>>(filesUrl(), init),
+            directory
+                ? json<{ data: Crumb[] }>('/directories/' + directory + '/breadcrumbs', init)
+                : Promise.resolve({ data: [] }),
+        ])
+            .then(([d, f, c]) => {
+                if (!controller.signal.aborted) {
+                    setFolders(d);
+                    setFiles(f);
+                    setCrumbs(c.data);
+                }
+            })
+            .catch((e: unknown) => {
+                if (!controller.signal.aborted) setError(errorLabel(e, locale));
+            })
+            .finally(() => {
+                if (!controller.signal.aborted) setLoading(false);
+            });
         return () => controller.abort();
-    }, [directory, trash, revision]);
-
-    function edit(path: string, kind: Action['kind'], label: string, initial = '', method: Action['method'] = 'PATCH') {
-        setAction({ path, kind, label, method }); setValue(initial); setError('');
+    }, [directory, trash, collection, revision, locale]);
+    useEffect(() => {
+        if (headerCheck.current) headerCheck.current.indeterminate = selection.length > 0 && !allChecked;
+    }, [selection.length, allChecked]);
+    useEffect(() => {
+        if (!menu) return;
+        menuRef.current?.querySelector('button')?.focus();
+        function close(e: PointerEvent) {
+            if (!menuRef.current?.contains(e.target as Node)) setMenu(null);
+        }
+        function reposition() {
+            setMenu(null);
+        }
+        document.addEventListener('pointerdown', close);
+        window.addEventListener('resize', reposition);
+        window.addEventListener('scroll', reposition, true);
+        return () => {
+            document.removeEventListener('pointerdown', close);
+            window.removeEventListener('resize', reposition);
+            window.removeEventListener('scroll', reposition, true);
+        };
+    }, [menu]);
+    function closeMenu() {
+        setMenu(null);
+        if (menuTrigger.current?.isConnected) menuTrigger.current.focus();
     }
-    async function apply() {
-        if (!action || busy) return;
-        const token = document.querySelector<HTMLMetaElement>('meta[name="csrf-token"]')?.content;
-        if (!token) { setError('Session token unavailable. Reload the page.'); return; }
-        setBusy(true); setError('');
-        try {
-            const body = action.kind === 'create' ? { name: value, parent_id: directory }
-                : action.kind === 'copy' ? { name: value, parent_id: directory }
-                : action.kind === 'rename' ? { action: 'rename', name: value }
-                : action.kind === 'move' ? { action: 'move', parent_id: value.trim() || null }
-                : { action: action.kind };
-            await json(action.path, { method: action.method, headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': token }, body: JSON.stringify(body) });
-            setAction(null); setRevision((n) => n + 1);
-        } catch (e: unknown) { setError(e instanceof Error ? e.message : 'Operation failed.'); }
-        finally { setBusy(false); }
+    function choose(item: Entry, toggle = false, range = false) {
+        if (unavailable || action) return;
+        setSelected((old) => selectItems(keys, old, anchor, itemKey(item), toggle, range));
+        if (!range || !anchor) setAnchor(itemKey(item));
     }
-
-    async function controlDownload(id: string, command: 'pause' | 'resume' | 'cancel' | 'evict') {
-        if ((command === 'cancel' || command === 'evict') && !window.confirm('Remove the shared local download cache? The stored Telegram file is not deleted.')) return;
-        const token = document.querySelector<HTMLMetaElement>('meta[name="csrf-token"]')?.content;
-        if (!token) { setError('Session token unavailable. Reload the page.'); return; }
-        try {
-            const status = await json<DownloadStatus>('/files/' + id + '/download-status', { method: 'PATCH', headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': token }, body: JSON.stringify({ action: command }) });
-            setDownloads((old) => ({ ...old, [id]: status }));
-        } catch (e: unknown) { setError(e instanceof Error ? e.message : 'Cache action failed. Try again after the current batch finishes.'); }
+    function selectAll() {
+        setSelected(allLoaded(keys));
+        setAnchor(keys[0] ?? null);
     }
-
-    async function prepareDownload(id: string) {
-        const token = document.querySelector<HTMLMetaElement>('meta[name="csrf-token"]')?.content;
-        if (!token) { setError('Session token unavailable. Reload the page.'); return; }
-        try {
-            const status = await json<DownloadStatus>('/files/' + id + '/download-status', { method: 'POST', headers: { 'X-CSRF-TOKEN': token } });
-            setDownloads((old) => ({ ...old, [id]: status }));
-        } catch (e: unknown) { setError(e instanceof Error ? e.message : 'Download preparation failed.'); }
+    function clearSelection() {
+        setSelected(new Set());
+        setAnchor(null);
     }
+    function begin(next: Action) {
+        if (unavailable || locked.current) return;
+        if (menu) closeMenu();
+        else setMenu(null);
+        setError('');
+        setNotice('');
+        setValue(
+            next.kind === 'rename'
+                ? next.item.name
+                : next.kind === 'copy' && next.items.length === 1 && next.items[0].kind === 'file'
+                  ? next.items[0].name
+                  : '',
+        );
+        setAction(next);
+    }
+    function bulk(kind: Operation, items = selection, destination?: string | null, destinationName?: string) {
+        if (!items.length || items.length > MAX_SELECTION) return;
+        begin({ kind, items, ...(destination !== undefined ? { destination, destinationName } : {}) });
+    }
+    function openMenu(event: MouseEvent<HTMLElement>, item: Entry, buttonMenu = false) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (unavailable || action) return;
+        const key = itemKey(item);
+        const items = selected.has(key) ? selection : [item];
+        if (!selected.has(key)) {
+            setSelected(new Set([key]));
+            setAnchor(key);
+        }
+        menuTrigger.current = event.currentTarget;
+        const rect = event.currentTarget.getBoundingClientRect();
+        const x = buttonMenu ? rect.left : event.clientX;
+        const y = buttonMenu ? rect.bottom : event.clientY;
+        setMenu({
+            items,
+            x: Math.max(8, Math.min(x, window.innerWidth - 216)),
+            y: Math.max(8, Math.min(y, window.innerHeight - 250)),
+        });
+    }
+    function go(target: string | null, inTrash = trash) {
+        if (!unavailable && !locked.current && !action) router.visit(url('/files', target, inTrash));
+    }
+    function refresh() {
+        if (!locked.current) {
+            setNotice('');
+            setRevision((n) => n + 1);
+        }
+    }
+    useEffect(() => {
+        function published(event: Event) {
+            const detail = (event as CustomEvent<{ directory: string | null }>).detail;
+            if (!trash && !collection && detail?.directory === directory && !locked.current) {
+                setRevision((n) => n + 1);
+            }
+        }
+        window.addEventListener('roxifile:catalog-published', published);
+        return () => window.removeEventListener('roxifile:catalog-published', published);
+    }, [directory, trash, collection]);
 
     useEffect(() => {
-        const pending = Object.entries(downloads).filter(([, status]) => status.state === 'queued' || status.state === 'retry_waiting' || status.state === 'removing').map(([id]) => id);
-        if (!pending.length) return;
+        function keydown(e: KeyboardEvent) {
+            if (e.defaultPrevented || e.isComposing || unavailable || locked.current || action) return;
+            if (menu) {
+                if (e.key === 'Escape') {
+                    e.preventDefault();
+                    closeMenu();
+                }
+                return;
+            }
+            const target = e.target;
+            if (target instanceof Element && target.closest('input,textarea,select,[contenteditable]')) return;
+            if (target !== document.body && target instanceof Node && !mainRef.current?.contains(target)) return;
+            if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'a') {
+                e.preventDefault();
+                selectAll();
+            } else if (e.key === 'Escape') {
+                e.preventDefault();
+                clearSelection();
+            } else if (e.key === 'F2' && !trash && selection.length === 1) {
+                e.preventDefault();
+                begin({ kind: 'rename', item: selection[0] });
+            } else if (e.key === 'Delete' && selection.length && !e.ctrlKey && !e.metaKey && !e.altKey) {
+                e.preventDefault();
+                if (trash) {
+                    if (e.shiftKey) bulk('purge');
+                } else bulk('trash');
+            } else if (e.altKey && e.key === 'ArrowUp' && directory) {
+                e.preventDefault();
+                go(parent);
+            } else if (e.key === 'Enter' && !interactive(target) && !trash && selection.length === 1) {
+                e.preventDefault();
+                if (selection[0].kind === 'directory') go(selection[0].id, false);
+                else begin({ kind: 'preview', item: selection[0] });
+            } else if (
+                ['ArrowDown', 'ArrowUp'].includes(e.key) &&
+                !e.altKey &&
+                !e.ctrlKey &&
+                !e.metaKey &&
+                !interactive(target) &&
+                entries.length
+            ) {
+                const focused =
+                    target instanceof Element
+                        ? target.closest<HTMLElement>('tr[data-entry]')?.dataset.entry
+                        : undefined;
+                const current = keys.indexOf(focused ?? anchor ?? '');
+                const index = Math.max(
+                    0,
+                    Math.min(entries.length - 1, current < 0 ? 0 : current + (e.key === 'ArrowDown' ? 1 : -1)),
+                );
+                e.preventDefault();
+                choose(entries[index], false, e.shiftKey);
+                listRef.current?.querySelectorAll<HTMLTableRowElement>('tbody tr[data-entry]')[index]?.focus();
+            }
+        }
+        document.addEventListener('keydown', keydown);
+        return () => document.removeEventListener('keydown', keydown);
+    });
+    function startDrag(e: DragEvent, entry: Entry) {
+        if (trash || unavailable || action) {
+            e.preventDefault();
+            return;
+        }
+        drag.current = selected.has(itemKey(entry)) ? selection : [entry];
+        if (!selected.has(itemKey(entry))) {
+            setSelected(new Set([itemKey(entry)]));
+            setAnchor(itemKey(entry));
+        }
+        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData('application/x-roxifile-catalog', 'internal');
+    }
+    function dragOver(e: DragEvent, target: string | null) {
+        if (trash || collection || unavailable || action || !allowedDrop(drag.current, target, directory)) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'move';
+        setDropTarget(target ?? 'root');
+    }
+    function finishDrag(e: DragEvent, target: string | null, name: string) {
+        e.preventDefault();
+        e.stopPropagation();
+        const items = drag.current;
+        drag.current = [];
+        setDropTarget(null);
+        if (!trash && !unavailable && !action && allowedDrop(items, target, directory))
+            bulk('move', items, target, name);
+    }
+    function dropProps(target: string | null, name: string) {
+        return {
+            onDragOver: (e: DragEvent) => dragOver(e, target),
+            onDragLeave: (e: DragEvent) => {
+                if (!(e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)))
+                    setDropTarget(null);
+            },
+            onDrop: (e: DragEvent) => finishDrag(e, target, name),
+        };
+    }
+    async function perform(task: () => Promise<void>) {
+        if (locked.current || loading) return;
+        locked.current = true;
+        setBusy(true);
+        setError('');
+        try {
+            await task();
+        } catch (e: unknown) {
+            if (mounted.current) setError(errorLabel(e, locale));
+        } finally {
+            locked.current = false;
+            if (mounted.current) setBusy(false);
+        }
+    }
+    async function toggleFavorite(entry: FileEntry) {
+        await perform(async () => {
+            const result = await mutate<{ favorite: boolean }>('/files/' + entry.id + '/favorite', 'PATCH', {
+                favorite: !entry.favorite,
+            });
+            if (mounted.current) {
+                setFiles((old) => ({
+                    ...old,
+                    data: old.data.flatMap((f) =>
+                        f.id !== entry.id
+                            ? [f]
+                            : collection === 'favorites' && !result.favorite
+                              ? []
+                              : [{ ...f, favorite: result.favorite }],
+                    ),
+                }));
+                if (collection === 'favorites' && !result.favorite) {
+                    setSelected(new Set());
+                    setAnchor(null);
+                }
+            }
+        });
+    }
+    async function apply(destination?: string | null) {
+        if (
+            !action ||
+            action.kind === 'properties' ||
+            action.kind === 'preview' ||
+            action.kind === 'bulk-metadata' ||
+            (action.kind === 'purge' && value !== 'PERMANENTLY_DELETE')
+        )
+            return;
+        const chosen = destination === undefined && 'destination' in action ? action.destination : destination;
+        await perform(async () => {
+            let message = t('Changes saved.', 'تغییرات ذخیره شد.');
+            if (action.kind === 'create') await mutate('/directories', 'POST', { name: value, parent_id: directory });
+            else if (action.kind === 'rename')
+                await mutate(itemPath(action.item), 'PATCH', { action: 'rename', name: value });
+            else if (action.kind === 'purge') {
+                const r = await mutate<{
+                    deleted_files: number;
+                    deleted_directories: number;
+                    objects_pending_provider_deletion: number;
+                }>('/files/purge', 'POST', {
+                    confirmation: 'PERMANENTLY_DELETE',
+                    items: action.items.map(identity),
+                });
+                message =
+                    t('Catalog entries permanently deleted: ', 'رکوردهای حذف‌شده: ') +
+                    (r.deleted_files + r.deleted_directories) +
+                    t('. Pending provider requests: ', '؛ درخواست‌های حذف از فضای ذخیره‌سازی: ') +
+                    r.objects_pending_provider_deletion +
+                    t('. Provider deletion is not confirmed.', '؛ حذف از تلگرام هنوز تأیید نشده است.');
+            } else if (
+                action.kind === 'copy' &&
+                action.items.length === 1 &&
+                action.items[0].kind === 'file' &&
+                chosen !== undefined
+            ) {
+                await mutate(itemPath(action.items[0]) + '/copy', 'POST', {
+                    name: value,
+                    parent_id: chosen,
+                });
+            } else {
+                if ((action.kind === 'copy' || action.kind === 'move') && chosen === undefined) return;
+                await mutate('/files/bulk', 'POST', {
+                    action: action.kind,
+                    items: action.items.map(identity),
+                    ...(action.kind === 'copy' || action.kind === 'move' ? { parent_id: chosen } : {}),
+                });
+            }
+            if (mounted.current) {
+                setNotice(message);
+                setAction(null);
+                setRevision((n) => n + 1);
+            }
+        });
+    }
+    async function controlDownload(id: string, command: 'pause' | 'resume' | 'cancel' | 'evict') {
+        if (
+            (command === 'cancel' || command === 'evict') &&
+            !window.confirm(
+                t(
+                    'Remove the shared local download cache? The stored Telegram file is not deleted.',
+                    'کش محلی مشترک حذف شود؟ فایل ذخیره‌شده در تلگرام حذف نمی‌شود.',
+                ),
+            )
+        )
+            return;
+        await perform(async () => {
+            const status = await mutate<DownloadStatus>('/files/' + id + '/download-status', 'PATCH', {
+                action: command,
+            });
+            if (mounted.current) setDownloads((old) => ({ ...old, [id]: status }));
+            window.dispatchEvent(new Event('roxifile:transfer-refresh'));
+        });
+    }
+    async function prepareDownload(id: string) {
+        await perform(async () => {
+            const status = await mutate<DownloadStatus>('/files/' + id + '/download-status', 'POST');
+            if (mounted.current) setDownloads((old) => ({ ...old, [id]: status }));
+            window.dispatchEvent(new Event('roxifile:transfer-refresh'));
+        });
+    }
+    useEffect(() => {
+        const pending = Object.entries(downloads)
+            .filter(([, s]) => ['queued', 'retry_waiting', 'removing'].includes(s.state))
+            .map(([id]) => id);
+        if (!pending.length || busy) return;
         const controller = new AbortController();
         const timer = window.setTimeout(() => {
-            void Promise.all(pending.map(async (id) => [id, await json<DownloadStatus>('/files/' + id + '/download-status', { signal: controller.signal })] as const))
-                .then((entries) => { if (!controller.signal.aborted) setDownloads((old) => ({ ...old, ...Object.fromEntries(entries) })); })
-                .catch((e: unknown) => { if (!controller.signal.aborted) setError(e instanceof Error ? e.message : 'Unable to refresh download status. Prepare again to retry.'); });
+            void Promise.all(
+                pending.map(
+                    async (id) =>
+                        [
+                            id,
+                            await json<DownloadStatus>('/files/' + id + '/download-status', {
+                                signal: controller.signal,
+                            }),
+                        ] as const,
+                ),
+            )
+                .then((results) => {
+                    if (!controller.signal.aborted) setDownloads((old) => ({ ...old, ...Object.fromEntries(results) }));
+                })
+                .catch((e: unknown) => {
+                    if (!controller.signal.aborted) setError(errorLabel(e, locale));
+                });
         }, 2000);
-        return () => { controller.abort(); window.clearTimeout(timer); };
-    }, [downloads]);
-
+        return () => {
+            controller.abort();
+            window.clearTimeout(timer);
+        };
+    }, [downloads, busy, locale]);
     async function more(kind: 'folders' | 'files') {
-        if (busy) return;
-        setBusy(true);
-        try {
+        await perform(async () => {
             if (kind === 'folders' && folders.next_cursor) {
                 const page = await json<Page<Folder>>(url('/directories', directory, trash, folders.next_cursor));
-                setFolders((old) => ({ data: [...old.data, ...page.data], next_cursor: page.next_cursor }));
+                if (mounted.current)
+                    setFolders((old) => ({
+                        data: [...old.data, ...page.data.filter((f) => !old.data.some((x) => x.id === f.id))],
+                        next_cursor: page.next_cursor,
+                    }));
             } else if (kind === 'files' && files.next_cursor) {
-                const page = await json<Page<FileEntry>>(url('/files/verified', directory, trash, files.next_cursor));
-                setFiles((old) => ({ data: [...old.data, ...page.data], next_cursor: page.next_cursor }));
+                const page = await json<Page<FileEntry>>(filesUrl(files.next_cursor));
+                if (mounted.current)
+                    setFiles((old) => ({
+                        data: [...old.data, ...page.data.filter((f) => !old.data.some((x) => x.id === f.id))],
+                        next_cursor: page.next_cursor,
+                    }));
             }
-        } catch (e: unknown) { setError(e instanceof Error ? e.message : 'Unable to load more.'); }
-        finally { setBusy(false); }
+        });
     }
+    const label = (kind: Action['kind']) =>
+        ({
+            create: t('New folder', 'پوشه جدید'),
+            rename: t('Rename', 'تغییر نام'),
+            properties: t('Properties', 'مشخصات'),
+            preview: t('Preview', 'پیش‌نمایش'),
+            'bulk-metadata': t('Bulk metadata', 'فراداده گروهی'),
+            move: t('Move', 'انتقال'),
+            copy: t('Copy', 'کپی'),
+            trash: t('Move to trash', 'انتقال به سطل زباله'),
+            restore: t('Restore', 'بازیابی'),
+            purge: t('Delete permanently', 'حذف دائمی'),
+        })[kind];
+    function operationButtons(items: Entry[], compact = false) {
+        const cls = compact
+            ? 'block w-full rounded-md px-3 py-2 text-start text-sm hover:bg-zinc-100 dark:hover:bg-zinc-800 disabled:opacity-50'
+            : button;
+        return (
+            <>
+                {!trash && items.length === 1 && items[0].kind === 'file' && (
+                    <button
+                        className={cls}
+                        disabled={unavailable}
+                        onClick={() => begin({ kind: 'preview', item: items[0] as FileEntry })}
+                    >
+                        {label('preview')}
+                    </button>
+                )}
+                {items.length === 1 && items[0].kind === 'file' && (
+                    <button
+                        className={cls}
+                        disabled={unavailable}
+                        onClick={() => begin({ kind: 'properties', item: items[0] })}
+                    >
+                        {label('properties')}
+                    </button>
+                )}
+                {!trash &&
+                    items.length > 1 &&
+                    items.every((i) => i.kind === 'file' && i.metadata_revision !== undefined) && (
+                        <button
+                            className={cls}
+                            disabled={unavailable}
+                            onClick={() => begin({ kind: 'bulk-metadata', items: items as FileEntry[] })}
+                        >
+                            {label('bulk-metadata')}
+                        </button>
+                    )}
+                {!trash && items.length === 1 && (
+                    <button
+                        className={cls}
+                        disabled={unavailable}
+                        onClick={() => begin({ kind: 'rename', item: items[0] })}
+                    >
+                        {label('rename')}
+                    </button>
+                )}
+                {(trash ? (['restore', 'purge'] as const) : (['move', 'copy', 'trash'] as const)).map((kind) => (
+                    <button
+                        key={kind}
+                        className={cls + (kind === 'purge' ? ' text-red-600 dark:text-red-400' : '')}
+                        disabled={unavailable}
+                        onClick={() => bulk(kind, items)}
+                    >
+                        {label(kind)}
+                    </button>
+                ))}
+            </>
+        );
+    }
+    function navLink(target: string | null, name: string, key: string, active = false) {
+        return (
+            <Link
+                key={key}
+                href={url('/files', target, trash)}
+                aria-current={active ? 'page' : undefined}
+                onClick={(e) => {
+                    if (unavailable || action) e.preventDefault();
+                }}
+                {...dropProps(target, name)}
+                className={
+                    'rounded px-2 py-1 hover:bg-zinc-100 dark:hover:bg-zinc-800 ' +
+                    (active ? 'font-semibold' : '') +
+                    (dropTarget === (target ?? 'root') ? ' ring-2 ring-sky-500' : '')
+                }
+            >
+                {name}
+            </Link>
+        );
+    }
+    const statusName = (state: DownloadStatus['state']) =>
+        ({
+            local: t('Local', 'محلی'),
+            missing: t('Missing', 'ناموجود'),
+            queued: t('Queued', 'در صف'),
+            retry_waiting: t('Retry waiting', 'در انتظار تلاش'),
+            paused: t('Paused', 'متوقف'),
+            removing: t('Removing', 'در حال حذف'),
+            ready: t('Ready', 'آماده'),
+            failed: t('Failed', 'ناموفق'),
+        })[state];
 
     return (
-        <main className="min-h-screen bg-zinc-50 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100">
-            <Head title="Files — RoxiFile" />
+        <main
+            ref={mainRef}
+            dir={locale === 'fa' ? 'rtl' : 'ltr'}
+            lang={locale}
+            className="min-h-screen bg-zinc-50 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100"
+        >
+            <Head title={t('Files — RoxiFile', 'فایل‌ها — RoxiFile')} />
             <div className="mx-auto max-w-6xl px-4 py-8 sm:px-8">
                 <header className="flex flex-wrap items-center justify-between gap-4 border-b border-zinc-200 pb-5 dark:border-zinc-800">
-                    <div><p className="text-sm font-semibold tracking-widest text-zinc-500 uppercase">RoxiFile</p><h1 className="text-2xl font-semibold">{trash ? 'Trash' : 'Files'}</h1></div>
+                    <div>
+                        <p className="text-sm font-semibold tracking-widest text-zinc-500 uppercase">RoxiFile</p>
+                        <h1 className="text-2xl font-semibold">
+                            {collection === 'favorites'
+                                ? t('Favorites', 'علاقه‌مندی‌ها')
+                                : collection === 'recent'
+                                  ? t('Recent additions', 'فایل‌های اخیر')
+                                  : collection === 'duplicates'
+                                    ? t('Matching content', 'محتوای مشابه')
+                                    : trash
+                                      ? t('Trash', 'سطل زباله')
+                                      : t('Files', 'فایل‌ها')}
+                        </h1>
+                    </div>
                     <div className="flex flex-wrap gap-2">
-                        <Link className={button} href={url('/files', directory, !trash)}>{trash ? 'Active files' : 'Trash'}</Link>
-                        {!trash && <button className={button} disabled={busy || loading} onClick={() => edit('/directories', 'create', 'New folder', '', 'POST')}>New folder</button>}
-                        <button className={button} disabled={busy} onClick={() => setRevision((n) => n + 1)}>Refresh</button>
+                        <Link
+                            className={button}
+                            href="/search"
+                            onClick={(event) => {
+                                if (unavailable || action) event.preventDefault();
+                            }}
+                        >
+                            {t('Search', 'جستجو')}
+                        </Link>
+                        <Link
+                            className={button}
+                            href="/account"
+                            onClick={(event) => {
+                                if (unavailable || action) event.preventDefault();
+                            }}
+                        >
+                            {t('Account', 'حساب کاربری')}
+                        </Link>
+                        <button className={button} disabled={unavailable} onClick={() => go(directory, !trash)}>
+                            {trash ? t('Active files', 'فایل‌های فعال') : t('Trash', 'سطل زباله')}
+                        </button>
+                        <button
+                            className={button}
+                            disabled={unavailable}
+                            aria-pressed={collection === 'favorites'}
+                            onClick={() =>
+                                router.visit(collection === 'favorites' ? '/files' : '/files?collection=favorites')
+                            }
+                        >
+                            {t('Favorites', 'علاقه‌مندی‌ها')}
+                        </button>
+                        <button
+                            className={button}
+                            disabled={unavailable}
+                            aria-pressed={collection === 'recent'}
+                            onClick={() =>
+                                router.visit(collection === 'recent' ? '/files' : '/files?collection=recent')
+                            }
+                        >
+                            {t('Recent additions', 'فایل‌های اخیر')}
+                        </button>
+                        <button
+                            className={button}
+                            disabled={unavailable}
+                            aria-pressed={collection === 'duplicates'}
+                            onClick={() =>
+                                router.visit(collection === 'duplicates' ? '/files' : '/files?collection=duplicates')
+                            }
+                        >
+                            {t('Matching content', 'محتوای مشابه')}
+                        </button>
+                        {!trash && !collection && (
+                            <button className={button} disabled={unavailable} onClick={() => begin({ kind: 'create' })}>
+                                {label('create')}
+                            </button>
+                        )}
+                        <button className={button} disabled={busy} onClick={refresh}>
+                            {t('Refresh', 'تازه‌سازی')}
+                        </button>
+                        <button
+                            className={button}
+                            disabled={unavailable}
+                            onClick={() => changeLocale(locale === 'en' ? 'fa' : 'en')}
+                        >
+                            {locale === 'en' ? 'فارسی' : 'English'}
+                        </button>
                     </div>
                 </header>
-                <nav aria-label="Breadcrumbs" className="flex flex-wrap items-center gap-2 py-4 text-sm">
-                    <Link href="/files" className="font-medium">My files</Link>
-                    {crumbs.map((crumb) => <span className="flex items-center gap-2" key={crumb.id}><span aria-hidden="true">/</span><Link href={url('/files', crumb.id, false)}>{crumb.name}</Link></span>)}
+                <nav
+                    aria-label={t('Breadcrumbs', 'مسیر پوشه')}
+                    className="flex flex-wrap items-center gap-1 py-4 text-sm"
+                >
+                    {directory && (
+                        <button className={button} disabled={unavailable} onClick={() => go(parent)}>
+                            {t('Up', 'بالا')}
+                        </button>
+                    )}
+                    {navLink(null, t('My files', 'فایل‌های من'), 'root', !directory && !collection)}
+                    {crumbs.map((c) => (
+                        <span className="flex items-center gap-1" key={c.id}>
+                            <span aria-hidden="true">/</span>
+                            {navLink(c.id, c.name, c.id, c.id === directory)}
+                        </span>
+                    ))}
                 </nav>
-                {error && <p role="alert" className="mb-4 rounded-md border border-red-300 p-3 text-sm text-red-700 dark:text-red-300">{error}</p>}
-                {action && <section aria-label={action.label} className="mb-4 rounded-lg border border-zinc-300 bg-white p-4 dark:border-zinc-700 dark:bg-zinc-900">
-                    <h2 className="font-medium">{action.label}</h2>
-                    {['create', 'rename', 'copy', 'move'].includes(action.kind) ? <label className="mt-2 block text-sm">{action.kind === 'move' ? 'Destination folder ID (empty = root)' : 'Name'}<input className="mt-1 block w-full rounded-md border border-zinc-300 bg-transparent p-2 dark:border-zinc-700" value={value} maxLength={255} onChange={(e) => setValue(e.target.value)} /></label> : <p className="mt-2 text-sm text-zinc-500">{action.kind === 'trash' ? 'Move this entry to trash? Stored content is not deleted.' : 'Restore this entry?'}</p>}
-                    <div className="mt-3 flex gap-2"><button className={button} disabled={busy} onClick={() => void apply()}>{busy ? 'Saving…' : 'Confirm'}</button><button className={button} disabled={busy} onClick={() => setAction(null)}>Cancel</button></div>
-                </section>}
-                {loading ? <p role="status" className="py-12 text-center text-zinc-500">Loading files…</p> : <div className="overflow-x-auto rounded-lg border border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-900">
-                    <table className="w-full min-w-[600px] text-left text-sm">
-                        <thead className="border-b border-zinc-200 text-zinc-500 dark:border-zinc-800"><tr><th className="p-3">Name</th><th className="p-3">Size</th><th className="p-3">Type</th><th className="p-3">Actions</th></tr></thead>
-                        <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
-                            {folders.data.map((f) => <tr key={'d' + f.id}><td className="p-3 font-medium">{trash ? f.name : <Link className="hover:underline" href={url('/files', f.id, false)}>{f.name}</Link>}<span className="block text-xs text-zinc-500">Folder · {f.id}</span></td><td className="p-3">—</td><td className="p-3">Folder</td><td className="p-3"><div className="flex flex-wrap gap-2">{trash ? <button className={button} onClick={() => edit('/directories/' + f.id, 'restore', 'Restore ' + f.name)}>Restore</button> : <><button className={button} onClick={() => edit('/directories/' + f.id, 'rename', 'Rename folder', f.name)}>Rename</button><button className={button} onClick={() => edit('/directories/' + f.id, 'move', 'Move folder')}>Move</button><button className={button} onClick={() => edit('/directories/' + f.id, 'trash', 'Trash ' + f.name)}>Trash</button></>}</div></td></tr>)}
-                            {files.data.map((f) => <tr key={'f' + f.id}><td className="p-3 font-medium">{f.name}<span className="block text-xs text-zinc-500">{f.original_name}</span></td><td className="p-3 tabular-nums">{sizeLabel(f.size_bytes)}</td><td className="p-3 break-all">{f.mime_type}</td><td className="p-3"><div className="flex flex-wrap gap-2">{trash ? <button className={button} onClick={() => edit('/files/' + f.id, 'restore', 'Restore ' + f.name)}>Restore</button> : <>{downloads[f.id]?.state === 'local' || downloads[f.id]?.state === 'ready'
-                                    ? <a className={button} href={'/files/' + f.id + '/download'}>Download</a>
-                                    : <button className={button} disabled={downloads[f.id]?.state === 'removing'} onClick={() => void prepareDownload(f.id)}>Prepare download</button>}
-                                    {downloads[f.id]?.state === 'queued' && <button className={button} onClick={() => void controlDownload(f.id, 'pause')}>Pause</button>}
-                                    {downloads[f.id]?.state === 'paused' && <button className={button} onClick={() => void controlDownload(f.id, 'resume')}>Resume</button>}
-                                    {['queued','paused','failed'].includes(downloads[f.id]?.state ?? '') && <button className={button} onClick={() => void controlDownload(f.id, 'cancel')}>Cancel cache</button>}
-                                    {downloads[f.id]?.state === 'ready' && <button className={button} onClick={() => void controlDownload(f.id, 'evict')}>Evict cache</button>}
-                                    {downloads[f.id] && <span role="status" className="self-center text-xs text-zinc-500">{downloads[f.id].state.replace('_', ' ')} · {sizeLabel(downloads[f.id].confirmed_bytes)} / {sizeLabel(downloads[f.id].total_bytes)}</span>}<button className={button} onClick={() => edit('/files/' + f.id, 'rename', 'Rename file', f.name)}>Rename</button><button className={button} onClick={() => edit('/files/' + f.id, 'copy', 'Copy file', f.name, 'POST')}>Copy</button><button className={button} onClick={() => edit('/files/' + f.id, 'move', 'Move file')}>Move</button><button className={button} onClick={() => edit('/files/' + f.id, 'trash', 'Trash ' + f.name)}>Trash</button></>}</div></td></tr>)}
-                            {folders.data.length + files.data.length === 0 && <tr><td colSpan={4} className="p-12 text-center text-zinc-500">{trash ? 'Trash is empty.' : 'This folder is empty.'}</td></tr>}
-                        </tbody>
-                    </table>
-                    {(folders.next_cursor || files.next_cursor) && <div className="flex gap-2 p-3">{folders.next_cursor && <button className={button} disabled={busy} onClick={() => void more('folders')}>More folders</button>}{files.next_cursor && <button className={button} disabled={busy} onClick={() => void more('files')}>More files</button>}</div>}
-                </div>}
-                <p className="mt-4 text-xs text-zinc-500">Prepare download checks the verified source and requests cache retrieval if needed. The account worker must be running with download enabled. Cache removal waits for safe cleanup.</p>
+                {collection && (
+                    <p className="mb-3 text-xs text-zinc-500">
+                        {collection === 'recent'
+                            ? t(
+                                  'Newest catalog entries across visible folders, including copies.',
+                                  'جدیدترین آیتم‌های فهرست در پوشه‌های قابل مشاهده، از جمله کپی‌ها.',
+                              )
+                            : collection === 'duplicates'
+                              ? t(
+                                    'Verified files with matching SHA-256 and size; includes logical copies. No content is merged or deleted.',
+                                    'فایل‌های تأییدشده با هش و حجم یکسان؛ شامل کپی‌ها. هیچ محتوایی ادغام یا حذف نمی‌شود.',
+                                )
+                              : t('Starred files across visible folders.', 'فایل‌های ستاره‌دار در پوشه‌های قابل مشاهده.')}
+                    </p>
+                )}
+                {trash && (
+                    <p className="mb-3 text-xs text-zinc-500">
+                        {t(
+                            'Trash for this folder. Browse active folders to find their own trash.',
+                            'سطل زباله این پوشه. برای دیدن سطل زباله پوشه‌های دیگر ابتدا به پوشه فعال بروید.',
+                        )}
+                    </p>
+                )}
+                {error && (
+                    <p
+                        role="alert"
+                        className="mb-4 rounded-md border border-red-300 p-3 text-sm text-red-700 dark:text-red-300"
+                    >
+                        {error}
+                    </p>
+                )}
+                {notice && (
+                    <p
+                        role="status"
+                        className="mb-4 rounded-md border border-zinc-300 p-3 text-sm dark:border-zinc-700"
+                    >
+                        {notice}
+                    </p>
+                )}
+                <section
+                    aria-label={t('Selection actions', 'عملیات انتخاب')}
+                    className="mb-3 flex min-h-12 flex-wrap items-center gap-2 rounded-lg border border-zinc-200 bg-white p-2 dark:border-zinc-800 dark:bg-zinc-900"
+                >
+                    <span aria-live="polite" className="me-2 text-sm tabular-nums">
+                        {selection.length} {t('selected', 'انتخاب شده')}
+                    </span>
+                    {selection.length ? (
+                        <>
+                            {operationButtons(selection)}
+                            <button className={button} onClick={clearSelection} disabled={unavailable}>
+                                {t('Clear', 'لغو انتخاب')}
+                            </button>
+                        </>
+                    ) : (
+                        <button className={button} disabled={unavailable || !entries.length} onClick={selectAll}>
+                            {t('Select loaded', 'انتخاب موارد بارگذاری‌شده')}
+                        </button>
+                    )}
+                    {entries.length > MAX_SELECTION && (
+                        <span className="text-xs text-zinc-500">
+                            {t('Up to 100 per operation', 'حداکثر ۱۰۰ مورد در هر عملیات')}
+                        </span>
+                    )}
+                </section>
+                {loading ? (
+                    <p role="status" className="py-12 text-center text-zinc-500">
+                        {t('Loading files…', 'در حال بارگذاری فایل‌ها…')}
+                    </p>
+                ) : (
+                    <div className="overflow-x-auto rounded-lg border border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-900">
+                        <table ref={listRef} className="w-full min-w-[560px] text-start text-sm">
+                            <thead className="border-b border-zinc-200 text-zinc-500 dark:border-zinc-800">
+                                <tr>
+                                    <th scope="col" className="w-10 p-3">
+                                        <input
+                                            ref={headerCheck}
+                                            type="checkbox"
+                                            aria-label={t('Select loaded entries', 'انتخاب آیتم‌های بارگذاری‌شده')}
+                                            checked={allChecked}
+                                            disabled={unavailable || !entries.length}
+                                            onChange={() => (allChecked ? clearSelection() : selectAll())}
+                                        />
+                                    </th>
+                                    <th scope="col" className="p-3 text-start">
+                                        {t('Name', 'نام')}
+                                    </th>
+                                    <th scope="col" className="p-3 text-start">
+                                        {t('Size', 'حجم')}
+                                    </th>
+                                    <th scope="col" className="p-3 text-start">
+                                        {t('Type', 'نوع')}
+                                    </th>
+                                    <th scope="col" className="p-3 text-end">
+                                        {t('Actions', 'عملیات')}
+                                    </th>
+                                </tr>
+                            </thead>
+                            <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
+                                {entries.map((entry) => {
+                                    const key = itemKey(entry);
+                                    const checked = selected.has(key);
+                                    const status = entry.kind === 'file' ? downloads[entry.id] : undefined;
+                                    return (
+                                        <tr
+                                            key={key}
+                                            data-entry={key}
+                                            tabIndex={0}
+                                            aria-selected={checked}
+                                            className={
+                                                'cursor-default outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-sky-500 ' +
+                                                (checked
+                                                    ? 'bg-sky-50 dark:bg-sky-950/50 '
+                                                    : 'hover:bg-zinc-50 dark:hover:bg-zinc-800/50 ') +
+                                                (entry.kind === 'directory' && dropTarget === entry.id
+                                                    ? 'ring-2 ring-inset ring-sky-500'
+                                                    : '')
+                                            }
+                                            onClick={(e) => {
+                                                if (!interactive(e.target)) {
+                                                    e.currentTarget.focus();
+                                                    choose(entry, e.ctrlKey || e.metaKey, e.shiftKey);
+                                                }
+                                            }}
+                                            onDoubleClick={(e) => {
+                                                if (!interactive(e.target) && !trash) {
+                                                    if (entry.kind === 'directory') go(entry.id, false);
+                                                    else begin({ kind: 'preview', item: entry });
+                                                }
+                                            }}
+                                            onContextMenu={(e) => openMenu(e, entry)}
+                                            onKeyDown={(e) => {
+                                                if (e.target === e.currentTarget && e.key === ' ') {
+                                                    e.preventDefault();
+                                                    choose(entry, true, e.shiftKey);
+                                                } else if (
+                                                    e.target === e.currentTarget &&
+                                                    (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10'))
+                                                ) {
+                                                    e.preventDefault();
+                                                    const rect = e.currentTarget.getBoundingClientRect();
+                                                    menuTrigger.current = e.currentTarget;
+                                                    const items = checked ? selection : [entry];
+                                                    if (!checked) {
+                                                        setSelected(new Set([key]));
+                                                        setAnchor(key);
+                                                    }
+                                                    if (!unavailable && !action)
+                                                        setMenu({
+                                                            items,
+                                                            x: Math.max(
+                                                                8,
+                                                                Math.min(rect.left, window.innerWidth - 216),
+                                                            ),
+                                                            y: Math.max(
+                                                                8,
+                                                                Math.min(rect.bottom, window.innerHeight - 250),
+                                                            ),
+                                                        });
+                                                }
+                                            }}
+                                            draggable={!trash && !collection && !unavailable}
+                                            onDragStart={(e) => startDrag(e, entry)}
+                                            onDragEnd={() => {
+                                                drag.current = [];
+                                                setDropTarget(null);
+                                            }}
+                                            {...(entry.kind === 'directory' ? dropProps(entry.id, entry.name) : {})}
+                                        >
+                                            <td className="p-3">
+                                                <input
+                                                    type="checkbox"
+                                                    aria-label={t('Select ', 'انتخاب ') + entry.name}
+                                                    checked={checked}
+                                                    disabled={
+                                                        unavailable || (!checked && selection.length >= MAX_SELECTION)
+                                                    }
+                                                    onChange={() => choose(entry, true)}
+                                                />
+                                            </td>
+                                            <td className="max-w-[360px] p-3 font-medium">
+                                                <div className="flex items-start gap-2">
+                                                    <span aria-hidden="true">
+                                                        {entry.kind === 'directory' ? '📁' : '📄'}
+                                                    </span>
+                                                    <div className="min-w-0 break-words">
+                                                        {entry.kind === 'directory' && !trash ? (
+                                                            <Link
+                                                                className="hover:underline"
+                                                                href={url('/files', entry.id)}
+                                                                onClick={(e) => {
+                                                                    if (unavailable) e.preventDefault();
+                                                                }}
+                                                            >
+                                                                {entry.name}
+                                                            </Link>
+                                                        ) : (
+                                                            entry.name
+                                                        )}
+                                                        <span className="block text-xs font-normal text-zinc-500">
+                                                            {entry.kind === 'directory'
+                                                                ? t('Folder', 'پوشه')
+                                                                : entry.original_name}
+                                                        </span>
+                                                    </div>
+                                                </div>
+                                            </td>
+                                            <td className="p-3 tabular-nums" dir="ltr">
+                                                {entry.kind === 'file' ? sizeLabel(entry.size_bytes) : '—'}
+                                            </td>
+                                            <td className="p-3 break-all">
+                                                {entry.kind === 'file' ? entry.mime_type : t('Folder', 'پوشه')}
+                                            </td>
+                                            <td className="p-3">
+                                                <div className="flex flex-wrap justify-end gap-2">
+                                                    {!trash && entry.kind === 'file' && (
+                                                        <button
+                                                            className={button}
+                                                            aria-pressed={!!entry.favorite}
+                                                            aria-label={
+                                                                entry.favorite
+                                                                    ? t('Remove favorite', 'حذف از علاقه‌مندی‌ها')
+                                                                    : t('Add favorite', 'افزودن به علاقه‌مندی‌ها')
+                                                            }
+                                                            disabled={unavailable}
+                                                            onClick={() => void toggleFavorite(entry)}
+                                                        >
+                                                            {entry.favorite ? '★' : '☆'}
+                                                        </button>
+                                                    )}
+                                                    {!trash &&
+                                                        entry.kind === 'file' &&
+                                                        (status?.state === 'local' || status?.state === 'ready' ? (
+                                                            <a
+                                                                className={button}
+                                                                href={'/files/' + entry.id + '/download'}
+                                                            >
+                                                                {t('Download', 'دانلود')}
+                                                            </a>
+                                                        ) : (
+                                                            <button
+                                                                className={button}
+                                                                disabled={unavailable || status?.state === 'removing'}
+                                                                onClick={() => void prepareDownload(entry.id)}
+                                                            >
+                                                                {t('Prepare download', 'آماده‌سازی دانلود')}
+                                                            </button>
+                                                        ))}
+                                                    {!trash && entry.kind === 'file' && status && (
+                                                        <>
+                                                            {status.state === 'queued' && (
+                                                                <button
+                                                                    className={button}
+                                                                    disabled={unavailable}
+                                                                    onClick={() =>
+                                                                        void controlDownload(entry.id, 'pause')
+                                                                    }
+                                                                >
+                                                                    {t('Pause', 'توقف')}
+                                                                </button>
+                                                            )}
+                                                            {status.state === 'paused' && (
+                                                                <button
+                                                                    className={button}
+                                                                    disabled={unavailable}
+                                                                    onClick={() =>
+                                                                        void controlDownload(entry.id, 'resume')
+                                                                    }
+                                                                >
+                                                                    {t('Resume', 'ادامه')}
+                                                                </button>
+                                                            )}
+                                                            {['queued', 'paused', 'failed'].includes(status.state) && (
+                                                                <button
+                                                                    className={button}
+                                                                    disabled={unavailable}
+                                                                    onClick={() =>
+                                                                        void controlDownload(entry.id, 'cancel')
+                                                                    }
+                                                                >
+                                                                    {t('Cancel cache', 'لغو کش')}
+                                                                </button>
+                                                            )}
+                                                            {status.state === 'ready' && (
+                                                                <button
+                                                                    className={button}
+                                                                    disabled={unavailable}
+                                                                    onClick={() =>
+                                                                        void controlDownload(entry.id, 'evict')
+                                                                    }
+                                                                >
+                                                                    {t('Evict cache', 'حذف کش')}
+                                                                </button>
+                                                            )}
+                                                            <span
+                                                                role="status"
+                                                                className="self-center text-xs text-zinc-500"
+                                                            >
+                                                                {statusName(status.state)} ·{' '}
+                                                                {sizeLabel(status.confirmed_bytes)} /{' '}
+                                                                {sizeLabel(status.total_bytes)}
+                                                            </span>
+                                                        </>
+                                                    )}
+                                                    <button
+                                                        className={button}
+                                                        disabled={unavailable}
+                                                        aria-label={t('Actions for ', 'عملیات ') + entry.name}
+                                                        aria-expanded={!!menu?.items.some((i) => itemKey(i) === key)}
+                                                        onClick={(e) => openMenu(e, entry, true)}
+                                                    >
+                                                        ⋯
+                                                    </button>
+                                                </div>
+                                            </td>
+                                        </tr>
+                                    );
+                                })}
+                                {!entries.length && (
+                                    <tr>
+                                        <td colSpan={5} className="p-12 text-center text-zinc-500">
+                                            {trash
+                                                ? t('Trash is empty.', 'سطل زباله خالی است.')
+                                                : t('This folder is empty.', 'این پوشه خالی است.')}
+                                        </td>
+                                    </tr>
+                                )}
+                            </tbody>
+                        </table>
+                        {(folders.next_cursor || files.next_cursor) && (
+                            <div className="flex gap-2 p-3">
+                                {folders.next_cursor && (
+                                    <button
+                                        className={button}
+                                        disabled={unavailable}
+                                        onClick={() => void more('folders')}
+                                    >
+                                        {t('More folders', 'پوشه‌های بیشتر')}
+                                    </button>
+                                )}
+                                {files.next_cursor && (
+                                    <button
+                                        className={button}
+                                        disabled={unavailable}
+                                        onClick={() => void more('files')}
+                                    >
+                                        {t('More files', 'فایل‌های بیشتر')}
+                                    </button>
+                                )}
+                            </div>
+                        )}
+                    </div>
+                )}
+                {trash && <DeletionRequests locale={locale} revision={revision} />}
+                <p className="mt-4 text-xs text-zinc-500">
+                    {t(
+                        'Ctrl/⌘ + A: select loaded · Shift: range · F2: rename · Delete: trash · Shift+Delete in trash: permanent deletion · Alt+↑: parent · Esc: clear',
+                        'Ctrl/⌘ + A: انتخاب · Shift: انتخاب بازه · F2: تغییر نام · Delete: سطل زباله · Shift+Delete در سطل زباله: حذف دائمی · Alt+↑: پوشه والد · Esc: لغو انتخاب',
+                    )}
+                </p>
+                <p className="mt-2 text-xs text-zinc-500">
+                    {t(
+                        'Prepare download requires the account worker when the content is not cached. Cache removal waits for safe cleanup.',
+                        'آماده‌سازی دانلود برای محتوای بدون کش به Worker حساب نیاز دارد. حذف کش پس از پاک‌سازی ایمن انجام می‌شود.',
+                    )}
+                </p>
             </div>
+            {menu && (
+                <div
+                    ref={menuRef}
+                    role="group"
+                    aria-label={t('Entry actions', 'عملیات آیتم')}
+                    className="fixed z-30 w-52 max-h-[min(80vh,250px)] overflow-auto rounded-lg border border-zinc-200 bg-white p-1 shadow-xl dark:border-zinc-700 dark:bg-zinc-900"
+                    style={{ left: menu.x, top: menu.y }}
+                >
+                    <p className="px-3 py-1 text-xs text-zinc-500">
+                        {menu.items.length} {t('selected', 'انتخاب شده')}
+                    </p>
+                    {operationButtons(menu.items, true)}
+                    <button
+                        className="block w-full rounded-md px-3 py-2 text-start text-sm hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                        onClick={closeMenu}
+                    >
+                        {t('Close', 'بستن')}
+                    </button>
+                </div>
+            )}
+            {action && (
+                <Modal title={label(action.kind)} busy={busy} onClose={() => setAction(null)}>
+                    {error && (
+                        <p role="alert" className="mb-3 text-sm text-red-600 dark:text-red-400">
+                            {error}
+                        </p>
+                    )}
+                    {'items' in action && (
+                        <p className="mb-3 text-sm text-zinc-500">
+                            {action.items.length} {t('selected entries', 'آیتم انتخابی')}
+                        </p>
+                    )}
+                    {action.kind === 'preview' ? (
+                        <FilePreview
+                            key={action.item.id}
+                            file={action.item}
+                            locale={locale}
+                            busy={busy}
+                            onBusy={(v) => {
+                                locked.current = v;
+                                setBusy(v);
+                            }}
+                            onClose={() => setAction(null)}
+                        />
+                    ) : action.kind === 'bulk-metadata' ? (
+                        <BulkMetadataForm
+                            locale={locale}
+                            busy={busy}
+                            onClose={() => setAction(null)}
+                            onSubmit={(key, fieldValue) =>
+                                void perform(async () => {
+                                    await mutate('/files/bulk-metadata', 'PATCH', {
+                                        items: action.items.map((i) => ({ id: i.id, revision: i.metadata_revision })),
+                                        key,
+                                        action: fieldValue === null ? 'remove' : 'set',
+                                        ...(fieldValue === null ? {} : { value: fieldValue }),
+                                    });
+                                    if (mounted.current) {
+                                        setNotice(t('Metadata saved.', 'فراداده ذخیره شد.'));
+                                        setAction(null);
+                                        setRevision((n) => n + 1);
+                                    }
+                                })
+                            }
+                        />
+                    ) : action.kind === 'properties' ? (
+                        <FileProperties
+                            key={action.item.id}
+                            id={action.item.id}
+                            locale={locale}
+                            busy={busy}
+                            onBusy={(v) => {
+                                locked.current = v;
+                                setBusy(v);
+                            }}
+                            onClose={() => setAction(null)}
+                        />
+                    ) : (action.kind === 'move' || action.kind === 'copy') && action.destination === undefined ? (
+                        <>
+                            {action.kind === 'copy' && action.items.length === 1 && action.items[0].kind === 'file' && (
+                                <label className="mb-3 block text-sm">
+                                    {t('Copy name', 'نام کپی')}
+                                    <input
+                                        className="mt-1 block w-full rounded-md border border-zinc-300 bg-transparent p-2 dark:border-zinc-700"
+                                        value={value}
+                                        maxLength={255}
+                                        disabled={busy}
+                                        onChange={(e) => setValue(e.target.value)}
+                                    />
+                                </label>
+                            )}
+                            <DestinationPicker
+                                initial={directory}
+                                initialCrumbs={crumbs}
+                                forbidden={new Set(action.items.filter((i) => i.kind === 'directory').map((i) => i.id))}
+                                locale={locale}
+                                busy={busy}
+                                invalidName={
+                                    action.kind === 'copy' &&
+                                    action.items.length === 1 &&
+                                    action.items[0].kind === 'file' &&
+                                    !value.trim()
+                                }
+                                onChoose={(id) => void apply(id)}
+                                onCancel={() => setAction(null)}
+                            />
+                        </>
+                    ) : (
+                        <>
+                            {(action.kind === 'create' || action.kind === 'rename') && (
+                                <label className="block text-sm">
+                                    {t('Name', 'نام')}
+                                    <input
+                                        autoFocus
+                                        className="mt-1 block w-full rounded-md border border-zinc-300 bg-transparent p-2 dark:border-zinc-700"
+                                        value={value}
+                                        maxLength={255}
+                                        disabled={busy}
+                                        onChange={(e) => setValue(e.target.value)}
+                                        onKeyDown={(e) => {
+                                            if (e.key === 'Enter' && value.trim()) {
+                                                e.preventDefault();
+                                                void apply();
+                                            }
+                                        }}
+                                    />
+                                </label>
+                            )}
+                            {action.kind === 'move' && (
+                                <p className="text-sm">
+                                    {t('Move selected entries to ', 'انتقال آیتم‌ها به ')}
+                                    <strong>{action.destinationName}</strong>?
+                                </p>
+                            )}
+                            {action.kind === 'trash' && (
+                                <p className="text-sm">
+                                    {t(
+                                        'Move selected entries to trash? Stored content is not deleted.',
+                                        'آیتم‌های انتخاب‌شده به سطل زباله منتقل شوند؟ محتوا حذف نمی‌شود.',
+                                    )}
+                                </p>
+                            )}
+                            {action.kind === 'restore' && (
+                                <p className="text-sm">
+                                    {t(
+                                        'Restore selected entries to their original location?',
+                                        'آیتم‌ها به محل اصلی بازگردند؟',
+                                    )}
+                                </p>
+                            )}
+                            {action.kind === 'purge' && (
+                                <div className="space-y-3">
+                                    <p className="text-sm text-red-700 dark:text-red-400">
+                                        {t(
+                                            'This permanently deletes catalog entries, including descendants. The last reference queues provider deletion. This cannot be undone. Telegram deletion is not yet confirmed.',
+                                            'رکوردهای انتخابی و زیرمجموعه‌های آن‌ها برای همیشه حذف می‌شوند. آخرین Reference درخواست حذف از فضای ذخیره‌سازی ایجاد می‌کند. این عملیات قابل بازگشت نیست؛ حذف از تلگرام هنوز تأیید نشده است.',
+                                        )}
+                                    </p>
+                                    <label className="block text-sm">
+                                        {t(
+                                            'Type PERMANENTLY_DELETE to confirm',
+                                            'برای تأیید عبارت PERMANENTLY_DELETE را وارد کنید',
+                                        )}
+                                        <input
+                                            dir="ltr"
+                                            autoComplete="off"
+                                            className="mt-1 block w-full rounded-md border border-zinc-300 bg-transparent p-2 dark:border-zinc-700"
+                                            value={value}
+                                            disabled={busy}
+                                            onChange={(e) => setValue(e.target.value)}
+                                        />
+                                    </label>
+                                </div>
+                            )}
+                            <div className="mt-4 flex flex-wrap gap-2">
+                                <button
+                                    className={button}
+                                    disabled={
+                                        busy ||
+                                        ((action.kind === 'rename' || action.kind === 'create') && !value.trim()) ||
+                                        (action.kind === 'purge' && value !== 'PERMANENTLY_DELETE')
+                                    }
+                                    onClick={() => void apply()}
+                                >
+                                    {busy ? t('Saving…', 'در حال ذخیره…') : t('Confirm', 'تأیید')}
+                                </button>
+                                <button className={button} disabled={busy} onClick={() => setAction(null)}>
+                                    {t('Cancel', 'انصراف')}
+                                </button>
+                            </div>
+                        </>
+                    )}
+                </Modal>
+            )}
         </main>
     );
 }

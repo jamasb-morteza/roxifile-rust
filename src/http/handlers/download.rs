@@ -62,6 +62,60 @@ pub async fn show(
     spool: Section<SpoolStorage>,
     request: Request,
 ) -> laravel::Result<Response> {
+    stream(user, id, spool, request, false).await
+}
+/// Only signature-verified, explicitly allowed media can be served inline.
+pub async fn preview(
+    user: Authenticated<User>,
+    Params(id): Params<String>,
+    spool: Section<SpoolStorage>,
+    request: Request,
+) -> laravel::Result<Response> {
+    stream(user, id, spool, request, true).await
+}
+
+const MAX_DOCUMENT: u64 = 32 * 1024 * 1024;
+const MAX_TEXT: u64 = 1024 * 1024;
+
+fn inline_mime(mime: &str, source: &str, size: u64) -> Option<&'static str> {
+    if source != "signature" {
+        return None;
+    }
+    match mime {
+        "image/png" if size <= MAX_DOCUMENT => Some("image/png"),
+        "image/jpeg" if size <= MAX_DOCUMENT => Some("image/jpeg"),
+        "image/gif" if size <= MAX_DOCUMENT => Some("image/gif"),
+        "image/webp" if size <= MAX_DOCUMENT => Some("image/webp"),
+        "image/avif" if size <= MAX_DOCUMENT => Some("image/avif"),
+        "application/pdf" if size <= MAX_DOCUMENT => Some("application/pdf"),
+        "audio/mpeg" => Some("audio/mpeg"),
+        "audio/flac" => Some("audio/flac"),
+        "audio/wav" => Some("audio/wav"),
+        "application/ogg" => Some("application/ogg"),
+        "application/mp4" => Some("video/mp4"),
+        _ => None,
+    }
+}
+fn preview_headers(response: Response) -> Response {
+    response
+        .with_header("Cache-Control", "private, no-store")
+        .with_header("X-Content-Type-Options", "nosniff")
+        .with_header("Cross-Origin-Resource-Policy", "same-origin")
+        .with_header("Referrer-Policy", "no-referrer")
+        .with_header("X-Frame-Options", "SAMEORIGIN")
+        .with_header(
+            "Content-Security-Policy",
+            "sandbox; default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'",
+        )
+}
+
+async fn stream(
+    user: Authenticated<User>,
+    id: String,
+    spool: Section<SpoolStorage>,
+    request: Request,
+    preview: bool,
+) -> laravel::Result<Response> {
     let id = id
         .parse::<i64>()
         .ok()
@@ -70,13 +124,31 @@ pub async fn show(
     let owner = catalog::owner(&user)?;
     let class =
         crate::support::transfers::qos::read_class(request.header("range"), request.header("if-range").is_some());
-    let (name, source) = db::transaction(async |_| {
+    let (name, source, mime) = db::transaction(async |_| {
         catalog::lock_owner(owner).await?;
         let file = catalog::file(&user, id).await?;
         if file.deleted_at.is_some() {
             return Err(laravel::abort(404));
         }
         catalog::require_visible(owner, file.directory_id).await?;
+        let mime = if preview {
+            let object = file.object_id;
+            let row = db::query!(
+                "SELECT mime_type,mime_source,size_bytes FROM storage_objects WHERE id={object} AND user_id={owner}"
+            )
+            .select_one()
+            .await?
+            .ok_or_else(|| laravel::abort(404))?;
+            let size = u64::try_from(row.try_get::<i64>("size_bytes")?)?;
+            inline_mime(
+                &row.try_get::<String>("mime_type")?,
+                &row.try_get::<String>("mime_source")?,
+                size,
+            )
+            .ok_or_else(|| laravel::abort_with(415, "Inline preview unavailable for this format or size."))?
+        } else {
+            "application/octet-stream"
+        };
         let source = spool
             .open()?
             .verified_source_for(owner, file.object_id, class)
@@ -87,7 +159,7 @@ pub async fn show(
                     "Verified source unavailable. Prepare download and retry when ready.",
                 )
             })?;
-        Ok::<_, laravel::Error>((file.name, source))
+        Ok::<_, laravel::Error>((file.name, source, mime))
     })
     .await?;
     let size = source.size;
@@ -97,10 +169,11 @@ pub async fn show(
         request.header("range")
     };
     let Some((start, end, partial)) = range(header, size) else {
-        return Ok(Response::new("")
+        let response = Response::new("")
             .with_status(StatusCode::RANGE_NOT_SATISFIABLE)
             .with_header("Content-Range", format!("bytes */{size}"))
-            .with_header("Cache-Control", "private, no-store"));
+            .with_header("Cache-Control", "private, no-store");
+        return Ok(if preview { preview_headers(response) } else { response });
     };
     let mut response = if request.method() == Method::HEAD {
         Response::new("")
@@ -121,8 +194,15 @@ pub async fn show(
         } else {
             StatusCode::OK
         })
-        .with_header("Content-Type", "application/octet-stream")
-        .with_header("Content-Disposition", attachment(&name))
+        .with_header("Content-Type", mime)
+        .with_header(
+            "Content-Disposition",
+            if preview {
+                "inline".to_owned()
+            } else {
+                attachment(&name)
+            },
+        )
         .with_header("X-Content-Type-Options", "nosniff")
         .with_header("Cache-Control", "private, no-store")
         .with_header("Accept-Ranges", "bytes")
@@ -130,7 +210,62 @@ pub async fn show(
     if partial {
         response = response.with_header("Content-Range", format!("bytes {}-{}/{size}", start, end - 1));
     }
-    Ok(response)
+    Ok(if preview { preview_headers(response) } else { response })
+}
+/// Render arbitrary UTF-8 only as JSON text, never as an HTML/document response.
+pub async fn preview_text(
+    user: Authenticated<User>,
+    Params(id): Params<String>,
+    spool: Section<SpoolStorage>,
+) -> laravel::Result<Response> {
+    let id = id
+        .parse::<i64>()
+        .ok()
+        .filter(|n| *n > 0 && n.to_string() == id)
+        .ok_or_else(|| laravel::abort(404))?;
+    let owner = catalog::owner(&user)?;
+    let source = db::transaction(async |_| {
+        catalog::lock_owner(owner).await?;
+        let file = catalog::file(&user, id).await?;
+        if file.deleted_at.is_some() {
+            return Err(laravel::abort(404));
+        }
+        catalog::require_visible(owner, file.directory_id).await?;
+        let object = file.object_id;
+        let size = db::query!("SELECT size_bytes FROM storage_objects WHERE id={object} AND user_id={owner}")
+            .scalar::<i64>()
+            .await?
+            .ok_or_else(|| laravel::abort(404))?;
+        if size < 0 || size as u64 > MAX_TEXT {
+            return Err(laravel::abort_with(415, "Text preview limited to 1 MiB."));
+        }
+        spool
+            .open()?
+            .verified_source_for(owner, object, crate::support::transfers::qos::ReadClass::Interactive)
+            .await
+            .map_err(|_| {
+                laravel::abort_with(
+                    503,
+                    "Verified source unavailable. Prepare download and retry when ready.",
+                )
+            })
+    })
+    .await?;
+    if source.size > MAX_TEXT {
+        return Err(laravel::abort_with(415, "Text preview limited to 1 MiB."));
+    }
+    let mut bytes = Vec::with_capacity(source.size as usize);
+    while (bytes.len() as u64) < source.size {
+        bytes.extend(source.read_next(bytes.len() as u64, source.size).await?);
+    }
+    let text = std::str::from_utf8(&bytes)
+        .ok()
+        .filter(|t| !t.chars().any(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r')))
+        .ok_or_else(|| laravel::abort_with(415, "Not supported UTF-8 text."))?;
+    Ok(preview_headers(
+        Response::new(serde_json::to_string(&serde_json::json!({"text":text}))?)
+            .with_header("Content-Type", "application/json; charset=utf-8"),
+    ))
 }
 /// Explicit request; GET/HEAD never enqueue work. Authorize the logical
 /// entry, not a user-supplied object ID or remote locator.
@@ -250,6 +385,30 @@ mod tests {
             assert_eq!(range(Some(value), 10), None);
         }
         assert_eq!(range(Some("bytes=0-"), 0), None);
+    }
+    #[test]
+    fn inline_preview_never_trusts_active_or_unknown_content() {
+        for mime in [
+            "text/html",
+            "image/svg+xml",
+            "application/javascript",
+            "application/zip",
+            "application/octet-stream",
+            "text/plain",
+        ] {
+            assert_eq!(inline_mime(mime, "signature", 10), None);
+        }
+        assert_eq!(inline_mime("image/png", "unknown", 10), None);
+        assert_eq!(inline_mime("image/png", "signature", MAX_DOCUMENT + 1), None);
+        assert_eq!(inline_mime("application/pdf", "signature", MAX_DOCUMENT + 1), None);
+        assert_eq!(
+            inline_mime("audio/mpeg", "signature", MAX_DOCUMENT + 1),
+            Some("audio/mpeg")
+        );
+        assert_eq!(
+            inline_mime("application/mp4", "signature", MAX_DOCUMENT + 1),
+            Some("video/mp4")
+        );
     }
     #[test]
     fn filenames_cannot_inject_headers() {

@@ -1,8 +1,14 @@
 //! Owner-scoped catalog. Directory mutations serialize on the owning user row
 //! so cycle checks, visibility checks and writes share one transaction.
+mod bulk;
+mod properties;
+mod purge;
 use crate::models::{Directory, DirectoryPolicy, File, FilePolicy, User};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+pub use bulk::{BulkAction, BulkItem, BulkResult, ItemKind, bulk_edit};
 use laravel::{db, prelude::*};
+pub use properties::{Metadata, Properties, bulk_metadata, properties, replace_metadata, set_favorite};
+pub use purge::{PurgeReport, pending as pending_deletions, purge};
 
 pub fn valid_name(name: &str) -> bool {
     !name.is_empty()
@@ -136,49 +142,88 @@ pub enum Edit<'a> {
 }
 pub async fn edit_directory(user: &User, id: i64, edit: Edit<'_>) -> laravel::Result<()> {
     let owner = owner(user)?;
-    db::transaction(async |_|{
+    db::transaction(async |_| {
         lock_owner(owner).await?;
-        let d=folder(user,id).await?;
-        require_visible(owner,d.parent_id).await?;
-        match edit{
-            Edit::Restore=>{
-                if d.deleted_at.is_none(){return Ok(());}
-                unique_name(owner,d.parent_id,&d.name,id).await?;
-                db::query!("UPDATE directories SET deleted_at=NULL,updated_at=clock_timestamp() WHERE id={id} AND user_id={owner}").update().await?;
+        edit_directory_locked(user, id, edit).await
+    })
+    .await
+}
+async fn edit_directory_locked(user: &User, id: i64, edit: Edit<'_>) -> laravel::Result<()> {
+    let owner = owner(user)?;
+    let d = folder(user, id).await?;
+    require_visible(owner, d.parent_id).await?;
+    match edit {
+        Edit::Restore => {
+            if d.deleted_at.is_none() {
+                return Ok(());
             }
-            Edit::Trash=>{
-                db::query!("UPDATE directories SET deleted_at=COALESCE(deleted_at,clock_timestamp()),updated_at=clock_timestamp() WHERE id={id} AND user_id={owner}").update().await?;
-            }
-            Edit::Rename(name)=>{
-                require_visible(owner,Some(id)).await?;validate_name(name)?;
-                unique_name(owner,d.parent_id,name,id).await?;
-                db::query!("UPDATE directories SET name={name},updated_at=clock_timestamp() WHERE id={id} AND user_id={owner}").update().await?;
-            }
-            Edit::Move(parent)=>{
-                require_visible(owner,Some(id)).await?;
-                placement(owner,parent,Some(id)).await?;
-                unique_name(owner,parent,&d.name,id).await?;
-                db::query!("UPDATE directories SET parent_id={parent},updated_at=clock_timestamp() WHERE id={id} AND user_id={owner}").update().await?;
-            }
+            unique_name(owner, d.parent_id, &d.name, id).await?;
+            db::query!(
+                "UPDATE directories SET deleted_at=NULL,updated_at=clock_timestamp() WHERE id={id} AND user_id={owner}"
+            )
+            .update()
+            .await?;
         }
-        Ok(())
-    }).await
+        Edit::Trash => {
+            db::query!("UPDATE directories SET deleted_at=COALESCE(deleted_at,clock_timestamp()),updated_at=clock_timestamp() WHERE id={id} AND user_id={owner}").update().await?;
+        }
+        Edit::Rename(name) => {
+            require_visible(owner, Some(id)).await?;
+            validate_name(name)?;
+            unique_name(owner, d.parent_id, name, id).await?;
+            db::query!(
+                "UPDATE directories SET name={name},updated_at=clock_timestamp() WHERE id={id} AND user_id={owner}"
+            )
+            .update()
+            .await?;
+        }
+        Edit::Move(parent) => {
+            require_visible(owner, Some(id)).await?;
+            placement(owner, parent, Some(id)).await?;
+            unique_name(owner, parent, &d.name, id).await?;
+            db::query!("UPDATE directories SET parent_id={parent},updated_at=clock_timestamp() WHERE id={id} AND user_id={owner}").update().await?;
+        }
+    }
+    Ok(())
 }
 pub async fn edit_file(user: &User, id: i64, edit: Edit<'_>) -> laravel::Result<()> {
     let owner = owner(user)?;
-    db::transaction(async |_|{
+    db::transaction(async |_| {
         lock_owner(owner).await?;
-        let f=file(user,id).await?;
-        require_visible(owner,f.directory_id).await?;
-        if f.deleted_at.is_some() && !matches!(edit,Edit::Restore|Edit::Trash){return Err(laravel::abort_with(404,"File unavailable."));}
-        match edit{
-            Edit::Rename(name)=>{validate_name(name)?;db::query!("UPDATE files SET name={name},updated_at=clock_timestamp() WHERE id={id} AND user_id={owner}").update().await?;}
-            Edit::Move(directory)=>{require_visible(owner,directory).await?;db::query!("UPDATE files SET directory_id={directory},updated_at=clock_timestamp() WHERE id={id} AND user_id={owner}").update().await?;}
-            Edit::Trash=>{db::query!("UPDATE files SET deleted_at=COALESCE(deleted_at,clock_timestamp()),updated_at=clock_timestamp() WHERE id={id} AND user_id={owner}").update().await?;}
-            Edit::Restore=>{db::query!("UPDATE files SET deleted_at=NULL,updated_at=clock_timestamp() WHERE id={id} AND user_id={owner}").update().await?;}
+        edit_file_locked(user, id, edit).await
+    })
+    .await
+}
+async fn edit_file_locked(user: &User, id: i64, edit: Edit<'_>) -> laravel::Result<()> {
+    let owner = owner(user)?;
+    let f = file(user, id).await?;
+    require_visible(owner, f.directory_id).await?;
+    if f.deleted_at.is_some() && !matches!(edit, Edit::Restore | Edit::Trash) {
+        return Err(laravel::abort_with(404, "File unavailable."));
+    }
+    match edit {
+        Edit::Rename(name) => {
+            validate_name(name)?;
+            db::query!("UPDATE files SET name={name},updated_at=clock_timestamp() WHERE id={id} AND user_id={owner}")
+                .update()
+                .await?;
         }
-        Ok(())
-    }).await
+        Edit::Move(directory) => {
+            require_visible(owner, directory).await?;
+            db::query!("UPDATE files SET directory_id={directory},updated_at=clock_timestamp() WHERE id={id} AND user_id={owner}").update().await?;
+        }
+        Edit::Trash => {
+            db::query!("UPDATE files SET deleted_at=COALESCE(deleted_at,clock_timestamp()),updated_at=clock_timestamp() WHERE id={id} AND user_id={owner}").update().await?;
+        }
+        Edit::Restore => {
+            db::query!(
+                "UPDATE files SET deleted_at=NULL,updated_at=clock_timestamp() WHERE id={id} AND user_id={owner}"
+            )
+            .update()
+            .await?;
+        }
+    }
+    Ok(())
 }
 
 /// A conservative signature hint, not a decoder or proof of safe active content.
@@ -191,6 +236,8 @@ pub enum ContentType {
     Pdf,
     Zip,
     Webp,
+    Avif,
+    Mp3,
     Ogg,
     Flac,
     Mp4,
@@ -212,6 +259,15 @@ impl ContentType {
             Self::Webp
         } else if prefix.starts_with(b"RIFF") && prefix.get(8..12) == Some(b"WAVE") {
             Self::Wav
+        } else if prefix.get(4..8) == Some(b"ftyp") && matches!(prefix.get(8..12), Some(b"avif" | b"avis")) {
+            Self::Avif
+        } else if prefix.starts_with(b"ID3")
+            && prefix.len() >= 10
+            && matches!(prefix[3], 2..=4)
+            && prefix[4] != 255
+            && prefix[6..10].iter().all(|n| *n < 128)
+        {
+            Self::Mp3
         } else if prefix.starts_with(b"OggS") {
             Self::Ogg
         } else if prefix.starts_with(b"fLaC") {
@@ -231,6 +287,8 @@ impl ContentType {
             Self::Pdf => "application/pdf",
             Self::Zip => "application/zip",
             Self::Webp => "image/webp",
+            Self::Avif => "image/avif",
+            Self::Mp3 => "audio/mpeg",
             Self::Ogg => "application/ogg",
             Self::Flac => "audio/flac",
             Self::Mp4 => "application/mp4",
@@ -266,24 +324,33 @@ pub(crate) async fn set_upload_directory(user: i64, id: i64, directory: Option<i
 
 pub async fn copy_file(user: &User, id: i64, directory: Option<i64>, name: Option<&str>) -> laravel::Result<i64> {
     let owner = owner(user)?;
-    db::transaction(async |_|{
+    db::transaction(async |_| {
         lock_owner(owner).await?;
-        let source=file(user,id).await?;
-        require_visible(owner,source.directory_id).await?;
-        if source.deleted_at.is_some(){return Err(laravel::abort_with(404,"File unavailable."));}
-        require_visible(owner,directory).await?;
-        let name=name.unwrap_or(&source.name);
-        validate_name(name)?;
-        let object=source.object_id;
-        let row=db::query!("INSERT INTO files(user_id,object_id,directory_id,name)
-            SELECT {owner},o.id,{directory},{name} FROM storage_objects o
+        copy_file_locked(user, id, directory, name).await
+    })
+    .await
+}
+async fn copy_file_locked(user: &User, id: i64, directory: Option<i64>, name: Option<&str>) -> laravel::Result<i64> {
+    let owner = owner(user)?;
+    let source = file(user, id).await?;
+    require_visible(owner, source.directory_id).await?;
+    if source.deleted_at.is_some() {
+        return Err(laravel::abort_with(404, "File unavailable."));
+    }
+    require_visible(owner, directory).await?;
+    let name = name.unwrap_or(&source.name);
+    validate_name(name)?;
+    let object = source.object_id;
+    let row=db::query!("INSERT INTO files(user_id,object_id,directory_id,name,custom_metadata)
+            SELECT {owner},o.id,{directory},{name},f.custom_metadata FROM storage_objects o
+            JOIN files f ON f.object_id=o.id AND f.user_id=o.user_id AND f.id={id}
             JOIN upload_transfers t ON t.id=o.id AND t.user_id=o.user_id
             JOIN telegram_upload_bindings b ON b.transfer_id=t.id AND b.user_id=t.user_id
             WHERE o.id={object} AND o.user_id={owner} AND t.state='completed'
             AND t.total_bytes=o.size_bytes AND t.verified_bytes=o.size_bytes AND t.verified_digest=o.sha256 AND t.source_digest=o.sha256 AND t.destination_verified_at=o.verified_at AND t.file_identifier IS NOT NULL
+            AND NOT EXISTS(SELECT 1 FROM storage_object_deletion_requests r WHERE r.object_id=o.id AND r.user_id=o.user_id)
             RETURNING id").insert_returning().await?.ok_or_else(||laravel::abort_with(404,"Verified object unavailable."))?;
-        row.try_get("id")
-    }).await
+    row.try_get("id")
 }
 
 /// Runs inside the verified-completion transaction, never from browser input.

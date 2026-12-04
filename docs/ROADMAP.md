@@ -67,7 +67,7 @@ Priority P0 for discovery documents; remaining documents accompany their relevan
 | --- | --- | --- |
 | 00 | Discovery, Planning and Architectural Validation | Planned |
 | 01 | Laravel Rust Application Foundation | Planned |
-| 02 | Authentication, Identity and Application Security | Planned |
+| 02 | Authentication, Identity and Application Security | In progress; local foundation validated |
 | 03 | Native Rust Telegram Engine | Planned |
 | 04 | Storage Provider Architecture | Planned |
 | 05 | Advanced Transfer Engine | Planned |
@@ -76,7 +76,7 @@ Priority P0 for discovery documents; remaining documents accompany their relevan
 | 08 | Recovery, Finalization and Destination Verification | Planned |
 | 09 | Proxy Monitoring and Network Diagnostics | Planned |
 | 10 | Core File Manager | Planned |
-| 11 | Transfer Manager UI | Planned |
+| 11 | Transfer Manager UI | In progress |
 | 12 | Tags, Smart Folders and Search | Planned |
 | 13 | Offline Storage and Browser Filesystem | Planned |
 | 14 | Client-Side Encryption and Protected Storage | Planned |
@@ -346,22 +346,22 @@ Implement full parity with the original identity system.
 
 **Task priority:** P0.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Partial · **Validation:** Local account tests passed; integrated gates open · **Release:** Not ready
 
 **Dependencies:** Phase 01 (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** Native registration/login/logout/reset/verification, account settings and password confirmation implemented; 14 isolated PostgreSQL tests passed, including native Google subject binding, verified-email and collision rejection. Remember persistence, live OAuth and explicit linking, MFA, passkeys, suspension, mail delivery and browser acceptance remain open. See [Stream B](parallel/STREAM-B.md).
 
-- [ ] **ROXI-02A.01** Registration.
-- [ ] **ROXI-02A.02** Login.
-- [ ] **ROXI-02A.03** Logout.
-- [ ] **ROXI-02A.04** Password reset.
+- [x] **ROXI-02A.01** Registration.
+- [x] **ROXI-02A.02** Login.
+- [x] **ROXI-02A.03** Logout.
+- [x] **ROXI-02A.04** Password reset.
 - [ ] **ROXI-02A.05** Remember-me behavior.
 - [ ] **ROXI-02A.06** Session management.
-- [ ] **ROXI-02A.07** Email verification.
-- [ ] **ROXI-02A.08** Password confirmation.
+- [x] **ROXI-02A.07** Email verification.
+- [x] **ROXI-02A.08** Password confirmation.
 - [ ] **ROXI-02A.09** Google social login.
 - [ ] **ROXI-02A.10** User profiles.
 - [ ] **ROXI-02A.11** Account settings.
@@ -373,13 +373,13 @@ Implement full parity with the original identity system.
 
 **Task priority:** P0.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Partial · **Validation:** Local account tests passed; integrated gates open · **Release:** Not ready
 
 **Dependencies:** Phase 01 (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** Native UserPolicy and additive administrator membership implemented; existing resource ownership boundaries audited; cross-account, administrator membership and privilege escalation tests passed; existing file-catalog and TUS regression suites passed (17 tests). Scoped administration and relationship/grant integration remain open. See [Stream B](parallel/STREAM-B.md).
 
 Use native Laravel Rust policies.
 
@@ -407,28 +407,28 @@ Do not introduce an external authorization framework or the Authority package.
 
 **Task priority:** P0.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Partial · **Validation:** Local account tests passed; integrated gates open · **Release:** Not ready
 
 **Dependencies:** Phase 01 (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** Native CSRF, session/CSRF rotation, throttling, password-confirmed revocation and five-minute step-up tested locally; fixed redirect targets and protocol 401 compatibility. Durable administrative auditing, production cookies and mail acceptance remain open. See [Stream B](parallel/STREAM-B.md).
 
-- [ ] **ROXI-02C.01** CSRF protection.
-- [ ] **ROXI-02C.02** Rate limiting.
-- [ ] **ROXI-02C.03** Session security.
+- [x] **ROXI-02C.01** CSRF protection.
+- [x] **ROXI-02C.02** Rate limiting.
+- [x] **ROXI-02C.03** Session security.
 - [ ] **ROXI-02C.04** Secure cookies.
-- [ ] **ROXI-02C.05** Session revocation.
-- [ ] **ROXI-02C.06** Sensitive-operation password confirmation.
-- [ ] **ROXI-02C.07** Secure redirects.
-- [ ] **ROXI-02C.08** Input validation.
+- [x] **ROXI-02C.05** Session revocation.
+- [x] **ROXI-02C.06** Sensitive-operation password confirmation.
+- [x] **ROXI-02C.07** Secure redirects.
+- [x] **ROXI-02C.08** Input validation.
 - [ ] **ROXI-02C.09** Administrative audit logging.
 - [ ] **ROXI-02C.10** Secure SMTP configuration and verification where supported.
 
 ### Phase acceptance gate
 
-**Validation:** Not run.
+**Validation:** Partial — 14 local account/security tests and 17 file-catalog/TUS regression tests passed; all phase gates remain open.
 
 - [ ] **ROXI-02-GATE.01** Authentication flow passes browser tests.
 - [ ] **ROXI-02-GATE.02** Cross-user resource access is denied.
@@ -751,7 +751,7 @@ For example:
 - [ ] **ROXI-04B.05** Server-side copy.
 - [ ] **ROXI-04B.06** Native folders.
 - [ ] **ROXI-04B.07** Native metadata.
-- [ ] **ROXI-04B.08** Remote deletion.
+- [x] **ROXI-04B.08** Remote deletion (explicit exact-message Telegram adapter, token-fenced intent/absence reconciliation and local simulator tests; live provider QA remains open).
 - [ ] **ROXI-04B.09** Maximum object size.
 - [ ] **ROXI-04B.10** Integrity verification.
 
@@ -1572,13 +1572,13 @@ Preserve and improve the original multi-layer proxy diagnostics.
 
 **Task priority:** P0/P1.
 
-**Implementation:** Partial — owner-scoped encrypted registry, assigned forwarding route, local operator commands and bounded DC2/MTProto diagnostics · **Validation:** Local library and isolated PostgreSQL tests passed · **Release:** Not ready
+**Implementation:** Operator CLI candidate — all 18 implementation checklist items covered; fixed extended HTTPS/DNS/DoH and host network observations added · **Validation:** Local parser, SOCKS5 failure and isolated PostgreSQL tests passed; positive TLS/live QA pending · **Release:** Not ready
 
 **Dependencies:** ROXI-03D–03E; Phase 05 (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** 2026-12-04: see docs/PROXY-MANAGEMENT.md. 50 library + 5 database + 4 proxy-registry tests passed on Laravel Rust 0.1.6; strict Clippy both builds. New additive migration verified in isolated databases and applied to the development database; no live probe or scheduler deployment. Probe evidence and scheduling foundation also advances ROXI-09B. Fixed DC2 only, local proxy-host DNS only; API/HTTPS/DoH/gateway/retransmission, browser UI, other DCs and live verification pending. Existing transfer-specific gates remain open.
+**Evidence / limitations / commits:** 2026-12-04: see docs/PROXY-MANAGEMENT.md. 50 library + 5 database + 4 proxy-registry tests passed on Laravel Rust 0.1.6; strict Clippy both builds. New additive migration verified in isolated databases and applied to the development database; no live probe or scheduler deployment. Probe evidence and scheduling foundation also advances ROXI-09B. Fixed DC2 only. Extended increment: 53 library + 5 database + 5 registry tests passed. Additive extended evidence schema; fixed SOCKS5h TLS HEAD destinations, local destination DNS, bounded DoH response validation, kernel gateway ping and namespace TCP counter deltas. Explicit --extended mode; scheduled probes stay lightweight. Positive local TLS fixture execution blocked; live HTTPS/DoH/ICMP, authenticated Telegram API, administrative browser UI, other DCs and existing transfer-specific release gates remain open.
 
 Implement:
 
@@ -1597,36 +1597,36 @@ Support diagnostic layers where relevant:
 - [x] **ROXI-09A.10** SOCKS5 handshake.
 - [x] **ROXI-09A.11** Telegram DC connectivity (fixed DC2 SOCKS CONNECT; live validation pending).
 - [x] **ROXI-09A.12** MTProto protocol-level response (unauthenticated nonce-validated resPQ; local fixture).
-- [ ] **ROXI-09A.13** Telegram API connectivity.
-- [ ] **ROXI-09A.14** Fixed external HTTPS destinations.
-- [ ] **ROXI-09A.15** DNS resolution (proxy-host local resolution implemented; destination DNS pending).
-- [ ] **ROXI-09A.16** DNS-over-HTTPS where appropriate.
-- [ ] **ROXI-09A.17** Local gateway availability.
-- [ ] **ROXI-09A.18** TCP retransmission diagnostics where available.
+- [x] **ROXI-09A.13** Telegram API connectivity (unauthenticated Bot API HTTPS reachability; authenticated RPC/live QA pending).
+- [x] **ROXI-09A.14** Fixed external HTTPS destinations (strict TLS/no redirect candidate; positive TLS/live QA pending).
+- [x] **ROXI-09A.15** DNS resolution (proxy-host and explicit local destination lookup; live QA pending).
+- [x] **ROXI-09A.16** DNS-over-HTTPS (fixed A query; local parser validation; live QA pending).
+- [x] **ROXI-09A.17** Local gateway availability (kernel IPv4 route and bounded ICMP candidate; live QA pending).
+- [x] **ROXI-09A.18** TCP retransmission diagnostics where available (host namespace deltas, not proxy-path attribution).
 
 ### ROXI-09B — Probe evidence and scheduling
 
 **Task priority:** P0/P1.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Durable run admission, recovery, grouped evidence and observed availability · **Validation:** Local PostgreSQL/loopback tests passed · **Release:** Not ready
 
 **Dependencies:** ROXI-03D–03E; Phase 05 (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** 2026-12-04: docs/PROBE-EVIDENCE.md. PostgreSQL admission gate (max two global admitted runs, one per route), 60s execution deadline, 90s claim, 5m cooldown, 300 complete terminal groups, current-revision observed reachability in retained 24h window. New run history and availability CLI. Interrupted/configuration/superseded evidence is unknown, not downtime. 53 library + 5 database + 10 proxy registry tests passed; strict Clippy both builds. Local cancellation and two concurrent loopback runs tested; no actual process-kill, multi-host, live network, scheduler deployment or full post-upgrade regression. ROXI-09A positive TLS/live/API/UI gates remain open.
 
 Use native Laravel Ticks, Scheduler, Queues, Cache, and Events where appropriate.
 
 Record:
 
-- [ ] **ROXI-09B.01** Probe timestamps.
-- [ ] **ROXI-09B.02** Duration.
-- [ ] **ROXI-09B.03** Result.
-- [ ] **ROXI-09B.04** Failure classification.
-- [ ] **ROXI-09B.05** Destination.
-- [ ] **ROXI-09B.06** Route identity.
-- [ ] **ROXI-09B.07** Recent availability history.
+- [x] **ROXI-09B.01** Probe timestamps.
+- [x] **ROXI-09B.02** Duration.
+- [x] **ROXI-09B.03** Result.
+- [x] **ROXI-09B.04** Failure classification.
+- [x] **ROXI-09B.05** Destination.
+- [x] **ROXI-09B.06** Route identity.
+- [x] **ROXI-09B.07** Recent availability history.
 
 Do not expose proxy passwords, account authorization keys, or sensitive routing credentials.
 
@@ -1644,7 +1644,7 @@ Implement complete feature parity with the original file manager.
 
 **Task priority:** P0/P1.
 
-**Implementation:** PostgreSQL catalog, native models/policies, atomic materialization and owner-scoped folder/file metadata APIs · **Validation:** Five catalog tests, two TCP simulator integration tests and five database tests passed · **Release:** Not ready
+**Implementation:** PostgreSQL catalog, owner-scoped metadata/bulk/purge APIs and interactive React/Inertia file manager · **Validation:** Prior local backend tests; frontend unit/type/lint/build and loopback Chromium smoke passed · **Release:** Not ready
 
 **Dependencies:** Phases 02, 04–08 (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
@@ -1654,23 +1654,23 @@ Implement complete feature parity with the original file manager.
 
 - [x] **ROXI-10A.01** Virtual nested folders (64-level bounded hierarchy; application cycle guard).
 - [x] **ROXI-10A.02** Folder creation (owner-scoped POST and active sibling uniqueness).
-- [x] **ROXI-10A.03** File listing (durable catalog and per-folder cursor API; React UI pending).
+- [x] **ROXI-10A.03** File listing (durable catalog and per-folder cursor API; React list and browser fixture validated).
 - [ ] **ROXI-10A.04** File upload (owner-scoped folder target and local HTTP-to-provider test passed; actual browser upload pending).
 - [ ] **ROXI-10A.05** File download (verified remote cache and HTTP GET/HEAD/ranges passed with simulator; live Grammers and browser validation pending).
 - [x] **ROXI-10A.06** Rename (file/folder metadata only).
 - [x] **ROXI-10A.07** Move (file/folder metadata; owner/cycle/depth checks).
-- [x] **ROXI-10A.08** Copy (same-owner file copy references immutable object; directory copy/bulk pending).
-- [ ] **ROXI-10A.09** Bulk operations.
-- [x] **ROXI-10A.10** Trash (per-parent metadata soft delete; global browser pending).
+- [x] **ROXI-10A.08** Copy (same-owner file copy references immutable object; bounded recursive directory copy via bulk API).
+- [x] **ROXI-10A.09** Bulk operations (atomic owner-scoped Move/Copy/Trash/Restore API; bounded recursive directory copy; multi-selection UI and folder picker connected).
+- [x] **ROXI-10A.10** Trash (per-parent metadata soft delete and browser controls; global trash pending).
 - [x] **ROXI-10A.11** Restore (including subtree and name-conflict checks).
-- [ ] **ROXI-10A.12** Permanent deletion.
-- [x] **ROXI-10A.13** Breadcrumbs (bounded API; React rendering pending).
-- [ ] **ROXI-10A.14** Folder navigation (React/Inertia page, API and type/build checks; visual browser validation pending).
-- [ ] **ROXI-10A.15** File selection.
-- [ ] **ROXI-10A.16** Multi-selection.
-- [ ] **ROXI-10A.17** Context menus.
-- [ ] **ROXI-10A.18** Drag and drop.
-- [ ] **ROXI-10A.19** Keyboard shortcuts.
+- [x] **ROXI-10A.12** Permanent deletion (atomic catalog purge, last-reference fence, explicit Telegram deletion/absence settlement and local cache/spool reclamation tested; typed browser confirmation and read-only receipt view implemented; live QA and automatic destructive worker policy remain open).
+- [x] **ROXI-10A.13** Breadcrumbs (bounded API and React breadcrumb navigation).
+- [x] **ROXI-10A.14** Folder navigation (React/Inertia breadcrumbs, parent and folder links; local Chromium fixture passed).
+- [x] **ROXI-10A.15** File selection (typed IDs, row/checkbox selection).
+- [x] **ROXI-10A.16** Multi-selection (Ctrl/Command, Shift range, loaded-only cap 100 and bulk toolbar).
+- [x] **ROXI-10A.17** Context menus (right-click, action button, keyboard invocation).
+- [x] **ROXI-10A.18** Drag and drop (internal catalog move to folder/breadcrumb with confirmation; external upload pending).
+- [x] **ROXI-10A.19** Keyboard shortcuts (selection, navigation, rename, trash and confirmed purge; browser fixture tested).
 
 2026-12-04: initial owner-scoped GET /files/verified projection of committed verified Telegram transfers. Fixed limit 50 and descending ID cursor use existing (user_id,state,id) index; decimal strings avoid JS precision loss; no remote locator/session identifiers in response, no-store, safe display-only filenames. Real HTTP-to-simulator test proves invisibility before completion, visibility after SHA-256 verification, guest/other-owner isolation and cursor behavior. Dedicated catalog tables, virtual folders, metadata editing, UI and download are not yet implemented. See docs/FILE-CATALOG.md.
 
@@ -1680,11 +1680,19 @@ Implement complete feature parity with the original file manager.
 
 2026-12-04: file manager Prepare download and durable status polling, shared verified remote cache across Copy entries. Download after spool cleanup proven using local TCP simulator; see docs/REMOTE-DOWNLOAD.md.
 
+2026-12-04: atomic POST /files/bulk for mixed files and folders; 100 selected roots, 256 created entries per recursive copy, no overwrite, owner/policy checks and rollback under existing owner lock. Ten catalog tests and one targeted local simulator test passed; immutable-object copies did not republish. See docs/BULK-OPERATIONS.md. Multi-selection/toolbar/browser QA, concurrent upload snapshot semantics, idempotency and high-contention performance remain open. No schema change.
+
+2026-12-04: bounded permanent catalog purge POST /files/purge, explicit confirmation, owner/reference fences and pending-provider-deletion listing. Last-reference intent is atomic, includes trashed references, prevents new reference/read/cache admission, protects unsettled upload targets, and preserves remote content and transfer receipts. 27 local tests passed; see docs/PERMANENT-DELETION.md. No live deletion or quota reclamation claimed. Provider settlement and local physical reclamation remain open; ROXI-10A.12 and ROXI-04B.08 stay unchecked.
+
+2026-12-04: explicit telegram:settle-deletion worker (dispatch or read-only reconciliation), frozen locator, 180s claim, 30s RPC deadlines, one application dispatch, exact message absence required, no destructive retry, stable spool reader exclusion, verified-only reclamation and audit tombstone. 54 library + 5 database + 12 catalog + 6 targeted simulator tests passed (77). See docs/PERMANENT-DELETION.md. No live destructive test, process-kill/multi-host evidence, account-wide deletion pacing, automatic destructive scheduler, browser UI or full regression; release remains not ready.
+
+2026-12-04: interactive File Manager, typed-ID bounded selection, mixed bulk toolbar, folder picker, context menus, internal drag/drop confirmation, keyboard shortcuts, English/Persian RTL and read-only deletion receipts. Seven frontend tests, application/test typecheck, targeted lint (0 warnings/errors), production build and Chromium production-asset mock API smoke passed. See docs/FILE-MANAGER-INTERACTION.md. No Rust/schema change; real authenticated E2E, physical gesture/cross-browser/visual QA, external file drop/TUS upload, global trash and live remote download remain open. No commit.
+
 ### ROXI-10B — Metadata
 
 **Task priority:** P0/P1.
 
-**Implementation:** Verified storage metadata and catalog projection · **Validation:** Local simulator, native model and HTTP tests passed · **Release:** Not ready
+**Implementation:** Verified metadata projection, owner-scoped custom JSONB metadata with revision and Properties UI · **Validation:** Local PostgreSQL/simulator and Chromium fixture passed · **Release:** Not ready
 
 **Dependencies:** Phases 02, 04–08 (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
@@ -1698,34 +1706,36 @@ Implement complete feature parity with the original file manager.
 - [x] **ROXI-10B.04** Extension (bounded suffix from display name, independent of MIME).
 - [x] **ROXI-10B.05** Timestamps (file creation/update and content verification).
 - [x] **ROXI-10B.06** Storage provider (Telegram projection).
-- [ ] **ROXI-10B.07** Storage connection.
+- [x] **ROXI-10B.07** Storage connection (redacted registry ID, kind and state; not live health).
 - [x] **ROXI-10B.08** Content checksum (verified immutable SHA-256).
-- [ ] **ROXI-10B.09** Encryption status.
-- [ ] **ROXI-10B.10** Custom metadata.
-- [ ] **ROXI-10B.11** File properties.
+- [x] **ROXI-10B.09** Encryption status (not_managed for current pipeline; Phase 14 encryption implementation remains open).
+- [x] **ROXI-10B.10** Custom metadata (bounded per-entry JSONB map, revision-fenced replacement, independent copy snapshot).
+- [x] **ROXI-10B.11** File properties (owner-scoped API and English/Persian React dialog; mock API browser smoke).
 
 2026-12-04: immutable storage object plus independent file metadata, content-signature MIME verified after remote SHA-256, extension, size, timestamps and Telegram provider. Old six objects retain existing catalog name and unknown MIME. Storage connection UI, encryption state, custom metadata and full properties remain pending. See docs/FILE-CATALOG.md.
+
+2026-12-04: GET properties, PATCH revision-fenced bounded metadata, redacted storage connection state, explicit not_managed encryption status, independent metadata snapshots on copies, EN/FA properties dialog. 18 backend tests, seven frontend tests, strict Clippy both builds, typecheck/lint/build and extended Chromium fixture passed. See docs/FILE-PROPERTIES.md. Phase 14 encryption, live authenticated E2E and full regression remain open. No commit.
 
 ### ROXI-10C — Preview
 
 **Task priority:** P0/P1.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Verified inline media, bounded text, dedicated PDF.js canvas and DOCX/ODT text previews · **Validation:** Local backend and Chromium fixture passed · **Release:** Not ready
 
 **Dependencies:** Phases 02, 04–08 (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** 2026-12-04: docs/FILE-PREVIEW.md; 76 backend + 7 frontend tests, strict Clippy both builds, typecheck/lint/build and loopback Chromium PNG/WAV/MP4/text and PDF sandbox-element checks passed. Stream A: actual PDF rendering/navigation/zoom and inert DOCX/ODT fixtures passed; see docs/parallel/STREAM-A.md. Other document formats, authenticated E2E and full security/regression remain open. PDF.js pinned; no commit.
 
 Support existing preview capabilities for:
 
-- [ ] **ROXI-10C.01** Images.
-- [ ] **ROXI-10C.02** Audio.
-- [ ] **ROXI-10C.03** Video.
-- [ ] **ROXI-10C.04** PDF.
-- [ ] **ROXI-10C.05** Text.
-- [ ] **ROXI-10C.06** Supported document formats.
+- [x] **ROXI-10C.01** Images (signature JPEG/PNG/GIF/WebP/AVIF, bounded size; Chromium PNG fixture decoded).
+- [x] **ROXI-10C.02** Audio (ID3 MP3, FLAC/WAV/Ogg native controls; WAV fixture loaded).
+- [x] **ROXI-10C.03** Video (MP4 Range streaming, native controls; synthetic MP4 metadata loaded).
+- [x] **ROXI-10C.04** PDF (bounded dedicated-worker canvas viewer; two-page Chromium rendering/navigation/zoom passed; release audit pending).
+- [x] **ROXI-10C.05** Text (bounded UTF-8 JSON, inert React rendering; HTML/script-shaped text tested).
+- [ ] **ROXI-10C.06** Supported document formats (bounded DOCX/ODT text implemented and fixture-tested; other Office formats and richer rendering pending).
 
 Implement safe HTTP response headers and MIME handling.
 
@@ -1735,24 +1745,24 @@ Prevent unsafe active content from executing in the application's trusted origin
 
 **Task priority:** P0/P1.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Partial local candidate · **Validation:** Local browser, isolated PostgreSQL/simulator and two-connection race passed · **Release:** Not ready
 
 **Dependencies:** Phases 02, 04–08 (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** Stream A audit and implementation: docs/parallel/STREAM-A.md; no commit; dependency gates and release regression pending.
 
 Ensure operations preserve:
 
-- [ ] **ROXI-10D.01** Ownership.
-- [ ] **ROXI-10D.02** Authorization.
-- [ ] **ROXI-10D.03** Folder hierarchy.
-- [ ] **ROXI-10D.04** Storage identity.
+- [x] **ROXI-10D.01** Ownership (owner isolation and immutable owner constraints tested).
+- [x] **ROXI-10D.02** Authorization (guest/foreign/hidden/trashed checks tested; sharing/encryption gates remain).
+- [x] **ROXI-10D.03** Folder hierarchy (bounded depth, cycle prevention, opposing concurrent moves and rollback tested).
+- [x] **ROXI-10D.04** Storage identity (immutable DB guards, shared-reference copy and deletion receipt regression passed).
 - [ ] **ROXI-10D.05** Encryption restrictions.
 - [ ] **ROXI-10D.06** Sharing restrictions.
-- [ ] **ROXI-10D.07** Metadata consistency.
-- [ ] **ROXI-10D.08** Quota accounting.
+- [x] **ROXI-10D.07** Metadata consistency (independent snapshots, revision fences, atomic bulk changes and concurrent write test passed).
+- [ ] **ROXI-10D.08** Quota accounting (physical reservation/settlement retained; remote/logical quota integration pending).
 
 Use transactions and workflows where appropriate.
 
@@ -1760,24 +1770,26 @@ Use transactions and workflows where appropriate.
 
 **Task priority:** P0/P1.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Partial local candidate · **Validation:** Local browser, isolated PostgreSQL/simulator and two-connection race passed · **Release:** Not ready
 
 **Dependencies:** Phases 02, 04–08 (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** Stream A audit and implementation: docs/parallel/STREAM-A.md; no commit; dependency gates and release regression pending.
+
+Implemented additionally: recent additions, dedicated bounded description and basic comma-separated labels on revision-fenced custom metadata; normalized taxonomy and exact-tag queries belong to Phase 12. See Stream A evidence.
 
 Implement or retain roadmap coverage for:
 
-- [ ] **ROXI-10E.01** File versioning.
-- [ ] **ROXI-10E.02** Duplicate detection.
-- [ ] **ROXI-10E.03** Favorites.
-- [ ] **ROXI-10E.04** Stars.
-- [ ] **ROXI-10E.05** Pins.
-- [ ] **ROXI-10E.06** Bulk metadata updates.
-- [ ] **ROXI-10E.07** Storage reconciliation.
-- [ ] **ROXI-10E.08** File recovery.
+- [ ] **ROXI-10E.01** File versioning (immutable reference/quota contract documented; implementation pending).
+- [x] **ROXI-10E.02** Duplicate detection (visible owner-scoped verified SHA-256 + size, including logical copies; no deduplication).
+- [x] **ROXI-10E.03** Favorites (owner-scoped marker and global view; browser and simulator passed).
+- [x] **ROXI-10E.04** Stars (same personal marker as favorites; browser and simulator passed).
+- [ ] **ROXI-10E.05** Pins (legacy offline/OPFS semantics; offline subsystem dependency).
+- [x] **ROXI-10E.06** Bulk metadata updates (bounded revision-fenced set/remove, atomic rollback, browser and PostgreSQL passed).
+- [ ] **ROXI-10E.07** Storage reconciliation (provider deletion receipts and spool recovery retained; full catalog/provider audit pending).
+- [ ] **ROXI-10E.08** File recovery (trash restore tested; lost-source/disaster recovery pending).
 
 ---
 
@@ -1793,27 +1805,27 @@ Preserve all completed and planned FILE-10E functionality.
 
 **Task priority:** P0/P1.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Partial candidate · **Validation:** Targeted tests passed; release gates pending · **Release:** Not ready
 
 **Dependencies:** Phases 05–08; ROXI-01D (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** [Stream D candidate and test evidence](parallel/STREAM-D.md). Uncommitted shared-checkout work; remaining validation and limitations documented there.
 
-- [ ] **ROXI-11A.01** Compact interface.
-- [ ] **ROXI-11A.02** Collapsible panel.
-- [ ] **ROXI-11A.03** Responsive layout.
-- [ ] **ROXI-11A.04** Desktop and mobile support.
+- [x] **ROXI-11A.01** Compact interface.
+- [x] **ROXI-11A.02** Collapsible panel.
+- [x] **ROXI-11A.03** Responsive layout.
+- [x] **ROXI-11A.04** Desktop and mobile support.
 - [ ] **ROXI-11A.05** Light and dark themes.
-- [ ] **ROXI-11A.06** Persian and English.
-- [ ] **ROXI-11A.07** RTL and LTR.
+- [x] **ROXI-11A.06** Persian and English.
+- [x] **ROXI-11A.07** RTL and LTR.
 
 Separate:
 
-- [ ] **ROXI-11A.08** Active transfers.
-- [ ] **ROXI-11A.09** Queued transfers.
-- [ ] **ROXI-11A.10** Completed transfers.
+- [x] **ROXI-11A.08** Active transfers.
+- [x] **ROXI-11A.09** Queued transfers.
+- [x] **ROXI-11A.10** Completed transfers.
 - [ ] **ROXI-11A.11** Failed transfers.
 - [ ] **ROXI-11A.12** Cancelled transfers.
 
@@ -1821,51 +1833,51 @@ Separate:
 
 **Task priority:** P0/P1.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Partial candidate · **Validation:** Targeted tests passed; release gates pending · **Release:** Not ready
 
 **Dependencies:** Phases 05–08; ROXI-01D (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** [Stream D candidate and test evidence](parallel/STREAM-D.md). Uncommitted shared-checkout work; remaining validation and limitations documented there.
 
 Display independently:
 
-- [ ] **ROXI-11B.01** Browser upload progress.
-- [ ] **ROXI-11B.02** Telegram upload progress.
+- [x] **ROXI-11B.01** Browser upload progress.
+- [x] **ROXI-11B.02** Telegram upload progress.
 - [ ] **ROXI-11B.03** Browser upload speed.
 - [ ] **ROXI-11B.04** Telegram upload speed.
-- [ ] **ROXI-11B.05** Confirmed bytes.
-- [ ] **ROXI-11B.06** Backlog size.
+- [x] **ROXI-11B.05** Confirmed bytes.
+- [x] **ROXI-11B.06** Backlog size.
 - [ ] **ROXI-11B.07** ETA.
 - [ ] **ROXI-11B.08** Retry countdown.
 - [ ] **ROXI-11B.09** Active part count.
-- [ ] **ROXI-11B.10** Configured concurrency.
+- [x] **ROXI-11B.10** Configured concurrency.
 - [ ] **ROXI-11B.11** Effective concurrency.
-- [ ] **ROXI-11B.12** Transfer state.
-- [ ] **ROXI-11B.13** Verification state.
+- [x] **ROXI-11B.12** Transfer state.
+- [x] **ROXI-11B.13** Verification state.
 
 ### ROXI-11C — Transfer controls
 
 **Task priority:** P0/P1.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Partial candidate · **Validation:** Targeted tests passed; release gates pending · **Release:** Not ready
 
 **Dependencies:** Phases 05–08; ROXI-01D (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** [Stream D candidate and test evidence](parallel/STREAM-D.md). Uncommitted shared-checkout work; remaining validation and limitations documented there.
 
 Support:
 
-- [ ] **ROXI-11C.01** Pause.
-- [ ] **ROXI-11C.02** Resume.
-- [ ] **ROXI-11C.03** Cancel.
+- [x] **ROXI-11C.01** Pause.
+- [x] **ROXI-11C.02** Resume.
+- [x] **ROXI-11C.03** Cancel.
 - [ ] **ROXI-11C.04** Retry.
-- [ ] **ROXI-11C.05** Queue management.
-- [ ] **ROXI-11C.06** Safe cancellation outcomes.
-- [ ] **ROXI-11C.07** Manual recovery.
+- [x] **ROXI-11C.05** Queue management.
+- [x] **ROXI-11C.06** Safe cancellation outcomes.
+- [x] **ROXI-11C.07** Manual recovery.
 - [ ] **ROXI-11C.08** Transfer details.
 - [ ] **ROXI-11C.09** Completed transfer history.
 
@@ -1877,13 +1889,13 @@ Expose only actions that the backend can safely perform.
 
 **Task priority:** P0/P1.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Partial candidate · **Validation:** Targeted tests passed; release gates pending · **Release:** Not ready
 
 **Dependencies:** Phases 05–08; ROXI-01D (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** [Stream D candidate and test evidence](parallel/STREAM-D.md). Uncommitted shared-checkout work; remaining validation and limitations documented there.
 
 Use native Laravel broadcasting and Reverb when suitable.
 
@@ -1903,13 +1915,13 @@ Use authenticated snapshots to recover after disconnect.
 
 **Task priority:** P0/P1.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Partial candidate · **Validation:** Targeted tests passed; release gates pending · **Release:** Not ready
 
 **Dependencies:** Phases 05–08; ROXI-01D (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** [Stream D candidate and test evidence](parallel/STREAM-D.md). Uncommitted shared-checkout work; remaining validation and limitations documented there.
 
 - [ ] **ROXI-11E.01** Completion notifications.
 - [ ] **ROXI-11E.02** Failure notifications.
@@ -1955,46 +1967,46 @@ Preserve existing advanced organization features.
 
 **Task priority:** P1.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** In progress (candidate) · **Validation:** Targeted private PostgreSQL / TypeScript passed; browser and release gates pending · **Release:** Not ready
 
 **Dependencies:** Phase 10; ROXI-17D (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** [Stream C evidence and contracts](parallel/STREAM-C.md). PostgreSQL-native owner-scoped candidate; isolated integration and query plans recorded. No shared DB migration or commit; tags, browser and release review pending.
 
-- [ ] **ROXI-12B.01** Saved conditions.
-- [ ] **ROXI-12B.02** Dynamic folder contents.
+- [x] **ROXI-12B.01** Saved conditions.
+- [x] **ROXI-12B.02** Dynamic folder contents.
 - [ ] **ROXI-12B.03** Advanced query builder.
-- [ ] **ROXI-12B.04** Reusable saved searches.
-- [ ] **ROXI-12B.05** Nested conditions.
-- [ ] **ROXI-12B.06** Metadata filters.
+- [x] **ROXI-12B.04** Reusable saved searches.
+- [x] **ROXI-12B.05** Nested conditions.
+- [x] **ROXI-12B.06** Metadata filters.
 - [ ] **ROXI-12B.07** Tag filters.
-- [ ] **ROXI-12B.08** Date filters.
-- [ ] **ROXI-12B.09** File size filters.
-- [ ] **ROXI-12B.10** Storage filters.
+- [x] **ROXI-12B.08** Date filters.
+- [x] **ROXI-12B.09** File size filters.
+- [x] **ROXI-12B.10** Storage filters.
 
 ### ROXI-12C — Search
 
 **Task priority:** P1.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** In progress (candidate) · **Validation:** Targeted private PostgreSQL / TypeScript passed; browser and release gates pending · **Release:** Not ready
 
 **Dependencies:** Phase 10; ROXI-17D (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** [Stream C evidence and contracts](parallel/STREAM-C.md). PostgreSQL-native owner-scoped candidate; isolated integration and query plans recorded. No shared DB migration or commit; tags, browser and release review pending.
 
 Prefer native Laravel Search where appropriate.
 
 Use PostgreSQL capabilities for:
 
-- [ ] **ROXI-12C.01** Filename search.
-- [ ] **ROXI-12C.02** Fuzzy search.
-- [ ] **ROXI-12C.03** Trigram indexing.
-- [ ] **ROXI-12C.04** Full-text search.
-- [ ] **ROXI-12C.05** Metadata filtering.
+- [x] **ROXI-12C.01** Filename search.
+- [x] **ROXI-12C.02** Fuzzy search.
+- [x] **ROXI-12C.03** Trigram indexing.
+- [x] **ROXI-12C.04** Full-text search.
+- [x] **ROXI-12C.05** Metadata filtering.
 - [ ] **ROXI-12C.06** Tag queries.
 - [ ] **ROXI-12C.07** Music search.
 
@@ -2097,22 +2109,22 @@ Support:
 
 **Task priority:** P1.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Partial candidate · **Validation:** Targeted tests passed; release gates pending · **Release:** Not ready
 
 **Dependencies:** Phases 06, 10; ROXI-01D (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** [Stream D candidate and test evidence](parallel/STREAM-D.md). Uncommitted shared-checkout work; remaining validation and limitations documented there.
 
 Preserve:
 
-- [ ] **ROXI-13D.01** Exact-source recovery.
+- [x] **ROXI-13D.01** Exact-source recovery.
 - [ ] **ROXI-13D.02** OPFS staging.
 - [ ] **ROXI-13D.03** IndexedDB recovery metadata.
 - [ ] **ROXI-13D.04** Account-scoped namespaces.
 - [ ] **ROXI-13D.05** Installation-scoped namespaces.
-- [ ] **ROXI-13D.06** Web Locks.
+- [x] **ROXI-13D.06** Web Locks.
 - [ ] **ROXI-13D.07** Multi-tab coordination.
 - [ ] **ROXI-13D.08** Cancellable checksum workers.
 - [ ] **ROXI-13D.09** In-place OPFS adoption.

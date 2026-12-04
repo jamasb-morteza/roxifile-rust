@@ -215,7 +215,7 @@ pub async fn next_download(user_id: i64, session_id: i64, dc_id: i32) -> laravel
         WHERE b.user_id={user_id} AND b.session_id={session_id} AND b.dc_id={dc_id}
         AND s.state='authorized' AND s.kind='personal' AND s.verified_home_dc=b.dc_id
         AND t.state='completed' AND t.spool_state='cleaned'
-        AND NOT c.removal_requested AND (c.state='queued' OR (c.state='retry_waiting' AND c.retry_at<=clock_timestamp()))
+        AND NOT c.removal_requested AND NOT EXISTS(SELECT 1 FROM storage_object_deletion_requests r WHERE r.object_id=c.object_id AND r.user_id=c.user_id) AND (c.state='queued' OR (c.state='retry_waiting' AND c.retry_at<=clock_timestamp()))
         AND NOT EXISTS(SELECT 1 FROM telegram_upload_bindings r JOIN upload_transfers x ON x.id=r.transfer_id WHERE r.session_id=b.session_id AND ((x.state='retry_waiting' AND x.retry_class='rate_limited' AND x.retry_at>clock_timestamp()) OR (x.state='paused' AND x.provider_upload_id IS NOT NULL) OR x.state IN ('publishing','verifying','needs_review') OR (x.state IN ('transferring','ready_to_publish') AND x.lease_owner IS NOT NULL AND x.lease_expires_at<=clock_timestamp())))
         AND NOT EXISTS(SELECT 1 FROM download_cache d JOIN telegram_upload_bindings r ON r.transfer_id=d.object_id WHERE r.session_id=b.session_id AND d.state='retry_waiting' AND d.retry_at>clock_timestamp())
         ORDER BY c.updated_at,c.object_id LIMIT 1").select_one().await?;

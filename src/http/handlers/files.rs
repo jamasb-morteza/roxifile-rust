@@ -22,6 +22,8 @@ struct VerifiedFile {
     provider: &'static str,
     directory_id: Option<String>,
     trashed: bool,
+    favorite: bool,
+    metadata_revision: String,
 }
 #[derive(Serialize)]
 struct Folder {
@@ -41,6 +43,7 @@ pub struct Cursor {
     before: Option<String>,
     directory: Option<String>,
     trash: Option<String>,
+    collection: Option<String>,
 }
 fn positive(value: &str) -> laravel::Result<i64> {
     value
@@ -50,6 +53,13 @@ fn positive(value: &str) -> laravel::Result<i64> {
         .ok_or_else(|| laravel::abort_with(400, "Invalid catalog identifier."))
 }
 impl Cursor {
+    fn collection(&self) -> laravel::Result<Option<&str>> {
+        match self.collection.as_deref() {
+            None => Ok(None),
+            Some("favorites" | "recent" | "duplicates") => Ok(self.collection.as_deref()),
+            _ => Err(laravel::abort_with(400, "Invalid catalog collection.")),
+        }
+    }
     fn values(&self) -> laravel::Result<(i64, Option<i64>, bool)> {
         let before = self.before.as_deref().map(positive).transpose()?.unwrap_or(i64::MAX);
         let directory = self.directory.as_deref().map(positive).transpose()?;
@@ -58,6 +68,10 @@ impl Cursor {
             Some("1") => true,
             _ => return Err(laravel::abort_with(400, "Invalid trash filter.")),
         };
+        self.collection()?;
+        if self.collection.is_some() && (directory.is_some() || trash) {
+            return Err(laravel::abort_with(400, "Invalid collection scope."));
+        }
         Ok((before, directory, trash))
     }
 }
@@ -76,20 +90,46 @@ pub async fn page(user: Authenticated<User>, Query(cursor): Query<Cursor>) -> la
         laravel::inertia::props! {
             directory => directory.map(|id|id.to_string()),
             trash => trash,
+            collection => cursor.collection()?,
         },
     ))
 }
 pub async fn verified(user: Authenticated<User>, Query(cursor): Query<Cursor>) -> laravel::Result<Response> {
     let owner = catalog::owner(&user)?;
     let (before, directory, trash) = cursor.values()?;
+    let collection = cursor.collection()?;
+    let global = collection.is_some();
+    let favorites = collection == Some("favorites");
+    let duplicates = collection == Some("duplicates");
     let limit = PAGE_SIZE + 1;
     let page = db::transaction(async |_| {
         catalog::lock_owner(owner).await?;
         catalog::require_visible(owner, directory).await?;
         let rows = db::query!(
-            "SELECT f.id,f.name,f.directory_id,o.size_bytes,encode(o.sha256,'hex') AS sha256,o.original_name,o.mime_type,o.mime_source,floor(extract(epoch FROM f.created_at))::bigint AS created_at,floor(extract(epoch FROM f.updated_at))::bigint AS updated_at,
+            "WITH RECURSIVE visible AS (
+                SELECT id,1 AS depth FROM directories WHERE {global} AND user_id={owner} AND parent_id IS NULL AND deleted_at IS NULL
+                UNION ALL SELECT d.id,v.depth+1 FROM directories d JOIN visible v ON d.parent_id=v.id WHERE d.user_id={owner} AND d.deleted_at IS NULL AND v.depth<64
+            )
+            SELECT f.id,f.name,f.directory_id,f.favorite,f.metadata_revision,o.size_bytes,encode(o.sha256,'hex') AS sha256,o.original_name,o.mime_type,o.mime_source,floor(extract(epoch FROM f.created_at))::bigint AS created_at,floor(extract(epoch FROM f.updated_at))::bigint AS updated_at,
             floor(extract(epoch FROM o.verified_at))::bigint AS verified_at,f.deleted_at IS NOT NULL AS trashed
-            FROM files f JOIN storage_objects o ON o.id=f.object_id AND o.user_id=f.user_id JOIN upload_transfers t ON t.id=o.id AND t.user_id=o.user_id JOIN telegram_upload_bindings b ON b.transfer_id=t.id AND b.user_id=t.user_id WHERE t.state='completed' AND t.verified_bytes=o.size_bytes AND t.total_bytes=o.size_bytes AND t.verified_digest=o.sha256 AND t.source_digest=o.sha256 AND t.destination_verified_at=o.verified_at AND t.file_identifier IS NOT NULL AND f.user_id={owner} AND f.directory_id IS NOT DISTINCT FROM CAST({directory} AS bigint)
+            FROM files f JOIN storage_objects o ON o.id=f.object_id AND o.user_id=f.user_id JOIN upload_transfers t ON t.id=o.id AND t.user_id=o.user_id JOIN telegram_upload_bindings b ON b.transfer_id=t.id AND b.user_id=t.user_id WHERE t.state='completed' AND t.verified_bytes=o.size_bytes AND t.total_bytes=o.size_bytes AND t.verified_digest=o.sha256 AND t.source_digest=o.sha256 AND t.destination_verified_at=o.verified_at AND t.file_identifier IS NOT NULL AND f.user_id={owner}
+            AND NOT EXISTS(SELECT 1 FROM storage_object_deletion_requests r WHERE r.object_id=o.id AND r.user_id=o.user_id)
+            AND ((NOT {global} AND f.directory_id IS NOT DISTINCT FROM CAST({directory} AS bigint))
+              OR ({global} AND (f.directory_id IS NULL OR EXISTS(SELECT 1 FROM visible v WHERE v.id=f.directory_id))))
+            AND (NOT {favorites} OR f.favorite)
+            AND (NOT {duplicates} OR EXISTS (
+                SELECT 1 FROM storage_objects oo
+                JOIN files ff ON ff.object_id=oo.id AND ff.user_id=oo.user_id
+                JOIN upload_transfers tt ON tt.id=oo.id AND tt.user_id=oo.user_id
+                JOIN telegram_upload_bindings bb ON bb.transfer_id=tt.id AND bb.user_id=tt.user_id
+                WHERE oo.user_id={owner} AND oo.sha256=o.sha256 AND oo.size_bytes=o.size_bytes
+                AND ff.id<>f.id AND ff.deleted_at IS NULL
+                AND (ff.directory_id IS NULL OR EXISTS (SELECT 1 FROM visible v WHERE v.id=ff.directory_id))
+                AND tt.state='completed' AND tt.verified_bytes=oo.size_bytes AND tt.total_bytes=oo.size_bytes
+                AND tt.verified_digest=oo.sha256 AND tt.source_digest=oo.sha256 AND tt.destination_verified_at=oo.verified_at
+                AND tt.file_identifier IS NOT NULL
+                AND NOT EXISTS (SELECT 1 FROM storage_object_deletion_requests rr WHERE rr.object_id=oo.id AND rr.user_id=oo.user_id)
+            ))
             AND f.id<{before} AND (f.deleted_at IS NOT NULL)={trash} ORDER BY f.id DESC LIMIT {limit}"
         )
         .select()
@@ -112,6 +152,8 @@ pub async fn verified(user: Authenticated<User>, Query(cursor): Query<Cursor>) -
                 provider: "telegram",
                 directory_id: r.try_get::<Option<i64>>("directory_id")?.map(|v| v.to_string()),
                 trashed: r.try_get("trashed")?,
+                favorite: r.try_get("favorite")?,
+                metadata_revision: r.try_get::<i64>("metadata_revision")?.to_string(),
             });
         }
         let next_cursor = if more { data.last().map(|f| f.id.clone()) } else { None };
@@ -248,6 +290,212 @@ pub async fn copy_file(
     .await?;
     json_response(serde_json::json!({"id":id.to_string()}), StatusCode::CREATED)
 }
+#[laravel::input]
+pub struct BulkEntry {
+    #[validate(required, max_length(16))]
+    kind: String,
+    #[validate(required, max_length(19))]
+    id: String,
+}
+#[laravel::input]
+#[validate(authenticated)]
+pub struct BulkInput {
+    #[validate(required, max_length(16))]
+    action: String,
+    #[validate(required, min_items(1), max_items(100))]
+    items: Vec<BulkEntry>,
+    parent_id: Option<String>,
+}
+pub async fn bulk(user: Authenticated<User>, Valid(input): Valid<BulkInput>) -> laravel::Result<Response> {
+    use catalog::{BulkAction, BulkItem, ItemKind};
+    let parent = input.parent_id.as_deref().map(positive).transpose()?;
+    let action = match input.action.as_str() {
+        "move" => BulkAction::Move(parent),
+        "copy" => BulkAction::Copy(parent),
+        "trash" if parent.is_none() => BulkAction::Trash,
+        "restore" if parent.is_none() => BulkAction::Restore,
+        _ => return Err(laravel::abort_with(422, "Invalid bulk operation.")),
+    };
+    let items = input
+        .items
+        .iter()
+        .map(|item| {
+            Ok(BulkItem {
+                kind: match item.kind.as_str() {
+                    "file" => ItemKind::File,
+                    "directory" => ItemKind::Directory,
+                    _ => return Err(laravel::abort_with(422, "Invalid item kind.")),
+                },
+                id: positive(&item.id)?,
+            })
+        })
+        .collect::<laravel::Result<Vec<_>>>()?;
+    let results = catalog::bulk_edit(&user, &items, action).await?;
+    let data=results.into_iter().map(|r|serde_json::json!({"kind":r.source.kind.as_str(),"source_id":r.source.id.to_string(),"id":r.id.to_string()})).collect::<Vec<_>>();
+    json_response(
+        serde_json::json!({"data":data}),
+        if matches!(action, BulkAction::Copy(_)) {
+            StatusCode::CREATED
+        } else {
+            StatusCode::OK
+        },
+    )
+}
+#[laravel::input]
+#[validate(authenticated)]
+pub struct PurgeInput {
+    #[validate(required, max_length(32))]
+    confirmation: String,
+    #[validate(required, min_items(1), max_items(100))]
+    items: Vec<BulkEntry>,
+}
+pub async fn purge(user: Authenticated<User>, Valid(input): Valid<PurgeInput>) -> laravel::Result<Response> {
+    if input.confirmation != "PERMANENTLY_DELETE" {
+        return Err(laravel::abort_with(
+            422,
+            "Explicit permanent deletion confirmation required.",
+        ));
+    }
+    let items = input
+        .items
+        .iter()
+        .map(|item| {
+            Ok(catalog::BulkItem {
+                kind: match item.kind.as_str() {
+                    "file" => catalog::ItemKind::File,
+                    "directory" => catalog::ItemKind::Directory,
+                    _ => return Err(laravel::abort_with(422, "Invalid item kind.")),
+                },
+                id: positive(&item.id)?,
+            })
+        })
+        .collect::<laravel::Result<Vec<_>>>()?;
+    let result = catalog::purge(&user, &items).await?;
+    json_response(
+        serde_json::json!({"deleted_files":result.files,"deleted_directories":result.directories,
+        "objects_pending_provider_deletion":result.objects_pending,"provider_deletion_confirmed":false}),
+        StatusCode::OK,
+    )
+}
+#[laravel::query]
+pub struct PendingDeletionCursor {
+    after: Option<String>,
+}
+pub async fn pending_deletions(
+    user: Authenticated<User>,
+    Query(cursor): Query<PendingDeletionCursor>,
+) -> laravel::Result<Response> {
+    let after = cursor.after.as_deref().map(positive).transpose()?.unwrap_or(0);
+    let rows = catalog::pending_deletions(&user, after).await?;
+    let next = if rows.len() == 100 {
+        rows.last().map(|(id, _, _)| id.to_string())
+    } else {
+        None
+    };
+    let data=rows.into_iter().map(|(id,size,state)|serde_json::json!({"object_id":id.to_string(),"size_bytes":size.to_string(),"state":if state=="pending"{"pending_provider_deletion"}else{state.as_str()}})).collect::<Vec<_>>();
+    json_response(serde_json::json!({"data":data,"next_cursor":next}), StatusCode::OK)
+}
+pub async fn properties(user: Authenticated<User>, Params(id): Params<String>) -> laravel::Result<Response> {
+    json_response(catalog::properties(&user, positive(&id)?).await?, StatusCode::OK)
+}
+#[laravel::input]
+pub struct MetadataEntry {
+    #[validate(required, max_length(64))]
+    key: String,
+    #[validate(max_length(256))]
+    value: String,
+}
+#[laravel::input]
+#[validate(authenticated)]
+pub struct MetadataInput {
+    #[validate(required, max_length(19))]
+    revision: String,
+    #[validate(max_items(16))]
+    entries: Vec<MetadataEntry>,
+}
+pub async fn update_metadata(
+    user: Authenticated<User>,
+    Params(id): Params<String>,
+    Valid(input): Valid<MetadataInput>,
+) -> laravel::Result<Response> {
+    let revision = input
+        .revision
+        .parse::<i64>()
+        .ok()
+        .filter(|n| *n >= 0 && n.to_string() == input.revision)
+        .ok_or_else(|| laravel::abort_with(422, "Invalid metadata revision."))?;
+    let mut metadata = catalog::Metadata::new();
+    for entry in input.entries {
+        if metadata.insert(entry.key, entry.value).is_some() {
+            return Err(laravel::abort_with(422, "Duplicate metadata key."));
+        }
+    }
+    json_response(
+        catalog::replace_metadata(&user, positive(&id)?, revision, &metadata).await?,
+        StatusCode::OK,
+    )
+}
+#[laravel::input]
+pub struct BulkMetadataTarget {
+    #[validate(required, max_length(19))]
+    id: String,
+    #[validate(required, max_length(19))]
+    revision: String,
+}
+#[laravel::input]
+#[validate(authenticated)]
+pub struct BulkMetadataInput {
+    #[validate(required, min_items(1), max_items(100))]
+    items: Vec<BulkMetadataTarget>,
+    #[validate(required, max_length(64))]
+    key: String,
+    #[validate(required, max_length(8))]
+    action: String,
+    #[validate(max_length(256))]
+    value: Option<String>,
+}
+pub async fn update_bulk_metadata(
+    user: Authenticated<User>,
+    Valid(input): Valid<BulkMetadataInput>,
+) -> laravel::Result<Response> {
+    let value = match (input.action.as_str(), input.value.as_deref()) {
+        ("set", Some(value)) => Some(value),
+        ("remove", None) => None,
+        _ => return Err(laravel::abort_with(422, "Invalid metadata action.")),
+    };
+    let items = input
+        .items
+        .iter()
+        .map(|item| {
+            let revision = item
+                .revision
+                .parse::<i64>()
+                .ok()
+                .filter(|n| *n >= 0 && n.to_string() == item.revision)
+                .ok_or_else(|| laravel::abort_with(422, "Invalid metadata revision."))?;
+            Ok((positive(&item.id)?, revision))
+        })
+        .collect::<laravel::Result<Vec<_>>>()?;
+    let count = catalog::bulk_metadata(&user, &items, &input.key, value).await?;
+    json_response(serde_json::json!({"updated": count}), StatusCode::OK)
+}
+
+#[laravel::input]
+#[validate(authenticated)]
+pub struct FavoriteInput {
+    favorite: bool,
+}
+pub async fn update_favorite(
+    user: Authenticated<User>,
+    Params(id): Params<String>,
+    Valid(input): Valid<FavoriteInput>,
+) -> laravel::Result<Response> {
+    json_response(
+        catalog::set_favorite(&user, positive(&id)?, input.favorite).await?,
+        StatusCode::OK,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

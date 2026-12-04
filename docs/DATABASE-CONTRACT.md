@@ -82,3 +82,13 @@ Migration 2026_12_04_010000_create_telegram_sessions adds an owner-scoped regist
 The additive 2026_12_04_090000_add_telegram_publication_receipts migration adds upload_transfers.telegram_message_id, checks positive receipt IDs against a durable publication state/intent, backfills canonical bound locators, and enforces a partial unique destination/message index. The test schema now has 16 migrations. A receipt is not a verified storage object; verified bytes, digest and atomic catalog completion remain mandatory. Applied to roxi_storage on 2026-12-04; local PostgreSQL integration and simulator tests passed.
 
 The additive 2026_12_04_100000_create_proxy_registry migration adds owner-scoped telegram_proxies, a composite session assignment foreign key, and revision/token-fenced telegram_proxy_probes history. Isolated test databases now contain 17 migrations; the migration also ran successfully on roxi_storage. The route is encrypted and bound to owner, ID and revision.
+
+The additive 2026_12_04_110000_extend_proxy_diagnostics migration widens the fixed diagnostic layer constraint and adds nullable, typed HTTP status, DNS answer count and namespace TCP counter deltas with layer constraints. The isolated test database migration count is 18. Existing probe evidence remains valid.
+
+The additive 2026_12_04_120000_create_proxy_probe_runs migration adds the PostgreSQL admission singleton and durable owner/revision/token-scoped run envelopes. Existing samples are grouped into legacy runs without invented total duration. The isolated test migration count is 19.
+
+The additive 2026_12_04_130000_create_object_deletion_requests migration adds owner-composite last-reference deletion intents, reciprocal storage-object-row-lock triggers on file/cache reference creation and intent creation, and a target-directory lookup index. Isolated test databases contain 20 migrations. No historical orphan objects are automatically queued.
+
+The additive 2026_12_04_140000_add_provider_deletion_settlement migration extends last-reference requests with fenced lease, dispatch intent/frozen locator, ACK, verified absence and reclamation timestamps/state constraints. The isolated test database migration count is 21. Audit tombstones are retained after local reclamation.
+
+The additive 2026_12_04_150000_add_file_custom_metadata migration adds per-entry JSONB custom_metadata and nonnegative metadata_revision to files. Copies inherit a snapshot; no storage-object content or provider binding is changed. Isolated test databases contain 22 migrations.

@@ -260,3 +260,306 @@ async fn file_manager_page_is_authenticated_and_folder_scoped(app: Application) 
     app.get("/files").await.assert_status(401);
     Ok(())
 }
+
+fn directory_item(id: &str) -> serde_json::Value {
+    json!({"kind":"directory","id":id})
+}
+
+#[laravel::test]
+async fn bulk_directory_move_trash_restore_and_copy_are_atomic(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let a = create(&app, &user, "A", None).await;
+    let b = create(&app, &user, "B", None).await;
+    let dest = create(&app, &user, "Target", None).await;
+    let child = create(&app, &user, "Nested", Some(&a)).await;
+    let deleted = create(&app, &user, "Already trashed", Some(&a)).await;
+    app.patch(format!("/directories/{deleted}"))
+        .acting_as(&user)
+        .json(json!({"action":"trash"}))
+        .await
+        .assert_no_content();
+    let items = json!([directory_item(&a), directory_item(&b)]);
+    app.post("/files/bulk")
+        .acting_as(&user)
+        .json(json!({"action":"move","items":items,"parent_id":dest}))
+        .await
+        .assert_ok()
+        .assert_json_count_at("data", 2);
+    app.get(format!("/directories?directory={dest}"))
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_json_count_at("data", 2);
+    app.post("/files/bulk")
+        .acting_as(&user)
+        .json(json!({"action":"trash","items":items}))
+        .await
+        .assert_ok();
+    app.get(format!("/directories?directory={child}"))
+        .acting_as(&user)
+        .await
+        .assert_not_found();
+    app.post("/files/bulk")
+        .acting_as(&user)
+        .json(json!({"action":"restore","items":items}))
+        .await
+        .assert_ok();
+    app.get(format!("/directories?directory={a}&trash=1"))
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_json_path("data.0.id", &deleted);
+    let response = app
+        .post("/files/bulk")
+        .acting_as(&user)
+        .json(json!({"action":"copy","items":items,"parent_id":null}))
+        .await;
+    response
+        .assert_created()
+        .assert_json_count_at("data", 2)
+        .assert_json_path("data.0.source_id", &a)
+        .assert_json_path("data.1.source_id", &b);
+    let copied = response.json()["data"][0]["id"].as_str().unwrap().to_owned();
+    assert_ne!(copied, a);
+    app.get(format!("/directories?directory={copied}"))
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_json_count_at("data", 1)
+        .assert_json_path("data.0.name", "Nested");
+    app.get(format!("/directories?directory={copied}&trash=1"))
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_json_count_at("data", 0);
+    app.assert_database_count("directories", 8).await;
+    Ok(())
+}
+
+#[laravel::test]
+async fn bulk_rolls_back_late_move_restore_and_copy_name_conflicts(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let a = create(&app, &user, "A", None).await;
+    let b = create(&app, &user, "B", None).await;
+    let dest = create(&app, &user, "Target", None).await;
+    let collision = create(&app, &user, "B", Some(&dest)).await;
+    let items = json!([directory_item(&a), directory_item(&b)]);
+    for action in ["move", "copy"] {
+        app.post("/files/bulk")
+            .acting_as(&user)
+            .json(json!({"action":action,"items":items,"parent_id":dest}))
+            .await
+            .assert_status(409);
+        app.get("/directories")
+            .acting_as(&user)
+            .await
+            .assert_ok()
+            .assert_json_count_at("data", 3);
+        app.get(format!("/directories?directory={dest}"))
+            .acting_as(&user)
+            .await
+            .assert_ok()
+            .assert_json_count_at("data", 1)
+            .assert_json_path("data.0.id", &collision);
+        app.assert_database_count("directories", 4).await;
+    }
+    app.post("/files/bulk")
+        .acting_as(&user)
+        .json(json!({"action":"trash","items":items}))
+        .await
+        .assert_ok();
+    create(&app, &user, "B", None).await;
+    app.post("/files/bulk")
+        .acting_as(&user)
+        .json(json!({"action":"restore","items":items}))
+        .await
+        .assert_status(409);
+    app.get("/directories?trash=1")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_json_count_at("data", 2);
+    Ok(())
+}
+
+#[laravel::test]
+async fn bulk_rejects_foreign_ids_duplicate_selection_and_overlapping_subtrees(
+    app: Application,
+) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let other = User::factory().create().await?;
+    let a = create(&app, &user, "A", None).await;
+    let child = create(&app, &user, "Child", Some(&a)).await;
+    let foreign = create(&app, &other, "Private", None).await;
+    let payload = json!({"action":"trash","items":[directory_item(&a)]});
+    app.post("/files/bulk").json(&payload).await.assert_status(401);
+    app.post("/files/bulk")
+        .acting_as(&user)
+        .json(json!({"action":"trash","items":[directory_item(&a),directory_item(&foreign)]}))
+        .await
+        .assert_not_found();
+    app.post("/files/bulk")
+        .acting_as(&user)
+        .json(json!({"action":"copy","items":[directory_item(&a)],"parent_id":foreign}))
+        .await
+        .assert_not_found();
+    for action in ["move", "copy", "trash", "restore"] {
+        app.post("/files/bulk")
+            .acting_as(&user)
+            .json(json!({"action":action,"items":[directory_item(&a),directory_item(&child)]}))
+            .await
+            .assert_status(409);
+    }
+    for action in ["move", "copy"] {
+        app.post("/files/bulk")
+            .acting_as(&user)
+            .json(json!({"action":action,"items":[directory_item(&a)],"parent_id":child}))
+            .await
+            .assert_status(409);
+    }
+    for items in [
+        json!([]),
+        json!([directory_item(&a), directory_item(&a)]),
+        json!([{"kind":"weird","id":a}]),
+        json!(vec![directory_item(&a); 101]),
+    ] {
+        app.post("/files/bulk")
+            .acting_as(&user)
+            .json(json!({"action":"trash","items":items}))
+            .await
+            .assert_status(422);
+    }
+    app.post("/files/bulk")
+        .acting_as(&user)
+        .json(json!({"action":"trash","items":[directory_item("01")]}))
+        .await
+        .assert_status(400);
+    app.get("/directories")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_json_count_at("data", 1)
+        .assert_json_path("data.0.id", &a);
+    app.assert_database_count("directories", 3).await;
+    Ok(())
+}
+
+#[laravel::test]
+async fn bulk_copy_budget_rejects_wide_subtree_and_rolls_back_previous_root(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let owner = i64::try_from(user.id).unwrap();
+    let small = create(&app, &user, "Small", None).await;
+    let wide = create(&app, &user, "Wide", None).await;
+    let dest = create(&app, &user, "Target", None).await;
+    let wide_id = wide.parse::<i64>().unwrap();
+    db::query!("INSERT INTO directories(user_id,parent_id,name) SELECT {owner},{wide_id},'Child-'||n FROM generate_series(1,255) n").insert().await?;
+    app.post("/files/bulk")
+        .acting_as(&user)
+        .json(json!({"action":"copy","items":[directory_item(&small),directory_item(&wide)],"parent_id":dest}))
+        .await
+        .assert_status(409);
+    app.get(format!("/directories?directory={dest}"))
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_json_count_at("data", 0);
+    app.assert_database_count("directories", 258).await;
+    Ok(())
+}
+
+fn purge_body(items: serde_json::Value) -> serde_json::Value {
+    json!({"confirmation":"PERMANENTLY_DELETE","items":items})
+}
+
+#[laravel::test]
+async fn purge_requires_explicit_confirmation_trash_and_owner(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let other = User::factory().create().await?;
+    let a = create(&app, &user, "A", None).await;
+    let active = create(&app, &user, "Active", None).await;
+    let foreign = create(&app, &other, "Private", None).await;
+    app.patch(format!("/directories/{a}"))
+        .acting_as(&user)
+        .json(json!({"action":"trash"}))
+        .await
+        .assert_no_content();
+    app.patch(format!("/directories/{foreign}"))
+        .acting_as(&other)
+        .json(json!({"action":"trash"}))
+        .await
+        .assert_no_content();
+    let body = purge_body(json!([directory_item(&a)]));
+    app.post("/files/purge").json(&body).await.assert_status(401);
+    app.post("/files/purge")
+        .acting_as(&user)
+        .json(json!({"confirmation":"yes","items":[directory_item(&a)]}))
+        .await
+        .assert_status(422);
+    app.post("/files/purge")
+        .acting_as(&user)
+        .json(purge_body(json!([directory_item(&a), directory_item(&active)])))
+        .await
+        .assert_status(409);
+    app.post("/files/purge")
+        .acting_as(&user)
+        .json(purge_body(json!([directory_item(&a), directory_item(&foreign)])))
+        .await
+        .assert_not_found();
+    app.post("/files/purge")
+        .acting_as(&user)
+        .json(purge_body(json!([directory_item(&a), directory_item(&a)])))
+        .await
+        .assert_status(422);
+    app.assert_database_count("directories", 3).await;
+    app.post("/files/purge")
+        .acting_as(&user)
+        .json(&body)
+        .await
+        .assert_ok()
+        .assert_json_path("deleted_directories", 1)
+        .assert_json_path("objects_pending_provider_deletion", 0);
+    app.post("/files/purge")
+        .acting_as(&user)
+        .json(&body)
+        .await
+        .assert_not_found();
+    app.assert_database_count("directories", 2).await;
+    app.get("/files/deletion-requests")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_json_count_at("data", 0);
+    app.get("/files/deletion-requests").await.assert_status(401);
+    Ok(())
+}
+
+#[laravel::test]
+async fn purge_removes_hidden_subtree_but_rejects_over_budget_atomically(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let owner = i64::try_from(user.id).unwrap();
+    let a = create(&app, &user, "A", None).await;
+    let nested = create(&app, &user, "Nested", Some(&a)).await;
+    create(&app, &user, "Leaf", Some(&nested)).await;
+    let large = create(&app, &user, "Large", None).await;
+    let large_id = large.parse::<i64>().unwrap();
+    db::query!("INSERT INTO directories(user_id,parent_id,name) SELECT {owner},{large_id},'Child-'||n FROM generate_series(1,255) n").insert().await?;
+    app.post("/files/bulk")
+        .acting_as(&user)
+        .json(json!({"action":"trash","items":[directory_item(&a),directory_item(&large)]}))
+        .await
+        .assert_ok();
+    app.post("/files/purge")
+        .acting_as(&user)
+        .json(purge_body(json!([directory_item(&a), directory_item(&large)])))
+        .await
+        .assert_status(409);
+    app.assert_database_count("directories", 259).await;
+    app.post("/files/purge")
+        .acting_as(&user)
+        .json(purge_body(json!([directory_item(&a)])))
+        .await
+        .assert_ok()
+        .assert_json_path("deleted_directories", 3);
+    app.assert_database_count("directories", 256).await;
+    Ok(())
+}

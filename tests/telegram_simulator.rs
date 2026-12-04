@@ -1177,6 +1177,32 @@ async fn folder_upload_copy_metadata_and_range_download(app: Application) -> lar
         .json(json!({"parent_id":foreign}))
         .await
         .assert_not_found();
+    let preview = format!("/files/{copy_id}/preview");
+    let r = app.get(&preview).acting_as(&user).header("range", "bytes=0-7").await;
+    r.assert_status(206)
+        .assert_header("content-type", "application/pdf")
+        .assert_header("content-disposition", "inline")
+        .assert_header("content-range", &format!("bytes 0-7/{size}"))
+        .assert_header("x-content-type-options", "nosniff")
+        .assert_header("cross-origin-resource-policy", "same-origin")
+        .assert_header("cache-control", "private, no-store")
+        .assert_header(
+            "content-security-policy",
+            "sandbox; default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'",
+        );
+    assert_eq!(r.text().as_bytes(), &bytes[..8]);
+    app.request(Method::HEAD, &preview)
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_header("content-length", &size.to_string());
+    app.get(&preview).acting_as(&other).await.assert_not_found();
+    app.get(&preview).await.assert_status(401);
+    app.get(&preview)
+        .acting_as(&user)
+        .header("range", "bytes=9999-")
+        .await
+        .assert_status(416);
     let path = format!("/files/{copy_id}/download");
     let full = app.get(&path).acting_as(&user).await;
     full.assert_ok()
@@ -1232,6 +1258,8 @@ async fn folder_upload_copy_metadata_and_range_download(app: Application) -> lar
     durable::request_spool_cleanup(owner, id).await?;
     let cleanup = durable::acquire_cleanup(owner, id, "catalog-cleanup", 60).await?;
     spool.cleanup(&cleanup).await?;
+    app.get(&preview).acting_as(&user).await.assert_status(503);
+    app.assert_database_count("download_cache", 0).await;
     app.get(&path).acting_as(&user).await.assert_status(503);
     use app::support::transfers::durable::spool::CacheTick;
     let status_path = format!("/files/{copy_id}/download-status");
@@ -1284,6 +1312,11 @@ async fn folder_upload_copy_metadata_and_range_download(app: Application) -> lar
 
     assert_eq!(provider::next_download(owner, session, 2).await?, Some(binding));
     assert_eq!(spool.fill_cache(&sim, binding).await?, CacheTick::Ready);
+    let cached = app.get(&preview).acting_as(&user).header("range", "bytes=0-7").await;
+    cached
+        .assert_status(206)
+        .assert_header("content-type", "application/pdf");
+    assert_eq!(cached.text().as_bytes(), &bytes[..8]);
     assert_eq!(spool.fill_cache(&sim, binding).await?, CacheTick::Idle);
     app.get(&status_path)
         .acting_as(&user)
@@ -2192,4 +2225,861 @@ async fn retirement_requires_verified_success_and_waits_for_active_reader(_app: 
     );
     assert_eq!(sim.publishes(), 1);
     Ok(())
+}
+
+#[laravel::test]
+async fn bulk_mixed_catalog_operations_copy_verified_objects_without_republishing(
+    app: Application,
+) -> laravel::Result<()> {
+    use app::support::catalog::{Edit, copy_file, create_directory, edit_file};
+    use serde_json::json;
+    let (_root, spool, b) = fixture(PART + 17, 2).await?;
+    let sim = Simulator::start(b, Duration::from_millis(5), Fault::None).await?;
+    assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
+    publication::publish_and_verify(&spool, &sim, b).await?;
+    let owner = b.user_id;
+    let user = User::query().filter(User::id.eq(owner as u64)).first_or_fail().await?;
+    let original = db::query!("SELECT id FROM files WHERE user_id={owner}")
+        .scalar::<i64>()
+        .await?
+        .unwrap();
+    let folder = create_directory(&user, None, "Source").await?;
+    let nested = create_directory(&user, Some(folder), "Nested").await?;
+    let dest = create_directory(&user, None, "Target").await?;
+    let root_file = copy_file(&user, original, None, Some("root.txt")).await?;
+    edit_file(&user, original, Edit::Move(Some(nested))).await?;
+    let trashed = copy_file(&user, original, Some(nested), Some("hidden.txt")).await?;
+    edit_file(&user, trashed, Edit::Trash).await?;
+    let mixed = json!([{"kind":"file","id":root_file.to_string()},{"kind":"directory","id":folder.to_string()}]);
+    let response = app
+        .post("/files/bulk")
+        .acting_as(&user)
+        .json(json!({"action":"copy","items":mixed,"parent_id":dest.to_string()}))
+        .await;
+    response.assert_created().assert_json_count_at("data", 2);
+    let new_file = response.json()["data"][0]["id"]
+        .as_str()
+        .unwrap()
+        .parse::<i64>()
+        .unwrap();
+    let new_folder = response.json()["data"][1]["id"]
+        .as_str()
+        .unwrap()
+        .parse::<i64>()
+        .unwrap();
+    assert_ne!(new_file, root_file);
+    assert_ne!(new_folder, folder);
+    app.assert_database_count("storage_objects", 1).await;
+    app.assert_database_count("files", 5).await;
+    let new_nested = db::query!("SELECT id FROM directories WHERE parent_id={new_folder} AND user_id={owner}")
+        .scalar::<i64>()
+        .await?
+        .unwrap();
+    let copy = db::query!("SELECT id FROM files WHERE directory_id={new_nested} AND user_id={owner}")
+        .scalar::<i64>()
+        .await?
+        .unwrap();
+    let object = b.transfer.get();
+    assert_eq!(
+        db::query!("SELECT count(*) FROM files WHERE user_id={owner} AND object_id={object}")
+            .scalar::<i64>()
+            .await?,
+        Some(5)
+    );
+    assert_ne!(copy, original);
+    // Duplicate/overlapping source is rejected even when entry IDs are of different kinds.
+    app.post("/files/bulk").acting_as(&user).json(json!({"action":"trash","items":[{"kind":"directory","id":folder.to_string()},{"kind":"file","id":original.to_string()}]})).await.assert_status(409);
+    let copies = json!([{"kind":"file","id":new_file.to_string()},{"kind":"directory","id":new_folder.to_string()}]);
+    app.post("/files/bulk")
+        .acting_as(&user)
+        .json(json!({"action":"trash","items":copies}))
+        .await
+        .assert_ok();
+    assert_eq!(
+        db::query!("SELECT deleted_at IS NOT NULL FROM files WHERE id={new_file}")
+            .scalar::<bool>()
+            .await?,
+        Some(true)
+    );
+    app.post("/files/bulk")
+        .acting_as(&user)
+        .json(json!({"action":"restore","items":copies}))
+        .await
+        .assert_ok();
+    app.post("/files/bulk")
+        .acting_as(&user)
+        .json(json!({"action":"move","items":copies,"parent_id":null}))
+        .await
+        .assert_status(409); // original Source at root
+    assert_eq!(
+        db::query!("SELECT directory_id FROM files WHERE id={new_file}")
+            .scalar::<i64>()
+            .await?,
+        Some(dest)
+    );
+    assert_eq!(sim.publishes(), 1);
+    assert_eq!(durable::read_finalization(owner, b.transfer).await?.state, "completed");
+    Ok(())
+}
+
+#[laravel::test]
+async fn permanent_catalog_purge_preserves_shared_object_and_fences_last_reference(
+    app: Application,
+) -> laravel::Result<()> {
+    use app::support::catalog::{Edit, copy_file, create_directory, edit_directory, edit_file};
+    use serde_json::json;
+    let (_root, spool, b) = fixture(PART + 17, 2).await?;
+    let owner = b.user_id;
+    let object = b.transfer.get();
+    let user = User::query().filter(User::id.eq(owner as u64)).first_or_fail().await?;
+    let other = User::factory().create().await?;
+    let folder = create_directory(&user, None, "Upload target").await?;
+    // This is an isolated synthetic upload, not a real user's transfer.
+    db::query!("UPDATE upload_transfers SET target_directory_id={folder} WHERE id={object} AND user_id={owner}")
+        .update()
+        .await?;
+    edit_directory(&user, folder, Edit::Trash).await?;
+    let folder_body =
+        json!({"confirmation":"PERMANENTLY_DELETE","items":[{"kind":"directory","id":folder.to_string()}]});
+    app.post("/files/purge")
+        .acting_as(&user)
+        .json(&folder_body)
+        .await
+        .assert_status(409);
+    edit_directory(&user, folder, Edit::Restore).await?;
+    let sim = Simulator::start(b, Duration::from_millis(5), Fault::None).await?;
+    assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
+    publication::publish_and_verify(&spool, &sim, b).await?;
+    let original = db::query!("SELECT id FROM files WHERE user_id={owner}")
+        .scalar::<i64>()
+        .await?
+        .unwrap();
+    let copy = copy_file(&user, original, None, Some("copy.txt")).await?;
+    // A reference in Trash still counts.
+    edit_file(&user, copy, Edit::Trash).await?;
+    let blocked =
+        db::query!("INSERT INTO storage_object_deletion_requests(object_id,user_id) VALUES({object},{owner})")
+            .insert()
+            .await;
+    assert!(blocked.is_err());
+    edit_directory(&user, folder, Edit::Trash).await?;
+    app.post("/files/purge")
+        .acting_as(&user)
+        .json(&folder_body)
+        .await
+        .assert_ok()
+        .assert_json_path("deleted_files", 1)
+        .assert_json_path("deleted_directories", 1)
+        .assert_json_path("objects_pending_provider_deletion", 0);
+    app.assert_database_count("files", 1).await;
+    app.assert_database_count("storage_objects", 1).await;
+    app.assert_database_count("storage_object_deletion_requests", 0).await;
+    assert_eq!(
+        db::query!("SELECT target_directory_id IS NULL FROM upload_transfers WHERE id={object}")
+            .scalar::<bool>()
+            .await?,
+        Some(true)
+    );
+    edit_file(&user, copy, Edit::Restore).await?;
+    let source = spool.verified_source(owner, object).await?;
+    edit_file(&user, copy, Edit::Trash).await?;
+    let body = json!({"confirmation":"PERMANENTLY_DELETE","items":[{"kind":"file","id":copy.to_string()}]});
+    app.post("/files/purge")
+        .acting_as(&user)
+        .json(&body)
+        .await
+        .assert_ok()
+        .assert_json_path("deleted_files", 1)
+        .assert_json_path("objects_pending_provider_deletion", 1)
+        .assert_json_path("provider_deletion_confirmed", false);
+    app.assert_database_count("files", 0).await;
+    app.assert_database_count("storage_objects", 1).await;
+    app.assert_database_count("storage_object_deletion_requests", 1).await;
+    // The existing reader drains, no new references or reads can start.
+    assert_eq!(source.read_next(0, 17).await?, payload(0, 17));
+    drop(source);
+    assert!(spool.verified_source(owner, object).await.is_err());
+    assert!(spool.request_cache(owner, object).await.is_err());
+    assert!(spool.request_verified_retirement(owner, b.transfer).await.is_err());
+    assert!(
+        db::query!("INSERT INTO files(user_id,object_id,name) VALUES({owner},{object},'forbidden')")
+            .insert()
+            .await
+            .is_err()
+    );
+    app.get("/files/deletion-requests")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_json_path("data.0.object_id", object.to_string())
+        .assert_json_path("data.0.state", "pending_provider_deletion");
+    app.get("/files/deletion-requests")
+        .acting_as(&other)
+        .await
+        .assert_ok()
+        .assert_json_count_at("data", 0);
+    app.get(format!("/files/{copy}/download"))
+        .acting_as(&user)
+        .await
+        .assert_not_found();
+    assert_eq!(sim.publishes(), 1);
+    let state = durable::read_finalization(owner, b.transfer).await?;
+    assert_eq!(state.state, "completed");
+    assert_eq!(state.spool_state, "retained");
+    Ok(())
+}
+
+async fn prepare_deletion(spool: &Spool, sim: &Simulator, b: provider::UploadBinding) -> laravel::Result<()> {
+    use app::support::catalog::{self, BulkItem, Edit, ItemKind};
+    assert_eq!(forward(spool, sim, b, 2).await?, TickOutcome::ReadyToPublish);
+    publication::publish_and_verify(spool, sim, b).await?;
+    let owner = b.user_id;
+    let user = User::query().filter(User::id.eq(owner as u64)).first_or_fail().await?;
+    let id = db::query!("SELECT id FROM files WHERE user_id={owner}")
+        .scalar::<i64>()
+        .await?
+        .unwrap();
+    catalog::edit_file(&user, id, Edit::Trash).await?;
+    assert_eq!(
+        catalog::purge(
+            &user,
+            &[BulkItem {
+                kind: ItemKind::File,
+                id
+            }]
+        )
+        .await?
+        .objects_pending,
+        1
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn provider_deletion_verified_then_reclaims_retained_spool(app: Application) -> laravel::Result<()> {
+    use app::support::telegram::deletion::{self, Mode};
+    let (_root, spool, b) = fixture(PART + 17, 2).await?;
+    let sim = Simulator::start(b, Duration::from_millis(5), Fault::None).await?;
+    prepare_deletion(&spool, &sim, b).await?;
+    let object = b.transfer.get();
+    // Read-only reconciliation is not allowed before a durable dispatch.
+    assert!(deletion::settle(&spool, &sim, b, Mode::Reconcile).await.is_err());
+    assert_eq!(sim.deletes(), 0);
+    deletion::settle(&spool, &sim, b, Mode::Dispatch).await?;
+    assert_eq!(sim.deletes(), 1);
+    assert_eq!(deletion::record_reclaimed().await?, 0);
+    assert_eq!(
+        db::query!("SELECT state FROM storage_object_deletion_requests WHERE object_id={object}")
+            .scalar::<String>()
+            .await?
+            .as_deref(),
+        Some("verified")
+    );
+    assert_eq!(
+        durable::read_finalization(b.user_id, b.transfer).await?.spool_state,
+        "cleanup_pending"
+    );
+    assert_eq!(spool.retire_spools().await?.cleaned, 1);
+    assert_eq!(deletion::record_reclaimed().await?, 1);
+    assert_eq!(deletion::record_reclaimed().await?, 0);
+    assert_eq!(
+        durable::read_finalization(b.user_id, b.transfer).await?.spool_state,
+        "cleaned"
+    );
+    assert!(deletion::settle(&spool, &sim, b, Mode::Dispatch).await.is_err());
+    assert_eq!(sim.deletes(), 1);
+    app.assert_database_count("storage_objects", 1).await;
+    app.assert_database_count("storage_object_deletion_requests", 1).await;
+    Ok(())
+}
+
+#[laravel::test]
+async fn provider_deletion_lost_ack_never_replays_and_reconciles_absence(_app: Application) -> laravel::Result<()> {
+    use app::support::telegram::deletion::{self, Mode};
+    let (_root, spool, b) = fixture(PART + 17, 2).await?;
+    let sim = Simulator::start(b, Duration::from_millis(5), Fault::LostDeleteAck).await?;
+    prepare_deletion(&spool, &sim, b).await?;
+    let object = b.transfer.get();
+    assert!(deletion::settle(&spool, &sim, b, Mode::Dispatch).await.is_err());
+    assert_eq!(sim.deletes(), 1);
+    assert_eq!(
+        db::query!("SELECT state FROM storage_object_deletion_requests WHERE object_id={object}")
+            .scalar::<String>()
+            .await?
+            .as_deref(),
+        Some("needs_review")
+    );
+    assert_eq!(db::query!("SELECT acknowledged_at IS NULL AND dispatched_at IS NOT NULL AND verified_at IS NULL FROM storage_object_deletion_requests WHERE object_id={object}").scalar::<bool>().await?,Some(true));
+    assert_eq!(
+        durable::read_finalization(b.user_id, b.transfer).await?.spool_state,
+        "retained"
+    );
+    assert_eq!(spool.retire_spools().await?.cleaned, 0);
+    assert!(deletion::settle(&spool, &sim, b, Mode::Dispatch).await.is_err());
+    // Simulate process loss after dispatch intent, with an unexpired claim.
+    db::query!("UPDATE storage_object_deletion_requests SET lease_token=gen_random_uuid(),lease_expires_at=clock_timestamp()+interval '60 seconds' WHERE object_id={object}").update().await?;
+    assert!(deletion::settle(&spool, &sim, b, Mode::Reconcile).await.is_err());
+    db::query!("UPDATE storage_object_deletion_requests SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE object_id={object}").update().await?;
+    deletion::settle(&spool, &sim, b, Mode::Reconcile).await?;
+    assert_eq!(sim.deletes(), 1);
+    assert_eq!(
+        db::query!("SELECT state FROM storage_object_deletion_requests WHERE object_id={object}")
+            .scalar::<String>()
+            .await?
+            .as_deref(),
+        Some("verified")
+    );
+    Ok(())
+}
+
+async fn failed_absence(fault: Fault) -> laravel::Result<()> {
+    use app::support::telegram::deletion::{self, Mode};
+    let (_root, spool, b) = fixture(PART + 17, 2).await?;
+    let sim = Simulator::start(b, Duration::from_millis(5), fault).await?;
+    prepare_deletion(&spool, &sim, b).await?;
+    let object = b.transfer.get();
+    assert!(deletion::settle(&spool, &sim, b, Mode::Dispatch).await.is_err());
+    assert!(deletion::settle(&spool, &sim, b, Mode::Reconcile).await.is_err());
+    assert!(deletion::settle(&spool, &sim, b, Mode::Dispatch).await.is_err());
+    assert_eq!(sim.deletes(), 1);
+    assert_eq!(
+        db::query!("SELECT state FROM storage_object_deletion_requests WHERE object_id={object}")
+            .scalar::<String>()
+            .await?
+            .as_deref(),
+        Some("needs_review")
+    );
+    assert_eq!(db::query!("SELECT acknowledged_at IS NOT NULL AND verified_at IS NULL FROM storage_object_deletion_requests WHERE object_id={object}").scalar::<bool>().await?,Some(true));
+    assert_eq!(
+        durable::read_finalization(b.user_id, b.transfer).await?.spool_state,
+        "retained"
+    );
+    assert_eq!(deletion::record_reclaimed().await?, 0);
+    Ok(())
+}
+
+#[laravel::test]
+async fn provider_deletion_ack_without_absence_keeps_source(_app: Application) -> laravel::Result<()> {
+    failed_absence(Fault::DeleteStillPresent).await
+}
+#[laravel::test]
+async fn provider_deletion_absence_rpc_error_keeps_source(_app: Application) -> laravel::Result<()> {
+    failed_absence(Fault::AbsenceError).await
+}
+
+#[laravel::test]
+async fn provider_deletion_waits_for_reader_and_reclaims_verified_cache(_app: Application) -> laravel::Result<()> {
+    use app::support::{
+        catalog::{self, BulkItem, Edit, ItemKind},
+        telegram::deletion::{self, Mode},
+        transfers::durable::spool::CacheTick,
+    };
+    let (_root, spool, b) = fixture(PART + 17, 2).await?;
+    let sim = Simulator::start(b, Duration::from_millis(5), Fault::None).await?;
+    assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
+    publication::publish_and_verify(&spool, &sim, b).await?;
+    let object = b.transfer.get();
+    let owner = b.user_id;
+    spool.request_verified_retirement(owner, b.transfer).await?;
+    assert_eq!(spool.retire_spools().await?.cleaned, 1);
+    spool.request_cache(owner, object).await?;
+    for _ in 0..4 {
+        if spool.fill_cache_parallel(&sim, b, 2).await? == CacheTick::Ready {
+            break;
+        }
+    }
+    let source = spool.verified_source(owner, object).await?;
+    let user = User::query().filter(User::id.eq(owner as u64)).first_or_fail().await?;
+    let id = db::query!("SELECT id FROM files WHERE user_id={owner}")
+        .scalar::<i64>()
+        .await?
+        .unwrap();
+    catalog::edit_file(&user, id, Edit::Trash).await?;
+    catalog::purge(
+        &user,
+        &[BulkItem {
+            kind: ItemKind::File,
+            id,
+        }],
+    )
+    .await?;
+    assert!(deletion::settle(&spool, &sim, b, Mode::Dispatch).await.is_err());
+    assert_eq!(sim.deletes(), 0);
+    assert_eq!(source.read_next(0, 17).await?, payload(0, 17));
+    drop(source);
+    deletion::settle(&spool, &sim, b, Mode::Dispatch).await?;
+    assert_eq!(sim.deletes(), 1);
+    assert_eq!(deletion::record_reclaimed().await?, 0);
+    assert_eq!(spool.reconcile_download_cache_removals().await?, 1);
+    assert_eq!(deletion::record_reclaimed().await?, 1);
+    assert_eq!(
+        db::query!("SELECT count(*) FROM download_cache WHERE object_id={object}")
+            .scalar::<i64>()
+            .await?,
+        Some(0)
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn provider_deletion_refuses_changed_document_and_wrong_account_binding(
+    _app: Application,
+) -> laravel::Result<()> {
+    use app::support::telegram::deletion::{self, Mode};
+    let (_root, spool, b) = fixture(PART + 17, 2).await?;
+    let sim = Simulator::start(b, Duration::from_millis(5), Fault::None).await?;
+    prepare_deletion(&spool, &sim, b).await?;
+    let object = b.transfer.get();
+    let mut wrong = b;
+    wrong.account_id += 1;
+    assert!(deletion::settle(&spool, &sim, wrong, Mode::Dispatch).await.is_err());
+    let original = sim.change_fixture_caption("changed independently".into());
+    assert!(deletion::settle(&spool, &sim, b, Mode::Dispatch).await.is_err());
+    assert_eq!(sim.deletes(), 0);
+    assert_eq!(db::query!("SELECT state='pending' AND dispatched_at IS NULL AND lease_token IS NULL FROM storage_object_deletion_requests WHERE object_id={object}").scalar::<bool>().await?,Some(true));
+    sim.change_fixture_caption(original);
+    deletion::settle(&spool, &sim, b, Mode::Dispatch).await?;
+    assert_eq!(sim.deletes(), 1);
+    Ok(())
+}
+
+#[laravel::test]
+async fn file_properties_metadata_owner_revision_copy_and_visibility(app: Application) -> laravel::Result<()> {
+    use app::support::catalog::{self, Edit};
+    use serde_json::json;
+    let (_root, spool, b) = fixture(PART + 17, 2).await?;
+    let sim = Simulator::start(b, Duration::from_millis(5), Fault::None).await?;
+    assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
+    publication::publish_and_verify(&spool, &sim, b).await?;
+    let owner = b.user_id;
+    let user = User::query().filter(User::id.eq(owner as u64)).first_or_fail().await?;
+    let other = User::factory().create().await?;
+    let id = db::query!("SELECT id FROM files WHERE user_id={owner}")
+        .scalar::<i64>()
+        .await?
+        .unwrap();
+    let path = format!("/files/{id}/properties");
+    let edit = format!("/files/{id}/metadata");
+    let initial = app.get(&path).acting_as(&user).await;
+    initial
+        .assert_ok()
+        .assert_json_path("connection_id", b.session_id.to_string())
+        .assert_json_path("encryption_status", "not_managed")
+        .assert_json_path("metadata_revision", "0")
+        .assert_json_path("size_bytes", (PART + 17).to_string());
+    let body = initial.json();
+    for field in [
+        "telegram_account_id",
+        "account_id",
+        "encrypted_snapshot",
+        "file_identifier",
+        "spool_key",
+        "owner_token",
+    ] {
+        assert!(body.get(field).is_none());
+    }
+    app.get(&path).await.assert_status(401);
+    app.get(&path).acting_as(&other).await.assert_not_found();
+    let update =
+        json!({"revision":"0","entries":[{"key":"project","value":"RoxiFile"},{"key":"note","value":"فارسی"}]});
+    app.patch(&edit)
+        .acting_as(&other)
+        .json(&update)
+        .await
+        .assert_not_found();
+    app.patch(&edit)
+        .acting_as(&user)
+        .json(&update)
+        .await
+        .assert_ok()
+        .assert_json_path("metadata_revision", "1")
+        .assert_json_path("custom_metadata.note", "فارسی");
+    app.patch(&edit).acting_as(&user).json(&update).await.assert_status(409);
+    for entries in [
+        json!([{"key":"project","value":"a"},{"key":"project","value":"b"}]),
+        json!([{"key":"invalid key","value":"x"}]),
+        json!([{"key":"note","value":"\n"}]),
+        json!([{"key":"note","value":"آ".repeat(129)}]),
+        json!(vec![json!({"key":"a","value":"b"}); 17]),
+    ] {
+        app.patch(&edit)
+            .acting_as(&user)
+            .json(json!({"revision":"1","entries":entries}))
+            .await
+            .assert_status(422);
+    }
+    let copy = catalog::copy_file(&user, id, None, Some("copy.txt")).await?;
+    let cp = format!("/files/{copy}/properties");
+    app.get(&cp)
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_json_path("custom_metadata.project", "RoxiFile")
+        .assert_json_path("metadata_revision", "0");
+    app.patch(&edit)
+        .acting_as(&user)
+        .json(json!({"revision":"1","entries":[]}))
+        .await
+        .assert_ok()
+        .assert_json_path("metadata_revision", "2");
+    app.get(&cp)
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_json_path("custom_metadata.project", "RoxiFile");
+    let folder = catalog::create_directory(&user, None, "Hidden").await?;
+    catalog::edit_file(&user, id, Edit::Move(Some(folder))).await?;
+    catalog::edit_file(&user, id, Edit::Trash).await?;
+    app.get(&path)
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_json_path("trashed", true);
+    app.patch(&edit)
+        .acting_as(&user)
+        .json(json!({"revision":"2","entries":[]}))
+        .await
+        .assert_not_found();
+    catalog::edit_directory(&user, folder, Edit::Trash).await?;
+    app.get(&path).acting_as(&user).await.assert_not_found();
+    assert_eq!(sim.publishes(), 1);
+    app.assert_database_count("storage_objects", 1).await;
+    Ok(())
+}
+
+async fn preview_fixture(app: &Application, bytes: &[u8]) -> laravel::Result<(User, String)> {
+    use app::config::SpoolStorage;
+    let user = User::factory().create().await?;
+    let owner = i64::try_from(user.id).unwrap();
+    let session = registry::create(owner, ConnectionKind::Personal).await?;
+    db::query!("UPDATE telegram_sessions SET state='authorized',telegram_account_id=123456789,verified_home_dc=2,encrypted_snapshot='simulated-test-only' WHERE id={session}").update().await?;
+    let created = app
+        .post("/tus")
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .header("upload-length", bytes.len().to_string())
+        .header("roxifile-telegram-session", session.to_string())
+        .header("upload-metadata", "filename ZmlsZS5wbmc=,filetype aW1hZ2UvcG5n")
+        .await;
+    created.assert_created();
+    let location = created.header("location").unwrap().to_owned();
+    let id = durable::tus_info(owner, location.rsplit('/').next().unwrap()).await?.id;
+    let b = provider::read(owner, id).await?.unwrap();
+    let spool = app.config().section::<SpoolStorage>().open()?;
+    let sim = Simulator::start(b, Duration::from_millis(5), Fault::None).await?;
+    for (index, chunk) in bytes.chunks(512 * 1024).enumerate() {
+        app.patch(&location)
+            .acting_as(&user)
+            .header("tus-resumable", "1.0.0")
+            .header("upload-offset", (index * 512 * 1024).to_string())
+            .header("content-type", "application/offset+octet-stream")
+            .body(chunk.to_vec())
+            .await
+            .assert_no_content();
+    }
+    assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
+    publication::publish_and_verify(&spool, &sim, b).await?;
+    let file = db::query!("SELECT id FROM files WHERE user_id={owner}")
+        .scalar::<i64>()
+        .await?
+        .unwrap();
+    Ok((user, file.to_string()))
+}
+#[laravel::test(app = isolated_tus_app)]
+async fn preview_text_is_inert_json_and_rejects_spoofed_mime(app: Application) -> laravel::Result<()> {
+    use serde_json::json;
+    let bytes = b"<html><script>window.previewExecuted=true;</script>\nHello";
+    let (user, id) = preview_fixture(&app, bytes).await?;
+    let other = User::factory().create().await?;
+    let inline = format!("/files/{id}/preview");
+    let text = format!("/files/{id}/preview-text");
+    app.get(&inline).acting_as(&user).await.assert_status(415);
+    let response = app.get(&text).acting_as(&user).await;
+    response
+        .assert_ok()
+        .assert_header("content-type", "application/json; charset=utf-8")
+        .assert_header("x-content-type-options", "nosniff")
+        .assert_json_path("text", std::str::from_utf8(bytes).unwrap());
+    app.get(&text).acting_as(&other).await.assert_not_found();
+    app.get(&text).await.assert_status(401);
+    app.patch(format!("/files/{id}"))
+        .acting_as(&user)
+        .json(json!({"action":"trash"}))
+        .await
+        .assert_no_content();
+    app.get(&text).acting_as(&user).await.assert_not_found();
+    app.get(&inline).acting_as(&user).await.assert_not_found();
+    Ok(())
+}
+#[laravel::test(app = isolated_tus_app)]
+async fn preview_binary_is_not_text_and_verified_image_is_inline(app: Application) -> laravel::Result<()> {
+    use laravel::http::Method;
+    let bytes = b"\x89PNG\r\n\x1a\n\x00fixture";
+    let (user, id) = preview_fixture(&app, bytes).await?;
+    let inline = format!("/files/{id}/preview");
+    app.request(Method::HEAD, &inline)
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_header("content-type", "image/png")
+        .assert_header("content-disposition", "inline");
+    app.get(format!("/files/{id}/preview-text"))
+        .acting_as(&user)
+        .await
+        .assert_status(415);
+    app.get(format!("/files/{id}/download"))
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_header("content-type", "application/octet-stream");
+    Ok(())
+}
+#[laravel::test(app = isolated_tus_app)]
+async fn preview_text_size_limit_is_enforced_before_read(app: Application) -> laravel::Result<()> {
+    let bytes = vec![b'a'; 1024 * 1024 + 1];
+    let (user, id) = preview_fixture(&app, &bytes).await?;
+    app.get(format!("/files/{id}/preview-text"))
+        .acting_as(&user)
+        .await
+        .assert_status(415);
+    app.assert_database_count("download_cache", 0).await;
+    Ok(())
+}
+
+#[laravel::test]
+async fn stream_a_catalog_identity_favorites_and_quota_integrity(app: Application) -> laravel::Result<()> {
+    use app::support::catalog::{self, Edit};
+    use serde_json::json;
+    let (_root, spool, b) = fixture(PART + 17, 2).await?;
+    let sim = Simulator::start(b, Duration::from_millis(5), Fault::None).await?;
+    assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
+    publication::publish_and_verify(&spool, &sim, b).await?;
+    let owner = b.user_id;
+    let object = b.transfer.get();
+    let user = User::query().filter(User::id.eq(owner as u64)).first_or_fail().await?;
+    let other = User::factory().create().await?;
+    let id = db::query!("SELECT id FROM files WHERE user_id={owner}")
+        .scalar::<i64>()
+        .await?
+        .unwrap();
+    let folder = catalog::create_directory(&user, None, "Favorite folder").await?;
+    catalog::edit_file(&user, id, Edit::Move(Some(folder))).await?;
+    let path = format!("/files/{id}/favorite");
+    app.patch(&path).json(json!({"favorite":true})).await.assert_status(401);
+    app.patch(&path)
+        .acting_as(&other)
+        .json(json!({"favorite":true}))
+        .await
+        .assert_not_found();
+    app.patch(&path)
+        .acting_as(&user)
+        .json(json!({"favorite":true}))
+        .await
+        .assert_ok()
+        .assert_json_path("favorite", true);
+    app.get("/files/verified?collection=favorites")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_json_count_at("data", 1)
+        .assert_json_path("data.0.id", id.to_string());
+    app.get("/files/verified?collection=favorites")
+        .acting_as(&other)
+        .await
+        .assert_ok()
+        .assert_json_count_at("data", 0);
+    app.get("/files/verified?collection=favorites&trash=1")
+        .acting_as(&user)
+        .await
+        .assert_status(400);
+    let reserved = db::query!("SELECT COALESCE(sum(total_bytes),0)::bigint FROM upload_transfers WHERE user_id={owner} AND spool_key IS NOT NULL AND spool_state<>'cleaned'").scalar::<i64>().await?.unwrap();
+    let copy = catalog::copy_file(&user, id, None, Some("Independent copy")).await?;
+    app.get(format!("/files/{copy}/properties"))
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_json_path("favorite", false);
+    app.get("/files/verified?collection=recent")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_json_count_at("data", 2)
+        .assert_json_path("data.0.id", copy.to_string());
+    assert_eq!(db::query!("SELECT COALESCE(sum(total_bytes),0)::bigint FROM upload_transfers WHERE user_id={owner} AND spool_key IS NOT NULL AND spool_state<>'cleaned'").scalar::<i64>().await?, Some(reserved));
+    assert_eq!(sim.publishes(), 1);
+    app.assert_database_count("storage_objects", 1).await;
+
+    app.get("/files/verified?collection=duplicates")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_json_count_at("data", 2);
+    app.get("/files/verified?collection=duplicates")
+        .acting_as(&other)
+        .await
+        .assert_ok()
+        .assert_json_count_at("data", 0);
+    let targets = json!([{"id":id.to_string(),"revision":"0"},{"id":copy.to_string(),"revision":"0"}]);
+    app.patch("/files/bulk-metadata")
+        .acting_as(&other)
+        .json(json!({"items":targets,"key":"tags","action":"set","value":"private"}))
+        .await
+        .assert_not_found();
+    app.patch("/files/bulk-metadata")
+        .acting_as(&user)
+        .json(json!({"items":targets,"key":"tags","action":"set","value":"notes, فارسی"}))
+        .await
+        .assert_ok()
+        .assert_json_path("updated", 2);
+    for entry in [id, copy] {
+        let p = catalog::properties(&user, entry).await?;
+        assert_eq!(p.metadata_revision, "1");
+        assert_eq!(p.custom_metadata.get("tags").map(String::as_str), Some("notes, فارسی"));
+    }
+    let stale = json!([{"id":id.to_string(),"revision":"1"},{"id":copy.to_string(),"revision":"0"}]);
+    app.patch("/files/bulk-metadata")
+        .acting_as(&user)
+        .json(json!({"items":stale,"key":"description","action":"set","value":"must roll back"}))
+        .await
+        .assert_status(409);
+    assert!(
+        !catalog::properties(&user, id)
+            .await?
+            .custom_metadata
+            .contains_key("description")
+    );
+    assert_eq!(catalog::properties(&user, id).await?.metadata_revision, "1");
+    let revisions = json!([{"id":id.to_string(),"revision":"1"},{"id":copy.to_string(),"revision":"1"}]);
+    app.patch("/files/bulk-metadata")
+        .acting_as(&user)
+        .json(json!({"items":revisions,"key":"tags","action":"remove"}))
+        .await
+        .assert_ok()
+        .assert_json_path("updated", 2);
+    assert!(
+        !catalog::properties(&user, copy)
+            .await?
+            .custom_metadata
+            .contains_key("tags")
+    );
+
+    // Constraints reject direct corruption, independently of HTTP ownership checks.
+    let bad = db::query!("UPDATE storage_objects SET size_bytes=size_bytes+1 WHERE id={object}")
+        .update()
+        .await;
+    assert!(db::is_check_violation(&bad.unwrap_err()));
+    let bad = db::query!("UPDATE files SET user_id=user_id+1000000 WHERE id={id}")
+        .update()
+        .await;
+    assert!(db::is_check_violation(&bad.unwrap_err()));
+    let bad = db::query!("UPDATE directories SET user_id=user_id+1000000 WHERE id={folder}")
+        .update()
+        .await;
+    assert!(db::is_check_violation(&bad.unwrap_err()));
+
+    catalog::edit_directory(&user, folder, Edit::Trash).await?;
+    app.get("/files/verified?collection=duplicates")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_json_count_at("data", 0);
+
+    app.get("/files/verified?collection=favorites")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_json_count_at("data", 0);
+    app.patch(&path)
+        .acting_as(&user)
+        .json(json!({"favorite":false}))
+        .await
+        .assert_not_found();
+    catalog::edit_directory(&user, folder, Edit::Restore).await?;
+    app.get("/files/verified?collection=favorites")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_json_count_at("data", 1);
+    catalog::edit_file(&user, id, Edit::Trash).await?;
+    app.patch(&path)
+        .acting_as(&user)
+        .json(json!({"favorite":false}))
+        .await
+        .assert_not_found();
+    app.post("/files/purge")
+        .acting_as(&user)
+        .json(json!({"confirmation":"PERMANENTLY_DELETE","items":[{"kind":"file","id":id.to_string()}]}))
+        .await
+        .assert_ok()
+        .assert_json_path("objects_pending_provider_deletion", 0);
+    app.assert_database_count("storage_objects", 1).await;
+    app.assert_database_count("storage_object_deletion_requests", 0).await;
+    assert_eq!(db::query!("SELECT COALESCE(sum(total_bytes),0)::bigint FROM upload_transfers WHERE user_id={owner} AND spool_key IS NOT NULL AND spool_state<>'cleaned'").scalar::<i64>().await?, Some(reserved));
+    assert_eq!(sim.deletes(), 0);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires disposable private PostgreSQL cluster; run scripts/qa-catalog-concurrency-local.sh under repository lock"]
+fn local_catalog_concurrent_metadata_and_hierarchy() {
+    use app::support::catalog::{self, Edit};
+    let root = crash_cluster_root();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let app = crash_app(&root);
+        app.scope(async || verify_crash_cluster(&root).await).await.unwrap();
+        app.command("migrate --force").await.assert_successful();
+        let other_app = crash_app(&root);
+        app.scope(async || -> laravel::Result<()> {
+            let (_dir, spool, b) = fixture(PART + 17, 2).await?;
+            let sim = Simulator::start(b, Duration::from_millis(5), Fault::None).await?;
+            assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
+            publication::publish_and_verify(&spool, &sim, b).await?;
+            let owner = b.user_id;
+            let user = User::query().filter(User::id.eq(owner as u64)).first_or_fail().await?;
+            let id = db::query!("SELECT id FROM files WHERE user_id={owner}").scalar::<i64>().await?.unwrap();
+            let a = catalog::create_directory(&user, None, "Concurrent A").await?;
+            let b_dir = catalog::create_directory(&user, None, "Concurrent B").await?;
+            // Use independently configured application pools on the committed
+            // private database. The test framework's usual one-connection
+            // rollback transaction would not exercise real lock contention.
+            let (left, right) = tokio::time::timeout(Duration::from_secs(10), async {
+                tokio::join!(
+                    app.scope(async || -> laravel::Result<(i64, bool)> {
+                        let pid = db::query!("SELECT pg_backend_pid()::bigint").scalar::<i64>().await?.unwrap();
+                        let u = User::query().filter(User::id.eq(owner as u64)).first_or_fail().await?;
+                        Ok((pid, catalog::bulk_metadata(&u, &[(id, 0)], "description", Some("left")).await.is_ok()))
+                    }),
+                    other_app.scope(async || -> laravel::Result<(i64, bool)> {
+                        let pid = db::query!("SELECT pg_backend_pid()::bigint").scalar::<i64>().await?.unwrap();
+                        let u = User::query().filter(User::id.eq(owner as u64)).first_or_fail().await?;
+                        Ok((pid, catalog::bulk_metadata(&u, &[(id, 0)], "description", Some("right")).await.is_ok()))
+                    })
+                )
+            }).await.expect("metadata contention deadline");
+            let (left_pid, left) = left?;
+            let (right_pid, right) = right?;
+            assert_ne!(left_pid, right_pid);
+            assert_ne!(left, right, "one revision-0 write must win");
+            let p = catalog::properties(&user,id).await?;
+            assert_eq!(p.metadata_revision,"1");
+            assert_eq!(p.custom_metadata.get("description").map(String::as_str), Some(if left {"left"} else {"right"}));
+            let (left, right) = tokio::time::timeout(Duration::from_secs(10), async {
+                tokio::join!(
+                    app.scope(async || catalog::edit_directory(&user, a, Edit::Move(Some(b_dir))).await),
+                    other_app.scope(async || catalog::edit_directory(&user, b_dir, Edit::Move(Some(a))).await)
+                )
+            }).await.expect("hierarchy contention deadline");
+            assert_ne!(left.is_ok(), right.is_ok(), "opposing moves cannot both succeed");
+            catalog::require_visible(owner, Some(a)).await?;
+            catalog::require_visible(owner, Some(b_dir)).await?;
+            assert_eq!(sim.publishes(),1);
+            assert_eq!(sim.deletes(),0);
+            println!("CATALOG_CONCURRENCY_RESULT independent_connections=true metadata_winners=1 opposing_move_winners=1 both_folders_visible=true");
+            Ok(())
+        }).await.unwrap();
+    });
 }

@@ -435,6 +435,62 @@ pub async fn verify_publication(
     Ok(())
 }
 
+/// Explicitly settle one purged object. Reconciliation is read-only and never resends.
+#[command("telegram:settle-deletion")]
+pub async fn settle_deletion(
+    user_id: i64,
+    session_id: i64,
+    api_id: i32,
+    object_id: i64,
+    #[arg(long)] reconcile: bool,
+    #[arg(long)] direct: bool,
+    spool_config: laravel::config::Section<crate::config::SpoolStorage>,
+    console: &mut Console,
+) -> laravel::Result<()> {
+    use crate::support::{
+        telegram::{deletion::Mode, provider},
+        transfers::durable::UploadId,
+    };
+    use laravel::db;
+    require_terminal()?;
+    let binding = provider::read(user_id, UploadId::from_db(object_id)?)
+        .await?
+        .filter(|b| b.session_id == session_id)
+        .ok_or(SessionError::Identity)?;
+    let expected = if reconcile { "needs_review" } else { "pending" };
+    if db::query!("SELECT EXISTS(SELECT 1 FROM storage_object_deletion_requests WHERE object_id={object_id} AND user_id={user_id} AND state={expected} AND (lease_expires_at IS NULL OR lease_expires_at<=clock_timestamp()))").scalar::<bool>().await?!=Some(true){
+        return Err(SessionError::Unavailable.into());
+    }
+    let prompt = if reconcile {
+        "Check absence of the previously dispatched message? No deletion will be sent."
+    } else {
+        "Permanently delete the exact verified Saved Messages document for this purged object? This cannot be undone."
+    };
+    if !console.confirm(prompt).default(false).await? {
+        return Ok(());
+    }
+    let spool = spool_config.open()?;
+    let proxy = proxy_prompt(console, direct).await?;
+    let mut runtime = Runtime::start(user_id, session_id, api_id, proxy, direct).await?;
+    let result = async {
+        if !matches!(runtime.restore().await?, AuthOutcome::Authorized(_)) {
+            return Err(SessionError::Identity.into());
+        }
+        runtime
+            .settle_deletion(
+                &spool,
+                binding,
+                if reconcile { Mode::Reconcile } else { Mode::Dispatch },
+            )
+            .await
+    }
+    .await;
+    runtime.shutdown().await?;
+    result?;
+    console.success("Provider message absence verified. Local reclamation is scheduled separately.");
+    Ok(())
+}
+
 /// Prepare an isolated local application user and pending personal QA session.
 #[command("telegram:qa-prepare")]
 pub async fn qa_prepare(#[arg(long)] confirm: bool, console: &mut Console) -> laravel::Result<()> {

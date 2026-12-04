@@ -9,6 +9,7 @@ fn schedule(schedule: &mut Schedule) {
     schedule.call(expire_incomplete_uploads).every_minute();
     schedule.call(prune_download_cache).every_minute();
     schedule.call(retire_spools).every_minute();
+    schedule.call(record_reclaimed).every_minute();
     schedule
         .call(crate::support::telegram::proxy_probe::scheduled)
         .every_minute();
@@ -46,5 +47,10 @@ async fn retire_spools(config: laravel::config::Section<crate::config::SpoolStor
             "Spool retirement pass"
         );
     }
+    Ok(())
+}
+
+async fn record_reclaimed() -> laravel::Result<()> {
+    crate::support::telegram::deletion::record_reclaimed().await?;
     Ok(())
 }
