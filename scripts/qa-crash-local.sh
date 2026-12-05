@@ -25,3 +25,4 @@ export ROXI_CRASH_CLUSTER_ROOT="$root"
 # The application test constructs its URL from this private root; it never
 # reads the project's real .env or .env.testing for this harness.
 cargo test --locked --offline --test telegram_simulator -- local_committed_worker_and_database_crash --exact --ignored --nocapture --test-threads=1
+cargo test --locked --offline --test telegram_simulator -- local_http_patch_server_crash_recovers_upload_offset --exact --ignored --nocapture --test-threads=1

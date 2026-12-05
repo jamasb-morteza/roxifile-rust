@@ -164,6 +164,9 @@ pub async fn forward(
     session_id: i64,
     api_id: i32,
     #[arg(long)] direct: bool,
+    /// Allow a process supervisor to run an already-authorized session without prompts.
+    #[arg(long)]
+    assume_yes: bool,
     /// Optional absolute path to a private 0600 SOCKS5 URL file, reloaded between batches.
     #[arg(long)]
     proxy_file: Option<String>,
@@ -204,7 +207,10 @@ pub async fn forward(
         qos::{BulkPacer, DispatchOrder, WorkClass},
     };
     use std::{num::NonZeroU32, time::Duration};
-    require_terminal()?;
+    if confirmation_required(assume_yes) {
+        require_terminal()?;
+    }
+    validate_forward_route(assume_yes, direct, proxy_file.is_some(), assigned_proxy)?;
     if (direct && (proxy_file.is_some() || assigned_proxy))
         || (assigned_proxy && proxy_file.is_some())
         || !(1..=4).contains(&download_width)
@@ -222,16 +228,17 @@ pub async fn forward(
     if info.state != SessionState::Authorized || info.kind != ConnectionKind::Personal {
         return Err(SessionError::Identity.into());
     }
-    if !console
-        .confirm(if download {
+    if confirmation_required(assume_yes)
+        && !console
+            .confirm(if download {
             "Process committed uploads and requested read-only Telegram downloads for this session? Publication requires --publish."
         } else if publish {
             "Forward and publish complete uploads to this account’s Saved Messages, then download-verify?"
         } else {
             "Forward committed upload parts for this Telegram session?"
         })
-        .default(false)
-        .await?
+            .default(false)
+            .await?
     {
         return Ok(());
     }
@@ -387,6 +394,56 @@ pub async fn forward(
     .await;
     runtime.shutdown().await?;
     result
+}
+
+fn validate_forward_route(
+    assume_yes: bool,
+    direct: bool,
+    has_proxy_file: bool,
+    assigned_proxy: bool,
+) -> Result<(), SessionError> {
+    if (direct && (has_proxy_file || assigned_proxy))
+        || (has_proxy_file && assigned_proxy)
+        || (assume_yes && !direct && !has_proxy_file && !assigned_proxy)
+    {
+        return Err(SessionError::Unavailable);
+    }
+    Ok(())
+}
+
+fn confirmation_required(assume_yes: bool) -> bool {
+    !assume_yes
+}
+
+#[cfg(test)]
+mod forward_mode_tests {
+    use super::{SessionError, confirmation_required, validate_forward_route};
+
+    #[test]
+    fn default_mode_keeps_terminal_confirmation() {
+        assert!(confirmation_required(false));
+        assert!(!confirmation_required(true));
+    }
+
+    #[test]
+    fn noninteractive_forward_requires_one_explicit_route() {
+        assert!(validate_forward_route(false, false, false, false).is_ok());
+        assert!(validate_forward_route(true, true, false, false).is_ok());
+        assert!(validate_forward_route(true, false, true, false).is_ok());
+        assert!(validate_forward_route(true, false, false, true).is_ok());
+        assert!(matches!(
+            validate_forward_route(true, false, false, false),
+            Err(SessionError::Unavailable)
+        ));
+        assert!(matches!(
+            validate_forward_route(true, true, true, false),
+            Err(SessionError::Unavailable)
+        ));
+        assert!(matches!(
+            validate_forward_route(true, false, true, true),
+            Err(SessionError::Unavailable)
+        ));
+    }
 }
 
 /// Reconcile one known Saved Messages document, without sending any new message.

@@ -256,16 +256,31 @@ async fn locked_ingress(lease: &IngressLease) -> laravel::Result<AnyRow> {
     let user = lease.user_id;
     let fence = lease.fence;
     let owner = lease.owner.as_str();
-    db::query!("SELECT total_bytes,ingress_bytes,confirmed_bytes,generation,part_size,part_count,window_width,provider_upload_id,spool_key::text AS spool_key FROM upload_transfers WHERE id={id} AND user_id={user} AND tus_enabled AND tus_terminated_at IS NULL AND tus_expires_at>clock_timestamp() AND ingress_fence={fence} AND ingress_lease_owner={owner} AND ingress_lease_expires_at>clock_timestamp() AND state IN ('queued','transferring','retry_waiting') AND spool_key IS NOT NULL FOR UPDATE")
+    db::query!("SELECT total_bytes,ingress_bytes,confirmed_bytes,generation,part_size,part_count,window_width,provider_upload_id,ingress_integrity,spool_key::text AS spool_key FROM upload_transfers WHERE id={id} AND user_id={user} AND tus_enabled AND tus_terminated_at IS NULL AND tus_expires_at>clock_timestamp() AND ingress_fence={fence} AND ingress_lease_owner={owner} AND ingress_lease_expires_at>clock_timestamp() AND state IN ('queued','transferring','retry_waiting') AND spool_key IS NOT NULL FOR UPDATE")
         .select_one().await?.ok_or_else(|| DurableError::NotOwned.into())
 }
 
-async fn persist_ingress(lease: &IngressLease, ingress: ByteCount) -> laravel::Result<()> {
+async fn persist_ingress(
+    lease: &IngressLease,
+    ingress: ByteCount,
+    digests: &[spool::SourcePartDigest],
+) -> laravel::Result<()> {
     let id = lease.id.0;
     let user = lease.user_id;
     let fence = lease.fence;
     let owner = lease.owner.as_str();
     let ingress = ingress.to_db();
+    for part in digests {
+        let index = i64::from(part.index);
+        let start = i64::try_from(part.start).map_err(|_| DurableError::CorruptCheckpoint)?;
+        let end = i64::try_from(part.end).map_err(|_| DurableError::CorruptCheckpoint)?;
+        let digest = part.digest.as_slice();
+        let inserted = db::query!("INSERT INTO upload_source_part_digests (transfer_id,part_index,start_byte,end_byte,digest) SELECT {id},{index},{start},{end},{digest} WHERE EXISTS (SELECT 1 FROM upload_transfers WHERE id={id} AND user_id={user} AND ingress_integrity='verified') ON CONFLICT (transfer_id,part_index) DO NOTHING")
+            .update().await?;
+        if inserted != 1 {
+            return Err(DurableError::CorruptCheckpoint.into());
+        }
+    }
     let changed = db::query!("UPDATE upload_transfers SET ingress_bytes={ingress},updated_at=clock_timestamp() WHERE id={id} AND user_id={user} AND ingress_fence={fence} AND ingress_lease_owner={owner} AND ingress_lease_expires_at>clock_timestamp() AND tus_enabled AND tus_terminated_at IS NULL AND tus_expires_at>clock_timestamp() AND state IN ('queued','transferring','retry_waiting') AND ingress_bytes<={ingress} AND confirmed_bytes<={ingress}")
         .update().await?;
     if changed != 1 {
@@ -280,7 +295,7 @@ async fn locked(lease: &UploadLease) -> laravel::Result<AnyRow> {
     let fence = lease.fence;
     let generation = lease.generation.get() as i64;
     let owner = lease.owner.as_str();
-    db::query!("SELECT total_bytes,ingress_bytes,confirmed_bytes,generation,part_size,part_count,window_width,provider_upload_id,tus_enabled,spool_key::text AS spool_key FROM upload_transfers WHERE id={id} AND user_id={user} AND generation={generation} AND fence={fence} AND lease_owner={owner} AND lease_expires_at > clock_timestamp() AND state='transferring' AND (NOT tus_enabled OR (tus_terminated_at IS NULL AND (ingress_bytes=total_bytes OR tus_expires_at > clock_timestamp()))) FOR UPDATE")
+    db::query!("SELECT total_bytes,ingress_bytes,confirmed_bytes,generation,part_size,part_count,window_width,provider_upload_id,tus_enabled,ingress_integrity,spool_key::text AS spool_key FROM upload_transfers WHERE id={id} AND user_id={user} AND generation={generation} AND fence={fence} AND lease_owner={owner} AND lease_expires_at > clock_timestamp() AND state='transferring' AND (NOT tus_enabled OR (tus_terminated_at IS NULL AND (ingress_bytes=total_bytes OR tus_expires_at > clock_timestamp()))) FOR UPDATE")
         .select_one().await?.ok_or_else(|| DurableError::NotOwned.into())
 }
 

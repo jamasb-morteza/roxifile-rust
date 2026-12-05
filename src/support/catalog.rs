@@ -7,7 +7,7 @@ use crate::models::{Directory, DirectoryPolicy, File, FilePolicy, User};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 pub use bulk::{BulkAction, BulkItem, BulkResult, ItemKind, bulk_edit};
 use laravel::{db, prelude::*};
-pub use properties::{Metadata, Properties, bulk_metadata, properties, replace_metadata, set_favorite};
+pub use properties::{Metadata, Properties, bulk_metadata, parse_tags, properties, replace_metadata, set_favorite};
 pub use purge::{PurgeReport, pending as pending_deletions, purge};
 
 pub fn valid_name(name: &str) -> bool {

@@ -26,8 +26,19 @@ pub struct Properties {
     pub encryption_status: &'static str,
     pub trashed: bool,
     pub favorite: bool,
+    pub tags: Vec<String>,
     pub custom_metadata: Metadata,
     pub metadata_revision: String,
+}
+
+pub fn parse_tags(value: Option<&str>) -> Vec<String> {
+    value
+        .into_iter()
+        .flat_map(|value| value.split(','))
+        .map(str::trim)
+        .filter(|tag| !tag.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 pub fn validate_metadata(metadata: &Metadata) -> laravel::Result<()> {
@@ -94,9 +105,25 @@ async fn read_locked(user: &User, id: i64) -> laravel::Result<Properties> {
         encryption_status: "not_managed",
         trashed: row.try_get("trashed")?,
         favorite: row.try_get("favorite")?,
+        tags: parse_tags(metadata.get("tags").map(String::as_str)),
         custom_metadata: metadata,
         metadata_revision: row.try_get::<i64>("metadata_revision")?.to_string(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_tags;
+
+    #[test]
+    fn tag_projection_preserves_order_and_legacy_values() {
+        assert_eq!(parse_tags(None), Vec::<String>::new());
+        assert_eq!(parse_tags(Some("")), Vec::<String>::new());
+        assert_eq!(
+            parse_tags(Some("notes, فارسی,, notes ")),
+            vec!["notes".to_owned(), "فارسی".to_owned(), "notes".to_owned()]
+        );
+    }
 }
 pub async fn properties(user: &User, id: i64) -> laravel::Result<Properties> {
     let owner = owner(user)?;

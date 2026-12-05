@@ -43,7 +43,12 @@ pub async fn index(user: Authenticated<User>) -> laravel::Result<Response> {
         destination_verified_at IS NOT NULL AS verified,tus_terminated_at IS NOT NULL AS terminated,
         tus_expires_at<=clock_timestamp() AND ingress_bytes<total_bytes AS expired,
         CASE WHEN retry_at IS NOT NULL THEN GREATEST(0,CEIL(EXTRACT(EPOCH FROM (retry_at-clock_timestamp()))))::bigint END AS retry_seconds,
-        retry_class,target_directory_id
+        retry_class,target_directory_id,
+        CASE WHEN state='transferring' AND lease_owner IS NOT NULL AND lease_expires_at>clock_timestamp() THEN
+            (SELECT count(*) FROM upload_transfer_parts p WHERE p.transfer_id=upload_transfers.id
+                AND p.generation=upload_transfers.generation AND p.claim_fence=upload_transfers.fence
+                AND p.acknowledged_at IS NULL)
+        ELSE 0 END AS active_part_claims
         FROM upload_transfers WHERE user_id={owner} AND tus_enabled
         ORDER BY (state IN ('completed','cancelled','failed')),id DESC LIMIT 101"
     )
@@ -69,6 +74,7 @@ pub async fn index(user: Authenticated<User>) -> laravel::Result<Response> {
             "configured_concurrency":row.try_get::<i32>("window_width")?,
             "retry_seconds":row.try_get::<Option<i64>>("retry_seconds")?,
             "retry_class":row.try_get::<Option<String>>("retry_class")?,
+            "active_part_claims":row.try_get::<i64>("active_part_claims")?,
             "directory":row.try_get::<Option<i64>>("target_directory_id")?.map(|id|id.to_string())
         }));
     }

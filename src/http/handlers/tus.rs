@@ -211,7 +211,7 @@ fn storage_error(error: &laravel::Error) -> Response {
             SpoolError::Quota | SpoolError::DiskSpace => {
                 response(StatusCode::INSUFFICIENT_STORAGE, "Insufficient spool capacity.")
             }
-            SpoolError::UnsafePath | SpoolError::MissingBytes => {
+            SpoolError::UnsafePath | SpoolError::MissingBytes | SpoolError::Corrupt => {
                 response(StatusCode::INTERNAL_SERVER_ERROR, "The private spool is unavailable.")
             }
         };

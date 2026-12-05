@@ -23,6 +23,7 @@ struct VerifiedFile {
     directory_id: Option<String>,
     trashed: bool,
     favorite: bool,
+    tags: Vec<String>,
     metadata_revision: String,
 }
 #[derive(Serialize)]
@@ -110,7 +111,7 @@ pub async fn verified(user: Authenticated<User>, Query(cursor): Query<Cursor>) -
                 SELECT id,1 AS depth FROM directories WHERE {global} AND user_id={owner} AND parent_id IS NULL AND deleted_at IS NULL
                 UNION ALL SELECT d.id,v.depth+1 FROM directories d JOIN visible v ON d.parent_id=v.id WHERE d.user_id={owner} AND d.deleted_at IS NULL AND v.depth<64
             )
-            SELECT f.id,f.name,f.directory_id,f.favorite,f.metadata_revision,o.size_bytes,encode(o.sha256,'hex') AS sha256,o.original_name,o.mime_type,o.mime_source,floor(extract(epoch FROM f.created_at))::bigint AS created_at,floor(extract(epoch FROM f.updated_at))::bigint AS updated_at,
+            SELECT f.id,f.name,f.directory_id,f.favorite,f.metadata_revision,f.custom_metadata->>'tags' AS tags,o.size_bytes,encode(o.sha256,'hex') AS sha256,o.original_name,o.mime_type,o.mime_source,floor(extract(epoch FROM f.created_at))::bigint AS created_at,floor(extract(epoch FROM f.updated_at))::bigint AS updated_at,
             floor(extract(epoch FROM o.verified_at))::bigint AS verified_at,f.deleted_at IS NOT NULL AS trashed
             FROM files f JOIN storage_objects o ON o.id=f.object_id AND o.user_id=f.user_id JOIN upload_transfers t ON t.id=o.id AND t.user_id=o.user_id JOIN telegram_upload_bindings b ON b.transfer_id=t.id AND b.user_id=t.user_id WHERE t.state='completed' AND t.verified_bytes=o.size_bytes AND t.total_bytes=o.size_bytes AND t.verified_digest=o.sha256 AND t.source_digest=o.sha256 AND t.destination_verified_at=o.verified_at AND t.file_identifier IS NOT NULL AND f.user_id={owner}
             AND NOT EXISTS(SELECT 1 FROM storage_object_deletion_requests r WHERE r.object_id=o.id AND r.user_id=o.user_id)
@@ -153,6 +154,7 @@ pub async fn verified(user: Authenticated<User>, Query(cursor): Query<Cursor>) -
                 directory_id: r.try_get::<Option<i64>>("directory_id")?.map(|v| v.to_string()),
                 trashed: r.try_get("trashed")?,
                 favorite: r.try_get("favorite")?,
+                tags: catalog::parse_tags(r.try_get::<Option<String>>("tags")?.as_deref()),
                 metadata_revision: r.try_get::<i64>("metadata_revision")?.to_string(),
             });
         }

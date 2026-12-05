@@ -9,6 +9,7 @@ import {
     readOffset,
     resourcePath,
     retryDelay,
+    retryableUploadFailure,
     sourceFingerprint,
     terminateUpload,
     TusError,
@@ -111,6 +112,14 @@ void test('409 and 429 use authoritative offsets and bounded retry', async () =>
     );
     assert.equal(errors, 7);
 });
+void test('manual retry is limited to transient upload failures', () => {
+    for (const status of [408, 409, 423, 429, 500, 502, 503, 504])
+        assert.equal(retryableUploadFailure(new TusError(status)), true, String(status));
+    for (const status of [400, 401, 403, 404, 410, 412, 413, 419, 422, 460, 507])
+        assert.equal(retryableUploadFailure(new TusError(status)), false, String(status));
+    assert.equal(retryableUploadFailure(new Error('Server source identity mismatch')), false);
+});
+
 void test('wrong source identity and unsafe offsets fail closed', async () => {
     await assert.rejects(
         readOffset(path, 4n, signal(), async () => head(0n, 4n, 'wrong'), 'right'),

@@ -292,7 +292,7 @@ export default function FilePreview({
                         {t('Retry / refresh', 'تلاش دوباره / تازه‌سازی')}
                     </button>
                 )}
-                <a className={button} href={base + '/download'}>
+                <a className={button} href={base + '/download'} download={file.name}>
                     {t('Download original', 'دانلود فایل اصلی')}
                 </a>
                 <button className={button} disabled={busy} onClick={onClose}>

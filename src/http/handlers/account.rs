@@ -2,11 +2,14 @@ use crate::http::middleware::recent_password;
 use crate::models::User;
 use laravel::auth::{Auth, Authenticate, EmailVerification, Passwords, RedirectIfAuthenticated};
 use laravel::config::mail::MailerConfig;
+use laravel::config::session::Driver as SessionDriver;
+use laravel::db;
 use laravel::hash::Password;
 use laravel::http::middleware::{LimitBody, Throttle};
 use laravel::inertia::{self, Inertia, Page, props};
 use laravel::model::{create, update};
 use laravel::prelude::*;
+use serde::Serialize;
 
 pub fn routes(route: &mut Router) {
     route.middleware(RedirectIfAuthenticated).group(|route| {
@@ -251,11 +254,75 @@ pub async fn verify(verification: EmailVerification<User>) -> laravel::Result<Re
     Ok(Redirect::to("/files"))
 }
 
-pub async fn account_page(user: Authenticated<User>) -> Page {
-    inertia::render(
+#[derive(Serialize)]
+struct WebSession {
+    current: bool,
+    ip_address: Option<String>,
+    user_agent: Option<String>,
+    last_activity_unix: String,
+}
+
+#[derive(Serialize)]
+struct TelegramConnectionSummary {
+    id: String,
+    kind: String,
+    state: String,
+    account_id: Option<String>,
+    home_dc: Option<i32>,
+    in_use: bool,
+}
+
+pub async fn account_page(user: Authenticated<User>, session: Session) -> laravel::Result<Page> {
+    let config = laravel::config();
+    let owner = i64::try_from(user.id)?;
+    let inventory_supported = config.session.driver == SessionDriver::Database
+        && config.session.table == "sessions"
+        && config.session.connection.is_none();
+    let sessions = if inventory_supported {
+        let current_session = session.id();
+        let lifetime_seconds = config.session.lifetime.as_secs() as f64;
+        db::query!("SELECT id,ip_address,left(user_agent,256) AS user_agent,floor(extract(epoch FROM last_activity))::bigint AS last_activity_unix FROM sessions WHERE user_id={owner} AND last_activity > clock_timestamp() - make_interval(secs=>{lifetime_seconds}) ORDER BY last_activity DESC,id DESC LIMIT 25")
+            .select()
+            .await?
+            .into_iter()
+            .map(|row| {
+                Ok::<_, laravel::Error>(WebSession {
+                    current: row.try_get::<String>("id")? == current_session,
+                    ip_address: row.try_get("ip_address")?,
+                    user_agent: row.try_get("user_agent")?,
+                    last_activity_unix: row.try_get::<i64>("last_activity_unix")?.to_string(),
+                })
+            })
+            .collect::<laravel::Result<Vec<_>>>()?
+    } else {
+        Vec::new()
+    };
+    let telegram_connections = db::query!("SELECT id,kind,state,telegram_account_id,verified_home_dc,owner_token IS NOT NULL AS in_use FROM telegram_sessions WHERE user_id={owner} ORDER BY id DESC LIMIT 50")
+        .select()
+        .await?
+        .into_iter()
+        .map(|row| {
+            Ok::<_, laravel::Error>(TelegramConnectionSummary {
+                id: row.try_get::<i64>("id")?.to_string(),
+                kind: row.try_get("kind")?,
+                state: row.try_get("state")?,
+                account_id: row.try_get::<Option<i64>>("telegram_account_id")?.map(|id| id.to_string()),
+                home_dc: row.try_get("verified_home_dc")?,
+                in_use: row.try_get("in_use")?,
+            })
+        })
+        .collect::<laravel::Result<Vec<_>>>()?;
+    Ok(inertia::render(
         "Auth/AccountSettings",
-        props! { "name" => &user.name, "email" => &user.email, "verified" => user.email_verified_at.is_some() },
-    )
+        props! {
+            "name" => &user.name,
+            "email" => &user.email,
+            "verified" => user.email_verified_at.is_some(),
+            "session_inventory_supported" => inventory_supported,
+            "sessions" => sessions,
+            "telegram_connections" => telegram_connections,
+        },
+    ))
 }
 
 pub async fn profile(

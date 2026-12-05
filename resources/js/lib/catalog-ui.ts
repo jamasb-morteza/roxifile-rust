@@ -10,6 +10,7 @@ export type FileEntry = {
     directory_id: string | null;
     trashed: boolean;
     favorite?: boolean;
+    tags: string[];
     metadata_revision?: string;
 };
 export type Page<T> = { data: T[]; next_cursor: string | null };

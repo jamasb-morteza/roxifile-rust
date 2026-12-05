@@ -1,4 +1,5 @@
 import { clock, draw, frameLoop, init, surface } from 'vgpu';
+import { watchReducedMotion } from '../lib/reduced-motion';
 
 import shader from './terrain.wgsl';
 
@@ -8,6 +9,7 @@ const INTRO_SECONDS = 2.4;
 
 export async function renderTerrain(canvas: HTMLCanvasElement): Promise<() => void> {
     const gpu = await init();
+    let stopWatchingMotion: (() => void) | undefined;
 
     try {
         const output = surface(gpu, canvas, { dpr: [1, 2], clearColor: [0, 0, 0, 0] });
@@ -24,7 +26,10 @@ export async function renderTerrain(canvas: HTMLCanvasElement): Promise<() => vo
 
         await terrain.compile(output);
 
-        const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        let reducedMotion = false;
+        stopWatchingMotion = watchReducedMotion(window.matchMedia('(prefers-reduced-motion: reduce)'), (reduced) => {
+            reducedMotion = reduced;
+        });
         const time = clock(gpu);
 
         frameLoop(gpu, (frame) => {
@@ -42,8 +47,13 @@ export async function renderTerrain(canvas: HTMLCanvasElement): Promise<() => vo
             frame.pass(output, terrain);
         });
 
-        return () => gpu.dispose();
+        return () => {
+            stopWatchingMotion?.();
+            stopWatchingMotion = undefined;
+            gpu.dispose();
+        };
     } catch (error) {
+        stopWatchingMotion?.();
         gpu.dispose();
         throw error;
     }

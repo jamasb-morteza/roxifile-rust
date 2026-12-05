@@ -106,6 +106,20 @@ async fn release(lease: &UploadLease, pause: bool) -> laravel::Result<()> {
     Ok(())
 }
 
+async fn pause_corrupt_source(lease: &UploadLease) -> laravel::Result<()> {
+    let id = lease.id.0;
+    let user = lease.user_id;
+    let fence = lease.fence;
+    let generation = lease.generation.get() as i64;
+    let owner = lease.owner.as_str();
+    let changed = db::query!("UPDATE upload_transfers SET state='paused',fence=fence+1,lease_owner=NULL,lease_expires_at=NULL,updated_at=clock_timestamp() WHERE id={id} AND user_id={user} AND generation={generation} AND fence={fence} AND lease_owner={owner} AND lease_expires_at>clock_timestamp() AND state='transferring'")
+        .update().await?;
+    if changed != 1 {
+        return Err(DurableError::NotOwned.into());
+    }
+    Ok(())
+}
+
 async fn provider_id(lease: &UploadLease, scope: &str, existing: Option<&str>) -> laravel::Result<i64> {
     if scope.is_empty()
         || scope.len() > 128
@@ -201,6 +215,18 @@ pub async fn tick(
                     .is_some_and(|e| matches!(e, SpoolError::Busy)) =>
             {
                 break;
+            }
+            Err(error)
+                if error
+                    .downcast_ref::<SpoolError>()
+                    .is_some_and(|e| matches!(e, SpoolError::Corrupt)) =>
+            {
+                pause_corrupt_source(&lease).await?;
+                return Ok(TickReport {
+                    progress: snapshot.progress,
+                    outcome: TickOutcome::ReviewRequired,
+                    sample: BatchSample::default(),
+                });
             }
             Err(error) => return Err(error),
         };

@@ -54,6 +54,22 @@ For each PATCH:
 
 A failed or ambiguous database commit leaves the old offset authoritative. A later append truncates an uncommitted tail to that offset; missing committed bytes fail closed. The HTTP handler never advances a managed spool offset through the generic checkpoint method.
 
+New TUS reservations are marked `verified`. After the appended spool bytes are
+fsynced, each complete fixed provider-part range newly covered by the committed
+ingress offset is hashed from the spool in bounded memory. Its byte range and
+SHA-256 digest are inserted in the same PostgreSQL transaction as the new
+offset. PATCH boundaries do not define digest boundaries, and the last short
+provider part is recorded once ingress reaches the declared file length. If
+the digest checkpoint or offset transaction fails, the prior offset remains
+authoritative; retry reconciliation truncates the uncommitted tail before
+writing again. Before a verified TUS part is claimed for forwarding, the worker
+checks its range and digest and pauses a corrupted source before provider I/O.
+
+The migration defaults existing rows to `legacy`. Their historical spool
+bytes have no corresponding trusted digest ledger, so they retain the existing
+resume path and do not gain retroactive corruption detection. The integrity
+guarantee applies only to new TUS reservations created after this migration.
+
 ## Configuration
 
 | Variable | Default | Meaning |

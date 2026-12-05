@@ -178,6 +178,9 @@ function retryable(error: unknown): boolean {
         ? [408, 409, 423, 429, 500, 502, 503, 504].includes(error.status)
         : error instanceof TypeError || (error instanceof DOMException && error.name === 'TimeoutError');
 }
+export function retryableUploadFailure(error: unknown): boolean {
+    return retryable(error);
+}
 export async function uploadBytes(
     path: string,
     file: Blob,
