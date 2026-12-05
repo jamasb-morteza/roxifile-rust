@@ -462,12 +462,21 @@ pub async fn claim(lease: &UploadLease, part: PartIndex, digest: Sha256Digest) -
         let start=range.start().to_db();
         let end=range.end().to_db();
         let bytes=digest.as_bytes().to_vec();
+        // A verified TUS claim must match the immutable ingress evidence,
+        // even if a caller bypasses read_part or the checkpoint changed after reading.
+        if row.try_get::<bool>("tus_enabled")? && row.try_get::<String>("ingress_integrity")?=="verified" {
+            let source=db::query!("SELECT start_byte,end_byte,digest FROM upload_source_part_digests WHERE transfer_id={id} AND part_index={index}").select_one().await?.ok_or(spool::SpoolError::Corrupt)?;
+            if source.try_get::<i64>("start_byte")?!=start || source.try_get::<i64>("end_byte")?!=end || source.try_get::<Vec<u8>>("digest")?!=bytes {
+                return Err(spool::SpoolError::Corrupt.into());
+            }
+        }
         let previous=db::query!("SELECT digest FROM upload_transfer_parts WHERE transfer_id={id} AND part_index={index} AND generation < {generation} ORDER BY generation DESC LIMIT 1").scalar::<Vec<u8>>().await?;
         if previous.is_some_and(|previous| previous != bytes) {
             return Err(DurableError::ClaimConflict.into());
         }
 
-        let result=db::query!("INSERT INTO upload_transfer_parts (transfer_id,generation,part_index,start_byte,end_byte,digest,attempt,claim_fence) VALUES ({id},{generation},{index},{start},{end},{bytes},1,{fence}) ON CONFLICT (transfer_id,generation,part_index) DO UPDATE SET attempt=upload_transfer_parts.attempt+1,claim_fence=EXCLUDED.claim_fence WHERE upload_transfer_parts.acknowledged_at IS NULL AND upload_transfer_parts.digest=EXCLUDED.digest AND upload_transfer_parts.start_byte=EXCLUDED.start_byte AND upload_transfer_parts.end_byte=EXCLUDED.end_byte RETURNING attempt")
+        let telegram=crate::support::telegram::provider::read(lease.user_id,lease.id).await?.is_some();
+        let result=db::query!("INSERT INTO upload_transfer_parts (transfer_id,generation,part_index,start_byte,end_byte,digest,attempt,claim_fence) VALUES ({id},{generation},{index},{start},{end},{bytes},1,{fence}) ON CONFLICT (transfer_id,generation,part_index) DO UPDATE SET attempt=upload_transfer_parts.attempt+1,claim_fence=EXCLUDED.claim_fence,retry_evidence=NULL WHERE upload_transfer_parts.acknowledged_at IS NULL AND (NOT {telegram} OR upload_transfer_parts.retry_evidence IS NOT NULL) AND upload_transfer_parts.digest=EXCLUDED.digest AND upload_transfer_parts.start_byte=EXCLUDED.start_byte AND upload_transfer_parts.end_byte=EXCLUDED.end_byte RETURNING attempt")
             .insert_returning().await?.ok_or(DurableError::ClaimConflict)?;
         let attempt=result.try_get::<i64>("attempt")?;
         let attempt=u64::try_from(attempt).ok().and_then(NonZeroU64::new).ok_or(DurableError::CorruptCheckpoint)?;
@@ -494,7 +503,7 @@ async fn acknowledge_part(
     db::transaction(async |_| {
         let row=lock_progress(lease, admitted_ack).await?;
         let mut p=progress(&row)?;
-        let (plan,cursor,width)=geometry(&row,p)?;
+        let (plan,cursor,_width)=geometry(&row,p)?;
         if claim.generation != lease.generation { return Err(DurableError::ClaimConflict.into()); }
         let id=lease.id.0;
         let generation=lease.generation.get() as i64;
@@ -502,10 +511,13 @@ async fn acknowledge_part(
         let index=i64::from(claim.part.get());
         let attempt=i64::try_from(claim.attempt.get()).map_err(|_| DurableError::ClaimConflict)?;
         let digest=claim.digest.as_bytes().to_vec();
-        let count=db::query!("UPDATE upload_transfer_parts SET acknowledged_at=COALESCE(acknowledged_at,clock_timestamp()) WHERE transfer_id={id} AND generation={generation} AND part_index={index} AND attempt={attempt} AND claim_fence={fence} AND digest={digest}").update().await?;
+        let count=db::query!("UPDATE upload_transfer_parts SET acknowledged_at=COALESCE(acknowledged_at,clock_timestamp()),retry_evidence=NULL WHERE transfer_id={id} AND generation={generation} AND part_index={index} AND attempt={attempt} AND claim_fence={fence} AND digest={digest}").update().await?;
         if count!=1 { return Err(DurableError::ClaimConflict.into()); }
         let lower=i64::from(cursor);
-        let upper=lower+i64::from(width);
+        // Admission is bounded by the current window, but previously admitted
+        // ACKs can lie outside it after a width reduction. Fold the entire
+        // contiguous admitted prefix, bounded by the maximum legal window.
+        let upper=lower+1024;
         let rows=db::query!("SELECT part_index,start_byte,end_byte FROM upload_transfer_parts WHERE transfer_id={id} AND generation={generation} AND acknowledged_at IS NOT NULL AND part_index >= {lower} AND part_index < {upper} ORDER BY part_index").select().await?;
         for (next, row) in (cursor..).zip(rows) {
             if row.try_get::<i64>("part_index")? != i64::from(next) { break; }
@@ -554,6 +566,12 @@ pub async fn mark_parts_ready(lease: &UploadLease) -> laravel::Result<()> {
         let id=lease.id.0;
         let fence=lease.fence;
         let generation=lease.generation.get() as i64;
+        let (plan,_,_)=geometry(&row,p)?;
+        let count=i64::from(plan.part_count());
+        let size=row.try_get::<i64>("part_size")?;
+        let total=p.total.to_db();
+        let ledger=db::query!("SELECT count(*)={count} AND COALESCE(bool_and(acknowledged_at IS NOT NULL AND part_index<{count} AND start_byte=part_index*{size} AND end_byte=LEAST(start_byte+{size},{total})),true) FROM upload_transfer_parts WHERE transfer_id={id} AND generation={generation}").scalar::<bool>().await?;
+        if ledger!=Some(true) {return Err(DurableError::CorruptCheckpoint.into());}
         let changed=db::query!("UPDATE upload_transfers SET state='ready_to_publish',updated_at=clock_timestamp() WHERE id={id} AND fence={fence} AND generation={generation} AND state='transferring' AND confirmed_bytes=total_bytes AND lease_expires_at > clock_timestamp()").update().await?;
         if changed != 1 { return Err(DurableError::NotOwned.into()); }
         Ok(())
@@ -703,6 +721,39 @@ pub enum RetrySchedule {
     Exhausted,
 }
 
+/// Persist replay permission only for the exact drained attempt with an
+/// explicit retryable provider result or proven pre-dispatch failure.
+/// Never use this for a lost response, timeout, or expired lease.
+async fn authorize_part_retry(lease: &UploadLease, claim: DurablePartClaim, evidence: &str) -> laravel::Result<()> {
+    if claim.transfer != lease.id || claim.fence != lease.fence || claim.part.generation != lease.generation {
+        return Err(DurableError::ClaimConflict.into());
+    }
+    locked(lease).await?;
+    let id = lease.id.0;
+    let generation = lease.generation.get() as i64;
+    let fence = lease.fence;
+    let index = i64::from(claim.part.part.get());
+    let attempt = i64::try_from(claim.part.attempt.get()).map_err(|_| DurableError::ClaimConflict)?;
+    let digest = claim.part.digest.as_bytes().to_vec();
+    let changed=db::query!("UPDATE upload_transfer_parts SET retry_evidence={evidence} WHERE transfer_id={id} AND generation={generation} AND part_index={index} AND claim_fence={fence} AND attempt={attempt} AND digest={digest} AND acknowledged_at IS NULL AND retry_evidence IS NULL").update().await?;
+    if changed != 1 {
+        return Err(DurableError::ClaimConflict.into());
+    }
+    Ok(())
+}
+
+async fn has_unknown_claim(id: i64, generation: i64) -> laravel::Result<bool> {
+    db::query!("SELECT EXISTS(SELECT 1 FROM upload_transfer_parts WHERE transfer_id={id} AND generation={generation} AND acknowledged_at IS NULL AND retry_evidence IS NULL)").scalar::<bool>().await?.ok_or(DurableError::CorruptCheckpoint.into())
+}
+
+/// Validate the durable contiguous cursor without treating a missing row
+/// as a remote negative acknowledgement. A gap below confirmed is corruption.
+async fn valid_ledger_prefix(id: i64, generation: i64, cursor: u32) -> laravel::Result<bool> {
+    let cursor = i64::from(cursor);
+    db::query!("SELECT (SELECT count(*) FROM upload_transfer_parts WHERE transfer_id={id} AND generation={generation} AND part_index<{cursor} AND acknowledged_at IS NOT NULL)={cursor}
+        AND NOT EXISTS(SELECT 1 FROM upload_transfer_parts WHERE transfer_id={id} AND generation={generation} AND part_index={cursor} AND acknowledged_at IS NOT NULL)").scalar::<bool>().await?.ok_or(DurableError::CorruptCheckpoint.into())
+}
+
 /// Call only after outstanding work is drained. Budget consumption and
 /// lease release are one fenced database transition; no caller-side budget
 /// check can accidentally admit a sixth retry.
@@ -720,6 +771,9 @@ pub async fn schedule_retry(
     }
     db::transaction(async |_| {
         let row=locked(lease).await?;
+        if crate::support::telegram::provider::read(lease.user_id,lease.id).await?.is_some() && has_unknown_claim(lease.id.0,lease.generation.get() as i64).await? {
+            return Err(DurableError::ClaimConflict.into());
+        }
         let previous=u32::try_from(row.try_get::<i32>("retry_count")?).map_err(|_|DurableError::CorruptCheckpoint)?;
         let effective_delay_ms=if class==RetryClass::RateLimited {
             i64::from(delay_seconds)*1000
@@ -756,6 +810,21 @@ pub async fn schedule_retry(
     }).await
 }
 
+/// The Telegram handle is canonical and tied to the immutable provider binding.
+async fn validate_provider_handle(lease: &UploadLease, handle: &str) -> laravel::Result<()> {
+    let binding = crate::support::telegram::provider::read(lease.user_id, lease.id).await?;
+    if let Some(binding) = binding {
+        let (scope, raw) = handle.rsplit_once(':').ok_or(DurableError::ClaimConflict)?;
+        let value = raw.parse::<i64>().map_err(|_| DurableError::InvalidConfiguration)?;
+        if scope != binding.scope() || value == 0 || raw != value.to_string() {
+            return Err(DurableError::ClaimConflict.into());
+        }
+    } else if handle.starts_with("telegram:") {
+        return Err(DurableError::ClaimConflict.into());
+    }
+    Ok(())
+}
+
 /// Bind the temporary provider upload identifier once per generation.
 /// The identifier is an opaque non-secret handle, not a session credential.
 pub async fn bind_provider_upload(lease: &UploadLease, provider_id: &str) -> laravel::Result<()> {
@@ -764,6 +833,7 @@ pub async fn bind_provider_upload(lease: &UploadLease, provider_id: &str) -> lar
     }
     db::transaction(async |_| {
         locked(lease).await?;
+        validate_provider_handle(lease, provider_id).await?;
         let id=lease.id.0;
         let fence=lease.fence;
         let generation=lease.generation.get() as i64;
@@ -810,18 +880,69 @@ pub(crate) async fn record_missing_multipart(
     }).await
 }
 
-/// After the transport has established that a NEW temporary provider upload is
-/// needed and the original source is retained, fence the prior generation.
-/// This does not execute or verify that remote reset.
+/// Generic (non-Telegram) provider reset. Telegram rotation requires the
+/// drained batch's explicit missing-part replies, not a caller-supplied ID alone.
 pub async fn restart_generation(lease: &UploadLease, new_provider_id: &str) -> laravel::Result<Generation> {
+    restart_generation_inner(lease, new_provider_id, None).await
+}
+
+/// Only the forwarding pipeline calls this after draining all admitted RPCs.
+async fn restart_expired_telegram_generation(
+    lease: &UploadLease,
+    new_provider_id: &str,
+    missing_index: u32,
+    missing_claims: &[DurablePartClaim],
+) -> laravel::Result<Generation> {
+    restart_generation_inner(lease, new_provider_id, Some((missing_index, missing_claims))).await
+}
+
+async fn restart_generation_inner(
+    lease: &UploadLease,
+    new_provider_id: &str,
+    expired: Option<(u32, &[DurablePartClaim])>,
+) -> laravel::Result<Generation> {
     if new_provider_id.is_empty() || new_provider_id.len() > 256 {
         return Err(DurableError::InvalidConfiguration.into());
     }
     db::transaction(async |_| {
-        locked(lease).await?;
+        let row=locked(lease).await?;
+        validate_provider_handle(lease, new_provider_id).await?;
+        let current=row.try_get::<Option<String>>("provider_upload_id")?.ok_or(DurableError::CorruptCheckpoint)?;
         let id=lease.id.0;
-        let fence=lease.fence;
         let generation=lease.generation.get() as i64;
+        let recorded=db::query!("SELECT provider_upload_id FROM upload_provider_generations WHERE transfer_id={id} AND generation={generation}").scalar::<String>().await?;
+        if recorded.as_deref()!=Some(current.as_str()) {return Err(DurableError::CorruptCheckpoint.into());}
+        let fence=lease.fence;
+        let binding=crate::support::telegram::provider::read(lease.user_id,lease.id).await?;
+        match (binding,expired) {
+            (None,None)=>{},
+            (Some(b),Some((missing_index,claims)))=>{
+                let p=progress(&row)?;
+                if generation!=1 || p.ingress!=p.total || claims.is_empty() || claims.len()>pipeline::MAX_BATCH {
+                    return Err(DurableError::ClaimConflict.into());
+                }
+                crate::support::telegram::provider::check_scope(lease.user_id,lease.id,&b.scope()).await?;
+                crate::support::telegram::rpc::ensure_ready(lease.user_id,b.session_id).await?;
+                // All unresolved rows must be the exact claims which returned
+                // explicit missing-part errors in this drained batch.
+                let pending=db::query!("SELECT part_index,attempt,claim_fence,digest FROM upload_transfer_parts WHERE transfer_id={id} AND generation={generation} AND acknowledged_at IS NULL ORDER BY part_index LIMIT 9").select().await?;
+                if pending.len()!=claims.len() {return Err(DurableError::ClaimConflict.into());}
+                let mut expected=claims.to_vec();
+                expected.sort_by_key(|claim|claim.part.part.get());
+                for (row,claim) in pending.iter().zip(expected) {
+                    if claim.transfer!=lease.id || claim.fence!=fence || claim.part.generation!=lease.generation
+                        || row.try_get::<i64>("part_index")?!=i64::from(claim.part.part.get())
+                        || row.try_get::<i64>("claim_fence")?!=fence
+                        || u64::try_from(row.try_get::<i64>("attempt")?).ok()!=Some(claim.part.attempt.get())
+                        || row.try_get::<Vec<u8>>("digest")?.as_slice()!=claim.part.digest.as_bytes() {
+                        return Err(DurableError::ClaimConflict.into());
+                    }
+                }
+                // Evidence and generation switch commit atomically.
+                record_missing_multipart(lease,missing_index,false).await?;
+            },
+            _=>return Err(DurableError::ClaimConflict.into()),
+        }
         let next=lease.generation.next()?;
         let next_db=next.get() as i64;
         let used=db::query!("SELECT EXISTS(SELECT 1 FROM upload_provider_generations WHERE transfer_id={id} AND provider_upload_id={new_provider_id})").scalar::<bool>().await?;

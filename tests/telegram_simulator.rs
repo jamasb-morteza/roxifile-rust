@@ -116,6 +116,145 @@ async fn corrupted_verified_tus_source_is_quarantined_before_provider_rpc(_app: 
 }
 
 #[laravel::test]
+async fn checksum_claim_rejects_wrong_or_missing_ingress_evidence_across_generations(
+    _app: Application,
+) -> laravel::Result<()> {
+    use app::support::transfers::{PartIndex, Sha256Digest};
+    let (_root, spool, b) = fixture(2 * PART + 17, 3).await?;
+    let id = b.transfer.get();
+    let lease = durable::acquire(b.user_id, b.transfer, "checksum-claim", 60).await?;
+    durable::bind_provider_upload(&lease, &format!("{}:12345", b.scope())).await?;
+    let wrong = Sha256Digest::from_bytes([0; 32]);
+    let first = PartIndex::new(0);
+    let tail = PartIndex::new(2);
+    let (_, actual) = spool.read_part(&lease, first).await?;
+    assert_ne!(wrong, actual);
+    assert!(durable::claim(&lease, first, wrong).await.is_err());
+    assert_eq!(
+        db::query!("SELECT count(*) FROM upload_transfer_parts WHERE transfer_id={id}")
+            .scalar::<i64>()
+            .await?,
+        Some(0)
+    );
+    let admitted = durable::claim(&lease, first, actual).await?;
+    durable::acknowledge(&lease, admitted).await?;
+    assert!(
+        durable::restart_generation(&lease, &format!("{}:12346", b.scope()))
+            .await
+            .is_err()
+    );
+    expire_worker(b).await?;
+    assert_eq!(
+        spool.recover_expired_transfers().await?,
+        vec![(b.transfer, durable::recovery::RecoveryOutcome::Resumable)]
+    );
+    let sim = Simulator::start(b, Duration::ZERO, Fault::MissingUploadPart).await?;
+    let rotated = pipeline::tick(&spool, &sim, b.user_id, b.transfer, "checksum-expiry", nz(1)).await?;
+    assert_eq!(rotated.progress.generation.get(), 2);
+    assert!(durable::acknowledge(&lease, admitted).await.is_err());
+    let lease = durable::acquire(b.user_id, b.transfer, "checksum-next-generation", 60).await?;
+    assert!(durable::claim(&lease, first, wrong).await.is_err());
+    assert!(durable::claim(&lease, tail, wrong).await.is_err());
+    let (_, actual_tail) = spool.read_part(&lease, tail).await?;
+    // Remove only synthetic fixture evidence, not an actual user's data.
+    db::query!("DELETE FROM upload_source_part_digests WHERE transfer_id={id} AND part_index=2")
+        .update()
+        .await?;
+    assert!(durable::claim(&lease, tail, actual_tail).await.is_err());
+    assert_eq!(
+        db::query!("SELECT count(*) FROM upload_transfer_parts WHERE transfer_id={id} AND generation=2")
+            .scalar::<i64>()
+            .await?,
+        Some(0)
+    );
+    let next = durable::claim(&lease, first, actual).await?;
+    assert_eq!(next.generation().get(), 2);
+    assert_eq!(durable::acknowledge(&lease, next).await?.confirmed.get(), PART as u64);
+    Ok(())
+}
+
+#[laravel::test]
+async fn checksum_corrupted_later_part_blocks_entire_parallel_batch(_app: Application) -> laravel::Result<()> {
+    use std::os::unix::fs::FileExt;
+    let (root, spool, b) = fixture(3 * PART + 17, 4).await?;
+    let id = b.transfer.get();
+    let key = db::query!("SELECT spool_key::text FROM upload_transfers WHERE id={id}")
+        .scalar::<String>()
+        .await?
+        .unwrap();
+    let path = root.path().join(format!("{key}.data"));
+    let file = std::fs::OpenOptions::new().write(true).open(path)?;
+    file.write_all_at(&[payload(2 * PART, 2 * PART + 1)[0].wrapping_add(1)], (2 * PART) as u64)?;
+    file.sync_all()?;
+    let sim = Simulator::start(b, Duration::ZERO, Fault::None).await?;
+    let report = pipeline::tick(&spool, &sim, b.user_id, b.transfer, "corrupt-later-part", nz(4)).await?;
+    assert_eq!(report.outcome, TickOutcome::ReviewRequired);
+    assert_eq!(report.sample.dispatched, 0);
+    assert_eq!(sim.sends(), 0);
+    assert_eq!(
+        db::query!("SELECT count(*) FROM upload_transfer_parts WHERE transfer_id={id}")
+            .scalar::<i64>()
+            .await?,
+        Some(0)
+    );
+    assert_eq!(durable::read_finalization(b.user_id, b.transfer).await?.state, "paused");
+    Ok(())
+}
+
+#[laravel::test]
+async fn checksum_publication_rejects_matching_corrupted_spool_and_ack_digest(
+    _app: Application,
+) -> laravel::Result<()> {
+    use sha2::{Digest, Sha256};
+    use std::os::unix::fs::FileExt;
+    let (root, spool, b) = fixture(PART + 17, 2).await?;
+    let sim = Simulator::start(b, Duration::ZERO, Fault::None).await?;
+    assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
+    let id = b.transfer.get();
+    let key = db::query!("SELECT spool_key::text FROM upload_transfers WHERE id={id}")
+        .scalar::<String>()
+        .await?
+        .unwrap();
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(root.path().join(format!("{key}.data")))?;
+    let mut tail = payload(PART, PART + 17);
+    tail[0] = tail[0].wrapping_add(1);
+    file.write_all_at(&tail, PART as u64)?;
+    file.sync_all()?;
+    let altered = Sha256::digest(&tail).to_vec();
+    // Simulate conflicting checkpoint evidence: ACK digest agrees with
+    // altered disk bytes but must not override original ingress SHA-256.
+    db::query!(
+        "UPDATE upload_transfer_parts SET digest={altered} WHERE transfer_id={id} AND generation=1 AND part_index=1"
+    )
+    .update()
+    .await?;
+    let error = publication::publish_and_verify(&spool, &sim, b).await.unwrap_err();
+    assert!(matches!(
+        error.downcast_ref::<durable::spool::SpoolError>(),
+        Some(durable::spool::SpoolError::Corrupt)
+    ));
+    assert_eq!(sim.publishes(), 0);
+    let state = durable::read_finalization(b.user_id, b.transfer).await?;
+    assert!(state.publication_key.is_none());
+    assert_eq!(state.state, "paused");
+    assert!(
+        provider::next_publication(b.user_id, b.session_id, b.dc_id)
+            .await?
+            .is_none()
+    );
+    assert_eq!(state.spool_state, "retained");
+    assert_eq!(
+        db::query!("SELECT count(*) FROM storage_objects WHERE id={id}")
+            .scalar::<i64>()
+            .await?,
+        Some(0)
+    );
+    Ok(())
+}
+
+#[laravel::test]
 async fn legacy_inflight_tus_without_source_digest_ledger_can_resume(_app: Application) -> laravel::Result<()> {
     let (_root, spool, b) = empty_fixture(PART, 1).await?;
     let id = b.transfer.get();
@@ -160,6 +299,49 @@ async fn forward(
     }
     Err(std::io::Error::other("simulation tick budget exceeded").into())
 }
+async fn assert_numbering(
+    b: provider::UploadBinding,
+    sim: &Simulator,
+    size: usize,
+    generation: i64,
+    retried: &[u32],
+) -> laravel::Result<()> {
+    let count = size.div_ceil(PART);
+    let id = b.transfer.get();
+    let file_id = sim.file_id().expect("simulator has received a part");
+    let mut actual = sim.save_observations();
+    actual.sort_by_key(|entry| entry.1);
+    let mut expected = (0..count)
+        .map(|i| {
+            (
+                file_id,
+                i as u32,
+                count as u32,
+                (size - i * PART).min(PART),
+                size > 10 * 1024 * 1024,
+            )
+        })
+        .collect::<Vec<_>>();
+    for &i in retried {
+        expected.push(expected[i as usize]);
+    }
+    expected.sort_by_key(|entry| entry.1);
+    assert_eq!(actual, expected);
+    let rows = db::query!("SELECT part_index,start_byte,end_byte,attempt,acknowledged_at IS NOT NULL AS acked FROM upload_transfer_parts WHERE transfer_id={id} AND generation={generation} ORDER BY part_index").select().await?;
+    assert_eq!(rows.len(), count);
+    for (i, row) in rows.iter().enumerate() {
+        assert_eq!(row.try_get::<i64>("part_index")?, i as i64);
+        assert_eq!(row.try_get::<i64>("start_byte")?, (i * PART) as i64);
+        assert_eq!(row.try_get::<i64>("end_byte")?, ((i + 1) * PART).min(size) as i64);
+        assert_eq!(
+            row.try_get::<i64>("attempt")?,
+            1 + retried.iter().filter(|&&n| n == i as u32).count() as i64
+        );
+        assert!(row.try_get::<bool>("acked")?);
+    }
+    Ok(())
+}
+
 async fn success(size: usize, width: u32) -> laravel::Result<()> {
     let (_root, spool, b) = fixture(size, width).await?;
     let sim = Simulator::start(b, Duration::from_millis(25), Fault::None).await?;
@@ -167,6 +349,7 @@ async fn success(size: usize, width: u32) -> laravel::Result<()> {
     assert_eq!(forward(&spool, &sim, b, width).await?, TickOutcome::ReadyToPublish);
     let elapsed = started.elapsed();
     assert_eq!(sim.sends(), size.div_ceil(PART));
+    assert_numbering(b, &sim, size, 1, &[]).await?;
     assert_eq!(sim.peak(), (width as usize).min(size.div_ceil(PART)));
     if width > 1 {
         assert_ne!(sim.acknowledged_order()[0], 0);
@@ -227,10 +410,116 @@ async fn local_flood_wait_resumes_without_replaying_acked_parts(_app: Applicatio
         .await?;
     assert_eq!(forward(&spool, &sim, b, 1).await?, TickOutcome::ReadyToPublish);
     assert_eq!(sim.sends(), 5);
+    assert_numbering(b, &sim, 4 * PART, 1, &[0]).await?;
     publication::publish_and_verify(&spool, &sim, b).await?;
     assert_eq!(sim.publishes(), 1);
     Ok(())
 }
+#[laravel::test]
+async fn ledger_retry_evidence_is_exact_and_consumed_by_new_attempt(_app: Application) -> laravel::Result<()> {
+    use app::support::transfers::PartIndex;
+    let (_root, spool, b) = fixture(4 * PART, 4).await?;
+    let sim = Simulator::start(b, Duration::ZERO, Fault::FloodOnce).await?;
+    let report = pipeline::tick(&spool, &sim, b.user_id, b.transfer, "ledger-flood", nz(4)).await?;
+    assert_eq!(report.outcome, TickOutcome::RetryScheduled);
+    assert_eq!(report.progress.confirmed, ByteCount::ZERO);
+    let id = b.transfer.get();
+    assert_eq!(db::query!("SELECT count(*) FROM upload_transfer_parts WHERE transfer_id={id} AND retry_evidence='rate_limited' AND part_index=0 AND attempt=1 AND acknowledged_at IS NULL").scalar::<i64>().await?,Some(1));
+    assert_eq!(db::query!("SELECT count(*) FROM upload_transfer_parts WHERE transfer_id={id} AND retry_evidence IS NULL AND acknowledged_at IS NOT NULL").scalar::<i64>().await?,Some(3));
+    let session = b.session_id;
+    db::query!("UPDATE telegram_sessions SET flood_until=clock_timestamp()-interval '1 second' WHERE id={session}")
+        .update()
+        .await?;
+    db::query!("UPDATE upload_transfers SET retry_at=clock_timestamp()-interval '1 second' WHERE id={id}")
+        .update()
+        .await?;
+    let lease = durable::acquire(b.user_id, b.transfer, "ledger-retry", 60).await?;
+    let (_, digest) = spool.read_part(&lease, PartIndex::new(0)).await?;
+    let attempt = durable::claim(&lease, PartIndex::new(0), digest).await?;
+    assert_eq!(attempt.attempt().get(), 2);
+    assert_eq!(db::query!("SELECT count(*) FROM upload_transfer_parts WHERE transfer_id={id} AND part_index=0 AND attempt=2 AND retry_evidence IS NULL").scalar::<i64>().await?,Some(1));
+    assert!(durable::claim(&lease, PartIndex::new(0), digest).await.is_err());
+    assert!(
+        durable::schedule_retry(&lease, durable::RetryClass::Network, 5)
+            .await
+            .is_err()
+    );
+    expire_worker(b).await?;
+    assert_eq!(
+        spool.recover_expired_transfers().await?,
+        vec![(b.transfer, durable::recovery::RecoveryOutcome::PartReview)]
+    );
+    assert_eq!(sim.sends(), 4);
+    assert_eq!(sim.publishes(), 0);
+    Ok(())
+}
+
+#[laravel::test]
+async fn ledger_missing_committed_ack_quarantines_even_clean_expired_worker(_app: Application) -> laravel::Result<()> {
+    let (_root, spool, b) = fixture(3 * PART, 1).await?;
+    let sim = Simulator::start(b, Duration::ZERO, Fault::None).await?;
+    let before = pipeline::tick(&spool, &sim, b.user_id, b.transfer, "first-ack", nz(1))
+        .await?
+        .progress;
+    let lease = durable::acquire(b.user_id, b.transfer, "abandoned-ledger", 60).await?;
+    let id = b.transfer.get();
+    db::query!("DELETE FROM upload_transfer_parts WHERE transfer_id={id} AND part_index=0")
+        .update()
+        .await?;
+    expire_worker(b).await?;
+    assert_eq!(
+        spool.recover_expired_transfers().await?,
+        vec![(b.transfer, durable::recovery::RecoveryOutcome::PartReview)]
+    );
+    assert_eq!(durable::read_progress(b.user_id, b.transfer).await?, before);
+    assert!(durable::renew(&lease, 60).await.is_err());
+    assert!(provider::next_ready(b.user_id, b.session_id, b.dc_id).await?.is_none());
+    // Simulate incorrect external requeue: dispatch still fails closed.
+    db::query!("UPDATE upload_transfers SET state='queued' WHERE id={id}")
+        .update()
+        .await?;
+    assert!(
+        pipeline::tick(&spool, &sim, b.user_id, b.transfer, "bad-requeue", nz(1))
+            .await
+            .is_err()
+    );
+    assert_eq!(durable::read_finalization(b.user_id, b.transfer).await?.state, "paused");
+    assert_eq!(sim.sends(), 1);
+    assert_eq!(sim.publishes(), 0);
+    Ok(())
+}
+
+#[laravel::test]
+async fn ledger_retry_evidence_write_failure_never_authorizes_replay(_app: Application) -> laravel::Result<()> {
+    let (_root, spool, b) = fixture(2 * PART, 2).await?;
+    let sim = Simulator::start(b, Duration::ZERO, Fault::TemporaryOnce).await?;
+    let id = b.transfer.get();
+    db::query!("ALTER TABLE upload_transfer_parts ADD CONSTRAINT test_reject_retry_evidence CHECK (retry_evidence IS NULL) NOT VALID").statement().await?;
+    assert!(
+        pipeline::tick(&spool, &sim, b.user_id, b.transfer, "evidence-write-fail", nz(2))
+            .await
+            .is_err()
+    );
+    assert_eq!(db::query!("SELECT count(*) FROM upload_transfer_parts WHERE transfer_id={id} AND acknowledged_at IS NULL AND retry_evidence IS NULL").scalar::<i64>().await?,Some(1));
+    assert_eq!(
+        db::query!("SELECT retry_count FROM upload_transfers WHERE id={id}")
+            .scalar::<i32>()
+            .await?,
+        Some(0)
+    );
+    db::query!("ALTER TABLE upload_transfer_parts DROP CONSTRAINT test_reject_retry_evidence")
+        .statement()
+        .await?;
+    expire_worker(b).await?;
+    assert_eq!(
+        spool.recover_expired_transfers().await?,
+        vec![(b.transfer, durable::recovery::RecoveryOutcome::PartReview)]
+    );
+    assert_eq!(sim.sends(), 2);
+    assert_eq!(sim.publishes(), 0);
+    Ok(())
+}
+
 #[laravel::test]
 async fn local_lost_part_ack_pauses_and_preserves_source(_app: Application) -> laravel::Result<()> {
     let (_root, spool, b) = fixture(2 * PART, 2).await?;
@@ -660,24 +949,131 @@ async fn local_temporary_failure_and_retry_deadline(_app: Application) -> larave
 }
 
 #[laravel::test]
+async fn stable_telegram_file_id_rejects_collisions_and_inconsistent_generation_receipts(
+    _app: Application,
+) -> laravel::Result<()> {
+    let (_root, spool, b) = fixture(3 * PART, 1).await?;
+    let id = b.transfer.get();
+    let scope = b.scope();
+    let sim = Simulator::start(b, Duration::ZERO, Fault::None).await?;
+    let first = pipeline::tick(&spool, &sim, b.user_id, b.transfer, "first-id", nz(1)).await?;
+    assert_eq!(first.progress.confirmed.get(), PART as u64);
+    let wire_id = sim.file_id().expect("first part received");
+    let handle = format!("{scope}:{wire_id}");
+    assert_ne!(wire_id, 0);
+    assert_eq!(
+        db::query!(
+            "SELECT provider_upload_id FROM upload_provider_generations WHERE transfer_id={id} AND generation=1"
+        )
+        .scalar::<String>()
+        .await?,
+        Some(handle.clone())
+    );
+    let lease = durable::acquire(b.user_id, b.transfer, "validate-id", 60).await?;
+    durable::bind_provider_upload(&lease, &handle).await?;
+    for bad in [
+        format!("{scope}:0"),
+        format!("{scope}:+123"),
+        format!("{scope}:000123"),
+        format!("{scope}:9223372036854775808"),
+        format!("telegram:1:1:99:{wire_id}"),
+    ] {
+        assert!(durable::bind_provider_upload(&lease, &bad).await.is_err());
+        assert!(durable::restart_generation(&lease, &bad).await.is_err());
+    }
+    assert!(durable::restart_generation(&lease, &handle).await.is_err());
+
+    let (other_public, _) = spool
+        .reserve_tus(
+            b.user_id,
+            FileSize::new(PART as u64)?,
+            nz(PART as u32),
+            nz(4000),
+            nz(1),
+            TusReservationOptions {
+                metadata: String::new(),
+                ttl_seconds: 3600,
+            },
+        )
+        .await?;
+    let other = durable::tus_info(b.user_id, &other_public).await?.id;
+    provider::bind(b.user_id, other, b.session_id).await?;
+    let other_lease = durable::acquire(b.user_id, other, "collision", 60).await?;
+    assert!(durable::bind_provider_upload(&other_lease, &handle).await.is_err());
+    let other_id = other.get();
+    assert_eq!(
+        db::query!("SELECT count(*) FROM upload_provider_generations WHERE transfer_id={other_id}")
+            .scalar::<i64>()
+            .await?,
+        Some(0)
+    );
+    // A corrupted current pointer must never select a different remote file.
+    let wrong = format!("{scope}:{}", if wire_id == 123 { 124 } else { 123 });
+    db::query!("UPDATE upload_transfers SET provider_upload_id={wrong},lease_expires_at=clock_timestamp()-interval '1 second' WHERE id={id}").update().await?;
+    assert_eq!(
+        spool.recover_expired_transfers().await?,
+        vec![(b.transfer, durable::recovery::RecoveryOutcome::PartReview)]
+    );
+    assert_eq!(durable::read_finalization(b.user_id, b.transfer).await?.state, "paused");
+    db::query!("UPDATE upload_transfers SET state='queued' WHERE id={id}")
+        .update()
+        .await?;
+    let error = pipeline::tick(&spool, &sim, b.user_id, b.transfer, "bad-checkpoint", nz(1))
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error.downcast_ref::<durable::DurableError>(),
+        Some(durable::DurableError::CorruptCheckpoint)
+    ));
+    assert_eq!(sim.sends(), 1);
+    assert_eq!(durable::read_progress(b.user_id, b.transfer).await?, first.progress);
+    db::query!("UPDATE upload_transfers SET provider_upload_id={handle},state='queued' WHERE id={id}")
+        .update()
+        .await?;
+    assert_eq!(forward(&spool, &sim, b, 1).await?, TickOutcome::ReadyToPublish);
+    assert_eq!(sim.file_id(), Some(wire_id));
+    assert_eq!(sim.sends(), 3);
+    publication::publish_and_verify(&spool, &sim, b).await?;
+    assert_eq!(sim.publishes(), 1);
+    Ok(())
+}
+
+#[laravel::test]
 async fn local_prepublication_generation_recovery(_app: Application) -> laravel::Result<()> {
     let (_root, spool, b) = fixture(4 * PART, 2).await?;
-    let old_sim = Simulator::start(b, Duration::from_millis(5), Fault::None).await?;
-    let report = pipeline::tick(&spool, &old_sim, b.user_id, b.transfer, "old-generation", nz(2)).await?;
+    let old_sim = Simulator::start(b, Duration::from_millis(5), Fault::MissingUploadPart).await?;
+    let report = pipeline::tick(&spool, &old_sim, b.user_id, b.transfer, "old-generation", nz(1)).await?;
     assert_eq!(report.outcome, TickOutcome::Progress);
-    assert_eq!(report.progress.confirmed.get(), 2 * PART as u64);
+    assert_eq!(report.progress.confirmed.get(), PART as u64);
     assert_eq!(old_sim.publishes(), 0);
-    // The test knows the old simulated endpoint is abandoned and no publication
-    // was requested. Do not infer this from a live TCP timeout.
-    drop(old_sim);
-    let lease = durable::acquire(b.user_id, b.transfer, "supervised-reset", 60).await?;
-    let replacement = format!("{}:{}", b.scope(), 987654321_i64);
-    let next = durable::restart_generation(&lease, &replacement).await?;
-    let p = durable::read_progress(b.user_id, b.transfer).await?;
-    assert_eq!(next.get(), 2);
-    assert_eq!(p.ingress.get(), 4 * PART as u64);
-    assert_eq!(p.confirmed, ByteCount::ZERO);
+    let lease = durable::acquire(b.user_id, b.transfer, "unproven-reset", 60).await?;
+    let replacement = format!("{}:987654321", b.scope());
+    let before = durable::read_progress(b.user_id, b.transfer).await?;
+    assert!(durable::restart_generation(&lease, &replacement).await.is_err());
+    assert_eq!(durable::read_progress(b.user_id, b.transfer).await?, before);
+    expire_worker(b).await?;
+    assert_eq!(
+        spool.recover_expired_transfers().await?,
+        vec![(b.transfer, durable::recovery::RecoveryOutcome::Resumable)]
+    );
+    let rotated = pipeline::tick(&spool, &old_sim, b.user_id, b.transfer, "explicit-expiry", nz(1)).await?;
+    assert_eq!(rotated.progress.generation.get(), 2);
+    assert_eq!(rotated.progress.ingress.get(), 4 * PART as u64);
+    assert_eq!(rotated.progress.confirmed, ByteCount::ZERO);
     assert!(durable::renew(&lease, 60).await.is_err());
+    assert_eq!(old_sim.sends(), 2);
+    assert_eq!(old_sim.publishes(), 0);
+    let next = durable::acquire(b.user_id, b.transfer, "third-generation-forbidden", 60).await?;
+    assert!(
+        durable::restart_generation(&next, &format!("{}:987654322", b.scope()))
+            .await
+            .is_err()
+    );
+    expire_worker(b).await?;
+    assert_eq!(
+        spool.recover_expired_transfers().await?,
+        vec![(b.transfer, durable::recovery::RecoveryOutcome::Resumable)]
+    );
     let fresh = Simulator::start(b, Duration::from_millis(5), Fault::None).await?;
     assert_eq!(forward(&spool, &fresh, b, 2).await?, TickOutcome::ReadyToPublish);
     assert_eq!(fresh.sends(), 4);
@@ -1148,6 +1544,22 @@ fn crash_app(root: &std::path::Path) -> Application {
     app::configure()
         .for_testing(root)
         .with_env("DATABASE_URL", url)
+        .with_env(
+            "ROXIFILE_UPLOAD_GLOBAL_PARALLEL_PARTS",
+            std::env::var("ROXI_CRASH_GLOBAL_PARTS").unwrap_or_else(|_| "16".into()),
+        )
+        .with_env(
+            "ROXIFILE_UPLOAD_ACCOUNT_PARALLEL_PARTS",
+            std::env::var("ROXI_CRASH_ACCOUNT_PARTS").unwrap_or_else(|_| "8".into()),
+        )
+        .with_env(
+            "ROXIFILE_UPLOAD_CONNECTION_PARALLEL_PARTS",
+            std::env::var("ROXI_CRASH_CONNECTION_PARTS").unwrap_or_else(|_| "8".into()),
+        )
+        .with_env(
+            "ROXIFILE_UPLOAD_DC_PARALLEL_PARTS",
+            std::env::var("ROXI_CRASH_DC_PARTS").unwrap_or_else(|_| "8".into()),
+        )
         .with_envs([
             ("APP_ENV", "testing"),
             ("DB_CONNECTION", "postgres"),
@@ -1921,6 +2333,377 @@ fn local_http_cancel_active_upload_fences_both_sides_and_releases_capacity() {
     });
 }
 
+#[test]
+#[ignore = "requires disposable PostgreSQL cluster; use scripts/qa-crash-local.sh --ack-outage"]
+fn local_provider_ack_during_database_outage_never_replays_unknown_part() {
+    let root = crash_cluster_root();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let app = crash_app(&root);
+        app.scope(async || verify_crash_cluster(&root).await).await.unwrap();
+        app.command("migrate --force").await.assert_successful();
+        app.scope(async || -> laravel::Result<()> {
+            let (dir,spool,b)=fixture(3*PART,1).await?;
+            let id=b.transfer.get();
+            let sim=Simulator::start(b,Duration::ZERO,Fault::None).await?;
+            let before=pipeline::tick(&spool,&sim,b.user_id,b.transfer,"before-ack-outage",nz(1)).await?.progress;
+            assert_eq!(before.confirmed.get(),PART as u64);
+            let handle=db::query!("SELECT provider_upload_id FROM upload_transfers WHERE id={id}").scalar::<String>().await?;
+            let gate=sim.hold_next_save();
+            let (result,stopped)=tokio::join!(
+                tokio::time::timeout(Duration::from_secs(90),pipeline::tick(&spool,&sim,b.user_id,b.transfer,"ack-during-outage",nz(1))),
+                async {
+                    let result=async {
+                        tokio::time::timeout(Duration::from_secs(8),gate.arrived.notified()).await?;
+                        assert_eq!(db::query!("SELECT count(*) FROM upload_transfer_parts WHERE transfer_id={id} AND part_index=1 AND acknowledged_at IS NULL").scalar::<i64>().await?,Some(1));
+                        // Stop only the verified disposable cluster BEFORE the
+                        // provider returns the ACK for an already admitted part.
+                        let output=tokio::process::Command::new("pg_ctl").arg("-D").arg(root.join("db")).args(["-m","immediate","-w","stop"]).output().await?;
+                        assert!(output.status.success(),"private cluster stop failed: {}",String::from_utf8_lossy(&output.stderr));
+                        Ok::<_,laravel::Error>(())
+                    }.await;
+                    gate.release.notify_one();
+                    result
+                }
+            );
+            stopped?;
+            let error=result?.unwrap_err();
+            assert!(error.downcast_ref::<durable::DatabaseCheckpoint>().is_some(),"{error:?}");
+            assert_eq!(sim.sends(),2);
+            assert_eq!(sim.acknowledged_order(),vec![0,1]);
+            assert_eq!(sim.publishes(),0);
+            let output=tokio::process::Command::new("pg_ctl").arg("-D").arg(root.join("db")).arg("-l").arg(root.join("pg.log")).arg("-o").arg(format!("-h '' -k {} -p 5432",root.join("socket").display())).args(["-w","start"]).output().await?;
+            assert!(output.status.success(),"private cluster start failed: {}",String::from_utf8_lossy(&output.stderr));
+            let started=Instant::now();
+            let restored=loop {
+                match tokio::time::timeout(Duration::from_secs(3),durable::read_progress(b.user_id,b.transfer)).await {
+                    Ok(Ok(value))=>break value,
+                    _ if started.elapsed()<Duration::from_secs(20)=>tokio::time::sleep(Duration::from_millis(100)).await,
+                    _=>return Err(std::io::Error::other("database reconnect deadline exceeded").into()),
+                }
+            };
+            assert_eq!(restored,before);
+            assert_eq!(db::query!("SELECT provider_upload_id FROM upload_transfers WHERE id={id}").scalar::<String>().await?,handle);
+            assert_eq!(db::query!("SELECT count(*) FROM upload_transfer_parts WHERE transfer_id={id} AND acknowledged_at IS NOT NULL AND attempt=1").scalar::<i64>().await?,Some(1));
+            assert_eq!(db::query!("SELECT count(*) FROM upload_transfer_parts WHERE transfer_id={id} AND part_index=1 AND acknowledged_at IS NULL AND attempt=1").scalar::<i64>().await?,Some(1));
+            expire_worker(b).await?;
+            assert_eq!(spool.recover_expired_transfers().await?,vec![(b.transfer,durable::recovery::RecoveryOutcome::PartReview)]);
+            assert_eq!(durable::read_finalization(b.user_id,b.transfer).await?.state,"paused");
+            assert!(provider::next_ready(b.user_id,b.session_id,b.dc_id).await?.is_none());
+            assert!(pipeline::tick(&spool,&sim,b.user_id,b.transfer,"forbidden-replay",nz(1)).await.is_err());
+            assert_eq!(sim.sends(),2);
+            assert_eq!(sim.publishes(),0);
+            assert_eq!(spool.retire_spools().await?.cleaned,0);
+            let key=db::query!("SELECT spool_key::text FROM upload_transfers WHERE id={id}").scalar::<String>().await?.unwrap();
+            assert_eq!(std::fs::read(dir.path().join(format!("{key}.data")))?,payload(0,3*PART));
+            println!("ACK_OUTAGE_RESULT remote_acks=2 durable_acks=1 confirmed_bytes=524288 unknown_claim_retained=true replay=0 publication=0");
+            Ok(())
+        }).await.unwrap()
+    });
+}
+
+async fn extra_capacity_fixture(spool: &Spool, account: i64) -> laravel::Result<provider::UploadBinding> {
+    extra_dc_capacity_fixture(spool, account, 2).await
+}
+
+async fn extra_dc_capacity_fixture(spool: &Spool, account: i64, dc: i32) -> laravel::Result<provider::UploadBinding> {
+    let owner = i64::try_from(User::factory().create().await?.id)?;
+    let session = registry::create(owner, ConnectionKind::Personal).await?;
+    db::query!("UPDATE telegram_sessions SET state='authorized',telegram_account_id={account},verified_home_dc={dc},encrypted_snapshot='simulated-test-only' WHERE id={session}").update().await?;
+    let (public, _) = spool
+        .reserve_tus(
+            owner,
+            FileSize::new((3 * PART) as u64)?,
+            nz(PART as u32),
+            nz(4000),
+            nz(4),
+            TusReservationOptions {
+                metadata: String::new(),
+                ttl_seconds: 3600,
+            },
+        )
+        .await?;
+    let id = durable::tus_info(owner, &public).await?.id;
+    let binding = provider::bind(owner, id, session).await?;
+    for offset in (0..3 * PART).step_by(PART) {
+        append(spool, binding, offset, offset + PART).await?;
+    }
+    Ok(binding)
+}
+
+#[test]
+#[ignore = "only run through scripts/qa-crash-local.sh --global-concurrency"]
+fn global_capacity_child() {
+    let root = crash_cluster_root();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            crash_app(&root)
+                .scope(async || -> laravel::Result<()> {
+                    verify_crash_cluster(&root).await?;
+                    let user = std::env::var("ROXI_CRASH_USER").unwrap().parse::<i64>()?;
+                    let id = durable::UploadId::from_db(std::env::var("ROXI_CRASH_TRANSFER").unwrap().parse()?)?;
+                    let b = provider::read(user, id).await?.unwrap();
+                    let limit = ByteCount::new(64 * 1024 * 1024)?;
+                    let dir = std::path::PathBuf::from(std::env::var_os("ROXI_CRASH_SPOOL").unwrap());
+                    let spool = Spool::open(&dir, limit, limit, ByteCount::ZERO)?;
+                    let transport =
+                        simulator::SimulatorClient::new(std::env::var("ROXI_CRASH_ENDPOINT").unwrap().parse()?, b)?;
+                    pipeline::tick(&spool, &transport, user, id, "capacity-child", nz(1)).await?;
+                    panic!("test child was not killed while holding a slot");
+                })
+                .await
+                .unwrap()
+        });
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL cluster; use scripts/qa-crash-local.sh --global-concurrency"]
+fn local_global_concurrency_bounds_distinct_workers_and_recovers_after_sigkill() {
+    use std::os::unix::process::ExitStatusExt;
+    let root = crash_cluster_root();
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+        let app=crash_app(&root);
+        app.scope(async || verify_crash_cluster(&root).await).await.unwrap();
+        app.command("migrate --force").await.assert_successful();
+        app.scope(async || -> laravel::Result<()> {
+            assert_eq!(laravel::config().section::<app::config::TusProtocol>().global_parallel_parts,2);
+            let (dir,spool,a)=fixture(3*PART,4).await?;
+            let b=extra_capacity_fixture(&spool,123456790).await?;
+            let c=extra_capacity_fixture(&spool,123456791).await?;
+            let first=Simulator::start(a,Duration::ZERO,Fault::None).await?;
+            let second=Simulator::start(b,Duration::ZERO,Fault::None).await?;
+            let third=Simulator::start(c,Duration::ZERO,Fault::None).await?;
+            let first_gate=first.hold_next_save();
+            let mut child=HttpServerChild(std::process::Command::new(std::env::current_exe()?)
+                .args(["--exact","global_capacity_child","--ignored","--nocapture"])
+                .env("ROXI_CRASH_USER",a.user_id.to_string())
+                .env("ROXI_CRASH_TRANSFER",a.transfer.get().to_string())
+                .env("ROXI_CRASH_SPOOL",dir.path())
+                .env("ROXI_CRASH_ENDPOINT",first.address().to_string())
+                .stdin(std::process::Stdio::null()).spawn()?);
+            tokio::time::timeout(Duration::from_secs(8),first_gate.arrived.notified()).await?;
+            // One of the two shared permits is held by a different OS process.
+            let second_gate=second.hold_next_save();
+            let (result,saturated)=tokio::join!(
+                pipeline::tick(&spool,&second,b.user_id,b.transfer,"second-worker",nz(4)),
+                async {
+                    let result=async {
+                        tokio::time::timeout(Duration::from_secs(8),second_gate.arrived.notified()).await?;
+                        let before=durable::read_progress(c.user_id,c.transfer).await?;
+                        let waiting=pipeline::tick(&spool,&third,c.user_id,c.transfer,"third-worker",nz(4)).await?;
+                        assert_eq!(waiting.outcome,TickOutcome::WaitingForCapacity);
+                        assert_eq!(waiting.sample.dispatched,0);
+                        assert_eq!(waiting.progress,before);
+                        let id=c.transfer.get();
+                        assert_eq!(db::query!("SELECT count(*) FROM upload_transfer_parts WHERE transfer_id={id}").scalar::<i64>().await?,Some(0));
+                        assert_eq!(db::query!("SELECT lease_owner IS NULL AND provider_upload_id IS NULL AND retry_count=0 FROM upload_transfers WHERE id={id}").scalar::<bool>().await?,Some(true));
+                        assert_eq!(third.sends(),0);
+                        Ok::<_,laravel::Error>(())
+                    }.await;
+                    second_gate.release.notify_one();
+                    result
+                }
+            );
+            saturated?;
+            let report=result?;
+            assert_eq!(report.sample.dispatched,1);
+            assert_eq!(report.sample.acknowledged,1);
+            assert_eq!(second.sends(),1);
+            assert_eq!(first.peak(),1);
+            assert_eq!(first.sends(),0); // simulator counts saves after the gate
+            // Crash the worker while its response is still withheld. Kernel
+            // releases the local buffer/dispatch permit, NOT the durable claim.
+            let status=child.stop()?;
+            assert_eq!(status.signal(),Some(9));
+            first_gate.release.notify_one();
+            tokio::time::timeout(Duration::from_secs(3),async {
+                while first.sends()==0 {tokio::time::sleep(Duration::from_millis(10)).await;}
+            }).await?;
+            let next=pipeline::tick(&spool,&third,c.user_id,c.transfer,"capacity-reused",nz(4)).await?;
+            assert_eq!(next.sample.dispatched,2);
+            assert_eq!(next.sample.acknowledged,2);
+            assert_eq!(third.sends(),2);
+            expire_worker(a).await?;
+            assert_eq!(spool.recover_expired_transfers().await?,vec![(a.transfer,durable::recovery::RecoveryOutcome::PartReview)]);
+            assert_eq!(first.sends(),1);
+            assert_eq!(first.publishes(),0);
+            assert_eq!(forward(&spool,&second,b,4).await?,TickOutcome::ReadyToPublish);
+            assert_eq!(forward(&spool,&third,c,4).await?,TickOutcome::ReadyToPublish);
+            publication::publish_and_verify(&spool,&second,b).await?;
+            publication::publish_and_verify(&spool,&third,c).await?;
+            assert_eq!((second.sends(),third.sends()),(3,3));
+            assert_eq!((second.publishes(),third.publishes()),(1,1));
+            println!("GLOBAL_CONCURRENCY_RESULT cap=2 cross_process=true saturated_no_claim=true partial_admission=1 post_sigkill_admission=2 unknown_claim_retained=true");
+            Ok(())
+        }).await.unwrap()
+    });
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL cluster; use scripts/qa-crash-local.sh --account-concurrency"]
+fn local_account_concurrency_isolates_accounts_and_recovers_after_sigkill() {
+    scoped_capacity_crash(false);
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL cluster; use scripts/qa-crash-local.sh --connection-concurrency"]
+fn local_connection_concurrency_isolates_connections_and_recovers_after_sigkill() {
+    scoped_capacity_crash(true);
+}
+
+fn scoped_capacity_crash(connection: bool) {
+    use std::os::unix::process::ExitStatusExt;
+    let root = crash_cluster_root();
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+        let app=crash_app(&root);
+        app.scope(async || verify_crash_cluster(&root).await).await.unwrap();
+        app.command("migrate --force").await.assert_successful();
+        app.scope(async || -> laravel::Result<()> {
+            let config=laravel::config().section::<app::config::TusProtocol>().clone();
+            assert_eq!((config.global_parallel_parts,config.account_parallel_parts,config.connection_parallel_parts),if connection {(2,8,1)} else {(2,1,8)});
+            let (dir,spool,a)=fixture(3*PART,4).await?;
+            let (public,_)=spool.reserve_tus(a.user_id,FileSize::new((3*PART) as u64)?,nz(PART as u32),nz(4000),nz(4),TusReservationOptions{metadata:String::new(),ttl_seconds:3600}).await?;
+            let b=provider::bind(a.user_id,durable::tus_info(a.user_id,&public).await?.id,a.session_id).await?;
+            for offset in (0..3*PART).step_by(PART) {append(&spool,b,offset,offset+PART).await?;}
+            let c=extra_capacity_fixture(&spool,123456790).await?;
+            let first=Simulator::start(a,Duration::ZERO,Fault::None).await?;
+            let same=Simulator::start(b,Duration::ZERO,Fault::None).await?;
+            let other=Simulator::start(c,Duration::ZERO,Fault::None).await?;
+            let gate=first.hold_next_save();
+            let mut child=HttpServerChild(std::process::Command::new(std::env::current_exe()?)
+                .args(["--exact","global_capacity_child","--ignored","--nocapture"])
+                .env("ROXI_CRASH_USER",a.user_id.to_string())
+                .env("ROXI_CRASH_TRANSFER",a.transfer.get().to_string())
+                .env("ROXI_CRASH_SPOOL",dir.path())
+                .env("ROXI_CRASH_ENDPOINT",first.address().to_string())
+                .stdin(std::process::Stdio::null()).spawn()?);
+            tokio::time::timeout(Duration::from_secs(8),gate.arrived.notified()).await?;
+            let before=durable::read_progress(b.user_id,b.transfer).await?;
+            let waiting=pipeline::tick(&spool,&same,b.user_id,b.transfer,"same-account",nz(8)).await?;
+            assert_eq!(waiting.outcome,TickOutcome::WaitingForCapacity);
+            assert_eq!(waiting.progress,before);
+            assert_eq!(waiting.sample.dispatched,0);
+            let id=b.transfer.get();
+            assert_eq!(db::query!("SELECT count(*) FROM upload_transfer_parts WHERE transfer_id={id}").scalar::<i64>().await?,Some(0));
+            assert_eq!(db::query!("SELECT lease_owner IS NULL AND provider_upload_id IS NULL AND retry_count=0 FROM upload_transfers WHERE id={id}").scalar::<bool>().await?,Some(true));
+            let other_report=pipeline::tick(&spool,&other,c.user_id,c.transfer,"other-account",nz(8)).await?;
+            assert_eq!(other_report.sample.dispatched,1);
+            assert_eq!(other_report.sample.acknowledged,1);
+            assert_eq!(first.peak(),1);
+            assert_eq!(same.sends(),0);
+            assert_eq!(other.sends(),1);
+            let status=child.stop()?;
+            assert_eq!(status.signal(),Some(9));
+            gate.release.notify_one();
+            tokio::time::timeout(Duration::from_secs(3),async {while first.sends()==0 {tokio::time::sleep(Duration::from_millis(10)).await;}}).await?;
+            // Provider-imposed wait still takes precedence over available permits.
+            app::support::telegram::flood::record(b.user_id,b.session_id,60).await?;
+            assert!(pipeline::tick(&spool,&same,b.user_id,b.transfer,"flood-block",nz(8)).await.is_err());
+            assert_eq!(same.sends(),0);
+            let other_report=pipeline::tick(&spool,&other,c.user_id,c.transfer,"other-during-flood",nz(8)).await?;
+            assert_eq!(other_report.sample.dispatched,1);
+            assert_eq!(other_report.sample.acknowledged,1);
+            let session=b.session_id;
+            db::query!("UPDATE telegram_sessions SET flood_until=clock_timestamp()-interval '1 second' WHERE id={session}").update().await?;
+            expire_worker(a).await?;
+            assert_eq!(spool.recover_expired_transfers().await?,vec![(a.transfer,durable::recovery::RecoveryOutcome::PartReview)]);
+            // The permit is free, but normal scheduling still blocks the
+            // entire uncertain account until its claim is reviewed.
+            let slot_name=if connection {format!(".upload-connection-{}-slot-0.lock",a.session_id)} else {format!(".upload-account-{}-slot-0.lock",a.account_id)};
+            let slot=std::fs::OpenOptions::new().read(true).write(true).open(dir.path().join(slot_name))?;
+            rustix::fs::flock(&slot,rustix::fs::FlockOperation::NonBlockingLockExclusive)?;
+            drop(slot);
+            assert!(provider::next_ready(b.user_id,b.session_id,b.dc_id).await?.is_none());
+            assert_eq!(durable::read_progress(b.user_id,b.transfer).await?,before);
+            assert_eq!(forward(&spool,&other,c,8).await?,TickOutcome::ReadyToPublish);
+            publication::publish_and_verify(&spool,&other,c).await?;
+            assert_eq!((same.sends(),other.sends()),(0,3));
+            assert_eq!((same.publishes(),other.publishes()),(0,1));
+            assert_eq!(first.sends(),1);
+            assert_eq!(first.publishes(),0);
+            println!("SCOPED_CONCURRENCY_RESULT scope={} global=2 account={} connection={} cross_process=true same_scope_wait=true other_scope_progress=true flood_isolation=true post_sigkill_permit_released=true uncertain_account_blocked=true",if connection {"connection"} else {"account"},config.account_parallel_parts,config.connection_parallel_parts);
+            Ok(())
+        }).await.unwrap()
+    });
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL cluster; use scripts/qa-crash-local.sh --dc-concurrency"]
+fn local_dc_concurrency_isolates_centers_and_recovers_after_sigkill() {
+    use std::os::unix::process::ExitStatusExt;
+    let root = crash_cluster_root();
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+        let app=crash_app(&root);
+        app.scope(async || verify_crash_cluster(&root).await).await.unwrap();
+        app.command("migrate --force").await.assert_successful();
+        app.scope(async || -> laravel::Result<()> {
+            let config=laravel::config().section::<app::config::TusProtocol>().clone();
+            assert_eq!((config.global_parallel_parts,config.account_parallel_parts,config.connection_parallel_parts,config.dc_parallel_parts),(2,8,8,1));
+            let (dir,spool,a)=fixture(3*PART,4).await?;
+            let b=extra_dc_capacity_fixture(&spool,123456790,2).await?;
+            let c=extra_dc_capacity_fixture(&spool,123456791,4).await?;
+            assert_eq!((a.dc_id,b.dc_id,c.dc_id),(2,2,4));
+            assert_ne!(a.account_id,b.account_id);
+            assert_ne!(a.session_id,b.session_id);
+            let first=Simulator::start(a,Duration::ZERO,Fault::None).await?;
+            let same=Simulator::start(b,Duration::ZERO,Fault::None).await?;
+            let other=Simulator::start(c,Duration::ZERO,Fault::None).await?;
+            let gate=first.hold_next_save();
+            let mut child=HttpServerChild(std::process::Command::new(std::env::current_exe()?)
+                .args(["--exact","global_capacity_child","--ignored","--nocapture"])
+                .env("ROXI_CRASH_USER",a.user_id.to_string())
+                .env("ROXI_CRASH_TRANSFER",a.transfer.get().to_string())
+                .env("ROXI_CRASH_SPOOL",dir.path())
+                .env("ROXI_CRASH_ENDPOINT",first.address().to_string())
+                .stdin(std::process::Stdio::null()).spawn()?);
+            tokio::time::timeout(Duration::from_secs(8),gate.arrived.notified()).await?;
+            let before=durable::read_progress(b.user_id,b.transfer).await?;
+            let waiting=pipeline::tick(&spool,&same,b.user_id,b.transfer,"same-dc",nz(8)).await?;
+            assert_eq!(waiting.outcome,TickOutcome::WaitingForCapacity);
+            assert_eq!(waiting.progress,before);
+            assert_eq!(waiting.sample.dispatched,0);
+            let id=b.transfer.get();
+            assert_eq!(db::query!("SELECT count(*) FROM upload_transfer_parts WHERE transfer_id={id}").scalar::<i64>().await?,Some(0));
+            assert_eq!(db::query!("SELECT lease_owner IS NULL AND provider_upload_id IS NULL AND retry_count=0 FROM upload_transfers WHERE id={id}").scalar::<bool>().await?,Some(true));
+            let other_report=pipeline::tick(&spool,&other,c.user_id,c.transfer,"other-dc",nz(8)).await?;
+            assert_eq!(other_report.sample.dispatched,1);
+            assert_eq!(other_report.sample.acknowledged,1);
+            assert_eq!(first.peak(),1);
+            assert_eq!(same.sends(),0);
+            assert_eq!(other.sends(),1);
+            let status=child.stop()?;
+            assert_eq!(status.signal(),Some(9));
+            gate.release.notify_one();
+            tokio::time::timeout(Duration::from_secs(3),async {while first.sends()==0 {tokio::time::sleep(Duration::from_millis(10)).await;}}).await?;
+            expire_worker(a).await?;
+            assert_eq!(spool.recover_expired_transfers().await?,vec![(a.transfer,durable::recovery::RecoveryOutcome::PartReview)]);
+            assert!(provider::next_ready(a.user_id,a.session_id,a.dc_id).await?.is_none());
+            let slot=std::fs::OpenOptions::new().read(true).write(true).open(dir.path().join(".upload-dc-2-slot-0.lock"))?;
+            rustix::fs::flock(&slot,rustix::fs::FlockOperation::NonBlockingLockExclusive)?;
+            drop(slot);
+            let resumed=pipeline::tick(&spool,&same,b.user_id,b.transfer,"dc-permit-reused",nz(8)).await?;
+            assert_eq!(resumed.sample.dispatched,1);
+            assert_eq!(resumed.sample.acknowledged,1);
+            assert_eq!(forward(&spool,&same,b,8).await?,TickOutcome::ReadyToPublish);
+            assert_eq!(forward(&spool,&other,c,8).await?,TickOutcome::ReadyToPublish);
+            publication::publish_and_verify(&spool,&same,b).await?;
+            publication::publish_and_verify(&spool,&other,c).await?;
+            assert_eq!((same.sends(),other.sends()),(3,3));
+            assert_eq!((same.publishes(),other.publishes()),(1,1));
+            assert_eq!(first.sends(),1);
+            assert_eq!(first.publishes(),0);
+            println!("DC_CONCURRENCY_RESULT global=2 dc_cap=1 cross_process=true dc2_other_account_wait=true dc4_progress=true post_sigkill_dc2_reused=true unknown_claim_retained=true");
+            Ok(())
+        }).await.unwrap()
+    });
+}
+
 async fn verify_crash_cluster(root: &std::path::Path) -> laravel::Result<()> {
     let row=db::query!("SELECT current_database() AS database,current_user AS role,current_setting('unix_socket_directories') AS socket,current_setting('listen_addresses') AS listen").select_one().await?.unwrap();
     assert_eq!(row.try_get::<String>("database")?, "roxi_storage_test");
@@ -2282,6 +3065,64 @@ async fn local_http_tus_to_verified_destination(app: Application) -> laravel::Re
     println!(
         "HTTP_SIM_RESULT early_ack=true duplicate_offset_rejected=true expired_complete_ingress_publishable=true parts=3 sha256_verified=true"
     );
+    Ok(())
+}
+
+#[laravel::test]
+async fn finalization_catalog_file_insert_failure_rolls_back_object_and_completion(
+    _app: Application,
+) -> laravel::Result<()> {
+    let (_root, spool, b) = fixture(PART + 17, 2).await?;
+    let sim = Simulator::start(b, Duration::ZERO, Fault::None).await?;
+    assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
+    let id = b.transfer.get();
+    // Reject the second catalog INSERT, after storage_objects is inserted.
+    db::query!("ALTER TABLE files ADD CONSTRAINT test_reject_file_materialization CHECK (object_id<0) NOT VALID")
+        .statement()
+        .await?;
+    assert!(publication::publish_and_verify(&spool, &sim, b).await.is_err());
+    let saved = durable::read_finalization(b.user_id, b.transfer).await?;
+    assert_eq!(saved.state, "needs_review");
+    assert!(saved.publication_key.is_some());
+    assert_eq!(saved.telegram_message_id, Some(sim.message_id()));
+    assert_eq!(saved.spool_state, "retained");
+    assert_eq!(
+        db::query!("SELECT count(*) FROM storage_objects WHERE id={id}")
+            .scalar::<i64>()
+            .await?,
+        Some(0)
+    );
+    assert_eq!(
+        db::query!("SELECT count(*) FROM files WHERE object_id={id}")
+            .scalar::<i64>()
+            .await?,
+        Some(0)
+    );
+    assert!(durable::request_spool_cleanup(b.user_id, b.transfer).await.is_err());
+    assert!(publication::publish_and_verify(&spool, &sim, b).await.is_err());
+    db::query!("ALTER TABLE files DROP CONSTRAINT test_reject_file_materialization")
+        .statement()
+        .await?;
+    expire_worker(b).await?;
+    publication::verify_existing(&sim, b, sim.message_id()).await?;
+    let completed = durable::read_finalization(b.user_id, b.transfer).await?;
+    assert_eq!(completed.state, "completed");
+    assert_eq!(completed.publication_key, saved.publication_key);
+    assert_eq!(completed.source_digest, saved.source_digest);
+    assert_eq!(sim.publishes(), 1);
+    assert_eq!(
+        db::query!("SELECT count(*) FROM storage_objects WHERE id={id}")
+            .scalar::<i64>()
+            .await?,
+        Some(1)
+    );
+    assert_eq!(
+        db::query!("SELECT count(*) FROM files WHERE object_id={id}")
+            .scalar::<i64>()
+            .await?,
+        Some(1)
+    );
+    assert!(publication::verify_existing(&sim, b, sim.message_id()).await.is_err());
     Ok(())
 }
 
@@ -5195,6 +6036,12 @@ async fn file_recovery_refuses_corrupt_remote_existing_file_busy_and_purged_obje
         .unwrap();
     let path = root.path().join(format!("{key}.data"));
     let before = spool.audit_budget(owner).await?.owner_reserved_bytes;
+    let before_entries = std::fs::read_dir(root.path())?
+        .map(|entry| entry.map(|e| e.file_name()))
+        .collect::<std::io::Result<std::collections::BTreeSet<_>>>()?;
+    let mut expected_entries = before_entries;
+    assert!(expected_entries.remove(path.file_name().unwrap()));
+
     std::fs::write(&path, b"preserve synthetic damage")?;
     assert!(
         spool
@@ -5221,7 +6068,12 @@ async fn file_recovery_refuses_corrupt_remote_existing_file_busy_and_purged_obje
             .is_err()
     );
     assert!(!path.exists());
-    assert_eq!(std::fs::read_dir(root.path())?.count(), 1);
+    // Stable capacity lock files remain; failed recovery must not leave
+    // any new temporary file or remove the original lock inode.
+    let actual_entries = std::fs::read_dir(root.path())?
+        .map(|entry| entry.map(|e| e.file_name()))
+        .collect::<std::io::Result<std::collections::BTreeSet<_>>>()?;
+    assert_eq!(actual_entries, expected_entries);
     sim.corrupt_fixture_content()?;
     let mut wrong = b;
     wrong.account_id += 1;
@@ -7755,6 +8607,10 @@ async fn multipart_expiry_prepublication_replaces_only_the_temporary_generation(
     let first = pipeline::tick(&spool, &sim, b.user_id, b.transfer, "missing-first", nz(1)).await?;
     assert_eq!(first.progress.confirmed.get(), PART as u64);
     let id = b.transfer.get();
+    // Existing consumed transient retry budget must survive rotation.
+    db::query!("UPDATE upload_transfers SET retry_count=2 WHERE id={id}")
+        .update()
+        .await?;
     let old = db::query!("SELECT provider_upload_id,fence FROM upload_transfers WHERE id={id}")
         .select_one()
         .await?
@@ -7775,7 +8631,7 @@ async fn multipart_expiry_prepublication_replaces_only_the_temporary_generation(
         new.try_get::<String>("provider_upload_id")?
     );
     assert!(new.try_get::<i64>("fence")? > old.try_get::<i64>("fence")?);
-    assert_eq!(new.try_get::<i32>("retry_count")?, 0);
+    assert_eq!(new.try_get::<i32>("retry_count")?, 2);
     assert_eq!(
         db::query!(
             "SELECT missing_part_index FROM upload_provider_generations WHERE transfer_id={id} AND generation=1"
@@ -7792,6 +8648,8 @@ async fn multipart_expiry_prepublication_replaces_only_the_temporary_generation(
     let fresh = Simulator::start(b, Duration::ZERO, Fault::None).await?;
     assert_eq!(forward(&spool, &fresh, b, 2).await?, TickOutcome::ReadyToPublish);
     assert_eq!(fresh.sends(), 4);
+    assert_numbering(b, &fresh, 3 * PART + 17, 2, &[]).await?;
+    assert_ne!(sim.file_id(), fresh.file_id());
     assert_eq!(db::query!("SELECT count(*) FROM upload_transfer_parts old JOIN upload_transfer_parts new ON new.transfer_id=old.transfer_id AND new.part_index=old.part_index WHERE old.transfer_id={id} AND old.generation=1 AND new.generation=2 AND old.digest=new.digest").scalar::<i64>().await?,Some(2));
     publication::publish_and_verify(&spool, &fresh, b).await?;
     assert_eq!(
@@ -7878,6 +8736,93 @@ async fn multipart_expiry_mixed_lost_ack_retains_old_generation_for_review(_app:
             .is_err()
     );
     assert_eq!(sim.sends(), 4);
+    assert_eq!(sim.publishes(), 0);
+    Ok(())
+}
+
+#[laravel::test]
+async fn multipart_expiry_unrelated_pending_claim_blocks_generation_rotation(_app: Application) -> laravel::Result<()> {
+    use app::support::transfers::PartIndex;
+    let (_root, spool, b) = fixture(4 * PART, 4).await?;
+    let id = b.transfer.get();
+    let sim = Simulator::start(b, Duration::ZERO, Fault::MissingUploadPart).await?;
+    pipeline::tick(&spool, &sim, b.user_id, b.transfer, "first-ack", nz(1)).await?;
+    let lease = durable::acquire(b.user_id, b.transfer, "unrelated-pending", 60).await?;
+    let (_, digest) = spool.read_part(&lease, PartIndex::new(3)).await?;
+    let _claim = durable::claim(&lease, PartIndex::new(3), digest).await?;
+    // Deliberately model inconsistent historical pending evidence left by a
+    // prior caller; the ordinary recovery path quarantines this state earlier.
+    db::query!("UPDATE upload_transfers SET lease_owner=NULL,lease_expires_at=NULL WHERE id={id}")
+        .update()
+        .await?;
+    let before = durable::read_progress(b.user_id, b.transfer).await?;
+    let report = pipeline::tick(&spool, &sim, b.user_id, b.transfer, "missing-with-unknown", nz(1)).await?;
+    assert_eq!(report.outcome, TickOutcome::ReviewRequired);
+    assert_eq!(report.progress, before);
+    assert_eq!(
+        db::query!("SELECT count(*) FROM upload_provider_generations WHERE transfer_id={id}")
+            .scalar::<i64>()
+            .await?,
+        Some(1)
+    );
+    assert_eq!(
+        db::query!("SELECT count(*) FROM upload_transfer_parts WHERE transfer_id={id} AND acknowledged_at IS NULL")
+            .scalar::<i64>()
+            .await?,
+        Some(1)
+    );
+    assert_eq!(durable::read_finalization(b.user_id, b.transfer).await?.state, "paused");
+    assert_eq!(sim.sends(), 1);
+    assert_eq!(sim.publishes(), 0);
+    Ok(())
+}
+
+#[laravel::test]
+async fn multipart_expiry_rotation_rolls_back_evidence_when_new_generation_insert_fails(
+    _app: Application,
+) -> laravel::Result<()> {
+    let (_root, spool, b) = fixture(3 * PART, 1).await?;
+    let id = b.transfer.get();
+    let sim = Simulator::start(b, Duration::ZERO, Fault::MissingUploadPart).await?;
+    let before = pipeline::tick(&spool, &sim, b.user_id, b.transfer, "before-rotation-failure", nz(1))
+        .await?
+        .progress;
+    let old = db::query!("SELECT provider_upload_id FROM upload_transfers WHERE id={id}")
+        .scalar::<String>()
+        .await?;
+    db::query!("ALTER TABLE upload_provider_generations ADD CONSTRAINT test_reject_generation_two CHECK (generation=1) NOT VALID").statement().await?;
+    assert!(
+        pipeline::tick(&spool, &sim, b.user_id, b.transfer, "rotation-write-failure", nz(1))
+            .await
+            .is_err()
+    );
+    assert_eq!(durable::read_progress(b.user_id, b.transfer).await?, before);
+    assert_eq!(
+        db::query!("SELECT provider_upload_id FROM upload_transfers WHERE id={id}")
+            .scalar::<String>()
+            .await?,
+        old
+    );
+    assert_eq!(
+        db::query!("SELECT count(*) FROM upload_provider_generations WHERE transfer_id={id}")
+            .scalar::<i64>()
+            .await?,
+        Some(1)
+    );
+    assert_eq!(db::query!("SELECT count(*) FROM upload_provider_generations WHERE transfer_id={id} AND missing_part_observed_at IS NOT NULL").scalar::<i64>().await?,Some(0));
+    assert_eq!(db::query!("SELECT count(*) FROM upload_transfer_parts WHERE transfer_id={id} AND generation=1 AND acknowledged_at IS NOT NULL").scalar::<i64>().await?,Some(1));
+    assert_eq!(db::query!("SELECT count(*) FROM upload_transfer_parts WHERE transfer_id={id} AND generation=1 AND acknowledged_at IS NULL").scalar::<i64>().await?,Some(1));
+    db::query!("ALTER TABLE upload_provider_generations DROP CONSTRAINT test_reject_generation_two")
+        .statement()
+        .await?;
+    expire_worker(b).await?;
+    assert_eq!(
+        spool.recover_expired_transfers().await?,
+        vec![(b.transfer, durable::recovery::RecoveryOutcome::PartReview)]
+    );
+    assert_eq!(durable::read_finalization(b.user_id, b.transfer).await?.state, "paused");
+    assert!(provider::next_ready(b.user_id, b.session_id, b.dc_id).await?.is_none());
+    assert_eq!(sim.sends(), 2);
     assert_eq!(sim.publishes(), 0);
     Ok(())
 }

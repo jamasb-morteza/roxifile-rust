@@ -27,6 +27,11 @@ run_case() (
 )
 # Each case has a distinct persisted spool budget and private cluster.
 case "${1:-}" in
+    --dc-concurrency) export ROXI_CRASH_GLOBAL_PARTS=2 ROXI_CRASH_ACCOUNT_PARTS=8 ROXI_CRASH_CONNECTION_PARTS=8 ROXI_CRASH_DC_PARTS=1; run_case local_dc_concurrency_isolates_centers_and_recovers_after_sigkill ;;
+    --connection-concurrency) export ROXI_CRASH_GLOBAL_PARTS=2 ROXI_CRASH_ACCOUNT_PARTS=8 ROXI_CRASH_CONNECTION_PARTS=1; run_case local_connection_concurrency_isolates_connections_and_recovers_after_sigkill ;;
+    --account-concurrency) export ROXI_CRASH_GLOBAL_PARTS=2 ROXI_CRASH_ACCOUNT_PARTS=1; run_case local_account_concurrency_isolates_accounts_and_recovers_after_sigkill ;;
+    --global-concurrency) export ROXI_CRASH_GLOBAL_PARTS=2; run_case local_global_concurrency_bounds_distinct_workers_and_recovers_after_sigkill ;;
+    --ack-outage) run_case local_provider_ack_during_database_outage_never_replays_unknown_part ;;
     --cancelled-upload) run_case local_http_cancel_active_upload_fences_both_sides_and_releases_capacity ;;
     --database-outage) run_case local_http_database_outage_recovers_without_server_restart ;;
     --application-restart) run_case local_http_application_restart_preserves_ingress_and_provider_ack ;;
@@ -36,5 +41,5 @@ case "${1:-}" in
     "") run_case local_committed_worker_and_database_crash
         run_case local_http_patch_server_crash_recovers_upload_offset
         run_case local_publication_receipt_worker_crash_never_republishes ;;
-    *) echo "Usage: $0 [--overlap|--protected-resume|--disconnect|--application-restart|--database-outage|--cancelled-upload]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [--overlap|--protected-resume|--disconnect|--application-restart|--database-outage|--cancelled-upload|--ack-outage|--global-concurrency|--account-concurrency|--connection-concurrency|--dc-concurrency]" >&2; exit 2 ;;
 esac

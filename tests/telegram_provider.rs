@@ -579,11 +579,11 @@ mod publication_tests {
         );
         assert_eq!(transport.sends.load(Ordering::SeqCst), 0);
         let state = durable::read_finalization(binding.user_id, binding.transfer).await?;
-        assert_eq!(state.state, "ready_to_publish");
+        assert_eq!(state.state, "paused");
         assert!(state.publication_key.is_none());
         assert_eq!(
             provider::next_publication(binding.user_id, binding.session_id, binding.dc_id).await?,
-            Some(binding)
+            None
         );
         Ok(())
     }
@@ -751,6 +751,57 @@ mod publication_tests {
         assert_no_catalog(b).await?;
         Ok(())
     }
+    #[laravel::test]
+    async fn finalization_rechecks_source_digest_at_intent_after_source_scan(_app: Application) -> laravel::Result<()> {
+        let (_dir, spool, b) = ready().await?;
+        let lease = durable::acquire_finalization(b.user_id, b.transfer, "changed-ledger", 60).await?;
+        let source = spool.publication_source(&lease).await?;
+        let id = b.transfer.get();
+        let original = db::query!("SELECT digest FROM upload_transfer_parts WHERE transfer_id={id} AND part_index=0")
+            .scalar::<Vec<u8>>()
+            .await?
+            .unwrap();
+        let wrong = vec![0_u8; 32];
+        assert_ne!(original, wrong);
+        db::query!("UPDATE upload_transfer_parts SET digest={wrong} WHERE transfer_id={id} AND part_index=0")
+            .update()
+            .await?;
+        assert!(
+            durable::begin_publication(&lease, "telegram:publication:123", &b.destination_key(), source.sha256)
+                .await
+                .is_err()
+        );
+        assert!(
+            durable::read_finalization(b.user_id, b.transfer)
+                .await?
+                .publication_key
+                .is_none()
+        );
+        assert_no_catalog(b).await?;
+        db::query!("UPDATE upload_transfer_parts SET digest={original} WHERE transfer_id={id} AND part_index=0")
+            .update()
+            .await?;
+        for key in [
+            "telegram:publication:0",
+            "telegram:publication:+123",
+            "telegram:publication:00123",
+            "other",
+        ] {
+            assert!(
+                durable::begin_publication(&lease, key, &b.destination_key(), source.sha256)
+                    .await
+                    .is_err()
+            );
+        }
+        durable::begin_publication(&lease, "telegram:publication:123", &b.destination_key(), source.sha256).await?;
+        assert_eq!(
+            durable::read_finalization(b.user_id, b.transfer).await?.state,
+            "publishing"
+        );
+        assert_no_catalog(b).await?;
+        Ok(())
+    }
+
     #[laravel::test]
     async fn finalization_rejects_stale_session_and_wrong_destination_at_intent(
         _app: Application,

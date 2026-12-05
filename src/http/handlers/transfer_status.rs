@@ -52,6 +52,7 @@ pub async fn index(user: Authenticated<User>) -> laravel::Result<Response> {
             AND ingress_bytes=total_bytes AND total_bytes>0 AND ingress_integrity='verified' AND spool_key IS NOT NULL AND provider_upload_id IS NOT NULL
             AND spool_state='retained' AND publication_key IS NULL AND lease_owner IS NULL AND ingress_lease_owner IS NULL
             AND tus_terminated_at IS NULL AND (retry_at IS NULL OR retry_at<=statement_timestamp())
+            AND NOT EXISTS(SELECT 1 FROM upload_transfer_parts p WHERE p.transfer_id=upload_transfers.id AND p.generation=upload_transfers.generation AND p.acknowledged_at IS NULL AND p.retry_evidence IS NULL)
             AND EXISTS(SELECT 1 FROM telegram_upload_bindings b JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.user_id AND s.telegram_account_id=b.account_id AND s.verified_home_dc=b.dc_id
                 JOIN telegram_proxies r ON r.id=s.proxy_id AND r.user_id=s.user_id AND r.enabled
                 WHERE b.transfer_id=upload_transfers.id AND b.user_id=upload_transfers.user_id AND s.state='authorized' AND s.kind='personal' AND s.owner_token IS NULL

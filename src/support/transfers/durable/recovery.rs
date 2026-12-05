@@ -22,7 +22,7 @@ async fn recover_locked(user_id: i64, key: i64) -> laravel::Result<RecoveryOutco
     // Acquire the transfer row lock before inspecting the ACK ledger.
     // Every claim/ACK also locks this row, so a stale worker cannot create
     // another committed claim between classification and fencing.
-    let row=db::query!("SELECT state,generation,fence,publication_key IS NOT NULL AS has_intent,provider_upload_id IS NOT NULL AS has_provider
+    let row=db::query!("SELECT state,generation,fence,total_bytes,ingress_bytes,confirmed_bytes,part_size,part_count,window_width,provider_upload_id,publication_key IS NOT NULL AS has_intent,provider_upload_id IS NOT NULL AS has_provider
             FROM upload_transfers WHERE id={key} AND user_id={user_id}
             AND state IN ('transferring','ready_to_publish','publishing','verifying','needs_review')
             AND lease_owner IS NOT NULL AND lease_expires_at<=clock_timestamp()
@@ -42,9 +42,13 @@ async fn recover_locked(user_id: i64, key: i64) -> laravel::Result<RecoveryOutco
     } else if matches!(state.as_str(), "publishing" | "verifying" | "needs_review") {
         return Err(DurableError::CorruptCheckpoint.into());
     } else {
-        let pending=db::query!("SELECT EXISTS(SELECT 1 FROM upload_transfer_parts WHERE transfer_id={key} AND generation={generation} AND acknowledged_at IS NULL)").scalar::<bool>().await?.ok_or(DurableError::CorruptCheckpoint)?;
-        if pending {
-            if !has_provider {
+        let pending = has_unknown_claim(key, generation).await?;
+        let cursor = geometry(&row, progress(&row)?)?.1;
+        let handle = row.try_get::<Option<String>>("provider_upload_id")?;
+        let receipt=db::query!("SELECT provider_upload_id FROM upload_provider_generations WHERE transfer_id={key} AND generation={generation}").scalar::<String>().await?;
+        let consistent = handle == receipt && valid_ledger_prefix(key, generation, cursor).await?;
+        if pending || !consistent {
+            if pending && !has_provider {
                 return Err(DurableError::CorruptCheckpoint.into());
             }
             ("paused", RecoveryOutcome::PartReview)

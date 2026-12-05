@@ -153,14 +153,58 @@ impl Spool {
                 };
                 if matches!(
                     name,
-                    "." | ".." | ".transfer-supervisor.lock" | ".transfer-maintenance.lock"
+                    "." | ".."
+                        | ".transfer-supervisor.lock"
+                        | ".transfer-maintenance.lock"
+                        | UPLOAD_POLICY
+                        | ACCOUNT_UPLOAD_POLICY
+                        | CONNECTION_UPLOAD_POLICY
+                        | DC_UPLOAD_POLICY
                 ) || name
-                    .strip_prefix(".telegram-session-")
+                    .strip_prefix(".upload-slot-")
                     .and_then(|v| v.strip_suffix(".lock"))
-                    .and_then(|v| v.split_once('-'))
-                    .is_some_and(|(user, id)| {
-                        user.parse::<i64>().is_ok_and(|v| v > 0) && id.parse::<i64>().is_ok_and(|v| v > 0)
+                    .is_some_and(|v| {
+                        v.parse::<usize>()
+                            .is_ok_and(|n| n < MAX_UPLOAD_SLOTS && v == n.to_string())
                     })
+                    || name
+                        .strip_prefix(".upload-account-")
+                        .and_then(|v| v.strip_suffix(".lock"))
+                        .and_then(|v| v.split_once("-slot-"))
+                        .is_some_and(|(account, slot)| {
+                            account.parse::<i64>().is_ok_and(|n| n > 0 && account == n.to_string())
+                                && slot
+                                    .parse::<usize>()
+                                    .is_ok_and(|n| n < MAX_UPLOAD_SLOTS && slot == n.to_string())
+                        })
+                    || name
+                        .strip_prefix(".upload-connection-")
+                        .and_then(|v| v.strip_suffix(".lock"))
+                        .and_then(|v| v.split_once("-slot-"))
+                        .is_some_and(|(session, slot)| {
+                            session.parse::<i64>().is_ok_and(|n| n > 0 && session == n.to_string())
+                                && slot
+                                    .parse::<usize>()
+                                    .is_ok_and(|n| n < MAX_UPLOAD_SLOTS && slot == n.to_string())
+                        })
+                    || name
+                        .strip_prefix(".upload-dc-")
+                        .and_then(|v| v.strip_suffix(".lock"))
+                        .and_then(|v| v.split_once("-slot-"))
+                        .is_some_and(|(dc, slot)| {
+                            dc.parse::<i32>()
+                                .is_ok_and(|n| (1..=5).contains(&n) && dc == n.to_string())
+                                && slot
+                                    .parse::<usize>()
+                                    .is_ok_and(|n| n < MAX_UPLOAD_SLOTS && slot == n.to_string())
+                        })
+                    || name
+                        .strip_prefix(".telegram-session-")
+                        .and_then(|v| v.strip_suffix(".lock"))
+                        .and_then(|v| v.split_once('-'))
+                        .is_some_and(|(user, id)| {
+                            user.parse::<i64>().is_ok_and(|v| v > 0) && id.parse::<i64>().is_ok_and(|v| v > 0)
+                        })
                 {
                     continue;
                 }

@@ -58,6 +58,70 @@ async fn durable_ack_prefix_survives_reload_and_duplicate_ack(_app: Application)
 }
 
 #[laravel::test]
+async fn durable_ack_prefix_folds_previously_admitted_parts_after_window_shrinks(
+    _app: Application,
+) -> laravel::Result<()> {
+    let (user, id, lease) = fixture(13, 4).await?;
+    commit_ingress(&lease, bytes(0), bytes(13)).await?;
+    let mut claims = Vec::new();
+    for index in 0..4 {
+        claims.push(claim(&lease, PartIndex::new(index), digest(index as u8)).await?);
+    }
+    for index in [3, 2, 1] {
+        assert_eq!(acknowledge(&lease, claims[index]).await?.confirmed, bytes(0));
+    }
+    let key = id.get();
+    db::query!("UPDATE upload_transfers SET window_width=1 WHERE id={key}")
+        .update()
+        .await?;
+    assert_eq!(acknowledge(&lease, claims[0]).await?.confirmed, bytes(13));
+    let before =
+        db::query!("SELECT acknowledged_at::text FROM upload_transfer_parts WHERE transfer_id={key} AND part_index=0")
+            .scalar::<String>()
+            .await?;
+    assert_eq!(acknowledge(&lease, claims[0]).await?.confirmed, bytes(13));
+    assert_eq!(
+        db::query!("SELECT acknowledged_at::text FROM upload_transfer_parts WHERE transfer_id={key} AND part_index=0")
+            .scalar::<String>()
+            .await?,
+        before
+    );
+    assert_eq!(read_progress(user, id).await?.confirmed, bytes(13));
+    mark_parts_ready(&lease).await?;
+    Ok(())
+}
+
+#[laravel::test]
+async fn durable_ready_rejects_missing_ack_despite_complete_cursor(_app: Application) -> laravel::Result<()> {
+    let (_user, id, lease) = fixture(8, 2).await?;
+    commit_ingress(&lease, bytes(0), bytes(8)).await?;
+    for index in 0..2 {
+        let c = claim(&lease, PartIndex::new(index), digest(index as u8)).await?;
+        acknowledge(&lease, c).await?;
+    }
+    let key = id.get();
+    // Simulate inconsistent durable evidence in this disposable fixture.
+    db::query!("UPDATE upload_transfer_parts SET acknowledged_at=NULL WHERE transfer_id={key} AND part_index=1")
+        .update()
+        .await?;
+    assert!(matches!(
+        mark_parts_ready(&lease)
+            .await
+            .unwrap_err()
+            .downcast_ref::<DurableError>(),
+        Some(DurableError::CorruptCheckpoint)
+    ));
+    assert_eq!(
+        db::query!("SELECT state FROM upload_transfers WHERE id={key}")
+            .scalar::<String>()
+            .await?
+            .as_deref(),
+        Some("transferring")
+    );
+    Ok(())
+}
+
+#[laravel::test]
 async fn durable_claims_reject_uncommitted_window_and_changed_digest(_app: Application) -> laravel::Result<()> {
     let (user, id, lease) = fixture(13, 2).await?;
     commit_ingress(&lease, bytes(0), bytes(7)).await?;
@@ -173,6 +237,49 @@ async fn retry_checkpoint_persists_and_blocks_early_acquisition(_app: Applicatio
     let new = acquire(user, id, "worker-b", 60).await?;
     assert!(new.fence() > lease.fence());
     assert_eq!(read_progress(user, id).await?.ingress, bytes(8));
+    Ok(())
+}
+
+#[laravel::test]
+async fn persisted_part_geometry_cannot_change_even_before_first_claim(_app: Application) -> laravel::Result<()> {
+    let (user, id, lease) = fixture(16, 2).await?;
+    let key = id.get();
+    // Both alternatives satisfy the old arithmetic CHECK constraint.
+    assert!(
+        db::query!("UPDATE upload_transfers SET part_size=8,part_count=2 WHERE id={key}")
+            .update()
+            .await
+            .is_err()
+    );
+    assert!(
+        db::query!("UPDATE upload_transfers SET total_bytes=12,part_count=3 WHERE id={key}")
+            .update()
+            .await
+            .is_err()
+    );
+    commit_ingress(&lease, bytes(0), bytes(16)).await?;
+    let part = claim(&lease, PartIndex::new(0), digest(1)).await?;
+    acknowledge(&lease, part).await?;
+    assert!(
+        db::query!("UPDATE upload_transfers SET total_bytes=20,part_count=5 WHERE id={key}")
+            .update()
+            .await
+            .is_err()
+    );
+    db::query!("UPDATE upload_transfers SET window_width=1 WHERE id={key}")
+        .update()
+        .await?;
+    let row = db::query!("SELECT part_size,part_count,total_bytes,window_width FROM upload_transfers WHERE id={key}")
+        .select_one()
+        .await?
+        .unwrap();
+    assert_eq!(row.try_get::<i64>("part_size")?, 4);
+    assert_eq!(row.try_get::<i64>("part_count")?, 4);
+    assert_eq!(row.try_get::<i64>("total_bytes")?, 16);
+    assert_eq!(row.try_get::<i32>("window_width")?, 1);
+    let second = claim(&lease, PartIndex::new(1), digest(2)).await?;
+    assert_eq!(acknowledge(&lease, second).await?.confirmed, bytes(8));
+    assert_eq!(read_progress(user, id).await?.total, bytes(16));
     Ok(())
 }
 

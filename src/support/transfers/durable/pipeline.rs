@@ -19,6 +19,29 @@ pub struct PartUpload {
     pub index: PartIndex,
 }
 
+/// Validate the actual wire geometry before admitting a claim, using the
+/// same zero-based byte-range plan as PostgreSQL and the spool.
+fn valid_part(part: PartUpload, length: usize) -> bool {
+    if part.file_id == 0
+        || part.part_size == 0
+        || part.part_size > 524288
+        || !524288_u32.is_multiple_of(part.part_size)
+        || !part.part_size.is_multiple_of(1024)
+    {
+        return false;
+    }
+    let Some(size) = NonZeroU32::new(part.part_size) else {
+        return false;
+    };
+    let Ok(plan) = PartPlan::new(part.total_bytes, size, NonZeroU32::new(4000).unwrap()) else {
+        return false;
+    };
+    plan.part_count() == part.part_count
+        && plan
+            .part(part.index)
+            .is_ok_and(|range| range.len() == length as u64 && length != 0)
+}
+
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
 pub enum SendError {
     #[error("temporary provider failure")]
@@ -60,6 +83,7 @@ pub trait PartTransport: Sync {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TickOutcome {
     WaitingForIngress,
+    WaitingForCapacity,
     Progress,
     ReadyToPublish,
     RetryScheduled,
@@ -97,6 +121,10 @@ async fn batch(lease: &UploadLease, limit: usize, scope: &str) -> laravel::Resul
         let (plan,cursor,width)=geometry(&row,p)?;
         let id=lease.id.0;
         let generation=lease.generation.get() as i64;
+        if scope.starts_with("telegram:") && has_unknown_claim(id,generation).await? {
+            return Err(DurableError::ClaimConflict.into());
+        }
+        if !valid_ledger_prefix(id,generation,cursor).await? {return Err(DurableError::CorruptCheckpoint.into());}
         let lower=i64::from(cursor);
         let upper=lower+i64::from(width);
         let acked=db::query!("SELECT part_index FROM upload_transfer_parts WHERE transfer_id={id} AND generation={generation} AND part_index >= {lower} AND part_index < {upper} AND acknowledged_at IS NOT NULL").select().await?;
@@ -109,7 +137,11 @@ async fn batch(lease: &UploadLease, limit: usize, scope: &str) -> laravel::Resul
             if parts.len()>=limit {break;}
         }
         let part_size=u32::try_from(row.try_get::<i64>("part_size")?).map_err(|_| DurableError::CorruptCheckpoint)?;
-        Ok(Batch {progress:p,plan,part_size,provider:row.try_get("provider_upload_id")?,parts})
+        let provider:Option<String>=row.try_get("provider_upload_id")?;
+        let recorded=db::query!("SELECT provider_upload_id FROM upload_provider_generations WHERE transfer_id={id} AND generation={generation}").scalar::<String>().await?;
+        if recorded!=provider {return Err(DurableError::CorruptCheckpoint.into());}
+        if let Some(handle)=provider.as_deref(){super::validate_provider_handle(lease,handle).await?;}
+        Ok(Batch {progress:p,plan,part_size,provider,parts})
     }).await
 }
 
@@ -228,11 +260,103 @@ async fn forward_batch(
     if let Some(b) = binding {
         crate::support::telegram::rpc::ensure_ready(user_id, b.session_id).await?;
     }
+    let config = laravel::config().section::<crate::config::TusProtocol>().clone();
+    // Narrowest scope first: a saturated connection never holds account
+    // or global capacity. All attempts are nonblocking, so no lock cycle.
+    let mut connection_slots = if let Some(b) = binding {
+        let Some(slots) = spool
+            .connection_upload_slots(b.session_id, config.connection_parallel_parts as usize, limit)
+            .await?
+        else {
+            return Ok(TickReport {
+                progress: read_progress(user_id, id).await?,
+                outcome: TickOutcome::WaitingForCapacity,
+                sample: BatchSample::default(),
+            });
+        };
+        Some(slots)
+    } else {
+        None
+    };
+    let limit = connection_slots.as_ref().map_or(limit, |slots| slots.len());
+    // A saturated account must not reserve global permits.
+    let mut account_slots = if let Some(b) = binding {
+        let Some(slots) = spool
+            .account_upload_slots(b.account_id, config.account_parallel_parts as usize, limit)
+            .await?
+        else {
+            return Ok(TickReport {
+                progress: read_progress(user_id, id).await?,
+                outcome: TickOutcome::WaitingForCapacity,
+                sample: BatchSample::default(),
+            });
+        };
+        Some(slots)
+    } else {
+        None
+    };
+    let limit = account_slots.as_ref().map_or(limit, |slots| slots.len());
+    // DC is shared by distinct accounts; do not take global capacity until
+    // the verified destination DC has admitted this batch.
+    let mut dc_slots = if let Some(b) = binding {
+        let Some(slots) = spool
+            .dc_upload_slots(b.dc_id, config.dc_parallel_parts as usize, limit)
+            .await?
+        else {
+            return Ok(TickReport {
+                progress: read_progress(user_id, id).await?,
+                outcome: TickOutcome::WaitingForCapacity,
+                sample: BatchSample::default(),
+            });
+        };
+        Some(slots)
+    } else {
+        None
+    };
+    let wanted = dc_slots.as_ref().map_or(limit, |slots| slots.len());
+    let Some(slots) = spool
+        .upload_slots(config.global_parallel_parts as usize, wanted)
+        .await?
+    else {
+        return Ok(TickReport {
+            progress: read_progress(user_id, id).await?,
+            outcome: TickOutcome::WaitingForCapacity,
+            sample: BatchSample::default(),
+        });
+    };
+    let limit = slots.len();
+    if let Some(dc_slots) = dc_slots.as_mut() {
+        dc_slots.truncate(limit);
+    }
+    if let Some(account_slots) = account_slots.as_mut() {
+        account_slots.truncate(limit);
+    }
+    if let Some(connection_slots) = connection_slots.as_mut() {
+        connection_slots.truncate(limit);
+    }
     let lease = acquire(user_id, id, owner, LEASE_SECONDS).await?;
+    // A fresh unbound transfer may have been bound while admission was in
+    // progress. Never dispatch under a stale account snapshot.
+    if crate::support::telegram::provider::read(user_id, id).await? != binding {
+        release(&lease, false).await?;
+        return Err(crate::support::telegram::provider::ProviderError::ScopeMismatch.into());
+    }
     let snapshot = match batch(&lease, limit, transport.scope()).await {
         Ok(snapshot) => snapshot,
+        Err(error) if matches!(error.downcast_ref::<DurableError>(), Some(DurableError::ClaimConflict)) => {
+            pause_corrupt_source(&lease).await?;
+            return Ok(TickReport {
+                progress: read_progress(user_id, id).await?,
+                outcome: TickOutcome::ReviewRequired,
+                sample: BatchSample::default(),
+            });
+        }
         Err(error) => {
-            let _ = release(&lease, false).await;
+            let corrupt = matches!(
+                error.downcast_ref::<DurableError>(),
+                Some(DurableError::CorruptCheckpoint)
+            );
+            let _ = release(&lease, corrupt).await;
             return Err(error);
         }
     };
@@ -305,6 +429,10 @@ async fn forward_batch(
             part_size: snapshot.part_size,
             index,
         };
+        if binding.is_some() && !valid_part(part, data.len()) {
+            release(&lease, true).await?;
+            return Err(DurableError::CorruptCheckpoint.into());
+        }
         pending.push((index, digest, part, data));
     }
     if pending.is_empty() {
@@ -321,7 +449,7 @@ async fn forward_batch(
     crate::support::telegram::provider::check_scope(user_id, id, transport.scope()).await?;
     // Admission and cancellation serialize on the transfer row. A failed
     // admission cannot leave a prefix of committed claims for a never-sent batch.
-    let pending = db::transaction(async |_| {
+    let admission = db::transaction(async |_| {
         let mut claimed = Vec::with_capacity(pending.len());
         for (index, digest, part, data) in pending {
             claimed.push((claim(&lease, index, digest).await?, part, data));
@@ -329,7 +457,22 @@ async fn forward_batch(
         renew(&lease, LEASE_SECONDS).await?;
         Ok(claimed)
     })
-    .await?;
+    .await;
+    let pending = match admission {
+        Ok(pending) => pending,
+        Err(error)
+            if matches!(error.downcast_ref::<SpoolError>(), Some(SpoolError::Corrupt))
+                || matches!(error.downcast_ref::<DurableError>(), Some(DurableError::ClaimConflict)) =>
+        {
+            pause_corrupt_source(&lease).await?;
+            return Ok(TickReport {
+                progress: snapshot.progress,
+                outcome: TickOutcome::ReviewRequired,
+                sample: BatchSample::default(),
+            });
+        }
+        Err(error) => return Err(error),
+    };
     let mut sample = BatchSample {
         dispatched: pending.len() as u32,
         ..Default::default()
@@ -353,6 +496,8 @@ async fn forward_batch(
     let mut invalid_session = false;
     let mut dc_migration = false;
     let mut missing_part = None;
+    let mut missing_claims = Vec::new();
+    let mut retry_claims = Vec::new();
     let mut other_failure = false;
     while let Some((claim, result, latency)) = calls.next().await {
         sample.max_latency = sample.max_latency.max(latency);
@@ -365,11 +510,22 @@ async fn forward_batch(
                 }
             }
             Err(error) => {
+                let retry_evidence = match error {
+                    SendError::NetworkBeforeDispatch => Some("network_before_dispatch"),
+                    SendError::ProxyBeforeDispatch => Some("proxy_before_dispatch"),
+                    SendError::Temporary => Some("temporary_provider"),
+                    SendError::RateLimited(_) => Some("rate_limited"),
+                    _ => None,
+                };
+                if let Some(evidence) = retry_evidence {
+                    retry_claims.push((claim, evidence));
+                }
                 let error = match error {
                     SendError::MissingMultipartPart(index)
                         if binding.is_some() && index < snapshot.plan.part_count() =>
                     {
                         missing_part.get_or_insert(index);
+                        missing_claims.push(claim);
                         error
                     }
                     SendError::MissingMultipartPart(_) => {
@@ -470,13 +626,10 @@ async fn forward_batch(
             sample,
         });
     }
-    if let Some(index) = missing_part {
-        record_missing_multipart(&lease, index, false).await?;
-    }
     // Only a fully drained batch of explicit missing-part replies (and ACKs),
     // before ANY publication intent, may abandon the old temporary identifier.
     // One replacement at most; no broad retry-budget or scheduling change.
-    if missing_part.is_some()
+    if let Some(index) = missing_part
         && !other_failure
         && lease.generation.get() == 1
         && progress.ingress == progress.total
@@ -489,13 +642,25 @@ async fn forward_batch(
             .await?
             .ok_or(DurableError::CorruptCheckpoint)?;
         if fresh != 0 && fresh != file_id {
-            restart_generation(&lease, &format!("{}:{fresh}", b.scope())).await?;
-            return Ok(TickReport {
-                progress: read_progress(user_id, id).await?,
-                outcome: TickOutcome::Progress,
-                sample,
-            });
+            match restart_expired_telegram_generation(&lease, &format!("{}:{fresh}", b.scope()), index, &missing_claims)
+                .await
+            {
+                Ok(_) => {
+                    return Ok(TickReport {
+                        progress: read_progress(user_id, id).await?,
+                        outcome: TickOutcome::Progress,
+                        sample,
+                    });
+                }
+                Err(error) if matches!(error.downcast_ref::<DurableError>(), Some(DurableError::ClaimConflict)) => {
+                    // Unknown historical claims: retain the old generation for review.
+                }
+                Err(error) => return Err(error),
+            }
         }
+    }
+    if let Some(index) = missing_part {
+        record_missing_multipart(&lease, index, false).await?;
     }
     let outcome = match failure {
         _ if invalid_session => {
@@ -531,17 +696,23 @@ async fn forward_batch(
                 SendError::Temporary => (RetryClass::TemporaryProvider, 5),
                 _ => unreachable!("retryable class"),
             };
-            if delay > 86400 {
-                // Full provider deadline has already been recorded; do not
-                // shorten it to fit the automatic scheduling window.
-                release_with_reason(&lease, true, Some(class)).await?;
-                TickOutcome::ReviewRequired
-            } else {
-                match schedule_retry(&lease, class, delay as i32).await? {
-                    RetrySchedule::Scheduled => TickOutcome::RetryScheduled,
-                    RetrySchedule::Exhausted => TickOutcome::ReviewRequired,
+            // Negative result evidence and retry admission are one transaction.
+            // A crash before commit leaves unresolved claims quarantined.
+            db::transaction(async |_| {
+                for (claim, evidence) in retry_claims {
+                    authorize_part_retry(&lease, claim, evidence).await?;
                 }
-            }
+                if delay > 86400 {
+                    release_with_reason(&lease, true, Some(class)).await?;
+                    Ok(TickOutcome::ReviewRequired)
+                } else {
+                    Ok(match schedule_retry(&lease, class, delay as i32).await? {
+                        RetrySchedule::Scheduled => TickOutcome::RetryScheduled,
+                        RetrySchedule::Exhausted => TickOutcome::ReviewRequired,
+                    })
+                }
+            })
+            .await?
         }
 
         Some(SendError::NetworkUncertain) => {
@@ -606,21 +777,6 @@ pub mod telegram {
                 proxied,
             }
         }
-    }
-
-    fn valid_part(part: PartUpload, length: usize) -> bool {
-        let start = u64::from(part.index.get()) * u64::from(part.part_size);
-        part.file_id != 0
-            && part.part_size != 0
-            && part.part_size <= 524288
-            && 524288_u32.is_multiple_of(part.part_size)
-            && part.part_size.is_multiple_of(1024)
-            && start < part.total_bytes.get()
-            && u64::from(part.part_count) == part.total_bytes.get().div_ceil(u64::from(part.part_size))
-            && part.index.get() < part.part_count
-            && part.part_count <= 4000
-            && length != 0
-            && length as u64 == (part.total_bytes.get() - start).min(u64::from(part.part_size))
     }
 
     impl PartTransport for TelegramParts<'_> {

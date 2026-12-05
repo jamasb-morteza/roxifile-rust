@@ -102,6 +102,7 @@ impl Spool {
                 AND (SELECT count(*) FROM upload_transfer_parts p WHERE p.transfer_id={id} AND p.generation={generation} AND p.part_index<{cursor} AND p.acknowledged_at IS NOT NULL)={cursor}
                 AND NOT EXISTS(SELECT 1 FROM upload_transfer_parts p WHERE p.transfer_id={id} AND p.generation={generation} AND p.part_index={cursor} AND p.acknowledged_at IS NOT NULL)").scalar::<bool>().await?;
             if valid!=Some(true){return Err(DurableError::CorruptCheckpoint.into());}
+            if has_unknown_claim(id,generation).await? {return Err(DurableError::ClaimConflict.into());}
             let updated=db::query!("UPDATE upload_transfers SET state='queued',manual_retry_fence=NULL,fence=fence+1,retry_at=NULL,updated_at=clock_timestamp()
                 WHERE id={id} AND user_id={user} AND fence={expected_fence} AND state='paused' AND manual_retry_fence=fence").update().await?;
             if updated!=1{return Err(DurableError::NotOwned.into());}

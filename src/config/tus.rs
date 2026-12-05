@@ -22,6 +22,22 @@ pub struct TusProtocol {
     #[env("ROXIFILE_TUS_PARALLEL_PARTS", default = 4)]
     pub parallel_parts: u32,
 
+    /// Global in-flight multipart buffers across processes on the private spool.
+    #[env("ROXIFILE_UPLOAD_GLOBAL_PARALLEL_PARTS", default = 16)]
+    pub global_parallel_parts: u32,
+
+    /// Shared multipart limit for one verified Telegram account.
+    #[env("ROXIFILE_UPLOAD_ACCOUNT_PARALLEL_PARTS", default = 8)]
+    pub account_parallel_parts: u32,
+
+    /// Shared multipart limit for one persisted storage connection.
+    #[env("ROXIFILE_UPLOAD_CONNECTION_PARALLEL_PARTS", default = 8)]
+    pub connection_parallel_parts: u32,
+
+    /// Shared multipart limit for one verified Telegram data center.
+    #[env("ROXIFILE_UPLOAD_DC_PARALLEL_PARTS", default = 8)]
+    pub dc_parallel_parts: u32,
+
     #[env("ROXIFILE_TUS_UPLOAD_TTL_SECONDS", default = 86400)]
     pub upload_ttl_seconds: u32,
 
@@ -41,6 +57,10 @@ impl TusProtocol {
             || self.max_file_bytes > u64::from(self.part_size_bytes) * u64::from(self.provider_part_limit)
             || self.parallel_parts == 0
             || self.parallel_parts > 1024
+            || !(1..=128).contains(&self.global_parallel_parts)
+            || !(1..=128).contains(&self.account_parallel_parts)
+            || !(1..=128).contains(&self.connection_parallel_parts)
+            || !(1..=128).contains(&self.dc_parallel_parts)
             || !(60..=604800).contains(&self.upload_ttl_seconds)
             || self.max_metadata_bytes == 0
             || self.max_metadata_bytes > 65536

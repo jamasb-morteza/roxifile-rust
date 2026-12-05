@@ -146,6 +146,7 @@ struct State {
     reference_fault: Option<ReferenceFault>,
     reference_expired_at: Option<usize>,
     acknowledgements: Vec<u32>,
+    save_observations: Vec<(i64, u32, u32, usize, bool)>,
     message_id: i32,
 }
 impl State {
@@ -166,6 +167,7 @@ impl State {
             reference_fault: None,
             reference_expired_at: None,
             acknowledgements: Vec::new(),
+            save_observations: Vec::new(),
         })
     }
 
@@ -358,6 +360,10 @@ impl Simulator {
     pub fn transmitted_bytes(&self) -> u64 {
         self.link.bytes.load(Ordering::SeqCst)
     }
+    pub fn file_id(&self) -> Option<i64> {
+        self.state.lock().unwrap().upload.map(|upload| upload.0)
+    }
+
     pub fn sends(&self) -> usize {
         self.state.lock().unwrap().sends
     }
@@ -393,6 +399,11 @@ impl Simulator {
     pub fn deletes(&self) -> usize {
         self.state.lock().unwrap().deletes
     }
+    /// Actual TCP save requests: file ID, index, count, byte length, big flag.
+    pub fn save_observations(&self) -> Vec<(i64, u32, u32, usize, bool)> {
+        self.state.lock().unwrap().save_observations.clone()
+    }
+
     pub fn acknowledged_order(&self) -> Vec<u32> {
         self.state.lock().unwrap().acknowledgements.clone()
     }
@@ -408,7 +419,14 @@ async fn handle(
     s.set_nodelay(true)?;
     let (req, data) = read_frame::<Request>(&mut s).await?;
     let delay = link.profile.delay;
-    if let Request::Save { index, .. } = &req {
+    if let Request::Save {
+        file,
+        index,
+        count,
+        big,
+        ..
+    } = &req
+    {
         let active = metrics.active.fetch_add(1, Ordering::SeqCst) + 1;
         metrics.peak.fetch_max(active, Ordering::SeqCst);
         let _active = Active(&metrics);
@@ -424,6 +442,7 @@ async fn handle(
         let reply = {
             let mut st = state.lock().unwrap();
             st.sends += 1;
+            st.save_observations.push((*file, *index, *count, data.len(), *big));
             if fault == Fault::FloodOnce && *index == 0 && !st.fault_used {
                 st.fault_used = true;
                 Some(Reply::Flood(1))

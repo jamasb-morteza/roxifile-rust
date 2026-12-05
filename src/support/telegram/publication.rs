@@ -144,7 +144,7 @@ pub async fn publish_and_verify(
         Err(error) => {
             // If an intent actually committed despite an ambiguous database
             // error, this conditional release cannot clear that checkpoint.
-            let _ = durable::release_prepublication(&lease, durable::spool::disk_failure(&error)).await;
+            let _ = durable::release_prepublication(&lease, &error).await;
             return Err(error);
         }
     };

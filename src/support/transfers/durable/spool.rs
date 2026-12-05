@@ -4,9 +4,7 @@ use super::*;
 use rustix::fs::{self, AtFlags, FlockOperation, Mode, OFlags};
 use sha2::{Digest, Sha256};
 use std::fs::File;
-#[cfg(feature = "grammers-client")]
-use std::io::Write;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -224,6 +222,48 @@ fn open_private(root: &File, name: &str, create: bool) -> laravel::Result<File> 
     Ok(file)
 }
 
+// Keep the policy guard alive until ALL part buffers and calls are drained.
+pub(super) struct UploadSlots {
+    slots: Vec<File>,
+    _policy: File,
+}
+impl UploadSlots {
+    pub(super) fn len(&self) -> usize {
+        self.slots.len()
+    }
+    pub(super) fn truncate(&mut self, len: usize) {
+        self.slots.truncate(len);
+    }
+}
+
+const UPLOAD_POLICY: &str = ".upload-concurrency-policy.lock";
+const ACCOUNT_UPLOAD_POLICY: &str = ".upload-account-concurrency-policy.lock";
+const CONNECTION_UPLOAD_POLICY: &str = ".upload-connection-concurrency-policy.lock";
+const DC_UPLOAD_POLICY: &str = ".upload-dc-concurrency-policy.lock";
+const MAX_UPLOAD_SLOTS: usize = 128;
+
+fn try_flock(root: &File, name: &str, operation: FlockOperation) -> laravel::Result<Option<File>> {
+    let file = open_private(root, name, true)?;
+    match fs::flock(&file, operation) {
+        Ok(()) => {
+            private_entry(root, name, &file)?;
+            Ok(Some(file))
+        }
+        Err(rustix::io::Errno::WOULDBLOCK) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn read_upload_policy(file: &mut File) -> laravel::Result<Option<usize>> {
+    file.seek(SeekFrom::Start(0))?;
+    let mut bytes = Vec::new();
+    file.take(16).read_to_end(&mut bytes)?;
+    Ok(std::str::from_utf8(&bytes)
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|v| (1..=MAX_UPLOAD_SLOTS).contains(v)))
+}
+
 fn key_name(key: &str, suffix: &str) -> laravel::Result<String> {
     if key.len() != 36
         || !key.bytes().enumerate().all(|(i, b)| {
@@ -380,6 +420,128 @@ impl Spool {
     fn check_root(&self) -> laravel::Result<()> {
         let current = open_spool_root(&self.root_path).map_err(classify_disk_io)?;
         same_inode(&self.root, &current).map_err(classify_disk_io)
+    }
+
+    /// Nonblocking admission shared by all processes using the registered local
+    /// spool. A configuration change can take effect only between drained batches.
+    /// No DB connection or transaction is held during the provider RPC.
+    pub(super) async fn upload_slots(&self, cap: usize, wanted: usize) -> laravel::Result<Option<UploadSlots>> {
+        self.scoped_upload_slots(UPLOAD_POLICY, ".upload-slot-".into(), cap, wanted)
+            .await
+    }
+
+    pub(super) async fn account_upload_slots(
+        &self,
+        account: i64,
+        cap: usize,
+        wanted: usize,
+    ) -> laravel::Result<Option<UploadSlots>> {
+        if account <= 0 {
+            return Err(DurableError::InvalidConfiguration.into());
+        }
+        self.scoped_upload_slots(
+            ACCOUNT_UPLOAD_POLICY,
+            format!(".upload-account-{account}-slot-"),
+            cap,
+            wanted,
+        )
+        .await
+    }
+
+    /// Session ID is the stable storage connection identity, not a TCP
+    /// socket, proxy route or ephemeral runtime ID.
+    pub(super) async fn connection_upload_slots(
+        &self,
+        session: i64,
+        cap: usize,
+        wanted: usize,
+    ) -> laravel::Result<Option<UploadSlots>> {
+        if session <= 0 {
+            return Err(DurableError::InvalidConfiguration.into());
+        }
+        self.scoped_upload_slots(
+            CONNECTION_UPLOAD_POLICY,
+            format!(".upload-connection-{session}-slot-"),
+            cap,
+            wanted,
+        )
+        .await
+    }
+
+    /// The persisted verified DC, never a proxy address or migration target.
+    pub(super) async fn dc_upload_slots(
+        &self,
+        dc: i32,
+        cap: usize,
+        wanted: usize,
+    ) -> laravel::Result<Option<UploadSlots>> {
+        if !(1..=5).contains(&dc) {
+            return Err(DurableError::InvalidConfiguration.into());
+        }
+        self.scoped_upload_slots(DC_UPLOAD_POLICY, format!(".upload-dc-{dc}-slot-"), cap, wanted)
+            .await
+    }
+
+    async fn scoped_upload_slots(
+        &self,
+        policy_name: &'static str,
+        prefix: String,
+        cap: usize,
+        wanted: usize,
+    ) -> laravel::Result<Option<UploadSlots>> {
+        if !(1..=MAX_UPLOAD_SLOTS).contains(&cap) || wanted == 0 {
+            return Err(DurableError::InvalidConfiguration.into());
+        }
+        if !self.retirement_root_matches().await? {
+            return Err(SpoolError::Quota.into());
+        }
+        let spool = self.clone();
+        tokio::task::spawn_blocking(move || {
+            spool.check_root()?;
+            let root = &*spool.root;
+            let Some(mut policy) = try_flock(root, policy_name, FlockOperation::NonBlockingLockShared)? else {
+                return Ok(None);
+            };
+            if read_upload_policy(&mut policy)? != Some(cap) {
+                drop(policy);
+                // Never change a policy while any old-policy permit is alive.
+                let Some(mut exclusive) = try_flock(root, policy_name, FlockOperation::NonBlockingLockExclusive)?
+                else {
+                    return Ok(None);
+                };
+                exclusive.set_len(0)?;
+                exclusive.seek(SeekFrom::Start(0))?;
+                write!(exclusive, "{cap}")?;
+                exclusive.sync_all()?;
+                root.sync_all()?;
+                drop(exclusive);
+                // Recheck after reacquisition rather than relying on an atomic
+                // flock downgrade (which is not guaranteed by Linux).
+                let Some(shared) = try_flock(root, policy_name, FlockOperation::NonBlockingLockShared)? else {
+                    return Ok(None);
+                };
+                policy = shared;
+                if read_upload_policy(&mut policy)? != Some(cap) {
+                    return Ok(None);
+                }
+            }
+            let mut slots = Vec::with_capacity(wanted.min(cap));
+            for index in 0..cap {
+                let name = format!("{prefix}{index}.lock");
+                if let Some(slot) = try_flock(root, &name, FlockOperation::NonBlockingLockExclusive)? {
+                    slots.push(slot);
+                    if slots.len() == wanted {
+                        break;
+                    }
+                }
+            }
+            if slots.is_empty() {
+                return Ok(None);
+            }
+            Ok(Some(UploadSlots { slots, _policy: policy }))
+        })
+        .await?
+        .map_err(classify_disk_io)
     }
 
     /// Recovery must open the original existing inode, never create a new lock.
@@ -950,7 +1112,7 @@ impl Spool {
         let fence = lease.fence;
         let generation = lease.generation.get() as i64;
         let owner = lease.owner.as_str();
-        let row = db::query!("SELECT total_bytes,ingress_bytes,confirmed_bytes,generation,part_size,part_count,window_width,provider_upload_id FROM upload_transfers WHERE id={id} AND user_id={user} AND generation={generation} AND fence={fence} AND lease_owner={owner} AND lease_expires_at>clock_timestamp() AND state='ready_to_publish' AND spool_state='retained' AND confirmed_bytes=total_bytes AND publication_key IS NULL AND (NOT tus_enabled OR (tus_terminated_at IS NULL AND (ingress_bytes=total_bytes OR tus_expires_at>clock_timestamp())))").select_one().await?.ok_or(DurableError::NotOwned)?;
+        let row = db::query!("SELECT total_bytes,ingress_bytes,confirmed_bytes,generation,part_size,part_count,window_width,provider_upload_id,tus_enabled,ingress_integrity FROM upload_transfers WHERE id={id} AND user_id={user} AND generation={generation} AND fence={fence} AND lease_owner={owner} AND lease_expires_at>clock_timestamp() AND state='ready_to_publish' AND spool_state='retained' AND confirmed_bytes=total_bytes AND publication_key IS NULL AND (NOT tus_enabled OR (tus_terminated_at IS NULL AND (ingress_bytes=total_bytes OR tus_expires_at>clock_timestamp())))").select_one().await?.ok_or(DurableError::NotOwned)?;
         let p = progress(&row)?;
         let (plan, _, _) = geometry(&row, p)?;
         if p.total == ByteCount::ZERO || plan.part_count() > 4000 {
@@ -959,7 +1121,11 @@ impl Spool {
         let provider_id: String = row
             .try_get::<Option<String>>("provider_upload_id")?
             .ok_or(DurableError::CorruptCheckpoint)?;
-        let parts=db::query!("SELECT part_index,start_byte,end_byte,digest FROM upload_transfer_parts WHERE transfer_id={id} AND generation={generation} AND acknowledged_at IS NOT NULL ORDER BY part_index LIMIT 4001").select().await?;
+        let verified = row.try_get::<bool>("tus_enabled")? && row.try_get::<String>("ingress_integrity")? == "verified";
+        let parts=db::query!("SELECT p.part_index,p.start_byte,p.end_byte,p.digest,
+            s.digest AS source_digest,s.start_byte AS source_start,s.end_byte AS source_end
+            FROM upload_transfer_parts p LEFT JOIN upload_source_part_digests s ON s.transfer_id=p.transfer_id AND s.part_index=p.part_index
+            WHERE p.transfer_id={id} AND p.generation={generation} AND p.acknowledged_at IS NOT NULL ORDER BY p.part_index LIMIT 4001").select().await?;
         if parts.len() != plan.part_count() as usize {
             return Err(DurableError::CorruptCheckpoint.into());
         }
@@ -975,6 +1141,13 @@ impl Spool {
             }
             let digest =
                 <[u8; 32]>::try_from(row.try_get::<Vec<u8>>("digest")?).map_err(|_| DurableError::CorruptCheckpoint)?;
+            if verified
+                && (row.try_get::<Option<Vec<u8>>>("source_digest")?.as_deref() != Some(digest.as_slice())
+                    || row.try_get::<Option<i64>>("source_start")? != Some(range.start().to_db())
+                    || row.try_get::<Option<i64>>("source_end")? != Some(range.end().to_db()))
+            {
+                return Err(SpoolError::Corrupt.into());
+            }
             digests.push((range.len() as usize, digest));
         }
         let (sha256, md5) = tokio::task::spawn_blocking(move || -> laravel::Result<_> {
@@ -1352,6 +1525,168 @@ mod disk_tests {
         }
         durable::release_ingress(&lease).await?;
         Ok((root, spool, binding, LocalTransport::new(binding, data)))
+    }
+
+    #[laravel::test(app = disk_test_app)]
+    async fn dc_upload_slots_isolate_verified_centers_and_compose_with_other_caps(
+        _app: Application,
+    ) -> laravel::Result<()> {
+        let (root, spool, b, _) = bound_fixture(PART).await?;
+        let second = Spool::open(root.path(), spool.global_limit, spool.user_limit, ByteCount::ZERO)?;
+        for invalid in [0, -1, 6] {
+            assert!(spool.dc_upload_slots(invalid, 2, 1).await.is_err());
+        }
+        assert!(spool.dc_upload_slots(2, 0, 1).await.is_err());
+        assert!(spool.dc_upload_slots(2, 129, 1).await.is_err());
+        let mut connection = spool.connection_upload_slots(b.session_id, 4, 8).await?.unwrap();
+        let mut account = spool
+            .account_upload_slots(b.account_id, 3, connection.len())
+            .await?
+            .unwrap();
+        let mut dc = spool.dc_upload_slots(2, 2, account.len()).await?.unwrap();
+        assert_eq!(dc.len(), 2);
+        assert!(second.dc_upload_slots(2, 2, 1).await?.is_none());
+        let other = second.dc_upload_slots(4, 2, 8).await?.unwrap();
+        assert_eq!(other.len(), 2);
+        let global = spool.upload_slots(1, dc.len()).await?.unwrap();
+        assert_eq!(global.len(), 1);
+        connection.truncate(global.len());
+        account.truncate(global.len());
+        dc.truncate(global.len());
+        assert_eq!(second.dc_upload_slots(2, 2, 8).await?.unwrap().len(), 1);
+        assert_eq!(second.account_upload_slots(b.account_id, 3, 8).await?.unwrap().len(), 2);
+        assert_eq!(
+            second.connection_upload_slots(b.session_id, 4, 8).await?.unwrap().len(),
+            3
+        );
+        assert!(second.upload_slots(1, 1).await?.is_none());
+        assert!(second.dc_upload_slots(3, 3, 1).await?.is_none());
+        drop(global);
+        drop(dc);
+        drop(account);
+        drop(connection);
+        assert!(second.dc_upload_slots(2, 1, 1).await?.is_none());
+        drop(other);
+        let resized = second.dc_upload_slots(2, 1, 8).await?.unwrap();
+        assert_eq!(resized.len(), 1);
+        assert_eq!(spool.audit_orphans(None).await?.unrecognized, 0);
+        drop(resized);
+        Ok(())
+    }
+
+    #[laravel::test(app = disk_test_app)]
+    async fn connection_upload_slots_isolate_session_identity_and_compose_with_other_caps(
+        _app: Application,
+    ) -> laravel::Result<()> {
+        let (root, spool, b, _) = bound_fixture(PART).await?;
+        let second = Spool::open(root.path(), spool.global_limit, spool.user_limit, ByteCount::ZERO)?;
+        let session = b.session_id;
+        assert!(spool.connection_upload_slots(0, 2, 1).await.is_err());
+        assert!(spool.connection_upload_slots(session, 0, 1).await.is_err());
+        assert!(spool.connection_upload_slots(session, 129, 1).await.is_err());
+        let mut connection = spool.connection_upload_slots(session, 2, 8).await?.unwrap();
+        assert_eq!(connection.len(), 2);
+        assert!(second.connection_upload_slots(session, 2, 1).await?.is_none());
+        let independent = second.connection_upload_slots(session + 1, 2, 8).await?.unwrap();
+        assert_eq!(independent.len(), 2);
+        let mut account = spool
+            .account_upload_slots(b.account_id, 2, connection.len())
+            .await?
+            .unwrap();
+        let global = spool.upload_slots(1, account.len()).await?.unwrap();
+        assert_eq!(global.len(), 1);
+        connection.truncate(global.len());
+        account.truncate(global.len());
+        assert_eq!(second.connection_upload_slots(session, 2, 8).await?.unwrap().len(), 1);
+        assert_eq!(second.account_upload_slots(b.account_id, 2, 8).await?.unwrap().len(), 1);
+        assert!(second.upload_slots(1, 1).await?.is_none());
+        assert!(second.connection_upload_slots(session + 2, 3, 1).await?.is_none());
+        drop(global);
+        drop(account);
+        drop(connection);
+        assert!(second.connection_upload_slots(session, 1, 1).await?.is_none());
+        drop(independent);
+        let resized = second.connection_upload_slots(session, 1, 8).await?.unwrap();
+        assert_eq!(resized.len(), 1);
+        assert_eq!(spool.audit_orphans(None).await?.unrecognized, 0);
+        drop(resized);
+        Ok(())
+    }
+
+    #[laravel::test(app = disk_test_app)]
+    async fn account_upload_slots_isolate_identity_and_release_excess_admission(
+        _app: Application,
+    ) -> laravel::Result<()> {
+        let (root, spool, b, _) = bound_fixture(PART).await?;
+        let second = Spool::open(root.path(), spool.global_limit, spool.user_limit, ByteCount::ZERO)?;
+        let account = b.account_id;
+        assert!(spool.account_upload_slots(0, 2, 1).await.is_err());
+        assert!(spool.account_upload_slots(account, 0, 1).await.is_err());
+        assert!(spool.account_upload_slots(account, 129, 1).await.is_err());
+        let mut first = spool.account_upload_slots(account, 2, 8).await?.unwrap();
+        assert_eq!(first.len(), 2);
+        assert!(second.account_upload_slots(account, 2, 1).await?.is_none());
+        let other = second.account_upload_slots(account + 1, 2, 8).await?.unwrap();
+        assert_eq!(other.len(), 2);
+        // The global limit may admit fewer than the account reserved.
+        first.truncate(1);
+        let shared = second.account_upload_slots(account, 2, 8).await?.unwrap();
+        assert_eq!(shared.len(), 1);
+        assert!(second.account_upload_slots(account, 2, 1).await?.is_none());
+        assert!(second.account_upload_slots(account + 2, 3, 1).await?.is_none());
+        drop(first);
+        drop(shared);
+        // A shared account-policy change cannot take effect during any active account batch.
+        assert!(spool.account_upload_slots(account, 1, 1).await?.is_none());
+        drop(other);
+        let resized = second.account_upload_slots(account, 1, 8).await?.unwrap();
+        assert_eq!(resized.len(), 1);
+        assert_eq!(spool.audit_orphans(None).await?.unrecognized, 0);
+        drop(resized);
+        Ok(())
+    }
+
+    #[laravel::test(app = disk_test_app)]
+    async fn global_upload_slots_respect_policy_changes_and_reject_unsafe_entries(
+        _app: Application,
+    ) -> laravel::Result<()> {
+        let (root, spool, b, _transport) = bound_fixture(PART).await?;
+        let limit = ByteCount::new(64 * 1024 * 1024)?;
+        // A distinct handle, as another local worker would open.
+        let second = Spool::open(root.path(), spool.global_limit, spool.user_limit, ByteCount::ZERO)?;
+        assert!(spool.upload_slots(0, 1).await.is_err());
+        assert!(spool.upload_slots(129, 1).await.is_err());
+        let first = spool.upload_slots(2, 1).await?.unwrap();
+        let other = second.upload_slots(2, 8).await?.unwrap();
+        assert_eq!((first.len(), other.len()), (1, 1));
+        assert!(second.upload_slots(2, 1).await?.is_none());
+        assert!(second.upload_slots(3, 3).await?.is_none());
+        drop(first);
+        assert!(spool.upload_slots(1, 1).await?.is_none());
+        drop(other);
+        let inode = std::fs::metadata(root.path().join(".upload-slot-0.lock"))?.ino();
+        let changed = second.upload_slots(3, 8).await?.unwrap();
+        assert_eq!(changed.len(), 3);
+        assert_eq!(std::fs::metadata(root.path().join(".upload-slot-0.lock"))?.ino(), inode);
+        assert_eq!(spool.audit_orphans(None).await?.unrecognized, 0);
+        drop(changed);
+        let unsafe_path = root.path().join(".upload-slot-3.lock");
+        let outside = tempfile::NamedTempFile::new()?;
+        std::os::unix::fs::symlink(outside.path(), &unsafe_path)?;
+        assert!(spool.upload_slots(4, 4).await.is_err());
+        assert_eq!(std::fs::metadata(outside.path())?.len(), 0);
+        std::fs::remove_file(unsafe_path)?;
+        assert_eq!(second.upload_slots(4, 4).await?.unwrap().len(), 4);
+        assert!(spool.upload_slots(4, 0).await.is_err());
+        let wrong = tempfile::tempdir()?;
+        std::fs::set_permissions(wrong.path(), std::fs::Permissions::from_mode(0o700))?;
+        let wrong_spool = Spool::open(wrong.path(), limit, limit, ByteCount::ZERO)?;
+        assert!(wrong_spool.upload_slots(4, 1).await.is_err());
+        assert_eq!(
+            durable::read_progress(b.user_id, b.transfer).await?.confirmed,
+            ByteCount::ZERO
+        );
+        Ok(())
     }
 
     #[laravel::test(app = disk_test_app)]

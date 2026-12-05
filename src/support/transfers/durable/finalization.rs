@@ -52,14 +52,23 @@ pub(crate) async fn acquire_new_publication(user_id: i64, id: UploadId) -> larav
 }
 
 /// No external publication can have happened without a durable intent.
-pub(crate) async fn release_prepublication(lease: &UploadLease, disk_failure: bool) -> laravel::Result<()> {
+pub(crate) async fn release_prepublication(lease: &UploadLease, error: &laravel::Error) -> laravel::Result<()> {
+    let disk_failure = spool::disk_failure(error);
+    let corrupt = matches!(
+        error.downcast_ref::<spool::SpoolError>(),
+        Some(spool::SpoolError::Corrupt)
+    ) || matches!(
+        error.downcast_ref::<DurableError>(),
+        Some(DurableError::CorruptCheckpoint | DurableError::ClaimConflict)
+    );
+    let pause = disk_failure || corrupt;
     let id = lease.id.0;
     let user = lease.user_id;
     let generation = lease.generation.get() as i64;
     let fence = lease.fence;
     let owner = lease.owner.as_str();
     let changed = db::query!(
-        "UPDATE upload_transfers SET fence=fence+1,lease_owner=NULL,lease_expires_at=NULL,state=CASE WHEN {disk_failure} THEN 'paused' ELSE state END,retry_class=CASE WHEN {disk_failure} THEN 'disk' ELSE retry_class END,updated_at=clock_timestamp()
+        "UPDATE upload_transfers SET fence=fence+1,lease_owner=NULL,lease_expires_at=NULL,state=CASE WHEN {pause} THEN 'paused' ELSE state END,retry_class=CASE WHEN {disk_failure} THEN 'disk' ELSE retry_class END,updated_at=clock_timestamp()
         WHERE id={id} AND user_id={user} AND generation={generation} AND fence={fence}
         AND lease_owner={owner} AND state='ready_to_publish' AND publication_key IS NULL"
     )
@@ -113,6 +122,27 @@ pub async fn begin_publication(
         // Acquire the transfer row first, following the binding/ACK lock order.
         db::query!("SELECT id FROM upload_transfers WHERE id={id} AND user_id={user} FOR UPDATE").select_one().await?.ok_or(DurableError::NotOwned)?;
         check_destination(id,user,destination).await?;
+        if let Some(binding)=crate::support::telegram::provider::read(user,lease.id).await? {
+            let raw=key.strip_prefix("telegram:publication:").ok_or(DurableError::InvalidConfiguration)?;
+            let random=raw.parse::<i64>().map_err(|_| DurableError::InvalidConfiguration)?;
+            if random==0 || raw!=random.to_string() {return Err(DurableError::InvalidConfiguration.into());}
+            let handle=db::query!("SELECT provider_upload_id FROM upload_transfers WHERE id={id}").scalar::<String>().await?.ok_or(DurableError::CorruptCheckpoint)?;
+            validate_provider_handle(lease,&handle).await?;
+            crate::support::telegram::rpc::ensure_ready(user,binding.session_id).await?;
+        }
+        // Recheck the exact ACK geometry and original ingress receipts under
+        // the transfer lock; the source scan alone is not the admission gate.
+        let ledger=db::query!("SELECT
+            (SELECT count(*) FROM upload_transfer_parts p WHERE p.transfer_id=t.id AND p.generation=t.generation)=t.part_count
+            AND NOT EXISTS(SELECT 1 FROM upload_transfer_parts p LEFT JOIN upload_source_part_digests s
+                ON s.transfer_id=p.transfer_id AND s.part_index=p.part_index
+                WHERE p.transfer_id=t.id AND p.generation=t.generation AND (
+                    p.acknowledged_at IS NULL OR p.part_index>=t.part_count
+                    OR p.start_byte<>p.part_index*t.part_size OR p.end_byte<>LEAST(p.start_byte+t.part_size,t.total_bytes)
+                    OR (t.tus_enabled AND t.ingress_integrity='verified' AND
+                        (s.part_index IS NULL OR s.start_byte<>p.start_byte OR s.end_byte<>p.end_byte OR s.digest<>p.digest))))
+            FROM upload_transfers t WHERE t.id={id} AND t.user_id={user}").scalar::<bool>().await?;
+        if ledger!=Some(true) {return Err(DurableError::CorruptCheckpoint.into());}
         let changed=db::query!("UPDATE upload_transfers SET state='publishing',publication_key={key},destination_key={destination},source_digest={digest},updated_at=clock_timestamp()
             WHERE id={id} AND user_id={user} AND generation={generation} AND fence={fence} AND lease_owner={owner} AND lease_expires_at>clock_timestamp()
             AND state='ready_to_publish' AND (NOT tus_enabled OR tus_terminated_at IS NULL)
