@@ -2432,3 +2432,193 @@ async fn protected_metadata_legacy_unconfigured_rows_are_not_promoted_or_disclos
     );
     Ok(())
 }
+
+#[laravel::test(app = tus_app::protected_header_app)]
+async fn protected_spool_rejects_unsafe_entries_and_never_touches_external_bytes(
+    app: Application,
+) -> laravel::Result<()> {
+    use ::base64::{Engine as _, engine::general_purpose::STANDARD};
+    use std::os::unix::fs::PermissionsExt;
+    let user = User::factory().create().await?;
+    let owner = i64::try_from(user.id)?;
+    let session = protected_session(&user, 19919).await?;
+    let mut body = protected_descriptor(session, 64);
+    let mut bytes = STANDARD.decode(body["encryption_header"].as_str().unwrap())?;
+    bytes.resize(144, 0x55);
+    body["expected_sha256"] = protected_test_sha256(&bytes).into();
+    let identity = body["expected_sha256"].as_str().unwrap();
+    let created = app
+        .post("/tus/register")
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .json(&body)
+        .await;
+    created.assert_created();
+    let location = created.header("location").unwrap().to_owned();
+    let public = location.rsplit('/').next().unwrap();
+    let id = durable::tus_info(owner, public).await?.id.get();
+    let key = db::query!("SELECT spool_key::text FROM upload_transfers WHERE id={id}")
+        .scalar::<String>()
+        .await?
+        .unwrap();
+    let path = std::path::Path::new(&app.config().section::<SpoolStorage>().path).join(format!("{key}.data"));
+    let lock = path.with_extension("lock");
+    let patch = |offset: usize, data: Vec<u8>| {
+        app.patch(&location)
+            .acting_as(&user)
+            .header("tus-resumable", "1.0.0")
+            .header("content-type", "application/offset+octet-stream")
+            .header("upload-offset", offset.to_string())
+            .header("roxifile-ciphertext-sha256", identity)
+            .header("roxifile-committed-sha256", protected_test_sha256(&bytes[..offset]))
+            .header("upload-checksum", protected_patch_checksum(&data))
+            .body(data)
+    };
+    let head = || {
+        app.request(Method::HEAD, &location)
+            .acting_as(&user)
+            .header("tus-resumable", "1.0.0")
+            .header("roxifile-ciphertext-sha256", identity)
+    };
+    let outside = tempfile::tempdir()?;
+    let target = outside.path().join("untouched");
+    std::fs::write(&target, b"external sentinel")?;
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600))?;
+    std::os::unix::fs::symlink(&target, &lock)?;
+    patch(0, bytes[..77].to_vec()).await.assert_status(500);
+    assert!(!path.exists());
+    std::fs::remove_file(&lock)?;
+    for kind in ["symlink", "hardlink", "directory", "fifo", "world-readable"] {
+        match kind {
+            "symlink" => std::os::unix::fs::symlink(&target, &path)?,
+            "hardlink" => std::fs::hard_link(&target, &path)?,
+            "directory" => std::fs::create_dir(&path)?,
+            "fifo" => rustix::fs::mknodat(
+                rustix::fs::CWD,
+                &path,
+                rustix::fs::FileType::Fifo,
+                rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
+                0,
+            )?,
+            _ => {
+                std::fs::write(&path, b"do not modify")?;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644))?;
+            }
+        }
+        patch(0, bytes[..77].to_vec()).await.assert_status(500);
+        assert_eq!(durable::tus_info(owner, public).await?.offset.get(), 0);
+        assert_eq!(std::fs::read(&target)?, b"external sentinel");
+        if kind == "directory" {
+            std::fs::remove_dir(&path)?;
+        } else {
+            std::fs::remove_file(&path)?;
+        }
+    }
+    patch(0, bytes[..77].to_vec()).await.assert_no_content();
+    assert_eq!(std::fs::metadata(&path)?.permissions().mode() & 0o7777, 0o600);
+    assert_eq!(std::fs::metadata(&lock)?.permissions().mode() & 0o7777, 0o600);
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644))?;
+    head().await.assert_status(500);
+    patch(77, bytes[77..].to_vec()).await.assert_status(500);
+    assert_eq!(std::fs::read(&path)?, bytes[..77]);
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+    let linked = outside.path().join("alias");
+    std::fs::hard_link(&path, &linked)?;
+    head().await.assert_status(500);
+    patch(77, bytes[77..].to_vec()).await.assert_status(500);
+    assert_eq!(std::fs::read(&linked)?, bytes[..77]);
+    std::fs::remove_file(linked)?;
+    patch(77, bytes[77..].to_vec()).await.assert_no_content();
+    assert_eq!(std::fs::read(&path)?, bytes);
+    assert_eq!(
+        head().await.header("roxifile-protected-integrity"),
+        Some("sha256-verified")
+    );
+    Ok(())
+}
+
+#[laravel::test(app = tus_app::protected_header_app)]
+async fn protected_spool_retirement_defers_unsafe_file_and_releases_quota_only_after_unlink(
+    app: Application,
+) -> laravel::Result<()> {
+    use ::base64::{Engine as _, engine::general_purpose::STANDARD};
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let user = User::factory().create().await?;
+    let owner = i64::try_from(user.id)?;
+    let session = protected_session(&user, 19920).await?;
+    let mut body = protected_descriptor(session, 0);
+    let mut bytes = STANDARD.decode(body["encryption_header"].as_str().unwrap())?;
+    bytes.resize(80, 0x55);
+    body["expected_sha256"] = protected_test_sha256(&bytes).into();
+    let created = app
+        .post("/tus/register")
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .json(&body)
+        .await;
+    created.assert_created();
+    let location = created.header("location").unwrap().to_owned();
+    let id = durable::tus_info(owner, location.rsplit('/').next().unwrap())
+        .await?
+        .id
+        .get();
+    let key = db::query!("SELECT spool_key::text FROM upload_transfers WHERE id={id}")
+        .scalar::<String>()
+        .await?
+        .unwrap();
+    let config = app.config().section::<SpoolStorage>();
+    let path = std::path::Path::new(&config.path).join(format!("{key}.data"));
+    app.patch(&location)
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .header("content-type", "application/offset+octet-stream")
+        .header("upload-offset", "0")
+        .header("roxifile-ciphertext-sha256", body["expected_sha256"].as_str().unwrap())
+        .header("roxifile-committed-sha256", protected_test_sha256(&[]))
+        .header("upload-checksum", protected_patch_checksum(&bytes))
+        .body(bytes.clone())
+        .await
+        .assert_no_content();
+    let lock = path.with_extension("lock");
+    let inode = std::fs::metadata(&lock)?.ino();
+    let outside = tempfile::tempdir()?;
+    let target = outside.path().join("external");
+    std::fs::write(&target, b"do not unlink or modify")?;
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600))?;
+    let saved = outside.path().join("saved");
+    std::fs::rename(&path, &saved)?;
+    std::os::unix::fs::symlink(&target, &path)?;
+    app.delete(&location)
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .await
+        .assert_no_content();
+    let s = config.open()?;
+    let report = s.retire_spools().await?;
+    assert_eq!(report.settled, 1);
+    assert_eq!(report.cleaned, 0);
+    assert_eq!(report.deferred, 1);
+    assert!(std::fs::symlink_metadata(&path)?.file_type().is_symlink());
+    assert_eq!(std::fs::read(&target)?, b"do not unlink or modify");
+    assert_eq!(
+        db::query!(
+            "SELECT sum(total_bytes)::bigint FROM upload_transfers WHERE user_id={owner} AND spool_state<>'cleaned'"
+        )
+        .scalar::<i64>()
+        .await?,
+        Some(80)
+    );
+    std::fs::remove_file(&path)?;
+    std::fs::rename(&saved, &path)?;
+    db::query!("UPDATE upload_transfers SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE id={id}")
+        .update()
+        .await?;
+    let report = s.retire_spools().await?;
+    assert_eq!(report.cleaned, 1);
+    assert!(!path.exists());
+    assert_eq!(std::fs::metadata(&lock)?.ino(), inode);
+    assert_eq!(std::fs::read(&target)?, b"do not unlink or modify");
+    assert_eq!(db::query!("SELECT COALESCE(sum(total_bytes),0)::bigint FROM upload_transfers WHERE user_id={owner} AND spool_state<>'cleaned'").scalar::<i64>().await?,Some(0));
+    assert_eq!(s.retire_spools().await?.cleaned, 0);
+    Ok(())
+}

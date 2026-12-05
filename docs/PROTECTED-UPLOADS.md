@@ -1,4 +1,4 @@
-# Protected uploads — ROXI-06D.01–.07
+# Protected uploads — ROXI-06D.01–.08
 
 Status: experimental registration, header, size and whole-ciphertext SHA-256 verified local staging.
 Both flags are disabled by default. Set ROXIFILE_TUS_PROTECTED_REGISTRATION=true
@@ -219,6 +219,45 @@ published or indexed. Opaque metadata remains retained in the transfer
 descriptor after cancel/expiry/retirement; the dedicated read becomes
 unavailable. No secure-erasure or metadata retention lifecycle claim.
 
+## Secure spool storage
+
+Use a dedicated local persistent directory owned by the application service
+UID, with exact mode 0700. Resolve the configured relative path against
+the process working directory, then open every directory component by file
+descriptor with no-follow and directory-only flags. No symlink components
+or parent traversal. Ancestors must be owned by root or the service UID
+and not writable by group/other; a root-owned sticky ancestor such as /tmp
+is allowed. Do not automatically chmod existing directories or relocate
+files. Operators must explicitly configure a compliant root. Persisted
+database root identity still binds the reservation to the correct device
+and inode. Revalidate the configured root against the retained descriptor
+before reservation/transfer guard and at protected verification boundaries.
+
+Data and lock names are generated from the reserved UUID, not user names.
+Require a private regular single-link file with exact mode 0600 and service
+ownership. No-follow stat precedes open; reject symlink, hardlink, FIFO,
+directory or other special file. New files use exclusive creation, and a
+concurrent creator triggers a fresh existing-file validation. Verify actual
+descriptor versus directory entry dev/inode, including protected data/lock
+after append fsync and HEAD hashing. Retain the existing database owner,
+lease/fence, SHA-256 and root identity checks; no new plaintext spool.
+
+Retirement under durable intent, exact lease/row and stable lock checks
+private data, keeps descriptor through unlink, requires link count zero
+and absent directory entry, fsyncs directory, and rechecks root/lock before
+the cleanup receipt and reservation release. Unsafe entries defer cleanup,
+retain quota and must be investigated by an operator. Confirmed absence
+can reconcile an interrupted cleanup. Stable lock inode remains. Unknown
+files are audit-only. Do not use recursive removal or shred claims.
+
+This boundary assumes trusted root, service UID and local filesystem
+semantics. It does not sandbox a malicious process with the same UID,
+persist an immutable data/lock inode identity across every operation,
+or protect from privileged rename races, prior disclosure, backups,
+SSD wear-leveling or physical forensic recovery. Use encrypted storage
+and deployment isolation as appropriate. Protected provider forwarding
+is still blocked and the default-off flags and 16 MiB cap are unchanged.
+
 ## Boundaries and evidence
 
 Whole-file SHA-256 proves identity against the client declaration at the
@@ -376,3 +415,22 @@ Telegram. Synthetic opaque fixtures verify transport, not authenticated
 encryption or client key/AAD ownership. Full mode management, existing
 account migration, protected metadata UI/search/decryption, retention,
 secure spool release, contention and large-file QA remain open.
+
+### .08 evidence
+
+Three new isolated tests cover unsafe ancestors and root replacement,
+unsafe data/lock entries, untouched external sentinel and committed
+offset, valid private file, deferred cancellation cleanup with retained
+quota, restored private source, synced unlink and preserved lock inode.
+Process 1254983: all three passed. Process 1260106 exit 0: 28 TUS,
+14 durable, 17 spool, 31 provider, one transfer status, six sessions,
+97 library, 15 selected simulator and one actual private HTTP restart:
+210 distinct selected backend/crash cases passing, zero failed, three
+ignored in ordinary selected runs. Restart recovered offset 77, finished
+1104, rejected wrong identity/prefix and verified SHA-256. Strict Clippy,
+Cargo Check, Rustfmt and Git Diff Check passed. No schema/dependency/
+frontend change, no development migration or production/live traffic.
+Initial edit formatting failure repaired against verified baseline
+a95f3f8 (already pushed through .07). No remaining code formatting error.
+All eight local candidates implemented; release still blocked by remaining
+deployment, authenticated encryption, UI, cap/performance and provider gates.

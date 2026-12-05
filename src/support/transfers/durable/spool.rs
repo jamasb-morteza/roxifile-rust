@@ -8,7 +8,7 @@ use std::fs::File;
 use std::io::Write;
 use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 pub const MAX_CHUNK: usize = 1024 * 1024;
@@ -105,6 +105,7 @@ pub struct PublicationSource {
 #[derive(Clone)]
 pub struct Spool {
     root: Arc<File>,
+    root_path: PathBuf,
     root_identity: String,
     global_limit: ByteCount,
     user_limit: ByteCount,
@@ -116,7 +117,7 @@ pub struct Spool {
 fn private_file(file: &File, directory: bool) -> laravel::Result<()> {
     let m = file.metadata()?;
     if m.uid() != rustix::process::geteuid().as_raw()
-        || m.mode() & 0o777 != if directory { 0o700 } else { 0o600 }
+        || m.mode() & 0o7777 != if directory { 0o700 } else { 0o600 }
         || if directory {
             !m.is_dir()
         } else {
@@ -128,16 +129,98 @@ fn private_file(file: &File, directory: bool) -> laravel::Result<()> {
     Ok(())
 }
 
+// Walk each directory by descriptor; O_NOFOLLOW on the last component
+// alone is insufficient. Root-owned sticky ancestors (e.g. /tmp) are
+// permitted, but directories writable by arbitrary users are not.
+fn open_spool_root(path: &Path) -> laravel::Result<File> {
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let mut directory = File::from(fs::open("/", flags, Mode::empty())?);
+    if !path.is_absolute() {
+        return Err(SpoolError::UnsafePath.into());
+    }
+    let mut found = false;
+    for component in path.components() {
+        match component {
+            Component::RootDir => {}
+            Component::Normal(name) => {
+                let parent = directory.metadata()?;
+                let uid = rustix::process::geteuid().as_raw();
+                let mode = parent.mode();
+                if (parent.uid() != 0 && parent.uid() != uid)
+                    || (mode & 0o022 != 0 && !(parent.uid() == 0 && mode & 0o1000 != 0))
+                {
+                    return Err(SpoolError::UnsafePath.into());
+                }
+                directory = File::from(fs::openat(&directory, name, flags, Mode::empty())?);
+                found = true;
+            }
+            _ => return Err(SpoolError::UnsafePath.into()),
+        }
+    }
+    if !found {
+        return Err(SpoolError::UnsafePath.into());
+    }
+    private_file(&directory, true)?;
+    Ok(directory)
+}
+
+fn same_inode(a: &File, b: &File) -> laravel::Result<()> {
+    let a = a.metadata()?;
+    let b = b.metadata()?;
+    if a.dev() != b.dev() || a.ino() != b.ino() {
+        return Err(SpoolError::UnsafePath.into());
+    }
+    Ok(())
+}
+
+fn private_entry(root: &File, name: &str, file: &File) -> laravel::Result<()> {
+    private_file(root, true)?;
+    private_file(file, false)?;
+    // Compare the directory entry without following a symbolic link.
+    let entry = fs::statat(root, name, AtFlags::SYMLINK_NOFOLLOW)?;
+    let m = file.metadata()?;
+    if entry.st_dev != m.dev() || entry.st_ino != m.ino() {
+        return Err(SpoolError::UnsafePath.into());
+    }
+    Ok(())
+}
+
 fn open_private(root: &File, name: &str, create: bool) -> laravel::Result<File> {
+    private_file(root, true)?;
+    if name.is_empty() || matches!(name, "." | "..") || name.contains('/') || name.contains('\\') {
+        return Err(SpoolError::UnsafePath.into());
+    }
     let flags = OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
-    let flags = if create { flags | OFlags::CREATE } else { flags };
-    let fd = match fs::openat(root, name, flags, Mode::RUSR | Mode::WUSR) {
-        Ok(fd) => fd,
+    // Inspect existing objects without opening device nodes, FIFOs or links.
+    let fd = match fs::statat(root, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(st) => {
+            if fs::FileType::from_raw_mode(st.st_mode) != fs::FileType::RegularFile
+                || st.st_uid != rustix::process::geteuid().as_raw()
+                || st.st_mode & 0o7777 != 0o600
+                || st.st_nlink != 1
+            {
+                return Err(SpoolError::UnsafePath.into());
+            }
+            fs::openat(root, name, flags, Mode::empty())?
+        }
+        Err(rustix::io::Errno::NOENT) if create => {
+            match fs::openat(
+                root,
+                name,
+                flags | OFlags::CREATE | OFlags::EXCL,
+                Mode::RUSR | Mode::WUSR,
+            ) {
+                Ok(fd) => fd,
+                // Another worker may create the stable lock concurrently.
+                Err(rustix::io::Errno::EXIST) => return open_private(root, name, false),
+                Err(e) => return Err(e.into()),
+            }
+        }
         Err(rustix::io::Errno::NOENT) => return Err(SpoolError::MissingBytes.into()),
         Err(error) => return Err(error.into()),
     };
     let file = File::from(fd);
-    private_file(&file, false)?;
+    private_entry(root, name, &file)?;
     Ok(file)
 }
 
@@ -159,7 +242,10 @@ fn key_name(key: &str, suffix: &str) -> laravel::Result<String> {
 fn lock(root: &File, key: &str) -> laravel::Result<Arc<File>> {
     let f = open_private(root, &key_name(key, "lock")?, true)?;
     match fs::flock(&f, FlockOperation::NonBlockingLockExclusive) {
-        Ok(()) => Ok(Arc::new(f)),
+        Ok(()) => {
+            private_entry(root, &key_name(key, "lock")?, &f)?;
+            Ok(Arc::new(f))
+        }
         Err(rustix::io::Errno::WOULDBLOCK) => Err(SpoolError::Busy.into()),
         Err(e) => Err(e.into()),
     }
@@ -271,19 +357,17 @@ impl Spool {
         if user_limit == ByteCount::ZERO || user_limit > global_limit {
             return Err(SpoolError::Quota.into());
         }
-        let root = File::from(
-            fs::open(
-                root,
-                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                Mode::empty(),
-            )
-            .map_err(|error| classify_disk_io(error.into()))?,
-        );
-        private_file(&root, true).map_err(classify_disk_io)?;
+        let root_path = if root.is_absolute() {
+            root.to_owned()
+        } else {
+            std::env::current_dir()?.join(root)
+        };
+        let root = open_spool_root(&root_path).map_err(classify_disk_io)?;
         let m = root.metadata().map_err(|error| classify_disk_io(error.into()))?;
         let root_identity = format!("{}:{}", m.dev(), m.ino());
         Ok(Self {
             root: Arc::new(root),
+            root_path,
             root_identity,
             global_limit,
             user_limit,
@@ -291,6 +375,11 @@ impl Spool {
             #[cfg(test)]
             disk_fault: Arc::new(std::sync::Mutex::new(None)),
         })
+    }
+
+    fn check_root(&self) -> laravel::Result<()> {
+        let current = open_spool_root(&self.root_path).map_err(classify_disk_io)?;
+        same_inode(&self.root, &current).map_err(classify_disk_io)
     }
 
     /// Recovery must open the original existing inode, never create a new lock.
@@ -424,6 +513,7 @@ impl Spool {
         width: NonZeroU32,
         tus: Option<(String, i32)>,
     ) -> laravel::Result<UploadId> {
+        self.check_root()?;
         if part_size.get() as usize > MAX_CHUNK {
             return Err(DurableError::InvalidConfiguration.into());
         }
@@ -468,11 +558,14 @@ impl Spool {
     }
 
     async fn guard(&self, key: &str) -> laravel::Result<Arc<File>> {
-        let root = self.root.clone();
+        let spool = self.clone();
         let key = key.to_owned();
-        tokio::task::spawn_blocking(move || lock(&root, &key))
-            .await?
-            .map_err(classify_disk_io)
+        tokio::task::spawn_blocking(move || {
+            spool.check_root()?;
+            lock(&spool.root, &key)
+        })
+        .await?
+        .map_err(classify_disk_io)
     }
 
     #[cfg(test)]
@@ -578,6 +671,7 @@ impl Spool {
         .ok_or(DurableError::NotOwned)?;
         let guard = self.guard(&key).await?;
         let root = self.root.clone();
+        let io_spool = self.clone();
         let offset = expected.to_db();
         db::transaction(async |_| {
             let row = db::query!(
@@ -615,6 +709,9 @@ impl Spool {
                 if protected_file_digest(&mut file,expected.get(),complete)?!=prefix {
                     return Err(SpoolError::Corrupt.into());
                 }
+                io_spool.check_root()?;
+                private_entry(&root,&key_name(&key,"data")?,&file)?;
+                private_entry(&root,&key_name(&key,"lock")?,&_guard)?;
                 Ok(prefix)
             })
             .await?
@@ -744,6 +841,11 @@ impl Spool {
                         end: range.end().get(),
                         digest: Sha256::digest(&bytes).into(),
                     });
+                }
+                if protected_header.is_some(){
+                    io_spool.check_root()?;
+                    private_entry(&root,&name,&file)?;
+                    private_entry(&root,&key_name(&key,"lock")?,&_guard)?;
                 }
                 Ok((digests,protected_digest,prefix_digest))
             })
@@ -927,19 +1029,31 @@ impl Spool {
             let row=db::query!("SELECT id FROM upload_transfers WHERE id={id} AND user_id={user} AND generation={generation} AND fence={fence} AND lease_owner={owner} AND lease_expires_at>clock_timestamp() AND state IN ('completed','cancelled') AND spool_state='cleanup_pending' AND (state='completed' OR (publication_key IS NULL AND NOT EXISTS(SELECT 1 FROM upload_transfer_parts p WHERE p.transfer_id={id} AND p.acknowledged_at IS NULL))) FOR UPDATE").select_one().await?;
             if row.is_none(){return Err(DurableError::NotOwned.into());}
             let io_guard=guard.clone();
-            #[cfg(test)]
             let io_spool=self.clone();
             tokio::task::spawn_blocking(move || -> laravel::Result<()> {
                 let _guard=io_guard;
                 let name=key_name(&key,"data")?;
-                match fs::openat(&*root,&name,OFlags::RDONLY|OFlags::NOFOLLOW|OFlags::NONBLOCK|OFlags::CLOEXEC,Mode::empty()) {
-                    Ok(fd)=>{let file=File::from(fd); private_file(&file,false)?; drop(file); fs::unlinkat(&*root,&name,AtFlags::empty())?;}
+                io_spool.check_root()?;
+                private_entry(&root,&key_name(&key,"lock")?,&_guard)?;
+                match open_private(&root,&name,false) {
+                    Ok(file)=>{
+                        private_entry(&root,&name,&file)?;
+                        fs::unlinkat(&*root,&name,AtFlags::empty())?;
+                        if file.metadata()?.nlink()!=0{return Err(SpoolError::UnsafePath.into());}
+                    },
+                    Err(e) if matches!(e.downcast_ref::<SpoolError>(),Some(SpoolError::MissingBytes))=>{},
+                    Err(e)=>return Err(e),
+                }
+                match fs::statat(&*root,&name,AtFlags::SYMLINK_NOFOLLOW){
                     Err(rustix::io::Errno::NOENT)=>{},
+                    Ok(_)=>return Err(SpoolError::UnsafePath.into()),
                     Err(e)=>return Err(e.into()),
                 }
                 #[cfg(test)]
                 io_spool.inject_disk_fault(DiskFault::DirectorySync)?;
                 root.sync_all()?;
+                io_spool.check_root()?;
+                private_entry(&root,&key_name(&key,"lock")?,&_guard)?;
                 Ok(())
             }).await?.map_err(classify_disk_io)?;
             super::finalization::record_cleaned(lease,true).await

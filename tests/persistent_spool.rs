@@ -626,3 +626,45 @@ async fn retirement_audit_preserves_unknown_files_and_rejects_wrong_root(_app: A
     assert!(spool(wrong.path(), 100, 100).retire_spools().await.is_err());
     Ok(())
 }
+
+#[laravel::test]
+async fn spool_root_rejects_linked_or_untrusted_ancestors_and_detects_replacement(
+    _app: Application,
+) -> laravel::Result<()> {
+    let parent = root();
+    let actual = parent.path().join("actual");
+    let path = actual.join("private");
+    std::fs::create_dir(&actual)?;
+    std::fs::create_dir(&path)?;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))?;
+    let alias = parent.path().join("alias");
+    std::os::unix::fs::symlink(&actual, &alias)?;
+    assert!(Spool::open(&alias.join("private"), b(100), b(100), b(0)).is_err());
+    assert!(Spool::open(&actual.join("../actual/private"), b(100), b(100), b(0)).is_err());
+    std::fs::set_permissions(&actual, std::fs::Permissions::from_mode(0o777))?;
+    assert!(Spool::open(&path, b(100), b(100), b(0)).is_err());
+    std::fs::set_permissions(&actual, std::fs::Permissions::from_mode(0o700))?;
+    let s = spool(&path, 100, 100);
+    let owner = user().await?;
+    let id = reserve(&s, owner, 8).await?;
+    let lease = durable::acquire(owner, id, "root-check", 60).await?;
+    let file = data_path(&path, id).await?;
+    s.append(&lease, b(0), b"abcd".to_vec()).await?;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o750))?;
+    assert!(s.append(&lease, b(4), b"efgh".to_vec()).await.is_err());
+    assert!(reserve(&s, owner, 4).await.is_err());
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))?;
+    let moved = actual.join("moved");
+    std::fs::rename(&path, &moved)?;
+    std::fs::create_dir(&path)?;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))?;
+    assert!(s.append(&lease, b(4), b"efgh".to_vec()).await.is_err());
+    assert!(reserve(&s, owner, 4).await.is_err());
+    assert!(!file.exists());
+    assert_eq!(std::fs::read(moved.join(file.file_name().unwrap()))?, b"abcd");
+    std::fs::remove_dir(&path)?;
+    std::fs::rename(&moved, &path)?;
+    s.append(&lease, b(4), b"efgh".to_vec()).await?;
+    assert_eq!(std::fs::read(file)?, b"abcdefgh");
+    Ok(())
+}
