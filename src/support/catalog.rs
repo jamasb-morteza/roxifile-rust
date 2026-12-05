@@ -1,8 +1,11 @@
 //! Owner-scoped catalog. Directory mutations serialize on the owning user row
 //! so cycle checks, visibility checks and writes share one transaction.
+pub mod audit_history;
 mod bulk;
 mod properties;
 mod purge;
+pub mod reconciliation;
+pub mod versions;
 use crate::models::{Directory, DirectoryPolicy, File, FilePolicy, User};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 pub use bulk::{BulkAction, BulkItem, BulkResult, ItemKind, bulk_edit};

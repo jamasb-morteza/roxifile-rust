@@ -40,6 +40,7 @@ export default function FilePreview({
     const t = (en: string, fa: string) => (locale === 'fa' ? fa : en);
     const mode = kind(file);
     const base = '/files/' + file.id;
+    const pin = file.current_version === undefined ? '' : '?version=' + file.current_version;
     const [status, setStatus] = useState<DownloadStatus | null>(null);
     const [error, setError] = useState('');
     const [loading, setLoading] = useState(mode !== 'unsupported');
@@ -64,7 +65,7 @@ export default function FilePreview({
         setStatus(null);
         setReady(false);
         setText(null);
-        void json<DownloadStatus>(base + '/download-status', { signal: c.signal })
+        void json<DownloadStatus>(base + '/download-status' + pin, { signal: c.signal })
             .then((s) => {
                 if (!c.signal.aborted) setStatus(s);
             })
@@ -75,12 +76,12 @@ export default function FilePreview({
                 if (!c.signal.aborted) setLoading(false);
             });
         return () => c.abort();
-    }, [base, mode, reload, locale]);
+    }, [base, pin, mode, reload, locale]);
     useEffect(() => {
         if (!status || !['queued', 'retry_waiting', 'removing'].includes(status.state) || busy) return;
         const c = new AbortController();
         const timer = window.setTimeout(() => {
-            void json<DownloadStatus>(base + '/download-status', { signal: c.signal })
+            void json<DownloadStatus>(base + '/download-status' + pin, { signal: c.signal })
                 .then((s) => {
                     if (!c.signal.aborted) setStatus(s);
                 })
@@ -92,7 +93,7 @@ export default function FilePreview({
             c.abort();
             window.clearTimeout(timer);
         };
-    }, [base, status, busy, locale]);
+    }, [base, pin, status, busy, locale]);
     useEffect(() => {
         if (!available || mode === 'unsupported') return;
         const c = new AbortController();
@@ -102,13 +103,13 @@ export default function FilePreview({
         setText(null);
         const load = async () => {
             if (mode === 'text') {
-                const result = await json<{ text: string }>(base + '/preview-text', { signal: c.signal });
+                const result = await json<{ text: string }>(base + '/preview-text' + pin, { signal: c.signal });
                 if (!c.signal.aborted) {
                     setText(result.text);
                     setReady(true);
                 }
             } else {
-                const r = await fetch(base + (mode === 'document' ? '/download' : '/preview'), {
+                const r = await fetch(base + (mode === 'document' ? '/download' : '/preview') + pin, {
                     method: 'HEAD',
                     credentials: 'same-origin',
                     signal: c.signal,
@@ -139,14 +140,14 @@ export default function FilePreview({
                 if (!c.signal.aborted) setChecking(false);
             });
         return () => c.abort();
-    }, [available, base, mode, locale, reload, file.mime_type]);
+    }, [available, base, pin, mode, locale, reload, file.mime_type]);
     async function prepare() {
         if (locked.current || busy || loading || checking) return;
         locked.current = true;
         onBusy(true);
         setError('');
         try {
-            const s = await mutate<DownloadStatus>(base + '/download-status', 'POST');
+            const s = await mutate<DownloadStatus>(base + '/download-status' + pin, 'POST');
             if (mounted.current) setStatus(s);
         } catch (e: unknown) {
             if (mounted.current) setError(errorLabel(e, locale));
@@ -221,20 +222,26 @@ export default function FilePreview({
                 <div className="rounded-lg border border-zinc-200 p-2 dark:border-zinc-700">
                     {mode === 'image' && (
                         <img
-                            src={base + '/preview'}
+                            src={base + '/preview' + pin}
                             alt={file.name}
                             className="mx-auto max-h-[60vh] max-w-full object-contain"
                             onError={fail}
                         />
                     )}
                     {mode === 'audio' && (
-                        <audio controls preload="metadata" src={base + '/preview'} className="w-full" onError={fail} />
+                        <audio
+                            controls
+                            preload="metadata"
+                            src={base + '/preview' + pin}
+                            className="w-full"
+                            onError={fail}
+                        />
                     )}
                     {mode === 'video' && (
                         <video
                             controls
                             preload="metadata"
-                            src={base + '/preview'}
+                            src={base + '/preview' + pin}
                             className="max-h-[60vh] w-full"
                             onError={fail}
                         />
@@ -245,7 +252,7 @@ export default function FilePreview({
                         >
                             <PdfPreview
                                 key={base + ':' + reload}
-                                url={base + '/preview'}
+                                url={base + '/preview' + pin}
                                 size={file.size_bytes}
                                 locale={locale}
                             />
@@ -259,7 +266,7 @@ export default function FilePreview({
                         >
                             <DocumentPreview
                                 key={base + ':' + reload}
-                                url={base + '/download'}
+                                url={base + '/download' + pin}
                                 size={file.size_bytes}
                                 extension={file.extension ?? ''}
                                 locale={locale}
@@ -292,7 +299,7 @@ export default function FilePreview({
                         {t('Retry / refresh', 'تلاش دوباره / تازه‌سازی')}
                     </button>
                 )}
-                <a className={button} href={base + '/download'}>
+                <a className={button} href={base + '/download' + pin}>
                     {t('Download original', 'دانلود فایل اصلی')}
                 </a>
                 <button className={button} disabled={busy} onClick={onClose}>

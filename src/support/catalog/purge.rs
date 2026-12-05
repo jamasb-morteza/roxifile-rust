@@ -87,8 +87,12 @@ pub async fn purge(user: &User, items: &[BulkItem]) -> laravel::Result<PurgeRepo
         }
         let mut objects=BTreeSet::new();
         for id in &files{
-            let f=file(user,*id).await?;
-            objects.insert(f.object_id);
+            let id=*id;
+            let rows=db::query!("SELECT object_id FROM file_versions WHERE file_id={id} AND user_id={owner} ORDER BY version_number LIMIT 101").select().await?;
+            for row in rows{
+                objects.insert(row.try_get::<i64>("object_id")?);
+                if objects.len()>1024{return Err(conflict("Deletion exceeds 1024 distinct version objects."));}
+            }
         }
         // Stable ordering and object-row locking also protect against direct
         // concurrent reference INSERTs (database trigger enforces the fence).
@@ -114,7 +118,7 @@ pub async fn purge(user: &User, items: &[BulkItem]) -> laravel::Result<PurgeRepo
         let mut pending=0usize;
         for object in objects{
             let result=db::query!("INSERT INTO storage_object_deletion_requests(object_id,user_id)
-                SELECT {object},{owner} WHERE NOT EXISTS(SELECT 1 FROM files WHERE object_id={object} AND user_id={owner})
+                SELECT {object},{owner} WHERE NOT EXISTS(SELECT 1 FROM files WHERE object_id={object} AND user_id={owner}) AND NOT EXISTS(SELECT 1 FROM file_versions WHERE object_id={object} AND user_id={owner})
                 ON CONFLICT(object_id) DO NOTHING").insert().await?;
             pending+=result.rows_affected() as usize;
         }

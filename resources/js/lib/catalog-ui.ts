@@ -11,6 +11,7 @@ export type FileEntry = {
     trashed: boolean;
     favorite?: boolean;
     metadata_revision?: string;
+    current_version?: number;
 };
 export type Page<T> = { data: T[]; next_cursor: string | null };
 export type Crumb = Pick<Folder, 'id' | 'name'>;

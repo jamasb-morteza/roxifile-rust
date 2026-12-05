@@ -1,6 +1,7 @@
 // Local Chromium smoke test using the real production-built Inertia page.
 // No application database, live sessions, Telegram or external network.
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { spawn, spawnSync } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -126,6 +127,8 @@ for (const [id, p] of previews)
         mime_type: p.mime,
         extension: p.name.split('.').at(-1),
         size_bytes: String(p.bytes.length),
+        sha256: createHash('sha256').update(p.bytes).digest('hex'),
+        current_version: 1,
     });
 const requests = [];
 const metadataById = new Map();
@@ -149,9 +152,11 @@ function properties(id) {
 let failNext = false;
 let nextId = 100;
 let deletionRequests = [];
+let offlineOwner = '42';
 const page = (u) => ({
     component: 'Files/Index',
     props: {
+        offline_owner: offlineOwner,
         directory: u.searchParams.get('directory'),
         trash: u.searchParams.get('trash') === '1',
         collection: u.searchParams.get('collection'),
@@ -198,6 +203,10 @@ const server = createServer(async (req, res) => {
                     JSON.stringify(page(u)) +
                     '</script><div id="app"></div></body></html>',
             );
+            return;
+        }
+        if (req.method === 'GET' && u.pathname === '/files/offline-owner') {
+            send(res, 200, { owner: offlineOwner });
             return;
         }
         const parent = u.searchParams.get('directory'),
@@ -257,6 +266,31 @@ const server = createServer(async (req, res) => {
                 res.writeHead(200, { ...headers, 'Accept-Ranges': 'bytes' });
                 res.end(req.method === 'HEAD' ? undefined : p.bytes);
             }
+            return;
+        }
+        if (req.method === 'GET' && u.pathname === '/files/7/versions') {
+            send(res, 200, {
+                current_version: 2,
+                trashed: false,
+                versions: [
+                    {
+                        number: 2,
+                        original_name: 'Notes.txt',
+                        mime_type: 'text/plain',
+                        size_bytes: '9007199254740993',
+                        sha256: '0'.repeat(64),
+                        created_at_unix: '1796380000',
+                    },
+                    {
+                        number: 1,
+                        original_name: 'Original.txt',
+                        mime_type: 'text/plain',
+                        size_bytes: '12',
+                        sha256: '1'.repeat(64),
+                        created_at_unix: '1796370000',
+                    },
+                ],
+            });
             return;
         }
         if (req.method === 'GET') {
@@ -364,6 +398,12 @@ const server = createServer(async (req, res) => {
                     metadata_revision: String(BigInt(old.metadata_revision) + 1n),
                 });
                 send(res, 200, properties(id));
+                return;
+            }
+            if (u.pathname === '/files/7/versions') {
+                assert.deepEqual(body, { expected_version: 2, restore_version: 1 });
+                files.find((f) => f.id === '7').current_version = 3;
+                send(res, 200, { current_version: 3, trashed: false, versions: [] });
                 return;
             }
             if (u.pathname === '/files/bulk') {
@@ -716,6 +756,96 @@ try {
     await button('Preview');
     await wait('document.querySelector("dialog img")?.naturalWidth===1');
     await button('Close', 'document.querySelector("dialog")');
+    // Actual OPFS pin/read/unpin in the isolated Chromium profile.
+    await clickRow('file:13');
+    await wait(
+        'Array.from(document.querySelectorAll("button")).some(b=>b.textContent.trim()==="Offline copies"&&!b.disabled)',
+    );
+    await button('Offline copies');
+    const dialog = 'document.querySelector("dialog")';
+    await wait(
+        'Array.from(document.querySelectorAll("dialog button")).some(b=>b.textContent.trim()==="Pin offline"&&!b.disabled)',
+    );
+    await evaluate('window.confirm=()=>true');
+    await button('Pin offline', dialog);
+    await wait(
+        dialog +
+            '?.innerText.includes("Pinned and verified.") && ' +
+            dialog +
+            '?.innerText.includes("Local copy present")',
+    );
+    const pinName = 'f13-v1-' + png.length + '-' + createHash('sha256').update(png).digest('hex') + '.bin';
+    await evaluate(
+        'window.fixturePinDir=async()=>await (await (await navigator.storage.getDirectory()).getDirectoryHandle("roxifile-offline-pins-v1")).getDirectoryHandle("owner-42")',
+    );
+    assert.equal(
+        await evaluate(
+            '(async()=>{const f=await (await (await fixturePinDir()).getFileHandle(' +
+                JSON.stringify(pinName) +
+                ')).getFile();return Array.from(new Uint8Array(await f.arrayBuffer())).join(",");})()',
+        ),
+        Array.from(png).join(','),
+    );
+    // Capture only blob downloads; do not navigate or write outside profile.
+    await evaluate(
+        'window.fixtureLocalBytes=null;window.fixtureClick=HTMLAnchorElement.prototype.click;window.fixtureCreate=URL.createObjectURL;URL.createObjectURL=function(b){const u=window.fixtureCreate.call(URL,b);if(b instanceof Blob)window.fixtureExportBlob=b;return u;};HTMLAnchorElement.prototype.click=function(){if(this.href.startsWith("blob:")){void window.fixtureExportBlob.arrayBuffer().then(b=>window.fixtureLocalBytes=Array.from(new Uint8Array(b)).join(","));}else window.fixtureClick.call(this);}',
+    );
+    await cdp('Network.enable');
+    await cdp('Network.emulateNetworkConditions', {
+        offline: true,
+        latency: 0,
+        downloadThroughput: 0,
+        uploadThroughput: 0,
+    });
+    await wait('navigator.onLine===false');
+    await button('Download local copy', dialog);
+    await wait('window.fixtureLocalBytes!==null');
+    assert.equal(await evaluate('window.fixtureLocalBytes'), Array.from(png).join(','));
+    await cdp('Network.emulateNetworkConditions', {
+        offline: false,
+        latency: 0,
+        downloadThroughput: -1,
+        uploadThroughput: -1,
+    });
+    await wait(
+        'navigator.onLine===true && Array.from(document.querySelectorAll("dialog button")).some(b=>b.textContent.trim()==="Close"&&!b.disabled)',
+    );
+    // Same-size corruption must be refused even if the filename/size match.
+    await evaluate(
+        '(async()=>{const h=await (await fixturePinDir()).getFileHandle(' +
+            JSON.stringify(pinName) +
+            ');const w=await h.createWritable();await w.write(new Uint8Array(' +
+            png.length +
+            '));await w.close();window.fixtureLocalBytes=null;})()',
+    );
+    await button('Download local copy', dialog);
+    await wait(dialog + '?.querySelector("[role=alert]")?.innerText.includes("Operation failed")');
+    assert.equal(await evaluate('window.fixtureLocalBytes'), null);
+    // Mismatched server account refuses local export and erase.
+    offlineOwner = '43';
+    await wait(
+        'Array.from(document.querySelectorAll("dialog button")).some(b=>b.textContent.trim()==="Unpin"&&!b.disabled)',
+    );
+    await button('Unpin', dialog);
+    await wait(dialog + '?.querySelector("[role=alert]")?.innerText.includes("Operation failed")');
+    assert.equal(
+        await evaluate('(async()=>!!await (await fixturePinDir()).getFileHandle(' + JSON.stringify(pinName) + '))()'),
+        true,
+    );
+    offlineOwner = '42';
+    await button('Unpin', dialog);
+    await wait(
+        dialog + '?.innerText.includes("Not pinned") && !' + dialog + '?.innerText.includes("Download local copy")',
+    );
+    assert.equal(
+        await evaluate(
+            '(async()=>{for await(const h of (await fixturePinDir()).values())return false;return true;})()',
+        ),
+        true,
+    );
+    await evaluate('HTMLAnchorElement.prototype.click=window.fixtureClick;URL.createObjectURL=window.fixtureCreate');
+    await button('Close', dialog);
+    await wait('!document.querySelector("dialog")');
     await clickRow('file:14');
     await button('Preview');
     await wait('document.querySelector("dialog audio")?.readyState>=1');
@@ -791,7 +921,9 @@ try {
     assert.equal(metadataById.get('7').custom_metadata.project, 'another tab');
     assert.equal(metadataById.get('13').custom_metadata.description, 'Shared note');
     await wait(
-        'Array.from(document.querySelectorAll("button")).some(b => b.textContent.trim() === "Matching content" && !b.disabled)',
+        'document.querySelectorAll("tr[aria-selected=true]").length===0 && ' +
+            row('file:7') +
+            '!==null && Array.from(document.querySelectorAll("button")).some(b => b.textContent.trim() === "Matching content" && !b.disabled)',
     );
     assert.equal(
         await evaluate(
@@ -808,6 +940,22 @@ try {
     await wait('location.search.includes("directory=7") && ' + row('file:7') + '!==null');
     await button('Prepare download', row('file:7'));
     await wait('!!document.querySelector(' + JSON.stringify('a[href="/files/7/download"]') + ')');
+    await clickRow('file:7');
+    await button('Versions');
+    await wait('document.querySelector("dialog")?.innerText.includes("Original.txt")');
+    await wait('document.querySelector("dialog")?.innerText.includes("Current version: 2 / 100")');
+    await evaluate('window.confirm=()=>true');
+    await button('Restore as new version', 'document.querySelector("dialog")');
+    await wait('!document.querySelector("dialog") && ' + row('file:7') + '!==null');
+    assert.equal(files.find((f) => f.id === '7').current_version, 3);
+    await wait(
+        row('file:7') +
+            ' && Array.from(' +
+            row('file:7') +
+            '.querySelectorAll("button")).some(b=>b.textContent.trim()==="Prepare download" && !b.disabled)',
+    );
+    await button('Prepare download', row('file:7'));
+    await wait('!!document.querySelector(' + JSON.stringify('a[href="/files/7/download?version=3"]') + ')');
     await clickRow('file:7');
     await press('ArrowUp', { altKey: true });
     await wait('location.search==="" && ' + row('directory:7') + '!==null');
@@ -852,7 +1000,7 @@ try {
     const screenshot = join(temp, 'file-manager-rtl-mobile.png');
     await writeFile(screenshot, Buffer.from(image.data, 'base64'));
     console.log(
-        'PASS: production Chromium interaction, selection, mixed and named copy, context menu, folder picker, conflict recovery, drag/drop, navigation, rename, download preparation, restore, purge confirmation, deletion status, file properties, revision-fenced metadata, inert text, decoded PNG/WAV/MP4, rendered PDF navigation/zoom, inert DOCX/ODT, malformed documents, favorites/recent additions, bulk metadata, matching content and mobile RTL.',
+        'PASS: production Chromium interaction, selection, mixed and named copy, context menu, folder picker, conflict recovery, drag/drop, navigation, rename, download preparation, restore, purge confirmation, deletion status, file properties, revision-fenced metadata, inert text, decoded PNG/WAV/MP4, rendered PDF navigation/zoom, inert DOCX/ODT, malformed documents, favorites/recent additions, bulk metadata, matching content, version history/restore and mobile RTL.',
     );
     console.log('Synthetic fixture screenshot: ' + screenshot);
 } finally {

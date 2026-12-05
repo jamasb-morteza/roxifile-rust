@@ -1,3 +1,4 @@
+import { clearOfflineOwner } from '../../lib/offline-pins';
 import { Form, Link, usePage } from '@inertiajs/react';
 
 interface Props { name: string; email: string; verified: boolean }
@@ -9,7 +10,7 @@ export default function AccountSettings({ name, email, verified }: Props) {
     return (
         <main className="min-h-screen bg-zinc-100 p-6 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100">
             <section className="mx-auto max-w-xl space-y-6 rounded-xl border border-zinc-200 bg-white p-6 dark:border-zinc-800 dark:bg-zinc-900">
-                <nav className="flex justify-between text-indigo-500"><Link href="/files">My files</Link><Link href="/logout" method="post" as="button">Sign out</Link></nav>
+                <nav className="flex justify-between text-indigo-500"><Link href="/files">My files</Link><Link href="/logout" method="post" as="button" onClick={clearOfflineOwner}>Sign out</Link></nav>
                 <h1 className="text-2xl font-semibold">Account security</h1>
                 {typeof status === 'string' && <p role="status">{status}</p>}
                 <p>{email} · {verified ? 'Verified' : <Link href="/verify-email">Verify email</Link>}</p>

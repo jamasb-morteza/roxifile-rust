@@ -303,6 +303,44 @@ impl Runtime {
         super::publication::verify_existing(&transport, binding, message_id).await
     }
 
+    pub async fn audit_storage(
+        &mut self,
+        binding: super::provider::UploadBinding,
+        full: bool,
+    ) -> laravel::Result<super::remote_audit::Outcome> {
+        if !matches!(self.challenge,Challenge::Verified(account) if account==binding.account_id)
+            || self.session.lease().id() != binding.session_id
+            || self.session.lease().user_id() != binding.user_id
+            || self.forwarding_dc()? != binding.dc_id
+        {
+            return Err(SessionError::Identity.into());
+        }
+        let transport = super::publication::telegram::TelegramPublication::new(&self.client, binding);
+        super::remote_audit::audit(&transport, binding, full).await
+    }
+
+    pub async fn recover_missing_source(
+        &mut self,
+        spool: &crate::support::transfers::durable::spool::Spool,
+        binding: super::provider::UploadBinding,
+        kind: crate::support::transfers::durable::spool::RecoveryTarget,
+        corrupt: bool,
+    ) -> laravel::Result<()> {
+        if !matches!(self.challenge,Challenge::Verified(account) if account==binding.account_id)
+            || self.session.lease().id() != binding.session_id
+            || self.session.lease().user_id() != binding.user_id
+            || self.forwarding_dc()? != binding.dc_id
+        {
+            return Err(SessionError::Identity.into());
+        }
+        let transport = super::publication::telegram::TelegramPublication::new(&self.client, binding);
+        if corrupt {
+            spool.recover_corrupted_source(&transport, binding, kind).await
+        } else {
+            spool.recover_missing_source(&transport, binding, kind).await
+        }
+    }
+
     pub async fn settle_deletion(
         &mut self,
         spool: &crate::support::transfers::durable::spool::Spool,

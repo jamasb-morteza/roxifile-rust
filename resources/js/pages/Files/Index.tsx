@@ -32,13 +32,19 @@ import FileProperties from '../../components/file-manager/FileProperties';
 import FilePreview from '../../components/file-manager/FilePreview';
 
 type Collection = 'favorites' | 'recent' | 'duplicates';
-type Props = { directory: string | null; trash: boolean; collection?: Collection | null };
+import FileVersions from '../../components/file-manager/FileVersions';
+import OfflinePins from '../../components/file-manager/OfflinePins';
+import { activateOfflineOwner, OFFLINE_OWNER_EVENT, OFFLINE_OWNER_KEY } from '../../lib/offline-pins';
+
+type Props = { offline_owner?: string; directory: string | null; trash: boolean; collection?: Collection | null };
 type Entry = (Folder & { kind: 'directory' }) | (FileEntry & { kind: 'file' });
 type Operation = 'move' | 'copy' | 'trash' | 'restore' | 'purge';
 type Action =
     | { kind: 'create' }
     | { kind: 'rename'; item: Entry }
     | { kind: 'properties'; item: Entry }
+    | { kind: 'versions'; item: FileEntry }
+    | { kind: 'offline'; item: FileEntry }
     | { kind: 'preview'; item: FileEntry }
     | { kind: 'bulk-metadata'; items: FileEntry[] }
     | { kind: Operation; items: Entry[]; destination?: string | null; destinationName?: string };
@@ -187,7 +193,15 @@ export default function Index(props: Props) {
     }
     return (
         <FileManager
-            key={(props.directory ?? 'root') + ':' + String(props.trash) + ':' + (props.collection ?? '')}
+            key={
+                (props.offline_owner ?? 'none') +
+                ':' +
+                (props.directory ?? 'root') +
+                ':' +
+                String(props.trash) +
+                ':' +
+                (props.collection ?? '')
+            }
             {...props}
             locale={locale}
             changeLocale={changeLocale}
@@ -196,6 +210,7 @@ export default function Index(props: Props) {
 }
 
 function FileManager({
+    offline_owner,
     directory,
     trash,
     collection,
@@ -203,6 +218,32 @@ function FileManager({
     changeLocale,
 }: Props & { locale: Locale; changeLocale: (locale: Locale) => void }) {
     const t = (en: string, fa: string) => (locale === 'fa' ? fa : en);
+    const [offlineReady, setOfflineReady] = useState(false);
+    useEffect(() => {
+        if (!offline_owner) return;
+        const c = new AbortController();
+        const invalidate = () => {
+            try {
+                if (localStorage.getItem(OFFLINE_OWNER_KEY) !== offline_owner) setOfflineReady(false);
+            } catch {
+                setOfflineReady(false);
+            }
+        };
+        window.addEventListener('storage', invalidate);
+        window.addEventListener(OFFLINE_OWNER_EVENT, invalidate);
+        void activateOfflineOwner(offline_owner, c.signal)
+            .then((ok) => {
+                if (!c.signal.aborted) setOfflineReady(ok);
+            })
+            .catch(() => {
+                if (!c.signal.aborted) setOfflineReady(false);
+            });
+        return () => {
+            c.abort();
+            window.removeEventListener('storage', invalidate);
+            window.removeEventListener(OFFLINE_OWNER_EVENT, invalidate);
+        };
+    }, [offline_owner]);
     const [folders, setFolders] = useState<Page<Folder>>(empty);
     const [files, setFiles] = useState<Page<FileEntry>>(empty);
     const [crumbs, setCrumbs] = useState<Crumb[]>([]);
@@ -519,6 +560,8 @@ function FileManager({
         if (
             !action ||
             action.kind === 'properties' ||
+            action.kind === 'versions' ||
+            action.kind === 'offline' ||
             action.kind === 'preview' ||
             action.kind === 'bulk-metadata' ||
             (action.kind === 'purge' && value !== 'PERMANENTLY_DELETE')
@@ -582,16 +625,33 @@ function FileManager({
         )
             return;
         await perform(async () => {
-            const status = await mutate<DownloadStatus>('/files/' + id + '/download-status', 'PATCH', {
-                action: command,
-            });
+            const status = await mutate<DownloadStatus>(
+                '/files/' +
+                    id +
+                    '/download-status' +
+                    (files.data.find((f) => f.id === id)?.current_version === undefined
+                        ? ''
+                        : '?version=' + files.data.find((f) => f.id === id)?.current_version),
+                'PATCH',
+                {
+                    action: command,
+                },
+            );
             if (mounted.current) setDownloads((old) => ({ ...old, [id]: status }));
             window.dispatchEvent(new Event('roxifile:transfer-refresh'));
         });
     }
     async function prepareDownload(id: string) {
         await perform(async () => {
-            const status = await mutate<DownloadStatus>('/files/' + id + '/download-status', 'POST');
+            const status = await mutate<DownloadStatus>(
+                '/files/' +
+                    id +
+                    '/download-status' +
+                    (files.data.find((f) => f.id === id)?.current_version === undefined
+                        ? ''
+                        : '?version=' + files.data.find((f) => f.id === id)?.current_version),
+                'POST',
+            );
             if (mounted.current) setDownloads((old) => ({ ...old, [id]: status }));
             window.dispatchEvent(new Event('roxifile:transfer-refresh'));
         });
@@ -608,9 +668,17 @@ function FileManager({
                     async (id) =>
                         [
                             id,
-                            await json<DownloadStatus>('/files/' + id + '/download-status', {
-                                signal: controller.signal,
-                            }),
+                            await json<DownloadStatus>(
+                                '/files/' +
+                                    id +
+                                    '/download-status' +
+                                    (files.data.find((f) => f.id === id)?.current_version === undefined
+                                        ? ''
+                                        : '?version=' + files.data.find((f) => f.id === id)?.current_version),
+                                {
+                                    signal: controller.signal,
+                                },
+                            ),
                         ] as const,
                 ),
             )
@@ -625,7 +693,7 @@ function FileManager({
             controller.abort();
             window.clearTimeout(timer);
         };
-    }, [downloads, busy, locale]);
+    }, [downloads, busy, locale, files.data]);
     async function more(kind: 'folders' | 'files') {
         await perform(async () => {
             if (kind === 'folders' && folders.next_cursor) {
@@ -650,6 +718,8 @@ function FileManager({
             create: t('New folder', 'پوشه جدید'),
             rename: t('Rename', 'تغییر نام'),
             properties: t('Properties', 'مشخصات'),
+            versions: t('Versions', 'نسخه‌ها'),
+            offline: t('Offline copies', 'نسخه‌های آفلاین'),
             preview: t('Preview', 'پیش‌نمایش'),
             'bulk-metadata': t('Bulk metadata', 'فراداده گروهی'),
             move: t('Move', 'انتقال'),
@@ -680,6 +750,24 @@ function FileManager({
                         onClick={() => begin({ kind: 'properties', item: items[0] })}
                     >
                         {label('properties')}
+                    </button>
+                )}
+                {items.length === 1 && items[0].kind === 'file' && (
+                    <button
+                        className={cls}
+                        disabled={unavailable}
+                        onClick={() => begin({ kind: 'versions', item: items[0] as FileEntry })}
+                    >
+                        {label('versions')}
+                    </button>
+                )}
+                {!trash && offlineReady && items.length === 1 && items[0].kind === 'file' && (
+                    <button
+                        className={cls}
+                        disabled={unavailable}
+                        onClick={() => begin({ kind: 'offline', item: items[0] as FileEntry })}
+                    >
+                        {label('offline')}
                     </button>
                 )}
                 {!trash &&
@@ -1091,7 +1179,14 @@ function FileManager({
                                                         (status?.state === 'local' || status?.state === 'ready' ? (
                                                             <a
                                                                 className={button}
-                                                                href={'/files/' + entry.id + '/download'}
+                                                                href={
+                                                                    '/files/' +
+                                                                    entry.id +
+                                                                    '/download' +
+                                                                    (entry.current_version === undefined
+                                                                        ? ''
+                                                                        : '?version=' + entry.current_version)
+                                                                }
                                                             >
                                                                 {t('Download', 'دانلود')}
                                                             </a>
@@ -1255,7 +1350,35 @@ function FileManager({
                             {action.items.length} {t('selected entries', 'آیتم انتخابی')}
                         </p>
                     )}
-                    {action.kind === 'preview' ? (
+                    {action.kind === 'offline' && offline_owner ? (
+                        <OfflinePins
+                            owner={offline_owner}
+                            file={action.item}
+                            locale={locale}
+                            onBusy={(v) => {
+                                locked.current = v;
+                                setBusy(v);
+                            }}
+                            onClose={() => setAction(null)}
+                        />
+                    ) : action.kind === 'offline' ? null : action.kind === 'versions' ? (
+                        <FileVersions
+                            id={action.item.id}
+                            sources={files.data.filter((f) => f.id !== action.item.id && !f.trashed)}
+                            locale={locale}
+                            busy={busy}
+                            onBusy={(v) => {
+                                locked.current = v;
+                                setBusy(v);
+                            }}
+                            onChanged={() => {
+                                setAction(null);
+                                setRevision((n) => n + 1);
+                                window.dispatchEvent(new Event('roxifile:transfer-refresh'));
+                            }}
+                            onClose={() => setAction(null)}
+                        />
+                    ) : action.kind === 'preview' ? (
                         <FilePreview
                             key={action.item.id}
                             file={action.item}

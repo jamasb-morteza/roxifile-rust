@@ -337,3 +337,21 @@ async fn google_unverified_email_is_denied(app: Application) -> laravel::Result<
     app.assert_database_count("account_google_identities", 0).await;
     Ok(())
 }
+
+#[laravel::test]
+async fn offline_owner_identity_is_authenticated_and_uses_decimal_string(app: Application) -> laravel::Result<()> {
+    let first = User::factory().create().await?;
+    let second = User::factory().create().await?;
+    app.get("/files/offline-owner")
+        .acting_as(&first)
+        .await
+        .assert_ok()
+        .assert_json_path("owner", first.id.to_string());
+    app.get("/files/offline-owner")
+        .acting_as(&second)
+        .await
+        .assert_ok()
+        .assert_json_path("owner", second.id.to_string());
+    app.get("/files/offline-owner").await.assert_status(401);
+    Ok(())
+}

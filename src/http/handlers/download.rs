@@ -5,7 +5,7 @@ use laravel::{
     config::Section,
     db,
     http::{Method, Request, Response, StatusCode, Streamed},
-    prelude::{Authenticated, Params},
+    prelude::{Authenticated, Params, Query},
 };
 use std::fmt::Write as _;
 
@@ -56,22 +56,41 @@ fn attachment(name: &str) -> String {
     }
     format!("attachment; filename=\"download.bin\"; filename*=UTF-8''{encoded}")
 }
+#[laravel::query]
+pub struct VersionPin {
+    version: Option<i32>,
+    object: Option<String>,
+}
+async fn require_pin(owner: i64, id: i64, object: i64, pin: &VersionPin) -> laravel::Result<()> {
+    let current = db::query!("SELECT current_version FROM files WHERE id={id} AND user_id={owner}")
+        .scalar::<i32>()
+        .await?
+        .ok_or_else(|| laravel::abort(404))?;
+    let object_matches = pin.object.as_ref().is_none_or(|v| *v == object.to_string());
+    let version_matches = pin.version.is_none_or(|v| v == current);
+    if !object_matches || !version_matches || (pin.object.is_none() && pin.version.is_none() && current != 1) {
+        return Err(laravel::abort_with(409, "File version changed. Reload the file."));
+    }
+    Ok(())
+}
 pub async fn show(
     user: Authenticated<User>,
     Params(id): Params<String>,
     spool: Section<SpoolStorage>,
+    Query(pin): Query<VersionPin>,
     request: Request,
 ) -> laravel::Result<Response> {
-    stream(user, id, spool, request, false).await
+    stream(user, id, spool, request, false, pin).await
 }
 /// Only signature-verified, explicitly allowed media can be served inline.
 pub async fn preview(
     user: Authenticated<User>,
     Params(id): Params<String>,
     spool: Section<SpoolStorage>,
+    Query(pin): Query<VersionPin>,
     request: Request,
 ) -> laravel::Result<Response> {
-    stream(user, id, spool, request, true).await
+    stream(user, id, spool, request, true, pin).await
 }
 
 const MAX_DOCUMENT: u64 = 32 * 1024 * 1024;
@@ -115,6 +134,7 @@ async fn stream(
     spool: Section<SpoolStorage>,
     request: Request,
     preview: bool,
+    pin: VersionPin,
 ) -> laravel::Result<Response> {
     let id = id
         .parse::<i64>()
@@ -131,6 +151,7 @@ async fn stream(
             return Err(laravel::abort(404));
         }
         catalog::require_visible(owner, file.directory_id).await?;
+        require_pin(owner, id, file.object_id, &pin).await?;
         let mime = if preview {
             let object = file.object_id;
             let row = db::query!(
@@ -217,6 +238,7 @@ pub async fn preview_text(
     user: Authenticated<User>,
     Params(id): Params<String>,
     spool: Section<SpoolStorage>,
+    Query(pin): Query<VersionPin>,
 ) -> laravel::Result<Response> {
     let id = id
         .parse::<i64>()
@@ -231,6 +253,7 @@ pub async fn preview_text(
             return Err(laravel::abort(404));
         }
         catalog::require_visible(owner, file.directory_id).await?;
+        require_pin(owner, id, file.object_id, &pin).await?;
         let object = file.object_id;
         let size = db::query!("SELECT size_bytes FROM storage_objects WHERE id={object} AND user_id={owner}")
             .scalar::<i64>()
@@ -273,6 +296,7 @@ pub async fn prepare(
     user: Authenticated<User>,
     Params(id): Params<String>,
     spool: Section<SpoolStorage>,
+    Query(pin): Query<VersionPin>,
     request: Request,
 ) -> laravel::Result<Response> {
     let id = id
@@ -288,6 +312,7 @@ pub async fn prepare(
             return Err(laravel::abort(404));
         }
         catalog::require_visible(owner, file.directory_id).await?;
+        require_pin(owner, id, file.object_id, &pin).await?;
         let spool = spool.open()?;
         if request.method() == Method::POST {
             spool.request_cache(owner, file.object_id).await.map_err(|e| {
@@ -324,6 +349,7 @@ pub async fn control(
     user: Authenticated<User>,
     Params(id): Params<String>,
     spool: Section<SpoolStorage>,
+    Query(pin): Query<VersionPin>,
     laravel::prelude::Valid(input): laravel::prelude::Valid<CacheCommand>,
 ) -> laravel::Result<Response> {
     use crate::support::transfers::durable::spool::{CacheAction, SpoolError};
@@ -347,6 +373,7 @@ pub async fn control(
             return Err(laravel::abort(404));
         }
         catalog::require_visible(owner, file.directory_id).await?;
+        require_pin(owner, id, file.object_id, &pin).await?;
         spool
             .open()?
             .control_cache(owner, file.object_id, action)

@@ -662,16 +662,20 @@ export default memo(function TransferManager({
         )
             return;
         await control(async () => {
-            await mutate<DownloadStatus>('/files/' + download.file_id + '/download-status', 'PATCH', {
-                action: 'cancel',
-            });
+            await mutate<DownloadStatus>(
+                '/files/' + download.file_id + '/download-status?object=' + download.object_id,
+                'PATCH',
+                {
+                    action: 'cancel',
+                },
+            );
             setRetryCache((old) => (old.some((d) => d.object_id === download.object_id) ? old : [...old, download]));
         });
     }
     async function prepareAgain(download: Download) {
         if (!download.file_id) return;
         await control(async () => {
-            const path = '/files/' + download.file_id + '/download-status';
+            const path = '/files/' + download.file_id + '/download-status?object=' + download.object_id;
             const current = await json<DownloadStatus>(path);
             if (current.state !== 'missing')
                 throw new Error(
@@ -1070,7 +1074,10 @@ export default memo(function TransferManager({
                                                 </button>
                                             )}
                                             {d.state === 'ready' && (
-                                                <a className={button} href={'/files/' + d.file_id + '/download'}>
+                                                <a
+                                                    className={button}
+                                                    href={'/files/' + d.file_id + '/download?object=' + d.object_id}
+                                                >
                                                     {t('Start browser download', 'شروع دانلود مرورگر')}
                                                 </a>
                                             )}
@@ -1103,7 +1110,10 @@ export default memo(function TransferManager({
                                                             return;
                                                         void control(() =>
                                                             mutate(
-                                                                '/files/' + d.file_id + '/download-status',
+                                                                '/files/' +
+                                                                    d.file_id +
+                                                                    '/download-status?object=' +
+                                                                    d.object_id,
                                                                 'PATCH',
                                                                 { action },
                                                             ),

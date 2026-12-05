@@ -20,7 +20,7 @@ pub struct OrphanAudit {
 }
 
 impl Spool {
-    async fn retirement_root_matches(&self) -> laravel::Result<bool> {
+    pub(super) async fn retirement_root_matches(&self) -> laravel::Result<bool> {
         let identity = self.root_identity.as_str();
         let global = self.global_limit.to_db();
         let user = self.user_limit.to_db();
@@ -158,7 +158,8 @@ impl Spool {
                     unrecognized += 1;
                     continue;
                 };
-                if !matches!(suffix, "data" | "cache" | "lock")
+                if (!matches!(suffix, "data" | "cache" | "lock")
+                    && super::repair::parse_quarantine_suffix(suffix).is_none())
                     || key_name(key, suffix).is_err()
                     || key.bytes().any(|b| b.is_ascii_uppercase())
                 {
@@ -183,15 +184,19 @@ impl Spool {
         };
         for name in names.into_iter().take(AUDIT_PAGE) {
             let (key, suffix) = name.rsplit_once('.').ok_or(SpoolError::UnsafePath)?;
-            let row=db::query!("SELECT t.spool_state,EXISTS(SELECT 1 FROM download_cache c WHERE c.object_id=t.id AND c.user_id=t.user_id) AS cache
-                FROM upload_transfers t WHERE t.spool_key=CAST({key} AS uuid)").select_one().await?;
-            let candidate = match row {
-                None => true,
-                Some(row) => match suffix {
-                    "data" => row.try_get::<String>("spool_state")? == "cleaned",
-                    "cache" => !row.try_get::<bool>("cache")?,
-                    _ => false,
-                },
+            let candidate = if let Some((target, generation)) = super::repair::parse_quarantine_suffix(suffix) {
+                db::query!("SELECT NOT EXISTS(SELECT 1 FROM source_repairs q JOIN upload_transfers t ON t.id=q.object_id AND t.user_id=q.user_id
+                    WHERE t.spool_key=CAST({key} AS uuid) AND q.target={target} AND q.generation={generation} AND q.released_at IS NULL AND q.abandoned_at IS NULL)").scalar::<bool>().await?.unwrap_or(true)
+            } else {
+                let row=db::query!("SELECT t.spool_state,EXISTS(SELECT 1 FROM download_cache c WHERE c.object_id=t.id AND c.user_id=t.user_id) AS cache FROM upload_transfers t WHERE t.spool_key=CAST({key} AS uuid)").select_one().await?;
+                match row {
+                    None => true,
+                    Some(row) => match suffix {
+                        "data" => row.try_get::<String>("spool_state")? == "cleaned",
+                        "cache" => !row.try_get::<bool>("cache")?,
+                        _ => false,
+                    },
+                }
             };
             if candidate {
                 report.candidates.push(name.clone());

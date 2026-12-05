@@ -59,7 +59,7 @@ async fn claim(b: UploadBinding, mode: Mode) -> laravel::Result<Claim> {
             AND t.state='completed' AND t.spool_key IS NOT NULL AND t.destination_key={dest}
             AND t.telegram_message_id>0 AND t.total_bytes=o.size_bytes AND t.verified_bytes=o.size_bytes
             AND t.verified_digest=o.sha256 AND t.source_digest=o.sha256 AND t.destination_verified_at=o.verified_at
-            AND NOT EXISTS(SELECT 1 FROM files f WHERE f.object_id=o.id AND f.user_id=o.user_id)
+            AND NOT EXISTS(SELECT 1 FROM files f WHERE f.object_id=o.id AND f.user_id=o.user_id) AND NOT EXISTS(SELECT 1 FROM file_versions v WHERE v.object_id=o.id AND v.user_id=o.user_id)
             FOR UPDATE OF r").select_one().await?.ok_or(ProviderError::Unavailable)?;
         let message=row.try_get::<i32>("telegram_message_id")?;
         let key=row.try_get::<String>("file_identifier")?;
@@ -90,7 +90,7 @@ async fn before_dispatch(b: UploadBinding, c: &Claim) -> laravel::Result<()> {
     let changed=db::query!("UPDATE storage_object_deletion_requests r SET state='needs_review',dispatched_at=clock_timestamp(),dispatched_locator={locator}
         WHERE object_id={id} AND user_id={user} AND state='pending' AND lease_token::text={token}
         AND lease_expires_at>clock_timestamp() AND dispatched_at IS NULL
-        AND NOT EXISTS(SELECT 1 FROM files f WHERE f.object_id=r.object_id AND f.user_id=r.user_id)
+        AND NOT EXISTS(SELECT 1 FROM files f WHERE f.object_id=r.object_id AND f.user_id=r.user_id) AND NOT EXISTS(SELECT 1 FROM file_versions v WHERE v.object_id=r.object_id AND v.user_id=r.user_id)
         AND EXISTS(SELECT 1 FROM upload_transfers t JOIN telegram_upload_bindings b ON b.transfer_id=t.id AND b.user_id=t.user_id
             JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.user_id AND s.telegram_account_id=b.account_id
             WHERE t.id=r.object_id AND t.user_id=r.user_id AND t.state='completed' AND t.telegram_message_id={message} AND t.file_identifier={locator}
@@ -121,7 +121,7 @@ async fn verified(b: UploadBinding, c: &Claim) -> laravel::Result<()> {
         if db::query!("UPDATE storage_object_deletion_requests r SET state='verified',verified_at=clock_timestamp(),lease_token=NULL,lease_expires_at=NULL
             WHERE object_id={id} AND user_id={user} AND state='needs_review' AND lease_token::text={token} AND lease_expires_at>clock_timestamp()
             AND dispatched_locator={locator}
-            AND NOT EXISTS(SELECT 1 FROM files f WHERE f.object_id=r.object_id AND f.user_id=r.user_id)
+            AND NOT EXISTS(SELECT 1 FROM files f WHERE f.object_id=r.object_id AND f.user_id=r.user_id) AND NOT EXISTS(SELECT 1 FROM file_versions v WHERE v.object_id=r.object_id AND v.user_id=r.user_id)
             AND EXISTS(SELECT 1 FROM upload_transfers t WHERE t.id=r.object_id AND t.user_id=r.user_id AND t.state='completed' AND t.telegram_message_id={message} AND t.file_identifier={locator})").update().await?!=1{
             return Err(ProviderError::Unavailable.into());
         }
@@ -183,8 +183,8 @@ pub async fn record_reclaimed() -> laravel::Result<u64> {
     db::query!("WITH ready AS (
         SELECT r.object_id FROM storage_object_deletion_requests r JOIN upload_transfers t ON t.id=r.object_id AND t.user_id=r.user_id
         WHERE r.state='verified' AND t.state='completed' AND t.spool_state='cleaned'
-        AND NOT EXISTS(SELECT 1 FROM download_cache c WHERE c.object_id=r.object_id)
-        AND NOT EXISTS(SELECT 1 FROM files f WHERE f.object_id=r.object_id)
+        AND NOT EXISTS(SELECT 1 FROM download_cache c WHERE c.object_id=r.object_id) AND NOT EXISTS(SELECT 1 FROM source_repairs q WHERE q.object_id=r.object_id AND q.released_at IS NULL AND q.abandoned_at IS NULL)
+        AND NOT EXISTS(SELECT 1 FROM files f WHERE f.object_id=r.object_id) AND NOT EXISTS(SELECT 1 FROM file_versions v WHERE v.object_id=r.object_id)
         ORDER BY r.verified_at,r.object_id LIMIT 32 FOR UPDATE OF r SKIP LOCKED
     ) UPDATE storage_object_deletion_requests r SET state='reclaimed',reclaimed_at=clock_timestamp() FROM ready WHERE r.object_id=ready.object_id AND r.state='verified'").update().await
 }

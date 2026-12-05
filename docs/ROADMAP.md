@@ -1782,14 +1782,14 @@ Implemented additionally: recent additions, dedicated bounded description and ba
 
 Implement or retain roadmap coverage for:
 
-- [ ] **ROXI-10E.01** File versioning (immutable reference/quota contract documented; implementation pending).
+- [x] **ROXI-10E.01** File versioning (immutable snapshots, revision-fenced append/restore, historical reference/deletion protection, pinned current streaming and EN/FA history UI; 79 backend, 15 frontend and two Chromium fixture tests passed; retention, live QA and dependent feature gates open; see docs/FILE-VERSIONING.md).
 - [x] **ROXI-10E.02** Duplicate detection (visible owner-scoped verified SHA-256 + size, including logical copies; no deduplication).
 - [x] **ROXI-10E.03** Favorites (owner-scoped marker and global view; browser and simulator passed).
 - [x] **ROXI-10E.04** Stars (same personal marker as favorites; browser and simulator passed).
-- [ ] **ROXI-10E.05** Pins (legacy offline/OPFS semantics; offline subsystem dependency).
+- [x] **ROXI-10E.05** Pins (local candidate: version-bound OPFS pin/unpin, verified local export, account budgets and Web Locks; Chromium OPFS and disconnected Blob tests passed; restart, cross-tab/account, Firefox and release security gates open; see docs/OFFLINE-STORAGE.md).
 - [x] **ROXI-10E.06** Bulk metadata updates (bounded revision-fenced set/remove, atomic rollback, browser and PostgreSQL passed).
-- [ ] **ROXI-10E.07** Storage reconciliation (provider deletion receipts and spool recovery retained; full catalog/provider audit pending).
-- [ ] **ROXI-10E.08** File recovery (trash restore tested; lost-source/disaster recovery pending).
+- [x] **ROXI-10E.07** Storage reconciliation (local catalog, bounded remote and locked physical/ledger audits, opt-in durable history, deduplicated incidents and conservative manual recovery policy; 17 isolated tests passed; live provider, further concurrency/fault and performance release gates open; see docs/STORAGE-RECONCILIATION.md).
+- [x] **ROXI-10E.08** File recovery (local candidate: trash/version restore, verified missing/corrupt-source reconstruction, quota-accounted quarantine, explicit retention/release, offline abandoned-repair settlement and generation-fenced repeat repairs; 14 generation/regression tests passed; prior isolated filesystem SIGKILL passed; full transaction crash, multihost and live QA remain release gates; deployment backup/restore belongs to ROXI-26E; see docs/FILE-RECOVERY.md).
 
 ---
 
@@ -2054,10 +2054,10 @@ Do not rewrite tested browser infrastructure solely because the UI is changing f
 
 Support:
 
-- [ ] **ROXI-13A.01** OPFS.
+- [x] **ROXI-13A.01** OPFS (initial account/version-bound offline pin driver, real Chromium fixture passed; see docs/OFFLINE-STORAGE.md).
 - [ ] **ROXI-13A.02** IndexedDB.
 - [ ] **ROXI-13A.03** File System Access API.
-- [ ] **ROXI-13A.04** Browser storage capability detection.
+- [ ] **ROXI-13A.04** Browser storage capability detection (secure context, OPFS writable stream, quota estimate, Web Locks and WebCrypto checks implemented; unsupported-browser matrix pending).
 - [ ] **ROXI-13A.05** Local filesystem drivers.
 - [ ] **ROXI-13A.06** Mixed storage drivers.
 - [ ] **ROXI-13A.07** Offline catalogs.
@@ -2075,14 +2075,14 @@ Support:
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
 **Evidence / limitations / commits:** None recorded; pending discovery.
 
-- [ ] **ROXI-13B.01** Download for offline access.
-- [ ] **ROXI-13B.02** Offline file availability.
+- [x] **ROXI-13B.01** Download for offline access (bounded version-pinned attachment stream into OPFS, exact hash verification; Chromium fixture passed).
+- [ ] **ROXI-13B.02** Offline file availability (loaded-view local export implemented and disconnected Blob test passed; offline shell/catalog and restart validation pending).
 - [ ] **ROXI-13B.03** Offline media playback.
-- [ ] **ROXI-13B.04** File verification.
-- [ ] **ROXI-13B.05** Local copy management.
-- [ ] **ROXI-13B.06** Local storage budgets.
-- [ ] **ROXI-13B.07** Quota management.
-- [ ] **ROXI-13B.08** Pinning.
+- [x] **ROXI-13B.04** File verification (incremental SHA-256 at pin and export; identity/hash unit and Chromium corruption tests passed).
+- [ ] **ROXI-13B.05** Local copy management (per-file version listing and unpin implemented; library-wide management/reconciliation pending).
+- [ ] **ROXI-13B.06** Local storage budgets (256 MiB/account, 128 entries, 64 MiB/file initial candidate; quota stress and preference controls pending).
+- [ ] **ROXI-13B.07** Quota management (browser estimate, conservative headroom and per-owner admission implemented; exhaustion/eviction validation pending).
+- [x] **ROXI-13B.08** Pinning (explicit per-version pin/unpin UI and Chromium fixture passed; offline catalog and release gates pending).
 - [ ] **ROXI-13B.09** Selective offline synchronization.
 
 ### ROXI-13C — Reconciliation

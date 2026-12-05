@@ -194,3 +194,5 @@ See [FILE-MANAGER-INTERACTION.md](FILE-MANAGER-INTERACTION.md) for connected sel
 See [FILE-PROPERTIES.md](FILE-PROPERTIES.md) for the verified properties projection and per-entry JSONB metadata contract.
 
 See [FILE-PREVIEW.md](FILE-PREVIEW.md) for verified inline media and text preview, shared cache admission, security headers and PDF/document rendering release limitations.
+
+See [FILE-VERSIONING.md](FILE-VERSIONING.md) for immutable file versions, owner-scoped current projection, historical reference accounting, download version pins and retention limitations.

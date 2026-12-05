@@ -194,7 +194,7 @@ pub async fn verify_existing(
 
 /// The same immutable metadata contract is enforced on initial inspection,
 /// reference refresh and the last inspection before the completion commit.
-fn check_document<L>(
+pub(crate) fn check_document<L>(
     remote: &RemoteDocument<L>,
     binding: UploadBinding,
     message_id: i32,

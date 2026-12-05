@@ -3083,3 +3083,1448 @@ fn local_catalog_concurrent_metadata_and_hierarchy() {
         }).await.unwrap();
     });
 }
+
+#[laravel::test]
+async fn catalog_storage_audit_tracks_references_and_verified_retirement(_app: Application) -> laravel::Result<()> {
+    use app::support::{
+        catalog::{self, BulkItem, Edit, ItemKind, reconciliation::audit},
+        telegram::deletion::{self, Mode},
+    };
+    let (_root, spool, b) = fixture(PART + 17, 2).await?;
+    let sim = Simulator::start(b, Duration::from_millis(5), Fault::None).await?;
+    let initial = audit(b.user_id, 0).await?;
+    assert_eq!(initial.entries.len(), 1);
+    assert!(!initial.entries[0].object_present);
+    assert!(initial.entries[0].findings.is_empty());
+    assert_eq!(initial.entries[0].spool_reserved_bytes, (PART + 17) as i64);
+    assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
+    publication::publish_and_verify(&spool, &sim, b).await?;
+    let owner = b.user_id;
+    let id = db::query!("SELECT id FROM files WHERE user_id={owner}")
+        .scalar::<i64>()
+        .await?
+        .unwrap();
+    let user = User::query().filter(User::id.eq(owner as u64)).first_or_fail().await?;
+    let healthy = audit(owner, 0).await?;
+    assert!(healthy.entries[0].referenced);
+    assert!(
+        healthy.entries[0].findings.is_empty(),
+        "{:?}",
+        healthy.entries[0].findings
+    );
+    catalog::edit_file(&user, id, Edit::Trash).await?;
+    assert!(audit(owner, 0).await?.entries[0].referenced);
+    catalog::purge(
+        &user,
+        &[BulkItem {
+            kind: ItemKind::File,
+            id,
+        }],
+    )
+    .await?;
+    let pending = audit(owner, 0).await?;
+    assert!(!pending.entries[0].referenced);
+    assert_eq!(pending.entries[0].deletion_state.as_deref(), Some("pending"));
+    assert!(pending.entries[0].findings.is_empty());
+    assert_eq!(sim.deletes(), 0);
+    deletion::settle(&spool, &sim, b, Mode::Dispatch).await?;
+    assert!(audit(owner, 0).await?.entries[0].findings.is_empty());
+    assert_eq!(spool.retire_spools().await?.cleaned, 1);
+    assert_eq!(deletion::record_reclaimed().await?, 1);
+    let reclaimed = audit(owner, 0).await?;
+    assert_eq!(reclaimed.entries[0].deletion_state.as_deref(), Some("reclaimed"));
+    assert_eq!(reclaimed.entries[0].spool_reserved_bytes, 0);
+    assert!(reclaimed.entries[0].findings.is_empty());
+    assert_eq!(sim.deletes(), 1);
+    Ok(())
+}
+
+#[laravel::test]
+async fn catalog_storage_audit_reports_orphan_and_mismatch_without_repair(_app: Application) -> laravel::Result<()> {
+    use app::support::catalog::reconciliation::audit;
+    let (_root, spool, b) = fixture(PART + 17, 2).await?;
+    let sim = Simulator::start(b, Duration::from_millis(5), Fault::None).await?;
+    assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
+    publication::publish_and_verify(&spool, &sim, b).await?;
+    let owner = b.user_id;
+    let id = b.transfer.get();
+    // Deliberate inconsistent fixture: direct catalog deletion bypasses purge.
+    db::query!("DELETE FROM files WHERE user_id={owner}").delete().await?;
+    db::query!("UPDATE upload_transfers SET file_identifier='synthetic-inconsistent-locator' WHERE id={id}")
+        .update()
+        .await?;
+    let report = audit(owner, 0).await?;
+    assert_eq!(
+        report.entries[0].findings,
+        vec!["provider_receipt_mismatch", "unreferenced_without_deletion_intent"]
+    );
+    assert_eq!(report.entries[0].deletion_state, None);
+    assert_eq!(report.entries[0].spool_reserved_bytes, (PART + 17) as i64);
+    assert_eq!(sim.publishes(), 1);
+    assert_eq!(sim.deletes(), 0);
+    assert_eq!(audit(owner, 0).await?.entries, report.entries);
+    let other = User::factory().create().await?;
+    assert!(audit(other.id as i64, 0).await?.entries.is_empty());
+    assert!(audit(owner, id).await?.entries.is_empty());
+    assert!(audit(owner, -1).await.is_err());
+    Ok(())
+}
+
+#[laravel::test]
+async fn catalog_storage_audit_pages_are_bounded_and_owner_scoped(_app: Application) -> laravel::Result<()> {
+    use app::support::catalog::reconciliation::audit;
+    let user = User::factory().create().await?;
+    let owner = user.id as i64;
+    let other = User::factory().create().await?.id as i64;
+    db::query!(
+        "INSERT INTO upload_transfers(user_id,total_bytes,part_size,part_count,window_width)
+        SELECT {owner},1024,1024,1,1 FROM generate_series(1,101)"
+    )
+    .insert()
+    .await?;
+    db::query!(
+        "INSERT INTO upload_transfers(user_id,total_bytes,part_size,part_count,window_width)
+        VALUES({other},1024,1024,1,1)"
+    )
+    .insert()
+    .await?;
+    let first = audit(owner, 0).await?;
+    assert_eq!(first.entries.len(), 100);
+    assert!(first.entries.iter().all(|e| e.findings.is_empty() && !e.object_present));
+    let after = first.next_after.unwrap();
+    assert_eq!(first.entries.last().unwrap().transfer_id, after);
+    let next = audit(owner, after).await?;
+    assert_eq!(next.entries.len(), 1);
+    assert!(next.entries[0].transfer_id > after);
+    assert_eq!(next.next_after, None);
+    assert_eq!(audit(other, 0).await?.entries.len(), 1);
+    Ok(())
+}
+
+#[laravel::test]
+async fn remote_storage_audit_checks_metadata_hash_and_explicit_absence(_app: Application) -> laravel::Result<()> {
+    use app::support::telegram::remote_audit::{Outcome, audit};
+    let (_root, spool, b) = fixture(PART + 17, 2).await?;
+    let sim = Simulator::start(b, Duration::from_millis(5), Fault::None).await?;
+    assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
+    publication::publish_and_verify(&spool, &sim, b).await?;
+    let object = b.transfer.get();
+    let owner = b.user_id;
+    let receipt = db::query!("SELECT row_to_json(t)::text AS snapshot FROM upload_transfers t WHERE id={object}")
+        .scalar::<String>()
+        .await?;
+    assert_eq!(audit(&sim, b, false).await?, Outcome::MetadataMatches);
+    assert_eq!(audit(&sim, b, true).await?, Outcome::ContentMatches);
+    let original = sim.change_fixture_caption("changed".into());
+    assert_eq!(audit(&sim, b, false).await?, Outcome::MetadataMismatch);
+    sim.change_fixture_caption(original);
+    sim.corrupt_fixture_content()?;
+    assert_eq!(audit(&sim, b, true).await?, Outcome::ContentMismatch);
+    sim.remove_fixture_message();
+    assert_eq!(audit(&sim, b, false).await?, Outcome::ExplicitlyAbsent);
+    let mut wrong = b;
+    wrong.account_id += 1;
+    assert!(audit(&sim, wrong, false).await.is_err());
+    assert_eq!(sim.publishes(), 1);
+    assert_eq!(sim.deletes(), 0);
+    assert_eq!(
+        db::query!("SELECT row_to_json(t)::text AS snapshot FROM upload_transfers t WHERE id={object}")
+            .scalar::<String>()
+            .await?,
+        receipt
+    );
+    assert_eq!(
+        db::query!("SELECT count(*) FROM storage_object_deletion_requests WHERE user_id={owner}")
+            .scalar::<i64>()
+            .await?,
+        Some(0)
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn remote_storage_audit_never_infers_absence_or_reads_purged_objects(_app: Application) -> laravel::Result<()> {
+    use app::support::{
+        catalog::{self, BulkItem, Edit, ItemKind},
+        telegram::remote_audit::{Outcome, audit},
+    };
+    let (_root, spool, b) = fixture(PART + 17, 2).await?;
+    let sim = Simulator::start(b, Duration::from_millis(5), Fault::AbsenceError).await?;
+    assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
+    publication::publish_and_verify(&spool, &sim, b).await?;
+    assert_eq!(audit(&sim, b, true).await?, Outcome::Unavailable);
+    let owner = b.user_id;
+    let user = User::query().filter(User::id.eq(owner as u64)).first_or_fail().await?;
+    let id = db::query!("SELECT id FROM files WHERE user_id={owner}")
+        .scalar::<i64>()
+        .await?
+        .unwrap();
+    catalog::edit_file(&user, id, Edit::Trash).await?;
+    assert_eq!(audit(&sim, b, false).await?, Outcome::Unavailable);
+    catalog::purge(
+        &user,
+        &[BulkItem {
+            kind: ItemKind::File,
+            id,
+        }],
+    )
+    .await?;
+    assert!(audit(&sim, b, false).await.is_err());
+    assert_eq!(sim.deletes(), 0);
+    Ok(())
+}
+
+#[laravel::test]
+async fn local_storage_integrity_partial_tail_missing_and_busy(_app: Application) -> laravel::Result<()> {
+    use app::support::transfers::durable::spool::{Finding, LocalAudit};
+    let (root, spool, b) = empty_fixture(2 * PART + 17, 2).await?;
+    let id = b.transfer.get();
+    let owner = b.user_id;
+    let key = db::query!("SELECT spool_key::text FROM upload_transfers WHERE id={id}")
+        .scalar::<String>()
+        .await?
+        .unwrap();
+    let data = root.path().join(format!("{key}.data"));
+    let lock = root.path().join(format!("{key}.lock"));
+    assert_eq!(spool.audit_local(owner, id, false).await?, LocalAudit::MissingLock);
+    assert!(!lock.exists());
+    append(&spool, b, 0, PART).await?;
+    let LocalAudit::Inspected { spool: report, cache } = spool.audit_local(owner, id, true).await? else {
+        panic!("expected inspection")
+    };
+    assert_eq!(report.finding, Finding::NoVerifiedDigest);
+    assert_eq!(report.observed_bytes, Some(PART as u64));
+    assert_eq!(report.reserved_bytes, (2 * PART + 17) as u64);
+    assert_eq!(cache.finding, Finding::NotExpected);
+    let lockfile = std::fs::File::open(&lock)?;
+    rustix::fs::flock(&lockfile, rustix::fs::FlockOperation::LockExclusive)?;
+    assert_eq!(spool.audit_local(owner, id, false).await?, LocalAudit::Busy);
+    drop(lockfile);
+    let file = std::fs::OpenOptions::new().write(true).open(&data)?;
+    file.set_len(PART as u64 + 1)?;
+    let LocalAudit::Inspected { spool: report, .. } = spool.audit_local(owner, id, false).await? else {
+        panic!("expected inspection")
+    };
+    assert_eq!(report.finding, Finding::UncommittedTail);
+    assert_eq!(file.metadata()?.len(), PART as u64 + 1);
+    file.set_len(PART as u64 - 1)?;
+    let LocalAudit::Inspected { spool: report, .. } = spool.audit_local(owner, id, false).await? else {
+        panic!("expected inspection")
+    };
+    assert_eq!(report.finding, Finding::Short);
+    drop(file);
+    std::fs::rename(&data, root.path().join("fixture-moved"))?;
+    let LocalAudit::Inspected { spool: report, .. } = spool.audit_local(owner, id, false).await? else {
+        panic!("expected inspection")
+    };
+    assert_eq!(report.finding, Finding::Missing);
+    assert!(spool.audit_local(owner + 1, id, false).await.is_err());
+    assert_eq!(
+        spool.audit_budget(owner).await?.owner_reserved_bytes,
+        (2 * PART + 17).to_string()
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn local_storage_integrity_checks_verified_spool_and_cache_without_mutation(
+    _app: Application,
+) -> laravel::Result<()> {
+    use app::support::transfers::durable::spool::{CacheTick, Finding, LocalAudit};
+    use std::os::unix::fs::FileExt;
+    let (root, spool, b) = fixture(PART + 17, 2).await?;
+    let sim = Simulator::start(b, Duration::from_millis(5), Fault::None).await?;
+    assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
+    publication::publish_and_verify(&spool, &sim, b).await?;
+    let id = b.transfer.get();
+    let owner = b.user_id;
+    let key = db::query!("SELECT spool_key::text FROM upload_transfers WHERE id={id}")
+        .scalar::<String>()
+        .await?
+        .unwrap();
+    let data = root.path().join(format!("{key}.data"));
+    let LocalAudit::Inspected { spool: report, .. } = spool.audit_local(owner, id, true).await? else {
+        panic!("expected inspection")
+    };
+    assert_eq!(report.finding, Finding::ContentMatches);
+    let f = std::fs::OpenOptions::new().write(true).open(&data)?;
+    f.write_all_at(&[255], 0)?;
+    let LocalAudit::Inspected { spool: report, .. } = spool.audit_local(owner, id, true).await? else {
+        panic!("expected inspection")
+    };
+    assert_eq!(report.finding, Finding::ContentMismatch);
+    f.write_all_at(&payload(0, 1), 0)?;
+    drop(f);
+    spool.request_verified_retirement(owner, b.transfer).await?;
+    assert_eq!(spool.retire_spools().await?.cleaned, 1);
+    assert_eq!(spool.audit_budget(owner).await?.owner_reserved_bytes, "0");
+    spool.request_cache(owner, id).await?;
+    let LocalAudit::Inspected { spool: report, cache } = spool.audit_local(owner, id, true).await? else {
+        panic!("expected inspection")
+    };
+    assert_eq!(report.finding, Finding::NotExpected);
+    assert_eq!(cache.finding, Finding::NotStarted);
+    assert_eq!(spool.fill_cache_parallel(&sim, b, 2).await?, CacheTick::Ready);
+    let before = db::query!("SELECT row_to_json(c)::text FROM download_cache c WHERE object_id={id}")
+        .scalar::<String>()
+        .await?;
+    let LocalAudit::Inspected { cache, .. } = spool.audit_local(owner, id, true).await? else {
+        panic!("expected inspection")
+    };
+    assert_eq!(cache.finding, Finding::ContentMatches);
+    let path = root.path().join(format!("{key}.cache"));
+    let f = std::fs::OpenOptions::new().write(true).open(&path)?;
+    f.write_all_at(&[255], 0)?;
+    drop(f);
+    let LocalAudit::Inspected { cache, .. } = spool.audit_local(owner, id, true).await? else {
+        panic!("expected inspection")
+    };
+    assert_eq!(cache.finding, Finding::ContentMismatch);
+    assert_eq!(
+        db::query!("SELECT row_to_json(c)::text FROM download_cache c WHERE object_id={id}")
+            .scalar::<String>()
+            .await?,
+        before
+    );
+    assert_eq!(
+        spool.audit_budget(owner).await?.owner_reserved_bytes,
+        (PART + 17).to_string()
+    );
+    assert_eq!(sim.publishes(), 1);
+    assert_eq!(sim.deletes(), 0);
+    Ok(())
+}
+
+#[laravel::test]
+async fn local_storage_integrity_rejects_unsafe_paths_and_reports_budget_excess(
+    _app: Application,
+) -> laravel::Result<()> {
+    use app::support::transfers::durable::spool::{Finding, LocalAudit};
+    let (root, spool, b) = fixture(PART + 17, 2).await?;
+    let id = b.transfer.get();
+    let owner = b.user_id;
+    let key = db::query!("SELECT spool_key::text FROM upload_transfers WHERE id={id}")
+        .scalar::<String>()
+        .await?
+        .unwrap();
+    let path = root.path().join(format!("{key}.data"));
+    let fixture = root.path().join("fixture-data");
+    std::fs::rename(&path, &fixture)?;
+    std::os::unix::fs::symlink(&fixture, &path)?;
+    let LocalAudit::Inspected { spool: report, .. } = spool.audit_local(owner, id, false).await? else {
+        panic!("expected inspection")
+    };
+    assert_eq!(report.finding, Finding::UnsafeFile);
+    assert!(std::fs::symlink_metadata(&path)?.file_type().is_symlink());
+    assert_eq!(std::fs::read(&fixture)?, payload(0, PART + 17));
+    let budget = spool.audit_budget(owner).await?;
+    assert!(budget.global_within_limit && budget.owner_within_limit);
+    // Isolated fixture deliberately bypasses admission; no bytes allocated.
+    db::query!(
+        "INSERT INTO upload_transfers(user_id,total_bytes,part_size,part_count,window_width,spool_key)
+        VALUES({owner},67108864,524288,128,1,gen_random_uuid())"
+    )
+    .insert()
+    .await?;
+    let budget = spool.audit_budget(owner).await?;
+    assert!(!budget.global_within_limit && !budget.owner_within_limit);
+    assert_eq!(budget.owner_reserved_bytes, (64 * 1024 * 1024 + PART + 17).to_string());
+    Ok(())
+}
+
+#[laravel::test]
+async fn audit_history_deduplicates_and_requires_current_acknowledgement(_app: Application) -> laravel::Result<()> {
+    use app::support::catalog::audit_history as history;
+    let (_root, spool, b) = fixture(PART + 17, 2).await?;
+    let sim = Simulator::start(b, Duration::from_millis(5), Fault::None).await?;
+    assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
+    publication::publish_and_verify(&spool, &sim, b).await?;
+    let owner = b.user_id;
+    let id = b.transfer.get();
+    let locator = db::query!("SELECT file_identifier FROM upload_transfers WHERE id={id}")
+        .scalar::<String>()
+        .await?
+        .unwrap();
+    db::query!("UPDATE upload_transfers SET file_identifier='synthetic-inconsistent-locator' WHERE id={id}")
+        .update()
+        .await?;
+    history::record_catalog(owner, id).await?;
+    let first = history::incidents(owner, id, 0).await?.pop().unwrap();
+    assert_eq!(first.code, "provider_receipt_mismatch");
+    assert_eq!(first.state, "open");
+    history::record_catalog(owner, id).await?;
+    let repeated = history::incidents(owner, id, 0).await?.pop().unwrap();
+    assert_eq!(first.id, repeated.id);
+    assert_eq!(repeated.occurrences, 2);
+    assert!(
+        history::acknowledge(owner, id, first.id, first.last_run_id)
+            .await
+            .is_err()
+    );
+    history::acknowledge(owner, id, repeated.id, repeated.last_run_id).await?;
+    history::record_catalog(owner, id).await?;
+    assert_eq!(history::incidents(owner, id, 0).await?[0].state, "acknowledged");
+    db::query!("UPDATE upload_transfers SET file_identifier={locator} WHERE id={id}")
+        .update()
+        .await?;
+    history::record_catalog(owner, id).await?;
+    let resolved = history::incidents(owner, id, 0).await?.pop().unwrap();
+    assert_eq!(resolved.state, "resolved");
+    assert!(resolved.resolved_run_id.is_some());
+    db::query!("UPDATE upload_transfers SET file_identifier='synthetic-inconsistent-locator' WHERE id={id}")
+        .update()
+        .await?;
+    history::record_catalog(owner, id).await?;
+    let reopened = history::incidents(owner, id, 0).await?.pop().unwrap();
+    assert_eq!(reopened.state, "open");
+    assert_eq!(reopened.occurrences, 4);
+    assert_eq!(reopened.id, first.id);
+    assert_eq!(reopened.resolved_run_id, None);
+    let runs = history::history(owner, id, None).await?;
+    assert_eq!(runs.len(), 5);
+    assert!(runs.iter().all(|r| r.state == "completed"));
+    assert!(runs.iter().all(|r| !r.evidence.as_ref().unwrap().contains(&locator)));
+    let other = User::factory().create().await?.id as i64;
+    assert!(history::history(other, id, None).await?.is_empty());
+    assert!(history::incidents(other, id, 0).await?.is_empty());
+    assert!(history::record_catalog(other, id).await.is_err());
+    assert!(
+        history::acknowledge(other, id, reopened.id, reopened.last_run_id)
+            .await
+            .is_err()
+    );
+    assert_eq!(sim.deletes(), 0);
+    assert_eq!(sim.publishes(), 1);
+    Ok(())
+}
+
+#[laravel::test]
+async fn audit_history_never_clears_hash_incident_on_length_only_or_busy(_app: Application) -> laravel::Result<()> {
+    use app::support::catalog::audit_history as history;
+    use std::os::unix::fs::FileExt;
+    let (root, spool, b) = fixture(PART + 17, 2).await?;
+    let sim = Simulator::start(b, Duration::from_millis(5), Fault::None).await?;
+    assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
+    publication::publish_and_verify(&spool, &sim, b).await?;
+    let owner = b.user_id;
+    let id = b.transfer.get();
+    let key = db::query!("SELECT spool_key::text FROM upload_transfers WHERE id={id}")
+        .scalar::<String>()
+        .await?
+        .unwrap();
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(root.path().join(format!("{key}.data")))?;
+    file.write_all_at(&[255], 0)?;
+    history::record_local(&spool, owner, id, true).await?;
+    let incident = history::incidents(owner, id, 0).await?.pop().unwrap();
+    assert_eq!(incident.check_kind, "spool_hash");
+    assert_eq!(incident.code, "content_mismatch");
+    history::record_local(&spool, owner, id, false).await?;
+    let lock = std::fs::File::open(root.path().join(format!("{key}.lock")))?;
+    rustix::fs::flock(&lock, rustix::fs::FlockOperation::LockExclusive)?;
+    history::record_local(&spool, owner, id, true).await?;
+    drop(lock);
+    assert_eq!(history::incidents(owner, id, 0).await?[0].state, "open");
+    file.write_all_at(&payload(0, 1), 0)?;
+    history::record_local(&spool, owner, id, true).await?;
+    assert_eq!(history::incidents(owner, id, 0).await?[0].state, "resolved");
+    assert_eq!(history::history(owner, id, None).await?.len(), 4);
+    Ok(())
+}
+
+#[laravel::test]
+async fn audit_history_remote_results_and_superseded_completion_are_conservative(
+    _app: Application,
+) -> laravel::Result<()> {
+    use app::support::{
+        catalog::audit_history as history,
+        telegram::remote_audit::{self, Outcome},
+    };
+    let (_root, spool, b) = fixture(PART + 17, 2).await?;
+    let sim = Simulator::start(b, Duration::from_millis(5), Fault::None).await?;
+    assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
+    publication::publish_and_verify(&spool, &sim, b).await?;
+    let owner = b.user_id;
+    let id = b.transfer.get();
+    sim.corrupt_fixture_content()?;
+    assert_eq!(
+        history::record_remote(owner, id, true, remote_audit::audit(&sim, b, true)).await?,
+        Outcome::ContentMismatch
+    );
+    assert_eq!(
+        history::record_remote(owner, id, false, remote_audit::audit(&sim, b, false)).await?,
+        Outcome::MetadataMatches
+    );
+    assert_eq!(history::incidents(owner, id, 0).await?[0].state, "open");
+    // Deterministic completion reordering: a newer run finishes while
+    // the older observation is outstanding.
+    history::record_remote(owner, id, true, async {
+        history::record_remote(owner, id, true, async { Ok(Outcome::Unavailable) }).await?;
+        Ok(Outcome::ContentMatches)
+    })
+    .await?;
+    assert_eq!(history::incidents(owner, id, 0).await?[0].state, "open");
+    let runs = history::history(owner, id, None).await?;
+    assert_eq!(runs[1].state, "superseded");
+    assert_eq!(runs[0].state, "completed");
+    sim.corrupt_fixture_content()?;
+    assert_eq!(
+        history::record_remote(owner, id, true, remote_audit::audit(&sim, b, true)).await?,
+        Outcome::ContentMatches
+    );
+    assert_eq!(history::incidents(owner, id, 0).await?[0].state, "resolved");
+    assert_eq!(sim.publishes(), 1);
+    assert_eq!(sim.deletes(), 0);
+    Ok(())
+}
+
+#[laravel::test]
+async fn audit_history_recovers_interrupted_runs_and_bounds_history_pages(_app: Application) -> laravel::Result<()> {
+    use app::support::catalog::audit_history as history;
+    let (_root, _spool, b) = empty_fixture(PART + 17, 2).await?;
+    let owner = b.user_id;
+    let id = b.transfer.get();
+    db::query!("INSERT INTO storage_audit_runs(user_id,transfer_id,source,started_at) VALUES({owner},{id},'catalog',clock_timestamp()-interval '11 minutes')").insert().await?;
+    for _ in 0..50 {
+        history::record_catalog(owner, id).await?;
+    }
+    let first = history::history(owner, id, None).await?;
+    assert_eq!(first.len(), 50);
+    let second = history::history(owner, id, Some(first.last().unwrap().id)).await?;
+    assert_eq!(second.len(), 1);
+    assert_eq!(second[0].state, "interrupted");
+    assert_eq!(second[0].evidence.as_deref(), Some("[]"));
+    assert!(history::incidents(owner, id, 0).await?.is_empty());
+    Ok(())
+}
+
+#[laravel::test]
+async fn file_version_history_preserves_objects_purge_fences_and_stale_streams(
+    _app: Application,
+) -> laravel::Result<()> {
+    use app::support::catalog::{self, BulkItem, Edit, ItemKind, versions};
+    use serde_json::json;
+    let (_root, spool, b) = fixture(PART + 17, 2).await?;
+    let sim = Simulator::start(b, Duration::from_millis(5), Fault::None).await?;
+    assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
+    publication::publish_and_verify(&spool, &sim, b).await?;
+    let owner = b.user_id;
+    let old = b.transfer.get();
+    let user = User::query().filter(User::id.eq(owner as u64)).first_or_fail().await?;
+    let other = User::factory().create().await?;
+    let target = db::query!("SELECT id FROM files WHERE user_id={owner} AND object_id={old}")
+        .scalar::<i64>()
+        .await?
+        .unwrap();
+    let (public_id, _) = spool
+        .reserve_tus(
+            owner,
+            FileSize::new((PART + 31) as u64)?,
+            nz(PART as u32),
+            nz(4000),
+            nz(2),
+            TusReservationOptions {
+                metadata: String::new(),
+                ttl_seconds: 3600,
+            },
+        )
+        .await?;
+    let new_id = durable::tus_info(owner, &public_id).await?.id;
+    let new = provider::bind(owner, new_id, b.session_id).await?;
+    append(&spool, new, 0, PART).await?;
+    append(&spool, new, PART, PART + 31).await?;
+    let sim2 = Simulator::start(new, Duration::from_millis(5), Fault::None).await?;
+    assert_eq!(forward(&spool, &sim2, new, 2).await?, TickOutcome::ReadyToPublish);
+    publication::publish_and_verify(&spool, &sim2, new).await?;
+    let replacement = new_id.get();
+    let source = db::query!("SELECT id FROM files WHERE user_id={owner} AND object_id={replacement}")
+        .scalar::<i64>()
+        .await?
+        .unwrap();
+    let path = format!("/files/{target}/versions");
+    let reserved_before = spool.audit_budget(owner).await?.owner_reserved_bytes;
+    _app.get(&path)
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_json_path("current_version", 1)
+        .assert_json_count_at("versions", 1);
+    _app.get(&path).acting_as(&other).await.assert_not_found();
+    _app.post(&path)
+        .acting_as(&other)
+        .json(json!({"expected_version":1,"source_file_id":source.to_string(),"source_version":1}))
+        .await
+        .assert_not_found();
+    _app.post(&path)
+        .acting_as(&user)
+        .json(json!({"expected_version":1,"source_file_id":source.to_string(),"source_version":2}))
+        .await
+        .assert_status(409);
+    _app.post(&path)
+        .acting_as(&user)
+        .json(json!({"expected_version":1,"source_file_id":source.to_string(),"source_version":1}))
+        .await
+        .assert_ok()
+        .assert_json_path("current_version", 2)
+        .assert_json_path("versions.0.size_bytes", (PART + 31).to_string())
+        .assert_json_path("versions.1.size_bytes", (PART + 17).to_string());
+    _app.post(&path)
+        .acting_as(&user)
+        .json(json!({"expected_version":1,"restore_version":1}))
+        .await
+        .assert_status(409);
+    _app.get(format!("/files/{target}/download?version=1"))
+        .acting_as(&user)
+        .await
+        .assert_status(409);
+    _app.post(format!("/files/{target}/download-status?version=1"))
+        .acting_as(&user)
+        .await
+        .assert_status(409);
+    _app.get(format!("/files/{target}/download"))
+        .acting_as(&user)
+        .await
+        .assert_status(409);
+    _app.get(format!("/files/{target}/download-status?version=2"))
+        .acting_as(&user)
+        .await
+        .assert_ok();
+    assert!(
+        db::query!("UPDATE files SET object_id={old} WHERE id={target}")
+            .update()
+            .await
+            .is_err()
+    );
+    assert!(
+        db::query!("DELETE FROM file_versions WHERE file_id={target} AND version_number=1")
+            .delete()
+            .await
+            .is_err()
+    );
+    assert!(
+        db::query!("INSERT INTO storage_object_deletion_requests(object_id,user_id) VALUES({old},{owner})")
+            .insert()
+            .await
+            .is_err()
+    );
+    assert_eq!(spool.audit_budget(owner).await?.owner_reserved_bytes, reserved_before);
+    let local = catalog::reconciliation::audit_one(owner, old).await?;
+    assert!(local.referenced && local.findings.is_empty());
+    assert_eq!(
+        app::support::telegram::remote_audit::audit(&sim, b, false).await?,
+        app::support::telegram::remote_audit::Outcome::MetadataMatches
+    );
+    let copy = catalog::copy_file(&user, target, None, None).await?;
+    let copied = versions::history(&user, copy).await?;
+    assert_eq!(copied.current_version, 1);
+    assert_eq!(copied.versions[0].size_bytes, (PART + 31).to_string());
+    // Deleting the source entry must retain the replacement while history
+    // and another logical copy reference it.
+    catalog::edit_file(&user, source, Edit::Trash).await?;
+    let removed = catalog::purge(
+        &user,
+        &[BulkItem {
+            kind: ItemKind::File,
+            id: source,
+        }],
+    )
+    .await?;
+    assert_eq!(removed.objects_pending, 0);
+    _app.post(&path)
+        .acting_as(&user)
+        .json(json!({"expected_version":2,"restore_version":1}))
+        .await
+        .assert_ok()
+        .assert_json_path("current_version", 3);
+    let history = versions::history(&user, target).await?;
+    assert_eq!(history.versions.len(), 3);
+    assert_eq!(history.versions[0].size_bytes, (PART + 17).to_string());
+    catalog::edit_file(&user, target, Edit::Trash).await?;
+    _app.post(&path)
+        .acting_as(&user)
+        .json(json!({"expected_version":3,"restore_version":2}))
+        .await
+        .assert_not_found();
+    let purged = catalog::purge(
+        &user,
+        &[BulkItem {
+            kind: ItemKind::File,
+            id: target,
+        }],
+    )
+    .await?;
+    assert_eq!(purged.objects_pending, 1);
+    assert_eq!(
+        db::query!("SELECT count(*) FROM file_versions WHERE file_id={target}")
+            .scalar::<i64>()
+            .await?,
+        Some(0)
+    );
+    catalog::edit_file(&user, copy, Edit::Trash).await?;
+    assert_eq!(
+        catalog::purge(
+            &user,
+            &[BulkItem {
+                kind: ItemKind::File,
+                id: copy
+            }]
+        )
+        .await?
+        .objects_pending,
+        1
+    );
+    assert_eq!(sim.publishes(), 1);
+    assert_eq!(sim2.publishes(), 1);
+    assert_eq!(sim.deletes(), 0);
+    assert_eq!(sim2.deletes(), 0);
+    Ok(())
+}
+
+#[laravel::test]
+async fn file_recovery_reconstructs_missing_spool_and_ready_cache_without_new_reservations(
+    _app: Application,
+) -> laravel::Result<()> {
+    use app::support::transfers::durable::spool::{CacheTick, Finding, LocalAudit, RecoveryTarget};
+    let (root, spool, b) = fixture(PART + 17, 2).await?;
+    let sim = Simulator::start(b, Duration::from_millis(5), Fault::None).await?;
+    assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
+    publication::publish_and_verify(&spool, &sim, b).await?;
+    let owner = b.user_id;
+    let id = b.transfer.get();
+    let key = db::query!("SELECT spool_key::text FROM upload_transfers WHERE id={id}")
+        .scalar::<String>()
+        .await?
+        .unwrap();
+    let data = root.path().join(format!("{key}.data"));
+    let before = spool.audit_budget(owner).await?.owner_reserved_bytes;
+    let receipt = db::query!("SELECT row_to_json(t)::text FROM upload_transfers t WHERE id={id}")
+        .scalar::<String>()
+        .await?;
+    std::fs::remove_file(&data)?;
+    spool.recover_missing_source(&sim, b, RecoveryTarget::Spool).await?;
+    assert_eq!(std::fs::read(&data)?, payload(0, PART + 17));
+    let LocalAudit::Inspected { spool: local, .. } = spool.audit_local(owner, id, true).await? else {
+        panic!("expected audit")
+    };
+    assert_eq!(local.finding, Finding::ContentMatches);
+    assert_eq!(spool.audit_budget(owner).await?.owner_reserved_bytes, before);
+    assert_eq!(
+        db::query!("SELECT row_to_json(t)::text FROM upload_transfers t WHERE id={id}")
+            .scalar::<String>()
+            .await?,
+        receipt
+    );
+    assert!(
+        spool
+            .recover_missing_source(&sim, b, RecoveryTarget::Spool)
+            .await
+            .is_err()
+    );
+    spool.request_verified_retirement(owner, b.transfer).await?;
+    assert_eq!(spool.retire_spools().await?.cleaned, 1);
+    spool.request_cache(owner, id).await?;
+    assert_eq!(spool.fill_cache_parallel(&sim, b, 2).await?, CacheTick::Ready);
+    let path = root.path().join(format!("{key}.cache"));
+    let cache_row = db::query!("SELECT row_to_json(c)::text FROM download_cache c WHERE object_id={id}")
+        .scalar::<String>()
+        .await?;
+    std::fs::remove_file(&path)?;
+    spool.recover_missing_source(&sim, b, RecoveryTarget::Cache).await?;
+    assert_eq!(std::fs::read(&path)?, payload(0, PART + 17));
+    assert_eq!(
+        db::query!("SELECT row_to_json(c)::text FROM download_cache c WHERE object_id={id}")
+            .scalar::<String>()
+            .await?,
+        cache_row
+    );
+    assert_eq!(spool.audit_budget(owner).await?.owner_reserved_bytes, before);
+    assert_eq!(sim.publishes(), 1);
+    assert_eq!(sim.deletes(), 0);
+    Ok(())
+}
+
+#[laravel::test]
+async fn file_recovery_refuses_corrupt_remote_existing_file_busy_and_purged_object(
+    _app: Application,
+) -> laravel::Result<()> {
+    use app::support::{
+        catalog::{self, BulkItem, Edit, ItemKind},
+        transfers::durable::spool::RecoveryTarget,
+    };
+    let (root, spool, b) = fixture(PART + 17, 2).await?;
+    let sim = Simulator::start(b, Duration::from_millis(5), Fault::None).await?;
+    assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
+    publication::publish_and_verify(&spool, &sim, b).await?;
+    let owner = b.user_id;
+    let id = b.transfer.get();
+    let key = db::query!("SELECT spool_key::text FROM upload_transfers WHERE id={id}")
+        .scalar::<String>()
+        .await?
+        .unwrap();
+    let path = root.path().join(format!("{key}.data"));
+    let before = spool.audit_budget(owner).await?.owner_reserved_bytes;
+    std::fs::write(&path, b"preserve synthetic damage")?;
+    assert!(
+        spool
+            .recover_missing_source(&sim, b, RecoveryTarget::Spool)
+            .await
+            .is_err()
+    );
+    assert_eq!(std::fs::read(&path)?, b"preserve synthetic damage");
+    std::fs::remove_file(&path)?;
+    let guard = std::fs::File::open(root.path().join(format!("{key}.lock")))?;
+    rustix::fs::flock(&guard, rustix::fs::FlockOperation::LockExclusive)?;
+    assert!(
+        spool
+            .recover_missing_source(&sim, b, RecoveryTarget::Spool)
+            .await
+            .is_err()
+    );
+    drop(guard);
+    sim.corrupt_fixture_content()?;
+    assert!(
+        spool
+            .recover_missing_source(&sim, b, RecoveryTarget::Spool)
+            .await
+            .is_err()
+    );
+    assert!(!path.exists());
+    assert_eq!(std::fs::read_dir(root.path())?.count(), 1);
+    sim.corrupt_fixture_content()?;
+    let mut wrong = b;
+    wrong.account_id += 1;
+    assert!(
+        spool
+            .recover_missing_source(&sim, wrong, RecoveryTarget::Spool)
+            .await
+            .is_err()
+    );
+    let user = User::query().filter(User::id.eq(owner as u64)).first_or_fail().await?;
+    let file = db::query!("SELECT id FROM files WHERE user_id={owner}")
+        .scalar::<i64>()
+        .await?
+        .unwrap();
+    catalog::edit_file(&user, file, Edit::Trash).await?;
+    catalog::purge(
+        &user,
+        &[BulkItem {
+            kind: ItemKind::File,
+            id: file,
+        }],
+    )
+    .await?;
+    assert!(
+        spool
+            .recover_missing_source(&sim, b, RecoveryTarget::Spool)
+            .await
+            .is_err()
+    );
+    assert!(!path.exists());
+    assert_eq!(spool.audit_budget(owner).await?.owner_reserved_bytes, before);
+    assert_eq!(sim.publishes(), 1);
+    assert_eq!(sim.deletes(), 0);
+    Ok(())
+}
+
+#[laravel::test]
+async fn corrupted_source_repair_preserves_quarantine_and_reconciles_exchange_layouts(
+    _app: Application,
+) -> laravel::Result<()> {
+    use app::support::transfers::durable::spool::{CacheTick, RecoveryTarget};
+    let (root, spool, b) = fixture(PART + 17, 2).await?;
+    let sim = Simulator::start(b, Duration::from_millis(5), Fault::None).await?;
+    assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
+    publication::publish_and_verify(&spool, &sim, b).await?;
+    let owner = b.user_id;
+    let id = b.transfer.get();
+    let key = db::query!("SELECT spool_key::text FROM upload_transfers WHERE id={id}")
+        .scalar::<String>()
+        .await?
+        .unwrap();
+    let data = root.path().join(format!("{key}.data"));
+    let q = root.path().join(format!("{key}.quarantine-data"));
+    let damaged = b"synthetic damaged spool";
+    std::fs::write(&data, damaged)?;
+    let receipt = db::query!("SELECT row_to_json(t)::text FROM upload_transfers t WHERE id={id}")
+        .scalar::<String>()
+        .await?;
+    spool.recover_corrupted_source(&sim, b, RecoveryTarget::Spool).await?;
+    assert_eq!(std::fs::read(&data)?, payload(0, PART + 17));
+    assert_eq!(std::fs::read(&q)?, damaged);
+    assert_eq!(
+        spool.audit_budget(owner).await?.owner_reserved_bytes,
+        (2 * (PART + 17)).to_string()
+    );
+    assert_eq!(
+        db::query!("SELECT state FROM source_repairs WHERE object_id={id} AND target='data'")
+            .scalar::<String>()
+            .await?
+            .as_deref(),
+        Some("completed")
+    );
+    assert_eq!(
+        db::query!("SELECT row_to_json(t)::text FROM upload_transfers t WHERE id={id}")
+            .scalar::<String>()
+            .await?,
+        receipt
+    );
+    // Simulate crash after exchange before the database receipt commits.
+    db::query!("UPDATE source_repairs SET state='pending',completed_at=NULL WHERE object_id={id}")
+        .update()
+        .await?;
+    spool.recover_corrupted_source(&sim, b, RecoveryTarget::Spool).await?;
+    assert_eq!(std::fs::read(&q)?, damaged);
+    // Simulate crash after linking the healthy stage, before exchange.
+    rustix::fs::renameat_with(
+        rustix::fs::CWD,
+        &data,
+        rustix::fs::CWD,
+        &q,
+        rustix::fs::RenameFlags::EXCHANGE,
+    )?;
+    db::query!("UPDATE source_repairs SET state='pending',completed_at=NULL WHERE object_id={id}")
+        .update()
+        .await?;
+    spool.recover_corrupted_source(&sim, b, RecoveryTarget::Spool).await?;
+    assert_eq!(std::fs::read(&data)?, payload(0, PART + 17));
+    assert_eq!(std::fs::read(&q)?, damaged);
+    assert_eq!(
+        db::query!("SELECT state FROM source_repairs WHERE object_id={id} AND target='data'")
+            .scalar::<String>()
+            .await?
+            .as_deref(),
+        Some("completed")
+    );
+    spool.request_verified_retirement(owner, b.transfer).await?;
+    assert_eq!(spool.retire_spools().await?.cleaned, 1);
+    spool.request_cache(owner, id).await?;
+    assert_eq!(spool.fill_cache_parallel(&sim, b, 2).await?, CacheTick::Ready);
+    let cache = root.path().join(format!("{key}.cache"));
+    std::fs::write(&cache, b"damaged cache")?;
+    spool.recover_corrupted_source(&sim, b, RecoveryTarget::Cache).await?;
+    assert_eq!(std::fs::read(&cache)?, payload(0, PART + 17));
+    assert_eq!(
+        std::fs::read(root.path().join(format!("{key}.quarantine-cache")))?,
+        b"damaged cache"
+    );
+    assert_eq!(
+        spool.audit_budget(owner).await?.owner_reserved_bytes,
+        (3 * (PART + 17)).to_string()
+    );
+    assert_eq!(spool.audit_orphans(None).await?.unrecognized, 0);
+    assert!(spool.audit_orphans(None).await?.candidates.is_empty());
+    assert_eq!(sim.publishes(), 1);
+    assert_eq!(sim.deletes(), 0);
+    Ok(())
+}
+
+#[laravel::test]
+async fn corrupted_source_repair_retains_failed_attempt_and_enforces_quota(_app: Application) -> laravel::Result<()> {
+    use app::support::transfers::durable::spool::RecoveryTarget;
+    let (root, spool, b) = fixture(PART + 17, 2).await?;
+    let sim = Simulator::start(b, Duration::from_millis(5), Fault::None).await?;
+    assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
+    publication::publish_and_verify(&spool, &sim, b).await?;
+    let owner = b.user_id;
+    let id = b.transfer.get();
+    let key = db::query!("SELECT spool_key::text FROM upload_transfers WHERE id={id}")
+        .scalar::<String>()
+        .await?
+        .unwrap();
+    let data = root.path().join(format!("{key}.data"));
+    let q = root.path().join(format!("{key}.quarantine-data"));
+    let damaged = b"damaged fixture";
+    std::fs::write(&data, damaged)?;
+    // Reserve all remaining budget for a synthetic unrelated transfer.
+    let remaining = 64 * 1024 * 1024 - (PART + 17) as i64;
+    let extra = db::query!(
+        "INSERT INTO upload_transfers(user_id,total_bytes,part_size,part_count,window_width,spool_key)
+        VALUES({owner},{remaining},524288,127,1,gen_random_uuid()) RETURNING id"
+    )
+    .insert_returning()
+    .await?
+    .unwrap()
+    .try_get::<i64>("id")?;
+    assert!(
+        spool
+            .recover_corrupted_source(&sim, b, RecoveryTarget::Spool)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        db::query!("SELECT count(*) FROM source_repairs WHERE object_id={id}")
+            .scalar::<i64>()
+            .await?,
+        Some(0)
+    );
+    db::query!("DELETE FROM upload_transfers WHERE id={extra}")
+        .delete()
+        .await?;
+    sim.corrupt_fixture_content()?;
+    assert!(
+        spool
+            .recover_corrupted_source(&sim, b, RecoveryTarget::Spool)
+            .await
+            .is_err()
+    );
+    assert_eq!(std::fs::read(&data)?, damaged);
+    assert!(!q.exists());
+    assert_eq!(
+        db::query!("SELECT state FROM source_repairs WHERE object_id={id}")
+            .scalar::<String>()
+            .await?
+            .as_deref(),
+        Some("pending")
+    );
+    assert_eq!(
+        spool.audit_budget(owner).await?.owner_reserved_bytes,
+        (2 * (PART + 17)).to_string()
+    );
+    sim.corrupt_fixture_content()?;
+    spool.recover_corrupted_source(&sim, b, RecoveryTarget::Spool).await?;
+    assert_eq!(std::fs::read(&data)?, payload(0, PART + 17));
+    assert_eq!(std::fs::read(&q)?, damaged);
+    Ok(())
+}
+
+#[laravel::test]
+async fn quarantine_release_enforces_retention_evidence_and_reservation(_app: Application) -> laravel::Result<()> {
+    use app::support::transfers::durable::spool::{CacheTick, RecoveryTarget};
+    let (root, spool, b) = fixture(PART + 17, 2).await?;
+    let sim = Simulator::start(b, Duration::from_millis(5), Fault::None).await?;
+    assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
+    publication::publish_and_verify(&spool, &sim, b).await?;
+    let owner = b.user_id;
+    let id = b.transfer.get();
+    let key = db::query!("SELECT spool_key::text FROM upload_transfers WHERE id={id}")
+        .scalar::<String>()
+        .await?
+        .unwrap();
+    let data = root.path().join(format!("{key}.data"));
+    let q = root.path().join(format!("{key}.quarantine-data"));
+    let damaged = b"synthetic damaged bytes";
+    std::fs::write(&data, damaged)?;
+    spool.recover_corrupted_source(&sim, b, RecoveryTarget::Spool).await?;
+    let before = spool.audit_budget(owner).await?.owner_reserved_bytes;
+    assert_eq!(before, (2 * (PART + 17)).to_string());
+    assert!(
+        spool
+            .release_quarantine(owner, id, RecoveryTarget::Spool, 1)
+            .await
+            .is_err()
+    );
+    // Advance only the isolated fixture's retention timestamps.
+    db::query!("UPDATE source_repairs SET started_at=clock_timestamp()-interval '26 hours',completed_at=clock_timestamp()-interval '25 hours' WHERE object_id={id}").update().await?;
+    assert!(
+        spool
+            .release_quarantine(owner + 1, id, RecoveryTarget::Spool, 1)
+            .await
+            .is_err()
+    );
+    std::fs::write(&q, b"unexpected contents")?;
+    assert!(
+        spool
+            .release_quarantine(owner, id, RecoveryTarget::Spool, 1)
+            .await
+            .is_err()
+    );
+    assert_eq!(std::fs::read(&q)?, b"unexpected contents");
+    std::fs::write(&q, damaged)?;
+    std::fs::write(&data, b"not healthy")?;
+    assert!(
+        spool
+            .release_quarantine(owner, id, RecoveryTarget::Spool, 1)
+            .await
+            .is_err()
+    );
+    assert_eq!(std::fs::read(&q)?, damaged);
+    std::fs::write(&data, payload(0, PART + 17))?;
+    let lock = std::fs::File::open(root.path().join(format!("{key}.lock")))?;
+    rustix::fs::flock(&lock, rustix::fs::FlockOperation::LockExclusive)?;
+    assert!(
+        spool
+            .release_quarantine(owner, id, RecoveryTarget::Spool, 1)
+            .await
+            .is_err()
+    );
+    drop(lock);
+    spool.release_quarantine(owner, id, RecoveryTarget::Spool, 1).await?;
+    assert!(!q.exists());
+    assert_eq!(std::fs::read(&data)?, payload(0, PART + 17));
+    assert_eq!(
+        spool.audit_budget(owner).await?.owner_reserved_bytes,
+        (PART + 17).to_string()
+    );
+    assert_eq!(db::query!("SELECT count(*) FROM source_repairs WHERE object_id={id} AND released_at IS NOT NULL AND release_requested_at IS NOT NULL").scalar::<i64>().await?,Some(1));
+    spool.release_quarantine(owner, id, RecoveryTarget::Spool, 1).await?;
+    // Released receipt stays durable but no longer blocks missing-source repair.
+    std::fs::remove_file(&data)?;
+    spool.recover_missing_source(&sim, b, RecoveryTarget::Spool).await?;
+    spool.request_verified_retirement(owner, b.transfer).await?;
+    assert_eq!(spool.retire_spools().await?.cleaned, 1);
+    spool.request_cache(owner, id).await?;
+    assert_eq!(spool.fill_cache_parallel(&sim, b, 2).await?, CacheTick::Ready);
+    let cache = root.path().join(format!("{key}.cache"));
+    let qc = root.path().join(format!("{key}.quarantine-cache"));
+    std::fs::write(&cache, b"synthetic damaged cache")?;
+    spool.recover_corrupted_source(&sim, b, RecoveryTarget::Cache).await?;
+    db::query!("UPDATE source_repairs SET started_at=clock_timestamp()-interval '26 hours',completed_at=clock_timestamp()-interval '25 hours' WHERE object_id={id} AND target='cache'").update().await?;
+    // A missing file without recorded authorization cannot release quota.
+    let renamed = root.path().join("fixture-preserved-quarantine");
+    std::fs::rename(&qc, &renamed)?;
+    assert!(
+        spool
+            .release_quarantine(owner, id, RecoveryTarget::Cache, 1)
+            .await
+            .is_err()
+    );
+    assert_eq!(spool.audit_budget(owner).await?.owner_reserved_bytes, before);
+    std::fs::rename(&renamed, &qc)?;
+    // Synthetic durable intent + post-unlink crash boundary. The separate
+    // subprocess unit test kills a child inside the actual filesystem path.
+    db::query!(
+        "UPDATE source_repairs SET release_requested_at=clock_timestamp() WHERE object_id={id} AND target='cache'"
+    )
+    .update()
+    .await?;
+    std::fs::remove_file(&qc)?;
+    std::fs::File::open(root.path())?.sync_all()?;
+    assert_eq!(spool.audit_budget(owner).await?.owner_reserved_bytes, before);
+    spool.release_quarantine(owner, id, RecoveryTarget::Cache, 1).await?;
+    assert_eq!(
+        spool.audit_budget(owner).await?.owner_reserved_bytes,
+        (PART + 17).to_string()
+    );
+    assert_eq!(std::fs::read(&cache)?, payload(0, PART + 17));
+    assert_eq!(sim.publishes(), 1);
+    assert_eq!(sim.deletes(), 0);
+    Ok(())
+}
+
+#[laravel::test]
+async fn abandoned_repair_settlement_preserves_source_and_frees_only_unused_reservation(
+    _app: Application,
+) -> laravel::Result<()> {
+    use app::support::transfers::durable::spool::{RecoveryTarget, RepairSettlement};
+    let (root, spool, b) = fixture(PART + 17, 2).await?;
+    let sim = Simulator::start(b, Duration::from_millis(5), Fault::None).await?;
+    assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
+    publication::publish_and_verify(&spool, &sim, b).await?;
+    let id = b.transfer.get();
+    let owner = b.user_id;
+    let key = db::query!("SELECT spool_key::text FROM upload_transfers WHERE id={id}")
+        .scalar::<String>()
+        .await?
+        .unwrap();
+    let data = root.path().join(format!("{key}.data"));
+    let q = root.path().join(format!("{key}.quarantine-data"));
+    let damaged = b"synthetic damaged source";
+    std::fs::write(&data, damaged)?;
+    sim.corrupt_fixture_content()?;
+    assert!(
+        spool
+            .recover_corrupted_source(&sim, b, RecoveryTarget::Spool)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        spool.audit_budget(owner).await?.owner_reserved_bytes,
+        (2 * (PART + 17)).to_string()
+    );
+    assert_eq!(
+        spool.settle_repair(owner, id, RecoveryTarget::Spool, 1, false).await?,
+        RepairSettlement::NeedsRemoteRetry
+    );
+    assert!(
+        spool
+            .settle_repair(owner + 1, id, RecoveryTarget::Spool, 1, true)
+            .await
+            .is_err()
+    );
+    let lock = std::fs::File::open(root.path().join(format!("{key}.lock")))?;
+    rustix::fs::flock(&lock, rustix::fs::FlockOperation::LockExclusive)?;
+    assert!(
+        spool
+            .settle_repair(owner, id, RecoveryTarget::Spool, 1, true)
+            .await
+            .is_err()
+    );
+    drop(lock);
+    std::fs::write(&data, b"changed after repair began")?;
+    assert!(
+        spool
+            .settle_repair(owner, id, RecoveryTarget::Spool, 1, true)
+            .await
+            .is_err()
+    );
+    std::fs::write(&data, damaged)?;
+    assert_eq!(
+        spool.settle_repair(owner, id, RecoveryTarget::Spool, 1, true).await?,
+        RepairSettlement::Abandoned
+    );
+    assert_eq!(std::fs::read(&data)?, damaged);
+    assert!(!q.exists());
+    assert_eq!(
+        spool.audit_budget(owner).await?.owner_reserved_bytes,
+        (PART + 17).to_string()
+    );
+    assert_eq!(
+        spool.settle_repair(owner, id, RecoveryTarget::Spool, 1, true).await?,
+        RepairSettlement::AlreadyTerminal
+    );
+    assert_eq!(
+        db::query!("SELECT count(*) FROM source_repairs WHERE object_id={id} AND abandoned_at IS NOT NULL")
+            .scalar::<i64>()
+            .await?,
+        Some(1)
+    );
+    assert_eq!(sim.publishes(), 1);
+    assert_eq!(sim.deletes(), 0);
+    Ok(())
+}
+
+#[laravel::test]
+async fn abandoned_repair_settlement_finishes_verified_stage_without_provider(
+    _app: Application,
+) -> laravel::Result<()> {
+    use app::support::transfers::durable::spool::{RecoveryTarget, RepairSettlement};
+    let (root, spool, b) = fixture(PART + 17, 2).await?;
+    let sim = Simulator::start(b, Duration::from_millis(5), Fault::None).await?;
+    assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
+    publication::publish_and_verify(&spool, &sim, b).await?;
+    let owner = b.user_id;
+    let id = b.transfer.get();
+    let key = db::query!("SELECT spool_key::text FROM upload_transfers WHERE id={id}")
+        .scalar::<String>()
+        .await?
+        .unwrap();
+    let data = root.path().join(format!("{key}.data"));
+    let q = root.path().join(format!("{key}.quarantine-data"));
+    let damaged = b"synthetic damaged source";
+    std::fs::write(&data, damaged)?;
+    sim.corrupt_fixture_content()?;
+    assert!(
+        spool
+            .recover_corrupted_source(&sim, b, RecoveryTarget::Spool)
+            .await
+            .is_err()
+    );
+    // Isolated fixture reproduces the durable pre-exchange layout.
+    std::fs::write(&q, b"unexpected stage")?;
+    std::fs::set_permissions(&q, std::fs::Permissions::from_mode(0o600))?;
+    assert!(
+        spool
+            .settle_repair(owner, id, RecoveryTarget::Spool, 1, false)
+            .await
+            .is_err()
+    );
+    std::fs::write(&q, payload(0, PART + 17))?;
+    std::fs::File::open(&q)?.sync_all()?;
+    std::fs::File::open(root.path())?.sync_all()?;
+    assert!(
+        spool
+            .settle_repair(owner, id, RecoveryTarget::Spool, 1, true)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        spool.settle_repair(owner, id, RecoveryTarget::Spool, 1, false).await?,
+        RepairSettlement::Completed
+    );
+    assert_eq!(std::fs::read(&data)?, payload(0, PART + 17));
+    assert_eq!(std::fs::read(&q)?, damaged);
+    assert_eq!(
+        spool.audit_budget(owner).await?.owner_reserved_bytes,
+        (2 * (PART + 17)).to_string()
+    );
+    // A post-exchange / pre-receipt crash is independently replayable.
+    db::query!("UPDATE source_repairs SET state='pending',completed_at=NULL WHERE object_id={id}")
+        .update()
+        .await?;
+    assert_eq!(
+        spool.settle_repair(owner, id, RecoveryTarget::Spool, 1, false).await?,
+        RepairSettlement::Completed
+    );
+    assert_eq!(
+        spool.settle_repair(owner, id, RecoveryTarget::Spool, 1, false).await?,
+        RepairSettlement::AlreadyTerminal
+    );
+    assert_eq!(sim.publishes(), 1);
+    assert_eq!(sim.deletes(), 0);
+    Ok(())
+}
+
+#[laravel::test]
+async fn repair_generations_release_then_repair_preserves_history_and_fences_old_commands(
+    _app: Application,
+) -> laravel::Result<()> {
+    use app::support::transfers::durable::spool::{RecoveryTarget, RepairSettlement};
+    let (root, spool, b) = fixture(PART + 17, 2).await?;
+    let sim = Simulator::start(b, Duration::from_millis(5), Fault::None).await?;
+    assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
+    publication::publish_and_verify(&spool, &sim, b).await?;
+    let owner = b.user_id;
+    let id = b.transfer.get();
+    let key = db::query!("SELECT spool_key::text FROM upload_transfers WHERE id={id}")
+        .scalar::<String>()
+        .await?
+        .unwrap();
+    let data = root.path().join(format!("{key}.data"));
+    let first = root.path().join(format!("{key}.quarantine-data"));
+    let second = root.path().join(format!("{key}.quarantine-data-g2"));
+    std::fs::write(&data, b"first synthetic damage")?;
+    spool.recover_corrupted_source(&sim, b, RecoveryTarget::Spool).await?;
+    assert_eq!(std::fs::read(&first)?, b"first synthetic damage");
+    assert_eq!(
+        spool.audit_budget(owner).await?.owner_reserved_bytes,
+        (2 * (PART + 17)).to_string()
+    );
+    assert!(!second.exists());
+    // An active journal must remain unique even through raw SQL.
+    assert!(db::query!("INSERT INTO source_repairs(object_id,user_id,target,generation,damaged_bytes,damaged_digest,reserved_bytes)
+        SELECT object_id,user_id,target,2,damaged_bytes,damaged_digest,reserved_bytes FROM source_repairs WHERE object_id={id} AND generation=1").insert().await.is_err());
+    db::query!("UPDATE source_repairs SET started_at=clock_timestamp()-interval '26 hours',completed_at=clock_timestamp()-interval '25 hours' WHERE object_id={id} AND generation=1").update().await?;
+    spool.release_quarantine(owner, id, RecoveryTarget::Spool, 1).await?;
+    assert!(!first.exists());
+    let first_receipt =
+        db::query!("SELECT row_to_json(r)::text FROM source_repairs r WHERE object_id={id} AND generation=1")
+            .scalar::<String>()
+            .await?;
+    std::fs::write(&data, b"second synthetic damage")?;
+    spool.recover_corrupted_source(&sim, b, RecoveryTarget::Spool).await?;
+    assert_eq!(std::fs::read(&data)?, payload(0, PART + 17));
+    assert_eq!(std::fs::read(&second)?, b"second synthetic damage");
+    assert_eq!(
+        spool.audit_budget(owner).await?.owner_reserved_bytes,
+        (2 * (PART + 17)).to_string()
+    );
+    assert_eq!(
+        db::query!("SELECT count(*) FROM source_repairs WHERE object_id={id}")
+            .scalar::<i64>()
+            .await?,
+        Some(2)
+    );
+    spool.release_quarantine(owner, id, RecoveryTarget::Spool, 1).await?;
+    assert_eq!(
+        spool.settle_repair(owner, id, RecoveryTarget::Spool, 1, true).await?,
+        RepairSettlement::AlreadyTerminal
+    );
+    assert_eq!(std::fs::read(&second)?, b"second synthetic damage");
+    assert_eq!(
+        db::query!("SELECT row_to_json(r)::text FROM source_repairs r WHERE object_id={id} AND generation=1")
+            .scalar::<String>()
+            .await?,
+        first_receipt
+    );
+    assert!(spool.audit_orphans(None).await?.candidates.is_empty());
+    assert_eq!(spool.audit_orphans(None).await?.unrecognized, 0);
+    // A reappearing old quarantine is an orphan, never confused with gen 2.
+    std::fs::write(&first, b"synthetic stale file")?;
+    let report = spool.audit_orphans(None).await?;
+    assert_eq!(report.candidates, vec![format!("{key}.quarantine-data")]);
+    assert!(
+        spool
+            .release_quarantine(owner, id, RecoveryTarget::Spool, 1)
+            .await
+            .is_err()
+    );
+    std::fs::remove_file(&first)?;
+    assert!(
+        spool
+            .release_quarantine(owner + 1, id, RecoveryTarget::Spool, 2)
+            .await
+            .is_err()
+    );
+    assert!(
+        spool
+            .release_quarantine(owner, id, RecoveryTarget::Spool, 2)
+            .await
+            .is_err()
+    );
+    db::query!("UPDATE source_repairs SET started_at=clock_timestamp()-interval '26 hours',completed_at=clock_timestamp()-interval '25 hours' WHERE object_id={id} AND generation=2").update().await?;
+    spool.release_quarantine(owner, id, RecoveryTarget::Spool, 2).await?;
+    assert_eq!(
+        spool.audit_budget(owner).await?.owner_reserved_bytes,
+        (PART + 17).to_string()
+    );
+    assert!(!second.exists());
+    assert_eq!(sim.publishes(), 1);
+    assert_eq!(sim.deletes(), 0);
+    Ok(())
+}
+
+#[laravel::test]
+async fn repair_generations_abandon_then_retry_keeps_old_receipt_and_new_reservation(
+    _app: Application,
+) -> laravel::Result<()> {
+    use app::support::transfers::durable::spool::{RecoveryTarget, RepairSettlement};
+    let (root, spool, b) = fixture(PART + 17, 2).await?;
+    let sim = Simulator::start(b, Duration::from_millis(5), Fault::None).await?;
+    assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
+    publication::publish_and_verify(&spool, &sim, b).await?;
+    let owner = b.user_id;
+    let id = b.transfer.get();
+    let key = db::query!("SELECT spool_key::text FROM upload_transfers WHERE id={id}")
+        .scalar::<String>()
+        .await?
+        .unwrap();
+    let data = root.path().join(format!("{key}.data"));
+    std::fs::write(&data, b"synthetic damage")?;
+    sim.corrupt_fixture_content()?;
+    assert!(
+        spool
+            .recover_corrupted_source(&sim, b, RecoveryTarget::Spool)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        spool.settle_repair(owner, id, RecoveryTarget::Spool, 1, true).await?,
+        RepairSettlement::Abandoned
+    );
+    let first = db::query!("SELECT row_to_json(r)::text FROM source_repairs r WHERE object_id={id} AND generation=1")
+        .scalar::<String>()
+        .await?;
+    assert!(
+        spool
+            .recover_corrupted_source(&sim, b, RecoveryTarget::Spool)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        spool.audit_budget(owner).await?.owner_reserved_bytes,
+        (2 * (PART + 17)).to_string()
+    );
+    assert_eq!(
+        spool.settle_repair(owner, id, RecoveryTarget::Spool, 1, true).await?,
+        RepairSettlement::AlreadyTerminal
+    );
+    assert_eq!(
+        spool.settle_repair(owner, id, RecoveryTarget::Spool, 2, false).await?,
+        RepairSettlement::NeedsRemoteRetry
+    );
+    sim.corrupt_fixture_content()?;
+    spool.recover_corrupted_source(&sim, b, RecoveryTarget::Spool).await?;
+    assert_eq!(std::fs::read(&data)?, payload(0, PART + 17));
+    assert_eq!(
+        std::fs::read(root.path().join(format!("{key}.quarantine-data-g2")))?,
+        b"synthetic damage"
+    );
+    assert_eq!(
+        db::query!("SELECT row_to_json(r)::text FROM source_repairs r WHERE object_id={id} AND generation=1")
+            .scalar::<String>()
+            .await?,
+        first
+    );
+    assert_eq!(
+        db::query!("SELECT count(*) FROM source_repairs WHERE object_id={id} AND generation=2 AND state='completed'")
+            .scalar::<i64>()
+            .await?,
+        Some(1)
+    );
+    assert_eq!(
+        spool.audit_budget(owner).await?.owner_reserved_bytes,
+        (2 * (PART + 17)).to_string()
+    );
+    Ok(())
+}

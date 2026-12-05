@@ -311,6 +311,16 @@ impl Simulator {
         let (_, _, existing) = state.publication.as_mut().expect("published fixture");
         std::mem::replace(existing, caption)
     }
+    pub fn remove_fixture_message(&self) {
+        self.state.lock().unwrap().publication = None;
+    }
+    pub fn corrupt_fixture_content(&self) -> io::Result<()> {
+        let state = self.state.lock().unwrap();
+        let mut byte = [0];
+        state.storage.read_exact_at(&mut byte, 0)?;
+        byte[0] ^= 1;
+        state.storage.write_all_at(&byte, 0)
+    }
     pub fn deletes(&self) -> usize {
         self.state.lock().unwrap().deletes
     }

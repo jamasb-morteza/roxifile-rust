@@ -1,3 +1,5 @@
+import { clearOfflineOwner } from '../../lib/offline-pins';
+import { useEffect } from 'react';
 import { Form, Link, usePage } from '@inertiajs/react';
 
 type Mode = 'login' | 'register' | 'forgot' | 'reset' | 'verify' | 'expired';
@@ -9,6 +11,7 @@ const field = 'w-full rounded-lg border border-zinc-300 bg-transparent px-3 py-2
 
 export default function AccountForm({ mode, email, token, google }: Props) {
     const { status } = usePage().props;
+    useEffect(()=>{if(mode!=='verify')clearOfflineOwner();},[mode]);
     if (mode === 'expired') {
         return <main className="mx-auto max-w-md space-y-4 p-8"><h1 className="text-xl font-semibold">This reset link is invalid or expired.</h1><Link className="text-indigo-500" href="/forgot-password">Request another link</Link></main>;
     }
@@ -37,7 +40,7 @@ export default function AccountForm({ mode, email, token, google }: Props) {
                 <nav className="flex flex-wrap gap-4 text-sm text-indigo-500">
                     {mode !== 'login' && mode !== 'verify' && <Link href="/login">Sign in</Link>}
                     {mode === 'login' && <><Link href="/register">Create account</Link><Link href="/forgot-password">Forgot password?</Link></>}
-                    {mode === 'verify' && <><Link href="/files">My files</Link><Link href="/logout" method="post" as="button">Sign out</Link></>}
+                    {mode === 'verify' && <><Link href="/files">My files</Link><Link href="/logout" method="post" as="button" onClick={clearOfflineOwner}>Sign out</Link></>}
                 </nav>
             </section>
         </main>

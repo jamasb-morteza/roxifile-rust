@@ -23,10 +23,15 @@ pub fn routes(route: &mut Router) {
         .delete("/search/saved/{id}", crate::http::handlers::search::destroy)
         .middleware(LimitBody::bytes(0));
     route.get("/files/verified", files::verified);
+    route.get("/files/offline-owner", files::offline_owner);
     route
         .patch("/files/bulk-metadata", files::update_bulk_metadata)
         .middleware(LimitBody::bytes(16384));
     route.get("/files/{id}/properties", files::properties);
+    route.get("/files/{id}/versions", files::versions);
+    route
+        .post("/files/{id}/versions", files::append_version)
+        .middleware(LimitBody::bytes(2048));
     route
         .patch("/files/{id}/favorite", files::update_favorite)
         .middleware(LimitBody::bytes(1024));

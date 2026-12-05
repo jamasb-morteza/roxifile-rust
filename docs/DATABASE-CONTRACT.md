@@ -92,3 +92,15 @@ The additive 2026_12_04_130000_create_object_deletion_requests migration adds ow
 The additive 2026_12_04_140000_add_provider_deletion_settlement migration extends last-reference requests with fenced lease, dispatch intent/frozen locator, ACK, verified absence and reclamation timestamps/state constraints. The isolated test database migration count is 21. Audit tombstones are retained after local reclamation.
 
 The additive 2026_12_04_150000_add_file_custom_metadata migration adds per-entry JSONB custom_metadata and nonnegative metadata_revision to files. Copies inherit a snapshot; no storage-object content or provider binding is changed. Isolated test databases contain 22 migrations.
+
+The additive 2026_12_04_150006_create_storage_reconciliation_history migration adds owner/transfer-bound audit runs and deduplicated incidents, redacted bounded evidence and same-source ordering. Audit history has no authority over provider or file lifecycle operations. See STORAGE-RECONCILIATION.md. The isolated test database now applies 28 migrations.
+
+The additive 2026_12_04_150007_create_file_versions migration backfills immutable version 1 snapshots, enforces owner-scoped current-version projection and historical reference/deletion fencing. The isolated test database now applies 29 migrations. See FILE-VERSIONING.md.
+
+The additive 2026_12_04_150008_create_source_repairs migration adds durable per-object/target repair journals and retained quarantine reservations, included in spool/cache quota admission, local audit totals and reclamation fencing. See FILE-RECOVERY.md. The isolated test database now applies 30 migrations.
+
+The additive 2026_12_04_150009_add_quarantine_release_receipts migration adds ordered release intent/completion timestamps. Released journals retain historical evidence but no longer consume quarantine quota or prevent reclamation. See FILE-RECOVERY.md. Isolated test databases apply 31 migrations.
+
+The additive 2026_12_04_150010_add_abandoned_repair_receipt migration preserves abandoned journal evidence and excludes safely abandoned reservations from active accounting and reclamation fencing. Isolated test databases apply 32 migrations. See FILE-RECOVERY.md.
+
+The additive 2026_12_04_150011_add_source_repair_generations migration backfills generation 1, uses a generation-scoped repair primary key, and enforces one active journal per object/physical target. Released/abandoned history is retained; generation-specific quarantine paths and explicit command pins prevent stale cross-generation operations. Isolated test databases apply 33 migrations. See FILE-RECOVERY.md.

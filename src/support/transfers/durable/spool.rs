@@ -115,7 +115,7 @@ async fn ensure_capacity(root: Arc<File>, min_free: ByteCount, additional: u64) 
     let available = i64::try_from(free).unwrap_or(i64::MAX);
     let additional = i64::try_from(additional).map_err(|_| SpoolError::DiskSpace)?;
     let min_free = min_free.to_db();
-    let fits = db::query!("SELECT COALESCE(sum(total_bytes-ingress_bytes) FILTER (WHERE state NOT IN ('cancelled','failed')),0)+(SELECT COALESCE(sum(total_bytes-confirmed_bytes),0) FROM download_cache)+{additional}+{min_free} <= {available} FROM upload_transfers WHERE spool_key IS NOT NULL AND spool_state <> 'cleaned'").scalar::<bool>().await?;
+    let fits = db::query!("SELECT COALESCE(sum(total_bytes-ingress_bytes) FILTER (WHERE state NOT IN ('cancelled','failed')),0)+(SELECT COALESCE(sum(total_bytes-confirmed_bytes),0) FROM download_cache)+(SELECT COALESCE(sum(reserved_bytes),0) FROM source_repairs WHERE state='pending' AND abandoned_at IS NULL)+{additional}+{min_free} <= {available} FROM upload_transfers WHERE spool_key IS NOT NULL AND spool_state <> 'cleaned'").scalar::<bool>().await?;
     if fits != Some(true) {
         return Err(SpoolError::DiskSpace.into());
     }
@@ -229,7 +229,7 @@ impl Spool {
             if budget.try_get::<String>("root_identity")? != identity || budget.try_get::<i64>("global_limit")? != global || budget.try_get::<i64>("user_limit")? != user_limit { return Err(SpoolError::Quota.into()); }
             let size_db=size.to_db();
             ensure_capacity(self.root.clone(), self.min_free, size.get()).await?;
-            let fits=db::query!("SELECT COALESCE(sum(total_bytes),0)+(SELECT COALESCE(sum(total_bytes),0) FROM download_cache)+{size_db} <= {global} AND COALESCE(sum(total_bytes) FILTER (WHERE user_id={user_id}),0)+(SELECT COALESCE(sum(total_bytes),0) FROM download_cache WHERE user_id={user_id})+{size_db} <= {user_limit} FROM upload_transfers WHERE spool_key IS NOT NULL AND spool_state<>'cleaned'").scalar::<bool>().await?;
+            let fits=db::query!("SELECT COALESCE(sum(total_bytes),0)+(SELECT COALESCE(sum(total_bytes),0) FROM download_cache)+(SELECT COALESCE(sum(reserved_bytes),0) FROM source_repairs WHERE released_at IS NULL AND abandoned_at IS NULL)+{size_db} <= {global} AND COALESCE(sum(total_bytes) FILTER (WHERE user_id={user_id}),0)+(SELECT COALESCE(sum(total_bytes),0) FROM download_cache WHERE user_id={user_id})+(SELECT COALESCE(sum(reserved_bytes),0) FROM source_repairs WHERE user_id={user_id} AND released_at IS NULL AND abandoned_at IS NULL)+{size_db} <= {user_limit} FROM upload_transfers WHERE spool_key IS NOT NULL AND spool_state<>'cleaned'").scalar::<bool>().await?;
             if fits!=Some(true) { return Err(SpoolError::Quota.into()); }
             let id=create(user_id,size,part_size,provider_limit,width).await?;
             let key=id.get();
@@ -657,3 +657,12 @@ mod retirement;
 pub use retirement::{OrphanAudit, RetirementReport};
 mod download_cache;
 pub use download_cache::{CacheAction, CacheProgress, CacheTick};
+mod integrity;
+pub use integrity::{BudgetAudit, FileAudit, Finding, LocalAudit};
+mod recovery;
+pub use recovery::RecoveryTarget;
+
+mod quarantine;
+mod repair;
+mod settlement;
+pub use settlement::RepairSettlement;

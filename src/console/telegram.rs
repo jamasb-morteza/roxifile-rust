@@ -435,6 +435,112 @@ pub async fn verify_publication(
     Ok(())
 }
 
+/// Read-only remote evidence audit for an existing referenced verified object.
+#[command("telegram:audit-storage")]
+pub async fn audit_storage(
+    user_id: i64,
+    session_id: i64,
+    api_id: i32,
+    object_id: i64,
+    #[arg(long)] full: bool,
+    #[arg(long)] record: bool,
+    #[arg(long)] direct: bool,
+    console: &mut Console,
+) -> laravel::Result<()> {
+    use crate::support::{telegram::provider, transfers::durable::UploadId};
+    require_terminal()?;
+    let binding = provider::read(user_id, UploadId::from_db(object_id)?)
+        .await?
+        .filter(|b| b.session_id == session_id)
+        .ok_or(SessionError::Identity)?;
+    if !console
+        .confirm(if full {
+            "Read and hash up to 64 MiB of the recorded Telegram document? No upload or deletion."
+        } else {
+            "Inspect the recorded Telegram document metadata? No upload or deletion."
+        })
+        .default(false)
+        .await?
+    {
+        return Ok(());
+    }
+    let proxy = proxy_prompt(console, direct).await?;
+    let mut runtime = Runtime::start(user_id, session_id, api_id, proxy, direct).await?;
+    let result = async {
+        if !matches!(runtime.restore().await?, AuthOutcome::Authorized(_)) {
+            return Err(SessionError::Identity.into());
+        }
+        if record {
+            crate::support::catalog::audit_history::record_remote(
+                user_id,
+                object_id,
+                full,
+                runtime.audit_storage(binding, full),
+            )
+            .await
+        } else {
+            runtime.audit_storage(binding, full).await
+        }
+    }
+    .await;
+    runtime.shutdown().await?;
+    console.line(format!(
+        "Remote audit object={object_id}: {:?}. Observation only; no repair performed.",
+        result?
+    ));
+    Ok(())
+}
+
+/// Reconstruct a missing verified local source; never overwrite existing bytes.
+#[command("telegram:recover-source")]
+pub async fn recover_source(
+    user_id: i64,
+    session_id: i64,
+    api_id: i32,
+    object_id: i64,
+    #[arg(long)] cache: bool,
+    #[arg(long)] corrupt: bool,
+    #[arg(long)] direct: bool,
+    config: laravel::config::Section<crate::config::SpoolStorage>,
+    console: &mut Console,
+) -> laravel::Result<()> {
+    use crate::support::{
+        telegram::provider,
+        transfers::durable::{UploadId, spool::RecoveryTarget},
+    };
+    require_terminal()?;
+    let binding = provider::read(user_id, UploadId::from_db(object_id)?)
+        .await?
+        .filter(|b| b.session_id == session_id)
+        .ok_or(SessionError::Identity)?;
+    if !console.confirm(if corrupt {"Reserve extra quota and preserve the damaged file in quarantine, then install verified content (up to 64 MiB)? No remote deletion or publication."} else {"Reconstruct the missing reserved local file from verified Telegram content (up to 64 MiB)? Existing files will never be overwritten."}).default(false).await?{return Ok(());}
+    let spool = config.open()?;
+    let proxy = proxy_prompt(console, direct).await?;
+    let mut runtime = Runtime::start(user_id, session_id, api_id, proxy, direct).await?;
+    let result = async {
+        if !matches!(runtime.restore().await?, AuthOutcome::Authorized(_)) {
+            return Err(SessionError::Identity.into());
+        }
+        runtime
+            .recover_missing_source(
+                &spool,
+                binding,
+                if cache {
+                    RecoveryTarget::Cache
+                } else {
+                    RecoveryTarget::Spool
+                },
+                corrupt,
+            )
+            .await
+    }
+    .await;
+    runtime.shutdown().await?;
+    result?;
+    console.success("Verified source restored. Re-run the storage audit to resolve the incident.");
+    Ok(())
+}
+
 /// Explicitly settle one purged object. Reconciliation is read-only and never resends.
 #[command("telegram:settle-deletion")]
 pub async fn settle_deletion(

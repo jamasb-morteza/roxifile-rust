@@ -1,3 +1,4 @@
+mod catalog;
 mod inspire;
 mod proxy;
 mod spool;
