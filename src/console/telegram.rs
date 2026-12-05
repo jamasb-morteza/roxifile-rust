@@ -364,6 +364,7 @@ async fn run_forward_session(
     if stopping() {
         return Ok(());
     }
+    crate::support::telegram::flood::ensure_ready(user_id, session_id).await?;
     let mut runtime = Runtime::start(user_id, session_id, api_id, proxy, direct).await?;
     let result = async {
         if !matches!(runtime.restore().await?, AuthOutcome::Authorized(_)) {
@@ -385,6 +386,9 @@ async fn run_forward_session(
             if slice.is_some_and(|(max, idle)| started.elapsed() >= max || last_work.elapsed() >= idle) {
                 break;
             }
+            // A wait can be recorded after discovery or during a drained
+            // batch. Yield the sender/slot instead of idling or reconnecting.
+            crate::support::telegram::flood::ensure_ready(user_id, session_id).await?;
             let desired = if assigned_proxy {
                 Some(proxy_registry::assigned(user_id, session_id).await?.route)
             } else {
@@ -442,7 +446,13 @@ async fn run_forward_session(
                             outcome
                         ));
                         if matches!(outcome, CacheTick::RetryWaiting | CacheTick::Failed) {
-                            break;
+                            // Persisted flood is account-wide. An ordinary
+                            // cache failure only delays this object.
+                            crate::support::telegram::flood::ensure_ready(user_id, session_id).await?;
+                            if once || slice.is_none() {
+                                break;
+                            }
+                            continue;
                         }
                         matches!(outcome, CacheTick::Progress | CacheTick::Ready)
                     }
@@ -463,23 +473,26 @@ async fn run_forward_session(
                             report.progress.ingress.get(),
                             report.progress.confirmed.get()
                         ));
-                        if report.outcome == TickOutcome::ReviewRequired
-                            && registry::info(user_id, session_id).await?.invalid_session
-                        {
-                            return Err(crate::support::telegram::rpc::InvalidSession.into());
-                        }
-                        if report.outcome == TickOutcome::ReviewRequired
-                            && registry::info(user_id, session_id).await?.authentication_required
-                        {
-                            return Err(crate::support::telegram::rpc::AuthenticationRequired.into());
-                        }
-                        if report.outcome == TickOutcome::ReviewRequired {
+                        if matches!(
+                            report.outcome,
+                            TickOutcome::ReviewRequired | TickOutcome::CancellationObserved
+                        ) {
+                            let session = registry::info(user_id, session_id).await?;
+                            if session.invalid_session {
+                                return Err(crate::support::telegram::rpc::InvalidSession.into());
+                            }
+                            if session.authentication_required {
+                                return Err(crate::support::telegram::rpc::AuthenticationRequired.into());
+                            }
                             crate::support::telegram::rpc::ensure_dc_route(user_id, session_id).await?;
                         }
+                        crate::support::telegram::flood::ensure_ready(user_id, session_id).await?;
                         // Never issue more RPCs from an uncertain or rate-limited runtime.
                         if matches!(
                             report.outcome,
-                            TickOutcome::ReviewRequired | TickOutcome::RetryScheduled
+                            TickOutcome::ReviewRequired
+                                | TickOutcome::RetryScheduled
+                                | TickOutcome::CancellationObserved
                         ) {
                             break;
                         }
@@ -495,6 +508,7 @@ async fn run_forward_session(
                         true
                     }
                 };
+                crate::support::telegram::flood::ensure_ready(user_id, session_id).await?;
                 if once {
                     break;
                 }
@@ -545,6 +559,19 @@ fn confirmation_required(assume_yes: bool) -> bool {
 #[cfg(test)]
 mod forward_mode_tests {
     use super::{SessionError, confirmation_required, validate_forward_route};
+
+    #[test]
+    fn flood_wait_releases_supervisor_slot_without_extra_error_cooldown() {
+        use super::supervisor_cooldown;
+        use crate::support::telegram::publication::RemoteReadError;
+        assert_eq!(supervisor_cooldown(&Ok(())), 1);
+        assert_eq!(supervisor_cooldown(&Err(RemoteReadError::RateLimited(120).into())), 0);
+        assert_eq!(supervisor_cooldown(&Err(SessionError::Remote.into())), 30);
+        assert_eq!(
+            supervisor_cooldown(&Err(crate::support::telegram::rpc::ProviderEvidenceUnstored.into())),
+            30
+        );
+    }
 
     #[test]
     fn default_mode_keeps_terminal_confirmation() {
@@ -1301,6 +1328,20 @@ async fn bench_append(
     Ok(())
 }
 
+fn supervisor_cooldown(result: &laravel::Result<()>) -> u64 {
+    match result {
+        Ok(()) => 1,
+        Err(error)
+            if error
+                .downcast_ref::<crate::support::telegram::publication::RemoteReadError>()
+                .is_some() =>
+        {
+            0
+        }
+        Err(_) => 30,
+    }
+}
+
 /// Automatically dispatch durable uploads for explicitly assigned Telegram sessions.
 /// Run as a dedicated foreground service, alongside Laravel schedule:work.
 #[command("telegram:supervise", long_running)]
@@ -1420,8 +1461,11 @@ pub async fn supervise(
                 _ = shutdown.wait() => break,
                 Some((session_id, result)) = active.next(), if !active.is_empty() => {
                     running.remove(&session_id);
-                    let delay = if result.is_ok() { 1 } else { 30 };
-                    if result.is_err() {
+                    // A persisted FloodWait is normal deferral, not an
+                    // unknown transport failure. Do not add a 30s penalty
+                    // or occupy a worker while the session is cooling down.
+                    let delay = supervisor_cooldown(&result);
+                    if delay == 30 {
                         // Do not log provider errors which might contain route credentials.
                         tracing::warn!(session_id, "Transfer runtime stopped with an error; retry admission delayed");
                     }

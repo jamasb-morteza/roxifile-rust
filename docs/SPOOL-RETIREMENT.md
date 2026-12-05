@@ -27,9 +27,13 @@ storage objects, file entries, ACK history or stable lock inodes.
 
 A user cancellation that has unresolved remote claims stays
 cancellation_requested; expiry or a free local lock does not prove a
-remote RPC settled. Such transfers require a future supervised settlement
-protocol. The existing trusted explicit settlement method also refuses
-managed cancellations with unacknowledged claims.
+remote RPC settled. The forwarding worker can record exact ACKs from the
+batch admitted before cancellation. It drains that batch and exits without
+admitting another batch or starting publication. Retirement can proceed once
+the ledger has no unacknowledged claims and the stable file lock is free.
+A lost reply, worker exit, or unresolved claim from an earlier generation
+keeps the cancellation pending and its source reservation intact. Managed
+cancellations with unresolved claims cannot acquire a settlement lease.
 
 ## Scheduler and crash recovery
 

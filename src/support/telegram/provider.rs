@@ -161,7 +161,6 @@ async fn next_work(
             OR (x.state='paused' AND x.provider_upload_id IS NOT NULL)
             OR x.state IN ('publishing','verifying','needs_review')
             OR (x.state IN ('transferring','ready_to_publish') AND x.lease_owner IS NOT NULL AND x.lease_expires_at<=clock_timestamp())))
-        AND NOT EXISTS(SELECT 1 FROM download_cache d JOIN telegram_upload_bindings r ON r.transfer_id=d.object_id WHERE r.session_id=b.session_id AND d.state='retry_waiting' AND d.retry_at>clock_timestamp())
         ORDER BY t.updated_at,t.id LIMIT 1").select_one().await?;
     row.map(|r| {
         Ok(UploadBinding {
@@ -209,6 +208,8 @@ pub async fn recover_expired_work(
 }
 
 /// Discover durable cache work for the same verified account; no second sender.
+/// A cache retry deadline is object-local; the session flood deadline is
+/// authoritative for provider-wide waits (including legacy backfilled waits).
 pub async fn next_download(user_id: i64, session_id: i64, dc_id: i32) -> laravel::Result<Option<UploadBinding>> {
     let row=db::query!("SELECT b.transfer_id,b.account_id FROM download_cache c
         JOIN telegram_upload_bindings b ON b.transfer_id=c.object_id AND b.user_id=c.user_id
@@ -220,7 +221,6 @@ pub async fn next_download(user_id: i64, session_id: i64, dc_id: i32) -> laravel
         AND t.state='completed' AND t.spool_state='cleaned'
         AND NOT c.removal_requested AND NOT EXISTS(SELECT 1 FROM storage_object_deletion_requests r WHERE r.object_id=c.object_id AND r.user_id=c.user_id) AND (c.state='queued' OR (c.state='retry_waiting' AND c.retry_at<=clock_timestamp()))
         AND NOT EXISTS(SELECT 1 FROM telegram_upload_bindings r JOIN upload_transfers x ON x.id=r.transfer_id WHERE r.session_id=b.session_id AND ((x.state='retry_waiting' AND x.retry_class='rate_limited' AND x.retry_at>clock_timestamp()) OR (x.state='paused' AND x.provider_upload_id IS NOT NULL) OR x.state IN ('publishing','verifying','needs_review') OR (x.state IN ('transferring','ready_to_publish') AND x.lease_owner IS NOT NULL AND x.lease_expires_at<=clock_timestamp())))
-        AND NOT EXISTS(SELECT 1 FROM download_cache d JOIN telegram_upload_bindings r ON r.transfer_id=d.object_id WHERE r.session_id=b.session_id AND d.state='retry_waiting' AND d.retry_at>clock_timestamp())
         ORDER BY c.updated_at,c.object_id LIMIT 1").select_one().await?;
     row.map(|r| {
         Ok(UploadBinding {

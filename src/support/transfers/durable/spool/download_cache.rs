@@ -8,6 +8,9 @@ use crate::support::telegram::{
 use serde::Serialize;
 
 const CHUNK: u64 = 512 * 1024;
+const CACHE_FAILURE_LIMIT: i32 = 5;
+const CACHE_BACKOFF_BASE_SECONDS: u32 = 60;
+const CACHE_BACKOFF_CAP_SECONDS: u32 = 900;
 #[derive(Debug, Serialize)]
 pub struct CacheProgress {
     pub state: String,
@@ -113,7 +116,8 @@ impl Spool {
         };
         // The last rate-limited attempt keeps its full provider deadline.
         // Once it expires, the exhausted cache becomes failed without another RPC.
-        let exhausted=db::query!("UPDATE download_cache SET state='failed',retry_at=NULL,updated_at=clock_timestamp() WHERE object_id={object} AND user_id={user} AND NOT removal_requested AND NOT EXISTS(SELECT 1 FROM storage_object_deletion_requests r WHERE r.object_id=download_cache.object_id AND r.user_id=download_cache.user_id) AND failures>=5 AND (state='queued' OR (state='retry_waiting' AND retry_at<=clock_timestamp()))").update().await?;
+        let limit = CACHE_FAILURE_LIMIT;
+        let exhausted=db::query!("UPDATE download_cache SET state='failed',retry_at=NULL,updated_at=clock_timestamp() WHERE object_id={object} AND user_id={user} AND NOT removal_requested AND NOT EXISTS(SELECT 1 FROM storage_object_deletion_requests r WHERE r.object_id=download_cache.object_id AND r.user_id=download_cache.user_id) AND failures>={limit} AND (state='queued' OR (state='retry_waiting' AND retry_at<=clock_timestamp()))").update().await?;
         if exhausted == 1 {
             return Ok(CacheTick::Failed);
         }
@@ -140,7 +144,7 @@ impl Spool {
                 let file=open_private(&root,&key_name(&key_copy,"cache")?,offset==0)?;
                 reconcile(&file,offset as u64)?;
                 Ok(file)
-            }).await??;
+            }).await?.map_err(classify_disk_io)?;
             let file=Arc::new(file);
             let mut next=offset;
             if offset<total {
@@ -163,6 +167,7 @@ impl Spool {
                         (start,bytes)
                     }
                 })).await;
+                if replies.iter().any(|(_,r)|r.as_ref().err().is_some_and(|e|e.downcast_ref::<crate::support::telegram::rpc::ProviderEvidenceUnstored>().is_some())) {return Err(crate::support::telegram::rpc::ProviderEvidenceUnstored.into());}
                 if replies.iter().any(|(_,r)|r.as_ref().err().is_some_and(|e|e.downcast_ref::<crate::support::telegram::rpc::InvalidSession>().is_some())) {return Err(crate::support::telegram::rpc::InvalidSession.into());}
                 if replies.iter().any(|(_,r)|r.as_ref().err().is_some_and(|e|e.downcast_ref::<crate::support::telegram::rpc::AuthenticationRequired>().is_some())) {return Err(crate::support::telegram::rpc::AuthenticationRequired.into());}
                 if let Some(error)=replies.iter().find_map(|(_,r)|r.as_ref().err()?.downcast_ref::<crate::support::telegram::rpc::DcMigrationRequired>()) {return Err((*error).into());}
@@ -201,13 +206,12 @@ impl Spool {
                         if chunk.len()!=*len || Sha256::digest(chunk).as_slice()!=hash{return Err(DurableError::ClaimConflict.into());}
                     }
                     provider::check_scope(user,b.transfer,transport.scope()).await?;
-                    let io_guard=guard.clone();let f=file.clone();let root=self.root.clone();
+                    let io_guard=guard.clone();let f=file.clone();let io_spool=self.clone();
                     tokio::task::spawn_blocking(move||->laravel::Result<()>{
-                        use std::os::unix::fs::FileExt;
-                        let _guard=io_guard;f.write_all_at(&bytes,start as u64)?;f.sync_all()?;root.sync_all()?;Ok(())
-                    }).await??;
+                        let _guard=io_guard;io_spool.write_checkpoint(&f,start as u64,&bytes)
+                    }).await?.map_err(classify_disk_io)?;
                     next=start+expected as i64;
-                    let count=db::query!("UPDATE download_cache SET confirmed_bytes={next},failures=0,updated_at=clock_timestamp() WHERE object_id={object} AND user_id={user} AND fence={fence} AND state='queued' AND NOT removal_requested AND confirmed_bytes={start}").update().await?;
+                    let count=db::query!("UPDATE download_cache SET confirmed_bytes={next},updated_at=clock_timestamp() WHERE object_id={object} AND user_id={user} AND fence={fence} AND state='queued' AND NOT removal_requested AND confirmed_bytes={start}").update().await?;
                     if count!=1{
                         if self.cache_removal_requested(user,object).await? {
                             return match replies.find_map(|(_,r)|r.err()) {
@@ -233,10 +237,10 @@ impl Spool {
                     sha.update(&buf[..len]);
                 }
                 Ok(sha.finalize().to_vec())
-            }).await??;
+            }).await?.map_err(classify_disk_io)?;
             if hash!=digest{return Err(DurableError::ClaimConflict.into());}
             provider::check_scope(user,b.transfer,transport.scope()).await?;
-            let changed=db::query!("UPDATE download_cache SET state='ready',failures=0,updated_at=clock_timestamp(),last_access_at=clock_timestamp() WHERE object_id={object} AND user_id={user} AND fence={fence} AND state='queued' AND NOT removal_requested AND confirmed_bytes=total_bytes").update().await?;
+            let changed=db::query!("UPDATE download_cache SET state='ready',updated_at=clock_timestamp(),last_access_at=clock_timestamp() WHERE object_id={object} AND user_id={user} AND fence={fence} AND state='queued' AND NOT removal_requested AND confirmed_bytes=total_bytes").update().await?;
             if changed!=1{
                 if self.cache_removal_requested(user,object).await? {return Ok(CacheTick::Idle);}
                 return Err(DurableError::NotOwned.into());
@@ -246,6 +250,17 @@ impl Spool {
         match result {
             Ok(outcome) => Ok(outcome),
             Err(error) => {
+                if error
+                    .downcast_ref::<crate::support::telegram::rpc::ProviderEvidenceUnstored>()
+                    .is_some()
+                {
+                    return Err(error);
+                }
+                if database_failure(&error) {
+                    // A cursor UPDATE may already have committed. Do not write
+                    // a guessed offset, spend a network retry, or truncate now.
+                    return Err(DatabaseCheckpoint.into());
+                }
                 // Read-only RPCs may safely retry. Identity/digest conflicts
                 // fail closed; generic transport failures retry conservatively.
                 let current_failures = db::query!(
@@ -257,7 +272,16 @@ impl Spool {
                 let rate_wait = error.downcast_ref::<RemoteReadError>().map(|error| match error {
                     RemoteReadError::RateLimited(seconds) => i64::from((*seconds).max(1)),
                 });
-                let delay = rate_wait.unwrap_or(60);
+                let previous = u32::try_from(current_failures).map_err(|_| DurableError::CorruptCheckpoint)?;
+                let delay_ms = rate_wait.map(|seconds| seconds * 1000).unwrap_or_else(|| {
+                    jittered_delay_ms(
+                        RetryLane::Cache,
+                        object,
+                        previous,
+                        CACHE_BACKOFF_BASE_SECONDS,
+                        CACHE_BACKOFF_CAP_SECONDS,
+                    ) as i64
+                });
                 let auth_failed = error
                     .downcast_ref::<crate::support::telegram::rpc::AuthenticationRequired>()
                     .is_some()
@@ -267,27 +291,35 @@ impl Spool {
                     || error
                         .downcast_ref::<crate::support::telegram::rpc::DcMigrationRequired>()
                         .is_some();
-                let terminal = auth_failed
+                let local_disk = disk_failure(&error);
+                let blocked = auth_failed || local_disk;
+                // Non-retryable errors never consume the retry budget. A
+                // successful prefix also cannot replenish it. A new cache
+                // reservation after explicit removal is a separate operation.
+                let nonretryable = blocked
                     || reference_failure(&error)
-                    || rate_wait.is_none()
-                        && (current_failures >= 4
-                            || error.downcast_ref::<DurableError>().is_some()
-                            || error.downcast_ref::<SpoolError>().is_some()
-                            || error.downcast_ref::<ProviderError>().is_some_and(|e| {
-                                matches!(e, ProviderError::ScopeMismatch | ProviderError::Unsupported)
-                            }));
-                let state = if auth_failed {
+                    || error.downcast_ref::<DurableError>().is_some()
+                    || error.downcast_ref::<SpoolError>().is_some()
+                    || error
+                        .downcast_ref::<ProviderError>()
+                        .is_some_and(|e| matches!(e, ProviderError::ScopeMismatch | ProviderError::Unsupported));
+                let consume = !nonretryable;
+                let terminal = nonretryable || (rate_wait.is_none() && current_failures >= limit - 1);
+                let state = if blocked {
                     "paused"
                 } else if terminal {
                     "failed"
                 } else {
                     "retry_waiting"
                 };
-                let count=db::query!("UPDATE download_cache SET state={state},failures=CASE WHEN {auth_failed} THEN failures ELSE LEAST(failures+1,5) END,retry_at=CASE WHEN {terminal} THEN NULL ELSE GREATEST(retry_at,clock_timestamp()+({delay}*interval '1 second')) END,updated_at=clock_timestamp() WHERE object_id={object} AND user_id={user} AND fence={fence} AND state='queued'").update().await?;
+                let count=db::query!("UPDATE download_cache SET state={state},
+                    failures=CASE WHEN {consume} AND failures<{limit} THEN failures+1 ELSE failures END,
+                    retry_at=CASE WHEN {terminal} THEN NULL ELSE GREATEST(retry_at,clock_timestamp()+(CAST({delay_ms} AS double precision)*interval '1 millisecond')) END,
+                    updated_at=clock_timestamp() WHERE object_id={object} AND user_id={user} AND fence={fence} AND state='queued'").update().await?;
                 if count != 1 {
                     return Err(error);
                 }
-                if auth_failed || reference_failure(&error) {
+                if blocked || reference_failure(&error) {
                     return Err(error);
                 }
                 Ok(if terminal {

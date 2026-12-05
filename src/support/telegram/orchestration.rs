@@ -24,8 +24,11 @@ pub async fn candidates(after: i64) -> laravel::Result<Vec<SessionCandidate>> {
             LEFT JOIN download_cache c ON c.object_id=t.id AND c.user_id=t.user_id
             WHERE b.session_id=s.id AND b.user_id=s.user_id AND b.account_id=s.telegram_account_id
             AND b.dc_id=s.verified_home_dc
-            AND (t.state IN ('queued','transferring','retry_waiting','ready_to_publish','publishing','verifying','needs_review')
-                OR c.state IN ('queued','retry_waiting')))
+            AND ((t.lease_owner IS NULL AND (t.state IN ('queued','transferring','ready_to_publish')
+                    OR (t.state='retry_waiting' AND t.retry_at<=clock_timestamp())))
+                OR (t.lease_owner IS NOT NULL AND t.lease_expires_at<=clock_timestamp()
+                    AND t.state IN ('transferring','ready_to_publish','publishing','verifying','needs_review'))
+                OR (NOT c.removal_requested AND (c.state='queued' OR (c.state='retry_waiting' AND c.retry_at<=clock_timestamp())))))
         ORDER BY s.id LIMIT 32").select().await?;
     rows.into_iter()
         .map(|row| {
@@ -46,6 +49,22 @@ pub async fn is_ready(candidate: SessionCandidate, download: bool) -> laravel::R
         session_id,
         dc_id,
     } = candidate;
+    // Discovery is only a snapshot. Recheck ownership, route and all
+    // session-wide gates before spending a connection slot.
+    if db::query!(
+        "SELECT EXISTS(SELECT 1 FROM telegram_sessions s
+        JOIN telegram_proxies p ON p.id=s.proxy_id AND p.user_id=s.user_id AND p.enabled
+        WHERE s.id={session_id} AND s.user_id={user_id} AND s.verified_home_dc={dc_id}
+        AND s.state='authorized' AND s.kind='personal' AND s.owner_token IS NULL
+        AND s.invalid_session_at IS NULL AND s.authentication_required_at IS NULL
+        AND s.dc_migration_required_at IS NULL AND (s.flood_until IS NULL OR s.flood_until<=clock_timestamp()))"
+    )
+    .scalar::<bool>()
+    .await?
+        != Some(true)
+    {
+        return Ok(false);
+    }
     if provider::next_scheduled(
         user_id,
         session_id,

@@ -290,6 +290,7 @@ async fn expired_publication_requires_reconciliation_and_preserves_intent(_app: 
     );
     assert!(reconcile_absent(&recovered, "intent-b", "destination-a").await.is_err());
     reconcile_absent(&recovered, "intent-a", "destination-a").await?;
+    assert!(request_cancellation(user, id).await.is_err());
     assert!(
         begin_publication(&recovered, "intent-b", "destination-a", digest(1))
             .await
@@ -350,5 +351,129 @@ async fn parts_cannot_be_claimed_before_provider_upload_is_bound(_app: Applicati
     assert!(claim(&lease, PartIndex::new(0), digest(1)).await.is_err());
     bind_provider_upload(&lease, "provider-a").await?;
     assert!(claim(&lease, PartIndex::new(0), digest(1)).await.is_ok());
+    Ok(())
+}
+
+#[laravel::test]
+async fn retry_budget_is_shared_across_classes_fences_and_generations(_app: Application) -> laravel::Result<()> {
+    let (user, id, mut lease) = fixture(8, 2).await?;
+    commit_ingress(&lease, bytes(0), bytes(8)).await?;
+    let key = id.get();
+    let a = claim(&lease, PartIndex::new(0), digest(1)).await?;
+    acknowledge(&lease, a).await?;
+    for class in [
+        RetryClass::Authentication,
+        RetryClass::InvalidSession,
+        RetryClass::DcMigration,
+        RetryClass::ExpiredMultipart,
+        RetryClass::Disk,
+    ] {
+        assert!(schedule_retry(&lease, class, 5).await.is_err());
+    }
+    assert_eq!(
+        db::query!("SELECT retry_count FROM upload_transfers WHERE id={key}")
+            .scalar::<i32>()
+            .await?,
+        Some(0)
+    );
+    for (i, class) in [
+        RetryClass::Network,
+        RetryClass::Proxy,
+        RetryClass::TemporaryProvider,
+        RetryClass::RateLimited,
+        RetryClass::Network,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(schedule_retry(&lease, class, 5).await?, RetrySchedule::Scheduled);
+        // The mixed rate-limited fourth retry remains five seconds; the
+        // fifth normal retry uses the cumulative durable exponent.
+        let expected = [5_i64, 10, 20, 5, 80][i];
+        let seconds = db::query!(
+            "SELECT round(extract(epoch FROM (retry_at-updated_at)))::bigint FROM upload_transfers WHERE id={key}"
+        )
+        .scalar::<i64>()
+        .await?;
+        let actual = seconds.unwrap();
+        if class == RetryClass::RateLimited {
+            assert_eq!(actual, expected);
+        } else {
+            assert!((expected..=expected + ((expected + 3) / 4)).contains(&actual));
+        }
+
+        assert!(schedule_retry(&lease, class, 5).await.is_err());
+        assert!(acquire(user, id, "early", 60).await.is_err());
+        assert_eq!(
+            db::query!("SELECT retry_count FROM upload_transfers WHERE id={key}")
+                .scalar::<i32>()
+                .await?,
+            Some((i + 1) as i32)
+        );
+        db::query!("UPDATE upload_transfers SET retry_at=clock_timestamp()-interval '1 second' WHERE id={key}")
+            .update()
+            .await?;
+        lease = acquire(user, id, &format!("worker-{i}"), 60).await?;
+        if i == 1 {
+            restart_generation(&lease, "temporary-upload-budget-b").await?;
+            lease = acquire(user, id, "generation-two", 60).await?;
+            assert_eq!(
+                db::query!("SELECT retry_count FROM upload_transfers WHERE id={key}")
+                    .scalar::<i32>()
+                    .await?,
+                Some(2)
+            );
+            assert_eq!(read_progress(user, id).await?.generation.get(), 2);
+            let fresh = claim(&lease, PartIndex::new(0), digest(1)).await?;
+            acknowledge(&lease, fresh).await?;
+        }
+    }
+    assert_eq!(
+        schedule_retry(&lease, RetryClass::Proxy, 5).await?,
+        RetrySchedule::Exhausted
+    );
+    assert!(schedule_retry(&lease, RetryClass::TemporaryProvider, 5).await.is_err());
+    let row=db::query!("SELECT retry_count,retry_class,state,retry_at IS NULL AS no_retry,lease_owner IS NULL AS released FROM upload_transfers WHERE id={key}").select_one().await?.unwrap();
+    assert_eq!(row.try_get::<i32>("retry_count")?, UPLOAD_RETRY_LIMIT);
+    assert_eq!(row.try_get::<String>("retry_class")?, "proxy");
+    assert_eq!(row.try_get::<String>("state")?, "paused");
+    assert!(row.try_get::<bool>("no_retry")? && row.try_get::<bool>("released")?);
+    assert_eq!(read_progress(user, id).await?.confirmed, bytes(4));
+    assert!(acquire(user, id, "exhausted", 60).await.is_err());
+    Ok(())
+}
+
+#[laravel::test]
+async fn jitter_deadlines_are_spread_and_not_resampled_by_stale_workers(_app: Application) -> laravel::Result<()> {
+    use std::collections::BTreeSet;
+    let mut delays = BTreeSet::new();
+    for _ in 0..12 {
+        let (user, id, lease) = fixture(8, 2).await?;
+        let key = id.get();
+        assert_eq!(
+            schedule_retry(&lease, RetryClass::Network, 60).await?,
+            RetrySchedule::Scheduled
+        );
+        let row=db::query!("SELECT retry_at::text AS deadline,round(extract(epoch FROM (retry_at-updated_at))*1000)::bigint AS delay_ms FROM upload_transfers WHERE id={key}").select_one().await?.unwrap();
+        let delay = row.try_get::<i64>("delay_ms")?;
+        assert!((59_990..=75_000).contains(&delay));
+        delays.insert(delay);
+        let deadline = row.try_get::<String>("deadline")?;
+        assert!(schedule_retry(&lease, RetryClass::Network, 60).await.is_err());
+        assert!(acquire(user, id, "other-worker", 60).await.is_err());
+        assert_eq!(
+            db::query!("SELECT retry_at::text FROM upload_transfers WHERE id={key}")
+                .scalar::<String>()
+                .await?,
+            Some(deadline)
+        );
+        assert_eq!(
+            db::query!("SELECT retry_count FROM upload_transfers WHERE id={key}")
+                .scalar::<i32>()
+                .await?,
+            Some(1)
+        );
+    }
+    assert!(delays.len() > 6);
     Ok(())
 }

@@ -183,7 +183,7 @@ pub async fn settle(
         let token = c.token.as_str();
         // Keep the durable dispatch intent even on lost ACK. A crashed worker
         // leaves its lease to expire. Reconcile never sends a deletion.
-        db::query!("UPDATE storage_object_deletion_requests SET lease_token=NULL,lease_expires_at=NULL WHERE object_id={id} AND user_id={user} AND lease_token::text={token}").update().await?;
+        let _ = db::query!("UPDATE storage_object_deletion_requests SET lease_token=NULL,lease_expires_at=NULL WHERE object_id={id} AND user_id={user} AND lease_token::text={token}").update().await;
     }
     result
 }

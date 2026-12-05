@@ -18,7 +18,12 @@ pub async fn acquire_finalization(
         return Err(DurableError::InvalidConfiguration.into());
     }
     let key = id.0;
-    let row=db::query!("UPDATE upload_transfers SET fence=fence+1,lease_owner={owner},lease_expires_at=clock_timestamp()+make_interval(secs=>CAST({ttl_seconds} AS double precision)),state=CASE WHEN state IN ('publishing','verifying') THEN 'needs_review' ELSE state END,updated_at=clock_timestamp() WHERE id={key} AND user_id={user_id} AND state IN ('ready_to_publish','publishing','verifying','needs_review','cancellation_requested') AND (lease_owner IS NULL OR (lease_expires_at <= clock_timestamp() AND (state<>'ready_to_publish' OR NOT EXISTS (SELECT 1 FROM telegram_upload_bindings b WHERE b.transfer_id=upload_transfers.id)))) RETURNING fence,generation").update_returning().await?.ok_or(DurableError::NotOwned)?;
+    let row=db::query!("UPDATE upload_transfers SET fence=fence+1,lease_owner={owner},lease_expires_at=clock_timestamp()+make_interval(secs=>CAST({ttl_seconds} AS double precision)),state=CASE WHEN state IN ('publishing','verifying') THEN 'needs_review' ELSE state END,updated_at=clock_timestamp()
+        WHERE id={key} AND user_id={user_id} AND state IN ('ready_to_publish','publishing','verifying','needs_review','cancellation_requested')
+        AND (lease_owner IS NULL OR (lease_expires_at <= clock_timestamp() AND (state<>'ready_to_publish' OR NOT EXISTS (SELECT 1 FROM telegram_upload_bindings b WHERE b.transfer_id=upload_transfers.id))))
+        AND (state<>'cancellation_requested' OR spool_key IS NULL OR NOT EXISTS (
+            SELECT 1 FROM upload_transfer_parts p WHERE p.transfer_id={key} AND p.acknowledged_at IS NULL))
+        RETURNING fence,generation").update_returning().await?.ok_or(DurableError::NotOwned)?;
     Ok(UploadLease {
         id,
         user_id,
@@ -47,14 +52,14 @@ pub(crate) async fn acquire_new_publication(user_id: i64, id: UploadId) -> larav
 }
 
 /// No external publication can have happened without a durable intent.
-pub(crate) async fn release_prepublication(lease: &UploadLease) -> laravel::Result<()> {
+pub(crate) async fn release_prepublication(lease: &UploadLease, disk_failure: bool) -> laravel::Result<()> {
     let id = lease.id.0;
     let user = lease.user_id;
     let generation = lease.generation.get() as i64;
     let fence = lease.fence;
     let owner = lease.owner.as_str();
     let changed = db::query!(
-        "UPDATE upload_transfers SET fence=fence+1,lease_owner=NULL,lease_expires_at=NULL,updated_at=clock_timestamp()
+        "UPDATE upload_transfers SET fence=fence+1,lease_owner=NULL,lease_expires_at=NULL,state=CASE WHEN {disk_failure} THEN 'paused' ELSE state END,retry_class=CASE WHEN {disk_failure} THEN 'disk' ELSE retry_class END,updated_at=clock_timestamp()
         WHERE id={id} AND user_id={user} AND generation={generation} AND fence={fence}
         AND lease_owner={owner} AND state='ready_to_publish' AND publication_key IS NULL"
     )

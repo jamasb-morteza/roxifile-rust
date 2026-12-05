@@ -19,7 +19,8 @@ const DEADLINE: Duration = Duration::from_secs(30);
 const MAX_REFERENCE_REFRESHES: u8 = 2;
 // Bound retries across the entire read-only verification, not per chunk.
 const MAX_TEMPORARY_READ_RETRIES: u8 = 2;
-const TEMPORARY_READ_DELAY: Duration = Duration::from_secs(5);
+const TEMPORARY_READ_BASE_SECONDS: u32 = 5;
+const TEMPORARY_READ_CAP_SECONDS: u32 = 30;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MessageLocator {
@@ -143,19 +144,29 @@ pub async fn publish_and_verify(
         Err(error) => {
             // If an intent actually committed despite an ambiguous database
             // error, this conditional release cannot clear that checkpoint.
-            let _ = durable::release_prepublication(&lease).await;
+            let _ = durable::release_prepublication(&lease, durable::spool::disk_failure(&error)).await;
             return Err(error);
         }
     };
 
     let result = async {
         let started = std::time::Instant::now();
-        let message_id = super::rpc::call(binding,async {tokio::time::timeout(DEADLINE, transport.publish(&req)).await?}).await?;
+        let message_id = match super::rpc::call(binding,async {tokio::time::timeout(DEADLINE, transport.publish(&req)).await?}).await {
+            Ok(id)=>id,
+            Err(error)=>{
+                if let Some(missing)=error.downcast_ref::<super::rpc::MissingMultipartPart>()
+                    && missing.index<req.parts
+                {
+                    durable::record_missing_multipart(&lease,missing.index,true).await?;
+                }
+                return Err(error);
+            }
+        };
         tracing::info!(target:"roxifile_bench", transfer_id=id, seconds=started.elapsed().as_secs_f64(), "publication RPC");
         if message_id <= 0 {
             return Err(ProviderError::Unavailable.into());
         }
-        durable::record_telegram_receipt(&lease,&key,&dest,message_id).await?;
+        durable::confirm_checkpoint(||durable::record_telegram_receipt(&lease,&key,&dest,message_id)).await?;
         verify_message(transport, binding, &lease, &key, source.size, source.sha256, message_id).await
     }
     .await;
@@ -316,8 +327,15 @@ async fn verification_read<T, F: Future<Output = laravel::Result<T>>>(
             Err(error)
                 if error.downcast_ref::<TemporaryRpcFailure>().is_some() && *retries < MAX_TEMPORARY_READ_RETRIES =>
             {
+                let delay = durable::jittered_delay_ms(
+                    durable::RetryLane::Verification,
+                    binding.transfer.get(),
+                    u32::from(*retries),
+                    TEMPORARY_READ_BASE_SECONDS,
+                    TEMPORARY_READ_CAP_SECONDS,
+                );
                 *retries += 1;
-                tokio::time::sleep(TEMPORARY_READ_DELAY).await;
+                tokio::time::sleep(Duration::from_millis(delay)).await;
                 provider::check_scope(binding.user_id, binding.transfer, scope).await?;
                 durable::renew(lease, 300).await?;
             }
@@ -350,7 +368,7 @@ async fn verify_message(
     check_document(&remote, binding, message_id, size, random_id, None)?;
     let locator = remote.locator;
     let file = remote.locator.key();
-    durable::record_telegram_receipt(lease, key, &dest, message_id).await?;
+    durable::confirm_checkpoint(|| durable::record_telegram_receipt(lease, key, &dest, message_id)).await?;
     durable::observe_publication(lease, key, &dest, &file).await?;
     let started = std::time::Instant::now();
     let mut hash = Sha256::new();
@@ -454,6 +472,15 @@ pub(crate) mod telegram {
             InvocationError::Rpc(error) if super::super::rpc::is_temporary(&error) => TemporaryRpcFailure.into(),
             _ => ProviderError::Unavailable.into(),
         }
+    }
+
+    fn publish_error(error: InvocationError, part_count: u32) -> laravel::Error {
+        if let InvocationError::Rpc(rpc) = &error
+            && let Some(missing) = super::super::rpc::missing_multipart_part(rpc, part_count)
+        {
+            return missing.into();
+        }
+        read_error(error)
     }
 
     pub struct TelegramPublication<'a> {
@@ -576,7 +603,7 @@ pub(crate) mod telegram {
                     },
                 )
                 .await
-                .map_err(read_error)?;
+                .map_err(|error| publish_error(error, r.parts))?;
             sent_id(updates, r.random_id)
         }
         async fn inspect(&self, id: i32) -> laravel::Result<RemoteDocument<Self::Location>> {
@@ -760,6 +787,25 @@ pub(crate) mod telegram {
             ] {
                 assert!(read_error(error).downcast_ref::<TemporaryRpcFailure>().is_none());
             }
+        }
+
+        #[test]
+        fn multipart_missing_part_is_only_a_publication_adapter_error() {
+            use crate::support::telegram::rpc::MissingMultipartPart;
+            let rpc = || {
+                InvocationError::Rpc(grammers_client::sender::RpcError {
+                    code: 400,
+                    name: "FILE_PART_MISSING".into(),
+                    value: Some(0),
+                    caused_by: None,
+                })
+            };
+            assert_eq!(
+                publish_error(rpc(), 1).downcast_ref::<MissingMultipartPart>(),
+                Some(&MissingMultipartPart { index: 0 })
+            );
+            assert!(read_error(rpc()).downcast_ref::<MissingMultipartPart>().is_none());
+            assert!(publish_error(rpc(), 0).downcast_ref::<MissingMultipartPart>().is_none());
         }
 
         #[test]

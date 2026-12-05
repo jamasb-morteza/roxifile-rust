@@ -498,7 +498,7 @@ async fn malformed_checksum_and_encoded_body_are_rejected_without_progress(app: 
 #[laravel::test(app = isolated_tus_app)]
 async fn queued_transfer_maintenance_is_locked_replay_safe_and_emits_metrics(app: Application) -> laravel::Result<()> {
     use app::{events::TransferMaintenanceCompleted, jobs::TransferMaintenance};
-    use laravel::{cache, event, time::ToSpan};
+    use laravel::event;
 
     let user = User::factory().create().await?;
     let owner = i64::try_from(user.id)?;
@@ -529,12 +529,22 @@ async fn queued_transfer_maintenance_is_locked_replay_safe_and_emits_metrics(app
     db::query!("UPDATE upload_spool_budget SET root_identity={identity} WHERE singleton")
         .update()
         .await?;
-    let lock = cache::lock("roxifile:transfer-maintenance:v1", 5.minutes())?;
-    assert!(lock.acquire().await?);
+    let spool_path = &app.config().section::<SpoolStorage>().path;
+    let lock_path = std::path::Path::new(spool_path).join(".transfer-maintenance.lock");
+    use std::os::unix::fs::OpenOptionsExt;
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(&lock_path)?;
+    rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive)?;
+    let inode = std::os::unix::fs::MetadataExt::ino(&lock.metadata()?);
     app.job(TransferMaintenance {}).await.assert_succeeded();
     assert_eq!(durable::tus_info(owner, public_id).await?.state, "queued");
     events.assert_not_dispatched::<TransferMaintenanceCompleted>();
-    lock.release().await?;
+    drop(lock);
 
     app.job(TransferMaintenance {}).await.assert_succeeded();
     let info = durable::tus_info(owner, public_id).await?;
@@ -545,5 +555,195 @@ async fn queued_transfer_maintenance_is_locked_replay_safe_and_emits_metrics(app
     app.job(TransferMaintenance {}).await.assert_succeeded();
     events.assert_dispatched_where::<TransferMaintenanceCompleted>(|event| event.expired == 0 && event.retired == 0);
     assert_eq!(durable::tus_info(owner, public_id).await?.state, "cancelled");
+    assert_eq!(
+        std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(lock_path)?),
+        inode
+    );
+    Ok(())
+}
+
+#[laravel::test(app = isolated_tus_app)]
+async fn database_failure_tus_lookup_returns_503_and_preserves_committed_offset(
+    app: Application,
+) -> laravel::Result<()> {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    let user = User::factory().create().await?;
+    let owner = i64::try_from(user.id)?;
+    let created = app
+        .post("/tus")
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .header("upload-length", "8")
+        .await;
+    created.assert_created();
+    let location = created.header("location").unwrap().to_owned();
+    let public_id = location.rsplit('/').next().unwrap();
+    let first = app
+        .patch(&location)
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .header("upload-offset", "0")
+        .header("content-type", "application/offset+octet-stream")
+        .body(b"abcd".to_vec())
+        .await;
+    first.assert_no_content();
+    let fault = Arc::new(AtomicBool::new(true));
+    let active = fault.clone();
+    db::default_connection()?.before_executing(move |query| {
+        if query.sql.contains("SELECT id,total_bytes,ingress_bytes,tus_metadata") && active.load(Ordering::Acquire) {
+            return Err(db::sqlx::Error::PoolTimedOut.into());
+        }
+        Ok(())
+    });
+    let head = app
+        .request(Method::HEAD, &location)
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .await;
+    assert_eq!(head.status().as_u16(), 503);
+    assert!(head.header("upload-offset").is_none());
+    let patch = app
+        .patch(&location)
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .header("upload-offset", "4")
+        .header("content-type", "application/offset+octet-stream")
+        .body(b"efgh".to_vec())
+        .await;
+    assert_eq!(patch.status().as_u16(), 503);
+    assert!(patch.header("upload-offset").is_none());
+    fault.store(false, Ordering::Release);
+    assert_eq!(durable::tus_info(owner, public_id).await?.offset.get(), 4);
+    let head = app
+        .request(Method::HEAD, &location)
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .await;
+    head.assert_ok();
+    assert_eq!(head.header("upload-offset"), Some("4"));
+    let resumed = app
+        .patch(&location)
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .header("upload-offset", "4")
+        .header("content-type", "application/offset+octet-stream")
+        .body(b"efgh".to_vec())
+        .await;
+    resumed.assert_no_content();
+    assert_eq!(resumed.header("upload-offset"), Some("8"));
+    Ok(())
+}
+
+#[path = "support/redis_app.rs"]
+mod redis_app;
+
+#[laravel::test(app = redis_app::create)]
+#[ignore = "requires installed redis-server/Valkey; private Unix socket only"]
+async fn redis_failure_queue_loss_and_restart_preserve_local_maintenance_fences(
+    app: Application,
+) -> laravel::Result<()> {
+    use app::{
+        events::TransferMaintenanceCompleted,
+        jobs::{TransferMaintenance, dispatch_maintenance},
+    };
+    use laravel::{cache, event, queue, redis, time::ToSpan};
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let fixture = app.config().section::<redis_app::PrivateRedis>();
+    let config = app.config().section::<SpoolStorage>();
+    let user = User::factory().create().await?;
+    let owner = i64::try_from(user.id)?;
+    let created = app
+        .post("/tus")
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .header("upload-length", "8")
+        .await;
+    created.assert_created();
+    let location = created.header("location").unwrap().to_owned();
+    let public_id = location.rsplit('/').next().unwrap();
+    let id = durable::tus_info(owner, public_id).await?.id.get();
+    db::query!("UPDATE upload_transfers SET tus_expires_at=clock_timestamp()-interval '1 second' WHERE id={id}")
+        .update()
+        .await?;
+    let event = event::fake();
+    let pong: String = redis::connection("default")?.command("PING").await?;
+    assert_eq!(pong, "PONG");
+    let pong: String = redis::connection("cache")?.command("PING").await?;
+    assert_eq!(pong, "PONG");
+    app.get("/api/ready").await.assert_ok();
+    cache::put("volatile-only", &42_u32, 5.minutes()).await?;
+    assert_eq!(cache::get::<u32>("volatile-only").await?, Some(42));
+    let legacy_lock = cache::lock("roxifile:transfer-maintenance:v1", 5.minutes())?;
+    assert!(legacy_lock.acquire().await?);
+    dispatch_maintenance(config, true).await?;
+    let count = queue::manager().sizes("redis", "roxifile-maintenance").await?.unwrap();
+    assert_eq!(count.pending, 1);
+    assert_eq!(durable::tus_info(owner, public_id).await?.state, "queued");
+    let guard_path = std::path::Path::new(&config.path).join(".transfer-maintenance.lock");
+    let guard = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(&guard_path)?;
+    rustix::fs::flock(&guard, rustix::fs::FlockOperation::NonBlockingLockExclusive)?;
+    let inode = guard.metadata()?.ino();
+    fixture.stop()?;
+    assert_eq!(app.get("/api/ready").await.status().as_u16(), 503);
+    assert!(cache::get::<u32>("volatile-only").await.is_err());
+    // No Redis-backed lock may silently fall back to process-local memory.
+    assert!(cache::lock("security-probe", 5.minutes())?.acquire().await.is_err());
+    assert!(queue::manager().sizes("redis", "roxifile-maintenance").await.is_err());
+    dispatch_maintenance(config, true).await?;
+    app.job(TransferMaintenance {}).await.assert_succeeded();
+    assert_eq!(durable::tus_info(owner, public_id).await?.state, "queued");
+    event.assert_not_dispatched::<TransferMaintenanceCompleted>();
+    drop(guard);
+    // Fallback is guarded by the same inode, not by the vanished Redis key.
+    dispatch_maintenance(config, true).await?;
+    assert_eq!(durable::tus_info(owner, public_id).await?.state, "cancelled");
+    event.assert_dispatched_where::<TransferMaintenanceCompleted>(|e| e.expired == 1 && e.retired == 1);
+    assert_eq!(
+        db::query!("SELECT spool_state FROM upload_transfers WHERE id={id}")
+            .scalar::<String>()
+            .await?
+            .as_deref(),
+        Some("cleaned")
+    );
+    assert_eq!(std::fs::metadata(&guard_path)?.ino(), inode);
+    fixture.start()?;
+    app.get("/api/ready").await.assert_ok();
+    // The restart deliberately loses volatile queue payload, lock, and cache.
+    assert_eq!(cache::get::<u32>("volatile-only").await?, None);
+    let replacement = cache::lock("roxifile:transfer-maintenance:v1", 5.minutes())?;
+    assert!(replacement.acquire().await?);
+    assert!(!legacy_lock.release().await?);
+    assert!(replacement.release().await?);
+    assert_eq!(
+        queue::manager()
+            .sizes("redis", "roxifile-maintenance")
+            .await?
+            .unwrap()
+            .total(),
+        0
+    );
+    dispatch_maintenance(config, true).await?;
+    assert_eq!(
+        queue::manager()
+            .sizes("redis", "roxifile-maintenance")
+            .await?
+            .unwrap()
+            .pending,
+        1
+    );
+    // A redelivered job does not repeat durable cancellation or cleanup.
+    app.job(TransferMaintenance {}).await.assert_succeeded();
+    event.assert_dispatched_where::<TransferMaintenanceCompleted>(|e| e.expired == 0 && e.retired == 0);
+    assert_eq!(durable::tus_info(owner, public_id).await?.state, "cancelled");
+    assert_eq!(std::fs::metadata(guard_path)?.ino(), inode);
     Ok(())
 }

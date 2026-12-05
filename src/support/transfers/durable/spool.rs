@@ -4,7 +4,9 @@ use super::*;
 use rustix::fs::{self, AtFlags, FlockOperation, Mode, OFlags};
 use sha2::{Digest, Sha256};
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom, Write};
+#[cfg(feature = "grammers-client")]
+use std::io::Write;
+use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::Arc;
@@ -35,6 +37,8 @@ pub enum SpoolError {
     Quota,
     #[error("insufficient free disk space")]
     DiskSpace,
+    #[error("local spool I/O failed; check storage before retrying")]
+    DiskIo,
     #[error("forwarding backlog is at capacity")]
     Backpressure,
     #[error("spool is busy")]
@@ -45,6 +49,41 @@ pub enum SpoolError {
     Corrupt,
     #[error("invalid or oversized spool chunk")]
     Chunk,
+}
+
+/// Use only at a known local filesystem boundary, never on a remote RPC error.
+pub(crate) fn classify_disk_io(error: laravel::Error) -> laravel::Error {
+    let errno = error
+        .downcast_ref::<std::io::Error>()
+        .and_then(std::io::Error::raw_os_error)
+        .or_else(|| error.downcast_ref::<rustix::io::Errno>().map(|e| e.raw_os_error()));
+    if errno
+        .is_some_and(|e| e == rustix::io::Errno::NOSPC.raw_os_error() || e == rustix::io::Errno::DQUOT.raw_os_error())
+    {
+        return SpoolError::DiskSpace.into();
+    }
+    if error.downcast_ref::<std::io::Error>().is_some() || error.downcast_ref::<rustix::io::Errno>().is_some() {
+        return SpoolError::DiskIo.into();
+    }
+    error
+}
+
+pub(crate) fn disk_failure(error: &laravel::Error) -> bool {
+    error.downcast_ref::<SpoolError>().is_some_and(|e| {
+        matches!(
+            e,
+            SpoolError::DiskSpace | SpoolError::DiskIo | SpoolError::MissingBytes | SpoolError::UnsafePath
+        )
+    })
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DiskFault {
+    PartialWrite,
+    FileSync,
+    DirectorySync,
+    ReadPart(u32),
 }
 
 pub struct PublicationSource {
@@ -62,6 +101,8 @@ pub struct Spool {
     global_limit: ByteCount,
     user_limit: ByteCount,
     min_free: ByteCount,
+    #[cfg(test)]
+    disk_fault: Arc<std::sync::Mutex<Option<DiskFault>>>,
 }
 
 fn private_file(file: &File, directory: bool) -> laravel::Result<()> {
@@ -121,7 +162,8 @@ async fn ensure_capacity(root: Arc<File>, min_free: ByteCount, additional: u64) 
         let stat = fs::fstatvfs(&*root)?;
         Ok::<u64, rustix::io::Errno>(stat.f_bavail.saturating_mul(stat.f_frsize))
     })
-    .await??;
+    .await?
+    .map_err(|e| classify_disk_io(e.into()))?;
     let available = i64::try_from(free).unwrap_or(i64::MAX);
     let additional = i64::try_from(additional).map_err(|_| SpoolError::DiskSpace)?;
     let min_free = min_free.to_db();
@@ -164,13 +206,16 @@ impl Spool {
         if user_limit == ByteCount::ZERO || user_limit > global_limit {
             return Err(SpoolError::Quota.into());
         }
-        let root = File::from(fs::open(
-            root,
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::empty(),
-        )?);
-        private_file(&root, true)?;
-        let m = root.metadata()?;
+        let root = File::from(
+            fs::open(
+                root,
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+            .map_err(|error| classify_disk_io(error.into()))?,
+        );
+        private_file(&root, true).map_err(classify_disk_io)?;
+        let m = root.metadata().map_err(|error| classify_disk_io(error.into()))?;
         let root_identity = format!("{}:{}", m.dev(), m.ino());
         Ok(Self {
             root: Arc::new(root),
@@ -178,6 +223,8 @@ impl Spool {
             global_limit,
             user_limit,
             min_free,
+            #[cfg(test)]
+            disk_fault: Arc::new(std::sync::Mutex::new(None)),
         })
     }
 
@@ -228,6 +275,17 @@ impl Spool {
         hash.update(nonce);
         let identity = hash.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>();
         Ok(SessionProcessGuard { _file: file, identity })
+    }
+
+    /// Scheduler and queue workers share this local, stable inode. Redis
+    /// lock loss cannot admit another maintenance pass on this spool.
+    pub(crate) fn lock_maintenance(&self) -> laravel::Result<Option<File>> {
+        let file = open_private(&self.root, ".transfer-maintenance.lock", true).map_err(classify_disk_io)?;
+        match fs::flock(&file, FlockOperation::NonBlockingLockExclusive) {
+            Ok(()) => Ok(Some(file)),
+            Err(rustix::io::Errno::WOULDBLOCK) => Ok(None),
+            Err(error) => Err(classify_disk_io(error.into())),
+        }
     }
 
     /// One automatic supervisor per private spool root. PostgreSQL session
@@ -347,7 +405,43 @@ impl Spool {
     async fn guard(&self, key: &str) -> laravel::Result<Arc<File>> {
         let root = self.root.clone();
         let key = key.to_owned();
-        tokio::task::spawn_blocking(move || lock(&root, &key)).await?
+        tokio::task::spawn_blocking(move || lock(&root, &key))
+            .await?
+            .map_err(classify_disk_io)
+    }
+
+    #[cfg(test)]
+    fn inject_disk_fault(&self, stage: DiskFault) -> std::io::Result<()> {
+        let mut fault = self.disk_fault.lock().expect("test fault lock");
+        if *fault == Some(stage) {
+            *fault = None;
+            return Err(std::io::Error::from_raw_os_error(match stage {
+                DiskFault::PartialWrite => rustix::io::Errno::NOSPC.raw_os_error(),
+                _ => rustix::io::Errno::IO.raw_os_error(),
+            }));
+        }
+        Ok(())
+    }
+
+    /// The cursor is committed by the caller only after both syncs succeed.
+    fn write_checkpoint(&self, file: &File, offset: u64, data: &[u8]) -> laravel::Result<()> {
+        use std::os::unix::fs::FileExt;
+        let result = (|| -> std::io::Result<()> {
+            #[cfg(test)]
+            if *self.disk_fault.lock().expect("test fault lock") == Some(DiskFault::PartialWrite) {
+                file.write_all_at(&data[..data.len() / 2], offset)?;
+                self.inject_disk_fault(DiskFault::PartialWrite)?;
+            }
+            file.write_all_at(data, offset)?;
+            #[cfg(test)]
+            self.inject_disk_fault(DiskFault::FileSync)?;
+            file.sync_all()?;
+            #[cfg(test)]
+            self.inject_disk_fault(DiskFault::DirectorySync)?;
+            self.root.sync_all()?;
+            Ok(())
+        })();
+        result.map_err(|e| classify_disk_io(e.into()))
     }
 
     /// One bounded chunk. Lock survives cancellation of the async caller while
@@ -378,18 +472,17 @@ impl Spool {
             }
             ensure_capacity(root.clone(), self.min_free, 0).await?;
             let io_guard = guard.clone();
+            let io_spool = self.clone();
             tokio::task::spawn_blocking(move || -> laravel::Result<()> {
                 let _guard = io_guard;
                 let name = key_name(&key, "data")?;
-                let mut file = open_private(&root, &name, expected == ByteCount::ZERO)?;
+                let file = open_private(&root, &name, expected == ByteCount::ZERO)?;
                 reconcile(&file, expected.get())?;
-                file.seek(SeekFrom::Start(expected.get()))?;
-                file.write_all(&data)?;
-                file.sync_all()?;
-                root.sync_all()?;
+                io_spool.write_checkpoint(&file, expected.get(), &data)?;
                 Ok(())
             })
-            .await??;
+            .await?
+            .map_err(classify_disk_io)?;
             persist(lease, next, p.confirmed).await?;
             p.ingress = next;
             Ok(p)
@@ -451,15 +544,13 @@ impl Spool {
             }
             ensure_capacity(root.clone(), self.min_free, 0).await?;
             let io_guard = guard.clone();
+            let io_spool = self.clone();
             let digests = tokio::task::spawn_blocking(move || -> laravel::Result<Vec<SourcePartDigest>> {
                 let _guard = io_guard;
                 let name = key_name(&key, "data")?;
                 let mut file = open_private(&root, &name, expected == ByteCount::ZERO)?;
                 reconcile(&file, expected.get())?;
-                file.seek(SeekFrom::Start(expected.get()))?;
-                file.write_all(&data)?;
-                file.sync_all()?;
-                root.sync_all()?;
+                io_spool.write_checkpoint(&file, expected.get(), &data)?;
                 let mut digests = Vec::with_capacity(completed_ranges.len());
                 for range in completed_ranges {
                     let length = usize::try_from(range.len()).map_err(|_| SpoolError::Chunk)?;
@@ -475,7 +566,8 @@ impl Spool {
                 }
                 Ok(digests)
             })
-            .await??;
+            .await?
+            .map_err(classify_disk_io)?;
             super::persist_ingress(lease, next, &digests).await?;
             p.ingress = next;
             Ok(p)
@@ -500,7 +592,8 @@ impl Spool {
                 root.sync_all()?;
                 Ok(())
             })
-            .await??;
+            .await?
+            .map_err(classify_disk_io)?;
             persist(lease, p.ingress, p.confirmed).await?;
             Ok(p)
         })
@@ -537,6 +630,8 @@ impl Spool {
                 None
             };
             let io_guard = guard.clone();
+            #[cfg(test)]
+            let io_spool=self.clone();
             let result = tokio::task::spawn_blocking(move || -> laravel::Result<(Vec<u8>, Sha256Digest)> {
                 let _guard = io_guard;
                 let mut file = open_private(&root, &key_name(&key, "data")?, false)?;
@@ -545,6 +640,8 @@ impl Spool {
                 }
                 file.seek(SeekFrom::Start(range.start().get()))?;
                 let mut data = vec![0; range.len() as usize];
+                #[cfg(test)]
+                io_spool.inject_disk_fault(DiskFault::ReadPart(part.get()))?;
                 file.read_exact(&mut data)?;
                 let digest = Sha256Digest::from_bytes(Sha256::digest(&data).into());
                 if expected_digest.is_some_and(|expected| expected != *digest.as_bytes()) {
@@ -552,7 +649,7 @@ impl Spool {
                 }
                 Ok((data, digest))
             })
-            .await??;
+            .await?.map_err(classify_disk_io)?;
             persist(lease, p.ingress, p.confirmed).await?;
             Ok(result)
         })
@@ -626,7 +723,8 @@ impl Spool {
                 },
             ))
         })
-        .await??;
+        .await?
+        .map_err(classify_disk_io)?;
         renew(lease, 300).await?;
         Ok(PublicationSource {
             size: FileSize::new(p.total.get())?,
@@ -648,6 +746,8 @@ impl Spool {
             let row=db::query!("SELECT id FROM upload_transfers WHERE id={id} AND user_id={user} AND generation={generation} AND fence={fence} AND lease_owner={owner} AND lease_expires_at>clock_timestamp() AND state IN ('completed','cancelled') AND spool_state='cleanup_pending' AND (state='completed' OR (publication_key IS NULL AND NOT EXISTS(SELECT 1 FROM upload_transfer_parts p WHERE p.transfer_id={id} AND p.acknowledged_at IS NULL))) FOR UPDATE").select_one().await?;
             if row.is_none(){return Err(DurableError::NotOwned.into());}
             let io_guard=guard.clone();
+            #[cfg(test)]
+            let io_spool=self.clone();
             tokio::task::spawn_blocking(move || -> laravel::Result<()> {
                 let _guard=io_guard;
                 let name=key_name(&key,"data")?;
@@ -656,9 +756,11 @@ impl Spool {
                     Err(rustix::io::Errno::NOENT)=>{},
                     Err(e)=>return Err(e.into()),
                 }
+                #[cfg(test)]
+                io_spool.inject_disk_fault(DiskFault::DirectorySync)?;
                 root.sync_all()?;
                 Ok(())
-            }).await??;
+            }).await?.map_err(classify_disk_io)?;
             super::finalization::record_cleaned(lease,true).await
         }).await
     }
@@ -825,6 +927,361 @@ mod supervisor_tests {
         let inode = guard.metadata()?.ino();
         drop(guard);
         assert_eq!(second.lock_supervisor()?.metadata()?.ino(), inode);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod disk_tests {
+    use super::*;
+    use crate::models::User;
+    use crate::support::transfers::durable;
+    use laravel::testing::prelude::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn disk_test_app() -> Application {
+        crate::testing::configure().create()
+    }
+    fn fixture() -> laravel::Result<(tempfile::TempDir, Spool)> {
+        let root = tempfile::tempdir()?;
+        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))?;
+        let limit = ByteCount::new(4 * 1024 * 1024)?;
+        let spool = Spool::open(root.path(), limit, limit, ByteCount::ZERO)?;
+        Ok((root, spool))
+    }
+    fn nz(n: u32) -> NonZeroU32 {
+        NonZeroU32::new(n).unwrap()
+    }
+
+    use super::pipeline::{self, PartTransport, PartUpload, SendError, TickOutcome};
+    use crate::support::telegram::{
+        provider::{self, UploadBinding},
+        publication::{self, MessageLocator, PublicationTransport, PublishRequest, RemoteDocument},
+        registry::{self, ConnectionKind},
+    };
+    use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+
+    const PART: usize = 512 * 1024;
+    struct LocalTransport {
+        binding: UploadBinding,
+        scope: String,
+        data: Vec<u8>,
+        sends: AtomicUsize,
+        publications: AtomicUsize,
+        random: AtomicI64,
+        reads: std::sync::Mutex<Vec<i64>>,
+    }
+    impl LocalTransport {
+        fn new(binding: UploadBinding, data: Vec<u8>) -> Self {
+            Self {
+                binding,
+                scope: binding.scope(),
+                data,
+                sends: 0.into(),
+                publications: 0.into(),
+                random: 0.into(),
+                reads: Default::default(),
+            }
+        }
+    }
+    impl PartTransport for LocalTransport {
+        fn scope(&self) -> &str {
+            &self.scope
+        }
+        async fn send(&self, part: PartUpload, bytes: Vec<u8>) -> Result<(), SendError> {
+            let start = part.index.get() as usize * PART;
+            assert_eq!(bytes, self.data[start..start + bytes.len()]);
+            self.sends.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+    impl PublicationTransport for LocalTransport {
+        type Location = i32;
+        fn scope(&self) -> &str {
+            &self.scope
+        }
+        async fn publish(&self, request: &PublishRequest) -> laravel::Result<i32> {
+            self.random.store(request.random_id, Ordering::SeqCst);
+            self.publications.fetch_add(1, Ordering::SeqCst);
+            Ok(101)
+        }
+        async fn inspect(&self, id: i32) -> laravel::Result<RemoteDocument<i32>> {
+            assert_eq!(id, 101);
+            Ok(RemoteDocument {
+                locator: MessageLocator {
+                    account_id: self.binding.account_id,
+                    message_id: id,
+                    document_id: 202,
+                    dc_id: self.binding.dc_id,
+                },
+                size: FileSize::new(self.data.len() as u64)?,
+                filename: format!("roxifile-{}.bin", self.binding.transfer.get()),
+                caption: format!("RoxiFile upload {}", self.random.load(Ordering::SeqCst)),
+                location: id,
+            })
+        }
+        async fn read_chunk(&self, id: &i32, offset: i64) -> laravel::Result<Vec<u8>> {
+            assert_eq!(*id, 101);
+            self.reads.lock().unwrap().push(offset);
+            let start = offset as usize;
+            Ok(self.data[start..(start + PART).min(self.data.len())].to_vec())
+        }
+    }
+    async fn bound_fixture(size: usize) -> laravel::Result<(tempfile::TempDir, Spool, UploadBinding, LocalTransport)> {
+        let (root, spool) = fixture()?;
+        let owner = i64::try_from(User::factory().create().await?.id)?;
+        let session = registry::create(owner, ConnectionKind::Personal).await?;
+        db::query!("UPDATE telegram_sessions SET state='authorized',telegram_account_id=123456789,verified_home_dc=2,encrypted_snapshot='disk-test-only' WHERE id={session}").update().await?;
+        let (public, _) = spool
+            .reserve_tus(
+                owner,
+                FileSize::new(size as u64)?,
+                nz(PART as u32),
+                nz(16),
+                nz(3),
+                TusReservationOptions {
+                    metadata: String::new(),
+                    ttl_seconds: 3600,
+                },
+            )
+            .await?;
+        let id = durable::tus_info(owner, &public).await?.id;
+        let binding = provider::bind(owner, id, session).await?;
+        let data = (0..size).map(|i| (i % 251) as u8).collect::<Vec<_>>();
+        let lease = durable::acquire_ingress(owner, id, 60).await?;
+        for (i, chunk) in data.chunks(PART).enumerate() {
+            spool
+                .append_ingress(&lease, ByteCount::new((i * PART) as u64)?, chunk.to_vec())
+                .await?;
+        }
+        durable::release_ingress(&lease).await?;
+        Ok((root, spool, binding, LocalTransport::new(binding, data)))
+    }
+
+    #[laravel::test(app = disk_test_app)]
+    async fn database_failure_ack_confirmation_lost_after_write_rechecks_same_attempt(
+        _app: Application,
+    ) -> laravel::Result<()> {
+        use crate::support::transfers::durable::{self, confirm_checkpoint};
+        let (_root, spool, b, _transport) = bound_fixture(PART).await?;
+        let lease = durable::acquire(b.user_id, b.transfer, "db-commit-uncertain", 60).await?;
+        durable::bind_provider_upload(&lease, &format!("{}:12345", b.scope())).await?;
+        let index = PartIndex::new(0);
+        let (_, digest) = spool.read_part(&lease, index).await?;
+        let claim = durable::claim(&lease, index, digest).await?;
+        let attempts = AtomicUsize::new(0);
+        let checkpoint = confirm_checkpoint(|| async {
+            let progress = durable::acknowledge(&lease, claim).await?;
+            if attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+                // Model a lost confirmation *after* the real PG write.
+                // This is not a real TCP COMMIT-response interruption.
+                return Err(db::sqlx::Error::Io(std::io::Error::from(std::io::ErrorKind::ConnectionReset)).into());
+            }
+            Ok(progress)
+        })
+        .await?;
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
+        assert_eq!(checkpoint.confirmed.get(), PART as u64);
+        let id = b.transfer.get();
+        assert_eq!(db::query!("SELECT count(*) FROM upload_transfer_parts WHERE transfer_id={id} AND attempt=1 AND acknowledged_at IS NOT NULL").scalar::<i64>().await?,Some(1));
+        assert_eq!(durable::read_progress(b.user_id, b.transfer).await?, checkpoint);
+        Ok(())
+    }
+
+    #[laravel::test(app = disk_test_app)]
+    async fn disk_read_failure_mid_batch_creates_no_undispatched_claims(_app: Application) -> laravel::Result<()> {
+        let (_root, spool, b, transport) = bound_fixture(3 * PART).await?;
+        let first = pipeline::tick(&spool, &transport, b.user_id, b.transfer, "disk-read-first", nz(1)).await?;
+        assert_eq!(first.progress.confirmed.get(), PART as u64);
+        *spool.disk_fault.lock().unwrap() = Some(DiskFault::ReadPart(2));
+        let error = pipeline::tick(&spool, &transport, b.user_id, b.transfer, "disk-read-batch", nz(2))
+            .await
+            .unwrap_err();
+        assert!(matches!(error.downcast_ref::<SpoolError>(), Some(SpoolError::DiskIo)));
+        let id = b.transfer.get();
+        assert_eq!(
+            db::query!("SELECT count(*) FROM upload_transfer_parts WHERE transfer_id={id}")
+                .scalar::<i64>()
+                .await?,
+            Some(1)
+        );
+        assert_eq!(durable::read_progress(b.user_id, b.transfer).await?, first.progress);
+        assert_eq!(durable::read_finalization(b.user_id, b.transfer).await?.state, "paused");
+        assert_eq!(transport.sends.load(Ordering::SeqCst), 1);
+        Ok(())
+    }
+
+    #[laravel::test(app = disk_test_app)]
+    async fn disk_cache_sync_failure_preserves_cursor_and_requires_explicit_resume(
+        _app: Application,
+    ) -> laravel::Result<()> {
+        let (root, spool, b, transport) = bound_fixture(2 * PART + 17).await?;
+        assert_eq!(
+            pipeline::tick(&spool, &transport, b.user_id, b.transfer, "disk-cache-upload", nz(3))
+                .await?
+                .outcome,
+            TickOutcome::ReadyToPublish
+        );
+        publication::publish_and_verify(&spool, &transport, b).await?;
+        let id = b.transfer.get();
+        durable::request_spool_cleanup(b.user_id, b.transfer).await?;
+        let cleanup = durable::acquire_cleanup(b.user_id, b.transfer, "disk-cache-cleanup", 60).await?;
+        spool.cleanup(&cleanup).await?;
+        spool.request_cache(b.user_id, id).await?;
+        assert_eq!(spool.fill_cache(&transport, b).await?, CacheTick::Progress);
+        let key = db::query!("SELECT spool_key::text FROM upload_transfers WHERE id={id}")
+            .scalar::<String>()
+            .await?
+            .unwrap();
+        let path = root.path().join(format!("{key}.cache"));
+        *spool.disk_fault.lock().unwrap() = Some(DiskFault::FileSync);
+        let error = spool.fill_cache(&transport, b).await.unwrap_err();
+        assert!(matches!(error.downcast_ref::<SpoolError>(), Some(SpoolError::DiskIo)));
+        let status = spool.cache_status(b.user_id, id).await?;
+        assert_eq!(status.state, "paused");
+        assert_eq!(status.confirmed_bytes, PART.to_string());
+        assert_eq!(std::fs::metadata(&path)?.len(), (2 * PART) as u64);
+        assert_eq!(
+            db::query!("SELECT failures FROM download_cache WHERE object_id={id}")
+                .scalar::<i32>()
+                .await?,
+            Some(0)
+        );
+        assert!(spool.verified_source(b.user_id, id).await.is_err());
+        let before = transport.reads.lock().unwrap().len();
+        assert_eq!(spool.fill_cache(&transport, b).await?, CacheTick::Idle);
+        assert_eq!(transport.reads.lock().unwrap().len(), before);
+        spool.control_cache(b.user_id, id, CacheAction::Resume).await?;
+        assert_eq!(spool.fill_cache_parallel(&transport, b, 2).await?, CacheTick::Ready);
+        assert_eq!(std::fs::read(path)?, transport.data);
+        assert_eq!(transport.publications.load(Ordering::SeqCst), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn disk_errno_classification_distinguishes_capacity_and_io() {
+        for errno in [rustix::io::Errno::NOSPC, rustix::io::Errno::DQUOT] {
+            for error in [
+                std::io::Error::from_raw_os_error(errno.raw_os_error()).into(),
+                errno.into(),
+            ] {
+                assert!(matches!(
+                    classify_disk_io(error).downcast_ref::<SpoolError>(),
+                    Some(SpoolError::DiskSpace)
+                ));
+            }
+        }
+        for errno in [rustix::io::Errno::IO, rustix::io::Errno::ROFS, rustix::io::Errno::FBIG] {
+            let error = classify_disk_io(std::io::Error::from_raw_os_error(errno.raw_os_error()).into());
+            assert!(matches!(error.downcast_ref::<SpoolError>(), Some(SpoolError::DiskIo)));
+        }
+        assert!(
+            classify_disk_io(DurableError::NotOwned.into())
+                .downcast_ref::<DurableError>()
+                .is_some()
+        );
+    }
+
+    #[laravel::test(app = disk_test_app)]
+    async fn disk_partial_write_and_sync_failures_keep_ingress_and_digest_checkpoint(
+        _app: Application,
+    ) -> laravel::Result<()> {
+        let (root, spool) = fixture()?;
+        let owner = i64::try_from(User::factory().create().await?.id)?;
+        let (public, _) = spool
+            .reserve_tus(
+                owner,
+                FileSize::new(16)?,
+                nz(4),
+                nz(16),
+                nz(1),
+                TusReservationOptions {
+                    metadata: String::new(),
+                    ttl_seconds: 3600,
+                },
+            )
+            .await?;
+        let id = durable::tus_info(owner, &public).await?.id;
+        let key = id.get();
+        let name = db::query!("SELECT spool_key::text FROM upload_transfers WHERE id={key}")
+            .scalar::<String>()
+            .await?
+            .unwrap();
+        let path = root.path().join(format!("{name}.data"));
+        let lease = durable::acquire_ingress(owner, id, 60).await?;
+        spool.append_ingress(&lease, ByteCount::ZERO, b"abcd".to_vec()).await?;
+        for (stage, offset, bytes) in [
+            (DiskFault::PartialWrite, 4, b"efgh"),
+            (DiskFault::FileSync, 8, b"ijkl"),
+            (DiskFault::DirectorySync, 12, b"mnop"),
+        ] {
+            *spool.disk_fault.lock().unwrap() = Some(stage);
+            let before = std::fs::read(&path)?;
+            let err = spool
+                .append_ingress(&lease, ByteCount::new(offset)?, bytes.to_vec())
+                .await
+                .unwrap_err();
+            assert!(disk_failure(&err));
+            assert_eq!(
+                matches!(err.downcast_ref::<SpoolError>(), Some(SpoolError::DiskSpace)),
+                stage == DiskFault::PartialWrite
+            );
+            assert_eq!(durable::tus_info(owner, &public).await?.offset.get(), offset);
+            assert_eq!(
+                db::query!("SELECT count(*) FROM upload_source_part_digests WHERE transfer_id={key}")
+                    .scalar::<i64>()
+                    .await?,
+                Some((offset / 4) as i64)
+            );
+            let tail = std::fs::read(&path)?;
+            assert_eq!(&tail[..offset as usize], before.as_slice());
+            assert!(tail.len() > offset as usize);
+            // Recover only the uncommitted tail, then retry the exact offset.
+            spool
+                .append_ingress(&lease, ByteCount::new(offset)?, bytes.to_vec())
+                .await?;
+            assert_eq!(durable::tus_info(owner, &public).await?.offset.get(), offset + 4);
+            assert_eq!(std::fs::metadata(&path)?.len(), offset + 4);
+        }
+        durable::release_ingress(&lease).await?;
+        assert_eq!(std::fs::read(path)?, b"abcdefghijklmnop");
+        assert_eq!(durable::read_progress(owner, id).await?.confirmed, ByteCount::ZERO);
+        Ok(())
+    }
+
+    #[laravel::test(app = disk_test_app)]
+    async fn disk_cleanup_sync_failure_keeps_reservation_until_receipt(_app: Application) -> laravel::Result<()> {
+        let (root, spool) = fixture()?;
+        let owner = i64::try_from(User::factory().create().await?.id)?;
+        let id = spool.reserve(owner, FileSize::new(8)?, nz(4), nz(16), nz(1)).await?;
+        let lease = durable::acquire(owner, id, "disk-write", 60).await?;
+        spool.append(&lease, ByteCount::ZERO, b"abcd".to_vec()).await?;
+        durable::request_cancellation(owner, id).await?;
+        let settled = durable::acquire_finalization(owner, id, "disk-settle", 60).await?;
+        durable::settle_cancellation(&settled).await?;
+        durable::request_spool_cleanup(owner, id).await?;
+        let cleanup = durable::acquire_cleanup(owner, id, "disk-clean", 60).await?;
+        *spool.disk_fault.lock().unwrap() = Some(DiskFault::DirectorySync);
+        let err = spool.cleanup(&cleanup).await.unwrap_err();
+        assert!(matches!(err.downcast_ref::<SpoolError>(), Some(SpoolError::DiskIo)));
+        let object = id.get();
+        let key = db::query!("SELECT spool_key::text FROM upload_transfers WHERE id={object}")
+            .scalar::<String>()
+            .await?
+            .unwrap();
+        assert!(!root.path().join(format!("{key}.data")).exists());
+        assert_eq!(
+            durable::read_finalization(owner, id).await?.spool_state,
+            "cleanup_pending"
+        );
+        assert_eq!(
+            db::query!("SELECT cleaned_at IS NULL FROM upload_transfers WHERE id={object}")
+                .scalar::<bool>()
+                .await?,
+            Some(true)
+        );
+        spool.cleanup(&cleanup).await?;
+        assert_eq!(durable::read_finalization(owner, id).await?.spool_state, "cleaned");
         Ok(())
     }
 }

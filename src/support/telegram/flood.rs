@@ -1,6 +1,6 @@
 //! Durable provider-imposed minimum wait, independent of a transfer's state.
 //! This is an admission guard, not a retry scheduler.
-use super::{provider::UploadBinding, publication::RemoteReadError};
+use super::publication::RemoteReadError;
 use laravel::db;
 
 pub async fn record(user: i64, session: i64, seconds: u32) -> laravel::Result<()> {
@@ -18,13 +18,4 @@ pub async fn ensure_ready(user: i64, session: i64) -> laravel::Result<()> {
         return Err(RemoteReadError::RateLimited(u32::try_from(remaining).unwrap_or(u32::MAX)).into());
     }
     Ok(())
-}
-
-pub(crate) async fn record_error<T>(b: UploadBinding, result: laravel::Result<T>) -> laravel::Result<T> {
-    if let Err(error) = &result
-        && let Some(RemoteReadError::RateLimited(seconds)) = error.downcast_ref::<RemoteReadError>()
-    {
-        record(b.user_id, b.session_id, *seconds).await?;
-    }
-    result
 }

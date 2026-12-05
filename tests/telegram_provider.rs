@@ -976,3 +976,99 @@ async fn supervisor_discovers_only_routed_ready_unowned_sessions(app: Applicatio
     assert!(orchestration::is_ready(candidate, false).await?);
     Ok(())
 }
+
+#[laravel::test(app = isolated_tus_app)]
+async fn flood_scheduler_skips_future_waits_across_keyset_page_and_rechecks_candidates(
+    app: Application,
+) -> laravel::Result<()> {
+    use app::support::telegram::{flood, orchestration, proxy::ProxyRoute, proxy_registry};
+    let user = User::factory().create().await?;
+    let owner = i64::try_from(user.id)?;
+    let other = User::factory().create().await?;
+    let foreign = i64::try_from(other.id)?;
+    let proxy = proxy_registry::create(
+        owner,
+        "Flood scheduling fixture",
+        &ProxyRoute::parse("socks5://127.0.0.1:2080")?,
+    )
+    .await?;
+    let spool = app.config().section::<SpoolStorage>().open()?;
+    let mut blocked = Vec::new();
+    // More than one discovery page of future transfer deadlines. None
+    // should take a page slot from an eligible session.
+    for n in 0..34_i64 {
+        let session = fixture(&user, ConnectionKind::Personal, 99000 + n).await?;
+        proxy_registry::assign(owner, session, Some(proxy)).await?;
+        let id = create_bound(&app, &user, session, PART + 4).await?;
+        let ingress = durable::acquire_ingress(owner, id, 60).await?;
+        spool.append_ingress(&ingress, ByteCount::ZERO, vec![7; PART]).await?;
+        durable::release_ingress(&ingress).await?;
+        let lease = durable::acquire(owner, id, "waiting", 60).await?;
+        durable::schedule_retry(&lease, durable::RetryClass::TemporaryProvider, 60).await?;
+        if n % 2 == 0 {
+            flood::record(owner, session, 180).await?;
+        }
+        blocked.push((session, id));
+    }
+    let session = fixture(&other, ConnectionKind::Personal, 99100).await?;
+    let proxy_other =
+        proxy_registry::create(foreign, "Other account", &ProxyRoute::parse("socks5://127.0.0.1:2080")?).await?;
+    proxy_registry::assign(foreign, session, Some(proxy_other)).await?;
+    let id = create_bound(&app, &other, session, PART + 4).await?;
+    let ingress = durable::acquire_ingress(foreign, id, 60).await?;
+    spool.append_ingress(&ingress, ByteCount::ZERO, vec![7; PART]).await?;
+    durable::release_ingress(&ingress).await?;
+    let candidate = orchestration::SessionCandidate {
+        user_id: foreign,
+        session_id: session,
+        dc_id: 2,
+    };
+    assert_eq!(orchestration::candidates(0).await?, vec![candidate]);
+    assert!(orchestration::is_ready(candidate, true).await?);
+    assert!(flood::record(owner, session, 180).await.is_err());
+    // Discovery does not grant admission after a newer durable wait.
+    flood::record(foreign, session, 180).await?;
+    assert!(!orchestration::is_ready(candidate, true).await?);
+    assert!(orchestration::candidates(0).await?.is_empty());
+    let (due, transfer) = blocked[0];
+    let key = transfer.get();
+    db::query!("UPDATE upload_transfers SET retry_at=clock_timestamp()-interval '1 second' WHERE id={key}")
+        .update()
+        .await?;
+    assert!(orchestration::candidates(0).await?.is_empty());
+    db::query!("UPDATE telegram_sessions SET flood_until=clock_timestamp()-interval '1 second' WHERE id={due}")
+        .update()
+        .await?;
+    let due_candidate = orchestration::SessionCandidate {
+        user_id: owner,
+        session_id: due,
+        dc_id: 2,
+    };
+    assert_eq!(orchestration::candidates(0).await?, vec![due_candidate]);
+    assert!(orchestration::is_ready(due_candidate, true).await?);
+    let lease = registry::acquire(owner, due).await?;
+    assert!(!orchestration::is_ready(due_candidate, true).await?);
+    registry::release(&lease).await?;
+    proxy_registry::configure(owner, proxy, false, false).await?;
+    assert!(!orchestration::is_ready(due_candidate, true).await?);
+    proxy_registry::configure(owner, proxy, true, false).await?;
+    assert!(orchestration::is_ready(due_candidate, true).await?);
+    let binding = provider::read(owner, transfer).await?.unwrap();
+    let report = pipeline::tick(
+        &spool,
+        &FakeTransport(binding.scope()),
+        owner,
+        transfer,
+        "due",
+        NonZeroU32::new(1).unwrap(),
+    )
+    .await?;
+    assert_eq!(report.progress.confirmed.get(), PART as u64);
+    assert_eq!(
+        db::query!("SELECT retry_count FROM upload_transfers WHERE id={key}")
+            .scalar::<i32>()
+            .await?,
+        Some(1)
+    );
+    Ok(())
+}

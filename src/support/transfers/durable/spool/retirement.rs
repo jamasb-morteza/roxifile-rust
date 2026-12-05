@@ -151,14 +151,16 @@ impl Spool {
                     unrecognized += 1;
                     continue;
                 };
-                if matches!(name, "." | ".." | ".transfer-supervisor.lock")
-                    || name
-                        .strip_prefix(".telegram-session-")
-                        .and_then(|v| v.strip_suffix(".lock"))
-                        .and_then(|v| v.split_once('-'))
-                        .is_some_and(|(user, id)| {
-                            user.parse::<i64>().is_ok_and(|v| v > 0) && id.parse::<i64>().is_ok_and(|v| v > 0)
-                        })
+                if matches!(
+                    name,
+                    "." | ".." | ".transfer-supervisor.lock" | ".transfer-maintenance.lock"
+                ) || name
+                    .strip_prefix(".telegram-session-")
+                    .and_then(|v| v.strip_suffix(".lock"))
+                    .and_then(|v| v.split_once('-'))
+                    .is_some_and(|(user, id)| {
+                        user.parse::<i64>().is_ok_and(|v| v > 0) && id.parse::<i64>().is_ok_and(|v| v > 0)
+                    })
                 {
                     continue;
                 }

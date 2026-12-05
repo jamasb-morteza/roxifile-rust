@@ -34,7 +34,7 @@ PATCH requires `Content-Type: application/offset+octet-stream`, a canonical deci
 
 Creation, HEAD and PATCH responses include `Upload-Expires` as an RFC 7231 HTTP-date while ingress is incomplete. The default lifetime is 86,400 seconds. Expired incomplete resources return 410. HEAD is read-only. Fully committed ingress remains eligible for forwarding and publication after the browser deadline. The scheduled expiry callback atomically fences up to 64 incomplete expired resources per run, requesting cancellation without unlinking or asserting remote drain. It is registered every minute; the deployment must run the scheduler.
 
-DELETE returns 204 after logical termination. It increments the ingress fence and, for active transfer states, the worker fence. It does **not** claim that an in-flight Telegram RPC has stopped or that the physical spool has already been deleted. Existing finalization settlement must prove drain before a cleanup worker may remove source bytes.
+DELETE returns 204 after logical termination. It increments the ingress fence and, for active transfer states, the worker fence. A forwarding batch whose claims committed before cancellation can finish and record exact ACKs. The next batch and publication cannot start. Cleanup waits for all claims to be resolved and the stable file lock to become available. DELETE returns 409 during publication or reconciliation.
 
 ## Durability and concurrency contract
 
@@ -104,7 +104,7 @@ The configured maximum is validated against `part_size × provider_part_limit`. 
 - There is no browser upload UI integration or transfer manager wiring yet.
 - No cross-origin CORS policy is enabled for `/tus`.
 - Deferred length, creation-with-upload, concatenation and extensions other than the advertised set are unsupported.
-- Expiry/termination fence the resource but do not perform an unsafe immediate unlink. Orphan scanning, supervised cancellation drain and production cleanup orchestration remain separate gates.
+- Expiry and termination fence the resource before scheduled cleanup. Unresolved claims keep the source reserved for operator review. Live worker and deployment cleanup validation remain open.
 - This adapter is single-host local-filesystem storage. Shared filesystems and multi-host spool coordination are not supported.
 - SIGKILL/power-loss tests, independent multi-process DB connections, load tests, large-file throughput/RSS measurements and independent security review remain release gates.
 

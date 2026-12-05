@@ -49,6 +49,7 @@ pub struct Runtime {
     runner: Option<JoinHandle<()>>,
     heartbeat: JoinHandle<()>,
     ownership_failed: Arc<AtomicBool>,
+    evidence_unstored: AtomicBool,
     challenge: Challenge,
     attempts: u8,
     api_id: i32,
@@ -89,6 +90,7 @@ impl Runtime {
             runner: Some(runner),
             heartbeat,
             ownership_failed,
+            evidence_unstored: AtomicBool::new(false),
             challenge: Challenge::Idle,
             attempts: 0,
             api_id,
@@ -181,15 +183,33 @@ impl Runtime {
         (client, runner)
     }
 
+    fn checked_result<T>(&self, result: laravel::Result<T>) -> laravel::Result<T> {
+        if let Err(error) = &result {
+            if error.downcast_ref::<super::rpc::ProviderEvidenceUnstored>().is_some() {
+                self.evidence_unstored.store(true, Ordering::Release);
+                self.ownership_failed.store(true, Ordering::Release);
+            } else if crate::support::transfers::durable::database_failure(error) {
+                self.ownership_failed.store(true, Ordering::Release);
+            }
+        }
+        result
+    }
+
+    fn unstored_provider_evidence(&self) -> laravel::Error {
+        self.evidence_unstored.store(true, Ordering::Release);
+        self.ownership_failed.store(true, Ordering::Release);
+        super::rpc::ProviderEvidenceUnstored.into()
+    }
+
     async fn restore_failure(&self, error: grammers_client::InvocationError) -> laravel::Error {
         if let grammers_client::InvocationError::Rpc(rpc) = &error
             && let Some(migration) = super::rpc::dc_migration(rpc)
         {
-            if let Err(error) =
+            if let Err(_error) =
                 super::rpc::record_dc_migration(self.session.lease().user_id(), self.session.lease().id(), migration)
                     .await
             {
-                return error;
+                return self.unstored_provider_evidence();
             }
             return migration.into();
         }
@@ -205,20 +225,20 @@ impl Runtime {
         if let grammers_client::InvocationError::Rpc(rpc) = &error
             && super::rpc::is_invalid_session(rpc)
         {
-            if let Err(error) =
+            if let Err(_error) =
                 super::rpc::record_invalid_session(self.session.lease().user_id(), self.session.lease().id()).await
             {
-                return error;
+                return self.unstored_provider_evidence();
             }
             return super::rpc::InvalidSession.into();
         }
         if let grammers_client::InvocationError::Rpc(rpc) = &error
             && let Some(seconds) = super::rpc::flood_seconds(rpc)
         {
-            if let Err(error) =
+            if let Err(_error) =
                 super::flood::record(self.session.lease().user_id(), self.session.lease().id(), seconds).await
             {
-                return error;
+                return self.unstored_provider_evidence();
             }
             return super::publication::RemoteReadError::RateLimited(seconds).into();
         }
@@ -226,10 +246,10 @@ impl Runtime {
             && super::rpc::is_authentication(rpc)
         {
             if self.session.lease().account_id().is_some()
-                && let Err(error) =
+                && let Err(_error) =
                     super::rpc::record_authentication(self.session.lease().user_id(), self.session.lease().id()).await
             {
-                return error;
+                return self.unstored_provider_evidence();
             }
             return super::rpc::AuthenticationRequired.into();
         }
@@ -468,7 +488,7 @@ impl Runtime {
             return Err(SessionError::Identity.into());
         }
         let transport = TelegramParts::from_verified(&self.client, &self.ownership_failed, binding, self.proxied);
-        pipeline::tick(
+        let result = pipeline::tick(
             spool,
             &transport,
             binding.user_id,
@@ -476,7 +496,8 @@ impl Runtime {
             "telegram-session-worker",
             width,
         )
-        .await
+        .await;
+        self.checked_result(result)
     }
 
     pub async fn publish(
@@ -494,7 +515,8 @@ impl Runtime {
         }
         let transport =
             super::publication::telegram::TelegramPublication::new(&self.client, &self.ownership_failed, binding);
-        super::publication::publish_and_verify(spool, &transport, binding).await
+        let result = super::publication::publish_and_verify(spool, &transport, binding).await;
+        self.checked_result(result)
     }
 
     pub async fn verify_publication(
@@ -512,7 +534,8 @@ impl Runtime {
         }
         let transport =
             super::publication::telegram::TelegramPublication::new(&self.client, &self.ownership_failed, binding);
-        super::publication::verify_existing(&transport, binding, message_id).await
+        let result = super::publication::verify_existing(&transport, binding, message_id).await;
+        self.checked_result(result)
     }
 
     pub async fn audit_storage(
@@ -530,7 +553,8 @@ impl Runtime {
         }
         let transport =
             super::publication::telegram::TelegramPublication::new(&self.client, &self.ownership_failed, binding);
-        super::remote_audit::audit(&transport, binding, full).await
+        let result = super::remote_audit::audit(&transport, binding, full).await;
+        self.checked_result(result)
     }
 
     pub async fn recover_missing_source(
@@ -550,11 +574,12 @@ impl Runtime {
         }
         let transport =
             super::publication::telegram::TelegramPublication::new(&self.client, &self.ownership_failed, binding);
-        if corrupt {
+        let result = if corrupt {
             spool.recover_corrupted_source(&transport, binding, kind).await
         } else {
             spool.recover_missing_source(&transport, binding, kind).await
-        }
+        };
+        self.checked_result(result)
     }
 
     pub async fn settle_deletion(
@@ -573,7 +598,8 @@ impl Runtime {
         }
         let transport =
             super::publication::telegram::TelegramPublication::new(&self.client, &self.ownership_failed, binding);
-        super::deletion::settle(spool, &transport, binding, mode).await
+        let result = super::deletion::settle(spool, &transport, binding, mode).await;
+        self.checked_result(result)
     }
 
     pub async fn download_cache(
@@ -592,7 +618,8 @@ impl Runtime {
         }
         let transport =
             super::publication::telegram::TelegramPublication::new(&self.client, &self.ownership_failed, binding);
-        spool.fill_cache_parallel(&transport, binding, width).await
+        let result = spool.fill_cache_parallel(&transport, binding, width).await;
+        self.checked_result(result)
     }
 
     /// Only call between settled dispatches. The old pool must join before
@@ -636,6 +663,13 @@ impl Runtime {
 
     pub async fn shutdown(mut self) -> laravel::Result<()> {
         self.stop().await?;
+        if self.evidence_unstored.load(Ordering::Acquire) {
+            self.heartbeat.abort();
+            let _ = (&mut self.heartbeat).await;
+            // Do not let a fresh automatic runtime forget an unrecorded
+            // FloodWait, revocation, authentication block, or DC redirect.
+            return Err(super::rpc::ProviderEvidenceUnstored.into());
+        }
         if !registry::info(self.session.lease().user_id(), self.session.lease().id())
             .await?
             .invalid_session
@@ -708,6 +742,64 @@ mod tests {
                 config.set(root);
             })
             .create()
+    }
+
+    #[laravel::test(app = runtime_test_app)]
+    async fn database_failure_unrecorded_provider_restriction_retains_session_after_join() -> laravel::Result<()> {
+        use crate::models::User;
+        use grammers_client::{InvocationError, sender::RpcError, session::Session};
+        use laravel::db;
+        let owner = i64::try_from(User::factory().create().await?.id)?;
+        let id = registry::create(owner, ConnectionKind::Personal).await?;
+        let initial = PostgresSession::open(owner, id).await?;
+        initial.set_home_dc_id(2).await?;
+        registry::authorize(initial.lease(), 123456789, false, 2).await?;
+        initial.close().await?;
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+        let route = format!("socks5://{}", listener.local_addr()?);
+        let mut runtime = Runtime::start(owner, id, 1, Some(route.clone()), false).await?;
+        let fence = registry::info(owner, id).await?.fence;
+        let fault = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let guard = fault.clone();
+        db::default_connection()?.before_executing(move |q| {
+            if guard.load(Ordering::Acquire) && q.sql.contains("SET flood_until=GREATEST") {
+                return Err(db::sqlx::Error::Io(std::io::Error::from(std::io::ErrorKind::ConnectionReset)).into());
+            }
+            Ok(())
+        });
+        let error = runtime
+            .restore_failure(InvocationError::Rpc(RpcError {
+                code: 420,
+                name: "FLOOD_WAIT".into(),
+                value: Some(180),
+                caused_by: None,
+            }))
+            .await;
+        assert!(
+            error
+                .downcast_ref::<super::super::rpc::ProviderEvidenceUnstored>()
+                .is_some()
+        );
+        fault.store(false, Ordering::Release);
+        assert!(runtime.check_ownership().await.is_err());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), listener.accept())
+                .await
+                .is_err()
+        );
+        assert!(
+            runtime
+                .shutdown()
+                .await
+                .unwrap_err()
+                .downcast_ref::<super::super::rpc::ProviderEvidenceUnstored>()
+                .is_some()
+        );
+        let info = registry::info(owner, id).await?;
+        assert!(info.owned);
+        assert_eq!(info.fence, fence);
+        assert!(Runtime::start(owner, id, 1, Some(route), false).await.is_err());
+        Ok(())
     }
 
     #[laravel::test(app = runtime_test_app)]

@@ -27,6 +27,40 @@ pub enum DurableError {
     CorruptCheckpoint,
 }
 
+/// A provider reply was observed, but its durable checkpoint could not be
+/// confirmed. Never interpret this as a failed or absent remote operation.
+#[derive(Debug, Error)]
+#[error("Database checkpoint could not be confirmed; reconcile durable state before retrying")]
+pub struct DatabaseCheckpoint;
+
+pub(crate) fn database_failure(error: &laravel::Error) -> bool {
+    error.downcast_ref::<DatabaseCheckpoint>().is_some()
+        || error.downcast_ref::<db::sqlx::Error>().is_some()
+        || error.downcast_ref::<db::QueryError>().is_some()
+        || error.downcast_ref::<db::AfterCommitError>().is_some()
+}
+
+/// Exactly one repeat of an idempotent, fenced database write. The caller
+/// must supply only a DB operation, never a provider RPC or new claim.
+pub(crate) async fn confirm_checkpoint<T, F: std::future::Future<Output = laravel::Result<T>>>(
+    mut write: impl FnMut() -> F,
+) -> laravel::Result<T> {
+    match write().await {
+        Err(error)
+            if db::is_lost_connection(&error)
+                || matches!(
+                    error.downcast_ref::<db::sqlx::Error>(),
+                    Some(db::sqlx::Error::PoolTimedOut)
+                )
+                || error.downcast_ref::<db::AfterCommitError>().is_some() =>
+        {
+            write().await.map_err(|_| DatabaseCheckpoint.into())
+        }
+        Err(error) if database_failure(&error) => Err(DatabaseCheckpoint.into()),
+        result => result,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UploadId(i64);
 
@@ -213,7 +247,14 @@ pub async fn release_ingress(lease: &IngressLease) -> laravel::Result<()> {
 /// remains deferred until the existing worker cancellation-drain protocol settles.
 pub async fn terminate_tus(user_id: i64, id: UploadId) -> laravel::Result<()> {
     let key = id.0;
-    let changed = db::query!("UPDATE upload_transfers SET tus_terminated_at=clock_timestamp(),ingress_fence=ingress_fence+1,ingress_lease_owner=NULL,ingress_lease_expires_at=NULL,fence=CASE WHEN state IN ('queued','transferring','paused','retry_waiting','ready_to_publish') THEN fence+1 ELSE fence END,lease_owner=CASE WHEN state IN ('queued','transferring','paused','retry_waiting','ready_to_publish') THEN NULL ELSE lease_owner END,lease_expires_at=CASE WHEN state IN ('queued','transferring','paused','retry_waiting','ready_to_publish') THEN NULL ELSE lease_expires_at END,state=CASE WHEN state IN ('queued','transferring','paused','retry_waiting','ready_to_publish') THEN 'cancellation_requested' ELSE state END,updated_at=clock_timestamp() WHERE id={key} AND user_id={user_id} AND tus_enabled AND tus_terminated_at IS NULL AND state IN ('queued','transferring','paused','retry_waiting','ready_to_publish','cancellation_requested','completed','cancelled','failed')")
+    let changed = db::query!("UPDATE upload_transfers SET tus_terminated_at=clock_timestamp(),ingress_fence=ingress_fence+1,ingress_lease_owner=NULL,ingress_lease_expires_at=NULL,
+        fence=CASE WHEN state IN ('cancellation_requested','completed','cancelled','failed') THEN fence ELSE fence+1 END,
+        lease_owner=CASE WHEN state IN ('cancellation_requested','completed','cancelled','failed') THEN lease_owner END,
+        lease_expires_at=CASE WHEN state IN ('cancellation_requested','completed','cancelled','failed') THEN lease_expires_at END,
+        state=CASE WHEN state IN ('cancellation_requested','completed','cancelled','failed') THEN state ELSE 'cancellation_requested' END,
+        updated_at=clock_timestamp() WHERE id={key} AND user_id={user_id} AND tus_enabled AND tus_terminated_at IS NULL
+        AND (state IN ('cancellation_requested','completed','cancelled','failed')
+            OR (publication_key IS NULL AND state IN ('queued','transferring','paused','retry_waiting','ready_to_publish')))")
         .update().await?;
     if changed == 1 {
         return Ok(());
@@ -290,12 +331,23 @@ async fn persist_ingress(
 }
 
 async fn locked(lease: &UploadLease) -> laravel::Result<AnyRow> {
+    lock_progress(lease, false).await
+}
+
+async fn lock_progress(lease: &UploadLease, admitted_ack: bool) -> laravel::Result<AnyRow> {
     let id = lease.id.0;
     let user = lease.user_id;
     let fence = lease.fence;
     let generation = lease.generation.get() as i64;
     let owner = lease.owner.as_str();
-    db::query!("SELECT total_bytes,ingress_bytes,confirmed_bytes,generation,part_size,part_count,window_width,provider_upload_id,tus_enabled,ingress_integrity,spool_key::text AS spool_key FROM upload_transfers WHERE id={id} AND user_id={user} AND generation={generation} AND fence={fence} AND lease_owner={owner} AND lease_expires_at > clock_timestamp() AND state='transferring' AND (NOT tus_enabled OR (tus_terminated_at IS NULL AND (ingress_bytes=total_bytes OR tus_expires_at > clock_timestamp()))) FOR UPDATE")
+    db::query!("SELECT total_bytes,ingress_bytes,confirmed_bytes,generation,part_size,part_count,window_width,
+        provider_upload_id,tus_enabled,ingress_integrity,retry_count,spool_key::text AS spool_key
+        FROM upload_transfers WHERE id={id} AND user_id={user} AND generation={generation}
+        AND ((state='transferring' AND fence={fence} AND lease_owner={owner} AND lease_expires_at>clock_timestamp()
+            AND ({admitted_ack} OR NOT tus_enabled OR (tus_terminated_at IS NULL AND (ingress_bytes=total_bytes OR tus_expires_at>clock_timestamp()))))
+            OR ({admitted_ack} AND state='cancellation_requested' AND fence-1={fence}
+                AND lease_owner IS NULL AND publication_key IS NULL AND spool_key IS NOT NULL AND spool_state='retained'))
+        FOR UPDATE")
         .select_one().await?.ok_or_else(|| DurableError::NotOwned.into())
 }
 
@@ -386,12 +438,20 @@ pub async fn claim(lease: &UploadLease, part: PartIndex, digest: Sha256Digest) -
 /// Acknowledge only the exact fenced attempt; fold the contiguous prefix atomically.
 /// An already recorded ACK for this exact attempt is idempotent.
 pub async fn acknowledge(lease: &UploadLease, claim: DurablePartClaim) -> laravel::Result<DurableProgress> {
+    acknowledge_part(lease, claim, false).await
+}
+
+async fn acknowledge_part(
+    lease: &UploadLease,
+    claim: DurablePartClaim,
+    admitted_ack: bool,
+) -> laravel::Result<DurableProgress> {
     if claim.transfer != lease.id || claim.fence != lease.fence {
         return Err(DurableError::ClaimConflict.into());
     }
     let claim = claim.part;
     db::transaction(async |_| {
-        let row=locked(lease).await?;
+        let row=lock_progress(lease, admitted_ack).await?;
         let mut p=progress(&row)?;
         let (plan,cursor,width)=geometry(&row,p)?;
         if claim.generation != lease.generation { return Err(DurableError::ClaimConflict.into()); }
@@ -412,7 +472,16 @@ pub async fn acknowledge(lease: &UploadLease, claim: DurablePartClaim) -> larave
             if row.try_get::<i64>("start_byte")? != range.start().to_db() || row.try_get::<i64>("end_byte")? != range.end().to_db() || range.end()>p.ingress { return Err(DurableError::CorruptCheckpoint.into()); }
             p.confirmed=range.end();
         }
-        persist(lease,p.ingress,p.confirmed).await?;
+        if admitted_ack {
+            // The row lock keeps the ACK checkpoint stable even if the TUS deadline elapsed.
+            let confirmed = p.confirmed.to_db();
+            let changed = db::query!("UPDATE upload_transfers SET confirmed_bytes={confirmed},updated_at=clock_timestamp()
+                WHERE id={id} AND (state='cancellation_requested' OR lease_expires_at>clock_timestamp())")
+                .update().await?;
+            if changed != 1 { return Err(DurableError::NotOwned.into()); }
+        } else {
+            persist(lease,p.ingress,p.confirmed).await?;
+        }
         Ok(p)
     }).await
 }
@@ -454,7 +523,7 @@ pub async fn mark_parts_ready(lease: &UploadLease) -> laravel::Result<()> {
 /// from the previous worker, but does not prove its in-flight remote call stopped.
 pub async fn request_cancellation(user_id: i64, id: UploadId) -> laravel::Result<()> {
     let id = id.0;
-    let changed=db::query!("UPDATE upload_transfers SET state='cancellation_requested',fence=fence+1,lease_owner=NULL,lease_expires_at=NULL,ingress_fence=ingress_fence+1,ingress_lease_owner=NULL,ingress_lease_expires_at=NULL,tus_terminated_at=CASE WHEN tus_enabled THEN COALESCE(tus_terminated_at,clock_timestamp()) ELSE tus_terminated_at END,updated_at=clock_timestamp() WHERE id={id} AND user_id={user_id} AND state IN ('queued','transferring','paused','retry_waiting','ready_to_publish')").update().await?;
+    let changed=db::query!("UPDATE upload_transfers SET state='cancellation_requested',fence=fence+1,lease_owner=NULL,lease_expires_at=NULL,ingress_fence=ingress_fence+1,ingress_lease_owner=NULL,ingress_lease_expires_at=NULL,tus_terminated_at=CASE WHEN tus_enabled THEN COALESCE(tus_terminated_at,clock_timestamp()) ELSE tus_terminated_at END,updated_at=clock_timestamp() WHERE id={id} AND user_id={user_id} AND publication_key IS NULL AND state IN ('queued','transferring','paused','retry_waiting','ready_to_publish')").update().await?;
     if changed != 1 {
         return Err(DurableError::NotOwned.into());
     }
@@ -470,6 +539,8 @@ pub enum RetryClass {
     Authentication,
     InvalidSession,
     DcMigration,
+    ExpiredMultipart,
+    Disk,
 }
 
 impl RetryClass {
@@ -482,37 +553,164 @@ impl RetryClass {
             Self::Authentication => "authentication",
             Self::InvalidSession => "invalid_session",
             Self::DcMigration => "dc_migration",
+            Self::ExpiredMultipart => "expired_multipart",
+            Self::Disk => "disk",
         }
     }
 }
 
-/// Call only after outstanding work is drained. The scheduler/worker decides the
-/// retry budget; the database persists the decision and prevents early acquisition.
-pub async fn schedule_retry(lease: &UploadLease, class: RetryClass, delay_seconds: i32) -> laravel::Result<()> {
-    if matches!(
-        class,
-        RetryClass::Authentication | RetryClass::InvalidSession | RetryClass::DcMigration
-    ) {
-        return Err(DurableError::InvalidConfiguration.into());
+/// Maximum automatic upload retries across all transient classes and generations.
+pub const UPLOAD_RETRY_LIMIT: i32 = 5;
+
+const UPLOAD_BACKOFF_CAP_SECONDS: u32 = 300;
+
+/// Zero-based number of previously consumed retries. Saturation prevents
+/// overflow even with old persisted counters. An explicit minimum delay
+/// must never be shortened by the automatic backoff cap.
+pub(crate) fn exponential_delay(base: u32, previous: u32, cap: u32) -> u32 {
+    base.saturating_mul(2_u32.saturating_pow(previous)).min(cap.max(base))
+}
+
+/// Stable, domain-separated pseudo-random additive jitter. The same
+/// operation/retry yields the same value after a restart; the persisted
+/// deadline is never resampled by a scheduler. Never shorten the minimum
+/// backoff or exceed the cap (an explicit base above the cap is retained).
+#[derive(Clone, Copy)]
+pub(crate) enum RetryLane {
+    Upload,
+    Cache,
+    Verification,
+}
+
+pub(crate) fn jittered_delay_ms(lane: RetryLane, id: i64, previous: u32, base: u32, cap: u32) -> u64 {
+    use sha2::{Digest, Sha256};
+    let nominal = u64::from(exponential_delay(base, previous, cap)) * 1000;
+    let ceiling = u64::from(cap.max(base)) * 1000;
+    let spread = (nominal / 4).min(ceiling - nominal);
+    if spread == 0 {
+        return nominal;
     }
-    if !(1..=86400).contains(&delay_seconds) {
+    let domain = match lane {
+        RetryLane::Upload => b"upload".as_slice(),
+        RetryLane::Cache => b"cache".as_slice(),
+        RetryLane::Verification => b"verification".as_slice(),
+    };
+    let mut hash = Sha256::new();
+    hash.update(b"roxifile:retry-jitter:v1:");
+    hash.update(domain);
+    hash.update(id.to_le_bytes());
+    hash.update(previous.to_le_bytes());
+    let digest = hash.finalize();
+    let sample = u64::from_le_bytes(digest[..8].try_into().expect("SHA256 prefix"));
+    nominal + sample % (spread + 1)
+}
+
+#[cfg(test)]
+mod backoff_tests {
+    use super::*;
+    #[test]
+    fn exponential_backoff_doubles_and_saturates_without_overflow() {
+        assert_eq!(
+            (0..5).map(|n| exponential_delay(5, n, 300)).collect::<Vec<_>>(),
+            vec![5, 10, 20, 40, 80]
+        );
+        assert_eq!(
+            (0..6).map(|n| exponential_delay(60, n, 900)).collect::<Vec<_>>(),
+            vec![60, 120, 240, 480, 900, 900]
+        );
+        assert_eq!(exponential_delay(5, 6, 300), 300);
+        assert_eq!(exponential_delay(5, u32::MAX, 300), 300);
+        assert_eq!(exponential_delay(86400, u32::MAX, 300), 86400);
+        assert_eq!(exponential_delay(u32::MAX, u32::MAX, u32::MAX), u32::MAX);
+    }
+
+    #[test]
+    fn jitter_is_stable_bounded_and_spreads_distinct_operations() {
+        use std::collections::BTreeSet;
+        for (lane, base, cap) in [
+            (RetryLane::Upload, 5, 300),
+            (RetryLane::Cache, 60, 900),
+            (RetryLane::Verification, 5, 30),
+        ] {
+            for attempt in [0, 1, 2, 3, 4, 5, 6, u32::MAX] {
+                let nominal = u64::from(exponential_delay(base, attempt, cap)) * 1000;
+                let maximum = (nominal + nominal / 4).min(u64::from(cap.max(base)) * 1000);
+                let samples = (1..=128)
+                    .map(|id| {
+                        let value = jittered_delay_ms(lane, id, attempt, base, cap);
+                        assert_eq!(value, jittered_delay_ms(lane, id, attempt, base, cap));
+                        assert!((nominal..=maximum).contains(&value));
+                        value
+                    })
+                    .collect::<BTreeSet<_>>();
+                if maximum > nominal {
+                    assert!(samples.len() > 64);
+                }
+            }
+        }
+        assert_eq!(jittered_delay_ms(RetryLane::Upload, 1, 99, 86400, 300), 86_400_000);
+        assert_eq!(
+            jittered_delay_ms(RetryLane::Cache, 1, u32::MAX, u32::MAX, u32::MAX),
+            u64::from(u32::MAX) * 1000
+        );
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetrySchedule {
+    Scheduled,
+    Exhausted,
+}
+
+/// Call only after outstanding work is drained. Budget consumption and
+/// lease release are one fenced database transition; no caller-side budget
+/// check can accidentally admit a sixth retry.
+pub async fn schedule_retry(
+    lease: &UploadLease,
+    class: RetryClass,
+    delay_seconds: i32,
+) -> laravel::Result<RetrySchedule> {
+    if !matches!(
+        class,
+        RetryClass::Network | RetryClass::Proxy | RetryClass::RateLimited | RetryClass::TemporaryProvider
+    ) || !(1..=86400).contains(&delay_seconds)
+    {
         return Err(DurableError::InvalidConfiguration.into());
     }
     db::transaction(async |_| {
-        locked(lease).await?;
+        let row=locked(lease).await?;
+        let previous=u32::try_from(row.try_get::<i32>("retry_count")?).map_err(|_|DurableError::CorruptCheckpoint)?;
+        let effective_delay_ms=if class==RetryClass::RateLimited {
+            i64::from(delay_seconds)*1000
+        } else {
+            jittered_delay_ms(RetryLane::Upload,lease.id.0,previous,delay_seconds as u32,UPLOAD_BACKOFF_CAP_SECONDS) as i64
+        };
         if class == RetryClass::RateLimited
             && let Some(b) = crate::support::telegram::provider::read(lease.user_id, lease.id).await?
         {
             crate::support::telegram::flood::record(b.user_id,b.session_id,delay_seconds as u32).await?;
         }
-        super::UploadState::Transferring.transition(super::UploadEvent::RetryAfterDrain)?;
         let id=lease.id.0;
+        let user=lease.user_id;
+        let owner=lease.owner.as_str();
         let fence=lease.fence;
         let generation=lease.generation.get() as i64;
         let class=class.as_str();
-        let changed=db::query!("UPDATE upload_transfers SET state='retry_waiting',retry_count=retry_count+1,retry_class={class},retry_at=GREATEST(retry_at,clock_timestamp()+make_interval(secs=>CAST({delay_seconds} AS double precision))),fence=fence+1,lease_owner=NULL,lease_expires_at=NULL,updated_at=clock_timestamp() WHERE id={id} AND fence={fence} AND generation={generation} AND state='transferring' AND lease_expires_at > clock_timestamp()").update().await?;
-        if changed != 1 { return Err(DurableError::NotOwned.into()); }
-        Ok(())
+        let limit=UPLOAD_RETRY_LIMIT;
+        let row=db::query!("UPDATE upload_transfers SET
+            state=CASE WHEN retry_count<{limit} THEN 'retry_waiting' ELSE 'paused' END,
+            retry_count=CASE WHEN retry_count<{limit} THEN retry_count+1 ELSE retry_count END,
+            retry_class={class},
+            retry_at=CASE WHEN retry_count<{limit} THEN GREATEST(retry_at,clock_timestamp()+(CAST({effective_delay_ms} AS double precision)*interval '1 millisecond')) ELSE NULL END,
+            fence=fence+1,lease_owner=NULL,lease_expires_at=NULL,updated_at=clock_timestamp()
+            WHERE id={id} AND user_id={user} AND lease_owner={owner} AND fence={fence} AND generation={generation}
+                AND state='transferring' AND lease_expires_at>clock_timestamp() RETURNING state")
+            .update_returning().await?.ok_or(DurableError::NotOwned)?;
+        match row.try_get::<String>("state")?.as_str(){
+            "retry_waiting"=>Ok(RetrySchedule::Scheduled),
+            "paused"=>Ok(RetrySchedule::Exhausted),
+            _=>Err(DurableError::CorruptCheckpoint.into()),
+        }
     }).await
 }
 
@@ -532,6 +730,40 @@ pub async fn bind_provider_upload(lease: &UploadLease, provider_id: &str) -> lar
         if recorded.as_deref()!=Some(provider_id) { return Err(DurableError::ClaimConflict.into()); }
         let changed=db::query!("UPDATE upload_transfers SET provider_upload_id={provider_id},updated_at=clock_timestamp() WHERE id={id} AND fence={fence} AND generation={generation} AND state='transferring' AND lease_expires_at > clock_timestamp() AND (provider_upload_id IS NULL OR provider_upload_id={provider_id})").update().await?;
         if changed != 1 { return Err(DurableError::ClaimConflict.into()); }
+        Ok(())
+    }).await
+}
+
+/// Store explicit missing-part evidence against the exact generation/fence,
+/// never erase the old ACK ledger or a publication intent.
+pub(crate) async fn record_missing_multipart(
+    lease: &UploadLease,
+    index: u32,
+    publication: bool,
+) -> laravel::Result<()> {
+    let id = lease.id.0;
+    let user = lease.user_id;
+    let generation = lease.generation.get() as i64;
+    let fence = lease.fence;
+    let owner = lease.owner.as_str();
+    let index = i64::from(index);
+    db::transaction(async |_| {
+        let provider=db::query!("SELECT provider_upload_id FROM upload_transfers WHERE id={id} AND user_id={user}
+            AND generation={generation} AND fence={fence} AND lease_owner={owner} AND lease_expires_at>clock_timestamp()
+            AND spool_state='retained' AND {index}<part_count AND provider_upload_id IS NOT NULL
+            AND (({publication} AND state='publishing' AND publication_key IS NOT NULL AND telegram_message_id IS NULL)
+                OR (NOT {publication} AND state='transferring' AND publication_key IS NULL))
+            AND EXISTS(SELECT 1 FROM telegram_upload_bindings b WHERE b.transfer_id={id} AND b.user_id={user}) FOR UPDATE")
+            .scalar::<String>().await?.ok_or(DurableError::NotOwned)?;
+        let recorded=db::query!("UPDATE upload_provider_generations SET missing_part_index=COALESCE(missing_part_index,{index}),
+            missing_part_observed_at=COALESCE(missing_part_observed_at,clock_timestamp())
+            WHERE transfer_id={id} AND generation={generation} AND provider_upload_id={provider}").update().await?;
+        if recorded!=1 {return Err(DurableError::ClaimConflict.into());}
+        let changed=db::query!("UPDATE upload_transfers SET retry_class='expired_multipart',
+            state=CASE WHEN {publication} THEN 'needs_review' ELSE state END,updated_at=clock_timestamp()
+            WHERE id={id} AND user_id={user} AND generation={generation} AND fence={fence} AND lease_owner={owner}
+            AND lease_expires_at>clock_timestamp()").update().await?;
+        if changed!=1 {return Err(DurableError::NotOwned.into());}
         Ok(())
     }).await
 }

@@ -9,6 +9,27 @@ pub struct TemporaryRpcFailure;
 #[error("Telegram authentication requires attention; automatic requests stopped")]
 pub struct AuthenticationRequired;
 
+/// A missing temporary part is not proof of an invalid permanent file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("Telegram temporary upload part {index} is missing")]
+pub struct MissingMultipartPart {
+    pub index: u32,
+}
+
+#[cfg(feature = "grammers-client")]
+pub(crate) fn missing_multipart_part(
+    error: &grammers_client::sender::RpcError,
+    part_count: u32,
+) -> Option<MissingMultipartPart> {
+    if error.code != 400 || error.name != "FILE_PART_MISSING" {
+        return None;
+    }
+    error
+        .value
+        .filter(|index| *index < part_count)
+        .map(|index| MissingMultipartPart { index })
+}
+
 /// A redirect is diagnostic evidence, not permission to change routing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("Telegram requires DC migration review; automatic requests stopped (target: {target:?})")]
@@ -153,6 +174,12 @@ pub(crate) async fn ensure_ready(user: i64, session: i64) -> laravel::Result<()>
     super::flood::ensure_ready(user, session).await
 }
 
+/// Session-wide provider restriction may have been lost during DB failure.
+/// Joined shutdown must retain the session reservation for operator review.
+#[derive(Debug, thiserror::Error)]
+#[error("Provider restriction could not be durably recorded; session ownership requires review")]
+pub struct ProviderEvidenceUnstored;
+
 pub(crate) async fn record_error<T>(
     b: super::provider::UploadBinding,
     result: laravel::Result<T>,
@@ -162,23 +189,39 @@ pub(crate) async fn record_error<T>(
         .err()
         .is_some_and(|e| e.downcast_ref::<InvalidSession>().is_some())
     {
-        record_invalid_session(b.user_id, b.session_id).await?;
+        record_invalid_session(b.user_id, b.session_id)
+            .await
+            .map_err(|_| ProviderEvidenceUnstored)?;
     }
     if result
         .as_ref()
         .err()
         .is_some_and(|e| e.downcast_ref::<AuthenticationRequired>().is_some())
     {
-        record_authentication(b.user_id, b.session_id).await?;
+        record_authentication(b.user_id, b.session_id)
+            .await
+            .map_err(|_| ProviderEvidenceUnstored)?;
     }
     if let Some(error) = result
         .as_ref()
         .err()
         .and_then(|e| e.downcast_ref::<DcMigrationRequired>())
     {
-        record_dc_migration(b.user_id, b.session_id, *error).await?;
+        record_dc_migration(b.user_id, b.session_id, *error)
+            .await
+            .map_err(|_| ProviderEvidenceUnstored)?;
     }
-    super::flood::record_error(b, result).await
+    // Do not turn a successfully persisted FloodWait into a checkpoint error.
+    if let Some(super::publication::RemoteReadError::RateLimited(seconds)) = result
+        .as_ref()
+        .err()
+        .and_then(|e| e.downcast_ref::<super::publication::RemoteReadError>())
+    {
+        super::flood::record(b.user_id, b.session_id, *seconds)
+            .await
+            .map_err(|_| ProviderEvidenceUnstored)?;
+    }
+    result
 }
 
 pub(crate) async fn call<T>(
@@ -207,6 +250,36 @@ pub(crate) fn is_temporary(error: &grammers_client::sender::RpcError) -> bool {
 #[cfg(all(test, feature = "grammers-client"))]
 mod tests {
     use super::*;
+    #[test]
+    fn multipart_missing_part_requires_explicit_index_and_not_invalid_geometry() {
+        use grammers_client::{sender::RpcError, tl};
+        let raw = RpcError::from(tl::types::RpcError {
+            error_code: 400,
+            error_message: "FILE_PART_0_MISSING".into(),
+        });
+        assert_eq!(missing_multipart_part(&raw, 3), Some(MissingMultipartPart { index: 0 }));
+        let rpc = |code, name: &str, value| RpcError {
+            code,
+            name: name.into(),
+            value,
+            caused_by: None,
+        };
+        for name in [
+            "FILE_PARTS_INVALID",
+            "FILE_PART_INVALID",
+            "FILE_PART_SIZE_CHANGED",
+            "FILE_ID_INVALID",
+            "FILE_REFERENCE_EXPIRED",
+            "MD5_CHECKSUM_INVALID",
+        ] {
+            assert_eq!(missing_multipart_part(&rpc(400, name, Some(0)), 3), None);
+        }
+        for value in [None, Some(3), Some(u32::MAX)] {
+            assert_eq!(missing_multipart_part(&rpc(400, "FILE_PART_MISSING", value), 3), None);
+        }
+        assert_eq!(missing_multipart_part(&rpc(500, "FILE_PART_MISSING", Some(0)), 3), None);
+    }
+
     #[test]
     fn dc_migration_classifies_only_explicit_redirects_and_valid_target() {
         use grammers_client::{sender::RpcError, tl};

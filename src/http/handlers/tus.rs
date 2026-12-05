@@ -196,6 +196,18 @@ fn not_found() -> Response {
 }
 
 fn storage_error(error: &laravel::Error) -> Response {
+    if laravel::db::is_lost_connection(error)
+        || matches!(
+            error.downcast_ref::<laravel::db::sqlx::Error>(),
+            Some(laravel::db::sqlx::Error::PoolTimedOut | laravel::db::sqlx::Error::PoolClosed)
+        )
+    {
+        return response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Storage database unavailable; reconcile the upload offset before retrying.",
+        );
+    }
+
     if let Some(error) = error.downcast_ref::<SpoolError>() {
         return match error {
             SpoolError::Backpressure => response(
@@ -211,7 +223,7 @@ fn storage_error(error: &laravel::Error) -> Response {
             SpoolError::Quota | SpoolError::DiskSpace => {
                 response(StatusCode::INSUFFICIENT_STORAGE, "Insufficient spool capacity.")
             }
-            SpoolError::UnsafePath | SpoolError::MissingBytes | SpoolError::Corrupt => {
+            SpoolError::UnsafePath | SpoolError::MissingBytes | SpoolError::Corrupt | SpoolError::DiskIo => {
                 response(StatusCode::INTERNAL_SERVER_ERROR, "The private spool is unavailable.")
             }
         };
@@ -241,10 +253,7 @@ async fn lookup_tus(user_id: i64, public_id: &str) -> Result<TusInfo, Response> 
         {
             not_found()
         } else {
-            response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "The upload resource could not be loaded.",
-            )
+            storage_error(&error)
         }
     })
 }
@@ -348,7 +357,10 @@ pub async fn create(
             "A storage connection is required for directory placement.",
         ));
     }
-    let spool = spool_config.open()?;
+    let spool = match spool_config.open() {
+        Ok(spool) => spool,
+        Err(error) => return Ok(storage_error(&error)),
+    };
     // Creation and owner-scoped binding are atomic: a failed selection leaves no orphan upload.
     let reserved = laravel::db::transaction(async |_| {
         if directory.is_some() {
@@ -526,7 +538,10 @@ pub async fn patch(
         }
         return Ok(result);
     }
-    let spool = spool_config.open()?;
+    let spool = match spool_config.open() {
+        Ok(spool) => spool,
+        Err(error) => return Ok(storage_error(&error)),
+    };
     let lease = match durable::acquire_ingress(owner, info.id, 60).await {
         Ok(lease) => lease,
         Err(error) => {
@@ -609,6 +624,17 @@ pub async fn delete(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disk_error_responses_distinguish_capacity_from_io() {
+        use crate::support::transfers::durable::spool::classify_disk_io;
+        for errno in [rustix::io::Errno::NOSPC, rustix::io::Errno::DQUOT] {
+            let error = classify_disk_io(std::io::Error::from_raw_os_error(errno.raw_os_error()).into());
+            assert_eq!(storage_error(&error).status(), StatusCode::INSUFFICIENT_STORAGE);
+        }
+        let error = classify_disk_io(std::io::Error::from_raw_os_error(rustix::io::Errno::IO.raw_os_error()).into());
+        assert_eq!(storage_error(&error).status(), StatusCode::INTERNAL_SERVER_ERROR);
+    }
 
     #[test]
     fn base64_decoder_rejects_noncanonical_padding() {

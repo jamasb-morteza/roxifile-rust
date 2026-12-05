@@ -57,6 +57,8 @@ pub enum Fault {
     LostPublicationAck,
     CorruptDownload,
     ExpiredParts,
+    MissingUploadPart,
+    MissingPartAndLostAck,
     LostDeleteAck,
     DeleteStillPresent,
     AbsenceError,
@@ -113,6 +115,7 @@ enum Reply {
     Authentication,
     InvalidSession,
     DcMigration(i32),
+    MissingPart(u32),
     ReferenceExpired,
     InvalidReference,
     Rejected,
@@ -406,6 +409,8 @@ async fn handle(
                 Some(Reply::Flood(1))
             } else if fault == Fault::FloodMixedLong && *index == 0 {
                 Some(Reply::Flood(172800))
+            } else if matches!(fault, Fault::MissingUploadPart | Fault::MissingPartAndLostAck) && *index == 1 {
+                Some(Reply::MissingPart(0))
             } else if fault == Fault::DcMigrationPart && *index == 1 {
                 Some(Reply::DcMigration(4))
             } else if fault == Fault::InvalidSessionPart && *index == 1 {
@@ -481,7 +486,10 @@ fn save(st: &mut State, req: Request, data: Vec<u8>, fault: Fault) -> Option<Rep
         return Some(Reply::Rejected);
     }
     st.parts[index as usize] = true;
-    if ((fault == Fault::LostPartAck && index == 0) || (fault == Fault::FloodMixedLong && index == 1)) && !st.fault_used
+    if ((fault == Fault::LostPartAck && index == 0)
+        || (fault == Fault::FloodMixedLong && index == 1)
+        || (fault == Fault::MissingPartAndLostAck && index == 2))
+        && !st.fault_used
     {
         st.fault_used = true;
         return None;
@@ -511,6 +519,7 @@ fn other(st: &mut State, req: Request, fault: Fault) -> (Option<Reply>, Vec<u8>)
             }
             if fault == Fault::ExpiredParts {
                 st.parts[0] = false;
+                return (Some(Reply::MissingPart(0)), vec![]);
             }
             if st.parts.iter().any(|present| !present) {
                 return rejected();
@@ -750,6 +759,7 @@ impl PartTransport for SimulatorClient {
             Ok((Reply::Authentication, _)) => Err(SendError::AuthenticationRequired),
             Ok((Reply::InvalidSession, _)) => Err(SendError::InvalidSession),
             Ok((Reply::DcMigration(dc), _)) => Err(SendError::DcMigration(Some(dc))),
+            Ok((Reply::MissingPart(index), _)) => Err(SendError::MissingMultipartPart(index)),
             Ok((Reply::Temporary, _)) => Err(SendError::Temporary),
             Ok(_) => Err(SendError::Rejected),
             Err(_) if self.proxied() => Err(SendError::ProxyUncertain),
@@ -780,6 +790,7 @@ impl PublicationTransport for Simulator {
             .await?
         {
             (Reply::Published(id), _) => Ok(id),
+            (Reply::MissingPart(index), _) => Err(app::support::telegram::rpc::MissingMultipartPart { index }.into()),
             (Reply::Flood(seconds), _) => {
                 Err(app::support::telegram::publication::RemoteReadError::RateLimited(seconds).into())
             }

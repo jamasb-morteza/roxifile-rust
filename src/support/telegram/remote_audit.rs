@@ -129,6 +129,12 @@ pub async fn audit(transport: &impl DeletionTransport, b: UploadBinding, full: b
     let result = tokio::time::timeout(AUDIT_TIMEOUT, inspect(transport, b, &expected, full)).await;
     let outcome = match result {
         Ok(Ok(outcome)) => outcome,
+        Ok(Err(error))
+            if error.downcast_ref::<super::rpc::ProviderEvidenceUnstored>().is_some()
+                || crate::support::transfers::durable::database_failure(&error) =>
+        {
+            return Err(error);
+        }
         Ok(Err(error)) => match error.downcast_ref::<RemoteReadError>() {
             Some(RemoteReadError::RateLimited(seconds)) => Outcome::RateLimited(*seconds),
             None if error.downcast_ref::<super::rpc::DcMigrationRequired>().is_some() => Outcome::DcMigrationRequired,

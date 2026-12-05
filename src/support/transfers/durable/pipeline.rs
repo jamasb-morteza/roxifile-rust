@@ -29,6 +29,8 @@ pub enum SendError {
     InvalidSession,
     #[error("Telegram DC migration requires review")]
     DcMigration(Option<i32>),
+    #[error("Telegram temporary multipart data is missing")]
+    MissingMultipartPart(u32),
     #[error("connection failed before any request bytes were sent")]
     NetworkBeforeDispatch,
     #[error("network interrupted after dispatch may have begun")]
@@ -62,6 +64,7 @@ pub enum TickOutcome {
     ReadyToPublish,
     RetryScheduled,
     ReviewRequired,
+    CancellationObserved,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -184,6 +187,41 @@ pub async fn tick(
     owner: &str,
     width: NonZeroU32,
 ) -> laravel::Result<TickReport> {
+    let result = forward_batch(spool, transport, user_id, id, owner, width).await;
+    if let Err(error) = &result
+        && matches!(error.downcast_ref::<DurableError>(), Some(DurableError::NotOwned))
+        && let Some((progress, true)) = batch_progress(user_id, id).await?
+    {
+        return Ok(TickReport {
+            progress,
+            outcome: TickOutcome::CancellationObserved,
+            sample: BatchSample::default(),
+        });
+    }
+    result
+}
+
+async fn batch_progress(user_id: i64, id: UploadId) -> laravel::Result<Option<(DurableProgress, bool)>> {
+    let id = id.get();
+    let row = db::query!(
+        "SELECT total_bytes,ingress_bytes,confirmed_bytes,generation,
+            state IN ('cancellation_requested','cancelled') AS cancellation
+        FROM upload_transfers WHERE id={id} AND user_id={user_id}"
+    )
+    .select_one()
+    .await?;
+    row.map(|row| Ok((progress(&row)?, row.try_get("cancellation")?)))
+        .transpose()
+}
+
+async fn forward_batch(
+    spool: &Spool,
+    transport: &impl PartTransport,
+    user_id: i64,
+    id: UploadId,
+    owner: &str,
+    width: NonZeroU32,
+) -> laravel::Result<TickReport> {
     let limit = (width.get() as usize).min(MAX_BATCH);
     crate::support::telegram::provider::check_scope(user_id, id, transport.scope()).await?;
     let binding = crate::support::telegram::provider::read(user_id, id).await?;
@@ -254,9 +292,12 @@ pub async fn tick(
                     sample: BatchSample::default(),
                 });
             }
+            Err(error) if spool::disk_failure(&error) => {
+                release_with_reason(&lease, true, Some(RetryClass::Disk)).await?;
+                return Err(error);
+            }
             Err(error) => return Err(error),
         };
-        let claim = claim(&lease, index, digest).await?;
         let part = PartUpload {
             file_id,
             total_bytes: snapshot.progress.total,
@@ -264,7 +305,7 @@ pub async fn tick(
             part_size: snapshot.part_size,
             index,
         };
-        pending.push((claim, part, data));
+        pending.push((index, digest, part, data));
     }
     if pending.is_empty() {
         release(&lease, false).await?;
@@ -274,7 +315,21 @@ pub async fn tick(
             sample: BatchSample::default(),
         });
     }
-    renew(&lease, LEASE_SECONDS).await?;
+    if let Some(b) = binding {
+        crate::support::telegram::rpc::ensure_ready(user_id, b.session_id).await?;
+    }
+    crate::support::telegram::provider::check_scope(user_id, id, transport.scope()).await?;
+    // Admission and cancellation serialize on the transfer row. A failed
+    // admission cannot leave a prefix of committed claims for a never-sent batch.
+    let pending = db::transaction(async |_| {
+        let mut claimed = Vec::with_capacity(pending.len());
+        for (index, digest, part, data) in pending {
+            claimed.push((claim(&lease, index, digest).await?, part, data));
+        }
+        renew(&lease, LEASE_SECONDS).await?;
+        Ok(claimed)
+    })
+    .await?;
     let mut sample = BatchSample {
         dispatched: pending.len() as u32,
         ..Default::default()
@@ -293,20 +348,39 @@ pub async fn tick(
     }
     let mut failure = None;
     let mut db_failure = None;
+    let mut provider_evidence_failed = false;
     let mut auth_failed = false;
     let mut invalid_session = false;
     let mut dc_migration = false;
+    let mut missing_part = None;
+    let mut other_failure = false;
     while let Some((claim, result, latency)) = calls.next().await {
         sample.max_latency = sample.max_latency.max(latency);
         match result {
             Ok(()) => {
-                if let Err(error) = acknowledge(&lease, claim).await {
+                if let Err(error) = confirm_checkpoint(|| acknowledge_part(&lease, claim, true)).await {
                     db_failure = Some(error);
                 } else {
                     sample.acknowledged += 1;
                 }
             }
             Err(error) => {
+                let error = match error {
+                    SendError::MissingMultipartPart(index)
+                        if binding.is_some() && index < snapshot.plan.part_count() =>
+                    {
+                        missing_part.get_or_insert(index);
+                        error
+                    }
+                    SendError::MissingMultipartPart(_) => {
+                        other_failure = true;
+                        SendError::Rejected
+                    }
+                    _ => {
+                        other_failure = true;
+                        error
+                    }
+                };
                 if let SendError::DcMigration(target) = error {
                     dc_migration = true;
                     if let Some(b) = binding
@@ -317,6 +391,7 @@ pub async fn tick(
                         )
                         .await
                     {
+                        provider_evidence_failed = true;
                         db_failure = Some(error);
                     }
                 }
@@ -326,6 +401,7 @@ pub async fn tick(
                         && let Err(error) =
                             crate::support::telegram::rpc::record_invalid_session(user_id, b.session_id).await
                     {
+                        provider_evidence_failed = true;
                         db_failure = Some(error);
                     }
                 }
@@ -335,12 +411,14 @@ pub async fn tick(
                         && let Err(error) =
                             crate::support::telegram::rpc::record_authentication(user_id, b.session_id).await
                     {
+                        provider_evidence_failed = true;
                         db_failure = Some(error);
                     }
                 }
                 if let (Some(b), SendError::RateLimited(seconds)) = (binding, error)
                     && let Err(error) = crate::support::telegram::flood::record(user_id, b.session_id, seconds).await
                 {
+                    provider_evidence_failed = true;
                     db_failure = Some(error);
                 }
                 // A definite rejection or uncertain remote result takes precedence over retry.
@@ -372,10 +450,53 @@ pub async fn tick(
             }
         }
     }
-    if let Some(error) = db_failure {
-        return Err(error);
+    if provider_evidence_failed {
+        return Err(crate::support::telegram::rpc::ProviderEvidenceUnstored.into());
     }
-    let progress = read_progress(user_id, id).await?;
+    if let Some(error) = db_failure {
+        // A possibly committed ACK cannot be treated as a negative ACK.
+        // Leave the lease/claim ledger intact for committed-state recovery.
+        return Err(if database_failure(&error) {
+            DatabaseCheckpoint.into()
+        } else {
+            error
+        });
+    }
+    let (progress, cancelled) = batch_progress(user_id, id).await?.ok_or(DurableError::NotOwned)?;
+    if cancelled {
+        return Ok(TickReport {
+            progress,
+            outcome: TickOutcome::CancellationObserved,
+            sample,
+        });
+    }
+    if let Some(index) = missing_part {
+        record_missing_multipart(&lease, index, false).await?;
+    }
+    // Only a fully drained batch of explicit missing-part replies (and ACKs),
+    // before ANY publication intent, may abandon the old temporary identifier.
+    // One replacement at most; no broad retry-budget or scheduling change.
+    if missing_part.is_some()
+        && !other_failure
+        && lease.generation.get() == 1
+        && progress.ingress == progress.total
+        && let Some(b) = binding
+    {
+        crate::support::telegram::rpc::ensure_ready(user_id, b.session_id).await?;
+        crate::support::telegram::provider::check_scope(user_id, id, transport.scope()).await?;
+        let fresh = db::query!("SELECT ('x'||substr(replace(gen_random_uuid()::text,'-',''),1,16))::bit(64)::bigint")
+            .scalar::<i64>()
+            .await?
+            .ok_or(DurableError::CorruptCheckpoint)?;
+        if fresh != 0 && fresh != file_id {
+            restart_generation(&lease, &format!("{}:{fresh}", b.scope())).await?;
+            return Ok(TickReport {
+                progress: read_progress(user_id, id).await?,
+                outcome: TickOutcome::Progress,
+                sample,
+            });
+        }
+    }
     let outcome = match failure {
         _ if invalid_session => {
             release_with_reason(&lease, true, Some(RetryClass::InvalidSession)).await?;
@@ -392,49 +513,37 @@ pub async fn tick(
             TickOutcome::ReviewRequired
         }
         Some(SendError::DcMigration(_)) => unreachable!("migration recorded while draining"),
+        _ if missing_part.is_some() => {
+            release_with_reason(&lease, true, Some(RetryClass::ExpiredMultipart)).await?;
+            TickOutcome::ReviewRequired
+        }
+        Some(SendError::MissingMultipartPart(_)) => unreachable!("missing part recorded while draining"),
         Some(
             SendError::Temporary
             | SendError::NetworkBeforeDispatch
             | SendError::ProxyBeforeDispatch
             | SendError::RateLimited(_),
         ) => {
-            let key = id.0;
-            let retries = db::query!("SELECT retry_count FROM upload_transfers WHERE id={key} AND user_id={user_id}")
-                .scalar::<i32>()
-                .await?
-                .ok_or(DurableError::NotOwned)?;
-            let delay = match failure.unwrap() {
-                SendError::RateLimited(seconds) => seconds.max(1),
-                _ => 5,
+            let (class, delay) = match failure.unwrap() {
+                SendError::RateLimited(seconds) => (RetryClass::RateLimited, seconds.max(1)),
+                SendError::ProxyBeforeDispatch => (RetryClass::Proxy, 5),
+                SendError::NetworkBeforeDispatch => (RetryClass::Network, 5),
+                SendError::Temporary => (RetryClass::TemporaryProvider, 5),
+                _ => unreachable!("retryable class"),
             };
-            if retries >= 5 || delay > 86400 {
-                match failure {
-                    Some(SendError::ProxyBeforeDispatch) => {
-                        release_with_reason(&lease, true, Some(RetryClass::Proxy)).await?
-                    }
-                    Some(SendError::RateLimited(_)) => {
-                        release_with_reason(&lease, true, Some(RetryClass::RateLimited)).await?
-                    }
-                    Some(SendError::Temporary) => {
-                        release_with_reason(&lease, true, Some(RetryClass::TemporaryProvider)).await?
-                    }
-                    _ => release(&lease, true).await?,
-                }
+            if delay > 86400 {
+                // Full provider deadline has already been recorded; do not
+                // shorten it to fit the automatic scheduling window.
+                release_with_reason(&lease, true, Some(class)).await?;
                 TickOutcome::ReviewRequired
             } else {
-                let class = if matches!(failure, Some(SendError::RateLimited(_))) {
-                    RetryClass::RateLimited
-                } else if matches!(failure, Some(SendError::ProxyBeforeDispatch)) {
-                    RetryClass::Proxy
-                } else if matches!(failure, Some(SendError::NetworkBeforeDispatch)) {
-                    RetryClass::Network
-                } else {
-                    RetryClass::TemporaryProvider
-                };
-                schedule_retry(&lease, class, delay as i32).await?;
-                TickOutcome::RetryScheduled
+                match schedule_retry(&lease, class, delay as i32).await? {
+                    RetrySchedule::Scheduled => TickOutcome::RetryScheduled,
+                    RetrySchedule::Exhausted => TickOutcome::ReviewRequired,
+                }
             }
         }
+
         Some(SendError::NetworkUncertain) => {
             // A socket error or timeout does not establish that the part was not accepted.
             release_with_reason(&lease, true, Some(RetryClass::Network)).await?;
@@ -574,6 +683,15 @@ pub mod telegram {
                 Err(InvocationError::Rpc(error)) if crate::support::telegram::rpc::dc_migration(&error).is_some() => {
                     Err(SendError::DcMigration(
                         crate::support::telegram::rpc::dc_migration(&error).unwrap().target,
+                    ))
+                }
+                Err(InvocationError::Rpc(error))
+                    if crate::support::telegram::rpc::missing_multipart_part(&error, part.part_count).is_some() =>
+                {
+                    Err(SendError::MissingMultipartPart(
+                        crate::support::telegram::rpc::missing_multipart_part(&error, part.part_count)
+                            .unwrap()
+                            .index,
                     ))
                 }
                 Err(InvocationError::Rpc(_)) => Err(SendError::Rejected),

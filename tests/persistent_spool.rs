@@ -562,8 +562,7 @@ async fn retirement_preserves_uncertain_parts_and_active_transfers(_app: Applica
     assert_eq!(s.retire_spools().await?.cleaned, 0);
     durable::request_cancellation(owner, id).await?;
     assert_eq!(s.retire_spools().await?.settled, 0);
-    let settlement = durable::acquire_finalization(owner, id, "settler", 60).await?;
-    assert!(durable::settle_cancellation(&settlement).await.is_err());
+    assert!(durable::acquire_finalization(owner, id, "settler", 60).await.is_err());
     assert!(durable::request_spool_cleanup(owner, id).await.is_err());
     assert!(data_path(dir.path(), id).await?.exists());
     assert_eq!(
