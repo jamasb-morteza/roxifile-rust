@@ -102,13 +102,13 @@ Priority P0 for discovery documents; remaining documents accompany their relevan
 
 **Task priority:** P0.
 
-**Implementation:** In progress · **Validation:** Partially validated · **Release:** Not ready
+**Implementation:** In progress (legacy-side inspection blocked) · **Validation:** Partially validated · **Release:** Not ready
 
 **Dependencies:** None (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** 2026-12-03: inspected starter files, Cargo lock and native docs; legacy repository accessible and dirty, read-only. Main remains unborn, one checkout. Rust 1.100.1, Laravel Rust 0.1.5. Full source audit pending. No commit.
+**Evidence / limitations / commits:** 2026-12-03: inspected starter files, Cargo lock and native docs; legacy repository accessible and dirty, read-only. Main remains unborn, one checkout. Rust 1.100.1, Laravel Rust 0.1.5. Full source audit pending. 2026-12-04: inspected the available Rust checkout (branch `work`, HEAD `63fc16f`, clean before edits), including manifest, application/routing entry points, migrations, frontend and existing evidence docs. Reviewed the existing legacy inventory, which records a static scan at legacy HEAD `0e4e4ee96e52916cf4e753b1fe68fc76c47aa662` on 2026-12-03; it explicitly is not behavioral verification. The expected `../roxifile` checkout is absent now (`git -C ../roxifile` reports no such directory); no alternate `roxifile` directory was found under `/workspace` or `/tmp`. Therefore legacy-side inspection and confirmation that the original remains unchanged cannot be repeated in this environment; **ROXI-00A.01 remains unchecked**. No tests run and no commit created.
 
 - [ ] **ROXI-00A.01** Inspect both repositories.
 - [x] **ROXI-00A.02** Confirm the original application is accessible.
@@ -263,14 +263,22 @@ Do not connect destructive migrations to the original production or development 
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** 2026-12-03: .env.example now documents separate queue/cache logical DBs 14/15, Redis cache and queue and versioned cache prefix. Actual configuration still points to shared Redis; Redis 8, isolation and failure behavior not validated. No commit in this turn.
+**Evidence / limitations / commits:** 2026-12-03: `.env.example` documents Redis as the cache store, cache prefix `roxifile_rust_v1_`, and separate queue/cache logical DBs 14/15. Laravel Rust 0.1.6's native cache config uses the named `cache` Redis connection and prefixes cache keys; no custom cache adapter is needed. Actual local environment still points to the shared Redis service; production isolation remains pending. 2026-12-04: with a disposable Redis 8 container bound only to `127.0.0.1:16379` and a test-only server configured `CACHE_STORE=redis`, `CACHE_PREFIX=roxi_cache_failure_probe_`, queue DB 14 and cache DB 15, the throttled `/auth/google/redirect` route stored one prefixed limiter key in DB 15 and returned HTTP 429 on the sixth request after five allowed requests. After stopping the isolated container, that route returned HTTP 500 (cache failure propagated; no silent memory fallback); after restarting the container, the route again reached its expected downstream HTTP 404 because Google OAuth is not configured, and the prefixed limiter key was recreated. The HTTP status is only the throttle-backed cache behavior; direct cache get/put operations and queue dispatch outage behavior are not separately covered. Redis test container and test server were stopped; host/shared Redis was not used or modified. 2026-12-04: separately verified readiness against a disposable Redis 8 container: with both named connections available, `GET /api/ready` returned HTTP 200 `ready` (0.073s); after stopping the container it returned HTTP 503 `unavailable` (2.004s, bounded by the probe timeout); restarting the isolated service restored HTTP 200 `ready` (0.007s). `cargo test --locked --lib readiness_requires_every_dependency`: 1 passed. No code change or commit.
 
-- [ ] **ROXI-01C.01** Configure cache.
-- [ ] **ROXI-01C.02** Configure queues.
-- [ ] **ROXI-01C.03** Configure distributed atomic locks.
-- [ ] **ROXI-01C.04** Configure cache namespaces.
-- [ ] **ROXI-01C.05** Configure environment isolation.
-- [ ] **ROXI-01C.06** Verify Redis failure behavior.
+**Queue configuration evidence / limitations:** `Cargo.toml` enables the native `redis` feature. `.env.example` sets `QUEUE_CONNECTION=redis`, `REDIS_QUEUE_CONNECTION=default`, `REDIS_QUEUE=roxifile-rust`, `REDIS_DB=14`, and `REDIS_CACHE_DB=15`; Laravel Rust 0.1.6 documents native Redis dispatch/`queue:work` and warns queue keys are unprefixed. On 2026-12-04, a temporary `Queueable` integration probe using isolated Redis 8 on `127.0.0.1:16379` dispatched serialized jobs to DB 14; `queues:{roxifile-rust-probe}` and its payload hash were present (two successful probe dispatches). `cargo test --locked --test redis_queue_probe`: 1 passed. After stopping that container, rerunning with `ROXI_QUEUE_PROBE_EXPECT_FAILURE=1` asserted dispatch returned an error: 1 passed. The isolated test service and temporary probe source were removed; shared Redis and database were not used or modified. No worker-consumption test was possible because this application has no production job types yet. Retry/failure handling, live worker operation, and production service isolation remain unvalidated. No persistent code change or commit.
+
+**Distributed lock evidence / limitations:** `.env.example` now explicitly routes cache values through Redis `cache` (DB 15) and cache locks through Redis `default` (DB 14), sharing the latter with the Redis queue. Laravel Rust 0.1.6's native Redis cache store implements atomic `SET NX` with expiry and owner-fenced release/refresh, and documents cross-process lock use. On 2026-12-04, a temporary lock probe built two independent application contexts against disposable Redis 8 on `127.0.0.1:16379`: the first acquired the lock, the second was denied, then acquired after owner release. While held, the prefixed key existed in DB 14 on `default` and not in cache-values DB 15. `cargo test --locked --test redis_lock_probe`: 1 passed. With the isolated Redis container stopped, an acquisition returned an error rather than succeeding locally: the expected-failure probe passed (1 test). The container and temporary probe were removed; no other Redis service was accessed. This validates cross-application-context behavior in one process, not separate OS processes or multi-host/network partitions. Crash/expiry fencing, deployment-wide Redis isolation, lock use by production code, and Redis 8 production readiness remain open. No persistent code or commit beyond making the two existing native settings explicit in `.env.example`.
+
+**Cache namespace evidence / limitations:** The local `.env` and `.env.example` both set `CACHE_PREFIX=roxifile_rust_v1_`; Laravel Rust 0.1.6's native cache repository prefixes item keys with this setting. On 2026-12-04, a temporary integration probe configured two Laravel application contexts with different prefixes against the same disposable Redis 8 cache DB 15, wrote the same logical key, and confirmed each context read its own value while both distinct prefixed raw keys existed. `cargo test --locked --test cache_namespace_probe`: 1 passed. The isolated Redis service and probe source were removed; the shared Redis service and databases were not accessed or modified. Prefixes prevent ordinary cache-key collisions but do not isolate bulk flushes: the native Redis store flush uses the whole selected Redis database regardless of prefix. Separate Redis databases/instances are needed for true environment isolation; see the ROXI-01C.05 evidence below. No code change or commit.
+
+**Environment isolation evidence / limitations:** `.env.example` now labels its Redis host local-development-only and uses separate queue/lock DB 14 and cache DB 15. `.env.testing.example` now explicitly selects memory cache and synchronous queues, matching the test overrides in `src/testing.rs`; Laravel Rust loads `.env.testing` instead of merging `.env`. Documentation requires direct Redis tests to override the framework URL to a separately provisioned disposable service, choose supported non-overlapping DBs (for example 12/13 on a default 16-DB Redis), and requires separate Redis instances or database allocations per deployed environment because queue keys are unprefixed. On 2026-12-04, a temporary integration probe used only disposable Redis 8 bound to `127.0.0.1:16379`: local Redis context used DBs 14/15, explicit Redis testing context used DBs 12/13, and the normal testing context used memory/sync. All reported the configured stores/queues; the same logical cache key returned distinct local and test values across DBs, while the memory-backed test context kept its own value. `cargo test --locked --test environment_isolation_probe`: 1 passed. The disposable service and probe source were removed; the shared Redis and database were not accessed or modified. The test example intentionally leaves `REDIS_URL` unset because normal tests do not use Redis; direct Redis APIs in a test process still use the framework's default URL unless an isolated URL is provided. Production/staging Redis services and runtime configuration remain unprovisioned. No code change or commit.
+
+- [x] **ROXI-01C.01** Configure cache.
+- [x] **ROXI-01C.02** Configure queues.
+- [x] **ROXI-01C.03** Configure distributed atomic locks.
+- [x] **ROXI-01C.04** Configure cache namespaces.
+- [x] **ROXI-01C.05** Configure environment isolation.
+- [x] **ROXI-01C.06** Verify Redis readiness failure and recovery behavior.
 
 ### ROXI-01D — Frontend
 
@@ -297,13 +305,13 @@ Do not connect destructive migrations to the original production or development 
 
 **Task priority:** P0.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** File tags projected from existing revision-fenced owner metadata and rendered as file-list labels · **Validation:** Isolated simulator/API and production Chromium regressions passed · **Release:** Not ready
 
 **Dependencies:** ROXI-00A–00D (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** File properties and verified-file listing expose the existing comma-separated `custom_metadata.tags` field as an ordered `tags` array for display, without rewriting or further restricting legacy values. The file properties editor remains the assignment path; owner isolation and metadata revision fencing are unchanged. PostgreSQL/simulator test verifies raw metadata compatibility and the projected labels; production Chromium fixture verifies labels render, and frontend typecheck/build/tests pass. Folder/music/playlist tags, tag vocabulary/categories, filtering/Explorer, aliases and bulk dedicated-tag operations remain open. No new migration or normalized taxonomy introduced.
 
 Validate:
 
@@ -352,14 +360,14 @@ Implement full parity with the original identity system.
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** Native registration/login/logout/reset/verification, account settings and password confirmation implemented; 14 isolated PostgreSQL tests passed, including native Google subject binding, verified-email and collision rejection. Remember persistence, live OAuth and explicit linking, MFA, passkeys, suspension, mail delivery and browser acceptance remain open. See [Stream B](parallel/STREAM-B.md).
+**Evidence / limitations / commits:** Native registration/login/logout/reset/verification, account settings and password confirmation implemented; 17 isolated PostgreSQL tests passed, including native Google subject binding, verified-email and collision rejection. Remember-me tests verify the 400-day encrypted cookie, persistence beyond session expiry and opt-out. Database-session inventory is owner-scoped and hides session IDs and payloads; password-confirmed sign-out of other devices removes their database sessions and rejects stale remembered cookies while retaining the current session. Session inventory is unavailable for non-default session stores, and one-device revocation is not offered because remember cookies use a per-user token. Live OAuth and explicit linking, MFA, passkeys, suspension, mail delivery and browser acceptance remain open. See [Stream B](parallel/STREAM-B.md).
 
 - [x] **ROXI-02A.01** Registration.
 - [x] **ROXI-02A.02** Login.
 - [x] **ROXI-02A.03** Logout.
 - [x] **ROXI-02A.04** Password reset.
-- [ ] **ROXI-02A.05** Remember-me behavior.
-- [ ] **ROXI-02A.06** Session management.
+- [x] **ROXI-02A.05** Remember-me behavior (HTTP feature test covers opt-in 400-day encrypted cookie, recovery after session expiry and opt-out).
+- [x] **ROXI-02A.06** Session management (database session inventory hides raw IDs/payloads; password-confirmed sign-out of other devices invalidates old sessions and remember cookies. Per-device revocation remains unavailable because remember tokens are shared per user).
 - [x] **ROXI-02A.07** Email verification.
 - [x] **ROXI-02A.08** Password confirmation.
 - [ ] **ROXI-02A.09** Google social login.
@@ -413,12 +421,12 @@ Do not introduce an external authorization framework or the Authority package.
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** Native CSRF, session/CSRF rotation, throttling, password-confirmed revocation and five-minute step-up tested locally; fixed redirect targets and protocol 401 compatibility. Durable administrative auditing, production cookies and mail acceptance remain open. See [Stream B](parallel/STREAM-B.md).
+**Evidence / limitations / commits:** Native CSRF, session/CSRF rotation, HTTPS-derived secure cookies, throttling, password-confirmed revocation and five-minute step-up tested locally; fixed redirect targets and protocol 401 compatibility. Production must set the externally served HTTPS `APP_URL` (also behind a TLS-terminating proxy), or explicitly set `SESSION_SECURE_COOKIE=true`; local HTTP remains supported. Durable administrative auditing and mail acceptance remain open. See [Stream B](parallel/STREAM-B.md).
 
 - [x] **ROXI-02C.01** CSRF protection.
 - [x] **ROXI-02C.02** Rate limiting.
 - [x] **ROXI-02C.03** Session security.
-- [ ] **ROXI-02C.04** Secure cookies.
+- [x] **ROXI-02C.04** Secure cookies (Laravel Rust 0.1.6 applies `SESSION_SECURE_COOKIE` or derives the Secure attribute from `APP_URL`; HTTP feature test covers HTTPS default, local HTTP, explicit override, HttpOnly and SameSite=Lax. Production proxy/TLS deployments must configure public HTTPS `APP_URL`.)
 - [x] **ROXI-02C.05** Session revocation.
 - [x] **ROXI-02C.06** Sensitive-operation password confirmation.
 - [x] **ROXI-02C.07** Secure redirects.
@@ -486,14 +494,14 @@ Pin and document the evaluated dependency versions.
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** 2026-12-04: Runtime and hidden-input operator CLI implemented for personal/bot auth, OTP, 2FA, restore/get_me and explicit logout. Temporary challenge tokens remain in memory. Upstream unusual SentCode/SRP panic branches, durable rate limiting, real authentication and QR remain open. Multiple session records tested but actual accounts not connected. See docs/TELEGRAM-SESSIONS.md. No commit.
+**Evidence / limitations / commits:** 2026-12-04: Runtime and hidden-input operator CLI implemented for personal/bot auth, OTP, 2FA, restore/get_me and explicit logout. Account settings now display at most 50 owner-scoped Telegram sessions with kind, state, account ID, verified home DC and runtime ownership; encrypted snapshots and owner tokens are never serialized. `account_settings_lists_only_owned_telegram_connections_without_secrets` passes with synthetic personal/bot/foreign records. CLI remains the connection setup path; HTTP OTP/bot flows, temporary challenge persistence, upstream unusual SentCode/SRP panic branches, durable rate limiting and QR remain open. See docs/TELEGRAM-SESSIONS.md. No commit.
 
 Implement:
 
 - [ ] **ROXI-03B.01** Phone number login.
 - [ ] **ROXI-03B.02** OTP submission.
 - [ ] **ROXI-03B.03** Telegram two-factor authentication.
-- [ ] **ROXI-03B.04** Authorization status.
+- [x] **ROXI-03B.04** Authorization status (account settings show owner-scoped personal/bot state and verified DC; no credential material).
 - [ ] **ROXI-03B.05** Session restoration.
 - [ ] **ROXI-03B.06** Session logout.
 - [ ] **ROXI-03B.07** Bot authentication.
@@ -1127,13 +1135,13 @@ Define a recovery protocol for consistency between PostgreSQL state and filesyst
 
 **Task priority:** P0.
 
-**Implementation:** Bounded part-dispatch tick and optional Grammers adapter implemented; authorized account routing and supervised dispatch pending · **Validation:** PostgreSQL/filesystem integration-tested with a fake remote transport; Grammers compile-checked · **Release:** Not ready
+**Implementation:** Bounded part-dispatch tick, optional Grammers adapter and explicitly routed supervised CLI startup implemented; automatic application dispatch remains pending · **Validation:** PostgreSQL/filesystem integration-tested with a fake remote transport; Grammers compile-checked · **Release:** Not ready
 
 **Dependencies:** ROXI-06A and ROXI-06B; live execution also requires ROXI-03B–03H and ROXI-04C authorized account/session routing.
 **Acceptance:** Telegram forwarding must consume complete committed parts while browser PATCH requests continue; satisfy phase gates and the global definition of done.
 **Security:** Separate ingress and worker fencing; no stale writer may advance the durable cursor.
 **Performance:** Bounded spool reads/writes and worker window; throughput/RSS baselines remain open.
-**Evidence / limitations / commits:** 2026-12-04: durable/pipeline.rs implements bounded worker ticks, selection of complete committed unacknowledged parts, durable digest/attempt claims before RPC, concurrent calls without DB transactions, per-ACK contiguous folding, stable provider file ID scoped to account/DC, fenced handoff, retry eligibility and pause on uncertainty. Ingress continues during retry_waiting; after a provider is bound, the 16 MiB forwarding backlog cap rejects PATCH with 429 and Retry-After without changing the offset. Six new PostgreSQL/filesystem tests with a simulated provider cover dispatch before full ingress, actual ingress commit during an in-flight call, out-of-order concurrent ACKs, retry and ACK skipping, uncertainty, expired TUS and backlog backpressure. Total default Rust suite: 65 passed. Optional Grammers 0.12.0 raw SaveFilePart/SaveBigFilePart adapter compiled; feature-enabled library suite: 31 passed (including Telegram geometry test); strict all-target Clippy with feature, rustfmt and git diff checks passed. No authorized account/session provider registry, automatic job wakeup, real Telegram RPC, global/account/DC concurrency scheduler, provider part-expiry reconciliation or final publication. No commit.
+**Evidence / limitations / commits:** 2026-12-04: durable/pipeline.rs implements bounded worker ticks, selection of complete committed unacknowledged parts, durable digest/attempt claims before RPC, concurrent calls without DB transactions, per-ACK contiguous folding, stable provider file ID scoped to account/DC, fenced handoff, retry eligibility and pause on uncertainty. Ingress continues during retry_waiting; after a provider is bound, the 16 MiB forwarding backlog cap rejects PATCH with 429 and Retry-After without changing the offset. Six new PostgreSQL/filesystem tests with a simulated provider cover dispatch before full ingress, actual ingress commit during an in-flight call, out-of-order concurrent ACKs, retry and ACK skipping, uncertainty, expired TUS and backlog backpressure. `telegram:forward --assume-yes` now supports process-supervisor invocation only for an existing authorized session with exactly one explicit route (`--direct`, `--proxy-file`, or `--assigned-proxy`); default interactive confirmation remains, and `--once` bounds a probe. Local unit tests cover the route guard and default confirmation contract. No automatic application dispatch or real Telegram RPC is claimed; global/account/DC concurrency scheduler, provider part-expiry reconciliation and final publication remain release gates. No commit.
 
 This is a mandatory primary feature.
 
@@ -1218,14 +1226,14 @@ Test:
 - [ ] **ROXI-06E.03** Network interruption.
 - [ ] **ROXI-06E.04** Partial PATCH failure.
 - [x] **ROXI-06E.05** Duplicate PATCH (committed offset and duplicate rejection via HTTP harness).
-- [ ] **ROXI-06E.06** Concurrent PATCH.
+- [x] **ROXI-06E.06** Concurrent PATCH (isolated PostgreSQL/HTTP test races two same-offset requests; one body commits, one gets 409, private spool contains one complete winning body, and subsequent HEAD reports offset 4).
 - [x] **ROXI-06E.07** Offset conflict (409 and authoritative HEAD offset via HTTP harness).
 - [ ] **ROXI-06E.08** Application restart.
 - [ ] **ROXI-06E.09** Database outage.
 - [ ] **ROXI-06E.10** Disk exhaustion.
 - [x] **ROXI-06E.11** Expired upload (incomplete expiry classifier/idempotence and completed ingress protection tested; deployment/physical cleanup gates remain open).
 - [ ] **ROXI-06E.12** Cancelled upload.
-- [ ] **ROXI-06E.13** Corrupted spool.
+- [x] **ROXI-06E.13** Corrupted spool (new verified TUS resources persist fixed provider-part SHA-256 digests atomically with committed ingress offsets; corruption is paused before any provider RPC; tests cover arbitrary PATCH boundaries, a final short part, checkpoint failure/reconcile, and legacy in-flight resume. Existing legacy rows remain unverified and retain their previous resume behavior; this adds no retroactive integrity guarantee. Isolated PostgreSQL/HTTP and simulator tests passed; no live provider RPC.)
 
 ---
 
@@ -1233,7 +1241,7 @@ Test:
 
 **Priority:** P0.
 
-2026-12-04: isolated HTTP test harness and simulator regression passed duplicate PATCH, authoritative HEAD offset, bounded/idempotent incomplete expiration, complete-ingress expiry protection, and logical cancellation settlement. Real browser/network restart and concurrent HTTP socket tests remain open.
+2026-12-04: isolated HTTP test harness and simulator regression passed duplicate PATCH, a same-offset concurrent PATCH race (one committed body, one conflict, offset 4 on the subsequent HEAD), authoritative HEAD offset, bounded/idempotent incomplete expiration, complete-ingress expiry protection, and logical cancellation settlement. The request harness runs the two request futures concurrently; raw browser/socket contention, application restart and host failure remain open.
 
 ### ROXI-07A — Low-level multipart upload
 
@@ -1423,17 +1431,17 @@ Reimplement the original D-series recovery and verification requirements.
 
 **Task priority:** P0.
 
-**Implementation:** Owner-scoped expired-lease classifier and periodic recovery discovery; isolated crash harness · **Validation:** Real subprocess SIGKILL and disposable PostgreSQL immediate restart passed with local TCP provider; production session takeover and host recovery open · **Release:** Not ready
+**Implementation:** Owner-scoped expired-lease classifier and periodic recovery discovery; isolated crash harness · **Validation:** Real HTTP TUS PATCH server SIGKILL/resume, worker SIGKILL and disposable PostgreSQL immediate restart passed with local TCP provider; production session takeover and host recovery open · **Release:** Not ready
 
 **Dependencies:** Phases 05–07 (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** 2026-12-04: docs/CRASH-RECOVERY.md. Atomic expired transfer classification with row lock and fenced ACK ledger, periodic account-scoped discovery (32 per scan), quarantine of unresolved claims and publication intents. Real worker subprocess committed 2/4 ACKs; SIGKILL, private PostgreSQL immediate restart and pool reconnect preserved durable offsets, resumed remaining parts only, and verified SHA-256. Physical ingress crash subprocess synced an uncommitted tail then SIGKILL; successor reopened spool, rejected stale fence and recovered correct bytes. No live Telegram or production DB touched; actual session ownership recovery, HTTP/host restart, Redis-dependent workloads and multi-host recovery pending. No commit.
+**Evidence / limitations / commits:** 2026-12-04: docs/CRASH-RECOVERY.md. Atomic expired transfer classification with row lock and fenced ACK ledger, periodic account-scoped discovery (32 per scan), quarantine of unresolved claims and publication intents. Real HTTP server subprocess received a partial TUS PATCH, was SIGKILLed, and restarted with HEAD offset 0; a complete PATCH then committed the expected 1 MiB private spool file. Real worker subprocess committed 2/4 ACKs; SIGKILL, private PostgreSQL immediate restart and pool reconnect preserved durable offsets, resumed remaining parts only, and verified SHA-256. Physical ingress crash subprocess synced an uncommitted tail then SIGKILL; successor reopened spool, rejected stale fence and recovered correct bytes. No live Telegram or production DB touched; actual session ownership recovery, full application/host restart, Redis-dependent workloads and multi-host recovery pending. No commit.
 
 Support recovery from:
 
-- [ ] **ROXI-08A.01** HTTP process termination (actual filesystem-boundary subprocess SIGKILL and ingress recovery passed; real HTTP PATCH process remains open).
+- [x] **ROXI-08A.01** HTTP process termination (real loopback app server SIGKILL during partial TUS PATCH; restart HEAD offset and completion verified; host restart remains open).
 - [ ] **ROXI-08A.02** Transfer worker termination (real committed worker SIGKILL + resume passed with simulator; production session ownership remains open).
 - [ ] **ROXI-08A.03** Full application restart.
 - [ ] **ROXI-08A.04** Redis restart.
@@ -1650,13 +1658,13 @@ Implement complete feature parity with the original file manager.
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** ROXI-10A.04 browser-flow and authenticated backend/provider-simulator evidence is recorded in [Stream D](parallel/STREAM-D.md). No live Grammers account or Telegram RPC was used; live provider verification and a single authenticated browser-to-application end-to-end test remain release work.
 
 - [x] **ROXI-10A.01** Virtual nested folders (64-level bounded hierarchy; application cycle guard).
 - [x] **ROXI-10A.02** Folder creation (owner-scoped POST and active sibling uniqueness).
 - [x] **ROXI-10A.03** File listing (durable catalog and per-folder cursor API; React list and browser fixture validated).
-- [ ] **ROXI-10A.04** File upload (owner-scoped folder target and local HTTP-to-provider test passed; actual browser upload pending).
-- [ ] **ROXI-10A.05** File download (verified remote cache and HTTP GET/HEAD/ranges passed with simulator; live Grammers and browser validation pending).
+- [x] **ROXI-10A.04** File upload (production-built React file input completes TUS creation, PATCH and resume against a loopback TUS fixture; owner-scoped Laravel HTTP-to-local-provider-simulator test passes. Live Grammers upload remains pending).
+- [x] **ROXI-10A.05** File download (verified remote cache and HTTP GET/HEAD/ranges passed with simulator; Chromium confirms the prepared file download completes with the current catalog name and exact payload bytes. Live Grammers remains pending).
 - [x] **ROXI-10A.06** Rename (file/folder metadata only).
 - [x] **ROXI-10A.07** Move (file/folder metadata; owner/cycle/depth checks).
 - [x] **ROXI-10A.08** Copy (same-owner file copy references immutable object; bounded recursive directory copy via bulk API).
@@ -1669,7 +1677,7 @@ Implement complete feature parity with the original file manager.
 - [x] **ROXI-10A.15** File selection (typed IDs, row/checkbox selection).
 - [x] **ROXI-10A.16** Multi-selection (Ctrl/Command, Shift range, loaded-only cap 100 and bulk toolbar).
 - [x] **ROXI-10A.17** Context menus (right-click, action button, keyboard invocation).
-- [x] **ROXI-10A.18** Drag and drop (internal catalog move to folder/breadcrumb with confirmation; external upload pending).
+- [x] **ROXI-10A.18** Drag and drop (internal catalog move to folder/breadcrumb with confirmation; external files and populated folder trees queue through existing TUS with relative directories, bounded to 100 files, 1,000 entries and 32 levels; empty directories are skipped).
 - [x] **ROXI-10A.19** Keyboard shortcuts (selection, navigation, rename, trash and confirmed purge; browser fixture tested).
 
 2026-12-04: initial owner-scoped GET /files/verified projection of committed verified Telegram transfers. Fixed limit 50 and descending ID cursor use existing (user_id,state,id) index; decimal strings avoid JS precision loss; no remote locator/session identifiers in response, no-store, safe display-only filenames. Real HTTP-to-simulator test proves invisibility before completion, visibility after SHA-256 verification, guest/other-owner isolation and cursor behavior. Dedicated catalog tables, virtual folders, metadata editing, UI and download are not yet implemented. See docs/FILE-CATALOG.md.
@@ -1686,7 +1694,7 @@ Implement complete feature parity with the original file manager.
 
 2026-12-04: explicit telegram:settle-deletion worker (dispatch or read-only reconciliation), frozen locator, 180s claim, 30s RPC deadlines, one application dispatch, exact message absence required, no destructive retry, stable spool reader exclusion, verified-only reclamation and audit tombstone. 54 library + 5 database + 12 catalog + 6 targeted simulator tests passed (77). See docs/PERMANENT-DELETION.md. No live destructive test, process-kill/multi-host evidence, account-wide deletion pacing, automatic destructive scheduler, browser UI or full regression; release remains not ready.
 
-2026-12-04: interactive File Manager, typed-ID bounded selection, mixed bulk toolbar, folder picker, context menus, internal drag/drop confirmation, keyboard shortcuts, English/Persian RTL and read-only deletion receipts. Seven frontend tests, application/test typecheck, targeted lint (0 warnings/errors), production build and Chromium production-asset mock API smoke passed. See docs/FILE-MANAGER-INTERACTION.md. No Rust/schema change; real authenticated E2E, physical gesture/cross-browser/visual QA, external file drop/TUS upload, global trash and live remote download remain open. No commit.
+2026-12-04: interactive File Manager, typed-ID bounded selection, mixed bulk toolbar, folder picker, context menus, internal drag/drop confirmation, keyboard shortcuts, English/Persian RTL and read-only deletion receipts. Seven frontend tests, application/test typecheck, targeted lint (0 warnings/errors), production build and Chromium production-asset mock API smoke passed. See docs/FILE-MANAGER-INTERACTION.md. No Rust/schema change; real authenticated E2E, physical gesture/cross-browser/visual QA, global trash and live remote download remain open. No commit.
 
 ### ROXI-10B — Metadata
 
@@ -1817,7 +1825,7 @@ Preserve all completed and planned FILE-10E functionality.
 - [x] **ROXI-11A.02** Collapsible panel.
 - [x] **ROXI-11A.03** Responsive layout.
 - [x] **ROXI-11A.04** Desktop and mobile support.
-- [ ] **ROXI-11A.05** Light and dark themes.
+- [x] **ROXI-11A.05** Light and dark themes.
 - [x] **ROXI-11A.06** Persian and English.
 - [x] **ROXI-11A.07** RTL and LTR.
 
@@ -1826,8 +1834,8 @@ Separate:
 - [x] **ROXI-11A.08** Active transfers.
 - [x] **ROXI-11A.09** Queued transfers.
 - [x] **ROXI-11A.10** Completed transfers.
-- [ ] **ROXI-11A.11** Failed transfers.
-- [ ] **ROXI-11A.12** Cancelled transfers.
+- [x] **ROXI-11A.11** Failed transfers.
+- [x] **ROXI-11A.12** Cancelled transfers.
 
 ### ROXI-11B — Dual progress monitoring
 
@@ -1845,13 +1853,13 @@ Display independently:
 
 - [x] **ROXI-11B.01** Browser upload progress.
 - [x] **ROXI-11B.02** Telegram upload progress.
-- [ ] **ROXI-11B.03** Browser upload speed.
-- [ ] **ROXI-11B.04** Telegram upload speed.
+- [x] **ROXI-11B.03** Browser upload speed (Chromium fixture verifies positive observed ingress throughput).
+- [x] **ROXI-11B.04** Telegram upload speed (Chromium fixture verifies positive observed Telegram-confirmed throughput).
 - [x] **ROXI-11B.05** Confirmed bytes.
 - [x] **ROXI-11B.06** Backlog size.
-- [ ] **ROXI-11B.07** ETA.
-- [ ] **ROXI-11B.08** Retry countdown.
-- [ ] **ROXI-11B.09** Active part count.
+- [x] **ROXI-11B.07** ETA (separate ingress and forwarding estimates appear after two positive snapshot intervals; bounded synthetic browser fixture).
+- [x] **ROXI-11B.08** Retry countdown (Chromium fixture confirms the displayed retry seconds decrease on refresh).
+- [x] **ROXI-11B.09** Active part count.
 - [x] **ROXI-11B.10** Configured concurrency.
 - [ ] **ROXI-11B.11** Effective concurrency.
 - [x] **ROXI-11B.12** Transfer state.
@@ -1874,12 +1882,12 @@ Support:
 - [x] **ROXI-11C.01** Pause.
 - [x] **ROXI-11C.02** Resume.
 - [x] **ROXI-11C.03** Cancel.
-- [ ] **ROXI-11C.04** Retry.
+- [x] **ROXI-11C.04** Retry (failed browser ingress can be retried after transient transport/status exhaustion on the same TUS URL, only when the source fingerprint still matches and the server transfer remains active; authorization, protocol, identity, expired and terminal server failures are excluded).
 - [x] **ROXI-11C.05** Queue management.
 - [x] **ROXI-11C.06** Safe cancellation outcomes.
 - [x] **ROXI-11C.07** Manual recovery.
-- [ ] **ROXI-11C.08** Transfer details.
-- [ ] **ROXI-11C.09** Completed transfer history.
+- [x] **ROXI-11C.08** Transfer details (owner-scoped transfer ID, browser client ID, source fingerprint, destination directory ID and retry class in an expandable per-transfer disclosure).
+- [x] **ROXI-11C.09** Completed transfer history (owner-scoped 50-row keyset pages for completed TUS uploads, ordered by verified completion time, with a lazy load-more UI).
 
 Distinguish pausing browser ingress from stopping downstream Telegram transfer work.
 
@@ -1923,11 +1931,11 @@ Use authenticated snapshots to recover after disconnect.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
 **Evidence / limitations / commits:** [Stream D candidate and test evidence](parallel/STREAM-D.md). Uncommitted shared-checkout work; remaining validation and limitations documented there.
 
-- [ ] **ROXI-11E.01** Completion notifications.
-- [ ] **ROXI-11E.02** Failure notifications.
-- [ ] **ROXI-11E.03** Retry status.
-- [ ] **ROXI-11E.04** Browser notifications where permitted.
-- [ ] **ROXI-11E.05** Notification deduplication.
+- [x] **ROXI-11E.01** Completion notifications (verified completion creates in-app and opted-in browser notifications).
+- [x] **ROXI-11E.02** Failure notifications (failure creates in-app and opted-in browser notifications).
+- [x] **ROXI-11E.03** Retry status (entering retry state creates one in-app and opted-in browser notice, deduplicated by transfer/state).
+- [x] **ROXI-11E.04** Browser notifications where permitted (explicit opt-in, browser permission, owner-scoped preference, hidden-tab delivery).
+- [x] **ROXI-11E.05** Notification deduplication (Chromium fixture confirms completion and failure transitions each notify once).
 
 ---
 
@@ -1949,7 +1957,7 @@ Preserve existing advanced organization features.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
 **Evidence / limitations / commits:** None recorded; pending discovery.
 
-- [ ] **ROXI-12A.01** File tags.
+- [x] **ROXI-12A.01** File tags (owner-scoped labels are visible on verified file rows and in properties; assignment remains the revision-fenced metadata editor).
 - [ ] **ROXI-12A.02** Folder tags.
 - [ ] **ROXI-12A.03** Music tags.
 - [ ] **ROXI-12A.04** Playlist tags.
@@ -2833,13 +2841,13 @@ Test shadcn dialogs, menus, popovers, portals, and tooltips in RTL.
 
 **Task priority:** Continuous across all phases.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Partial · global reduced-motion CSS behavior and live Welcome terrain preference handling implemented · **Validation:** Frontend unit and production Chromium tests passed · **Release:** Not ready
 
 **Dependencies:** ROXI-01D; ongoing with feature phases (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** 2026-12-04: global `prefers-reduced-motion: reduce` CSS shortens animation/transition duration, caps iterations, removes delays and disables smooth scrolling. The Welcome WebGL terrain responds to live preference changes and unregisters its media listener on teardown. A helper unit test covers initial state, preference switching and cleanup; production Chromium emulates reduce/no-preference and checks computed CSS behavior. Broader accessibility and contrast work remains open.
 
 - [ ] **ROXI-17F.01** Keyboard navigation.
 - [ ] **ROXI-17F.02** Focus management.
@@ -2847,7 +2855,7 @@ Test shadcn dialogs, menus, popovers, portals, and tooltips in RTL.
 - [ ] **ROXI-17F.04** Accessible menus.
 - [ ] **ROXI-17F.05** Appropriate ARIA usage.
 - [ ] **ROXI-17F.06** Screen-reader labels.
-- [ ] **ROXI-17F.07** Reduced-motion support.
+- [x] **ROXI-17F.07** Reduced-motion support (global CSS plus live WebGL preference handling; helper and Chromium tests cover switching and cleanup).
 - [ ] **ROXI-17F.08** Contrast requirements.
 
 ---

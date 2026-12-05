@@ -1,6 +1,7 @@
 import { memo, useEffect, useRef, useState, type ChangeEvent, type DragEvent } from 'react';
-import { button, json, mutate, RequestError, type DownloadStatus, type Locale } from '../../lib/catalog-ui';
+import { button, json, mutate, RequestError, type DownloadStatus, type Locale, type Page } from '../../lib/catalog-ui';
 import { parseByteCount } from '../../lib/byte-units';
+import { readDroppedFiles, type DropItem, type DroppedFile } from '../../lib/dropped-files';
 import {
     blobSize,
     browserRequest,
@@ -8,6 +9,7 @@ import {
     CreationUncertain,
     progress,
     resourcePath,
+    retryableUploadFailure,
     sourceFingerprint,
     terminateUpload,
     TusError,
@@ -29,6 +31,7 @@ type Upload = {
     terminated: boolean;
     expired: boolean;
     configured_concurrency: number;
+    active_part_claims: number;
     retry_seconds: number | null;
     retry_class: string | null;
     directory: string | null;
@@ -41,6 +44,12 @@ type Download = {
     confirmed_bytes: string;
     state: string;
     retry_seconds: number | null;
+};
+type HistoryEntry = {
+    transfer_id: string;
+    name: string;
+    size_bytes: string;
+    completed_at_unix: string;
 };
 type Snapshot = { owner: string; connections: string[]; uploads: Upload[]; downloads: Download[]; truncated: boolean };
 type QueueItem = {
@@ -55,6 +64,7 @@ type QueueItem = {
     path: string | null;
     state: 'queued' | 'paused' | 'reselect' | 'failed' | 'review';
     error?: string;
+    retryable?: boolean;
 };
 type Active = { key: string; path: string | null; phase: string; retry?: number };
 type Rate = { ingress: bigint; telegram: bigint; samples: number };
@@ -92,8 +102,19 @@ function bytes(n: bigint): string {
     return (n / divisor).toString() + (i ? '.' + (((n % divisor) * 10n) / divisor).toString() : '') + ' ' + units[i];
 }
 const count = (n: string) => bytes(parseByteCount(n));
+function formatUnixTime(seconds: string, locale: Locale) {
+    const value = Number(seconds);
+    if (!Number.isSafeInteger(value) || value < 0) return null;
+    return new Intl.DateTimeFormat(locale === 'fa' ? 'fa-IR' : 'en', {
+        dateStyle: 'medium',
+        timeStyle: 'short',
+    }).format(new Date(value * 1000));
+}
 function queueKey(owner: string) {
     return 'roxifile.transfer-queue.v1:' + owner;
+}
+function notificationSettingKey(owner: string) {
+    return 'roxifile.transfer-notifications.v1:' + owner;
 }
 function restore(owner: string): QueueItem[] {
     try {
@@ -120,7 +141,12 @@ function restore(owner: string): QueueItem[] {
                 result.push({
                     ...x,
                     batch: typeof x.batch === 'string' ? x.batch : x.key,
-                    state: x.state === 'review' ? 'review' : 'reselect',
+                    state:
+                        x.state === 'review'
+                            ? 'review'
+                            : x.state === 'failed' && x.retryable !== true
+                              ? 'failed'
+                              : 'reselect',
                 });
             } catch {
                 /* malformed persisted metadata is not a trusted receipt */
@@ -224,16 +250,76 @@ export default memo(function TransferManager({
     const [stale, setStale] = useState(false);
     const [revision, setRevision] = useState(0);
     const [notices, setNotices] = useState<{ key: string; name: string; state: string }[]>([]);
+    const [browserNotifications, setBrowserNotifications] = useState(false);
+    const [notificationPermission, setNotificationPermission] = useState<NotificationPermission>('default');
     const [retryCache, setRetryCache] = useState<Download[]>([]);
+    const [history, setHistory] = useState<Page<HistoryEntry>>({ data: [], next_cursor: null });
+    const [historyLoaded, setHistoryLoaded] = useState(false);
+    const [historyLoading, setHistoryLoading] = useState(false);
+    const [historyError, setHistoryError] = useState('');
     const files = useRef(new Map<string, File>());
     const running = useRef<{ key: string; controller: AbortController; done: Promise<void> } | null>(null);
     const owner = useRef<string | null>(null);
+    const historyOwner = useRef<string | null>(null);
+    const browserNotificationsRef = useRef(false);
+    const browserNotificationKeys = useRef<string[]>([]);
     const previous = useRef<{ snapshot: Snapshot; time: number; rates: Record<string, Rate> } | null>(null);
     const alive = useRef(true);
     const mutation = useRef(false);
     const queueRef = useRef(queue);
     queueRef.current = queue;
     const target = destination?.id ?? (destination ? null : directory);
+    const notificationsSupported = typeof window !== 'undefined' && 'Notification' in window;
+    async function toggleBrowserNotifications() {
+        if (!snapshot?.owner || !notificationsSupported) return;
+        const key = notificationSettingKey(snapshot.owner);
+        if (browserNotificationsRef.current) {
+            browserNotificationsRef.current = false;
+            setBrowserNotifications(false);
+            try {
+                localStorage.removeItem(key);
+            } catch {
+                /* the current tab can still disable notices if storage is unavailable */
+            }
+            return;
+        }
+        let permission = Notification.permission;
+        if (permission === 'default') permission = await Notification.requestPermission();
+        setNotificationPermission(permission);
+        if (permission !== 'granted') {
+            setError(
+                t('Browser notifications are blocked by browser settings.', 'اعلان‌های مرورگر در تنظیمات مسدود شده‌اند.'),
+            );
+            return;
+        }
+        browserNotificationsRef.current = true;
+        setBrowserNotifications(true);
+        try {
+            localStorage.setItem(key, '1');
+        } catch {
+            /* notification permission is still valid for this page session */
+        }
+    }
+    async function loadHistory(before?: string) {
+        if (historyLoading || !snapshot?.owner) return;
+        setHistoryLoading(true);
+        setHistoryError('');
+        const requestedOwner = snapshot.owner;
+        const query = before ? '?before=' + encodeURIComponent(before) : '';
+        try {
+            const page = await json<Page<HistoryEntry>>('/transfers/history' + query);
+            if (historyOwner.current !== requestedOwner) return;
+            setHistory((current) => ({
+                data: before ? [...current.data, ...page.data] : page.data,
+                next_cursor: page.next_cursor,
+            }));
+            setHistoryLoaded(true);
+        } catch (e) {
+            if (historyOwner.current === requestedOwner) setHistoryError(message(e, locale));
+        } finally {
+            setHistoryLoading(false);
+        }
+    }
     function save(next: QueueItem[]) {
         queueRef.current = next;
         setQueue(next);
@@ -271,8 +357,10 @@ export default memo(function TransferManager({
         }
         async function poll() {
             if (stopped) return;
-            if (document.hidden || !navigator.onLine) {
-                setStale(true);
+            const hiddenNotificationsAllowed =
+                notificationsSupported && browserNotificationsRef.current && Notification.permission === 'granted';
+            if ((document.hidden && !hiddenNotificationsAllowed) || !navigator.onLine) {
+                if (!document.hidden) setStale(true);
                 schedule(5000);
                 return;
             }
@@ -308,6 +396,17 @@ export default memo(function TransferManager({
                     setError('');
                     setNotices([]);
                     setRetryCache([]);
+                    browserNotificationKeys.current = [];
+                    browserNotificationsRef.current = false;
+                    let enableNotifications = false;
+                    try {
+                        enableNotifications = localStorage.getItem(notificationSettingKey(next.owner)) === '1';
+                    } catch {
+                        /* default to disabled when preference storage is unavailable */
+                    }
+                    browserNotificationsRef.current = enableNotifications;
+                    setBrowserNotifications(enableNotifications);
+                    setNotificationPermission(notificationsSupported ? Notification.permission : 'default');
                 }
                 const reconciled = queueRef.current.map((q) => {
                     if (q.state !== 'review' || running.current?.key === q.key || !q.fingerprint) return q;
@@ -337,7 +436,7 @@ export default memo(function TransferManager({
                         if (
                             !before ||
                             before.state === u.state ||
-                            !['completed', 'failed', 'needs_review', 'cancelled'].includes(u.state)
+                            !['completed', 'failed', 'needs_review', 'cancelled', 'retry_waiting'].includes(u.state)
                         )
                             return [];
                         if (u.state === 'completed') {
@@ -348,6 +447,54 @@ export default memo(function TransferManager({
                         }
                         return [{ key: u.id + ':' + u.state, name: u.name, state: u.state }];
                     });
+                    if (
+                        notificationsSupported &&
+                        document.hidden &&
+                        browserNotificationsRef.current &&
+                        Notification.permission === 'granted'
+                    ) {
+                        for (const upload of next.uploads) {
+                            const before = byId.get(upload.id);
+                            if (!before || before.state === upload.state) continue;
+                            const completed = upload.state === 'completed' && upload.verified;
+                            const failed = upload.state === 'failed';
+                            const retrying = upload.state === 'retry_waiting';
+                            if (!completed && !failed && !retrying) continue;
+                            const key = upload.id + ':' + upload.state;
+                            if (browserNotificationKeys.current.includes(key)) continue;
+                            browserNotificationKeys.current.push(key);
+                            if (browserNotificationKeys.current.length > 100) browserNotificationKeys.current.shift();
+                            try {
+                                const notification = new Notification(
+                                    completed
+                                        ? t('Transfer complete', 'انتقال تکمیل شد')
+                                        : failed
+                                          ? t('Transfer failed', 'انتقال ناموفق بود')
+                                          : t('Transfer retrying', 'تلاش مجدد انتقال'),
+                                    {
+                                        body: completed
+                                            ? t('A transfer has been verified.', 'یک انتقال تأیید شد.')
+                                            : failed
+                                              ? t(
+                                                    'A transfer failed and needs attention.',
+                                                    'یک انتقال ناموفق بود و نیاز به بررسی دارد.',
+                                                )
+                                              : t(
+                                                    'A transfer will be retried automatically.',
+                                                    'تلاش مجدد برای انتقال به‌صورت خودکار انجام می‌شود.',
+                                                ),
+                                        tag: 'roxifile-transfer-' + key,
+                                    },
+                                );
+                                notification.onclick = () => {
+                                    window.focus();
+                                    notification.close();
+                                };
+                            } catch {
+                                /* in-app notices remain available if the browser rejects an OS notification */
+                            }
+                        }
+                    }
                     const cacheById = new Map(old.snapshot.downloads.map((d) => [d.object_id, d]));
                     for (const d of next.downloads) {
                         const before = cacheById.get(d.object_id);
@@ -384,6 +531,12 @@ export default memo(function TransferManager({
                 }
                 previous.current = { snapshot: next, time: now, rates: sample };
                 setRates(sample);
+                if (historyOwner.current !== next.owner) {
+                    historyOwner.current = next.owner;
+                    setHistory({ data: [], next_cursor: null });
+                    setHistoryLoaded(false);
+                    setHistoryError('');
+                }
                 setSnapshot(next);
                 setStale(false);
                 failures = 0;
@@ -432,7 +585,7 @@ export default memo(function TransferManager({
         };
     }, [expanded, revision]);
 
-    function add(selected: File[]) {
+    function add(selected: DroppedFile[]) {
         if (!snapshot || stale || trash || !snapshot.connections.includes(connection)) {
             setError(t('Select an available storage connection first.', 'ابتدا اتصال ذخیره‌سازی را انتخاب کنید.'));
             return;
@@ -443,10 +596,9 @@ export default memo(function TransferManager({
         }
         const additions: QueueItem[] = [];
         const batch = crypto.randomUUID();
-        for (const file of selected) {
+        for (const { file, folders } of selected) {
             const key = crypto.randomUUID();
-            const parts = file.webkitRelativePath ? file.webkitRelativePath.split('/').slice(0, -1) : [];
-            if (parts.length > 32 || parts.some((p) => !p || p === '.' || p === '..')) {
+            if (folders.length > 32 || folders.some((p) => !p || p === '.' || p === '..')) {
                 setError('Invalid folder path');
                 continue;
             }
@@ -457,7 +609,7 @@ export default memo(function TransferManager({
                 name: file.name,
                 size: blobSize(file).toString(),
                 directory: target,
-                folders: parts,
+                folders,
                 connection,
                 fingerprint: null,
                 path: null,
@@ -468,13 +620,33 @@ export default memo(function TransferManager({
         setExpanded(true);
     }
     function select(event: ChangeEvent<HTMLInputElement>) {
-        add(Array.from(event.target.files ?? []));
+        add(
+            Array.from(event.target.files ?? []).map((file) => {
+                const path = (file.webkitRelativePath ?? '').split('/').filter(Boolean);
+                return { file, folders: path.length ? path.slice(0, -1) : [] };
+            }),
+        );
         event.target.value = '';
     }
-    function drop(event: DragEvent) {
+    async function drop(event: DragEvent) {
         if (!event.dataTransfer.types.includes('Files')) return;
         event.preventDefault();
-        add(Array.from(event.dataTransfer.files));
+        event.stopPropagation();
+        const dropOwner = owner.current;
+        try {
+            const selected = await readDroppedFiles(
+                Array.from(event.dataTransfer.items).filter((item) => item.kind === 'file') as DropItem[],
+            );
+            if (!dropOwner || owner.current !== dropOwner) {
+                setError(
+                    t('Account changed before dropped files were queued.', 'پیش از افزودن فایل‌ها، حساب تغییر کرد.'),
+                );
+                return;
+            }
+            add(selected);
+        } catch (e) {
+            setError(e instanceof Error ? e.message : 'Could not read dropped files');
+        }
     }
     async function resolveFolder(item: QueueItem, scope: string, signal: AbortSignal): Promise<string | null> {
         let parent = item.directory;
@@ -507,7 +679,8 @@ export default memo(function TransferManager({
         });
         running.current = { key: item.key, controller, done };
         let path = item.path,
-            creating = false;
+            creating = false,
+            ingressStarted = false;
         setActive({ key: item.key, path, phase: 'fingerprint' });
         try {
             await withTransferLock(scope + ':queue', signal, async () => {
@@ -530,6 +703,7 @@ export default memo(function TransferManager({
                     change(item.key, { path, state: 'queued', error: undefined });
                 }
                 setActive({ key: item.key, path, phase: 'ingress' });
+                ingressStarted = true;
                 await withTransferLock(scope + ':' + path, signal, () =>
                     uploadBytes(
                         path!,
@@ -563,6 +737,7 @@ export default memo(function TransferManager({
                               ? 'paused'
                               : 'failed',
                     error: signal.aborted && !creating ? undefined : message(e, locale),
+                    retryable: ingressStarted && retryableUploadFailure(e),
                 });
             }
         } finally {
@@ -691,7 +866,7 @@ export default memo(function TransferManager({
     }
     const uploads = snapshot?.uploads ?? [];
     const downloads = snapshot?.downloads ?? [];
-    const grouped = [
+    const grouped: { name: string; match: (upload: Upload) => boolean; failed?: boolean }[] = [
         {
             name: t('Active / verification', 'فعال / اعتبارسنجی'),
             match: (u: Upload) =>
@@ -708,6 +883,7 @@ export default memo(function TransferManager({
         {
             name: t('Failed / expired', 'ناموفق / منقضی'),
             match: (u: Upload) => u.state === 'failed' || (u.expired && !terminal.has(u.state)),
+            failed: true,
         },
         { name: t('Cancelled', 'لغو شده'), match: (u: Upload) => u.state === 'cancelled' },
     ];
@@ -754,18 +930,34 @@ export default memo(function TransferManager({
             </div>
             {expanded && (
                 <div className="max-h-[70vh] space-y-4 overflow-auto border-t border-zinc-200 p-3 dark:border-zinc-700">
+                    {notificationsSupported && snapshot?.owner && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-zinc-200 p-2 text-sm dark:border-zinc-700">
+                            <span>
+                                {browserNotifications
+                                    ? t('Browser notifications enabled', 'اعلان‌های مرورگر فعال است')
+                                    : t('Browser notifications are off', 'اعلان‌های مرورگر خاموش است')}
+                            </span>
+                            <button className={button} onClick={() => void toggleBrowserNotifications()}>
+                                {browserNotifications
+                                    ? t('Disable browser notifications', 'غیرفعال‌کردن اعلان‌های مرورگر')
+                                    : notificationPermission === 'denied'
+                                      ? t('Blocked by browser settings', 'مسدود در تنظیمات مرورگر')
+                                      : t('Enable browser notifications', 'فعال‌کردن اعلان‌های مرورگر')}
+                            </button>
+                        </div>
+                    )}
                     {stale && (
                         <p role="status" className="text-sm text-amber-700 dark:text-amber-300">
                             {t('Status stale; reconnecting.', 'وضعیت قدیمی است؛ در حال اتصال مجدد.')}
                         </p>
                     )}
                     {error && (
-                        <p role="alert" className="break-words text-sm text-red-600">
+                        <p role="alert" className="break-words text-sm text-red-600 dark:text-red-400">
                             {error}
                         </p>
                     )}
                     {notices.length > 0 && (
-                        <section className="space-y-1 rounded border p-2 text-sm">
+                        <section className="space-y-1 rounded border border-zinc-200 p-2 text-sm dark:border-zinc-700">
                             <div className="flex items-center justify-between gap-2">
                                 <h3 className="font-semibold">{t('Transfer notifications', 'اعلان انتقال‌ها')}</h3>
                                 <button className={button} onClick={() => setNotices([])}>
@@ -784,7 +976,7 @@ export default memo(function TransferManager({
                             <label className="block text-sm">
                                 {t('Storage connection', 'اتصال ذخیره‌سازی')}
                                 <select
-                                    className="mt-1 block w-full rounded border p-2"
+                                    className="mt-1 block w-full rounded border border-zinc-300 bg-transparent p-2 text-zinc-900 dark:border-zinc-700 dark:text-zinc-100"
                                     value={connection}
                                     onChange={(e) => setConnection(e.target.value)}
                                 >
@@ -820,7 +1012,7 @@ export default memo(function TransferManager({
                                 />
                             )}
                             <label className="block text-sm">
-                                {t('Choose files or drop here', 'انتخاب یا رها کردن فایل‌ها')}
+                                {t('Choose files or drop files and folders here', 'انتخاب یا رها کردن فایل‌ها و پوشه‌ها')}
                                 <input
                                     type="file"
                                     multiple
@@ -840,10 +1032,10 @@ export default memo(function TransferManager({
                                     className="block w-full text-sm"
                                 />
                             </label>
-                            <p className="text-xs text-zinc-500">
+                            <p className="text-xs text-zinc-500 dark:text-zinc-400">
                                 {t(
-                                    'Pausing ingress does not stop Telegram forwarding. After reload, reselect the exact file.',
-                                    'توقف آپلود مرورگر، ارسال تلگرام را متوقف نمی‌کند. پس از بارگذاری مجدد همان فایل را انتخاب کنید.',
+                                    'Dropped folders preserve paths for files inside them, up to 100 files, 1,000 entries and 32 levels. Empty folders are skipped; folders create only when their first file uploads. Pausing ingress does not stop Telegram forwarding. After reload, reselect the exact file.',
+                                    'مسیر فایل‌های داخل پوشه‌های رهاشده تا ۱۰۰ فایل، ۱۰۰۰ مورد و ۳۲ سطح حفظ می‌شود. پوشه‌های خالی نادیده گرفته می‌شوند و پوشه هنگام بارگذاری نخستین فایل ساخته می‌شود. توقف آپلود مرورگر، ارسال تلگرام را متوقف نمی‌کند. پس از بارگذاری مجدد همان فایل را انتخاب کنید.',
                                 )}
                             </p>
                         </section>
@@ -852,7 +1044,10 @@ export default memo(function TransferManager({
                         <section className="space-y-2">
                             <h3 className="font-semibold">{t('Browser queue', 'صف مرورگر')}</h3>
                             {queue.map((q) => (
-                                <div key={q.key} className="space-y-2 rounded border p-2">
+                                <div
+                                    key={q.key}
+                                    className="space-y-2 rounded border border-zinc-200 p-2 dark:border-zinc-700"
+                                >
                                     <p className="break-all text-sm font-medium">
                                         {q.name} · {count(q.size)}
                                     </p>
@@ -873,7 +1068,32 @@ export default memo(function TransferManager({
                                         </button>
                                     ) : (
                                         <>
+                                            {q.state === 'failed' &&
+                                                q.retryable &&
+                                                q.path !== null &&
+                                                uploads.some(
+                                                    (u) =>
+                                                        '/tus/' + u.id === q.path &&
+                                                        !terminal.has(u.state) &&
+                                                        !u.terminated &&
+                                                        !u.expired,
+                                                ) &&
+                                                files.current.has(q.key) && (
+                                                    <button
+                                                        className={button}
+                                                        onClick={() =>
+                                                            change(q.key, {
+                                                                state: 'queued',
+                                                                error: undefined,
+                                                                retryable: false,
+                                                            })
+                                                        }
+                                                    >
+                                                        {t('Retry upload', 'تلاش مجدد آپلود')}
+                                                    </button>
+                                                )}
                                             {q.state !== 'review' &&
+                                                q.state !== 'failed' &&
                                                 files.current.has(q.key) &&
                                                 q.state !== 'queued' && (
                                                     <button
@@ -883,16 +1103,18 @@ export default memo(function TransferManager({
                                                         {t('Resume', 'ادامه')}
                                                     </button>
                                                 )}
-                                            {q.state !== 'review' && (
-                                                <label className="block text-xs">
-                                                    {t('Reselect exact source', 'انتخاب همان فایل')}
-                                                    <input
-                                                        type="file"
-                                                        onChange={(e) => reselect(q, e.target.files?.[0])}
-                                                        className="block w-full"
-                                                    />
-                                                </label>
-                                            )}
+                                            {q.state !== 'review' &&
+                                                (q.state !== 'failed' ||
+                                                    q.error === 'Selected file does not match the original source') && (
+                                                    <label className="block text-xs">
+                                                        {t('Reselect exact source', 'انتخاب همان فایل')}
+                                                        <input
+                                                            type="file"
+                                                            onChange={(e) => reselect(q, e.target.files?.[0])}
+                                                            className="block w-full"
+                                                        />
+                                                    </label>
+                                                )}
                                             {q.state === 'queued' && (
                                                 <button
                                                     className={button}
@@ -941,7 +1163,15 @@ export default memo(function TransferManager({
                         return (
                             items.length > 0 && (
                                 <section key={group.name} className="space-y-2">
-                                    <h3 className="font-semibold">{group.name}</h3>
+                                    <h3
+                                        className={
+                                            group.failed
+                                                ? 'font-semibold text-red-700 dark:text-red-300'
+                                                : 'font-semibold'
+                                        }
+                                    >
+                                        {group.name}
+                                    </h3>
                                     {items.map((u) => {
                                         const done = u.state === 'completed' && u.verified;
                                         const rate = rates[u.id];
@@ -963,15 +1193,29 @@ export default memo(function TransferManager({
                                                 ? (backlog + rate.telegram - 1n) / rate.telegram
                                                 : null;
                                         return (
-                                            <article key={u.id} className="space-y-2 rounded border p-2">
+                                            <article
+                                                key={u.id}
+                                                className="space-y-2 rounded border border-zinc-200 p-2 dark:border-zinc-700"
+                                            >
                                                 <p className="break-all text-sm font-medium">
                                                     {u.name} · {progress(u.confirmed_bytes, u.total_bytes, done)}%
                                                 </p>
-                                                <p className="text-xs">
+                                                <p
+                                                    className={
+                                                        u.state === 'failed'
+                                                            ? 'text-xs font-medium text-red-700 dark:text-red-300'
+                                                            : 'text-xs'
+                                                    }
+                                                >
                                                     {stateLabel(
                                                         u.expired && !terminal.has(u.state) ? 'expired' : u.state,
                                                         locale,
                                                     )}
+                                                    {u.state === 'cancelled'
+                                                        ? ' · ' +
+                                                          t('Telegram already confirmed ', 'تلگرام قبلاً تأیید کرده: ') +
+                                                          count(u.confirmed_bytes)
+                                                        : ''}
                                                     {u.retry_seconds !== null && u.state === 'retry_waiting'
                                                         ? ' · ' + u.retry_seconds + 's'
                                                         : ''}
@@ -994,6 +1238,18 @@ export default memo(function TransferManager({
                                                     {t('Backlog', 'بافر')}: {bytes(backlog)} ·{' '}
                                                     {t('Configured concurrency', 'همزمانی تنظیم‌شده')}:{' '}
                                                     {u.configured_concurrency}
+                                                    {u.active_part_claims > 0 && (
+                                                        <span
+                                                            title={t(
+                                                                'Unacknowledged claims under the current unexpired transfer lease; may remain visible until the lease expires after worker interruption.',
+                                                                'ادعاهای تأییدنشده در اجاره فعال انتقال؛ پس از قطع کارگر ممکن است تا پایان اجاره باقی بماند.',
+                                                            )}
+                                                        >
+                                                            {' · '}
+                                                            {t('Active part claims', 'ادعاهای فعال بخش')}:{' '}
+                                                            {u.active_part_claims}
+                                                        </span>
+                                                    )}
                                                     {ingressEta !== null
                                                         ? ' · ' +
                                                           t('Ingress ETA', 'زمان تقریبی آپلود') +
@@ -1009,6 +1265,35 @@ export default memo(function TransferManager({
                                                           's'
                                                         : ''}
                                                 </p>
+                                                <details className="rounded border border-zinc-200 p-2 text-xs dark:border-zinc-700">
+                                                    <summary className="cursor-pointer font-medium">
+                                                        {t('Transfer details', 'جزئیات انتقال')}
+                                                    </summary>
+                                                    <dl className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1">
+                                                        <dt>{t('Transfer ID', 'شناسه انتقال')}</dt>
+                                                        <dd className="break-all" dir="ltr">
+                                                            {u.id}
+                                                        </dd>
+                                                        <dt>{t('Browser client ID', 'شناسه مرورگر')}</dt>
+                                                        <dd className="break-all" dir="ltr">
+                                                            {u.client_id ?? t('Unavailable', 'در دسترس نیست')}
+                                                        </dd>
+                                                        <dt>{t('Source fingerprint', 'اثر انگشت منبع')}</dt>
+                                                        <dd className="break-all" dir="ltr">
+                                                            {u.fingerprint ?? t('Unavailable', 'در دسترس نیست')}
+                                                        </dd>
+                                                        <dt>{t('Destination directory ID', 'شناسه پوشه مقصد')}</dt>
+                                                        <dd className="break-all" dir="ltr">
+                                                            {u.directory ?? t('Root folder', 'پوشه اصلی')}
+                                                        </dd>
+                                                        {u.retry_class && (
+                                                            <>
+                                                                <dt>{t('Retry class', 'نوع تلاش مجدد')}</dt>
+                                                                <dd>{u.retry_class}</dd>
+                                                            </>
+                                                        )}
+                                                    </dl>
+                                                </details>
                                                 {!terminal.has(u.state) && !u.terminated && !u.expired && (
                                                     <div className="flex flex-wrap gap-2">
                                                         {u.fingerprint &&
@@ -1042,11 +1327,64 @@ export default memo(function TransferManager({
                             )
                         );
                     })}
+                    <details
+                        className="rounded-lg border border-zinc-200 p-3 dark:border-zinc-700"
+                        onToggle={(event) => {
+                            if (event.currentTarget.open && !historyLoaded && !historyLoading) void loadHistory();
+                        }}
+                    >
+                        <summary className="cursor-pointer font-semibold">
+                            {t('Completed transfer history', 'تاریخچه انتقال‌های تکمیل‌شده')}
+                        </summary>
+                        <div className="mt-2 space-y-2">
+                            {historyError && (
+                                <p role="alert" className="text-sm text-red-600 dark:text-red-400">
+                                    {historyError}
+                                </p>
+                            )}
+                            {historyLoading && <p role="status">{t('Loading history…', 'در حال بارگذاری تاریخچه…')}</p>}
+                            {historyLoaded && history.data.length === 0 && (
+                                <p className="text-sm">
+                                    {t('No verified transfers yet.', 'هنوز انتقال تأییدشده‌ای نیست.')}
+                                </p>
+                            )}
+                            {history.data.map((entry) => {
+                                const completedAt = formatUnixTime(entry.completed_at_unix, locale);
+                                return (
+                                    <article
+                                        key={entry.transfer_id}
+                                        className="space-y-1 rounded border border-zinc-200 p-2 text-sm dark:border-zinc-700"
+                                    >
+                                        <p className="break-all font-medium">{entry.name}</p>
+                                        <p className="text-xs">
+                                            {count(entry.size_bytes)} · {t('Completed', 'تکمیل‌شده')}:{' '}
+                                            {completedAt ?? t('Unavailable', 'در دسترس نیست')}
+                                        </p>
+                                        <p className="break-all text-xs" dir="ltr">
+                                            {entry.transfer_id}
+                                        </p>
+                                    </article>
+                                );
+                            })}
+                            {history.next_cursor && (
+                                <button
+                                    className={button}
+                                    disabled={historyLoading}
+                                    onClick={() => void loadHistory(history.next_cursor ?? undefined)}
+                                >
+                                    {t('Load older completions', 'بارگذاری تکمیل‌های قدیمی‌تر')}
+                                </button>
+                            )}
+                        </div>
+                    </details>
                     {downloads.length > 0 && (
                         <section className="space-y-2">
                             <h3 className="font-semibold">{t('Shared download cache', 'کش مشترک دانلود')}</h3>
                             {downloads.map((d) => (
-                                <article key={d.object_id} className="space-y-2 rounded border p-2">
+                                <article
+                                    key={d.object_id}
+                                    className="space-y-2 rounded border border-zinc-200 p-2 dark:border-zinc-700"
+                                >
                                     <p className="break-all text-sm">
                                         {d.name} · {t('Storage object', 'آبجکت ذخیره‌سازی')} #{d.object_id}
                                     </p>
@@ -1077,6 +1415,7 @@ export default memo(function TransferManager({
                                                 <a
                                                     className={button}
                                                     href={'/files/' + d.file_id + '/download?object=' + d.object_id}
+                                                    download={d.name}
                                                 >
                                                     {t('Start browser download', 'شروع دانلود مرورگر')}
                                                 </a>
@@ -1134,7 +1473,7 @@ export default memo(function TransferManager({
                                     )}
                                 </article>
                             ))}
-                            <p className="text-xs text-zinc-500">
+                            <p className="text-xs text-zinc-500 dark:text-zinc-400">
                                 {t(
                                     'Ready means cached, not saved by your browser.',
                                     'آماده یعنی کش شده، نه اینکه مرورگر فایل را ذخیره کرده باشد.',
@@ -1148,7 +1487,10 @@ export default memo(function TransferManager({
                                 {t('Cache retries awaiting removal', 'تلاش مجدد کش پس از حذف')}
                             </h3>
                             {retryCache.map((d) => (
-                                <div key={d.object_id} className="rounded border p-2 text-sm">
+                                <div
+                                    key={d.object_id}
+                                    className="rounded border border-zinc-200 p-2 text-sm dark:border-zinc-700"
+                                >
                                     <p>{d.name}</p>
                                     <button
                                         className={button}
@@ -1178,7 +1520,9 @@ export default memo(function TransferManager({
                         </p>
                     )}
                     {!uploads.length && !downloads.length && !queue.length && (
-                        <p className="text-sm text-zinc-500">{t('No transfers', 'انتقالی وجود ندارد')}</p>
+                        <p className="text-sm text-zinc-500 dark:text-zinc-400">
+                            {t('No transfers', 'انتقالی وجود ندارد')}
+                        </p>
                     )}
                 </div>
             )}

@@ -271,6 +271,194 @@ async fn completed_ingress_survives_expiration_and_empty_patch(app: Application)
 }
 
 #[laravel::test(app = isolated_tus_app)]
+async fn concurrent_tus_patches_at_one_offset_commit_only_one_body(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let owner = i64::try_from(user.id).unwrap();
+    let created = app
+        .post("/tus")
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .header("upload-length", "4")
+        .await;
+    created.assert_created();
+    let location = created.header("location").unwrap().to_owned();
+    let public_id = location.rsplit('/').next().unwrap();
+
+    let request = |body: &'static [u8]| {
+        app.patch(&location)
+            .acting_as(&user)
+            .header("tus-resumable", "1.0.0")
+            .header("upload-offset", "0")
+            .header("content-type", "application/offset+octet-stream")
+            .body(body.to_vec())
+    };
+    let (first, second) = tokio::join!(request(b"AAAA"), request(b"BBBB"));
+    let first_status = first.status().as_u16();
+    let second_status = second.status().as_u16();
+    assert!(
+        (first_status == 204 && second_status == 409) || (first_status == 409 && second_status == 204),
+        "exactly one same-offset PATCH must commit, got {first_status} and {second_status}"
+    );
+    let conflict = if first_status == 409 { first } else { second };
+    let observed_conflict_offset = conflict
+        .header("upload-offset")
+        .expect("conflict includes the offset observed while handling the request")
+        .parse::<u64>()
+        .expect("TUS offset is decimal");
+    assert!(observed_conflict_offset <= 4);
+
+    let info = durable::tus_info(owner, public_id).await?;
+    assert_eq!(info.offset.get(), 4);
+    let id = info.id.get();
+    let spool_key = db::query!("SELECT spool_key FROM upload_transfers WHERE id={id}")
+        .scalar::<String>()
+        .await?
+        .expect("upload retains its private spool key");
+    let spool_path = &app.config().section::<SpoolStorage>().path;
+    let bytes = std::fs::read(std::path::Path::new(spool_path).join(format!("{spool_key}.data")))?;
+    assert!(
+        bytes == b"AAAA" || bytes == b"BBBB",
+        "only a single request body may reach the spool"
+    );
+
+    let head = app
+        .request(Method::HEAD, &location)
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .await;
+    assert_eq!(head.header("upload-offset"), Some("4"));
+    Ok(())
+}
+
+#[laravel::test(app = isolated_tus_app)]
+async fn tus_source_digests_follow_part_boundaries_across_arbitrary_patches(app: Application) -> laravel::Result<()> {
+    const PART: usize = 524_288;
+    let user = User::factory().create().await?;
+    let owner = i64::try_from(user.id).unwrap();
+    let total = PART + 17;
+    let body = (0..total).map(|index| (index % 239) as u8).collect::<Vec<_>>();
+    let created = app
+        .post("/tus")
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .header("upload-length", total.to_string())
+        .await;
+    created.assert_created();
+    let location = created.header("location").unwrap().to_owned();
+    let public_id = location.rsplit('/').next().unwrap();
+    let id = durable::tus_info(owner, public_id).await?.id.get();
+    assert_eq!(
+        db::query!("SELECT ingress_integrity FROM upload_transfers WHERE id={id}")
+            .scalar::<String>()
+            .await?
+            .as_deref(),
+        Some("verified")
+    );
+
+    let patch = |offset: usize, bytes: Vec<u8>| {
+        app.patch(&location)
+            .acting_as(&user)
+            .header("tus-resumable", "1.0.0")
+            .header("upload-offset", offset.to_string())
+            .header("content-type", "application/offset+octet-stream")
+            .body(bytes)
+    };
+    let first = patch(0, body[..123].to_vec()).await;
+    first.assert_no_content();
+    assert_eq!(
+        db::query!("SELECT count(*) FROM upload_source_part_digests WHERE transfer_id={id}")
+            .scalar::<i64>()
+            .await?,
+        Some(0)
+    );
+
+    let middle_end = PART + 7;
+    let middle = patch(123, body[123..middle_end].to_vec()).await;
+    middle.assert_no_content();
+    let rows = db::query!("SELECT part_index,start_byte,end_byte,digest FROM upload_source_part_digests WHERE transfer_id={id} ORDER BY part_index")
+        .select().await?;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].try_get::<i64>("part_index")?, 0);
+    assert_eq!(rows[0].try_get::<i64>("start_byte")?, 0);
+    assert_eq!(rows[0].try_get::<i64>("end_byte")?, PART as i64);
+    assert_eq!(
+        rows[0].try_get::<Vec<u8>>("digest")?,
+        sha2::Sha256::digest(&body[..PART]).as_slice()
+    );
+
+    let final_patch = patch(middle_end, body[middle_end..].to_vec()).await;
+    final_patch.assert_no_content();
+    let rows = db::query!("SELECT part_index,start_byte,end_byte,digest FROM upload_source_part_digests WHERE transfer_id={id} ORDER BY part_index")
+        .select().await?;
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[1].try_get::<i64>("part_index")?, 1);
+    assert_eq!(rows[1].try_get::<i64>("start_byte")?, PART as i64);
+    assert_eq!(rows[1].try_get::<i64>("end_byte")?, total as i64);
+    assert_eq!(
+        rows[1].try_get::<Vec<u8>>("digest")?,
+        sha2::Sha256::digest(&body[PART..]).as_slice()
+    );
+    Ok(())
+}
+
+#[laravel::test(app = isolated_tus_app)]
+async fn failed_source_digest_checkpoint_keeps_offset_and_reconciles_tail(app: Application) -> laravel::Result<()> {
+    const PART: usize = 524_288;
+    let user = User::factory().create().await?;
+    let owner = i64::try_from(user.id).unwrap();
+    let created = app
+        .post("/tus")
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .header("upload-length", PART.to_string())
+        .await;
+    created.assert_created();
+    let location = created.header("location").unwrap().to_owned();
+    let public_id = location.rsplit('/').next().unwrap();
+    let info = durable::tus_info(owner, public_id).await?;
+    let id = info.id.get();
+    let sentinel = [0_u8; 32].to_vec();
+    let part_size = PART as i64;
+    db::query!("INSERT INTO upload_source_part_digests (transfer_id,part_index,start_byte,end_byte,digest) VALUES ({id},0,0,{part_size},{sentinel})")
+        .insert().await?;
+
+    let body = vec![23_u8; PART];
+    let failed = app
+        .patch(&location)
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .header("upload-offset", "0")
+        .header("content-type", "application/offset+octet-stream")
+        .body(body.clone())
+        .await;
+    assert_eq!(failed.status().as_u16(), 500);
+    assert_eq!(durable::tus_info(owner, public_id).await?.offset.get(), 0);
+
+    db::query!("DELETE FROM upload_source_part_digests WHERE transfer_id={id}")
+        .delete()
+        .await?;
+    let retry = app
+        .patch(&location)
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .header("upload-offset", "0")
+        .header("content-type", "application/offset+octet-stream")
+        .body(body.clone())
+        .await;
+    retry.assert_no_content();
+    assert_eq!(durable::tus_info(owner, public_id).await?.offset.get(), PART as u64);
+
+    let key = db::query!("SELECT spool_key::text FROM upload_transfers WHERE id={id}")
+        .scalar::<String>()
+        .await?
+        .expect("spool key exists");
+    let spool_path = &app.config().section::<SpoolStorage>().path;
+    let stored = std::fs::read(std::path::Path::new(spool_path).join(format!("{key}.data")))?;
+    assert_eq!(stored, body);
+    Ok(())
+}
+
+#[laravel::test(app = isolated_tus_app)]
 async fn malformed_checksum_and_encoded_body_are_rejected_without_progress(app: Application) -> laravel::Result<()> {
     let user = User::factory().create().await?;
     let owner = i64::try_from(user.id).unwrap();

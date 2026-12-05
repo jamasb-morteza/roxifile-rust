@@ -19,6 +19,7 @@ type Properties = {
     connection_state: string;
     encryption_status: string;
     trashed: boolean;
+    tags: string[];
     custom_metadata: Record<string, string>;
     metadata_revision: string;
 };

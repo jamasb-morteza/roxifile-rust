@@ -16,9 +16,15 @@ let upload = null,
     creations = 0,
     heads = 0,
     patches = [],
+    etaPoll = 0,
+    retryPoll = 0,
+    manualRetryFailures = 0,
     blocked = true,
     dropped = false,
-    verified = false;
+    verified = false,
+    notificationProbeState = 'transferring',
+    retryNotificationProbeState = 'transferring',
+    disabledNotificationProbeState = 'transferring';
 let failure;
 const send = (res, status, data, headers = {}) => {
     res.writeHead(status, { 'Content-Type': 'application/json', ...headers });
@@ -40,6 +46,31 @@ const server = createServer(async (req, res) => {
                     'application/octet-stream',
             });
             res.end(await readFile(file));
+            return;
+        }
+        if (path === '/transfers/history') {
+            const cursor = new URL(req.url, 'http://127.0.0.1').searchParams.get('before');
+            send(res, 200, {
+                data: [
+                    {
+                        transfer_id: cursor
+                            ? '62345678-1234-4321-8765-123456789abc'
+                            : '72345678-1234-4321-8765-123456789abc',
+                        name: cursor ? 'archive-oldest.bin' : 'archive-older.bin',
+                        size_bytes: '8',
+                        completed_at_unix: '1760000000',
+                    },
+                ],
+                next_cursor: cursor ? null : '100',
+            });
+            return;
+        }
+        if (path === '/directories' && req.method === 'POST') {
+            assert.equal(req.headers['x-csrf-token'], 'fixture-token');
+            const chunks = [];
+            for await (const chunk of req) chunks.push(chunk);
+            assert.deepEqual(JSON.parse(Buffer.concat(chunks).toString()), { name: 'album', parent_id: null });
+            send(res, 200, { id: '77' });
             return;
         }
         if (path === '/files') {
@@ -64,30 +95,178 @@ const server = createServer(async (req, res) => {
             return;
         }
         if (path === '/transfers/status') {
+            const etaSample = etaPoll++;
             send(res, 200, {
                 owner: '9007199254740993',
                 connections: ['42'],
-                uploads: upload
-                    ? [
-                          {
-                              id,
-                              name: 'fixture.bin',
-                              fingerprint: upload.meta['roxifile-fingerprint'],
-                              client_id: upload.meta['roxifile-client-id'],
-                              state: verified ? 'completed' : upload.offset === size ? 'verifying' : 'transferring',
-                              total_bytes: String(size),
-                              ingress_bytes: String(upload.offset),
-                              confirmed_bytes: String(upload.offset),
-                              verified,
-                              terminated: false,
-                              expired: false,
-                              configured_concurrency: 4,
-                              retry_seconds: null,
-                              retry_class: null,
-                              directory: null,
-                          },
-                      ]
-                    : [],
+                uploads: [
+                    ...(upload
+                        ? [
+                              {
+                                  id,
+                                  name: 'fixture.bin',
+                                  fingerprint: upload.meta['roxifile-fingerprint'],
+                                  client_id: upload.meta['roxifile-client-id'],
+                                  state: verified ? 'completed' : upload.offset === size ? 'verifying' : 'transferring',
+                                  total_bytes: String(size),
+                                  ingress_bytes: String(upload.offset),
+                                  confirmed_bytes: String(upload.offset),
+                                  verified,
+                                  terminated: false,
+                                  expired: false,
+                                  configured_concurrency: 4,
+                                  active_part_claims: 2,
+                                  retry_seconds: null,
+                                  retry_class: null,
+                                  directory: null,
+                              },
+                          ]
+                        : []),
+                    {
+                        id: '22345678-1234-4321-8765-123456789abc',
+                        name: 'failed.bin',
+                        fingerprint: null,
+                        client_id: null,
+                        state: 'failed',
+                        total_bytes: '10',
+                        ingress_bytes: '4',
+                        confirmed_bytes: '0',
+                        verified: false,
+                        terminated: false,
+                        expired: false,
+                        configured_concurrency: 4,
+                        active_part_claims: 0,
+                        retry_seconds: null,
+                        retry_class: null,
+                        directory: null,
+                    },
+                    {
+                        id: '32345678-1234-4321-8765-123456789abc',
+                        name: 'cancelled.bin',
+                        fingerprint: null,
+                        client_id: null,
+                        state: 'cancelled',
+                        total_bytes: '10',
+                        ingress_bytes: '8',
+                        confirmed_bytes: '6',
+                        verified: false,
+                        terminated: true,
+                        expired: false,
+                        configured_concurrency: 4,
+                        active_part_claims: 0,
+                        retry_seconds: null,
+                        retry_class: null,
+                        directory: null,
+                    },
+                    {
+                        id: '42345678-1234-4321-8765-123456789abc',
+                        name: 'ingress-eta.bin',
+                        fingerprint: null,
+                        client_id: null,
+                        state: 'transferring',
+                        total_bytes: '1000000',
+                        ingress_bytes: String((etaSample + 1) * 1000),
+                        confirmed_bytes: '0',
+                        verified: false,
+                        terminated: false,
+                        expired: false,
+                        configured_concurrency: 4,
+                        active_part_claims: 0,
+                        retry_seconds: null,
+                        retry_class: null,
+                        directory: null,
+                    },
+                    {
+                        id: '52345678-1234-4321-8765-123456789abc',
+                        name: 'forwarding-eta.bin',
+                        fingerprint: null,
+                        client_id: null,
+                        state: 'transferring',
+                        total_bytes: '1000000',
+                        ingress_bytes: '1000000',
+                        confirmed_bytes: String((etaSample + 1) * 1000),
+                        verified: false,
+                        terminated: false,
+                        expired: false,
+                        configured_concurrency: 4,
+                        active_part_claims: 0,
+                        retry_seconds: null,
+                        retry_class: null,
+                        directory: null,
+                    },
+                    {
+                        id: '62345678-1234-4321-8765-123456789abc',
+                        name: 'retry-countdown.bin',
+                        fingerprint: null,
+                        client_id: null,
+                        state: 'retry_waiting',
+                        total_bytes: '10000',
+                        ingress_bytes: '10000',
+                        confirmed_bytes: '5000',
+                        verified: false,
+                        terminated: false,
+                        expired: false,
+                        configured_concurrency: 4,
+                        active_part_claims: 0,
+                        retry_seconds: Math.max(0, 30 - retryPoll++),
+                        retry_class: 'temporary_provider',
+                        directory: null,
+                    },
+                    {
+                        id: '82345678-1234-4321-8765-123456789abc',
+                        name: 'notification-probe.bin',
+                        fingerprint: null,
+                        client_id: null,
+                        state: notificationProbeState,
+                        total_bytes: '10',
+                        ingress_bytes: '10',
+                        confirmed_bytes: '10',
+                        verified: false,
+                        terminated: false,
+                        expired: false,
+                        configured_concurrency: 4,
+                        active_part_claims: 0,
+                        retry_seconds: null,
+                        retry_class: null,
+                        directory: null,
+                    },
+                    {
+                        id: '92345678-1234-4321-8765-123456789abc',
+                        name: 'disabled-notification-probe.bin',
+                        fingerprint: null,
+                        client_id: null,
+                        state: disabledNotificationProbeState,
+                        total_bytes: '10',
+                        ingress_bytes: '10',
+                        confirmed_bytes: '10',
+                        verified: false,
+                        terminated: false,
+                        expired: false,
+                        configured_concurrency: 4,
+                        active_part_claims: 0,
+                        retry_seconds: null,
+                        retry_class: null,
+                        directory: null,
+                    },
+                    {
+                        id: 'a2345678-1234-4321-8765-123456789abc',
+                        name: 'retry-notification-probe.bin',
+                        fingerprint: null,
+                        client_id: null,
+                        state: retryNotificationProbeState,
+                        total_bytes: '10',
+                        ingress_bytes: '10',
+                        confirmed_bytes: '5',
+                        verified: false,
+                        terminated: false,
+                        expired: false,
+                        configured_concurrency: 4,
+                        active_part_claims: 0,
+                        retry_seconds: retryNotificationProbeState === 'retry_waiting' ? 5 : null,
+                        retry_class: 'temporary_provider',
+                        directory: null,
+                    },
+                ],
                 downloads: [
                     {
                         object_id: '9007199254740995',
@@ -110,6 +289,7 @@ const server = createServer(async (req, res) => {
         if (path === '/tus' && req.method === 'POST') {
             assert.equal(req.headers['x-csrf-token'], 'fixture-token');
             assert.equal(req.headers['roxifile-telegram-session'], '42');
+            assert.equal(req.headers['roxifile-directory'], '77');
             assert.equal(req.headers['upload-length'], String(size));
             creations++;
             const raw = req.headers['upload-metadata'];
@@ -151,6 +331,11 @@ const server = createServer(async (req, res) => {
             }
             if (upload.offset && blocked) {
                 tus(res, 429, { 'Retry-After': '1' });
+                return;
+            }
+            if (upload.offset && manualRetryFailures < 7) {
+                manualRetryFailures++;
+                tus(res, 503, { 'Retry-After': '0' });
                 return;
             }
             patches.push(upload.offset);
@@ -242,8 +427,8 @@ try {
         if (r.exceptionDetails) throw Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
         return r.result.value;
     }
-    async function wait(expression) {
-        for (let i = 0; i < 100; i++) {
+    async function wait(expression, attempts = 100) {
+        for (let i = 0; i < attempts; i++) {
             if (await evaluate(expression)) return;
             await sleep(100);
         }
@@ -253,12 +438,36 @@ try {
                 '\n' +
                 (await evaluate('document.body.innerText')) +
                 '\n' +
+                'Fixture server failure: ' +
+                String(failure) +
+                '\n' +
                 runtimeErrors.join('\n'),
         );
     }
 
     await cdp('Page.enable');
     await cdp('Runtime.enable');
+    await cdp('Page.addScriptToEvaluateOnNewDocument', {
+        source: `
+            window.__notifications = [];
+            window.__permissionRequests = 0;
+            class MockNotification {
+                static permission = localStorage.getItem('__mock_notification_permission') ?? 'default';
+                static async requestPermission() {
+                    window.__permissionRequests++;
+                    MockNotification.permission = 'granted';
+                    localStorage.setItem('__mock_notification_permission', 'granted');
+                    return MockNotification.permission;
+                }
+                constructor(title, options) {
+                    window.__notifications.push({ title, options });
+                }
+                close() {}
+            }
+            Object.defineProperty(window, 'Notification', { value: MockNotification, configurable: true });
+            Object.defineProperty(document, 'hidden', { configurable: true, get: () => window.__docHidden ?? false });
+        `,
+    });
     await cdp('Page.navigate', { url: base + '/files' });
     const aside = 'document.querySelector(' + JSON.stringify('aside[aria-label="Transfer manager"]') + ')';
     await wait(aside + '!==null');
@@ -279,9 +488,145 @@ try {
                 selector +
                 ';input.files=dt.files;input.dispatchEvent(new Event("change",{bubbles:true}));})()',
         );
+    const dropFile = (wrong = false) =>
+        evaluate(
+            '(()=>{const dt=new DataTransfer();const bytes=new Uint8Array(' +
+                size +
+                ');bytes[0]=' +
+                Number(wrong) +
+                ';const file=new File([bytes],"fixture.bin");dt.items.add(file);' +
+                'const fileEntry={name:file.name,isFile:true,isDirectory:false,file:done=>done(file)};' +
+                'let reads=0;const folder={name:"album",isFile:false,isDirectory:true,createReader:()=>({readEntries:done=>done(reads++===0?[fileEntry]:[])})};' +
+                'Object.defineProperty(dt,"items",{value:[{kind:"file",getAsFile:()=>null,webkitGetAsEntry:()=>folder}]});' +
+                aside +
+                '.dispatchEvent(new DragEvent("dragover",{bubbles:true,cancelable:true,dataTransfer:dt}));' +
+                aside +
+                '.dispatchEvent(new DragEvent("drop",{bubbles:true,cancelable:true,dataTransfer:dt}));})()',
+        );
     await wait('!' + aside + '.querySelector("input[type=file]").disabled');
-    await selectFile(aside + '.querySelector("input[type=file]")');
+    await dropFile();
     await wait(aside + '.innerText.includes("Retry waiting")');
+    await evaluate('window.dispatchEvent(new Event("roxifile:transfer-refresh"))');
+    await wait(aside + '.innerText.includes("Active part claims: 2")');
+    assert.equal(await evaluate('window.__permissionRequests'), 0, 'notification permission waits for user consent');
+    assert.ok(
+        await evaluate(
+            'Array.from(' +
+                aside +
+                '.querySelectorAll("button")).some(b=>b.textContent.includes("Enable browser notifications"))',
+        ),
+        await evaluate(
+            aside +
+                '.innerText + "\\nNotification: " + ("Notification" in window) + ", owner: " + (window.__permissionRequests ?? "missing")',
+        ),
+    );
+    await evaluate(
+        'Array.from(' +
+            aside +
+            '.querySelectorAll("button")).find(b=>b.textContent.includes("Enable browser notifications")).click()',
+    );
+    await wait(aside + '.innerText.includes("Browser notifications enabled")');
+    assert.equal(await evaluate('window.__permissionRequests'), 1);
+    await wait(aside + '.innerText.includes("Ingress ETA:") && ' + aside + '.innerText.includes("Forwarding ETA:")');
+    const etaText = await evaluate(aside + '.innerText');
+    assert.match(etaText, /Ingress ETA: [1-9][0-9]*s/);
+    assert.match(etaText, /Forwarding ETA: [1-9][0-9]*s/);
+    const ingressSpeed = await evaluate(
+        'Array.from(' +
+            aside +
+            '.querySelectorAll("article")).find(a=>a.innerText.includes("ingress-eta.bin")).querySelector("progress[aria-label^=Browser]").parentElement.innerText',
+    );
+    const forwardingSpeed = await evaluate(
+        'Array.from(' +
+            aside +
+            '.querySelectorAll("article")).find(a=>a.innerText.includes("forwarding-eta.bin")).querySelector("progress[aria-label^=Telegram]").parentElement.innerText',
+    );
+    assert.match(ingressSpeed, /[1-9][0-9]* B\/s/);
+    assert.match(forwardingSpeed, /[1-9][0-9]* B\/s/);
+    await wait(
+        'Array.from(' +
+            aside +
+            '.querySelectorAll("article")).some(a=>a.innerText.includes("retry-countdown.bin") && /Retry waiting · [1-9][0-9]*s/.test(a.innerText))',
+    );
+    const retrySeconds = Number(
+        await evaluate(
+            'Array.from(' +
+                aside +
+                '.querySelectorAll("article")).find(a=>a.innerText.includes("retry-countdown.bin")).innerText.match(/Retry waiting · ([0-9]+)s/)[1]',
+        ),
+    );
+    await evaluate('window.dispatchEvent(new Event("roxifile:transfer-refresh"))');
+    await wait(
+        'Array.from(' +
+            aside +
+            '.querySelectorAll("article")).find(a=>a.innerText.includes("retry-countdown.bin")).innerText.includes(' +
+            JSON.stringify('Retry waiting · ' + (retrySeconds - 1) + 's') +
+            ')',
+    );
+    await evaluate(
+        '(()=>{const a=Array.from(' +
+            aside +
+            '.querySelectorAll("article")).find(x=>x.innerText.includes("fixture.bin"));a.querySelector("details summary").click();})()',
+    );
+    await wait(aside + '.innerText.includes("Browser client ID")');
+    const transferDetails = await evaluate(
+        'Array.from(' + aside + '.querySelectorAll("article")).find(x=>x.innerText.includes("fixture.bin")).innerText',
+    );
+    assert.ok(transferDetails.includes(id));
+    assert.ok(transferDetails.includes(upload.meta['roxifile-client-id']));
+    assert.ok(transferDetails.includes(upload.meta['roxifile-fingerprint']));
+    assert.ok(transferDetails.includes('Root folder'));
+    await evaluate(
+        'Array.from(document.querySelectorAll("summary")).find(s=>s.textContent.includes("Completed transfer history")).click()',
+    );
+    await wait(aside + '.innerText.includes("archive-older.bin")');
+    await evaluate(
+        'Array.from(' +
+            aside +
+            '.querySelectorAll("button")).find(b=>b.textContent.includes("Load older completions")).click()',
+    );
+    await wait(aside + '.innerText.includes("archive-oldest.bin")');
+    assert.ok(
+        await evaluate(aside + '.innerText.includes("Active part claims: 2")'),
+        await evaluate(aside + '.innerText'),
+    );
+    assert.equal(
+        await evaluate(
+            'Array.from(' +
+                aside +
+                '.querySelectorAll("section")).some(s=>s.querySelector("h3")?.textContent==="Failed / expired" && s.innerText.includes("failed.bin"))',
+        ),
+        true,
+    );
+    assert.equal(
+        await evaluate(
+            'Array.from(' +
+                aside +
+                '.querySelectorAll("section")).some(s=>s.querySelector("h3")?.textContent==="Cancelled" && s.innerText.includes("cancelled.bin") && s.innerText.includes("Telegram already confirmed 6 B"))',
+        ),
+        true,
+    );
+    await cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] });
+    assert.equal(await evaluate('matchMedia("(prefers-color-scheme: dark)").matches'), true);
+    const darkPanel = await evaluate('getComputedStyle(' + aside + ').backgroundColor');
+    const darkCardBorder = await evaluate('getComputedStyle(' + aside + '.querySelector("article")).borderTopColor');
+    const darkFailure = await evaluate(
+        'getComputedStyle(Array.from(' +
+            aside +
+            '.querySelectorAll("section")).find(s=>s.querySelector("h3")?.textContent==="Failed / expired").querySelector("h3")).color',
+    );
+    await cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] });
+    assert.equal(await evaluate('matchMedia("(prefers-color-scheme: light)").matches'), true);
+    const lightPanel = await evaluate('getComputedStyle(' + aside + ').backgroundColor');
+    const lightCardBorder = await evaluate('getComputedStyle(' + aside + '.querySelector("article")).borderTopColor');
+    const lightFailure = await evaluate(
+        'getComputedStyle(Array.from(' +
+            aside +
+            '.querySelectorAll("section")).find(s=>s.querySelector("h3")?.textContent==="Failed / expired").querySelector("h3")).color',
+    );
+    assert.notEqual(darkPanel, lightPanel);
+    assert.notEqual(darkCardBorder, lightCardBorder);
+    assert.notEqual(darkFailure, lightFailure);
     assert.equal(creations, 1);
     assert.equal(upload.offset, 1048576);
     assert.ok(heads >= 1);
@@ -303,17 +648,66 @@ try {
     assert.equal(upload.offset, 1048576);
     blocked = false;
     await selectFile(reselect);
+    await wait('Array.from(' + aside + '.querySelectorAll("button")).some(b=>b.textContent==="Retry upload")', 400);
+    assert.equal(manualRetryFailures, 7, 'all automatic transient retries are exhausted before manual retry');
+    await evaluate(
+        'Array.from(' + aside + '.querySelectorAll("button")).find(b=>b.textContent==="Retry upload").click()',
+    );
     await wait(
         aside + '.innerText.includes("fixture.bin · 99%") && ' + aside + '.innerText.includes("Verifying destination")',
     );
     assert.equal(upload.offset, size);
     assert.equal(creations, 1);
     assert.deepEqual(patches, [0, 1048576]);
+    await evaluate('window.__docHidden=true');
     verified = true;
+    await evaluate('window.dispatchEvent(new Event("roxifile:transfer-refresh"))');
     await wait(
         aside + '.innerText.includes("fixture.bin · 100%") && ' + aside + '.innerText.includes("Verified complete")',
     );
+    await wait(aside + '.innerText.includes("fixture.bin: Verified complete")');
+    await wait('window.__notifications.length===1');
+    assert.equal(await evaluate('window.__notifications[0].title'), 'Transfer complete');
+    assert.equal(await evaluate('window.__notifications[0].options.body'), 'A transfer has been verified.');
+    await evaluate('window.dispatchEvent(new Event("roxifile:transfer-refresh"))');
+    await sleep(250);
+    assert.equal(await evaluate('window.__notifications.length'), 1, 'the same terminal transition is deduplicated');
+    notificationProbeState = 'failed';
+    await evaluate('window.dispatchEvent(new Event("roxifile:transfer-refresh"))');
+    await wait('window.__notifications.length===2');
+    assert.equal(await evaluate('window.__notifications[1].title'), 'Transfer failed');
+    await wait(aside + '.innerText.includes("notification-probe.bin: Failed")');
+    await evaluate('window.dispatchEvent(new Event("roxifile:transfer-refresh"))');
+    await sleep(250);
+    assert.equal(await evaluate('window.__notifications.length'), 2, 'the failure transition is also deduplicated');
+    retryNotificationProbeState = 'retry_waiting';
+    await evaluate('window.dispatchEvent(new Event("roxifile:transfer-refresh"))');
+    await wait('window.__notifications.length===3');
+    assert.equal(await evaluate('window.__notifications[2].title'), 'Transfer retrying');
+    assert.equal(await evaluate('window.__notifications[2].options.body'), 'A transfer will be retried automatically.');
+    await wait(aside + '.innerText.includes("retry-notification-probe.bin: Retry waiting")');
+    await evaluate('window.dispatchEvent(new Event("roxifile:transfer-refresh"))');
+    await sleep(250);
+    assert.equal(await evaluate('window.__notifications.length'), 3, 'retry transition is deduplicated');
+    await evaluate(
+        'Array.from(' +
+            aside +
+            '.querySelectorAll("button")).find(b=>b.textContent.includes("Disable browser notifications")).click()',
+    );
+    await evaluate('window.__docHidden=false');
+    disabledNotificationProbeState = 'failed';
+    await evaluate('window.dispatchEvent(new Event("roxifile:transfer-refresh"))');
+    await wait(aside + '.innerText.includes("disabled-notification-probe.bin: Failed")');
+    assert.equal(
+        await evaluate('window.__notifications.length'),
+        3,
+        'disabled native notices leave in-app notices active',
+    );
     assert.ok(await evaluate(aside + '.innerText.includes("Cache verified; ready to download")'));
+    assert.equal(
+        await evaluate(aside + '.querySelector("a[href=\\\"/files/7/download?object=9007199254740995\\\"]")?.download'),
+        'cached.bin',
+    );
     await cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
     await evaluate(
         'localStorage.setItem("roxifile.locale","fa");window.dispatchEvent(new Event("roxifile:locale-change"))',
@@ -323,7 +717,7 @@ try {
     assert.equal(failure, undefined);
     assert.deepEqual(runtimeErrors, []);
     console.log(
-        'PASS: Chromium TUS interrupted committed PATCH, pause, reload/reselection, wrong-source rejection, verified completion, cache distinction, RTL/mobile.',
+        'PASS: Chromium TUS transfer details and paginated history, independent speeds and ETAs, retry countdown, guarded manual retry after transient failure, consent-gated deduplicated browser notifications, interrupted PATCH, current-lease part claims, failed/cancelled outcomes, confirmed-byte receipt, browser download filename, theme contrast, pause/reselection, wrong-source rejection, verified completion, cache distinction, RTL/mobile.',
     );
 } finally {
     ws?.close();

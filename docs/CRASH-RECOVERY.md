@@ -70,6 +70,25 @@ CRASH_RESULT worker_signal=9 database_immediate_restart=true durable_acks_before
 This is real process death and real database crash recovery with a simulated
 remote provider, not a live MTProto session crash or database failover test.
 
+### Real HTTP TUS PATCH process SIGKILL
+
+Observed 2026-12-04, exit 0. The ignored `local_http_patch_server_crash_recovers_upload_offset`
+test launches the actual application server binary on loopback and uses a
+synthetic account, private PostgreSQL database and private spool. It starts a
+1 MiB PATCH with the full `Content-Length`, sends only 16 KiB, and SIGKILLs the
+server process. After starting a new server and logging in again, TUS HEAD
+reports offset 0; a complete PATCH then commits offset 1 MiB and the expected
+private spool file length. The run used a disposable `postgres:18-alpine`
+container with PGDATA and its Unix socket mounted under `/tmp/roxifile-crash-*`,
+`listen_addresses` empty, and no shared application database. This validates
+an interrupted HTTP request before the complete body reaches the handler; it
+does not model loss after the full request body is buffered or test a host or
+database restart.
+
+```text
+HTTP_PATCH_CRASH_RESULT server_signal=9 restart=true recovered_offset=0 completed_offset=1048576
+```
+
 ### Physical ingress crash
 
 An independent test subprocess takes the stable spool file lock, appends 128
@@ -99,8 +118,8 @@ but is not a real HTTP server process executing a PATCH.
 The actual Grammers session registry still deliberately retains its owner token
 on unexpected process loss; a fresh production runtime cannot automatically
 take over such a session. A same-host ownership proof or supervised recovery
-must be implemented separately; time alone is insufficient. Real HTTP process
-termination, full application/host restart, isolated Redis-dependent workloads,
-multi-host fencing, actual interrupted MTProto requests, and database failover
-remain unverified. No automatic reset of a publication intent or source
-retirement after ambiguous publication is permitted.
+must be implemented separately; time alone is insufficient. Full application
+and host restart, isolated Redis-dependent workloads, multi-host fencing, actual
+interrupted MTProto requests, and database failover remain unverified. No
+automatic reset of a publication intent or source retirement after ambiguous
+publication is permitted.

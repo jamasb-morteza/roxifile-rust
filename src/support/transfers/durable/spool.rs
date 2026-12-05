@@ -13,6 +13,14 @@ pub const MAX_CHUNK: usize = 1024 * 1024;
 /// Limit outstanding ingress once a forwarding provider has been bound.
 pub const MAX_FORWARD_BACKLOG: u64 = 16 * 1024 * 1024;
 
+#[derive(Debug, Clone, Copy)]
+pub(super) struct SourcePartDigest {
+    pub index: u32,
+    pub start: u64,
+    pub end: u64,
+    pub digest: [u8; 32],
+}
+
 #[derive(Debug, Clone)]
 pub struct TusReservationOptions {
     pub metadata: String,
@@ -33,6 +41,8 @@ pub enum SpoolError {
     Busy,
     #[error("spool is missing committed bytes")]
     MissingBytes,
+    #[error("committed source bytes do not match their durable digest")]
+    Corrupt,
     #[error("invalid or oversized spool chunk")]
     Chunk,
 }
@@ -238,7 +248,7 @@ impl Spool {
             if let Some((metadata, ttl)) = &tus {
                 let metadata = metadata.as_str();
                 let ttl = *ttl;
-                let enabled = db::query!("UPDATE upload_transfers SET tus_enabled=true,tus_metadata={metadata},tus_expires_at=clock_timestamp()+make_interval(secs=>CAST({ttl} AS double precision)) WHERE id={key} AND tus_enabled=false").update().await?;
+                let enabled = db::query!("UPDATE upload_transfers SET tus_enabled=true,ingress_integrity='verified',tus_metadata={metadata},tus_expires_at=clock_timestamp()+make_interval(secs=>CAST({ttl} AS double precision)) WHERE id={key} AND tus_enabled=false AND ingress_bytes=0").update().await?;
                 if enabled != 1 { return Err(DurableError::CorruptCheckpoint.into()); }
             }
             Ok(id)
@@ -340,9 +350,34 @@ impl Spool {
             {
                 return Err(SpoolError::Backpressure.into());
             }
+            let verified = match row.try_get::<String>("ingress_integrity")?.as_str() {
+                "legacy" => false,
+                "verified" => true,
+                _ => return Err(DurableError::CorruptCheckpoint.into()),
+            };
+            let mut completed_ranges = Vec::new();
+            if verified {
+                let (plan, _, _) = super::geometry(&row, p)?;
+                let part_size =
+                    u64::try_from(row.try_get::<i64>("part_size")?).map_err(|_| DurableError::CorruptCheckpoint)?;
+                let mut index =
+                    u32::try_from(expected.get() / part_size).map_err(|_| DurableError::CorruptCheckpoint)?;
+                while index < plan.part_count() {
+                    let range = plan.part(PartIndex::new(index))?;
+                    if range.end() <= expected {
+                        index += 1;
+                        continue;
+                    }
+                    if range.end() > next {
+                        break;
+                    }
+                    completed_ranges.push(range);
+                    index += 1;
+                }
+            }
             ensure_capacity(root.clone(), self.min_free, 0).await?;
             let io_guard = guard.clone();
-            tokio::task::spawn_blocking(move || -> laravel::Result<()> {
+            let digests = tokio::task::spawn_blocking(move || -> laravel::Result<Vec<SourcePartDigest>> {
                 let _guard = io_guard;
                 let name = key_name(&key, "data")?;
                 let mut file = open_private(&root, &name, expected == ByteCount::ZERO)?;
@@ -351,10 +386,23 @@ impl Spool {
                 file.write_all(&data)?;
                 file.sync_all()?;
                 root.sync_all()?;
-                Ok(())
+                let mut digests = Vec::with_capacity(completed_ranges.len());
+                for range in completed_ranges {
+                    let length = usize::try_from(range.len()).map_err(|_| SpoolError::Chunk)?;
+                    let mut bytes = vec![0; length];
+                    file.seek(SeekFrom::Start(range.start().get()))?;
+                    file.read_exact(&mut bytes)?;
+                    digests.push(SourcePartDigest {
+                        index: range.index().get(),
+                        start: range.start().get(),
+                        end: range.end().get(),
+                        digest: Sha256::digest(&bytes).into(),
+                    });
+                }
+                Ok(digests)
             })
             .await??;
-            super::persist_ingress(lease, next).await?;
+            super::persist_ingress(lease, next, &digests).await?;
             p.ingress = next;
             Ok(p)
         })
@@ -398,6 +446,22 @@ impl Spool {
             if range.end() > p.ingress || range.len() > MAX_CHUNK as u64 {
                 return Err(SpoolError::Chunk.into());
             }
+            let integrity = row.try_get::<bool>("tus_enabled")?
+                && row.try_get::<String>("ingress_integrity")? == "verified";
+            let expected_digest = if integrity {
+                let id = lease.id.0;
+                let index = i64::from(part.get());
+                let source = db::query!("SELECT start_byte,end_byte,digest FROM upload_source_part_digests WHERE transfer_id={id} AND part_index={index}")
+                    .select_one().await?.ok_or(SpoolError::Corrupt)?;
+                if source.try_get::<i64>("start_byte")? != range.start().to_db()
+                    || source.try_get::<i64>("end_byte")? != range.end().to_db()
+                {
+                    return Err(SpoolError::Corrupt.into());
+                }
+                Some(<[u8; 32]>::try_from(source.try_get::<Vec<u8>>("digest")?).map_err(|_| SpoolError::Corrupt)?)
+            } else {
+                None
+            };
             let io_guard = guard.clone();
             let result = tokio::task::spawn_blocking(move || -> laravel::Result<(Vec<u8>, Sha256Digest)> {
                 let _guard = io_guard;
@@ -409,6 +473,9 @@ impl Spool {
                 let mut data = vec![0; range.len() as usize];
                 file.read_exact(&mut data)?;
                 let digest = Sha256Digest::from_bytes(Sha256::digest(&data).into());
+                if expected_digest.is_some_and(|expected| expected != *digest.as_bytes()) {
+                    return Err(SpoolError::Corrupt.into());
+                }
                 Ok((data, digest))
             })
             .await??;

@@ -181,7 +181,7 @@ cargo run -- catalog:audit-incidents USER_ID TRANSFER_ID
 cargo run -- catalog:acknowledge-audit USER_ID TRANSFER_ID INCIDENT_ID LAST_RUN_ID
 ```
 
-The additive 150006 migration creates storage_audit_runs and
+The additive 150012 migration creates storage_audit_runs and
 storage_audit_incidents with owner/transfer composite foreign keys, constrained
 states and bounded redacted JSONB check evidence. A run is allocated before
 inspection and completed in a short transaction. No database lock is held

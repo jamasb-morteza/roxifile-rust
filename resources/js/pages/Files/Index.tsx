@@ -1148,6 +1148,21 @@ function FileManager({
                                                                 ? t('Folder', 'پوشه')
                                                                 : entry.original_name}
                                                         </span>
+                                                        {entry.kind === 'file' && entry.tags.length > 0 && (
+                                                            <span
+                                                                className="mt-1 flex flex-wrap gap-1"
+                                                                aria-label={t('Tags', 'برچسب‌ها')}
+                                                            >
+                                                                {entry.tags.map((tag, index) => (
+                                                                    <span
+                                                                        key={index}
+                                                                        className="rounded-full bg-zinc-100 px-2 py-0.5 text-xs font-normal text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"
+                                                                    >
+                                                                        {tag}
+                                                                    </span>
+                                                                ))}
+                                                            </span>
+                                                        )}
                                                     </div>
                                                 </div>
                                             </td>
@@ -1187,6 +1202,7 @@ function FileManager({
                                                                         ? ''
                                                                         : '?version=' + entry.current_version)
                                                                 }
+                                                                download={entry.name}
                                                             >
                                                                 {t('Download', 'دانلود')}
                                                             </a>

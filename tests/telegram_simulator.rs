@@ -74,6 +74,62 @@ async fn append(spool: &Spool, b: provider::UploadBinding, offset: usize, end: u
     result?;
     Ok(())
 }
+
+#[laravel::test]
+async fn corrupted_verified_tus_source_is_quarantined_before_provider_rpc(_app: Application) -> laravel::Result<()> {
+    use std::io::{Seek, SeekFrom, Write};
+
+    let (_root, spool, b) = empty_fixture(PART, 1).await?;
+    append(&spool, b, 0, PART).await?;
+    let id = b.transfer.get();
+    let key = db::query!("SELECT spool_key::text FROM upload_transfers WHERE id={id}")
+        .scalar::<String>()
+        .await?
+        .expect("reserved source has a spool key");
+    let path = _root.path().join(format!("{key}.data"));
+    let mut source = std::fs::OpenOptions::new().read(true).write(true).open(path)?;
+    source.seek(SeekFrom::Start(17))?;
+    source.write_all(&[payload(0, PART)[17].wrapping_add(1)])?;
+    source.sync_all()?;
+
+    let sim = Simulator::start(b, Duration::ZERO, Fault::None).await?;
+    let report = pipeline::tick(&spool, &sim, b.user_id, b.transfer, "corrupt-source", nz(1)).await?;
+    assert_eq!(report.outcome, TickOutcome::ReviewRequired);
+    assert_eq!(sim.sends(), 0);
+    assert_eq!(
+        db::query!("SELECT state FROM upload_transfers WHERE id={id}")
+            .scalar::<String>()
+            .await?
+            .as_deref(),
+        Some("paused")
+    );
+    assert!(provider::next_ready(b.user_id, b.session_id, b.dc_id).await?.is_none());
+    Ok(())
+}
+
+#[laravel::test]
+async fn legacy_inflight_tus_without_source_digest_ledger_can_resume(_app: Application) -> laravel::Result<()> {
+    let (_root, spool, b) = empty_fixture(PART, 1).await?;
+    let id = b.transfer.get();
+    db::query!("UPDATE upload_transfers SET ingress_integrity='legacy' WHERE id={id}")
+        .update()
+        .await?;
+    append(&spool, b, 0, PART).await?;
+    assert_eq!(
+        db::query!("SELECT count(*) FROM upload_source_part_digests WHERE transfer_id={id}")
+            .scalar::<i64>()
+            .await?,
+        Some(0)
+    );
+
+    let sim = Simulator::start(b, Duration::ZERO, Fault::None).await?;
+    let report = pipeline::tick(&spool, &sim, b.user_id, b.transfer, "legacy-source", nz(1)).await?;
+    assert_eq!(report.sample.acknowledged, 1);
+    assert_eq!(sim.sends(), 1);
+    assert_eq!(report.progress.confirmed.get(), PART as u64);
+    Ok(())
+}
+
 async fn fixture(size: usize, width: u32) -> laravel::Result<(tempfile::TempDir, Spool, provider::UploadBinding)> {
     let (root, spool, b) = empty_fixture(size, width).await?;
     for offset in (0..size).step_by(PART) {
@@ -638,6 +694,113 @@ async fn local_sigkill_ingress_tail_recovery(_app: Application) -> laravel::Resu
     Ok(())
 }
 
+struct HttpResponse {
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+}
+
+impl HttpResponse {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find_map(|(key, value)| key.eq_ignore_ascii_case(name).then_some(value.as_str()))
+    }
+}
+
+async fn http_request(
+    address: std::net::SocketAddr,
+    method: &str,
+    path: &str,
+    headers: &[(&str, String)],
+    body: &[u8],
+) -> std::io::Result<HttpResponse> {
+    let client = reqwest::Client::builder()
+        .pool_max_idle_per_host(0)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|error| std::io::Error::other(error.to_string()))?;
+    let method =
+        reqwest::Method::from_bytes(method.as_bytes()).map_err(|error| std::io::Error::other(error.to_string()))?;
+    let mut request = client
+        .request(method, format!("http://{address}{path}"))
+        .header(reqwest::header::CONNECTION, "close");
+    for (name, value) in headers {
+        let name = reqwest::header::HeaderName::from_bytes(name.as_bytes())
+            .map_err(|error| std::io::Error::other(error.to_string()))?;
+        let value =
+            reqwest::header::HeaderValue::from_str(value).map_err(|error| std::io::Error::other(error.to_string()))?;
+        request = request.header(name, value);
+    }
+    let response = request
+        .body(body.to_vec())
+        .send()
+        .await
+        .map_err(|error| std::io::Error::other(error.to_string()))?;
+    let status = response.status().as_u16();
+    let headers = response
+        .headers()
+        .iter()
+        .filter_map(|(name, value)| Some((name.as_str().to_owned(), value.to_str().ok()?.to_owned())))
+        .collect();
+    let body = response
+        .bytes()
+        .await
+        .map_err(|error| std::io::Error::other(error.to_string()))?
+        .to_vec();
+    Ok(HttpResponse { status, headers, body })
+}
+
+fn update_cookies(response: &HttpResponse, cookies: &mut std::collections::BTreeMap<String, String>) {
+    for (name, value) in &response.headers {
+        if !name.eq_ignore_ascii_case("set-cookie") {
+            continue;
+        }
+        if let Some((cookie, _)) = value.split_once(';')
+            && let Some((key, value)) = cookie.split_once('=')
+        {
+            cookies.insert(key.to_owned(), value.to_owned());
+        }
+    }
+}
+
+fn cookie_header(cookies: &std::collections::BTreeMap<String, String>) -> String {
+    cookies
+        .iter()
+        .map(|(key, value)| format!("{key}={value}"))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+fn csrf_token(body: &[u8]) -> std::io::Result<String> {
+    let html = std::str::from_utf8(body).map_err(|error| std::io::Error::other(error.to_string()))?;
+    let marker = "<meta name=\"csrf-token\" content=\"";
+    let start = html
+        .find(marker)
+        .map(|index| index + marker.len())
+        .ok_or_else(|| std::io::Error::other("HTML page has no CSRF token"))?;
+    html[start..]
+        .split_once('"')
+        .map(|(token, _)| token.to_owned())
+        .ok_or_else(|| std::io::Error::other("HTML page has malformed CSRF token"))
+}
+
+struct HttpServerChild(std::process::Child);
+
+impl HttpServerChild {
+    fn stop(&mut self) -> std::io::Result<std::process::ExitStatus> {
+        self.0.kill()?;
+        self.0.wait()
+    }
+}
+
+impl Drop for HttpServerChild {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 fn crash_cluster_root() -> std::path::PathBuf {
     let path =
         std::path::PathBuf::from(std::env::var_os("ROXI_CRASH_CLUSTER_ROOT").expect("run scripts/qa-crash-local.sh"));
@@ -674,6 +837,246 @@ fn crash_app(root: &std::path::Path) -> Application {
         ])
         .create()
 }
+
+fn start_http_server(
+    root: &std::path::Path,
+    spool: &std::path::Path,
+) -> std::io::Result<(HttpServerChild, std::net::SocketAddr)> {
+    let reserved = std::net::TcpListener::bind(("127.0.0.1", 0))?;
+    let address = reserved.local_addr()?;
+    drop(reserved);
+    let database = format!(
+        "postgresql://roxifile_rust_test@localhost/roxi_storage_test?host={}/socket&port=5432",
+        root.display()
+    );
+    let child = std::process::Command::new(env!("CARGO_BIN_EXE_roxifile-rust"))
+        .args(["serve", "--host", "127.0.0.1", "--port", &address.port().to_string()])
+        .env("APP_ENV", "testing")
+        .env("APP_KEY", "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+        .env("APP_URL", format!("http://{address}"))
+        .env("DATABASE_URL", database)
+        .env("DB_CONNECTION", "postgres")
+        .env("DB_MAX_CONNECTIONS", "4")
+        .env("DB_TIME_PRECISION", "6")
+        .env("DB_READ_HOSTS", "")
+        .env("DB_WRITE_URL", "")
+        .env("CACHE_STORE", "memory")
+        .env("QUEUE_CONNECTION", "sync")
+        .env("SESSION_DRIVER", "memory")
+        .env("MAIL_MAILER", "log")
+        .env("LOG_CHANNEL", "stderr")
+        .env("OTEL_SDK_DISABLED", "true")
+        .env("ROXIFILE_SPOOL_PATH", spool)
+        .env("ROXIFILE_SPOOL_GLOBAL_LIMIT_BYTES", "67108864")
+        .env("ROXIFILE_SPOOL_USER_LIMIT_BYTES", "67108864")
+        .env("ROXIFILE_SPOOL_MIN_FREE_BYTES", "0")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::inherit())
+        .spawn()?;
+    Ok((HttpServerChild(child), address))
+}
+
+async fn wait_http_server(server: &mut HttpServerChild, address: std::net::SocketAddr) -> std::io::Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut last_error = String::from("no response yet");
+    while Instant::now() < deadline {
+        if let Some(status) = server.0.try_wait()? {
+            return Err(std::io::Error::other(format!(
+                "HTTP server exited before readiness: {status}"
+            )));
+        }
+        match http_request(address, "GET", "/up", &[], &[]).await {
+            Ok(response) if response.status == 200 => return Ok(()),
+            Ok(response) => last_error = format!("/up returned {}", response.status),
+            Err(error) => last_error = error.to_string(),
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    Err(std::io::Error::other(format!(
+        "HTTP server readiness timed out: {last_error}"
+    )))
+}
+
+async fn auth_via_http(
+    address: std::net::SocketAddr,
+    email: &str,
+    password: &str,
+) -> std::io::Result<(std::collections::BTreeMap<String, String>, String)> {
+    let mut cookies = std::collections::BTreeMap::new();
+    let page = "/login";
+    let path = "/login";
+    let page_response = http_request(address, "GET", page, &[("Accept", "text/html".into())], &[]).await?;
+    if page_response.status != 200 {
+        return Err(std::io::Error::other(format!(
+            "GET {page} returned {}",
+            page_response.status
+        )));
+    }
+    let token = csrf_token(&page_response.body)?;
+    update_cookies(&page_response, &mut cookies);
+    let form = format!("email={}&password={}", email.replace('@', "%40"), password);
+    let body_headers = [
+        ("Accept", "text/html".to_owned()),
+        ("Content-Type", "application/x-www-form-urlencoded".to_owned()),
+        ("X-CSRF-TOKEN", token),
+        ("Cookie", cookie_header(&cookies)),
+    ];
+    let response = http_request(address, "POST", path, &body_headers, form.as_bytes()).await?;
+    if !matches!(response.status, 302 | 303) {
+        return Err(std::io::Error::other(format!(
+            "POST {path} returned {}: {}",
+            response.status,
+            String::from_utf8_lossy(&response.body)
+        )));
+    }
+    update_cookies(&response, &mut cookies);
+    let files = http_request(
+        address,
+        "GET",
+        "/files",
+        &[("Cookie", cookie_header(&cookies)), ("Accept", "text/html".into())],
+        &[],
+    )
+    .await?;
+    if files.status != 200 {
+        return Err(std::io::Error::other(format!("GET /files returned {}", files.status)));
+    }
+    let token = csrf_token(&files.body)?;
+    update_cookies(&files, &mut cookies);
+    Ok((cookies, token))
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL cluster; use scripts/qa-crash-local.sh"]
+fn local_http_patch_server_crash_recovers_upload_offset() {
+    let root = crash_cluster_root();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let app = crash_app(&root);
+        app.scope(async || verify_crash_cluster(&root).await).await.unwrap();
+        app.command("migrate --force").await.assert_successful();
+
+        let spool_dir = tempfile::tempdir().expect("private HTTP crash spool");
+        let spool = spool_dir.path().join("spool");
+        std::fs::create_dir(&spool).unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(
+            &spool,
+            std::os::unix::fs::PermissionsExt::from_mode(0o700),
+        )
+        .unwrap();
+        let email = app
+            .scope(async || -> laravel::Result<String> {
+                Ok(User::factory().create().await?.email)
+            })
+            .await
+            .unwrap();
+        let password = "password";
+        let (mut server, address) = start_http_server(&root, &spool).unwrap();
+        wait_http_server(&mut server, address).await.unwrap();
+        let root_page = http_request(address, "GET", "/", &[("Accept", "text/html".into())], &[])
+            .await
+            .unwrap();
+        assert_eq!(root_page.status, 200, "root page response");
+        let (cookies, csrf) = auth_via_http(address, &email, password).await.unwrap();
+        let cookie = cookie_header(&cookies);
+        let create = http_request(
+            address,
+            "POST",
+            "/tus",
+            &[
+                ("Tus-Resumable", "1.0.0".into()),
+                ("Upload-Length", "1048576".into()),
+                ("Upload-Metadata", "filename Y3Jhc2gudHh0".into()),
+                ("X-CSRF-TOKEN", csrf.clone()),
+                ("Cookie", cookie.clone()),
+            ],
+            &[],
+        )
+        .await
+        .unwrap();
+        assert_eq!(create.status, 201, "TUS creation: {}", String::from_utf8_lossy(&create.body));
+        let location = create.header("location").expect("TUS Location").to_owned();
+        let public_id = location.rsplit('/').next().unwrap().to_owned();
+
+        let full_body = vec![0x5a; 1024 * 1024];
+        let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+        use tokio::io::AsyncWriteExt;
+        let headers = format!(
+            "PATCH {location} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\nContent-Length: {}\r\nTus-Resumable: 1.0.0\r\nUpload-Offset: 0\r\nContent-Type: application/offset+octet-stream\r\nX-CSRF-TOKEN: {csrf}\r\nCookie: {cookie}\r\n\r\n",
+            full_body.len()
+        );
+        stream.write_all(headers.as_bytes()).await.unwrap();
+        stream.write_all(&full_body[..16 * 1024]).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let status = server.stop().unwrap();
+        use std::os::unix::process::ExitStatusExt;
+        assert_eq!(status.signal(), Some(9), "server must be killed by SIGKILL");
+        drop(stream);
+
+        // The interrupted request has not committed an offset. A fresh server
+        // and authenticated session can resume from the durable HEAD offset.
+        let (mut server, address) = start_http_server(&root, &spool).unwrap();
+        wait_http_server(&mut server, address).await.unwrap();
+        let (cookies, csrf) = auth_via_http(address, &email, password).await.unwrap();
+        let cookie = cookie_header(&cookies);
+        let head = http_request(
+            address,
+            "HEAD",
+            &location,
+            &[("Tus-Resumable", "1.0.0".into()), ("Cookie", cookie.clone())],
+            &[],
+        )
+        .await
+        .unwrap();
+        assert_eq!(head.status, 200);
+        assert_eq!(head.header("upload-offset"), Some("0"));
+
+        let patched = http_request(
+            address,
+            "PATCH",
+            &location,
+            &[
+                ("Tus-Resumable", "1.0.0".into()),
+                ("Upload-Offset", "0".into()),
+                ("Content-Type", "application/offset+octet-stream".into()),
+                ("X-CSRF-TOKEN", csrf),
+                ("Cookie", cookie),
+            ],
+            &full_body,
+        )
+        .await
+        .unwrap();
+        assert_eq!(patched.status, 204, "complete PATCH: {}", String::from_utf8_lossy(&patched.body));
+        assert_eq!(patched.header("upload-offset"), Some("1048576"));
+
+        app.scope(async || -> laravel::Result<()> {
+            let owner = db::query!("SELECT id FROM users WHERE email={email}")
+                .scalar::<i64>()
+                .await?
+                .expect("registered harness user");
+            let info = durable::tus_info(owner, &public_id).await?;
+            assert_eq!(info.offset.get(), full_body.len() as u64);
+            let id = info.id.get();
+            let key = db::query!("SELECT spool_key::text FROM upload_transfers WHERE id={id}")
+                .scalar::<String>()
+                .await?
+                .expect("private spool key");
+            assert_eq!(
+                std::fs::metadata(spool.join(format!("{key}.data")))?.len(),
+                full_body.len() as u64
+            );
+            Ok(())
+        })
+        .await
+        .unwrap();
+        println!("HTTP_PATCH_CRASH_RESULT server_signal=9 restart=true recovered_offset=0 completed_offset=1048576");
+    });
+}
+
 async fn verify_crash_cluster(root: &std::path::Path) -> laravel::Result<()> {
     let row=db::query!("SELECT current_database() AS database,current_user AS role,current_setting('unix_socket_directories') AS socket,current_setting('listen_addresses') AS listen").select_one().await?.unwrap();
     assert_eq!(row.try_get::<String>("database")?, "roxi_storage_test");
@@ -2935,7 +3338,22 @@ async fn stream_a_catalog_identity_favorites_and_quota_integrity(app: Applicatio
         let p = catalog::properties(&user, entry).await?;
         assert_eq!(p.metadata_revision, "1");
         assert_eq!(p.custom_metadata.get("tags").map(String::as_str), Some("notes, فارسی"));
+        assert_eq!(p.tags, vec!["notes", "فارسی"]);
     }
+    app.get(format!("/files/{id}/properties"))
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_json_path("tags.0", "notes")
+        .assert_json_path("tags.1", "فارسی")
+        .assert_json_path("custom_metadata.tags", "notes, فارسی");
+    app.get("/files/verified")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_json_path("data.0.id", copy.to_string())
+        .assert_json_path("data.0.tags.0", "notes")
+        .assert_json_path("data.0.tags.1", "فارسی");
     let stale = json!([{"id":id.to_string(),"revision":"1"},{"id":copy.to_string(),"revision":"0"}]);
     app.patch("/files/bulk-metadata")
         .acting_as(&user)

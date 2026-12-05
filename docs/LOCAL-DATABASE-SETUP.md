@@ -28,7 +28,9 @@ See DATABASE-CONTRACT.md for the canonical pool, UTC and timestamp rules.
 
 ## Redis
 
-The example uses development queue database 14 and cache database 15 on the local Redis host; both were empty during the initial inspection but must be rechecked before use. This is logical separation, not a security boundary or proof of isolation. Do not flush a shared Redis database. Use a dedicated Redis 8 instance for release/deployment; Redis 7.2.4 currently installed is a local compatibility limitation. The test starter uses in-memory cache and sync queues; real Redis integration requires a separate dedicated test service.
+The local development example uses queue/lock database 14 and cache database 15 on the local Redis host. These logical databases separate queue and cache within this environment; they do not prove isolation from other applications on the Redis server. Do not flush a shared Redis database. Use a dedicated Redis service per deployed environment, or distinct database numbers for every environment on a deliberately shared service. Queue keys are unprefixed, so never reuse a queue database across environments.
+
+`.env.testing` replaces `.env` rather than merging with it. Its example and the application test harness use memory cache and synchronous queues by default (`src/testing.rs` also forces both settings). The framework's default Redis URL is still loopback port 6379, so a test that directly probes Redis must explicitly override it to a separately provisioned disposable service and use supported database numbers that do not overlap local 14/15 (for example 12/13 on a default 16-database Redis). Never run a real Redis integration test against the shared local or production service. Redis 7.2.4 currently installed is a local compatibility limitation; use a dedicated Redis 8 service for release/deployment.
 
 ## Validation sequence
 

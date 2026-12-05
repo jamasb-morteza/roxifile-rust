@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve, extname } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -25,6 +25,7 @@ const file = (id, name, directory_id = null, trashed = false) => ({
     extension: 'txt',
     sha256: '0'.repeat(64),
     favorite: false,
+    tags: id === '7' ? ['notes', 'فارسی'] : [],
 });
 let folders = [
     folder('7', 'Projects'),
@@ -75,6 +76,8 @@ function pdfFixture() {
     );
 }
 const fixturePdf = pdfFixture();
+const browserDownload = Buffer.from('verified browser download fixture\n');
+let browserDownloadRequests = 0;
 const videoFixture = spawnSync(
     process.env.FFMPEG ?? 'ffmpeg',
     [
@@ -211,6 +214,17 @@ const server = createServer(async (req, res) => {
         }
         const parent = u.searchParams.get('directory'),
             trash = u.searchParams.get('trash') === '1';
+        if (u.pathname === '/files/7/download' && ['GET', 'HEAD'].includes(req.method)) {
+            browserDownloadRequests++;
+            res.writeHead(200, {
+                'Content-Type': 'text/plain',
+                'Content-Length': String(browserDownload.length),
+                'Content-Disposition': 'attachment; filename="' + files.find((f) => f.id === '7').name + '"',
+                'Cache-Control': 'private, no-store',
+            });
+            res.end(req.method === 'HEAD' ? undefined : browserDownload);
+            return;
+        }
         const previewMatch = u.pathname.match(
             /^\/files\/(12|13|14|15|16|17|18|19|20)\/(preview|preview-text|download-status|download)$/,
         );
@@ -490,6 +504,8 @@ const server = createServer(async (req, res) => {
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
 const base = 'http://127.0.0.1:' + server.address().port;
 const temp = await mkdtemp(join(tmpdir(), 'roxifile-browser-'));
+const downloadPath = join(temp, 'downloads');
+await mkdir(downloadPath);
 const profile = join(temp, 'profile');
 const child = spawn(
     process.env.CHROMIUM ?? 'chromium',
@@ -534,6 +550,8 @@ try {
     const pending = new Map();
     let sequence = 0;
     const runtimeErrors = [];
+    const browserDownloads = [];
+    const completedDownloadIds = new Set();
     ws.addEventListener('message', (e) => {
         const msg = JSON.parse(e.data);
         if (msg.id) {
@@ -546,6 +564,9 @@ try {
             runtimeErrors.push(
                 msg.params.exceptionDetails.text + ' ' + (msg.params.exceptionDetails.exception?.description ?? ''),
             );
+        if (msg.method === 'Browser.downloadWillBegin') browserDownloads.push(msg.params);
+        if (msg.method === 'Browser.downloadProgress' && msg.params.state === 'completed')
+            completedDownloadIds.add(msg.params.guid);
     });
     function cdp(method, params = {}) {
         return new Promise((resolve, reject) => {
@@ -554,6 +575,11 @@ try {
             ws.send(JSON.stringify({ id, method, params }));
         });
     }
+    await cdp('Browser.setDownloadBehavior', {
+        behavior: 'allow',
+        downloadPath,
+        eventsEnabled: true,
+    });
     async function evaluate(expression) {
         const r = await cdp('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
         if (r.exceptionDetails) throw Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
@@ -608,6 +634,37 @@ try {
     await cdp('Page.enable');
     await cdp('Page.navigate', { url: base + '/files' });
     await wait(row('file:9007199254740993') + '!==null');
+    await cdp('Emulation.setEmulatedMedia', {
+        features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }],
+    });
+    await evaluate(
+        '(()=>{const e=document.createElement("div");e.id="motion-probe";e.style.transitionDuration="1s";e.style.animationDuration="1s";e.style.animationIterationCount="infinite";e.style.scrollBehavior="smooth";document.body.append(e);})()',
+    );
+    assert.deepEqual(
+        await evaluate(
+            '(()=>{const s=getComputedStyle(document.querySelector("#motion-probe"));return {transition:s.transitionDuration,animation:s.animationDuration,iterations:s.animationIterationCount,scroll:s.scrollBehavior};})()',
+        ),
+        { transition: '1s', animation: '1s', iterations: 'infinite', scroll: 'smooth' },
+    );
+    await cdp('Emulation.setEmulatedMedia', {
+        features: [{ name: 'prefers-reduced-motion', value: 'reduce' }],
+    });
+    const reduced = await evaluate(
+        '(()=>{const s=getComputedStyle(document.querySelector("#motion-probe"));return {transition:parseFloat(s.transitionDuration),animation:parseFloat(s.animationDuration),iterations:s.animationIterationCount,scroll:s.scrollBehavior};})()',
+    );
+    assert.ok(reduced.transition <= 0.00002 && reduced.animation <= 0.00002);
+    assert.equal(reduced.iterations, '1');
+    assert.equal(reduced.scroll, 'auto');
+    await cdp('Emulation.setEmulatedMedia', {
+        features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }],
+    });
+    await evaluate('document.querySelector("#motion-probe").remove()');
+    assert.equal(
+        await evaluate(
+            row('file:7') + '.innerText.includes("notes") && ' + row('file:7') + '.innerText.includes("فارسی")',
+        ),
+        true,
+    );
     assert.equal(await count(), 0);
     await clickRow('directory:7');
     await clickRow('file:7', { ctrlKey: true });
@@ -940,6 +997,15 @@ try {
     await wait('location.search.includes("directory=7") && ' + row('file:7') + '!==null');
     await button('Prepare download', row('file:7'));
     await wait('!!document.querySelector(' + JSON.stringify('a[href="/files/7/download"]') + ')');
+    assert.equal(await evaluate('document.querySelector("a[href=\\\"/files/7/download\\\"]").download'), 'Renamed.txt');
+    await evaluate('document.querySelector("a[href=\\\"/files/7/download\\\"]").click()');
+    for (let i = 0; i < 100 && !browserDownloads.length; i++) await sleep(50);
+    assert.equal(browserDownloads.length, 1);
+    assert.equal(browserDownloads[0].suggestedFilename, 'Renamed.txt');
+    for (let i = 0; i < 100 && !completedDownloadIds.has(browserDownloads[0].guid); i++) await sleep(50);
+    assert.ok(completedDownloadIds.has(browserDownloads[0].guid), 'browser download completes');
+    assert.equal(browserDownloadRequests, 1);
+    assert.deepEqual(await readFile(join(downloadPath, 'Renamed.txt')), browserDownload);
     await clickRow('file:7');
     await button('Versions');
     await wait('document.querySelector("dialog")?.innerText.includes("Original.txt")');
@@ -1000,7 +1066,7 @@ try {
     const screenshot = join(temp, 'file-manager-rtl-mobile.png');
     await writeFile(screenshot, Buffer.from(image.data, 'base64'));
     console.log(
-        'PASS: production Chromium interaction, selection, mixed and named copy, context menu, folder picker, conflict recovery, drag/drop, navigation, rename, download preparation, restore, purge confirmation, deletion status, file properties, revision-fenced metadata, inert text, decoded PNG/WAV/MP4, rendered PDF navigation/zoom, inert DOCX/ODT, malformed documents, favorites/recent additions, bulk metadata, matching content, version history/restore and mobile RTL.',
+        'PASS: production Chromium interaction, selection, mixed and named copy, context menu, folder picker, conflict recovery, drag/drop, navigation, rename, saved browser download bytes and filename, restore, purge confirmation, deletion status, file properties, revision-fenced metadata, inert text, decoded PNG/WAV/MP4, rendered PDF navigation/zoom, inert DOCX/ODT, malformed documents, favorites/recent additions, bulk metadata, matching content, version history/restore, OPFS pin/export/unpin and mobile RTL.',
     );
     console.log('Synthetic fixture screenshot: ' + screenshot);
 } finally {

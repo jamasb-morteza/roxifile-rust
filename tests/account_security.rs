@@ -1,10 +1,19 @@
-use app::models::{User, UserPolicy};
+use app::{
+    models::{User, UserPolicy},
+    support::telegram::registry::{self, ConnectionKind},
+};
 use laravel::auth::{ResetPasswordEmail, VerificationEmail};
 use laravel::{db, mail, testing::prelude::*};
-use serde_json::json;
+use serde_json::{Value, json};
 
 const PASSWORD: &str = "Synthetic-password-42!";
 const NEW_PASSWORD: &str = "Replacement-password-42!";
+
+fn database_session_app() -> Application {
+    app::testing::configure()
+        .with_env("SESSION_DRIVER", "database")
+        .create()
+}
 
 #[laravel::test]
 async fn registration_cannot_assign_admin_and_can_log_out(app: Application) -> laravel::Result<()> {
@@ -69,6 +78,13 @@ async fn login_and_password_confirmed_session_revocation(app: Application) -> la
 async fn account_access_and_cross_site_mutation_are_denied(app: Application) -> laravel::Result<()> {
     let user = User::factory().create().await?;
     let other = User::factory().create().await?;
+    app.get("/account")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("session_inventory_supported", false)
+        .has_count("sessions", 0);
     app.get("/account")
         .header("accept", "application/json")
         .await
@@ -288,6 +304,248 @@ async fn login_rotates_session_and_csrf_tokens(app: Application) -> laravel::Res
         .header("accept", "application/json")
         .await
         .assert_status(401);
+    Ok(())
+}
+
+#[laravel::test]
+async fn session_cookie_security_follows_app_url_and_explicit_override(_app: Application) {
+    let https = app::testing::configure()
+        .with_env("APP_URL", "https://localhost")
+        .with_env("SESSION_DRIVER", "cookie")
+        .create();
+    let session_cookie = https
+        .config()
+        .section::<laravel::config::session::Session>()
+        .cookie
+        .clone();
+    let response = https.get("/login").await;
+    let header = response
+        .headers()
+        .get_all("set-cookie")
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .find(|value| value.starts_with(&format!("{session_cookie}=")))
+        .expect("login emits the session cookie");
+    assert!(header.contains("; Secure"));
+    assert!(header.contains("; HttpOnly"));
+    assert!(header.contains("; SameSite=Lax"));
+
+    let local_http = app::testing::configure()
+        .with_env("APP_URL", "http://localhost:8000")
+        .with_env("SESSION_DRIVER", "cookie")
+        .create();
+    let session_cookie = local_http
+        .config()
+        .section::<laravel::config::session::Session>()
+        .cookie
+        .clone();
+    let response = local_http.get("/login").await;
+    let header = response
+        .headers()
+        .get_all("set-cookie")
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .find(|value| value.starts_with(&format!("{session_cookie}=")))
+        .expect("login emits the session cookie");
+    assert!(!header.contains("; Secure"));
+    assert!(header.contains("; HttpOnly"));
+
+    let forced_secure = app::testing::configure()
+        .with_env("APP_URL", "http://localhost:8000")
+        .with_env("SESSION_DRIVER", "cookie")
+        .with_env("SESSION_SECURE_COOKIE", "true")
+        .create();
+    let session_cookie = forced_secure
+        .config()
+        .section::<laravel::config::session::Session>()
+        .cookie
+        .clone();
+    let response = forced_secure.get("/login").await;
+    let header = response
+        .headers()
+        .get_all("set-cookie")
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .find(|value| value.starts_with(&format!("{session_cookie}=")))
+        .expect("login emits the session cookie");
+    assert!(header.contains("; Secure"));
+}
+
+#[laravel::test]
+async fn remember_me_restores_expired_session_and_opt_out_stays_temporary(app: Application) -> laravel::Result<()> {
+    let remembered = User::factory().create().await?;
+    let remembered_login = app
+        .post("/login")
+        .form([
+            ("email", remembered.email.as_str()),
+            ("password", "password"),
+            ("remember", "true"),
+        ])
+        .await;
+    remembered_login
+        .assert_redirect_to("/files")
+        .assert_authenticated_as(&remembered);
+    let remember_cookie = remembered_login
+        .cookie("remember_web")
+        .expect("remembered login sets a persistent remember cookie");
+    let cookie_header = remembered_login
+        .headers()
+        .get_all("set-cookie")
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .find(|value| value.starts_with("remember_web="))
+        .expect("remember cookie header");
+    assert!(cookie_header.contains("Max-Age=34560000"));
+    assert!(User::find_or_fail(remembered.id).await?.remember_token.is_some());
+
+    let temporary = User::factory().create().await?;
+    let temporary_login = app
+        .post("/login")
+        .form([("email", temporary.email.as_str()), ("password", "password")])
+        .await;
+    temporary_login
+        .assert_redirect_to("/files")
+        .assert_authenticated_as(&temporary);
+    assert!(temporary_login.cookie("remember_web").is_none());
+    assert!(User::find_or_fail(temporary.id).await?.remember_token.is_none());
+
+    app.travel(121.minutes());
+    app.get("/account")
+        .cookie("remember_web", remember_cookie)
+        .await
+        .assert_ok()
+        .assert_authenticated_as(&remembered);
+    Ok(())
+}
+
+#[laravel::test(app = database_session_app)]
+async fn account_session_inventory_hides_identifiers_and_revoke_others_expires_remembered_devices(
+    app: Application,
+) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let other = User::factory().create().await?;
+    let remembered = app
+        .post("/login")
+        .header("user-agent", "Firefox test device")
+        .form([
+            ("email", user.email.as_str()),
+            ("password", "password"),
+            ("remember", "true"),
+        ])
+        .await;
+    remembered.assert_authenticated_as(&user);
+    let remembered_cookie = remembered.cookie("remember_web").expect("remember cookie");
+    let current = app
+        .post("/login")
+        .header("user-agent", "Safari current device")
+        .form([
+            ("email", user.email.as_str()),
+            ("password", "password"),
+            ("remember", "true"),
+        ])
+        .await;
+    current.assert_authenticated_as(&user);
+    let other_login = app
+        .post("/login")
+        .header("user-agent", "Other account device")
+        .form([("email", other.email.as_str()), ("password", "password")])
+        .await;
+    other_login.assert_authenticated_as(&other);
+
+    let page = app.get("/account").with_cookies_from(&current).await;
+    page.assert_ok().assert_authenticated_as(&user);
+    page.assert_inertia()
+        .component("Auth/AccountSettings")
+        .equals("session_inventory_supported", true)
+        .satisfies("sessions", |sessions: Vec<Value>| {
+            sessions.len() == 2
+                && sessions.iter().filter(|session| session["current"] == true).count() == 1
+                && sessions
+                    .iter()
+                    .all(|session| session.get("id").is_none() && session.get("payload").is_none())
+                && sessions
+                    .iter()
+                    .any(|session| session["user_agent"] == "Safari current device" && session["current"] == true)
+        });
+
+    let revoked = app
+        .post("/account/revoke-other-sessions")
+        .with_cookies_from(&current)
+        .form([("password", "password")])
+        .await;
+    revoked.assert_redirect().assert_authenticated_as(&user);
+    let owner = i64::try_from(user.id).unwrap();
+    let other_owner = i64::try_from(other.id).unwrap();
+    assert_eq!(
+        db::query!("SELECT count(*) FROM sessions WHERE user_id={owner}")
+            .scalar::<i64>()
+            .await?,
+        Some(1)
+    );
+    assert_eq!(
+        db::query!("SELECT count(*) FROM sessions WHERE user_id={other_owner}")
+            .scalar::<i64>()
+            .await?,
+        Some(1)
+    );
+    app.get("/account")
+        .cookie("remember_web", remembered_cookie)
+        .header("accept", "application/json")
+        .await
+        .assert_status(401);
+    app.get("/account")
+        .with_cookies_from(&revoked)
+        .await
+        .assert_ok()
+        .assert_authenticated_as(&user);
+    Ok(())
+}
+
+#[laravel::test]
+async fn account_settings_lists_only_owned_telegram_connections_without_secrets(
+    app: Application,
+) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let other = User::factory().create().await?;
+    let owner = i64::try_from(user.id).unwrap();
+    let other_owner = i64::try_from(other.id).unwrap();
+    let pending = registry::create(owner, ConnectionKind::Personal).await?;
+    let authorized = registry::create(owner, ConnectionKind::Bot).await?;
+    let foreign = registry::create(other_owner, ConnectionKind::Personal).await?;
+    let account_id = 700_000_000 + owner;
+    let foreign_account_id = 800_000_000 + other_owner;
+    db::query!("UPDATE telegram_sessions SET state='authorized',telegram_account_id={account_id},verified_home_dc=4,encrypted_snapshot='synthetic-test-only' WHERE id={authorized}")
+        .update()
+        .await?;
+    db::query!("UPDATE telegram_sessions SET state='authorized',telegram_account_id={foreign_account_id},verified_home_dc=3,encrypted_snapshot='synthetic-test-only' WHERE id={foreign}")
+        .update()
+        .await?;
+
+    app.get("/account")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Auth/AccountSettings")
+        .satisfies("telegram_connections", |connections: Vec<Value>| {
+            connections.len() == 2
+                && connections.iter().any(|connection| {
+                    connection["id"] == authorized.to_string()
+                        && connection["kind"] == "bot"
+                        && connection["state"] == "authorized"
+                        && connection["account_id"] == account_id.to_string()
+                        && connection["home_dc"] == 4
+                        && connection["in_use"] == false
+                })
+                && connections
+                    .iter()
+                    .any(|connection| connection["id"] == pending.to_string() && connection["state"] == "pending")
+                && connections.iter().all(|connection| {
+                    connection.get("encrypted_snapshot").is_none()
+                        && connection.get("owner_token").is_none()
+                        && connection["account_id"] != foreign_account_id.to_string()
+                })
+        });
     Ok(())
 }
 
