@@ -140,7 +140,7 @@ The optional Cargo feature grammers-client pins grammers-client 0.12.0 with prox
 
 Retry: explicit temporary provider failures retry after five seconds, flood waits respect the reported delay (up to one day), with five retries before pause. Unexpected or uncertain provider outcomes pause for review, without automatically starting another generation or publishing. A timeout only ends local waiting, not necessarily the remote request. A process killed during a call can leave a claim in the ledger; safe replay and temporary part lifetime must be validated on Telegram before production. An expired or terminated TUS cannot acquire/renew a transferring worker lease or commit more forwarding checkpoints.
 
-Backpressure: once a provider handle is bound, ingress refuses to exceed 16 MiB of contiguous-unconfirmed backlog. PATCH returns 429 with Retry-After: 1 and the unchanged committed offset. Unbound resources remain governed by spool quotas; the limit is deliberately not applied to unbound resources, since no worker may be configured yet. In retry_waiting the browser may continue until this cap. The default 16 MiB limit, maximum eight part calls, 30-second RPC deadline and 120-second worker lease are conservative development decisions, not benchmark-proven production settings.
+Backpressure: from immutable Telegram binding (or an existing generic provider handle), ingress refuses to exceed 16 MiB of contiguous-unconfirmed backlog. The check runs under the transfer row lock before touching the physical source; the bound-session lookup occurs after locking when the candidate write would exceed the cap. PATCH returns 429 with Retry-After: 1 and the unchanged committed offset. Unbound resources without a provider handle remain governed by spool quotas; the limit is deliberately not applied to those resources, since no worker may be configured yet. An explicitly staged internal unbound source can already exceed the cap before binding; such a source is not truncated and no further ingress beyond the cap is admitted until the worker catches up. In retry_waiting the browser may continue until this cap. The default 16 MiB limit, maximum eight part calls, 30-second RPC deadline and 120-second worker lease are conservative development decisions, not benchmark-proven production settings.
 
 Validation: 6 new simulated-provider PostgreSQL/filesystem tests cover early dispatch, ingress during a remote call, parallel out-of-order ACKs, stable file ID, retry eligibility and ACK skipping, uncertain response pausing, expired resources and backpressure with actual spool writes. Default Rust suite: 65 passed; feature-enabled library suite: 31 passed, including validation of Telegram part geometry; strict all-target Clippy with the feature, rustfmt and git diff checks passed. Grammers adapter compiled; no Telegram account was accessed and no remote bytes were uploaded. Automatic Laravel queue/supervisor wakeup, authorized provider mapping, account-wide concurrency, controlled process shutdown, real MTProto replay/expiry and final publication/verification remain required. Do not mark the complete ROXI-06C release gate as passed.
 
@@ -163,3 +163,41 @@ The recovery module preserves committed generation/ingress/ACK evidence, fences 
 ## ROXI-08E retirement follow-up
 
 See [SPOOL-RETIREMENT.md](SPOOL-RETIREMENT.md). The scheduled terminal cleanup and conservative cancellation/expiry settlement now reconcile known pending cleanup after lease expiry. Successful source retirement requires explicit intent; orphan inventory is read-only. Unknown files and unresolved remote claims remain retained.
+
+### ROXI-06C.02 — Independent HTTP/forwarding overlap (2026-12-05)
+
+Reproduce the local independent-process test:
+
+```bash
+./scripts/qa-crash-local.sh --overlap
+```
+
+This opt-in case starts its own Unix-socket-only PostgreSQL cluster, migrates it,
+runs the actual application HTTP server on loopback, and drives the real
+durable forwarding pipeline from a separate committed database context with a
+local TCP Telegram simulator. It uses a synthetic authenticated account, TUS
+creation with immutable owner/session/DC binding, and a 17,301,521-byte file.
+A partial first part is not scheduler-ready; a complete part is eligible.
+Before any provider upload ID exists, the 16 MiB backlog limit returns 429,
+Retry-After 1 and the unchanged Upload-Offset, with unchanged committed part
+digests and physical file length. Once the first part is acknowledged, the
+simulator holds the next Save response at a one-shot TCP barrier. The independent
+HTTP process commits another PATCH and returns status with a larger ingress
+cursor, unchanged ACK prefix and one active part claim before that barrier is
+released. Final ingress completes, the worker sends the remaining complete
+parts (34 total, bounded width four), publishes once and verifies the full
+destination SHA-256. The catalog contains exactly one verified object.
+
+```text
+HTTP_OVERLAP_RESULT bytes=17301521 first_ack_before_final_patch=true committed_patch_during_rpc=true initial_backpressure=429 exact_offset=true parts=34 publications=1 sha256_verified=true
+```
+
+Observed process 1072656, exit 0. No wall-clock network throughput claim:
+the one-shot barrier explicitly proves the overlap. This is actual HTTP
+socket traffic and independent PostgreSQL connections, not a physical
+browser process, live Grammers MTProto or deployed supervisor. The 16 MiB
+cap is a conservative policy, not a production-tuned value. A stalled or
+unavailable worker can intentionally backpressure the browser; explicit
+unbound staging remains quota-limited. No live session/proxy is opened by
+the test. Production deployment, live provider, multi-host and sustained
+throughput/RSS gates remain open.

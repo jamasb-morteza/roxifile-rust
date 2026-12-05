@@ -17,8 +17,11 @@ let upload = null,
     heads = 0,
     patches = [],
     etaPoll = 0,
-    retryPoll = 0,
+    retryDeadline = null,
+    statusPolls = 0,
     manualRetryFailures = 0,
+    manualRemoteRequests = 0,
+    manualRemoteState = 'paused',
     blocked = true,
     dropped = false,
     verified = false,
@@ -46,6 +49,18 @@ const server = createServer(async (req, res) => {
                     'application/octet-stream',
             });
             res.end(await readFile(file));
+            return;
+        }
+        if (path === '/transfers/b2345678-1234-4321-8765-123456789abc/retry' && req.method === 'POST') {
+            assert.equal(req.headers['x-csrf-token'], 'fixture-token');
+            const chunks = [];
+            for await (const chunk of req) chunks.push(chunk);
+            assert.deepEqual(JSON.parse(Buffer.concat(chunks).toString()), { fence: '9007199254740997' });
+            assert.equal(manualRemoteState, 'paused');
+            manualRemoteRequests++;
+            manualRemoteState = 'queued';
+            res.writeHead(204);
+            res.end();
             return;
         }
         if (path === '/transfers/history') {
@@ -96,6 +111,9 @@ const server = createServer(async (req, res) => {
         }
         if (path === '/transfers/status') {
             const etaSample = etaPoll++;
+            statusPolls++;
+            retryDeadline ??= performance.now() + 120000;
+            const retryMs = Math.max(0, Math.ceil(retryDeadline - performance.now()));
             send(res, 200, {
                 owner: '9007199254740993',
                 connections: ['42'],
@@ -117,6 +135,8 @@ const server = createServer(async (req, res) => {
                                   configured_concurrency: 4,
                                   active_part_claims: 2,
                                   retry_seconds: null,
+                                  retry_remaining_ms: null,
+                                  flood_remaining_ms: null,
                                   retry_class: null,
                                   directory: null,
                               },
@@ -137,6 +157,8 @@ const server = createServer(async (req, res) => {
                         configured_concurrency: 4,
                         active_part_claims: 0,
                         retry_seconds: null,
+                        retry_remaining_ms: null,
+                        flood_remaining_ms: null,
                         retry_class: null,
                         directory: null,
                     },
@@ -155,6 +177,8 @@ const server = createServer(async (req, res) => {
                         configured_concurrency: 4,
                         active_part_claims: 0,
                         retry_seconds: null,
+                        retry_remaining_ms: null,
+                        flood_remaining_ms: null,
                         retry_class: null,
                         directory: null,
                     },
@@ -173,6 +197,8 @@ const server = createServer(async (req, res) => {
                         configured_concurrency: 4,
                         active_part_claims: 0,
                         retry_seconds: null,
+                        retry_remaining_ms: null,
+                        flood_remaining_ms: null,
                         retry_class: null,
                         directory: null,
                     },
@@ -191,9 +217,42 @@ const server = createServer(async (req, res) => {
                         configured_concurrency: 4,
                         active_part_claims: 0,
                         retry_seconds: null,
+                        retry_remaining_ms: null,
+                        flood_remaining_ms: null,
                         retry_class: null,
                         directory: null,
                     },
+                    ...[
+                        {
+                            id: 'b2345678-1234-4321-8765-123456789abc',
+                            name: 'safe-manual-retry.bin',
+                            state: manualRemoteState,
+                            manual_retry_token: manualRemoteState === 'paused' ? '9007199254740997' : null,
+                        },
+                        {
+                            id: 'c2345678-1234-4321-8765-123456789abc',
+                            name: 'uncertain-manual-retry.bin',
+                            state: 'paused',
+                            manual_retry_token: null,
+                        },
+                    ].map((row) => ({
+                        ...row,
+                        fingerprint: null,
+                        client_id: null,
+                        total_bytes: '10',
+                        ingress_bytes: '10',
+                        confirmed_bytes: '5',
+                        verified: false,
+                        terminated: false,
+                        expired: false,
+                        configured_concurrency: 4,
+                        active_part_claims: 0,
+                        retry_seconds: null,
+                        retry_remaining_ms: null,
+                        flood_remaining_ms: null,
+                        retry_class: 'network',
+                        directory: null,
+                    })),
                     {
                         id: '62345678-1234-4321-8765-123456789abc',
                         name: 'retry-countdown.bin',
@@ -208,7 +267,9 @@ const server = createServer(async (req, res) => {
                         expired: false,
                         configured_concurrency: 4,
                         active_part_claims: 0,
-                        retry_seconds: Math.max(0, 30 - retryPoll++),
+                        retry_seconds: Math.ceil(retryMs / 1000),
+                        retry_remaining_ms: retryMs,
+                        flood_remaining_ms: null,
                         retry_class: 'temporary_provider',
                         directory: null,
                     },
@@ -227,6 +288,8 @@ const server = createServer(async (req, res) => {
                         configured_concurrency: 4,
                         active_part_claims: 0,
                         retry_seconds: null,
+                        retry_remaining_ms: null,
+                        flood_remaining_ms: null,
                         retry_class: null,
                         directory: null,
                     },
@@ -245,6 +308,8 @@ const server = createServer(async (req, res) => {
                         configured_concurrency: 4,
                         active_part_claims: 0,
                         retry_seconds: null,
+                        retry_remaining_ms: null,
+                        flood_remaining_ms: null,
                         retry_class: null,
                         directory: null,
                     },
@@ -263,6 +328,8 @@ const server = createServer(async (req, res) => {
                         configured_concurrency: 4,
                         active_part_claims: 0,
                         retry_seconds: retryNotificationProbeState === 'retry_waiting' ? 5 : null,
+                        retry_remaining_ms: retryNotificationProbeState === 'retry_waiting' ? 5000 : null,
+                        flood_remaining_ms: null,
                         retry_class: 'temporary_provider',
                         directory: null,
                     },
@@ -276,6 +343,8 @@ const server = createServer(async (req, res) => {
                         confirmed_bytes: '10',
                         state: 'ready',
                         retry_seconds: null,
+                        retry_remaining_ms: null,
+                        flood_remaining_ms: null,
                     },
                 ],
                 truncated: false,
@@ -548,21 +617,34 @@ try {
             aside +
             '.querySelectorAll("article")).some(a=>a.innerText.includes("retry-countdown.bin") && /Retry waiting · [1-9][0-9]*s/.test(a.innerText))',
     );
-    const retrySeconds = Number(
-        await evaluate(
-            'Array.from(' +
-                aside +
-                '.querySelectorAll("article")).find(a=>a.innerText.includes("retry-countdown.bin")).innerText.match(/Retry waiting · ([0-9]+)s/)[1]',
-        ),
-    );
-    await evaluate('window.dispatchEvent(new Event("roxifile:transfer-refresh"))');
-    await wait(
+    const countdown =
         'Array.from(' +
-            aside +
-            '.querySelectorAll("article")).find(a=>a.innerText.includes("retry-countdown.bin")).innerText.includes(' +
-            JSON.stringify('Retry waiting · ' + (retrySeconds - 1) + 's') +
-            ')',
+        aside +
+        '.querySelectorAll("article")).find(a=>a.innerText.includes("retry-countdown.bin")).querySelector("[data-retry-countdown]")';
+    await evaluate('window.dispatchEvent(new Event("roxifile:transfer-refresh"))');
+    await wait(countdown + '!==null');
+    const beforePolls = statusPolls;
+    const before = Number(await evaluate(countdown + '.dataset.retryCountdown'));
+    await evaluate('window.__realDateNow=Date.now;Date.now=()=>window.__realDateNow()+864000000');
+    await wait('Number(' + countdown + '.dataset.retryCountdown)<' + before, 22);
+    assert.equal(statusPolls, beforePolls, 'countdown advances without a status poll');
+    await evaluate('Date.now=window.__realDateNow');
+    const retryButton = (name) =>
+        'Array.from(Array.from(' +
+        aside +
+        '.querySelectorAll("article")).find(a=>a.innerText.includes(' +
+        JSON.stringify(name) +
+        ')).querySelectorAll("button")).find(b=>b.textContent.includes("Retry Telegram transfer"))';
+    await wait('Boolean(' + retryButton('safe-manual-retry.bin') + ')');
+    assert.equal(await evaluate('Boolean(' + retryButton('uncertain-manual-retry.bin') + ')'), false);
+    await evaluate(
+        'window.__retryConfirm=window.confirm;window.confirm=()=>true;' +
+            retryButton('safe-manual-retry.bin') +
+            '.click();window.confirm=window.__retryConfirm',
     );
+    await wait('!Boolean(' + retryButton('safe-manual-retry.bin') + ')');
+    assert.equal(manualRemoteRequests, 1);
+
     await evaluate(
         '(()=>{const a=Array.from(' +
             aside +
@@ -717,7 +799,7 @@ try {
     assert.equal(failure, undefined);
     assert.deepEqual(runtimeErrors, []);
     console.log(
-        'PASS: Chromium TUS transfer details and paginated history, independent speeds and ETAs, retry countdown, guarded manual retry after transient failure, consent-gated deduplicated browser notifications, interrupted PATCH, current-lease part claims, failed/cancelled outcomes, confirmed-byte receipt, browser download filename, theme contrast, pause/reselection, wrong-source rejection, verified completion, cache distinction, RTL/mobile.',
+        'PASS: Chromium TUS transfer details and paginated history, independent speeds and ETAs, retry countdown, guarded browser and server-authorized Telegram manual retry after transient failure, consent-gated deduplicated browser notifications, interrupted PATCH, current-lease part claims, failed/cancelled outcomes, confirmed-byte receipt, browser download filename, theme contrast, pause/reselection, wrong-source rejection, verified completion, cache distinction, RTL/mobile.',
     );
 } finally {
     ws?.close();

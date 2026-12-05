@@ -76,10 +76,22 @@ pub fn routes(route: &mut Router) {
     // TUS stays in the stateful web group so session authentication and CSRF
     // protection remain active. PATCH bodies are bounded independently of file size.
     route.get("/transfers/status", crate::http::handlers::transfer_status::index);
+    route
+        .post("/transfers/{id}/retry", crate::http::handlers::transfer_retry::store)
+        .middleware(LimitBody::bytes(1024));
     route.get("/transfers/history", crate::http::handlers::transfer_history::index);
     route.options("/tus", tus::options);
     route.options("/tus/{id}", tus::options);
     route.post("/tus", tus::create).middleware(LimitBody::bytes(0));
+    route
+        .post("/tus/register", crate::http::handlers::protected_upload::store)
+        .middleware(LimitBody::bytes(128 * 1024));
+    route
+        .get(
+            "/tus/{id}/protected-metadata",
+            crate::http::handlers::protected_upload::show,
+        )
+        .middleware(LimitBody::bytes(0));
     route
         .on(&[Method::HEAD], "/tus/{id}", tus::head)
         .middleware(LimitBody::bytes(0));

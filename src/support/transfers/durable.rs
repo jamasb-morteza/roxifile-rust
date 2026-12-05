@@ -113,6 +113,11 @@ pub struct TusInfo {
     pub expired: bool,
     pub terminated: bool,
     pub state: String,
+    pub protected_registration: bool,
+    pub(crate) protected_source_sha256: Option<String>,
+    pub(crate) protected_prefix_sha256: Option<String>,
+    pub(crate) protected_resume_legacy: bool,
+    pub(crate) protected_policy_valid: bool,
 }
 
 /// A callback must carry the transfer and fence assigned at dispatch time.
@@ -189,7 +194,7 @@ pub async fn acquire(user_id: i64, id: UploadId, owner: &str, ttl_seconds: i32) 
         return Err(DurableError::InvalidConfiguration.into());
     }
     let id_value = id.0;
-    let row = db::query!("UPDATE upload_transfers SET fence=fence+1, lease_owner={owner}, lease_expires_at=clock_timestamp()+make_interval(secs=>CAST({ttl_seconds} AS double precision)), state='transferring', retry_at=NULL, updated_at=clock_timestamp() WHERE id={id_value} AND user_id={user_id} AND (state IN ('queued','transferring') OR (state='retry_waiting' AND retry_at <= clock_timestamp())) AND (NOT tus_enabled OR (tus_terminated_at IS NULL AND (ingress_bytes=total_bytes OR tus_expires_at > clock_timestamp()))) AND (lease_owner IS NULL OR (lease_expires_at <= clock_timestamp() AND NOT EXISTS (SELECT 1 FROM telegram_upload_bindings b WHERE b.transfer_id=upload_transfers.id))) RETURNING fence,generation")
+    let row = db::query!("UPDATE upload_transfers SET fence=fence+1, lease_owner={owner}, lease_expires_at=clock_timestamp()+make_interval(secs=>CAST({ttl_seconds} AS double precision)), state='transferring', retry_at=NULL, updated_at=clock_timestamp() WHERE id={id_value} AND user_id={user_id} AND protected_header IS NULL AND (state IN ('queued','transferring') OR (state='retry_waiting' AND retry_at <= clock_timestamp())) AND (NOT tus_enabled OR (tus_terminated_at IS NULL AND (ingress_bytes=total_bytes OR tus_expires_at > clock_timestamp()))) AND (lease_owner IS NULL OR (lease_expires_at <= clock_timestamp() AND NOT EXISTS (SELECT 1 FROM telegram_upload_bindings b WHERE b.transfer_id=upload_transfers.id))) RETURNING fence,generation")
         .update_returning().await?.ok_or(DurableError::NotOwned)?;
     Ok(UploadLease {
         id,
@@ -202,7 +207,11 @@ pub async fn acquire(user_id: i64, id: UploadId, owner: &str, ttl_seconds: i32) 
 
 /// Resolve an opaque TUS URL only within the authenticated owner's rows.
 pub async fn tus_info(user_id: i64, public_id: &str) -> laravel::Result<TusInfo> {
-    let row = db::query!("SELECT id,total_bytes,ingress_bytes,tus_metadata,floor(extract(epoch FROM tus_expires_at))::bigint AS expires_at,(ingress_bytes<total_bytes AND tus_expires_at <= clock_timestamp()) AS expired,(tus_terminated_at IS NOT NULL) AS terminated,state FROM upload_transfers WHERE user_id={user_id} AND tus_id=CAST({public_id} AS uuid) AND tus_enabled")
+    let row = db::query!("SELECT id,total_bytes,ingress_bytes,tus_metadata,floor(extract(epoch FROM tus_expires_at))::bigint AS expires_at,((ingress_bytes<total_bytes OR protected_header IS NOT NULL) AND tus_expires_at <= clock_timestamp()) AS expired,(tus_terminated_at IS NOT NULL) AS terminated,state,protected_header IS NOT NULL AS protected_registration,encode(expected_ciphertext_sha256,'hex') AS protected_source_sha256,encode(protected_committed_sha256,'hex') AS protected_prefix_sha256,protected_resume_legacy,
+        EXISTS(SELECT 1 FROM telegram_upload_bindings b JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.user_id AND s.telegram_account_id=b.account_id
+            WHERE b.transfer_id=upload_transfers.id AND b.user_id=upload_transfers.user_id AND s.kind='personal'
+            AND s.protected_upload_mode=CASE WHEN upload_transfers.protected_metadata IS NOT NULL THEN 'contents_and_metadata' ELSE 'contents' END) AS protected_policy_valid
+        FROM upload_transfers WHERE user_id={user_id} AND tus_id=CAST({public_id} AS uuid) AND tus_enabled")
         .select_one().await?.ok_or(DurableError::NotOwned)?;
     Ok(TusInfo {
         id: UploadId::from_db(row.try_get("id")?)?,
@@ -213,16 +222,43 @@ pub async fn tus_info(user_id: i64, public_id: &str) -> laravel::Result<TusInfo>
         expired: row.try_get("expired")?,
         terminated: row.try_get("terminated")?,
         state: row.try_get("state")?,
+        protected_registration: row.try_get("protected_registration")?,
+        protected_source_sha256: row.try_get("protected_source_sha256")?,
+        protected_prefix_sha256: row.try_get("protected_prefix_sha256")?,
+        protected_resume_legacy: row.try_get("protected_resume_legacy")?,
+        protected_policy_valid: row.try_get("protected_policy_valid")?,
     })
 }
 
 /// Acquire a short-lived ingress fence without touching the independent worker fence.
 pub async fn acquire_ingress(user_id: i64, id: UploadId, ttl_seconds: i32) -> laravel::Result<IngressLease> {
+    acquire_ingress_kind(user_id, id, ttl_seconds, false).await
+}
+
+/// Explicit experimental ingress path. Never let the ordinary ingress
+/// admission silently accept a protected reservation.
+pub(crate) async fn acquire_protected_ingress(
+    user_id: i64,
+    id: UploadId,
+    ttl_seconds: i32,
+) -> laravel::Result<IngressLease> {
+    acquire_ingress_kind(user_id, id, ttl_seconds, true).await
+}
+
+async fn acquire_ingress_kind(
+    user_id: i64,
+    id: UploadId,
+    ttl_seconds: i32,
+    protected: bool,
+) -> laravel::Result<IngressLease> {
     if !(1..=300).contains(&ttl_seconds) {
         return Err(DurableError::InvalidConfiguration.into());
     }
     let key = id.0;
-    let row = db::query!("UPDATE upload_transfers SET ingress_fence=ingress_fence+1,ingress_lease_owner=gen_random_uuid()::text,ingress_lease_expires_at=clock_timestamp()+make_interval(secs=>CAST({ttl_seconds} AS double precision)),updated_at=clock_timestamp() WHERE id={key} AND user_id={user_id} AND tus_enabled AND tus_terminated_at IS NULL AND tus_expires_at>clock_timestamp() AND state IN ('queued','transferring','retry_waiting') AND (ingress_lease_expires_at IS NULL OR ingress_lease_expires_at<=clock_timestamp()) RETURNING ingress_fence,ingress_lease_owner")
+    let row = db::query!("UPDATE upload_transfers SET ingress_fence=ingress_fence+1,ingress_lease_owner=gen_random_uuid()::text,ingress_lease_expires_at=clock_timestamp()+make_interval(secs=>CAST({ttl_seconds} AS double precision)),updated_at=clock_timestamp() WHERE id={key} AND user_id={user_id} AND (protected_header IS NOT NULL)={protected} AND (NOT {protected} OR (ingress_bytes<total_bytes AND EXISTS(
+        SELECT 1 FROM telegram_upload_bindings b JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.user_id AND s.telegram_account_id=b.account_id
+        WHERE b.transfer_id=upload_transfers.id AND b.user_id=upload_transfers.user_id AND s.kind='personal'
+        AND s.protected_upload_mode=CASE WHEN upload_transfers.protected_metadata IS NOT NULL THEN 'contents_and_metadata' ELSE 'contents' END))) AND tus_enabled AND tus_terminated_at IS NULL AND tus_expires_at>clock_timestamp() AND state IN ('queued','transferring','retry_waiting') AND (ingress_lease_expires_at IS NULL OR ingress_lease_expires_at<=clock_timestamp()) RETURNING ingress_fence,ingress_lease_owner")
         .update_returning().await?.ok_or(DurableError::NotOwned)?;
     Ok(IngressLease {
         id,
@@ -276,7 +312,7 @@ pub async fn expire_incomplete_tus() -> laravel::Result<u64> {
         "WITH expired AS (
         SELECT id FROM upload_transfers
         WHERE tus_enabled AND tus_terminated_at IS NULL
-          AND ingress_bytes<total_bytes AND tus_expires_at<=clock_timestamp()
+          AND (ingress_bytes<total_bytes OR protected_header IS NOT NULL) AND tus_expires_at<=clock_timestamp()
           AND publication_key IS NULL AND spool_state='retained'
           AND state IN ('queued','transferring','paused','retry_waiting')
         ORDER BY tus_expires_at,id LIMIT 64 FOR UPDATE SKIP LOCKED
@@ -297,7 +333,7 @@ async fn locked_ingress(lease: &IngressLease) -> laravel::Result<AnyRow> {
     let user = lease.user_id;
     let fence = lease.fence;
     let owner = lease.owner.as_str();
-    db::query!("SELECT total_bytes,ingress_bytes,confirmed_bytes,generation,part_size,part_count,window_width,provider_upload_id,ingress_integrity,spool_key::text AS spool_key FROM upload_transfers WHERE id={id} AND user_id={user} AND tus_enabled AND tus_terminated_at IS NULL AND tus_expires_at>clock_timestamp() AND ingress_fence={fence} AND ingress_lease_owner={owner} AND ingress_lease_expires_at>clock_timestamp() AND state IN ('queued','transferring','retry_waiting') AND spool_key IS NOT NULL FOR UPDATE")
+    db::query!("SELECT total_bytes,ingress_bytes,confirmed_bytes,generation,part_size,part_count,window_width,provider_upload_id,ingress_integrity,protected_header,expected_ciphertext_sha256,protected_committed_sha256,protected_resume_legacy,spool_key::text AS spool_key FROM upload_transfers WHERE id={id} AND user_id={user} AND tus_enabled AND tus_terminated_at IS NULL AND tus_expires_at>clock_timestamp() AND ingress_fence={fence} AND ingress_lease_owner={owner} AND ingress_lease_expires_at>clock_timestamp() AND state IN ('queued','transferring','retry_waiting') AND spool_key IS NOT NULL FOR UPDATE")
         .select_one().await?.ok_or_else(|| DurableError::NotOwned.into())
 }
 
@@ -305,12 +341,17 @@ async fn persist_ingress(
     lease: &IngressLease,
     ingress: ByteCount,
     digests: &[spool::SourcePartDigest],
+    protected_digest: Option<[u8; 32]>,
+    protected_prefix_digest: Option<[u8; 32]>,
 ) -> laravel::Result<()> {
     let id = lease.id.0;
     let user = lease.user_id;
     let fence = lease.fence;
     let owner = lease.owner.as_str();
     let ingress = ingress.to_db();
+    let protected_size_verified = protected_digest.is_some();
+    let digest = protected_digest.as_ref().map(|d| d.as_slice());
+    let prefix_digest = protected_prefix_digest.as_ref().map(|d| d.as_slice());
     for part in digests {
         let index = i64::from(part.index);
         let start = i64::try_from(part.start).map_err(|_| DurableError::CorruptCheckpoint)?;
@@ -322,7 +363,7 @@ async fn persist_ingress(
             return Err(DurableError::CorruptCheckpoint.into());
         }
     }
-    let changed = db::query!("UPDATE upload_transfers SET ingress_bytes={ingress},updated_at=clock_timestamp() WHERE id={id} AND user_id={user} AND ingress_fence={fence} AND ingress_lease_owner={owner} AND ingress_lease_expires_at>clock_timestamp() AND tus_enabled AND tus_terminated_at IS NULL AND tus_expires_at>clock_timestamp() AND state IN ('queued','transferring','retry_waiting') AND ingress_bytes<={ingress} AND confirmed_bytes<={ingress}")
+    let changed = db::query!("UPDATE upload_transfers SET ingress_bytes={ingress},protected_committed_sha256={prefix_digest},protected_size_verified_at=CASE WHEN {protected_size_verified} THEN clock_timestamp() ELSE protected_size_verified_at END,protected_verified_sha256=COALESCE({digest},protected_verified_sha256),protected_checksum_verified_at=CASE WHEN {protected_size_verified} THEN clock_timestamp() ELSE protected_checksum_verified_at END,updated_at=clock_timestamp() WHERE id={id} AND user_id={user} AND ingress_fence={fence} AND ingress_lease_owner={owner} AND ingress_lease_expires_at>clock_timestamp() AND tus_enabled AND tus_terminated_at IS NULL AND tus_expires_at>clock_timestamp() AND state IN ('queued','transferring','retry_waiting') AND ingress_bytes<={ingress} AND confirmed_bytes<={ingress}")
         .update().await?;
     if changed != 1 {
         return Err(DurableError::NotOwned.into());
@@ -701,6 +742,7 @@ pub async fn schedule_retry(
             state=CASE WHEN retry_count<{limit} THEN 'retry_waiting' ELSE 'paused' END,
             retry_count=CASE WHEN retry_count<{limit} THEN retry_count+1 ELSE retry_count END,
             retry_class={class},
+            manual_retry_fence=CASE WHEN retry_count>={limit} THEN fence+1 ELSE NULL END,
             retry_at=CASE WHEN retry_count<{limit} THEN GREATEST(retry_at,clock_timestamp()+(CAST({effective_delay_ms} AS double precision)*interval '1 millisecond')) ELSE NULL END,
             fence=fence+1,lease_owner=NULL,lease_expires_at=NULL,updated_at=clock_timestamp()
             WHERE id={id} AND user_id={user} AND lease_owner={owner} AND fence={fence} AND generation={generation}

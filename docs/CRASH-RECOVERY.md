@@ -135,3 +135,52 @@ The new independent subprocess test proves recovery rejects a held inode
 and succeeds after SIGKILL of that holder, not the settlement of real
 in-flight MTProto RPCs. Existing uncertain-part/publication review gates
 remain mandatory.
+
+### ROXI-05F.21 — Offline checkpoint recovery (2026-12-05)
+
+The guarded single-host Maintenance pass independently fences up to 32 expired
+ingress leases and classifies up to 32 expired forwarding leases on the
+registered spool root. PostgreSQL row locks use SKIP LOCKED; a locked or
+unexpired row is left alone. No Telegram connection is necessary, including
+when a session is owned, has a FloodWait, lacks a route or requires
+authentication. The same forwarding classifier is used by the account worker
+and maintenance. The fence changes atomically with lease release and any stale
+manual-retry grant is cleared. Recovery never clears a session owner token,
+changes the retry budget or provider deadline, deletes a part claim or
+publishes a message. The ingress sweep does not alter offsets, digests or file
+contents; subsequent guarded append reconciles a synced uncommitted tail.
+An unknown claim retains source bytes and needs review; an existing publication
+intent always requires explicit reconciliation, not automatic publication.
+
+Local integration tests cover a wrong spool root, active owner/flood/budget
+preservation, uncertain claim/intent, idempotent reruns and actual Maintenance
+job batches (33 expired rows plus one unexpired). The existing fsynced-tail
+SIGKILL fixture now exercises ingress lease recovery before resuming.
+
+The crash harness now creates a separate private Unix-socket-only PostgreSQL
+cluster for each scenario, so persisted spool budgets cannot conflict. On
+2026-12-05, all three cases exited successfully (process 1049514):
+
+```text
+CRASH_RESULT worker_signal=9 database_immediate_restart=true durable_acks_before=2 total_sends=4 sha256_verified=true
+HTTP_PATCH_CRASH_RESULT server_signal=9 restart=true recovered_offset=0 completed_offset=1048576
+PUBLICATION_CRASH_RESULT worker_signal=9 publication_calls=1 pre_receipt_crash=true reconciled=true sha256_verified=true
+```
+
+The third case launches an independent test worker executing the actual
+publication pipeline. The test-only TCP adapter receives a successful
+simulator publication response, signals its parent and suspends before returning
+the receipt to the pipeline. The parent SIGKILLs the child, proves the original
+intent exists without receipt/catalog completion, expires the test worker lease
+and runs offline recovery. It refuses another publication, verifies the
+existing simulated message and commits exactly one catalog object. The first
+case also verifies offline recovery preserves a persisted retry count and
+FloodWait and that admission remains blocked until the test deadline is due.
+
+This is actual process death, actual disposable PostgreSQL immediate restart
+and local filesystem recovery with a simulated remote provider. It does not
+prove physical power-loss durability, storage-controller behavior, ambiguous
+COMMIT at the wire, deployed PostgreSQL HA/failover, independent connection
+lock-contention under load, or real in-flight MTProto settlement. No automatic
+takeover of stale Telegram session ownership; the explicit ROXI-05E same-host
+operator proof and all live QA gates remain required.

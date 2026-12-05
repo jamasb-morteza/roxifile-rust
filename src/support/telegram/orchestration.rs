@@ -24,7 +24,7 @@ pub async fn candidates(after: i64) -> laravel::Result<Vec<SessionCandidate>> {
             LEFT JOIN download_cache c ON c.object_id=t.id AND c.user_id=t.user_id
             WHERE b.session_id=s.id AND b.user_id=s.user_id AND b.account_id=s.telegram_account_id
             AND b.dc_id=s.verified_home_dc
-            AND ((t.lease_owner IS NULL AND (t.state IN ('queued','transferring','ready_to_publish')
+            AND ((t.protected_header IS NULL AND t.lease_owner IS NULL AND (t.state IN ('queued','transferring','ready_to_publish')
                     OR (t.state='retry_waiting' AND t.retry_at<=clock_timestamp())))
                 OR (t.lease_owner IS NOT NULL AND t.lease_expires_at<=clock_timestamp()
                     AND t.state IN ('transferring','ready_to_publish','publishing','verifying','needs_review'))

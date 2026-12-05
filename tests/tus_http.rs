@@ -747,3 +747,1688 @@ async fn redis_failure_queue_loss_and_restart_preserve_local_maintenance_fences(
     assert_eq!(std::fs::metadata(guard_path)?.ino(), inode);
     Ok(())
 }
+
+fn protected_descriptor(session: i64, plaintext: u64) -> serde_json::Value {
+    let mut header = vec![0u8; 64];
+    header[..8].copy_from_slice(b"ROXIF001");
+    header[8..40].fill(7);
+    header[40..48].copy_from_slice(&plaintext.to_be_bytes());
+    header[48..56].copy_from_slice(&(session as u64).to_be_bytes());
+    header[56..60].copy_from_slice(&1048576u32.to_be_bytes());
+    serde_json::json!({
+        "length":64+plaintext+16*plaintext.div_ceil(1048576).max(1),
+        "connection_id":session,"directory_id":null,
+        "filename":"opaque_Identifier-01","encryption_header":base64(&header),
+        "expected_sha256":"ab".repeat(32),
+        "protected_metadata":{"version":1,"salt":base64(&[3;32]),"iv":base64(&[5;12]),"ciphertext":base64(&[6;32])},
+        "plaintext_mime":null
+    })
+}
+
+async fn protected_session(user: &User, account: i64) -> laravel::Result<i64> {
+    protected_session_mode(
+        user,
+        account,
+        app::support::telegram::registry::ProtectedUploadMode::ContentsAndMetadata,
+    )
+    .await
+}
+
+async fn protected_session_mode(
+    user: &User,
+    account: i64,
+    mode: app::support::telegram::registry::ProtectedUploadMode,
+) -> laravel::Result<i64> {
+    let owner = i64::try_from(user.id)?;
+    let session = app::support::telegram::registry::create_protected(owner, mode).await?;
+    db::query!("UPDATE telegram_sessions SET state='authorized',telegram_account_id={account},verified_home_dc=2,encrypted_snapshot='protected-test-only' WHERE id={session}").update().await?;
+    Ok(session)
+}
+
+#[laravel::test(app = isolated_tus_app)]
+async fn protected_registration_is_disabled_by_default(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    app.post("/tus/register")
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .json(protected_descriptor(1, 0))
+        .await
+        .assert_not_found();
+    assert_eq!(
+        db::query!("SELECT count(*) FROM upload_transfers")
+            .scalar::<i64>()
+            .await?,
+        Some(0)
+    );
+    Ok(())
+}
+
+#[laravel::test(app = tus_app::protected_registration_app)]
+async fn protected_registration_records_exact_descriptor_but_blocks_ingress_and_forwarding(
+    app: Application,
+) -> laravel::Result<()> {
+    use app::support::telegram::{orchestration, provider, proxy::ProxyRoute, proxy_registry};
+    let user = User::factory().create().await?;
+    let owner = i64::try_from(user.id)?;
+    let other = User::factory().create().await?;
+    let session = protected_session(&user, 19901).await?;
+    let proxy = proxy_registry::create(
+        owner,
+        "Protected registration fixture",
+        &ProxyRoute::parse("socks5://127.0.0.1:2080")?,
+    )
+    .await?;
+    proxy_registry::assign(owner, session, Some(proxy)).await?;
+    let body = protected_descriptor(session, 1048577);
+    let response = app
+        .post("/tus/register")
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .json(&body)
+        .await;
+    response.assert_created();
+    assert_eq!(response.header("upload-offset"), Some("0"));
+    assert_eq!(response.header("cache-control"), Some("no-store"));
+    let location = response.header("location").unwrap().to_owned();
+    assert!(location.starts_with("/tus/"));
+    let public = location.rsplit('/').next().unwrap();
+    let info = durable::tus_info(owner, public).await?;
+    assert!(info.protected_registration);
+    assert_eq!(info.total.get(), 1048673);
+    let id = info.id.get();
+    let row=db::query!("SELECT total_bytes,ingress_bytes,confirmed_bytes,protected_header,expected_ciphertext_sha256,protected_filename,protected_metadata::text AS envelope,protected_plaintext_mime,tus_metadata FROM upload_transfers WHERE id={id}").select_one().await?.unwrap();
+    assert_eq!(row.try_get::<i64>("total_bytes")?, 1048673);
+    assert_eq!(row.try_get::<i64>("ingress_bytes")?, 0);
+    assert_eq!(row.try_get::<i64>("confirmed_bytes")?, 0);
+    assert_eq!(
+        base64(&row.try_get::<Vec<u8>>("protected_header")?),
+        body["encryption_header"].as_str().unwrap()
+    );
+    assert_eq!(row.try_get::<Vec<u8>>("expected_ciphertext_sha256")?, vec![0xab; 32]);
+    assert_eq!(row.try_get::<String>("protected_filename")?, "opaque_Identifier-01");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&row.try_get::<String>("envelope")?)?,
+        body["protected_metadata"]
+    );
+    assert_eq!(row.try_get::<Option<String>>("protected_plaintext_mime")?, None);
+    assert_eq!(row.try_get::<String>("tus_metadata")?, "");
+    let binding = provider::read(owner, info.id).await?.unwrap();
+    assert_eq!(binding.session_id, session);
+    assert_eq!(binding.dc_id, 2);
+    let head = app
+        .request(Method::HEAD, &location)
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .await;
+    head.assert_ok();
+    assert_eq!(head.header("upload-length"), Some("1048673"));
+    assert_eq!(head.header("upload-offset"), Some("0"));
+    assert!(head.header("upload-metadata").is_none());
+    app.request(Method::HEAD, &location)
+        .acting_as(&other)
+        .header("tus-resumable", "1.0.0")
+        .await
+        .assert_not_found();
+    let patch = app
+        .patch(&location)
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .header("upload-offset", "0")
+        .header("content-type", "application/offset+octet-stream")
+        .body(vec![7u8; 64])
+        .await;
+    assert_eq!(patch.status().as_u16(), 409);
+    assert_eq!(patch.header("upload-offset"), Some("0"));
+    assert!(durable::acquire_ingress(owner, info.id, 60).await.is_err());
+    assert!(durable::acquire(owner, info.id, "protected-worker", 60).await.is_err());
+    assert!(provider::next_ready(owner, session, 2).await?.is_none());
+    assert!(orchestration::candidates(0).await?.is_empty());
+    let status = app.get("/transfers/status").acting_as(&user).await;
+    status.assert_ok();
+    let payload = status.json().to_string();
+    for secret in [
+        body["encryption_header"].as_str().unwrap(),
+        body["expected_sha256"].as_str().unwrap(),
+        body["protected_metadata"]["ciphertext"].as_str().unwrap(),
+        "opaque_Identifier-01",
+    ] {
+        assert!(!payload.contains(secret));
+    }
+    assert!(durable::tus_info(owner, public).await?.offset.get() == 0);
+    let spool = app.config().section::<SpoolStorage>();
+    assert_eq!(std::fs::read_dir(&spool.path)?.count(), 0);
+    // Reject even a direct database attempt to complete protected ingress.
+    let rejected = db::transaction(async |_| {
+        db::query!("UPDATE upload_transfers SET ingress_bytes=total_bytes WHERE id={id}")
+            .update()
+            .await?;
+        Ok::<_, laravel::Error>(())
+    })
+    .await;
+    assert!(rejected.is_err());
+    app.delete(&location)
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .await
+        .assert_no_content();
+    assert_eq!(durable::tus_info(owner, public).await?.state, "cancellation_requested");
+    let report = spool.open()?.retire_spools().await?;
+    assert_eq!(report.settled, 1);
+    assert_eq!(report.cleaned, 1);
+    assert_eq!(
+        db::query!("SELECT spool_state FROM upload_transfers WHERE id={id}")
+            .scalar::<String>()
+            .await?,
+        Some("cleaned".into())
+    );
+    Ok(())
+}
+
+#[laravel::test(app = tus_app::protected_registration_app)]
+async fn protected_registration_rejects_malformed_secret_fields_and_foreign_destinations(
+    app: Application,
+) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let other = User::factory().create().await?;
+    let session = protected_session(&user, 19902).await?;
+    let foreign = protected_session(&other, 19903).await?;
+    let body = protected_descriptor(session, 0);
+    let guest = app
+        .post("/tus/register")
+        .header("tus-resumable", "1.0.0")
+        .json(&body)
+        .await;
+    assert!(matches!(guest.status().as_u16(), 401 | 302 | 303));
+    app.post("/tus/register")
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .json(protected_descriptor(foreign, 0))
+        .await
+        .assert_not_found();
+    let foreign_folder = app
+        .post("/directories")
+        .acting_as(&other)
+        .json(serde_json::json!({"name":"Private"}))
+        .await;
+    foreign_folder.assert_created();
+    let mut invalid_directory = body.clone();
+    invalid_directory["directory_id"] = foreign_folder.json()["id"].as_str().unwrap().parse::<i64>()?.into();
+    app.post("/tus/register")
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .json(&invalid_directory)
+        .await
+        .assert_not_found();
+    for (field, value) in [
+        ("key", serde_json::json!("must-not-persist")),
+        ("plaintext_mime", serde_json::json!("text/plain")),
+        ("filename", serde_json::json!("private name.txt")),
+        ("length", serde_json::json!(81)),
+        ("expected_sha256", serde_json::json!("AB".repeat(32))),
+        ("encryption_header", serde_json::json!(base64(&[0; 64]))),
+        ("connection_id", serde_json::json!(session + 1)),
+        (
+            "protected_metadata",
+            serde_json::json!({"version":1,"salt":base64(&[3;32]),"iv":base64(&[5;12]),"ciphertext":base64(&[6;32]),"key":"never"}),
+        ),
+    ] {
+        let mut bad = body.clone();
+        bad[field] = value;
+        let response = app
+            .post("/tus/register")
+            .acting_as(&user)
+            .header("tus-resumable", "1.0.0")
+            .json(&bad)
+            .await;
+        assert!(
+            matches!(response.status().as_u16(), 400 | 422),
+            "{field}: {}",
+            response.status()
+        );
+    }
+    let mut positional = body.clone();
+    positional["protected_metadata"] = serde_json::json!([1, base64(&[3; 32]), base64(&[5; 12]), base64(&[6; 32])]);
+    app.post("/tus/register")
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .json(&positional)
+        .await
+        .assert_status(400);
+    let list = serde_json::json!([
+        body["length"],
+        body["connection_id"],
+        null,
+        body["filename"],
+        body["encryption_header"],
+        body["expected_sha256"],
+        body["protected_metadata"],
+        null
+    ]);
+    app.post("/tus/register")
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .json(list)
+        .await
+        .assert_status(400);
+    app.post("/tus/register")
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .header("content-type", "application/json")
+        .body(vec![b' '; 128 * 1024 + 1])
+        .await
+        .assert_status(413);
+    let raw = serde_json::to_string(&body)?;
+    let duplicate = format!("{{\"length\":80,{}", &raw[1..]);
+    app.post("/tus/register")
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .header("content-type", "application/json")
+        .body(duplicate.into_bytes())
+        .await
+        .assert_status(400);
+    app.post("/tus/register?key=never")
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .json(&body)
+        .await
+        .assert_status(400);
+    app.post("/tus/register")
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .header("content-encoding", "identity")
+        .json(&body)
+        .await
+        .assert_status(400);
+    app.post("/tus/register")
+        .acting_as(&user)
+        .header("tus-resumable", "0.2.2")
+        .json(&body)
+        .await
+        .assert_status(412);
+    app.post("/tus/register")
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .header("content-type", "text/plain")
+        .body(raw.into_bytes())
+        .await
+        .assert_status(415);
+    assert_eq!(
+        db::query!("SELECT count(*) FROM upload_transfers")
+            .scalar::<i64>()
+            .await?,
+        Some(0)
+    );
+    // Zero-length plaintext is valid ciphertext (64-byte header + tag).
+    let created = app
+        .post("/tus/register")
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .json(&body)
+        .await;
+    created.assert_created();
+    let location = created.header("location").unwrap();
+    assert_eq!(
+        app.request(Method::HEAD, location)
+            .acting_as(&user)
+            .header("tus-resumable", "1.0.0")
+            .await
+            .header("upload-length"),
+        Some("80")
+    );
+    Ok(())
+}
+
+#[laravel::test(app = tus_app::protected_registration_app)]
+async fn protected_registration_reserves_full_ciphertext_quota_and_rolls_back_failure(
+    app: Application,
+) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let owner = i64::try_from(user.id)?;
+    let session = protected_session_mode(
+        &user,
+        19904,
+        app::support::telegram::registry::ProtectedUploadMode::Contents,
+    )
+    .await?;
+    let mut body = protected_descriptor(session, 40 * 1024 * 1024);
+    body["protected_metadata"] = serde_json::Value::Null;
+    body["filename"] = "visible-name.bin".into();
+    body["plaintext_mime"] = "application/octet-stream".into();
+    let size = body["length"].as_i64().unwrap();
+    app.post("/tus/register")
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .json(&body)
+        .await
+        .assert_created();
+    let rejected = app
+        .post("/tus/register")
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .json(&body)
+        .await;
+    assert_eq!(rejected.status().as_u16(), 507);
+    assert_eq!(
+        db::query!(
+            "SELECT sum(total_bytes)::bigint FROM upload_transfers WHERE user_id={owner} AND spool_state='retained'"
+        )
+        .scalar::<i64>()
+        .await?,
+        Some(size)
+    );
+    assert_eq!(
+        db::query!("SELECT count(*) FROM telegram_upload_bindings WHERE user_id={owner}")
+            .scalar::<i64>()
+            .await?,
+        Some(1)
+    );
+    let huge = protected_descriptor(session, 2097152000);
+    app.post("/tus/register")
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .json(&huge)
+        .await
+        .assert_status(413);
+    assert_eq!(
+        std::fs::read_dir(&app.config().section::<SpoolStorage>().path)?.count(),
+        0
+    );
+    Ok(())
+}
+
+#[laravel::test(app = tus_app::protected_header_app)]
+async fn protected_header_split_patches_reject_mismatch_and_preserve_committed_prefix(
+    app: Application,
+) -> laravel::Result<()> {
+    use ::base64::{Engine as _, engine::general_purpose::STANDARD};
+    let user = User::factory().create().await?;
+    let owner = i64::try_from(user.id)?;
+    let session = protected_session(&user, 19905).await?;
+    let mut body = protected_descriptor(session, 32);
+    let header = STANDARD.decode(body["encryption_header"].as_str().unwrap())?;
+    let mut complete = header.clone();
+    complete.resize(112, 0x42);
+    body["expected_sha256"] = protected_test_sha256(&complete).into();
+    let created = app
+        .post("/tus/register")
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .json(&body)
+        .await;
+    created.assert_created();
+    let location = created.header("location").unwrap().to_owned();
+    let public = location.rsplit('/').next().unwrap();
+    let id = durable::tus_info(owner, public).await?.id.get();
+    let key = db::query!("SELECT spool_key::text FROM upload_transfers WHERE id={id}")
+        .scalar::<String>()
+        .await?
+        .unwrap();
+    let file = std::path::Path::new(&app.config().section::<SpoolStorage>().path).join(format!("{key}.data"));
+    let patch = |offset: usize, bytes: Vec<u8>| {
+        app.patch(&location)
+            .acting_as(&user)
+            .header("tus-resumable", "1.0.0")
+            .header("content-type", "application/offset+octet-stream")
+            .header("upload-offset", offset.to_string())
+            .header("roxifile-ciphertext-sha256", body["expected_sha256"].as_str().unwrap())
+            .header(
+                "roxifile-committed-sha256",
+                protected_test_sha256(&complete[..offset.min(complete.len())]),
+            )
+            .header("upload-checksum", protected_patch_checksum(&bytes))
+            .body(bytes)
+    };
+    let mut wrong = header[..9].to_vec();
+    wrong[8] ^= 1;
+    let rejected = patch(0, wrong).await;
+    rejected.assert_status(460);
+    assert_eq!(rejected.header("upload-offset"), Some("0"));
+    assert!(!file.exists());
+    patch(0, header[..9].to_vec()).await.assert_no_content();
+    let head = app
+        .request(Method::HEAD, &location)
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .await;
+    head.assert_ok();
+    assert_eq!(head.header("upload-offset"), Some("9"));
+    let mut wrong = header[9..64].to_vec();
+    wrong[31] ^= 1;
+    wrong.extend_from_slice(&[0x42; 10]);
+    let rejected = patch(9, wrong).await;
+    rejected.assert_status(460);
+    assert_eq!(rejected.header("upload-offset"), Some("9"));
+    assert_eq!(std::fs::read(&file)?, header[..9]);
+    // Emulate a synced but uncommitted tail from an interrupted PATCH.
+    // HEAD validates only committed bytes and must not truncate it.
+    let mut tail = header[..9].to_vec();
+    tail.extend_from_slice(&[0xff; 55]);
+    std::fs::write(&file, &tail)?;
+    let head = app
+        .request(Method::HEAD, &location)
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .await;
+    head.assert_ok();
+    assert_eq!(head.header("upload-offset"), Some("9"));
+    assert_eq!(std::fs::read(&file)?, tail);
+    let mut crossing = header[9..64].to_vec();
+    crossing.extend_from_slice(&[0x42; 10]);
+    let accepted = patch(9, crossing).await;
+    accepted.assert_no_content();
+    assert_eq!(accepted.header("upload-offset"), Some("74"));
+    let mut committed = header.clone();
+    committed.extend_from_slice(&[0x42; 10]);
+    assert_eq!(std::fs::read(&file)?, committed);
+    // Duplicate/old offsets never rewind or overwrite committed ciphertext.
+    patch(9, header[9..64].to_vec()).await.assert_status(409);
+    let final_patch = patch(74, vec![0x42; 38]).await;
+    final_patch.assert_no_content();
+    assert_eq!(final_patch.header("upload-offset"), Some("112"));
+    assert_eq!(
+        final_patch.header("roxifile-protected-integrity"),
+        Some("sha256-verified")
+    );
+    committed.extend_from_slice(&[0x42; 38]);
+    assert_eq!(std::fs::read(&file)?, committed);
+    let info = durable::tus_info(owner, public).await?;
+    assert_eq!(info.offset.get(), 112);
+    assert_eq!(info.state, "queued");
+    assert!(durable::acquire_ingress(owner, info.id, 60).await.is_err());
+    assert!(durable::acquire(owner, info.id, "protected-worker", 60).await.is_err());
+    Ok(())
+}
+
+#[laravel::test(app = tus_app::protected_header_app)]
+async fn protected_header_reopen_fails_closed_on_committed_corruption_and_missing_bytes(
+    app: Application,
+) -> laravel::Result<()> {
+    use ::base64::{Engine as _, engine::general_purpose::STANDARD};
+    use app::support::telegram::{orchestration, provider, proxy::ProxyRoute, proxy_registry};
+    let user = User::factory().create().await?;
+    let owner = i64::try_from(user.id)?;
+    let session = protected_session(&user, 19906).await?;
+    let proxy = proxy_registry::create(
+        owner,
+        "Header test proxy",
+        &ProxyRoute::parse("socks5://127.0.0.1:2080")?,
+    )
+    .await?;
+    proxy_registry::assign(owner, session, Some(proxy)).await?;
+    let body = protected_descriptor(session, 1048577);
+    let header = STANDARD.decode(body["encryption_header"].as_str().unwrap())?;
+    let created = app
+        .post("/tus/register")
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .json(&body)
+        .await;
+    created.assert_created();
+    let location = created.header("location").unwrap().to_owned();
+    let public = location.rsplit('/').next().unwrap();
+    let info = durable::tus_info(owner, public).await?;
+    let id = info.id.get();
+    let key = db::query!("SELECT spool_key::text FROM upload_transfers WHERE id={id}")
+        .scalar::<String>()
+        .await?
+        .unwrap();
+    let file = std::path::Path::new(&app.config().section::<SpoolStorage>().path).join(format!("{key}.data"));
+    let mut source = header.clone();
+    source.resize(1048673, 0x55);
+    let patch = |offset: usize, bytes: Vec<u8>| {
+        app.patch(&location)
+            .acting_as(&user)
+            .header("tus-resumable", "1.0.0")
+            .header("content-type", "application/offset+octet-stream")
+            .header("upload-offset", offset.to_string())
+            .header("roxifile-ciphertext-sha256", body["expected_sha256"].as_str().unwrap())
+            .header(
+                "roxifile-committed-sha256",
+                protected_test_sha256(&source[..offset.min(source.len())]),
+            )
+            .header("upload-checksum", protected_patch_checksum(&bytes))
+            .body(bytes)
+    };
+    let head = || {
+        app.request(Method::HEAD, &location)
+            .acting_as(&user)
+            .header("tus-resumable", "1.0.0")
+    };
+    patch(0, header[..31].to_vec()).await.assert_no_content();
+    let mut corrupt = header[..31].to_vec();
+    corrupt[15] ^= 1;
+    std::fs::write(&file, &corrupt)?;
+    head().await.assert_status(500);
+    patch(31, header[31..64].to_vec()).await.assert_status(500);
+    assert_eq!(durable::tus_info(owner, public).await?.offset.get(), 31);
+    assert_eq!(std::fs::read(&file)?, corrupt);
+    // The test repairs fixture bytes explicitly, never the application.
+    std::fs::write(&file, &header[..31])?;
+    let mut remainder = header[31..64].to_vec();
+    remainder.resize(524288 - 31, 0x55);
+    patch(31, remainder).await.assert_no_content();
+    assert_eq!(head().await.header("upload-offset"), Some("524288"));
+    assert_eq!(
+        db::query!("SELECT count(*) FROM upload_source_part_digests WHERE transfer_id={id}")
+            .scalar::<i64>()
+            .await?,
+        Some(1)
+    );
+    assert!(provider::next_ready(owner, session, 2).await?.is_none());
+    assert!(orchestration::candidates(0).await?.is_empty());
+    assert!(durable::acquire(owner, info.id, "protected-worker", 60).await.is_err());
+    // Header must still be checked when a later PATCH does not overlap it.
+    let mut data = std::fs::read(&file)?;
+    data[60] ^= 1;
+    std::fs::write(&file, &data)?;
+    head().await.assert_status(500);
+    patch(524288, vec![]).await.assert_status(500);
+    patch(524288, vec![0x55]).await.assert_status(500);
+    assert_eq!(std::fs::read(&file)?, data);
+    data[60] ^= 1;
+    data.truncate(524287);
+    std::fs::write(&file, &data)?;
+    head().await.assert_status(500);
+    patch(524288, vec![0x55]).await.assert_status(500);
+    assert_eq!(durable::tus_info(owner, public).await?.offset.get(), 524288);
+    assert_eq!(std::fs::metadata(&file)?.len(), 524287);
+    app.delete(&location)
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .await
+        .assert_no_content();
+    let report = app.config().section::<SpoolStorage>().open()?.retire_spools().await?;
+    assert_eq!(report.cleaned, 1);
+    assert!(!file.exists());
+    Ok(())
+}
+
+#[laravel::test(app = tus_app::protected_header_app)]
+async fn protected_size_exact_ciphertext_geometry_and_local_completion_never_dispatch(
+    app: Application,
+) -> laravel::Result<()> {
+    use ::base64::{Engine as _, engine::general_purpose::STANDARD};
+    use app::support::telegram::{orchestration, provider, proxy::ProxyRoute, proxy_registry};
+    let user = User::factory().create().await?;
+    let owner = i64::try_from(user.id)?;
+    let session = protected_session(&user, 19907).await?;
+    let proxy =
+        proxy_registry::create(owner, "Size test proxy", &ProxyRoute::parse("socks5://127.0.0.1:2080")?).await?;
+    proxy_registry::assign(owner, session, Some(proxy)).await?;
+    for (plain, expected) in [
+        (0, 80),
+        (1, 81),
+        (1048575, 1048655),
+        (1048576, 1048656),
+        (1048577, 1048673),
+    ] {
+        let mut body = protected_descriptor(session, plain);
+        assert_eq!(body["length"], expected);
+        let mut bytes = STANDARD.decode(body["encryption_header"].as_str().unwrap())?;
+        bytes.resize(expected as usize, 0x55);
+        body["expected_sha256"] = protected_test_sha256(&bytes).into();
+        let mut bad = body.clone();
+        bad["length"] = (expected - 1).into();
+        app.post("/tus/register")
+            .acting_as(&user)
+            .header("tus-resumable", "1.0.0")
+            .json(&bad)
+            .await
+            .assert_status(422);
+        bad["length"] = (expected + 1).into();
+        app.post("/tus/register")
+            .acting_as(&user)
+            .header("tus-resumable", "1.0.0")
+            .json(&bad)
+            .await
+            .assert_status(422);
+        let created = app
+            .post("/tus/register")
+            .acting_as(&user)
+            .header("tus-resumable", "1.0.0")
+            .json(&body)
+            .await;
+        created.assert_created();
+        let location = created.header("location").unwrap().to_owned();
+        let public = location.rsplit('/').next().unwrap();
+        let info = durable::tus_info(owner, public).await?;
+        let id = info.id.get();
+        let patch = |offset: usize, data: Vec<u8>| {
+            app.patch(&location)
+                .acting_as(&user)
+                .header("tus-resumable", "1.0.0")
+                .header("content-type", "application/offset+octet-stream")
+                .header("upload-offset", offset.to_string())
+                .header("roxifile-ciphertext-sha256", body["expected_sha256"].as_str().unwrap())
+                .header(
+                    "roxifile-committed-sha256",
+                    protected_test_sha256(&bytes[..offset.min(bytes.len())]),
+                )
+                .header("upload-checksum", protected_patch_checksum(&data))
+                .body(data)
+        };
+        let key = db::query!("SELECT spool_key::text FROM upload_transfers WHERE id={id}")
+            .scalar::<String>()
+            .await?
+            .unwrap();
+        let path = std::path::Path::new(&app.config().section::<SpoolStorage>().path).join(format!("{key}.data"));
+        let prefix = bytes.len() - 1;
+        for offset in (0..prefix).step_by(1024 * 1024) {
+            let end = (offset + 1024 * 1024).min(prefix);
+            patch(offset, bytes[offset..end].to_vec()).await.assert_no_content();
+        }
+        let row = db::query!(
+            "SELECT ingress_bytes,protected_size_verified_at IS NULL AS unverified FROM upload_transfers WHERE id={id}"
+        )
+        .select_one()
+        .await?
+        .unwrap();
+        assert_eq!(row.try_get::<i64>("ingress_bytes")?, prefix as i64);
+        assert!(row.try_get::<bool>("unverified")?);
+        let rejected = patch(prefix, vec![0x55; 2]).await;
+        rejected.assert_status(409);
+        assert_eq!(rejected.header("upload-offset"), Some(prefix.to_string().as_str()));
+        assert_eq!(std::fs::metadata(&path)?.len(), prefix as u64);
+        // Simulate uncommitted physical tail from an interrupted final PATCH.
+        let mut tail = bytes[..prefix].to_vec();
+        tail.extend_from_slice(&[0x99; 8]);
+        std::fs::write(&path, tail)?;
+        let accepted = patch(prefix, bytes[prefix..].to_vec()).await;
+        accepted.assert_no_content();
+        assert_eq!(accepted.header("upload-offset"), Some(expected.to_string().as_str()));
+        assert_eq!(accepted.header("roxifile-protected-integrity"), Some("sha256-verified"));
+        assert!(accepted.header("upload-expires").is_some());
+        assert_eq!(std::fs::read(&path)?, bytes);
+        let row=db::query!("SELECT state,ingress_bytes,confirmed_bytes,protected_size_verified_at::text AS receipt,provider_upload_id,publication_key FROM upload_transfers WHERE id={id}").select_one().await?.unwrap();
+        assert_eq!(row.try_get::<String>("state")?, "queued");
+        assert_eq!(row.try_get::<i64>("ingress_bytes")?, expected as i64);
+        assert_eq!(row.try_get::<i64>("confirmed_bytes")?, 0);
+        let receipt = row.try_get::<String>("receipt")?;
+        assert!(row.try_get::<Option<String>>("provider_upload_id")?.is_none());
+        assert!(
+            db::query!("SELECT publication_key IS NULL FROM upload_transfers WHERE id={id}")
+                .scalar::<bool>()
+                .await?
+                == Some(true)
+        );
+        let head = app
+            .request(Method::HEAD, &location)
+            .acting_as(&user)
+            .header("tus-resumable", "1.0.0")
+            .await;
+        head.assert_ok();
+        assert_eq!(head.header("upload-length"), Some(expected.to_string().as_str()));
+        assert_eq!(head.header("upload-offset"), Some(expected.to_string().as_str()));
+        assert_eq!(head.header("roxifile-protected-integrity"), Some("sha256-verified"));
+        patch(expected as usize, vec![0x55]).await.assert_status(409);
+        let empty = patch(expected as usize, vec![]).await;
+        empty.assert_no_content();
+        assert_eq!(empty.header("roxifile-protected-integrity"), Some("sha256-verified"));
+        assert_eq!(
+            db::query!("SELECT protected_size_verified_at::text FROM upload_transfers WHERE id={id}")
+                .scalar::<String>()
+                .await?,
+            Some(receipt)
+        );
+        assert!(provider::next_ready(owner, session, 2).await?.is_none());
+        assert!(orchestration::candidates(0).await?.is_empty());
+        assert!(durable::acquire(owner, info.id, "protected-worker", 60).await.is_err());
+    }
+    Ok(())
+}
+
+#[laravel::test(app = tus_app::protected_header_app)]
+async fn protected_size_rejects_reopen_length_drift_and_expires_unverified_staging(
+    app: Application,
+) -> laravel::Result<()> {
+    use ::base64::{Engine as _, engine::general_purpose::STANDARD};
+    let user = User::factory().create().await?;
+    let owner = i64::try_from(user.id)?;
+    let session = protected_session(&user, 19908).await?;
+    let mut body = protected_descriptor(session, 0);
+    let mut bytes = STANDARD.decode(body["encryption_header"].as_str().unwrap())?;
+    bytes.resize(80, 0x44);
+    body["expected_sha256"] = protected_test_sha256(&bytes).into();
+    let created = app
+        .post("/tus/register")
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .json(&body)
+        .await;
+    created.assert_created();
+    let location = created.header("location").unwrap().to_owned();
+    let public = location.rsplit('/').next().unwrap();
+    let id = durable::tus_info(owner, public).await?.id.get();
+    let patch = |offset: usize, data: Vec<u8>| {
+        app.patch(&location)
+            .acting_as(&user)
+            .header("tus-resumable", "1.0.0")
+            .header("content-type", "application/offset+octet-stream")
+            .header("upload-offset", offset.to_string())
+            .header("roxifile-ciphertext-sha256", body["expected_sha256"].as_str().unwrap())
+            .header(
+                "roxifile-committed-sha256",
+                protected_test_sha256(&bytes[..offset.min(bytes.len())]),
+            )
+            .header("upload-checksum", protected_patch_checksum(&data))
+            .body(data)
+    };
+    let head = || {
+        app.request(Method::HEAD, &location)
+            .acting_as(&user)
+            .header("tus-resumable", "1.0.0")
+    };
+    // All committed ingress and its size receipt must appear together.
+    assert!(
+        db::transaction(async |_| {
+            db::query!("UPDATE upload_transfers SET ingress_bytes=total_bytes WHERE id={id}")
+                .update()
+                .await?;
+            Ok::<_, laravel::Error>(())
+        })
+        .await
+        .is_err()
+    );
+    assert!(
+        db::transaction(async |_| {
+            db::query!("UPDATE upload_transfers SET protected_size_verified_at=clock_timestamp() WHERE id={id}")
+                .update()
+                .await?;
+            Ok::<_, laravel::Error>(())
+        })
+        .await
+        .is_err()
+    );
+    patch(0, bytes.clone()).await.assert_no_content();
+    let key = db::query!("SELECT spool_key::text FROM upload_transfers WHERE id={id}")
+        .scalar::<String>()
+        .await?
+        .unwrap();
+    let file = std::path::Path::new(&app.config().section::<SpoolStorage>().path).join(format!("{key}.data"));
+    for length in [79, 81] {
+        let mut drift = bytes.clone();
+        drift.resize(length, 0x44);
+        std::fs::write(&file, &drift)?;
+        head().await.assert_status(500);
+        patch(80, vec![]).await.assert_status(500);
+        assert_eq!(std::fs::read(&file)?, drift);
+        assert_eq!(durable::tus_info(owner, public).await?.offset.get(), 80);
+    }
+    std::fs::write(&file, &bytes)?;
+    head().await.assert_ok();
+    // Fault-inject an inconsistent stored public geometry without changing
+    // the physical header; validation must fail before touching the file.
+    db::query!("UPDATE upload_transfers SET protected_header=set_byte(protected_header,47,1) WHERE id={id}")
+        .update()
+        .await?;
+    head().await.assert_status(500);
+    db::query!("UPDATE upload_transfers SET protected_header=set_byte(protected_header,47,0) WHERE id={id}")
+        .update()
+        .await?;
+    head().await.assert_ok();
+    db::query!("UPDATE upload_transfers SET tus_expires_at=clock_timestamp()-interval '1 second' WHERE id={id}")
+        .update()
+        .await?;
+    head().await.assert_status(410);
+    assert_eq!(durable::expire_incomplete_tus().await?, 1);
+    let report = app.config().section::<SpoolStorage>().open()?.retire_spools().await?;
+    assert_eq!(report.cleaned, 1);
+    assert!(!file.exists());
+    assert_eq!(
+        db::query!("SELECT spool_state FROM upload_transfers WHERE id={id}")
+            .scalar::<String>()
+            .await?,
+        Some("cleaned".into())
+    );
+    Ok(())
+}
+
+fn protected_test_sha256(data: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[laravel::test(app = tus_app::protected_header_app)]
+async fn protected_checksum_rejects_same_length_wrong_ciphertext_and_commits_only_exact_digest(
+    app: Application,
+) -> laravel::Result<()> {
+    use ::base64::{Engine as _, engine::general_purpose::STANDARD};
+    use sha2::{Digest, Sha256};
+    let user = User::factory().create().await?;
+    let owner = i64::try_from(user.id)?;
+    let session = protected_session(&user, 19909).await?;
+    let mut body = protected_descriptor(session, 1048577);
+    let mut bytes = STANDARD.decode(body["encryption_header"].as_str().unwrap())?;
+    bytes.resize(1048673, 0x55);
+    body["expected_sha256"] = protected_test_sha256(&bytes).into();
+    let created = app
+        .post("/tus/register")
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .json(&body)
+        .await;
+    created.assert_created();
+    let location = created.header("location").unwrap().to_owned();
+    let public = location.rsplit('/').next().unwrap();
+    let info = durable::tus_info(owner, public).await?;
+    let id = info.id.get();
+    let key = db::query!("SELECT spool_key::text FROM upload_transfers WHERE id={id}")
+        .scalar::<String>()
+        .await?
+        .unwrap();
+    let file = std::path::Path::new(&app.config().section::<SpoolStorage>().path).join(format!("{key}.data"));
+    let patch = |offset: usize, data: Vec<u8>| {
+        app.patch(&location)
+            .acting_as(&user)
+            .header("tus-resumable", "1.0.0")
+            .header("content-type", "application/offset+octet-stream")
+            .header("upload-offset", offset.to_string())
+            .header("roxifile-ciphertext-sha256", body["expected_sha256"].as_str().unwrap())
+            .header(
+                "roxifile-committed-sha256",
+                protected_test_sha256(&bytes[..offset.min(bytes.len())]),
+            )
+            .header("upload-checksum", protected_patch_checksum(&data))
+            .body(data)
+    };
+    let head = || {
+        app.request(Method::HEAD, &location)
+            .acting_as(&user)
+            .header("tus-resumable", "1.0.0")
+    };
+    let prefix = 1024 * 1024;
+    patch(0, bytes[..prefix].to_vec()).await.assert_no_content();
+    let before = db::query!("SELECT count(*) FROM upload_source_part_digests WHERE transfer_id={id}")
+        .scalar::<i64>()
+        .await?;
+    let mut wrong = bytes[prefix..].to_vec();
+    wrong[0] ^= 1;
+    let rejected = patch(prefix, wrong).await;
+    rejected.assert_status(460);
+    assert_eq!(rejected.header("upload-offset"), Some(prefix.to_string().as_str()));
+    assert_eq!(std::fs::read(&file)?, bytes[..prefix]);
+    assert_eq!(
+        db::query!("SELECT count(*) FROM upload_source_part_digests WHERE transfer_id={id}")
+            .scalar::<i64>()
+            .await?,
+        before
+    );
+    assert_eq!(db::query!("SELECT protected_checksum_verified_at IS NULL AND protected_verified_sha256 IS NULL AND protected_size_verified_at IS NULL FROM upload_transfers WHERE id={id}").scalar::<bool>().await?,Some(true));
+    // The full scan must also detect corruption in an earlier, committed
+    // provider-sized part, not just in the incoming final request.
+    let mut corrupt = bytes[..prefix].to_vec();
+    corrupt[70000] ^= 1;
+    std::fs::write(&file, &corrupt)?;
+    patch(prefix, bytes[prefix..].to_vec()).await.assert_status(500);
+    assert_eq!(std::fs::read(&file)?, corrupt);
+    assert_eq!(durable::tus_info(owner, public).await?.offset.get(), prefix as u64);
+    // Explicit fixture-only repair; no application path rewrites committed bytes.
+    std::fs::write(&file, &bytes[..prefix])?;
+    let accepted = patch(prefix, bytes[prefix..].to_vec()).await;
+    accepted.assert_no_content();
+    assert_eq!(accepted.header("roxifile-protected-integrity"), Some("sha256-verified"));
+    let row=db::query!("SELECT protected_verified_sha256,protected_checksum_verified_at::text AS receipt,protected_size_verified_at IS NOT NULL AS size_verified,confirmed_bytes,state FROM upload_transfers WHERE id={id}").select_one().await?.unwrap();
+    assert_eq!(
+        row.try_get::<Vec<u8>>("protected_verified_sha256")?,
+        Sha256::digest(&bytes).to_vec()
+    );
+    let receipt = row.try_get::<String>("receipt")?;
+    assert!(row.try_get::<bool>("size_verified")?);
+    assert_eq!(row.try_get::<i64>("confirmed_bytes")?, 0);
+    assert_eq!(row.try_get::<String>("state")?, "queued");
+    assert_eq!(
+        head().await.header("roxifile-protected-integrity"),
+        Some("sha256-verified")
+    );
+    let mut corrupt = bytes.clone();
+    corrupt[70000] ^= 1;
+    std::fs::write(&file, &corrupt)?;
+    head().await.assert_status(500);
+    patch(bytes.len(), vec![]).await.assert_status(500);
+    assert_eq!(std::fs::read(&file)?, corrupt);
+    assert_eq!(
+        db::query!("SELECT protected_checksum_verified_at::text FROM upload_transfers WHERE id={id}")
+            .scalar::<String>()
+            .await?,
+        Some(receipt)
+    );
+    assert!(durable::acquire(owner, info.id, "protected-worker", 60).await.is_err());
+    Ok(())
+}
+
+#[laravel::test(app = tus_app::protected_header_app)]
+async fn protected_checksum_requires_atomic_receipt_and_does_not_certify_legacy_staging(
+    app: Application,
+) -> laravel::Result<()> {
+    use ::base64::{Engine as _, engine::general_purpose::STANDARD};
+    let user = User::factory().create().await?;
+    let owner = i64::try_from(user.id)?;
+    let session = protected_session(&user, 19910).await?;
+    let mut body = protected_descriptor(session, 0);
+    let mut bytes = STANDARD.decode(body["encryption_header"].as_str().unwrap())?;
+    bytes.resize(80, 0x55);
+    body["expected_sha256"] = protected_test_sha256(&bytes).into();
+    let created = app
+        .post("/tus/register")
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .json(&body)
+        .await;
+    created.assert_created();
+    let location = created.header("location").unwrap().to_owned();
+    let public = location.rsplit('/').next().unwrap();
+    let id = durable::tus_info(owner, public).await?.id.get();
+    // Complete offset and size receipt alone are no longer sufficient.
+    assert!(db::transaction(async |_|{
+        db::query!("UPDATE upload_transfers SET ingress_bytes=total_bytes,protected_size_verified_at=clock_timestamp() WHERE id={id}").update().await?;
+        Ok::<_,laravel::Error>(())
+    }).await.is_err());
+    assert!(db::transaction(async |_|{
+        db::query!("UPDATE upload_transfers SET ingress_bytes=total_bytes,protected_size_verified_at=clock_timestamp(),protected_checksum_verified_at=clock_timestamp(),protected_verified_sha256=decode(repeat('00',32),'hex') WHERE id={id}").update().await?;
+        Ok::<_,laravel::Error>(())
+    }).await.is_err());
+    let patch = |data: Vec<u8>| {
+        app.patch(&location)
+            .acting_as(&user)
+            .header("tus-resumable", "1.0.0")
+            .header("content-type", "application/offset+octet-stream")
+            .header("upload-offset", "0")
+            .header("roxifile-ciphertext-sha256", body["expected_sha256"].as_str().unwrap())
+            .header("roxifile-committed-sha256", protected_test_sha256(&[]))
+            .header("upload-checksum", protected_patch_checksum(&data))
+            .body(data)
+    };
+    let mut wrong = bytes.clone();
+    wrong[79] ^= 1;
+    let rejected = patch(wrong).await;
+    rejected.assert_status(460);
+    assert_eq!(rejected.header("upload-offset"), Some("0"));
+    let key = db::query!("SELECT spool_key::text FROM upload_transfers WHERE id={id}")
+        .scalar::<String>()
+        .await?
+        .unwrap();
+    let file = std::path::Path::new(&app.config().section::<SpoolStorage>().path).join(format!("{key}.data"));
+    assert_eq!(std::fs::metadata(&file)?.len(), 0);
+    patch(bytes.clone()).await.assert_no_content();
+    // Model a pre-migration size-only row. It is intentionally not promoted
+    // by HEAD even when its bytes happen to match the declared digest.
+    db::query!("UPDATE upload_transfers SET protected_size_only_legacy=true,protected_verified_sha256=NULL,protected_checksum_verified_at=NULL,protected_resume_legacy=true,protected_committed_sha256=NULL WHERE id={id}").update().await?;
+    let head = app
+        .request(Method::HEAD, &location)
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .await;
+    head.assert_status(409);
+    assert!(head.header("roxifile-protected-integrity").is_none());
+    assert_eq!(db::query!("SELECT protected_checksum_verified_at IS NULL AND protected_verified_sha256 IS NULL FROM upload_transfers WHERE id={id}").scalar::<bool>().await?,Some(true));
+    assert_eq!(std::fs::read(&file)?, bytes);
+    app.delete(&location)
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .await
+        .assert_no_content();
+    let report = app.config().section::<SpoolStorage>().open()?.retire_spools().await?;
+    assert_eq!(report.cleaned, 1);
+    assert!(!file.exists());
+    Ok(())
+}
+
+fn protected_patch_checksum(data: &[u8]) -> String {
+    format!("sha256 {}", base64(&sha2::Sha256::digest(data)))
+}
+
+#[laravel::test(app = tus_app::protected_header_app)]
+async fn protected_request_checksum_is_mandatory_and_rejects_bad_requests_before_spool_or_lease(
+    app: Application,
+) -> laravel::Result<()> {
+    use ::base64::{Engine as _, engine::general_purpose::STANDARD};
+    let user = User::factory().create().await?;
+    let other = User::factory().create().await?;
+    let owner = i64::try_from(user.id)?;
+    let session = protected_session(&user, 19911).await?;
+    let mut body = protected_descriptor(session, 32);
+    let mut bytes = STANDARD.decode(body["encryption_header"].as_str().unwrap())?;
+    bytes.resize(112, 0x55);
+    body["expected_sha256"] = protected_test_sha256(&bytes).into();
+    let created = app
+        .post("/tus/register")
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .json(&body)
+        .await;
+    created.assert_created();
+    let location = created.header("location").unwrap().to_owned();
+    let public = location.rsplit('/').next().unwrap();
+    let id = durable::tus_info(owner, public).await?.id.get();
+    let spool_path = app.config().section::<SpoolStorage>().path.clone();
+    let key = db::query!("SELECT spool_key::text FROM upload_transfers WHERE id={id}")
+        .scalar::<String>()
+        .await?
+        .unwrap();
+    let file = std::path::Path::new(&spool_path).join(format!("{key}.data"));
+    let patch = |offset: usize, data: Vec<u8>, checksum: Option<String>| {
+        let mut req = app
+            .patch(&location)
+            .acting_as(&user)
+            .header("tus-resumable", "1.0.0")
+            .header("content-type", "application/offset+octet-stream")
+            .header("upload-offset", offset.to_string())
+            .header("roxifile-ciphertext-sha256", body["expected_sha256"].as_str().unwrap())
+            .header(
+                "roxifile-committed-sha256",
+                protected_test_sha256(&bytes[..offset.min(bytes.len())]),
+            );
+        if let Some(checksum) = checksum {
+            req = req.header("upload-checksum", checksum);
+        }
+        req.body(data)
+    };
+    let initial = bytes[..64].to_vec();
+    let fence = db::query!("SELECT ingress_fence FROM upload_transfers WHERE id={id}")
+        .scalar::<i64>()
+        .await?;
+    for (checksum, status) in [
+        (None, 400),
+        (Some(format!("sha1 {}", base64(&sha1::Sha1::digest(&initial)))), 400),
+        (Some("sha256 abc=".into()), 400),
+        (Some(format!("sha256 {}", base64(&[0; 31]))), 400),
+        (
+            Some(format!("sha256  {}", base64(&sha2::Sha256::digest(&initial)))),
+            400,
+        ),
+        (
+            Some(format!("sha256 {}, sha256 {}", base64(&[0; 32]), base64(&[0; 32]))),
+            400,
+        ),
+        (Some(format!("sha256 {}", base64(&[0; 32]))), 460),
+    ] {
+        let rejected = patch(0, initial.clone(), checksum).await;
+        rejected.assert_status(status);
+        assert_eq!(rejected.header("upload-offset"), Some("0"));
+        assert!(!file.exists());
+        assert_eq!(
+            db::query!("SELECT ingress_fence FROM upload_transfers WHERE id={id}")
+                .scalar::<i64>()
+                .await?,
+            fence
+        );
+    }
+    // A foreign owner never obtains an authoritative offset or checksum result.
+    let foreign = app
+        .patch(&location)
+        .acting_as(&other)
+        .header("tus-resumable", "1.0.0")
+        .header("content-type", "application/offset+octet-stream")
+        .header("upload-offset", "0")
+        .header("upload-checksum", format!("sha256 {}", base64(&[0; 32])))
+        .body(initial.clone())
+        .await;
+    foreign.assert_not_found();
+    assert!(foreign.header("upload-offset").is_none());
+    patch(0, initial.clone(), Some(protected_patch_checksum(&initial)))
+        .await
+        .assert_no_content();
+    let next = bytes[64..].to_vec();
+    let fence = db::query!("SELECT ingress_fence FROM upload_transfers WHERE id={id}")
+        .scalar::<i64>()
+        .await?;
+    for (data, checksum, status) in [
+        (next.clone(), None, 400),
+        (next.clone(), Some(protected_patch_checksum(b"wrong")), 460),
+        (Vec::new(), None, 400),
+        (Vec::new(), Some(protected_patch_checksum(&next)), 460),
+    ] {
+        let rejected = patch(64, data, checksum).await;
+        rejected.assert_status(status);
+        assert_eq!(rejected.header("upload-offset"), Some("64"));
+        assert_eq!(std::fs::read(&file)?, initial);
+        assert_eq!(
+            db::query!("SELECT ingress_fence FROM upload_transfers WHERE id={id}")
+                .scalar::<i64>()
+                .await?,
+            fence
+        );
+        assert_eq!(
+            db::query!("SELECT count(*) FROM upload_source_part_digests WHERE transfer_id={id}")
+                .scalar::<i64>()
+                .await?,
+            Some(0)
+        );
+    }
+    patch(64, vec![], Some(protected_patch_checksum(&[])))
+        .await
+        .assert_no_content();
+    let accepted = patch(64, next.clone(), Some(protected_patch_checksum(&next))).await;
+    accepted.assert_no_content();
+    assert_eq!(accepted.header("roxifile-protected-integrity"), Some("sha256-verified"));
+    assert_eq!(std::fs::read(&file)?, bytes);
+    assert_eq!(durable::tus_info(owner, public).await?.offset.get(), 112);
+    patch(112, vec![], None).await.assert_status(400);
+    let empty = patch(112, vec![], Some(protected_patch_checksum(&[]))).await;
+    empty.assert_no_content();
+    assert_eq!(empty.header("roxifile-protected-integrity"), Some("sha256-verified"));
+    Ok(())
+}
+
+#[laravel::test(app = tus_app::protected_header_app)]
+async fn protected_resume_checks_both_identities_and_committed_prefix_before_append(
+    app: Application,
+) -> laravel::Result<()> {
+    use ::base64::{Engine as _, engine::general_purpose::STANDARD};
+    let user = User::factory().create().await?;
+    let owner = i64::try_from(user.id)?;
+    let other = User::factory().create().await?;
+    let session = protected_session(&user, 19912).await?;
+    let mut body = protected_descriptor(session, 64);
+    let mut bytes = STANDARD.decode(body["encryption_header"].as_str().unwrap())?;
+    bytes.resize(144, 0x55);
+    body["expected_sha256"] = protected_test_sha256(&bytes).into();
+    let identity = body["expected_sha256"].as_str().unwrap();
+    let created = app
+        .post("/tus/register")
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .json(&body)
+        .await;
+    created.assert_created();
+    let location = created.header("location").unwrap().to_owned();
+    let public = location.rsplit('/').next().unwrap();
+    let info = durable::tus_info(owner, public).await?;
+    let id = info.id.get();
+    let key = db::query!("SELECT spool_key::text FROM upload_transfers WHERE id={id}")
+        .scalar::<String>()
+        .await?
+        .unwrap();
+    let file = std::path::Path::new(&app.config().section::<SpoolStorage>().path).join(format!("{key}.data"));
+    let patch = |offset: usize, data: Vec<u8>, source: Option<&str>, prefix: Option<&str>| {
+        let mut req = app
+            .patch(&location)
+            .acting_as(&user)
+            .header("tus-resumable", "1.0.0")
+            .header("content-type", "application/offset+octet-stream")
+            .header("upload-offset", offset.to_string())
+            .header("upload-checksum", protected_patch_checksum(&data));
+        if let Some(source) = source {
+            req = req.header("roxifile-ciphertext-sha256", source);
+        }
+        if let Some(prefix) = prefix {
+            req = req.header("roxifile-committed-sha256", prefix);
+        }
+        req.body(data)
+    };
+    let head = || {
+        app.request(Method::HEAD, &location)
+            .acting_as(&user)
+            .header("tus-resumable", "1.0.0")
+    };
+    assert!(head().await.header("roxifile-committed-sha256").is_none());
+    let empty = protected_test_sha256(&[]);
+    assert_eq!(
+        head()
+            .header("roxifile-ciphertext-sha256", identity)
+            .await
+            .header("roxifile-committed-sha256"),
+        Some(empty.as_str())
+    );
+    patch(0, bytes[..77].to_vec(), None, Some(&empty))
+        .await
+        .assert_status(400);
+    patch(0, bytes[..77].to_vec(), Some(identity), None)
+        .await
+        .assert_status(400);
+    patch(0, bytes[..77].to_vec(), Some(identity), Some(&empty))
+        .await
+        .assert_no_content();
+    let prefix = protected_test_sha256(&bytes[..77]);
+    let fence = db::query!("SELECT ingress_fence FROM upload_transfers WHERE id={id}")
+        .scalar::<i64>()
+        .await?;
+    let mut different = bytes.clone();
+    different[110] ^= 1;
+    let wrong_source = protected_test_sha256(&different);
+    let wrong_prefix = protected_test_sha256(b"different prefix");
+    head()
+        .header("roxifile-ciphertext-sha256", &wrong_source)
+        .await
+        .assert_status(409);
+    let foreign = app
+        .request(Method::HEAD, &location)
+        .acting_as(&other)
+        .header("tus-resumable", "1.0.0")
+        .header("roxifile-ciphertext-sha256", identity)
+        .await;
+    foreign.assert_not_found();
+    assert!(foreign.header("roxifile-committed-sha256").is_none());
+    for (source, prefix_value, status) in [
+        (None, Some(prefix.as_str()), 400),
+        (Some(identity), None, 400),
+        (Some(wrong_source.as_str()), Some(prefix.as_str()), 409),
+        (Some(identity), Some(wrong_prefix.as_str()), 409),
+    ] {
+        let denied = patch(77, bytes[77..].to_vec(), source, prefix_value).await;
+        denied.assert_status(status);
+        assert_eq!(denied.header("upload-offset"), Some("77"));
+        assert_eq!(std::fs::read(&file)?, bytes[..77]);
+        assert_eq!(
+            db::query!("SELECT ingress_fence FROM upload_transfers WHERE id={id}")
+                .scalar::<i64>()
+                .await?,
+            fence
+        );
+    }
+    // Same-size corruption outside the 64-byte header is detected before
+    // tail reconciliation or append, even for an incomplete provider part.
+    let mut damaged = bytes[..77].to_vec();
+    damaged[70] ^= 1;
+    std::fs::write(&file, &damaged)?;
+    head()
+        .header("roxifile-ciphertext-sha256", identity)
+        .await
+        .assert_status(500);
+    patch(77, bytes[77..].to_vec(), Some(identity), Some(&prefix))
+        .await
+        .assert_status(500);
+    assert_eq!(std::fs::read(&file)?, damaged);
+    assert_eq!(durable::tus_info(owner, public).await?.offset.get(), 77);
+    // Test-only restoration of committed bytes plus an uncommitted crash tail.
+    let mut tail = bytes[..77].to_vec();
+    tail.extend_from_slice(&[0x99; 16]);
+    std::fs::write(&file, &tail)?;
+    assert_eq!(
+        head()
+            .header("roxifile-ciphertext-sha256", identity)
+            .await
+            .header("roxifile-committed-sha256"),
+        Some(prefix.as_str())
+    );
+    assert_eq!(std::fs::read(&file)?, tail);
+    patch(77, bytes[77..].to_vec(), Some(identity), Some(&prefix))
+        .await
+        .assert_no_content();
+    assert_eq!(std::fs::read(&file)?, bytes);
+    assert_eq!(
+        head()
+            .header("roxifile-ciphertext-sha256", identity)
+            .await
+            .header("roxifile-committed-sha256"),
+        Some(identity)
+    );
+    assert_eq!(
+        db::query!("SELECT encode(protected_committed_sha256,'hex') FROM upload_transfers WHERE id={id}")
+            .scalar::<String>()
+            .await?
+            .as_deref(),
+        Some(identity)
+    );
+    assert!(durable::acquire(owner, info.id, "protected-worker", 60).await.is_err());
+    Ok(())
+}
+
+#[laravel::test(app = tus_app::protected_header_app)]
+async fn protected_resume_legacy_partial_without_evidence_requires_new_registration(
+    app: Application,
+) -> laravel::Result<()> {
+    use ::base64::{Engine as _, engine::general_purpose::STANDARD};
+    let user = User::factory().create().await?;
+    let owner = i64::try_from(user.id)?;
+    let session = protected_session(&user, 19913).await?;
+    let mut body = protected_descriptor(session, 0);
+    let mut bytes = STANDARD.decode(body["encryption_header"].as_str().unwrap())?;
+    bytes.resize(80, 0x55);
+    body["expected_sha256"] = protected_test_sha256(&bytes).into();
+    let identity = body["expected_sha256"].as_str().unwrap();
+    let created = app
+        .post("/tus/register")
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .json(&body)
+        .await;
+    created.assert_created();
+    let location = created.header("location").unwrap().to_owned();
+    let public = location.rsplit('/').next().unwrap();
+    let id = durable::tus_info(owner, public).await?.id.get();
+    let patch = |offset: usize, data: Vec<u8>| {
+        app.patch(&location)
+            .acting_as(&user)
+            .header("tus-resumable", "1.0.0")
+            .header("content-type", "application/offset+octet-stream")
+            .header("upload-offset", offset.to_string())
+            .header("roxifile-ciphertext-sha256", identity)
+            .header("roxifile-committed-sha256", protected_test_sha256(&bytes[..offset]))
+            .header("upload-checksum", protected_patch_checksum(&data))
+            .body(data)
+    };
+    patch(0, bytes[..70].to_vec()).await.assert_no_content();
+    // Model a pre-090016 partial staging row with no trustworthy receipt.
+    assert!(
+        db::transaction(async |_| {
+            db::query!("UPDATE upload_transfers SET protected_committed_sha256=NULL WHERE id={id}")
+                .update()
+                .await?;
+            Ok::<_, laravel::Error>(())
+        })
+        .await
+        .is_err()
+    );
+    db::query!(
+        "UPDATE upload_transfers SET protected_resume_legacy=true,protected_committed_sha256=NULL WHERE id={id}"
+    )
+    .update()
+    .await?;
+    let head = app
+        .request(Method::HEAD, &location)
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .header("roxifile-ciphertext-sha256", identity)
+        .await;
+    head.assert_status(409);
+    assert!(head.header("roxifile-committed-sha256").is_none());
+    patch(70, bytes[70..].to_vec()).await.assert_status(409);
+    assert_eq!(durable::tus_info(owner, public).await?.offset.get(), 70);
+    assert_eq!(
+        db::query!("SELECT protected_committed_sha256 IS NULL FROM upload_transfers WHERE id={id}")
+            .scalar::<bool>()
+            .await?,
+        Some(true)
+    );
+    app.delete(&location)
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .await
+        .assert_no_content();
+    assert_eq!(
+        app.config()
+            .section::<SpoolStorage>()
+            .open()?
+            .retire_spools()
+            .await?
+            .cleaned,
+        1
+    );
+    Ok(())
+}
+
+#[laravel::test(app = tus_app::protected_header_app)]
+async fn protected_metadata_policy_prevents_plaintext_and_envelope_downgrades(app: Application) -> laravel::Result<()> {
+    use app::support::telegram::registry::{self, ConnectionKind, ProtectedUploadMode};
+    let user = User::factory().create().await?;
+    let owner = i64::try_from(user.id)?;
+    let opaque = protected_session(&user, 19914).await?;
+    let contents = protected_session_mode(&user, 19915, ProtectedUploadMode::Contents).await?;
+    let ordinary = registry::create(owner, ConnectionKind::Personal).await?;
+    db::query!("UPDATE telegram_sessions SET state='authorized',telegram_account_id=19916,verified_home_dc=2,encrypted_snapshot='ordinary-test-only' WHERE id={ordinary}").update().await?;
+    // Non-protected bot sessions remain creatable.
+    let bot = registry::create(owner, ConnectionKind::Bot).await?;
+    assert_eq!(registry::info(owner, bot).await?.kind, ConnectionKind::Bot);
+    let registration = |body: serde_json::Value| {
+        app.post("/tus/register")
+            .acting_as(&user)
+            .header("tus-resumable", "1.0.0")
+            .json(body)
+    };
+    let plain = |session: i64| {
+        app.post("/tus")
+            .acting_as(&user)
+            .header("tus-resumable", "1.0.0")
+            .header("upload-length", "80")
+            .header("upload-metadata", "filename cHJpdmF0ZS50eHQ=")
+            .header("roxifile-telegram-session", session.to_string())
+    };
+    let mut downgrade = protected_descriptor(opaque, 0);
+    downgrade["protected_metadata"] = serde_json::Value::Null;
+    downgrade["filename"] = "private.txt".into();
+    downgrade["plaintext_mime"] = "text/plain".into();
+    registration(downgrade).await.assert_status(409);
+    registration(protected_descriptor(contents, 0)).await.assert_status(409);
+    registration(protected_descriptor(ordinary, 0)).await.assert_status(409);
+    plain(opaque).await.assert_status(409);
+    plain(contents).await.assert_status(409);
+    assert_eq!(
+        db::query!("SELECT count(*) FROM upload_transfers")
+            .scalar::<i64>()
+            .await?,
+        Some(0)
+    );
+    assert_eq!(
+        db::query!("SELECT count(*) FROM telegram_upload_bindings")
+            .scalar::<i64>()
+            .await?,
+        Some(0)
+    );
+    // The operator-selected mode cannot be edited or silently downgraded.
+    assert!(
+        db::transaction(async |_| {
+            db::query!("UPDATE telegram_sessions SET protected_upload_mode=NULL WHERE id={opaque}")
+                .update()
+                .await?;
+            Ok::<_, laravel::Error>(())
+        })
+        .await
+        .is_err()
+    );
+    registration(protected_descriptor(opaque, 0)).await.assert_created();
+    let mut visible = protected_descriptor(contents, 0);
+    visible["protected_metadata"] = serde_json::Value::Null;
+    visible["filename"] = "visible.txt".into();
+    visible["plaintext_mime"] = "text/plain".into();
+    let registered = registration(visible).await;
+    registered.assert_created();
+    app.get(&format!(
+        "{}/protected-metadata",
+        registered.header("location").unwrap()
+    ))
+    .acting_as(&user)
+    .await
+    .assert_not_found();
+    plain(ordinary).await.assert_created();
+    let status = app.get("/transfers/status").acting_as(&user).await;
+    status.assert_ok();
+    assert_eq!(status.json()["connections"], serde_json::json!([ordinary.to_string()]));
+    assert_eq!(
+        db::query!("SELECT count(*) FROM upload_transfers WHERE user_id={owner}")
+            .scalar::<i64>()
+            .await?,
+        Some(3)
+    );
+    Ok(())
+}
+
+#[laravel::test(app = tus_app::protected_header_app)]
+async fn protected_metadata_is_opaque_immutable_and_readable_only_by_owner(app: Application) -> laravel::Result<()> {
+    use ::base64::{Engine as _, engine::general_purpose::STANDARD};
+    let user = User::factory().create().await?;
+    let other = User::factory().create().await?;
+    let owner = i64::try_from(user.id)?;
+    let session = protected_session(&user, 19917).await?;
+    let mut body = protected_descriptor(session, 0);
+    let mut bytes = STANDARD.decode(body["encryption_header"].as_str().unwrap())?;
+    bytes.resize(80, 0x55);
+    body["expected_sha256"] = protected_test_sha256(&bytes).into();
+    let identity = body["expected_sha256"].as_str().unwrap();
+    let envelope = &body["protected_metadata"];
+    let created = app
+        .post("/tus/register")
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .json(&body)
+        .await;
+    created.assert_created();
+    let location = created.header("location").unwrap().to_owned();
+    let metadata_path = format!("{location}/protected-metadata");
+    let public = location.rsplit('/').next().unwrap();
+    let id = durable::tus_info(owner, public).await?.id.get();
+    let read = app.get(&metadata_path).acting_as(&user).await;
+    read.assert_ok();
+    assert_eq!(read.header("cache-control"), Some("private, no-store"));
+    assert_eq!(read.header("content-type"), Some("application/json"));
+    assert_eq!(
+        read.json(),
+        serde_json::json!({"filename":body["filename"],"connection_id":session.to_string(),"protected_metadata":envelope})
+    );
+    let guest = app.get(&metadata_path).await;
+    assert!(matches!(guest.status().as_u16(), 401 | 302 | 303));
+    app.get(&metadata_path).acting_as(&other).await.assert_not_found();
+    app.get("/tus/not-a-uuid/protected-metadata")
+        .acting_as(&user)
+        .await
+        .assert_not_found();
+    app.get(&format!("{metadata_path}?include=key"))
+        .acting_as(&user)
+        .await
+        .assert_status(400);
+    let status = app.get("/transfers/status").acting_as(&user).await;
+    status.assert_ok();
+    let snapshot = status.json();
+    let upload = &snapshot["uploads"][0];
+    assert_eq!(upload["protected"], true);
+    assert_eq!(upload["metadata_protected"], true);
+    assert_eq!(upload["fingerprint"], serde_json::Value::Null);
+    assert_eq!(upload["name"], format!("protected-upload-{id}.bin"));
+    let payload = snapshot.to_string();
+    for secret in [
+        body["filename"].as_str().unwrap(),
+        envelope["salt"].as_str().unwrap(),
+        envelope["iv"].as_str().unwrap(),
+        envelope["ciphertext"].as_str().unwrap(),
+        identity,
+    ] {
+        assert!(!payload.contains(secret));
+    }
+    let head = app
+        .request(Method::HEAD, &location)
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .await;
+    head.assert_ok();
+    assert!(head.header("upload-metadata").is_none());
+    assert!(head.header("roxifile-committed-sha256").is_none());
+    let fence = db::query!("SELECT ingress_fence FROM upload_transfers WHERE id={id}")
+        .scalar::<i64>()
+        .await?;
+    let attempt = app
+        .patch(&location)
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .header("content-type", "application/offset+octet-stream")
+        .header("upload-offset", "0")
+        .header("roxifile-ciphertext-sha256", identity)
+        .header("roxifile-committed-sha256", protected_test_sha256(&[]))
+        .header("upload-checksum", protected_patch_checksum(&bytes))
+        .header("upload-metadata", "filename c2VjcmV0LnR4dA==")
+        .body(bytes.clone())
+        .await;
+    attempt.assert_status(400);
+    assert_eq!(
+        db::query!("SELECT ingress_fence FROM upload_transfers WHERE id={id}")
+            .scalar::<i64>()
+            .await?,
+        fence
+    );
+    assert!(db::transaction(async |_|{
+        db::query!("UPDATE upload_transfers SET protected_metadata=NULL,protected_filename='leak.txt',protected_plaintext_mime='text/plain' WHERE id={id}").update().await?;
+        Ok::<_,laravel::Error>(())
+    }).await.is_err());
+    assert!(db::transaction(async |_|{
+        db::query!("UPDATE upload_transfers SET protected_metadata=jsonb_set(protected_metadata,'{{ciphertext}}','\"AAAAAAAAAAAAAAAAAAAAAA==\"'::jsonb) WHERE id={id}").update().await?;
+        Ok::<_,laravel::Error>(())
+    }).await.is_err());
+    // Correct ingress and resume preserve the same envelope byte-for-byte
+    // (JSON key order is irrelevant).
+    app.patch(&location)
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .header("content-type", "application/offset+octet-stream")
+        .header("upload-offset", "0")
+        .header("roxifile-ciphertext-sha256", identity)
+        .header("roxifile-committed-sha256", protected_test_sha256(&[]))
+        .header("upload-checksum", protected_patch_checksum(&bytes))
+        .body(bytes)
+        .await
+        .assert_no_content();
+    let read = app.get(&metadata_path).acting_as(&user).await;
+    read.assert_ok();
+    assert_eq!(read.json()["protected_metadata"], *envelope);
+    db::query!("UPDATE telegram_sessions SET authentication_required_at=clock_timestamp() WHERE id={session}")
+        .update()
+        .await?;
+    app.get(&metadata_path).acting_as(&user).await.assert_not_found();
+    db::query!("UPDATE telegram_sessions SET authentication_required_at=NULL WHERE id={session}")
+        .update()
+        .await?;
+    app.delete(&location)
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .await
+        .assert_no_content();
+    app.get(&metadata_path).acting_as(&user).await.assert_not_found();
+    let report = app.config().section::<SpoolStorage>().open()?.retire_spools().await?;
+    assert_eq!(report.cleaned, 1);
+    Ok(())
+}
+
+#[laravel::test(app = tus_app::protected_header_app)]
+async fn protected_metadata_legacy_unconfigured_rows_are_not_promoted_or_disclosed(
+    app: Application,
+) -> laravel::Result<()> {
+    use ::base64::{Engine as _, engine::general_purpose::STANDARD};
+    use app::support::telegram::registry::{self, ConnectionKind};
+    let user = User::factory().create().await?;
+    let owner = i64::try_from(user.id)?;
+    let session = registry::create(owner, ConnectionKind::Personal).await?;
+    db::query!("UPDATE telegram_sessions SET state='authorized',telegram_account_id=19918,verified_home_dc=2,encrypted_snapshot='legacy-fixture' WHERE id={session}").update().await?;
+    let created = app
+        .post("/tus")
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .header("upload-length", "80")
+        .header("roxifile-telegram-session", session.to_string())
+        .await;
+    created.assert_created();
+    let location = created.header("location").unwrap().to_owned();
+    let public = location.rsplit('/').next().unwrap();
+    let id = durable::tus_info(owner, public).await?.id.get();
+    let body = protected_descriptor(session, 0);
+    let header = STANDARD.decode(body["encryption_header"].as_str().unwrap())?;
+    let header = header.as_slice();
+    let digest = [0xab_u8; 32].as_slice();
+    let envelope = serde_json::to_string(&body["protected_metadata"])?;
+    // Model a historical registration created before immutable policy was
+    // required. It remains cancellable, but cannot acquire new ingress.
+    db::query!("UPDATE upload_transfers SET protected_header={header},expected_ciphertext_sha256={digest},protected_filename='legacy_opaque',protected_metadata=CAST({envelope} AS jsonb) WHERE id={id}").update().await?;
+    app.request(Method::HEAD, &location)
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .await
+        .assert_status(409);
+    app.get(&format!("{location}/protected-metadata"))
+        .acting_as(&user)
+        .await
+        .assert_not_found();
+    app.patch(&location)
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .header("content-type", "application/offset+octet-stream")
+        .header("upload-offset", "0")
+        .header("roxifile-ciphertext-sha256", body["expected_sha256"].as_str().unwrap())
+        .header("roxifile-committed-sha256", protected_test_sha256(&[]))
+        .header("upload-checksum", protected_patch_checksum(header))
+        .body(header.to_vec())
+        .await
+        .assert_status(409);
+    assert_eq!(durable::tus_info(owner, public).await?.offset.get(), 0);
+    app.delete(&location)
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .await
+        .assert_no_content();
+    assert_eq!(
+        app.config()
+            .section::<SpoolStorage>()
+            .open()?
+            .retire_spools()
+            .await?
+            .cleaned,
+        1
+    );
+    Ok(())
+}

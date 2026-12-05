@@ -3,6 +3,7 @@
 
 pub mod durable;
 mod lifecycle;
+pub(crate) mod protected;
 pub mod qos;
 
 pub use lifecycle::{InvalidTransition, UploadEvent, UploadState};

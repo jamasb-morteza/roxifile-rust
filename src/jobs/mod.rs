@@ -40,6 +40,8 @@ async fn run_maintenance(config: &SpoolStorage) -> laravel::Result<()> {
         return Ok(());
     };
     let expired = durable::expire_incomplete_tus().await;
+    let ingress = spool.recover_expired_ingress().await;
+    let recovered = spool.recover_expired_transfers().await;
     let pruned = spool.prune_download_cache().await;
     let retired = spool.retire_spools().await;
     let reclaimed = deletion::record_reclaimed().await;
@@ -49,6 +51,15 @@ async fn run_maintenance(config: &SpoolStorage) -> laravel::Result<()> {
         pruned: u64::from(pruned?),
         retired: retired?.cleaned,
     };
+    let ingress = ingress?;
+    let recovered = recovered?;
+    if ingress > 0 || !recovered.is_empty() {
+        tracing::info!(
+            count = recovered.len(),
+            ingress,
+            "Expired transfer checkpoints classified"
+        );
+    }
     reclaimed?;
     if event.dispatch().await.is_err() {
         tracing::warn!("Maintenance completed; optional metrics event unavailable");

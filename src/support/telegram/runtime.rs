@@ -23,6 +23,7 @@ const RPC_DEADLINE: Duration = Duration::from_secs(45);
 const MAX_AUTH_ATTEMPTS: u8 = 5;
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(15);
 const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_ROUTE_RECONNECTS: u8 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AuthOutcome {
@@ -47,6 +48,8 @@ pub struct Runtime {
     session: Arc<PostgresSession>,
     client: Client,
     runner: Option<JoinHandle<()>>,
+    sender_joined: bool,
+    route_reconnects: u8,
     heartbeat: JoinHandle<()>,
     ownership_failed: Arc<AtomicBool>,
     evidence_unstored: AtomicBool,
@@ -88,6 +91,8 @@ impl Runtime {
             session,
             client,
             runner: Some(runner),
+            sender_joined: false,
+            route_reconnects: 0,
             heartbeat,
             ownership_failed,
             evidence_unstored: AtomicBool::new(false),
@@ -622,26 +627,48 @@ impl Runtime {
         self.checked_result(result)
     }
 
-    /// Only call between settled dispatches. The old pool must join before
-    /// creating the replacement; the database owner token is never released.
+    /// Only call between settled dispatches. Never release the session
+    /// fence or create the replacement until the old sender has joined.
     pub async fn reconnect_proxy(&mut self, route: ProxyRoute) -> laravel::Result<()> {
         self.check_ownership().await?;
-        self.check_flood().await?;
-        super::rpc::ensure_dc_route(self.session.lease().user_id(), self.session.lease().id()).await?;
-        super::rpc::ensure_authenticated(self.session.lease().user_id(), self.session.lease().id()).await?;
+        super::rpc::ensure_ready(self.session.lease().user_id(), self.session.lease().id()).await?;
         let Challenge::Verified(account) = self.challenge else {
             return Err(SessionError::Identity.into());
         };
         let dc = self.forwarding_dc()?;
+        if self.route_reconnects >= MAX_ROUTE_RECONNECTS {
+            self.challenge = Challenge::Blocked;
+            return Err(SessionError::ReconnectBudget.into());
+        }
+        self.route_reconnects += 1;
         self.challenge = Challenge::Blocked;
         self.stop().await?;
-        // A cancelled or ambiguous session write must not be reused.
+        self.replace_joined_sender(route, account, dc).await
+    }
+
+    async fn replace_joined_sender(&mut self, route: ProxyRoute, account: i64, dc: i32) -> laravel::Result<()> {
+        // The join may have taken time. Revalidate the exact lease, its
+        // persisted restrictions and the committed session before spawning.
+        if !self.sender_joined
+            || self.runner.is_some()
+            || self.ownership_failed.load(Ordering::Acquire)
+            || self.heartbeat.is_finished()
+            || !matches!(
+                tokio::time::timeout(HEARTBEAT_TIMEOUT, registry::check_current(self.session.lease())).await,
+                Ok(Ok(()))
+            )
+        {
+            self.ownership_failed.store(true, Ordering::Release);
+            return Err(SessionError::Unavailable.into());
+        }
+        super::rpc::ensure_ready(self.session.lease().user_id(), self.session.lease().id()).await?;
         if grammers_client::session::Session::home_dc_id(self.session.as_ref())? != dc {
             return Err(SessionError::Identity.into());
         }
         let (client, runner) = Self::sender(&self.session, self.api_id, Some(route.into_url()));
         self.client = client;
         self.runner = Some(runner);
+        self.sender_joined = false;
         self.proxied = true;
         self.challenge = Challenge::Idle;
         if self.restore_expected(Some((account, dc)), false).await? != AuthOutcome::Authorized(account) {
@@ -652,13 +679,33 @@ impl Runtime {
     }
 
     async fn stop(&mut self) -> laravel::Result<()> {
+        self.stop_with_deadline(RPC_DEADLINE).await
+    }
+
+    async fn stop_with_deadline(&mut self, deadline: Duration) -> laravel::Result<()> {
+        self.challenge = Challenge::Blocked;
         self.client.disconnect();
-        let runner = self.runner.take().ok_or(SessionError::Shutdown)?;
-        tokio::time::timeout(RPC_DEADLINE, runner)
-            .await
-            .map_err(|_| SessionError::Shutdown)?
-            .map_err(|_| SessionError::Shutdown)?;
-        Ok(())
+        if self.sender_joined {
+            return Ok(());
+        }
+        // Timeout must not detach the task or manufacture join proof.
+        let runner = self.runner.as_mut().ok_or(SessionError::Shutdown)?;
+        match tokio::time::timeout(deadline, runner).await {
+            Ok(Ok(())) => {
+                self.runner.take();
+                self.sender_joined = true;
+                Ok(())
+            }
+            Ok(Err(_)) => {
+                self.runner.take();
+                self.ownership_failed.store(true, Ordering::Release);
+                Err(SessionError::Shutdown.into())
+            }
+            Err(_) => {
+                self.ownership_failed.store(true, Ordering::Release);
+                Err(SessionError::Shutdown.into())
+            }
+        }
     }
 
     pub async fn shutdown(mut self) -> laravel::Result<()> {
@@ -1133,6 +1180,190 @@ mod tests {
         Ok(())
     }
 
+    async fn reconnect_fixture() -> laravel::Result<(i64, i64, Runtime)> {
+        use crate::models::User;
+        use grammers_client::session::Session;
+        let owner = i64::try_from(User::factory().create().await?.id)?;
+        let id = registry::create(owner, ConnectionKind::Personal).await?;
+        let initial = PostgresSession::open(owner, id).await?;
+        initial.set_home_dc_id(2).await?;
+        registry::authorize(initial.lease(), 123456789, false, 2).await?;
+        initial.close().await?;
+        let mut runtime = Runtime::start(owner, id, 1, Some("socks5://127.0.0.1:1".into()), false).await?;
+        // Simulate only the verified checkpoint, without contacting Telegram.
+        runtime.challenge = Challenge::Verified(123456789);
+        Ok((owner, id, runtime))
+    }
+
+    #[laravel::test(app = runtime_test_app)]
+    async fn controlled_reconnect_rechecks_new_flood_after_join_and_releases_clean_owner() -> laravel::Result<()> {
+        let (owner, id, mut runtime) = reconnect_fixture().await?;
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+        let route = ProxyRoute::parse(&format!("socks5://{}", listener.local_addr()?))?;
+        let fence = registry::info(owner, id).await?.fence;
+        let old = runtime.runner.as_ref().unwrap().abort_handle();
+        super::super::flood::record(owner, id, 120).await?;
+        let error = runtime.reconnect_proxy(route.clone()).await.unwrap_err();
+        assert!(
+            error
+                .downcast_ref::<super::super::publication::RemoteReadError>()
+                .is_some()
+        );
+        assert_eq!(runtime.route_reconnects, 0);
+        assert!(!old.is_finished());
+        laravel::db::query!(
+            "UPDATE telegram_sessions SET flood_until=clock_timestamp()-interval '1 second' WHERE id={id}"
+        )
+        .update()
+        .await?;
+        runtime.stop().await?;
+        assert!(old.is_finished() && runtime.sender_joined && runtime.runner.is_none());
+        // Deterministically model a restriction recorded at the join boundary.
+        super::super::flood::record(owner, id, 180).await?;
+        let error = runtime.replace_joined_sender(route, 123456789, 2).await.unwrap_err();
+        assert!(
+            error
+                .downcast_ref::<super::super::publication::RemoteReadError>()
+                .is_some()
+        );
+        assert!(runtime.runner.is_none());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), listener.accept())
+                .await
+                .is_err()
+        );
+        assert_eq!(registry::info(owner, id).await?.fence, fence);
+        assert!(registry::acquire(owner, id).await.is_err());
+        runtime.shutdown().await?;
+        assert!(!registry::info(owner, id).await?.owned);
+        assert!(super::super::flood::ensure_ready(owner, id).await.is_err());
+        Ok(())
+    }
+
+    #[laravel::test(app = runtime_test_app)]
+    async fn controlled_reconnect_timeout_retains_join_handle_and_fences_replacement() -> laravel::Result<()> {
+        let (owner, id, mut runtime) = reconnect_fixture().await?;
+        runtime.stop().await?;
+        // A controlled delayed task models a sender that has not joined yet.
+        let (release, wait) = tokio::sync::oneshot::channel::<()>();
+        runtime.runner = Some(tokio::spawn(async move {
+            let _ = wait.await;
+        }));
+        runtime.sender_joined = false;
+        let fence = registry::info(owner, id).await?.fence;
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+        let route = ProxyRoute::parse(&format!("socks5://{}", listener.local_addr()?))?;
+        assert!(matches!(
+            runtime
+                .stop_with_deadline(Duration::from_millis(10))
+                .await
+                .unwrap_err()
+                .downcast_ref::<SessionError>(),
+            Some(SessionError::Shutdown)
+        ));
+        assert!(runtime.runner.is_some());
+        assert!(!runtime.sender_joined);
+        assert!(runtime.ownership_failed.load(Ordering::Acquire));
+        assert!(
+            runtime
+                .replace_joined_sender(route.clone(), 123456789, 2)
+                .await
+                .is_err()
+        );
+        assert!(registry::acquire(owner, id).await.is_err());
+        assert_eq!(registry::info(owner, id).await?.fence, fence);
+        release.send(()).unwrap();
+        runtime.stop_with_deadline(Duration::from_secs(2)).await?;
+        assert!(runtime.sender_joined && runtime.runner.is_none());
+        assert!(runtime.replace_joined_sender(route, 123456789, 2).await.is_err());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), listener.accept())
+                .await
+                .is_err()
+        );
+        runtime.shutdown().await?;
+        assert!(!registry::info(owner, id).await?.owned);
+        Ok(())
+    }
+
+    #[laravel::test(app = runtime_test_app)]
+    async fn controlled_reconnect_failed_join_never_releases_owner() -> laravel::Result<()> {
+        let (owner, id, mut runtime) = reconnect_fixture().await?;
+        runtime.stop().await?;
+        let pending = tokio::spawn(std::future::pending::<()>());
+        pending.abort();
+        runtime.runner = Some(pending);
+        runtime.sender_joined = false;
+        let fence = registry::info(owner, id).await?.fence;
+        assert!(runtime.stop().await.is_err());
+        assert!(!runtime.sender_joined);
+        assert!(runtime.shutdown().await.is_err());
+        let info = registry::info(owner, id).await?;
+        assert!(info.owned);
+        assert_eq!(info.fence, fence);
+        assert!(registry::acquire(owner, id).await.is_err());
+        Ok(())
+    }
+
+    #[laravel::test(app = runtime_test_app)]
+    async fn controlled_reconnect_budget_stops_route_churn_and_preserves_owner() -> laravel::Result<()> {
+        let (owner, id, mut runtime) = reconnect_fixture().await?;
+        runtime.route_reconnects = MAX_ROUTE_RECONNECTS;
+        let old = runtime.runner.as_ref().unwrap().abort_handle();
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+        let route = ProxyRoute::parse(&format!("socks5://{}", listener.local_addr()?))?;
+        let fence = registry::info(owner, id).await?.fence;
+        let error = runtime.reconnect_proxy(route.clone()).await.unwrap_err();
+        assert!(matches!(
+            error.downcast_ref::<SessionError>(),
+            Some(SessionError::ReconnectBudget)
+        ));
+        assert!(runtime.reconnect_proxy(route).await.is_err());
+        assert!(runtime.forwarding_dc().is_err());
+        assert!(!old.is_finished());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), listener.accept())
+                .await
+                .is_err()
+        );
+        assert_eq!(registry::info(owner, id).await?.fence, fence);
+        runtime.shutdown().await?;
+        assert!(old.is_finished());
+        assert!(!registry::info(owner, id).await?.owned);
+        Ok(())
+    }
+
+    #[laravel::test(app = runtime_test_app)]
+    async fn controlled_reconnect_after_join_refuses_authentication_and_stale_owner() -> laravel::Result<()> {
+        let (owner, id, mut runtime) = reconnect_fixture().await?;
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+        let route = ProxyRoute::parse(&format!("socks5://{}", listener.local_addr()?))?;
+        runtime.stop().await?;
+        super::super::rpc::record_authentication(owner, id).await?;
+        let error = runtime
+            .replace_joined_sender(route.clone(), 123456789, 2)
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .downcast_ref::<super::super::rpc::AuthenticationRequired>()
+                .is_some()
+        );
+        assert!(runtime.runner.is_none());
+        laravel::db::query!("UPDATE telegram_sessions SET authentication_required_at=NULL,last_heartbeat_at=clock_timestamp()-interval '91 seconds' WHERE id={id}").update().await?;
+        assert!(runtime.replace_joined_sender(route, 123456789, 2).await.is_err());
+        assert!(runtime.ownership_failed.load(Ordering::Acquire));
+        assert!(runtime.runner.is_none());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), listener.accept())
+                .await
+                .is_err()
+        );
+        runtime.shutdown().await?;
+        assert!(!registry::info(owner, id).await?.owned);
+        Ok(())
+    }
+
     #[laravel::test(app = runtime_test_app)]
     async fn proxy_reconnect_failure_joins_old_pool_and_keeps_owner_until_shutdown() -> laravel::Result<()> {
         use crate::models::User;
@@ -1188,6 +1419,14 @@ mod tests {
                 .is_some_and(|e| matches!(e, SessionError::ProxyBeforeDispatch))
         );
         assert!(previous.is_finished());
+        assert_eq!(runtime.route_reconnects, 1);
+        assert!(
+            runtime
+                .reconnect_proxy(ProxyRoute::parse("socks5://127.0.0.1:1")?)
+                .await
+                .is_err()
+        );
+        assert_eq!(runtime.route_reconnects, 1);
         assert!(runtime.forwarding_dc().is_err());
         assert!(registry::info(owner, id).await?.owned);
         assert!(registry::acquire(owner, id).await.is_err());

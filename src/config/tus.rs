@@ -2,6 +2,12 @@ use laravel::config::Section;
 
 #[derive(Clone, Section)]
 pub struct TusProtocol {
+    /// Experimental protected registration.
+    #[env("ROXIFILE_TUS_PROTECTED_REGISTRATION", default = false)]
+    pub protected_registration: bool,
+    /// Experimental local size-checked ingress only; never provider dispatch.
+    #[env("ROXIFILE_TUS_PROTECTED_HEADER_INGRESS", default = false)]
+    pub protected_header_ingress: bool,
     /// Conservative single-file limit for the initial MTProto upload profile.
     #[env("ROXIFILE_TUS_MAX_FILE_BYTES", default = 2097152000)]
     pub max_file_bytes: u64,

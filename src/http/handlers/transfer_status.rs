@@ -33,17 +33,31 @@ fn client_id(metadata: &str) -> Option<String> {
 
 pub async fn index(user: Authenticated<User>) -> laravel::Result<Response> {
     let owner = catalog::owner(&user)?;
-    let sessions = db::query!("SELECT id FROM telegram_sessions WHERE user_id={owner} AND kind='personal' AND state='authorized' AND invalid_session_at IS NULL AND authentication_required_at IS NULL AND dc_migration_required_at IS NULL AND verified_home_dc IS NOT NULL ORDER BY id LIMIT 100").select().await?;
+    let sessions = db::query!("SELECT id FROM telegram_sessions WHERE user_id={owner} AND kind='personal' AND state='authorized' AND invalid_session_at IS NULL AND authentication_required_at IS NULL AND dc_migration_required_at IS NULL AND verified_home_dc IS NOT NULL AND protected_upload_mode IS NULL ORDER BY id LIMIT 100").select().await?;
     let connections = sessions
         .into_iter()
         .map(|row| row.try_get::<i64>("id").map(|id| id.to_string()))
         .collect::<Result<Vec<_>, _>>()?;
     let rows = db::query!(
-        "SELECT id,tus_id::text AS public_id,tus_metadata,state,total_bytes,ingress_bytes,confirmed_bytes,window_width,
+        "SELECT id,tus_id::text AS public_id,tus_metadata,protected_header IS NOT NULL AS protected,protected_metadata IS NOT NULL AS metadata_protected,state,total_bytes,ingress_bytes,confirmed_bytes,window_width,
         destination_verified_at IS NOT NULL AS verified,tus_terminated_at IS NOT NULL AS terminated,
-        tus_expires_at<=clock_timestamp() AND ingress_bytes<total_bytes AS expired,
-        CASE WHEN retry_at IS NOT NULL THEN GREATEST(0,CEIL(EXTRACT(EPOCH FROM (retry_at-clock_timestamp()))))::bigint END AS retry_seconds,
+        tus_expires_at<=clock_timestamp() AND (ingress_bytes<total_bytes OR protected_header IS NOT NULL) AS expired,
+        CASE WHEN retry_at IS NOT NULL THEN GREATEST(0,CEIL(EXTRACT(EPOCH FROM (retry_at-statement_timestamp()))))::bigint END AS retry_seconds,
+        CASE WHEN retry_at IS NOT NULL THEN GREATEST(0,CEIL(EXTRACT(EPOCH FROM (retry_at-statement_timestamp()))*1000))::bigint END AS retry_remaining_ms,
+        (SELECT GREATEST(0,CEIL(EXTRACT(EPOCH FROM (s.flood_until-statement_timestamp()))*1000))::bigint
+            FROM telegram_upload_bindings b JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.user_id
+            WHERE b.transfer_id=upload_transfers.id AND b.user_id=upload_transfers.user_id AND s.flood_until IS NOT NULL) AS flood_remaining_ms,
         retry_class,target_directory_id,
+        CASE WHEN state='paused' AND manual_retry_fence=fence AND retry_class IN ('network','proxy','temporary_provider','rate_limited')
+            AND ingress_bytes=total_bytes AND total_bytes>0 AND ingress_integrity='verified' AND spool_key IS NOT NULL AND provider_upload_id IS NOT NULL
+            AND spool_state='retained' AND publication_key IS NULL AND lease_owner IS NULL AND ingress_lease_owner IS NULL
+            AND tus_terminated_at IS NULL AND (retry_at IS NULL OR retry_at<=statement_timestamp())
+            AND EXISTS(SELECT 1 FROM telegram_upload_bindings b JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.user_id AND s.telegram_account_id=b.account_id AND s.verified_home_dc=b.dc_id
+                JOIN telegram_proxies r ON r.id=s.proxy_id AND r.user_id=s.user_id AND r.enabled
+                WHERE b.transfer_id=upload_transfers.id AND b.user_id=upload_transfers.user_id AND s.state='authorized' AND s.kind='personal' AND s.owner_token IS NULL
+                AND s.invalid_session_at IS NULL AND s.authentication_required_at IS NULL AND s.dc_migration_required_at IS NULL
+                AND (s.flood_until IS NULL OR s.flood_until<=statement_timestamp()))
+            THEN fence::text END AS manual_retry_token,
         EXISTS(SELECT 1 FROM telegram_upload_bindings b JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.user_id WHERE b.transfer_id=upload_transfers.id AND b.user_id=upload_transfers.user_id AND s.authentication_required_at IS NOT NULL) AS authentication_required,
         EXISTS(SELECT 1 FROM telegram_upload_bindings b JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.user_id WHERE b.transfer_id=upload_transfers.id AND b.user_id=upload_transfers.user_id AND s.dc_migration_required_at IS NOT NULL) AS dc_migration_required,
         EXISTS(SELECT 1 FROM telegram_upload_bindings b JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.user_id WHERE b.transfer_id=upload_transfers.id AND b.user_id=upload_transfers.user_id AND (s.invalid_session_at IS NOT NULL OR s.state='invalidated')) AS invalid_session,
@@ -62,11 +76,14 @@ pub async fn index(user: Authenticated<User>) -> laravel::Result<Response> {
     for row in rows.into_iter().take(100) {
         let id: i64 = row.try_get("id")?;
         let metadata: String = row.try_get("tus_metadata")?;
+        let protected = row.try_get::<bool>("protected")?;
         uploads.push(json!({
             "id":row.try_get::<String>("public_id")?,
-            "name":catalog::display_name(id,&metadata),
-            "fingerprint":fingerprint(&metadata),
-            "client_id":client_id(&metadata),
+            "name":if protected {format!("protected-upload-{id}.bin")}else{catalog::display_name(id,&metadata)},
+            "protected":protected,
+            "metadata_protected":row.try_get::<bool>("metadata_protected")?,
+            "fingerprint":if protected {None}else{fingerprint(&metadata)},
+            "client_id":if protected {None}else{client_id(&metadata)},
             "state":row.try_get::<String>("state")?,
             "total_bytes":row.try_get::<i64>("total_bytes")?.to_string(),
             "ingress_bytes":row.try_get::<i64>("ingress_bytes")?.to_string(),
@@ -76,7 +93,10 @@ pub async fn index(user: Authenticated<User>) -> laravel::Result<Response> {
             "expired":row.try_get::<bool>("expired")?,
             "configured_concurrency":row.try_get::<i32>("window_width")?,
             "retry_seconds":row.try_get::<Option<i64>>("retry_seconds")?,
+            "retry_remaining_ms":row.try_get::<Option<i64>>("retry_remaining_ms")?,
+            "flood_remaining_ms":row.try_get::<Option<i64>>("flood_remaining_ms")?,
             "retry_class":row.try_get::<Option<String>>("retry_class")?,
+            "manual_retry_token":row.try_get::<Option<String>>("manual_retry_token")?,
             "authentication_required":row.try_get::<bool>("authentication_required")?,
             "dc_migration_required":row.try_get::<bool>("dc_migration_required")?,
             "invalid_session":row.try_get::<bool>("invalid_session")?,
@@ -85,7 +105,11 @@ pub async fn index(user: Authenticated<User>) -> laravel::Result<Response> {
         }));
     }
     let rows = db::query!("SELECT c.object_id,c.total_bytes,c.confirmed_bytes,c.state,c.removal_requested,o.original_name,
-        CASE WHEN c.retry_at IS NOT NULL THEN GREATEST(0,CEIL(EXTRACT(EPOCH FROM (c.retry_at-clock_timestamp()))))::bigint END AS retry_seconds,
+        CASE WHEN c.retry_at IS NOT NULL THEN GREATEST(0,CEIL(EXTRACT(EPOCH FROM (c.retry_at-statement_timestamp()))))::bigint END AS retry_seconds,
+        CASE WHEN c.retry_at IS NOT NULL THEN GREATEST(0,CEIL(EXTRACT(EPOCH FROM (c.retry_at-statement_timestamp()))*1000))::bigint END AS retry_remaining_ms,
+        (SELECT GREATEST(0,CEIL(EXTRACT(EPOCH FROM (s.flood_until-statement_timestamp()))*1000))::bigint
+            FROM telegram_upload_bindings b JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.user_id
+            WHERE b.transfer_id=c.object_id AND b.user_id=c.user_id AND s.flood_until IS NOT NULL) AS flood_remaining_ms,
         EXISTS(SELECT 1 FROM telegram_upload_bindings b JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.user_id WHERE b.transfer_id=c.object_id AND b.user_id=c.user_id AND s.authentication_required_at IS NOT NULL) AS authentication_required,
         EXISTS(SELECT 1 FROM telegram_upload_bindings b JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.user_id WHERE b.transfer_id=c.object_id AND b.user_id=c.user_id AND s.dc_migration_required_at IS NOT NULL) AS dc_migration_required,
         EXISTS(SELECT 1 FROM telegram_upload_bindings b JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.user_id WHERE b.transfer_id=c.object_id AND b.user_id=c.user_id AND (s.invalid_session_at IS NOT NULL OR s.state='invalidated')) AS invalid_session,
@@ -104,6 +128,8 @@ pub async fn index(user: Authenticated<User>) -> laravel::Result<Response> {
             "total_bytes":row.try_get::<i64>("total_bytes")?.to_string(),
             "confirmed_bytes":row.try_get::<i64>("confirmed_bytes")?.to_string(),
             "retry_seconds":row.try_get::<Option<i64>>("retry_seconds")?,
+            "retry_remaining_ms":row.try_get::<Option<i64>>("retry_remaining_ms")?,
+            "flood_remaining_ms":row.try_get::<Option<i64>>("flood_remaining_ms")?,
             "authentication_required":row.try_get::<bool>("authentication_required")?,
             "dc_migration_required":row.try_get::<bool>("dc_migration_required")?,
             "invalid_session":row.try_get::<bool>("invalid_session")?,

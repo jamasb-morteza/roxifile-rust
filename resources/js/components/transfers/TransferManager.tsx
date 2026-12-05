@@ -1,6 +1,7 @@
 import { memo, useEffect, useRef, useState, type ChangeEvent, type DragEvent } from 'react';
 import { button, json, mutate, RequestError, type DownloadStatus, type Locale, type Page } from '../../lib/catalog-ui';
 import { parseByteCount } from '../../lib/byte-units';
+import { retryCountdown, type RetryObservation } from '../../lib/retry-countdown';
 import { readDroppedFiles, type DropItem, type DroppedFile } from '../../lib/dropped-files';
 import {
     blobSize,
@@ -33,7 +34,10 @@ type Upload = {
     configured_concurrency: number;
     active_part_claims: number;
     retry_seconds: number | null;
+    retry_remaining_ms: number | null;
+    flood_remaining_ms: number | null;
     retry_class: string | null;
+    manual_retry_token?: string | null;
     authentication_required?: boolean;
     invalid_session?: boolean;
     dc_migration_required?: boolean;
@@ -47,6 +51,8 @@ type Download = {
     confirmed_bytes: string;
     state: string;
     retry_seconds: number | null;
+    retry_remaining_ms: number | null;
+    flood_remaining_ms: number | null;
     authentication_required?: boolean;
     invalid_session?: boolean;
     dc_migration_required?: boolean;
@@ -202,6 +208,52 @@ function message(error: unknown, locale: Locale): string {
             : 'Connection interrupted; check server status before retrying.';
     return error instanceof Error ? error.message : fa ? 'درخواست ناموفق' : 'Request failed';
 }
+// Keep the ticking state local to the label; avoid re-rendering every
+// progress bar, queue item and file picker once a second.
+function RetryWait({
+    row,
+    receivedAt,
+    stale,
+    locale,
+}: {
+    row: RetryObservation;
+    receivedAt: number;
+    stale: boolean;
+    locale: Locale;
+}) {
+    const [now, setNow] = useState(receivedAt);
+    useEffect(() => {
+        if (stale) return;
+        const tick = () => setNow(performance.now());
+        tick();
+        const timer = setInterval(tick, 250);
+        return () => clearInterval(timer);
+    }, [receivedAt, stale]);
+    const wait = retryCountdown(row, receivedAt, Math.max(now, receivedAt), stale);
+    if (!wait) return null;
+    const fa = locale === 'fa';
+    const seconds = new Intl.NumberFormat(fa ? 'fa-IR' : 'en', { useGrouping: false }).format(wait.seconds);
+    const duration = seconds + (fa ? ' ثانیه' : 's');
+    return (
+        <span
+            data-retry-countdown={wait.seconds}
+            title={fa ? 'پایان انتظار به معنی شروع قطعی انتقال نیست.' : 'Wait expiry does not guarantee dispatch.'}
+        >
+            {' · '}
+            {wait.seconds === 0
+                ? fa
+                    ? 'در انتظار تأیید وضعیت سرور'
+                    : 'Awaiting server status'
+                : (wait.flood
+                      ? fa
+                          ? 'انتظار مؤثر (محدودیت تلگرام): '
+                          : 'Effective wait (Telegram FloodWait): '
+                      : '') + duration}
+            {!wait.automatic && (fa ? ' (توقف/بررسی همچنان لازم است)' : ' (review or pause still applies)')}
+        </span>
+    );
+}
+
 function stateLabel(state: string, locale: Locale) {
     return states[state]?.[locale === 'fa' ? 1 : 0] ?? state;
 }
@@ -246,6 +298,7 @@ export default memo(function TransferManager({
     const t = (en: string, fa: string) => (locale === 'fa' ? fa : en);
     const [expanded, setExpanded] = useState(false);
     const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
+    const [receivedAt, setReceivedAt] = useState(0);
     const [rates, setRates] = useState<Record<string, Rate>>({});
     const [queue, setQueue] = useState<QueueItem[]>([]);
     const [active, setActive] = useState<Active | null>(null);
@@ -366,7 +419,7 @@ export default memo(function TransferManager({
             const hiddenNotificationsAllowed =
                 notificationsSupported && browserNotificationsRef.current && Notification.permission === 'granted';
             if ((document.hidden && !hiddenNotificationsAllowed) || !navigator.onLine) {
-                if (!document.hidden) setStale(true);
+                setStale(true);
                 schedule(5000);
                 return;
             }
@@ -543,6 +596,7 @@ export default memo(function TransferManager({
                     setHistoryLoaded(false);
                     setHistoryError('');
                 }
+                setReceivedAt(now);
                 setSnapshot(next);
                 setStale(false);
                 failures = 0;
@@ -571,6 +625,7 @@ export default memo(function TransferManager({
             }
         }
         const wake = () => {
+            setStale(true);
             clearTimeout(timer);
             request?.abort();
             void poll();
@@ -805,6 +860,19 @@ export default memo(function TransferManager({
             mutation.current = false;
             setRevision((n) => n + 1);
         }
+    }
+    async function retryRemote(upload: Upload) {
+        if (
+            !upload.manual_retry_token ||
+            !confirm(
+                t(
+                    'Retry this verified checkpoint? Automatic retry budget will not reset.',
+                    'تلاش مجدد از نقطهٔ تأییدشده؟ بودجهٔ تلاش خودکار بازنشانی نمی‌شود.',
+                ),
+            )
+        )
+            return;
+        await control(() => mutate('/transfers/' + upload.id + '/retry', 'POST', { fence: upload.manual_retry_token }));
     }
     async function cancelUpload(upload: Upload) {
         if (
@@ -1222,9 +1290,15 @@ export default memo(function TransferManager({
                                                           t('Telegram already confirmed ', 'تلگرام قبلاً تأیید کرده: ') +
                                                           count(u.confirmed_bytes)
                                                         : ''}
-                                                    {u.retry_seconds !== null && u.state === 'retry_waiting'
-                                                        ? ' · ' + u.retry_seconds + 's'
-                                                        : ''}
+                                                    {(u.state === 'retry_waiting' ||
+                                                        (u.flood_remaining_ms ?? 0) > 0) && (
+                                                        <RetryWait
+                                                            row={u}
+                                                            receivedAt={receivedAt}
+                                                            stale={stale}
+                                                            locale={locale}
+                                                        />
+                                                    )}
                                                 </p>
                                                 <Bar
                                                     label={t('Browser → RoxiFile', 'مرورگر → روکسی‌فایل')}
@@ -1335,6 +1409,15 @@ export default memo(function TransferManager({
                                                 </details>
                                                 {!terminal.has(u.state) && !u.terminated && !u.expired && (
                                                     <div className="flex flex-wrap gap-2">
+                                                        {u.manual_retry_token && u.state === 'paused' && (
+                                                            <button
+                                                                className={button}
+                                                                disabled={stale}
+                                                                onClick={() => void retryRemote(u)}
+                                                            >
+                                                                {t('Retry Telegram transfer', 'تلاش مجدد انتقال تلگرام')}
+                                                            </button>
+                                                        )}
                                                         {u.fingerprint &&
                                                             u.ingress_bytes !== u.total_bytes &&
                                                             !queue.some((q) => q.path === '/tus/' + u.id) && (
@@ -1444,9 +1527,9 @@ export default memo(function TransferManager({
                                                     'Telegram DC migration requires review',
                                                     'تغییر دیتاسنتر تلگرام نیازمند بررسی است',
                                                 )}
-                                        {d.state === 'retry_waiting' && d.retry_seconds !== null
-                                            ? ' · ' + d.retry_seconds + 's'
-                                            : ''}
+                                        {(d.state === 'retry_waiting' || (d.flood_remaining_ms ?? 0) > 0) && (
+                                            <RetryWait row={d} receivedAt={receivedAt} stale={stale} locale={locale} />
+                                        )}
                                     </p>
                                     <Bar
                                         label={t('Cache preparation (confirmed bytes)', 'آماده‌سازی کش (بایت تأییدشده)')}
@@ -1462,7 +1545,7 @@ export default memo(function TransferManager({
                                                     disabled={stale}
                                                     onClick={() => void requestCacheRetry(d)}
                                                 >
-                                                    {t('Retry cache', 'تلاش مجدد کش')}
+                                                    {t('Recreate cache', 'بازسازی کش')}
                                                 </button>
                                             )}
                                             {d.state === 'ready' && (
@@ -1477,7 +1560,12 @@ export default memo(function TransferManager({
                                             {(d.state === 'queued'
                                                 ? ['pause', 'cancel']
                                                 : d.state === 'paused'
-                                                  ? ['resume', 'cancel']
+                                                  ? d.invalid_session ||
+                                                    d.authentication_required ||
+                                                    d.dc_migration_required ||
+                                                    (d.flood_remaining_ms ?? 0) > 0
+                                                      ? ['cancel']
+                                                      : ['resume', 'cancel']
                                                   : d.state === 'retry_waiting' && d.retry_seconds === 0
                                                     ? ['pause', 'cancel']
                                                     : d.state === 'failed'

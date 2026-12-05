@@ -217,6 +217,14 @@ impl SharedLink {
 struct Metrics {
     active: AtomicUsize,
     peak: AtomicUsize,
+    save_gate: Mutex<Option<Arc<SaveGate>>>,
+}
+
+/// One-shot test barrier at the actual TCP request/response boundary.
+#[derive(Default)]
+pub struct SaveGate {
+    pub arrived: tokio::sync::Notify,
+    pub release: tokio::sync::Notify,
 }
 struct Active<'a>(&'a Metrics);
 impl Drop for Active<'_> {
@@ -337,6 +345,13 @@ impl Simulator {
     pub fn address(&self) -> SocketAddr {
         self.addr
     }
+    pub fn hold_next_save(&self) -> Arc<SaveGate> {
+        let gate = Arc::new(SaveGate::default());
+        let mut slot = self.metrics.save_gate.lock().unwrap();
+        assert!(slot.is_none());
+        *slot = Some(gate.clone());
+        gate
+    }
     pub fn peak(&self) -> usize {
         self.metrics.peak.load(Ordering::SeqCst)
     }
@@ -397,6 +412,11 @@ async fn handle(
         let active = metrics.active.fetch_add(1, Ordering::SeqCst) + 1;
         metrics.peak.fetch_max(active, Ordering::SeqCst);
         let _active = Active(&metrics);
+        let gate = metrics.save_gate.lock().unwrap().take();
+        if let Some(gate) = gate {
+            gate.arrived.notify_one();
+            gate.release.notified().await;
+        }
         // Every even part has twice the deterministic latency. Odd parts
         // may ACK first even when sent later. Delay is per RPC, not link bandwidth.
         tokio::time::sleep(if index % 2 == 0 { delay * 2 } else { delay }).await;
@@ -883,5 +903,48 @@ impl app::support::telegram::deletion::DeletionTransport for Simulator {
             (Reply::Present, _) => Ok(false),
             _ => Err(io::Error::other("simulated absence failed").into()),
         }
+    }
+}
+
+/// Test-only publication boundary: the simulated remote accepted the exact
+/// request, but the child must be killed before returning its receipt.
+pub struct CrashAfterPublish {
+    pub client: SimulatorClient,
+    pub marker: std::path::PathBuf,
+}
+impl PublicationTransport for CrashAfterPublish {
+    type Location = i32;
+    fn scope(&self) -> &str {
+        &self.client.scope
+    }
+    async fn publish(&self, r: &PublishRequest) -> laravel::Result<i32> {
+        let mut socket = TcpStream::connect(self.client.addr).await?;
+        write_frame(
+            &mut socket,
+            &Request::Publish {
+                file: r.file_id,
+                random: r.random_id,
+                count: r.parts,
+                total: r.size.get(),
+                md5: r.md5.clone(),
+                filename: r.filename.clone(),
+                caption: r.caption.clone(),
+                big: r.size.get() > 10 * 1024 * 1024,
+            },
+            &[],
+        )
+        .await?;
+        let (reply, _) = read_frame::<Reply>(&mut socket).await?;
+        let Reply::Published(message) = reply else {
+            return Err(io::Error::other("expected successful simulator publication").into());
+        };
+        std::fs::write(&self.marker, message.to_string())?;
+        std::future::pending::<laravel::Result<i32>>().await
+    }
+    async fn inspect(&self, _: i32) -> laravel::Result<RemoteDocument<i32>> {
+        panic!("child must be killed before verification")
+    }
+    async fn read_chunk(&self, _: &i32, _: i64) -> laravel::Result<Vec<u8>> {
+        panic!("child must be killed before verification")
     }
 }

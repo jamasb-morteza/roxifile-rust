@@ -30,14 +30,14 @@ pub struct TusPath {
     id: String,
 }
 
-fn response(status: StatusCode, message: &'static str) -> Response {
+pub(super) fn response(status: StatusCode, message: &'static str) -> Response {
     Response::new(message)
         .with_status(status)
         .with_header("Tus-Resumable", VERSION)
         .with_header("Cache-Control", "no-store")
 }
 
-fn version_error() -> Response {
+pub(super) fn version_error() -> Response {
     Response::new("The requested TUS version is not supported.")
         .with_status(StatusCode::PRECONDITION_FAILED)
         .with_header("Tus-Resumable", VERSION)
@@ -45,7 +45,7 @@ fn version_error() -> Response {
         .with_header("Cache-Control", "no-store")
 }
 
-fn check_version(request: &Request) -> bool {
+pub(super) fn check_version(request: &Request) -> bool {
     request.header("tus-resumable") == Some(VERSION)
 }
 
@@ -53,7 +53,7 @@ fn parse_decimal(value: Option<&str>) -> Option<ByteCount> {
     ByteCount::parse_decimal(value?).ok()
 }
 
-fn valid_uuid(value: &str) -> bool {
+pub(super) fn valid_uuid(value: &str) -> bool {
     value.len() == 36
         && value.bytes().enumerate().all(|(index, byte)| {
             if matches!(index, 8 | 13 | 18 | 23) {
@@ -129,14 +129,18 @@ fn verify_checksum(header: &str, data: &[u8]) -> Result<(), ChecksumError> {
     };
     if valid { Ok(()) } else { Err(ChecksumError::Mismatch) }
 }
-fn duplicate_header(request: &Request) -> bool {
+pub(super) fn duplicate_header(request: &Request) -> bool {
     [
         "tus-resumable",
         "upload-length",
         "upload-defer-length",
+        "upload-concat",
+        "content-length",
         "upload-metadata",
         "upload-offset",
         "upload-checksum",
+        "roxifile-ciphertext-sha256",
+        "roxifile-committed-sha256",
         "roxifile-telegram-session",
         "roxifile-directory",
         "content-type",
@@ -146,7 +150,7 @@ fn duplicate_header(request: &Request) -> bool {
     .any(|name| request.headers().get_all(*name).iter().count() > 1)
 }
 
-fn http_date(timestamp: i64) -> String {
+pub(super) fn http_date(timestamp: i64) -> String {
     const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
     const MONTHS: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
@@ -195,7 +199,7 @@ fn not_found() -> Response {
     response(StatusCode::NOT_FOUND, "The upload resource was not found.")
 }
 
-fn storage_error(error: &laravel::Error) -> Response {
+pub(super) fn storage_error(error: &laravel::Error) -> Response {
     if laravel::db::is_lost_connection(error)
         || matches!(
             error.downcast_ref::<laravel::db::sqlx::Error>(),
@@ -215,6 +219,22 @@ fn storage_error(error: &laravel::Error) -> Response {
                 "Forwarding backlog is full; retry the same offset.",
             )
             .with_header("Retry-After", "1"),
+            SpoolError::HeaderMismatch => response(
+                StatusCode::from_u16(460).expect("TUS integrity mismatch status"),
+                "Ciphertext header does not match its registration.",
+            ),
+            SpoolError::ProtectedChecksumMismatch => response(
+                StatusCode::from_u16(460).expect("TUS integrity mismatch status"),
+                "Ciphertext SHA-256 does not match its registration. Retry only identical ciphertext; restart if the committed prefix differs.",
+            ),
+            SpoolError::ProtectedChecksumRequired => response(
+                StatusCode::CONFLICT,
+                "Legacy staging lacks committed ciphertext evidence. Cancel and register the ciphertext again.",
+            ),
+            SpoolError::ProtectedSizeMismatch => response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "The private ciphertext size does not match its registration.",
+            ),
             SpoolError::Busy => response(StatusCode::CONFLICT, "The upload is currently being modified."),
             SpoolError::Chunk => response(
                 StatusCode::PAYLOAD_TOO_LARGE,
@@ -258,7 +278,7 @@ async fn lookup_tus(user_id: i64, public_id: &str) -> Result<TusInfo, Response> 
     })
 }
 
-fn user_id(user: &Authenticated<User>) -> laravel::Result<i64> {
+pub(super) fn user_id(user: &Authenticated<User>) -> laravel::Result<i64> {
     i64::try_from(user.id)
         .map_err(|_| laravel::abort_with(500, "The authenticated user ID is outside PostgreSQL BIGINT range."))
 }
@@ -420,9 +440,102 @@ pub async fn create(
     Ok(result)
 }
 
+const SOURCE_SHA256_HEADER: &str = "Roxifile-Ciphertext-SHA256";
+const PREFIX_SHA256_HEADER: &str = "Roxifile-Committed-SHA256";
+
+fn protected_identity(request: &Request, info: &TusInfo, required: bool) -> Result<bool, Response> {
+    let supplied = request.header(SOURCE_SHA256_HEADER);
+    if !info.protected_registration {
+        if request.headers().contains_key(SOURCE_SHA256_HEADER) || request.headers().contains_key(PREFIX_SHA256_HEADER)
+        {
+            return Err(response(
+                StatusCode::BAD_REQUEST,
+                "Unexpected protected source identity.",
+            ));
+        }
+        return Ok(false);
+    }
+    if request.uri().query().is_some()
+        || ["upload-metadata", "roxifile-directory", "roxifile-telegram-session"]
+            .iter()
+            .any(|name| request.headers().contains_key(*name))
+    {
+        return Err(response(
+            StatusCode::BAD_REQUEST,
+            "Protected metadata and destination cannot be changed on HEAD or PATCH.",
+        ));
+    }
+    if !info.protected_policy_valid {
+        return Err(response(
+            StatusCode::CONFLICT,
+            "Protected upload mode unavailable. Cancel and register on an explicitly configured protected connection.",
+        ));
+    }
+    if !required && request.headers().contains_key(PREFIX_SHA256_HEADER) {
+        return Err(response(StatusCode::BAD_REQUEST, "Unexpected HEAD prefix identity."));
+    }
+    if !required && !request.headers().contains_key(SOURCE_SHA256_HEADER) {
+        return Ok(false);
+    }
+    let Some(value) =
+        supplied.filter(|v| v.len() == 64 && v.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+    else {
+        return Err(response(
+            StatusCode::BAD_REQUEST,
+            "Protected requests require the exact ciphertext SHA-256.",
+        )
+        .with_header("Upload-Offset", info.offset.get().to_string()));
+    };
+    if info.protected_source_sha256.as_deref() != Some(value) {
+        return Err(response(
+            StatusCode::CONFLICT,
+            "Ciphertext source identity does not match the registration.",
+        )
+        .with_header("Upload-Offset", info.offset.get().to_string()));
+    }
+    if info.protected_resume_legacy {
+        return Err(response(
+            StatusCode::CONFLICT,
+            "Legacy staging lacks committed ciphertext evidence. Cancel and register again.",
+        )
+        .with_header("Upload-Offset", info.offset.get().to_string()));
+    }
+    if required {
+        let Some(prefix) = request
+            .header(PREFIX_SHA256_HEADER)
+            .filter(|v| v.len() == 64 && v.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+        else {
+            return Err(response(
+                StatusCode::BAD_REQUEST,
+                "Protected PATCH requires the committed-prefix SHA-256.",
+            )
+            .with_header("Upload-Offset", info.offset.get().to_string()));
+        };
+        let empty = digest_hex(Sha256::digest([]).into());
+        let expected = if info.offset == ByteCount::ZERO {
+            Some(empty.as_str())
+        } else {
+            info.protected_prefix_sha256.as_deref()
+        };
+        if expected != Some(prefix) {
+            return Err(response(
+                StatusCode::CONFLICT,
+                "Ciphertext prefix identity does not match the committed offset.",
+            )
+            .with_header("Upload-Offset", info.offset.get().to_string()));
+        }
+    }
+    Ok(true)
+}
+
+fn digest_hex(digest: [u8; 32]) -> String {
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 pub async fn head(
     user: Authenticated<User>,
     Params(path): Params<TusPath>,
+    spool_config: Section<SpoolStorage>,
     request: Request,
 ) -> laravel::Result<Response> {
     if duplicate_header(&request) {
@@ -441,13 +554,42 @@ pub async fn head(
     {
         return Ok(resource_gone());
     }
+    let identity = match protected_identity(&request, &info, false) {
+        Ok(v) => v,
+        Err(r) => return Ok(r),
+    };
+    let prefix = if info.protected_registration {
+        if info.offset == ByteCount::ZERO {
+            Some(Sha256::digest([]).into())
+        } else {
+            let spool = match spool_config.open() {
+                Ok(s) => s,
+                Err(e) => return Ok(storage_error(&e)),
+            };
+            match spool
+                .verify_protected_prefix(user_id(&user)?, info.id, info.offset)
+                .await
+            {
+                Ok(d) => Some(d),
+                Err(e) => return Ok(storage_error(&e)),
+            }
+        }
+    } else {
+        None
+    };
     let mut response = Response::new("")
         .with_header("Tus-Resumable", VERSION)
         .with_header("Upload-Offset", info.offset.get().to_string())
         .with_header("Upload-Length", info.total.get().to_string())
         .with_header("Cache-Control", "no-store");
-    if info.offset < info.total {
+    if info.offset < info.total || info.protected_registration {
         response = response.with_header("Upload-Expires", http_date(info.expires_at));
+    }
+    if info.protected_registration && info.offset == info.total {
+        response = response.with_header("Roxifile-Protected-Integrity", "sha256-verified");
+    }
+    if identity {
+        response = response.with_header(PREFIX_SHA256_HEADER, digest_hex(prefix.expect("protected identity")));
     }
     if !info.metadata.is_empty() {
         response = response.with_header("Upload-Metadata", info.metadata);
@@ -459,6 +601,7 @@ pub async fn patch(
     user: Authenticated<User>,
     Params(path): Params<TusPath>,
     spool_config: Section<SpoolStorage>,
+    config: Section<TusProtocol>,
     request: Request,
 ) -> laravel::Result<Response> {
     if duplicate_header(&request) {
@@ -498,23 +641,6 @@ pub async fn patch(
             "TUS PATCH bodies must not exceed 1 MiB.",
         ));
     }
-    if let Some(checksum) = request.header("upload-checksum") {
-        match verify_checksum(checksum, &data) {
-            Ok(()) => {}
-            Err(ChecksumError::Malformed) => {
-                return Ok(response(
-                    StatusCode::BAD_REQUEST,
-                    "Unsupported or malformed Upload-Checksum.",
-                ));
-            }
-            Err(ChecksumError::Mismatch) => {
-                return Ok(response(
-                    StatusCode::from_u16(460).expect("TUS checksum mismatch status"),
-                    "Upload-Checksum does not match the request body.",
-                ));
-            }
-        }
-    }
 
     let owner = user_id(&user)?;
     let info = match lookup_tus(owner, &path.id).await {
@@ -527,14 +653,68 @@ pub async fn patch(
     {
         return Ok(resource_gone());
     }
+    if info.protected_registration && !(config.protected_registration && config.protected_header_ingress) {
+        return Ok(
+            response(StatusCode::CONFLICT, "Protected upload ingress is not enabled.")
+                .with_header("Upload-Offset", info.offset.get().to_string()),
+        );
+    }
     if expected != info.offset {
         return Ok(offset_conflict(info.offset));
     }
+    if let Err(r) = protected_identity(&request, &info, true) {
+        return Ok(r);
+    }
+    // Check the exact request body before obtaining an ingress lease or
+    // opening the spool. Protected requests cannot downgrade to SHA-1
+    // or omit the checksum, including empty PATCH observations.
+    let checksum = request.header("upload-checksum");
+    if (info.protected_registration && !checksum.is_some_and(|v| v.starts_with("sha256 ")))
+        || (request.headers().contains_key("upload-checksum") && checksum.is_none())
+    {
+        return Ok(response(
+            StatusCode::BAD_REQUEST,
+            if info.protected_registration {
+                "Protected PATCH requires a valid SHA-256 Upload-Checksum."
+            } else {
+                "Unsupported or malformed Upload-Checksum."
+            },
+        )
+        .with_header("Upload-Offset", info.offset.get().to_string()));
+    }
+    if let Some(checksum) = checksum {
+        let rejected = match verify_checksum(checksum, &data) {
+            Ok(()) => None,
+            Err(ChecksumError::Malformed) => Some(response(
+                StatusCode::BAD_REQUEST,
+                "Unsupported or malformed Upload-Checksum.",
+            )),
+            Err(ChecksumError::Mismatch) => Some(response(
+                StatusCode::from_u16(460).expect("TUS checksum mismatch status"),
+                "Upload-Checksum does not match the request body.",
+            )),
+        };
+        if let Some(rejected) = rejected {
+            return Ok(rejected.with_header("Upload-Offset", info.offset.get().to_string()));
+        }
+    }
     if data.is_empty() {
+        if info.protected_registration && info.offset != ByteCount::ZERO {
+            let spool = match spool_config.open() {
+                Ok(s) => s,
+                Err(e) => return Ok(storage_error(&e)),
+            };
+            if let Err(e) = spool.verify_protected_prefix(owner, info.id, info.offset).await {
+                return Ok(storage_error(&e));
+            }
+        }
         let mut result =
             response(StatusCode::NO_CONTENT, "").with_header("Upload-Offset", info.offset.get().to_string());
-        if info.offset < info.total {
+        if info.offset < info.total || info.protected_registration {
             result = result.with_header("Upload-Expires", http_date(info.expires_at));
+        }
+        if info.protected_registration && info.offset == info.total {
+            result = result.with_header("Roxifile-Protected-Integrity", "sha256-verified");
         }
         return Ok(result);
     }
@@ -542,7 +722,12 @@ pub async fn patch(
         Ok(spool) => spool,
         Err(error) => return Ok(storage_error(&error)),
     };
-    let lease = match durable::acquire_ingress(owner, info.id, 60).await {
+    let acquired = if info.protected_registration {
+        durable::acquire_protected_ingress(owner, info.id, 60).await
+    } else {
+        durable::acquire_ingress(owner, info.id, 60).await
+    };
+    let lease = match acquired {
         Ok(lease) => lease,
         Err(error) => {
             if !error
@@ -564,8 +749,11 @@ pub async fn patch(
         Ok(progress) => {
             let mut result =
                 response(StatusCode::NO_CONTENT, "").with_header("Upload-Offset", progress.ingress.get().to_string());
-            if progress.ingress < progress.total {
+            if progress.ingress < progress.total || info.protected_registration {
                 result = result.with_header("Upload-Expires", http_date(info.expires_at));
+            }
+            if info.protected_registration && progress.ingress == progress.total {
+                result = result.with_header("Roxifile-Protected-Integrity", "sha256-verified");
             }
             Ok(result)
         }

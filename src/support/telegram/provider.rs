@@ -35,16 +35,37 @@ impl UploadBinding {
 /// Only a fresh transfer with no forwarding history can be bound. The browser
 /// selects a session, never a peer, account identity or DC.
 pub async fn bind(user_id: i64, transfer: UploadId, session_id: i64) -> laravel::Result<UploadBinding> {
+    bind_with_mode(user_id, transfer, session_id, None).await
+}
+
+pub(crate) async fn bind_protected(
+    user_id: i64,
+    transfer: UploadId,
+    session_id: i64,
+    mode: super::registry::ProtectedUploadMode,
+) -> laravel::Result<UploadBinding> {
+    bind_with_mode(user_id, transfer, session_id, Some(mode.as_str())).await
+}
+
+async fn bind_with_mode(
+    user_id: i64,
+    transfer: UploadId,
+    session_id: i64,
+    mode: Option<&str>,
+) -> laravel::Result<UploadBinding> {
     let id = transfer.get();
     db::transaction(async |_| {
-        let row=db::query!("SELECT total_bytes,part_size,part_count FROM upload_transfers WHERE id={id} AND user_id={user_id} AND tus_enabled AND tus_terminated_at IS NULL AND tus_expires_at>clock_timestamp() AND state='queued' AND spool_state='retained' AND spool_key IS NOT NULL AND lease_owner IS NULL AND provider_upload_id IS NULL AND generation=1 AND confirmed_bytes=0 FOR UPDATE").select_one().await?.ok_or(ProviderError::Unavailable)?;
+        let row=db::query!("SELECT total_bytes,part_size,part_count FROM upload_transfers WHERE id={id} AND user_id={user_id} AND tus_enabled AND tus_terminated_at IS NULL AND tus_expires_at>clock_timestamp() AND state='queued' AND spool_state='retained' AND spool_key IS NOT NULL AND lease_owner IS NULL AND provider_upload_id IS NULL AND generation=1 AND confirmed_bytes=0 AND protected_header IS NULL FOR UPDATE").select_one().await?.ok_or(ProviderError::Unavailable)?;
         let size:i64=row.try_get("total_bytes")?;
         let part:i64=row.try_get("part_size")?;
         let count:i64=row.try_get("part_count")?;
         if size<=0 || !(1024..=524288).contains(&part) || part%1024!=0 || 524288%part!=0 || !(1..=4000).contains(&count) {
             return Err(ProviderError::Unsupported.into());
         }
-        let session=db::query!("SELECT telegram_account_id,verified_home_dc FROM telegram_sessions WHERE id={session_id} AND user_id={user_id} AND kind='personal' AND state='authorized' AND invalid_session_at IS NULL AND authentication_required_at IS NULL AND dc_migration_required_at IS NULL AND verified_home_dc IS NOT NULL FOR SHARE").select_one().await?.ok_or(ProviderError::Unavailable)?;
+        let session=db::query!("SELECT telegram_account_id,verified_home_dc,protected_upload_mode FROM telegram_sessions WHERE id={session_id} AND user_id={user_id} AND kind='personal' AND state='authorized' AND invalid_session_at IS NULL AND authentication_required_at IS NULL AND dc_migration_required_at IS NULL AND verified_home_dc IS NOT NULL FOR SHARE").select_one().await?.ok_or(ProviderError::Unavailable)?;
+        if session.try_get::<Option<String>>("protected_upload_mode")?.as_deref()!=mode{
+            return Err(ProviderError::ScopeMismatch.into());
+        }
         let account_id:i64=session.try_get("telegram_account_id")?;
         let dc_id:i32=session.try_get("verified_home_dc")?;
         db::query!("INSERT INTO telegram_upload_bindings (transfer_id,user_id,session_id,account_id,dc_id) VALUES ({id},{user_id},{session_id},{account_id},{dc_id}) ON CONFLICT (transfer_id) DO NOTHING").insert().await?;
@@ -151,7 +172,7 @@ async fn next_work(
         WHERE b.user_id={user_id} AND b.session_id={session_id} AND b.dc_id={dc_id}
         AND s.state='authorized' AND s.kind='personal' AND s.verified_home_dc=b.dc_id
         AND s.invalid_session_at IS NULL AND s.authentication_required_at IS NULL AND s.dc_migration_required_at IS NULL AND (s.flood_until IS NULL OR s.flood_until<=clock_timestamp())
-        AND t.tus_enabled AND t.tus_terminated_at IS NULL AND (t.ingress_bytes=t.total_bytes OR t.tus_expires_at>clock_timestamp())
+        AND t.protected_header IS NULL AND t.tus_enabled AND t.tus_terminated_at IS NULL AND (t.ingress_bytes=t.total_bytes OR t.tus_expires_at>clock_timestamp())
         AND t.spool_state='retained' AND t.spool_key IS NOT NULL AND t.lease_owner IS NULL
         AND (({publication} AND t.state='ready_to_publish' AND t.publication_key IS NULL)
         OR (NOT {publication} AND (t.state IN ('queued','transferring') OR (t.state='retry_waiting' AND t.retry_at<=clock_timestamp()))

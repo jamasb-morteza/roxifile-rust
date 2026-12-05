@@ -379,7 +379,7 @@ impl Spool {
         db::transaction(async |_|{
             // Do not race a new reservation with physical removal.
             db::query!("SELECT singleton FROM upload_spool_budget WHERE singleton FOR UPDATE").select_one().await?.ok_or(SpoolError::Quota)?;
-            let row=db::query!("SELECT state,removal_requested,last_access_at<clock_timestamp()-interval '24 hours' AS stale,COALESCE(retry_at<=clock_timestamp(),false) AS retry_due FROM download_cache WHERE object_id={object} AND user_id={user} FOR UPDATE").select_one().await?;
+            let row=db::query!("SELECT state,failures,removal_requested,last_access_at<clock_timestamp()-interval '24 hours' AS stale,COALESCE(retry_at<=clock_timestamp(),false) AS retry_due FROM download_cache WHERE object_id={object} AND user_id={user} FOR UPDATE").select_one().await?;
             let Some(row)=row else{return self.cache_status(user,object).await};
             let state:String=row.try_get("state")?;
             if row.try_get::<bool>("removal_requested")? {
@@ -395,6 +395,18 @@ impl Spool {
                 },
                 CacheAction::Resume if state=="queued"=>{},
                 CacheAction::Resume if state=="paused"=>{
+                    if row.try_get::<i32>("failures")?>=CACHE_FAILURE_LIMIT {
+                        return Err(laravel::abort_with(409,"Cache retry budget exhausted."));
+                    }
+                    let b=provider::read(user,UploadId::from_db(object)?).await?.ok_or(SpoolError::MissingBytes)?;
+                    if let Err(error)=provider::check_scope(user,b.transfer,&b.scope()).await {
+                        if database_failure(&error){return Err(error);}
+                        return Err(laravel::abort_with(409,"Storage connection unavailable."));
+                    }
+                    if let Err(error)=crate::support::telegram::rpc::ensure_ready(user,b.session_id).await {
+                        if database_failure(&error){return Err(error);}
+                        return Err(laravel::abort_with(409,"Storage connection is blocked."));
+                    }
                     db::query!("UPDATE download_cache SET state='queued',fence=fence+1,updated_at=clock_timestamp() WHERE object_id={object} AND user_id={user}").update().await?;
                 },
                 CacheAction::Cancel if matches!(state.as_str(),"queued"|"paused"|"failed") || (state=="retry_waiting" && row.try_get::<bool>("retry_due")?)=>{

@@ -124,7 +124,7 @@ async fn release_with_reason(lease: &UploadLease, pause: bool, reason: Option<Re
     let generation = lease.generation.get() as i64;
     let owner = lease.owner.as_str();
     let reason = reason.map(RetryClass::as_str);
-    let changed=db::query!("UPDATE upload_transfers SET fence=fence+1,lease_owner=NULL,lease_expires_at=NULL,state=CASE WHEN {pause} THEN 'paused' ELSE state END,retry_class=COALESCE({reason},retry_class),updated_at=clock_timestamp() WHERE id={id} AND user_id={user} AND generation={generation} AND fence={fence} AND lease_owner={owner} AND lease_expires_at>clock_timestamp() AND state IN ('transferring','ready_to_publish')").update().await?;
+    let changed=db::query!("UPDATE upload_transfers SET fence=fence+1,lease_owner=NULL,lease_expires_at=NULL,state=CASE WHEN {pause} THEN 'paused' ELSE state END,retry_class=COALESCE({reason},retry_class),manual_retry_fence=CASE WHEN {pause} AND {reason}='rate_limited' THEN fence+1 ELSE NULL END,updated_at=clock_timestamp() WHERE id={id} AND user_id={user} AND generation={generation} AND fence={fence} AND lease_owner={owner} AND lease_expires_at>clock_timestamp() AND state IN ('transferring','ready_to_publish')").update().await?;
     if changed != 1 {
         return Err(DurableError::NotOwned.into());
     }

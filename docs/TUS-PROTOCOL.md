@@ -119,7 +119,7 @@ The configured maximum is validated against `part_size × provider_part_limit`. 
 
 ### Forwarding backpressure
 
-For a transfer with a bound provider upload handle, PATCH refuses ingress that would increase the contiguous-unconfirmed backlog beyond 16 MiB. It returns 429 with Retry-After: 1 and the current Upload-Offset. Retry the same offset after a wait. Unbound resources remain under spool quota/free-space protection. Browser ingress remains independent of the worker retry_waiting state. See the bounded provider dispatch contract in TRANSFER-ENGINE.md. Actual account routing, scheduler and live Telegram QA remain pending.
+For a Telegram-bound TUS resource, PATCH refuses ingress that would increase the contiguous-unconfirmed backlog beyond 16 MiB from the moment of immutable session binding, even before a worker creates its provider upload handle. Generic transfers with an existing provider upload handle retain the same limit. It returns 429 with Retry-After: 1 and the current Upload-Offset. Retry the same offset after a wait. Unbound resources without a provider handle remain under spool quota/free-space protection. Browser ingress remains independent of the worker retry_waiting state. See the bounded provider dispatch contract in TRANSFER-ENGINE.md. Actual account routing, scheduler and live Telegram QA remain pending.
 
 
 ## Telegram session selection (ROXI-04C)
@@ -131,8 +131,9 @@ Optional application header Roxifile-Telegram-Session selects an authorized pers
 
 - Relative Location avoids using request Host as an upload destination.
 - Canonical base64 uses the cached base64 crate; binary metadata is permitted.
-- Both SHA-1 and SHA-256 request checksums are accepted, with malformed/mismatch
-  status distinction. Unsupported-version responses include Tus-Resumable.
+- Ordinary TUS accepts optional SHA-1 and SHA-256 request checksums, with malformed/mismatch
+  status distinction. Protected PATCH requires SHA-256 (see ROXI-06D.05 below).
+  Unsupported-version responses include Tus-Resumable.
 - Duplicate critical headers and non-identity content encodings are rejected.
 - Expiration is restricted to incomplete ingress. The worker, publication
   preflight and finalization predicates agree on completed ingress eligibility.
@@ -150,3 +151,35 @@ committed offset, complete source remains publishable after expiry, all three
 parts and full remote hash verified. The verified-file read endpoint excludes
 incomplete uploads, denies guest/other-owner visibility and supports a
 bounded cursor. No live Telegram requests were needed.
+
+## ROXI-06D.05 — Protected PATCH request checksum (2026-12-05)
+
+For experimental protected reservations, every PATCH requires
+Upload-Checksum: sha256 <canonical standard base64 of 32 digest bytes>,
+computed over the exact request body (including the empty body). No SHA-1
+downgrade or missing header. After owner/resource/offset and flag checks,
+verification runs before the ingress lease or spool access. Missing or
+malformed/unsupported checksum: 400; valid-format mismatch: 460; both
+return observed Upload-Offset without advancing the fence or committed data.
+Existing duplicate critical header rejection remains. Ordinary PATCH retains
+optional SHA-1/SHA-256 support, with owner/resource/offset checks before the
+checksum. HEAD remains bodyless. Whole-file ciphertext SHA-256 is a separate
+gate and protected provider forwarding is disabled. See PROTECTED-UPLOADS.md
+for the experimental contract and local validation evidence.
+
+## ROXI-06D.06 — Identical ciphertext resume (2026-12-05)
+
+Protected PATCH requires the exact registered full SHA-256 and exact
+committed-prefix SHA-256 in Roxifile-Ciphertext-SHA256 and
+Roxifile-Committed-SHA256 (64 lowercase hex characters each; SHA-256 of
+empty bytes at offset zero), in addition to the .05 request-body checksum.
+Protected HEAD may present the full source SHA-256 to receive the verified
+prefix SHA-256 at its observed offset. No prefix disclosure without source
+identity; HEAD still checks committed storage. Actual prefix bytes are
+hashed under the existing spool lock and database checkpoint fence, with
+receipt committed together with offset. Missing/malformed identity 400,
+mismatch 409, damaged committed data fails closed. Historical partial
+staging without evidence requires cancellation and new registration.
+Standalone client verifies complete ciphertext before network and prefix
+at every HEAD; final response must contain sha256-verified. Existing cap,
+expiry and no-dispatch gates stay in force. See PROTECTED-UPLOADS.md.

@@ -8,13 +8,29 @@ use std::io::IsTerminal;
 
 /// Create a pending personal or bot Telegram session for an application user.
 #[command("telegram:session-create")]
-pub async fn create_session(user_id: i64, #[arg(long)] bot: bool, console: &mut Console) -> laravel::Result<()> {
+pub async fn create_session(
+    user_id: i64,
+    #[arg(long)] bot: bool,
+    /// Experimental immutable protected upload mode: contents or contents_and_metadata.
+    #[arg(long)]
+    protected_mode: Option<String>,
+    console: &mut Console,
+) -> laravel::Result<()> {
     let kind = if bot {
         ConnectionKind::Bot
     } else {
         ConnectionKind::Personal
     };
-    let id = registry::create(user_id, kind).await?;
+    let id = match protected_mode.as_deref() {
+        None => registry::create(user_id, kind).await?,
+        Some("contents") if !bot => {
+            registry::create_protected(user_id, registry::ProtectedUploadMode::Contents).await?
+        }
+        Some("contents_and_metadata") if !bot => {
+            registry::create_protected(user_id, registry::ProtectedUploadMode::ContentsAndMetadata).await?
+        }
+        Some(_) => return Err(SessionError::Unavailable.into()),
+    };
     console.success(format!("Pending session: {id}"));
     Ok(())
 }

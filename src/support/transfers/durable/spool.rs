@@ -47,6 +47,14 @@ pub enum SpoolError {
     MissingBytes,
     #[error("committed source bytes do not match their durable digest")]
     Corrupt,
+    #[error("incoming ciphertext header does not match the registered header")]
+    HeaderMismatch,
+    #[error("physical ciphertext length does not match the registered size")]
+    ProtectedSizeMismatch,
+    #[error("ciphertext SHA-256 does not match the registered digest")]
+    ProtectedChecksumMismatch,
+    #[error("legacy protected ciphertext without committed-prefix evidence must be cancelled and registered again")]
+    ProtectedChecksumRequired,
     #[error("invalid or oversized spool chunk")]
     Chunk,
 }
@@ -172,6 +180,63 @@ async fn ensure_capacity(root: Arc<File>, min_free: ByteCount, additional: u64) 
         return Err(SpoolError::DiskSpace.into());
     }
     Ok(())
+}
+
+async fn validate_protected_geometry(user: i64, id: i64, header: &[u8; 64], total: u64) -> laravel::Result<()> {
+    let session =
+        db::query!("SELECT b.session_id FROM telegram_upload_bindings b
+            JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.user_id AND s.telegram_account_id=b.account_id
+            JOIN upload_transfers t ON t.id=b.transfer_id AND t.user_id=b.user_id
+            WHERE b.transfer_id={id} AND b.user_id={user} AND s.kind='personal'
+            AND s.protected_upload_mode=CASE WHEN t.protected_metadata IS NOT NULL THEN 'contents_and_metadata' ELSE 'contents' END")
+            .scalar::<i64>()
+            .await?
+            .ok_or(DurableError::CorruptCheckpoint)?;
+    if crate::support::transfers::protected::ciphertext_size(
+        header,
+        u64::try_from(session).map_err(|_| DurableError::CorruptCheckpoint)?,
+    ) != Some(total)
+    {
+        return Err(DurableError::CorruptCheckpoint.into());
+    }
+    Ok(())
+}
+
+fn verify_committed_header(file: &mut File, committed: u64, header: &[u8; 64]) -> laravel::Result<()> {
+    if file.metadata()?.len() < committed {
+        return Err(SpoolError::MissingBytes.into());
+    }
+    let length = committed.min(64) as usize;
+    let mut actual = [0u8; 64];
+    file.seek(SeekFrom::Start(0))?;
+    file.read_exact(&mut actual[..length])?;
+    if actual[..length] != header[..length] {
+        return Err(SpoolError::Corrupt.into());
+    }
+    Ok(())
+}
+
+/// Hash the actual guarded file, not just the incoming request or a
+/// concatenation of part digests. Memory use is independent of file size.
+fn protected_file_digest(file: &mut File, expected: u64, exact: bool) -> laravel::Result<[u8; 32]> {
+    let len = file.metadata()?.len();
+    if len < expected || (exact && len != expected) {
+        return Err(SpoolError::ProtectedSizeMismatch.into());
+    }
+    file.seek(SeekFrom::Start(0))?;
+    let mut buffer = [0u8; 64 * 1024];
+    let mut remaining = expected;
+    let mut hash = Sha256::new();
+    while remaining > 0 {
+        let n = remaining.min(buffer.len() as u64) as usize;
+        file.read_exact(&mut buffer[..n])?;
+        hash.update(&buffer[..n]);
+        remaining -= n as u64;
+    }
+    if exact && (file.read(&mut buffer[..1])? != 0 || file.metadata()?.len() != expected) {
+        return Err(SpoolError::ProtectedSizeMismatch.into());
+    }
+    Ok(hash.finalize().into())
 }
 
 fn reconcile(file: &File, committed: u64) -> laravel::Result<()> {
@@ -490,6 +555,74 @@ impl Spool {
         .await
     }
 
+    /// Reopen only the committed prefix, under the same lock order as append.
+    /// No tail truncation or metadata mutation in HEAD.
+    pub(crate) async fn verify_protected_prefix(
+        &self,
+        user: i64,
+        id: UploadId,
+        expected: ByteCount,
+    ) -> laravel::Result<[u8; 32]> {
+        if expected == ByteCount::ZERO {
+            return Ok(Sha256::digest([]).into());
+        }
+        let id = id.get();
+        let identity = self.root_identity.as_str();
+        let key = db::query!(
+            "SELECT spool_key::text FROM upload_transfers WHERE id={id} AND user_id={user}
+            AND protected_header IS NOT NULL AND spool_state='retained'
+            AND EXISTS(SELECT 1 FROM upload_spool_budget WHERE singleton AND root_identity={identity})"
+        )
+        .scalar::<String>()
+        .await?
+        .ok_or(DurableError::NotOwned)?;
+        let guard = self.guard(&key).await?;
+        let root = self.root.clone();
+        let offset = expected.to_db();
+        db::transaction(async |_| {
+            let row = db::query!(
+                "SELECT protected_header,total_bytes,protected_size_verified_at IS NOT NULL AS size_verified,expected_ciphertext_sha256,protected_verified_sha256,protected_checksum_verified_at IS NOT NULL AS checksum_verified,protected_size_only_legacy,protected_committed_sha256,protected_resume_legacy FROM upload_transfers WHERE id={id} AND user_id={user}
+                AND protected_header IS NOT NULL AND spool_key::text={key} AND spool_state='retained'
+                AND tus_enabled AND tus_terminated_at IS NULL AND tus_expires_at>clock_timestamp()
+                AND state='queued' AND ingress_bytes={offset} FOR UPDATE"
+            )
+            .select_one()
+            .await?
+            .ok_or(DurableError::NotOwned)?;
+            let header = <[u8; 64]>::try_from(row.try_get::<Vec<u8>>("protected_header")?)
+                .map_err(|_| DurableError::CorruptCheckpoint)?;
+            let total=ByteCount::from_db(row.try_get("total_bytes")?)?;
+            let complete=expected==total;
+            if row.try_get::<bool>("size_verified")?!=complete{
+                return Err(DurableError::CorruptCheckpoint.into());
+            }
+            validate_protected_geometry(user,id,&header,total.get()).await?;
+            if row.try_get::<bool>("protected_resume_legacy")? || row.try_get::<bool>("protected_size_only_legacy")? {
+                return Err(SpoolError::ProtectedChecksumRequired.into());
+            }
+            let prefix=<[u8;32]>::try_from(row.try_get::<Vec<u8>>("protected_committed_sha256")?).map_err(|_|DurableError::CorruptCheckpoint)?;
+            if complete {
+                let declared=<[u8;32]>::try_from(row.try_get::<Vec<u8>>("expected_ciphertext_sha256")?).map_err(|_|DurableError::CorruptCheckpoint)?;
+                let verified=<[u8;32]>::try_from(row.try_get::<Vec<u8>>("protected_verified_sha256")?).map_err(|_|DurableError::CorruptCheckpoint)?;
+                if declared!=verified || prefix!=verified || !row.try_get::<bool>("checksum_verified")?{
+                    return Err(DurableError::CorruptCheckpoint.into());
+                }
+            }
+            tokio::task::spawn_blocking(move || -> laravel::Result<[u8;32]> {
+                let _guard = guard;
+                let mut file = open_private(&root, &key_name(&key, "data")?, false)?;
+                verify_committed_header(&mut file, expected.get(), &header)?;
+                if protected_file_digest(&mut file,expected.get(),complete)?!=prefix {
+                    return Err(SpoolError::Corrupt.into());
+                }
+                Ok(prefix)
+            })
+            .await?
+            .map_err(classify_disk_io)
+        })
+        .await
+    }
+
     /// Append browser bytes under the independent ingress fence. The same stable file lock
     /// serializes this operation against worker reads, without taking the worker's lease.
     pub async fn append_ingress(
@@ -512,10 +645,37 @@ impl Spool {
             if p.ingress != expected || next > p.total {
                 return Err(DurableError::IngressConflict.into());
             }
-            if row.try_get::<Option<String>>("provider_upload_id")?.is_some()
-                && next.get() - p.confirmed.get() > MAX_FORWARD_BACKLOG
-            {
-                return Err(SpoolError::Backpressure.into());
+            let protected_header=row.try_get::<Option<Vec<u8>>>("protected_header")?
+                .map(|h| <[u8;64]>::try_from(h).map_err(|_|DurableError::CorruptCheckpoint)).transpose()?;
+            if let Some(header)=protected_header.as_ref(){
+                validate_protected_geometry(lease.user_id,lease.id.get(),header,p.total.get()).await?;
+                // Compare exactly the overlapping incoming bytes, before
+                // opening or changing the data file.
+                let start=expected.get().min(64) as usize;
+                let end=next.get().min(64) as usize;
+                if data[..end-start]!=header[start..end]{return Err(SpoolError::HeaderMismatch.into());}
+            }
+            let prior_prefix=if protected_header.is_some(){
+                if row.try_get::<bool>("protected_resume_legacy")?{
+                    return Err(SpoolError::ProtectedChecksumRequired.into());
+                }
+                if expected==ByteCount::ZERO{Some(Sha256::digest([]).into())}
+                else{Some(<[u8;32]>::try_from(row.try_get::<Vec<u8>>("protected_committed_sha256")?).map_err(|_|DurableError::CorruptCheckpoint)?)}
+            }else{None};
+            let expected_digest=if protected_header.is_some() && next==p.total{
+                Some(<[u8;32]>::try_from(row.try_get::<Vec<u8>>("expected_ciphertext_sha256")?).map_err(|_|DurableError::CorruptCheckpoint)?)
+            }else{None};
+            if next.get() - p.confirmed.get() > MAX_FORWARD_BACKLOG {
+                // A Telegram-bound TUS resource is a streaming upload from
+                // creation, not only after its first provider handle exists.
+                // Binding locks the same transfer row. Read it after acquiring
+                // that lock, so a concurrent binding cannot bypass the cap.
+                let id=lease.id.get();
+                let user=lease.user_id;
+                if protected_header.is_some() || row.try_get::<Option<String>>("provider_upload_id")?.is_some()
+                    || db::query!("SELECT EXISTS(SELECT 1 FROM telegram_upload_bindings WHERE transfer_id={id} AND user_id={user})").scalar::<bool>().await?==Some(true) {
+                    return Err(SpoolError::Backpressure.into());
+                }
             }
             let verified = match row.try_get::<String>("ingress_integrity")?.as_str() {
                 "legacy" => false,
@@ -545,12 +705,33 @@ impl Spool {
             ensure_capacity(root.clone(), self.min_free, 0).await?;
             let io_guard = guard.clone();
             let io_spool = self.clone();
-            let digests = tokio::task::spawn_blocking(move || -> laravel::Result<Vec<SourcePartDigest>> {
+            let (digests,protected_digest,prefix_digest) = tokio::task::spawn_blocking(move || -> laravel::Result<_> {
                 let _guard = io_guard;
                 let name = key_name(&key, "data")?;
                 let mut file = open_private(&root, &name, expected == ByteCount::ZERO)?;
+                if let Some(header)=protected_header.as_ref(){
+                    verify_committed_header(&mut file,expected.get(),header)?;
+                    if protected_file_digest(&mut file,expected.get(),false)?!=prior_prefix.expect("protected prefix"){
+                        return Err(SpoolError::Corrupt.into());
+                    }
+                }
                 reconcile(&file, expected.get())?;
                 io_spool.write_checkpoint(&file, expected.get(), &data)?;
+                let prefix_digest=if protected_header.is_some(){
+                    Some(protected_file_digest(&mut file,next.get(),true)?)
+                }else{None};
+                let protected_digest=if let Some(expected_digest)=expected_digest{
+                    // The newly written bytes are still uncommitted. On a
+                    // definitive mismatch discard only the uncommitted tail.
+                    verify_committed_header(&mut file,next.get(),protected_header.as_ref().expect("protected completion"))?;
+                    let actual=prefix_digest.expect("protected completion");
+                    if actual!=expected_digest {
+                        reconcile(&file,expected.get())?;
+                        return Err(SpoolError::ProtectedChecksumMismatch.into());
+                    }
+                    Some(actual)
+                }else{None};
+
                 let mut digests = Vec::with_capacity(completed_ranges.len());
                 for range in completed_ranges {
                     let length = usize::try_from(range.len()).map_err(|_| SpoolError::Chunk)?;
@@ -564,11 +745,11 @@ impl Spool {
                         digest: Sha256::digest(&bytes).into(),
                     });
                 }
-                Ok(digests)
+                Ok((digests,protected_digest,prefix_digest))
             })
             .await?
             .map_err(classify_disk_io)?;
-            super::persist_ingress(lease, next, &digests).await?;
+            super::persist_ingress(lease, next, &digests, protected_digest,prefix_digest).await?;
             p.ingress = next;
             Ok(p)
         })
@@ -901,6 +1082,7 @@ pub use retirement::{OrphanAudit, RetirementReport};
 mod download_cache;
 pub use download_cache::{CacheAction, CacheProgress, CacheTick};
 mod integrity;
+mod manual_retry;
 pub use integrity::{BudgetAudit, FileAudit, Finding, LocalAudit};
 mod recovery;
 pub use recovery::RecoveryTarget;

@@ -47,6 +47,8 @@ pub enum SessionError {
     DcMigration,
     #[error("Telegram SOCKS5 route failed before request dispatch")]
     ProxyBeforeDispatch,
+    #[error("Telegram reconnect budget exhausted; yield the runtime before retrying")]
+    ReconnectBudget,
     #[error("Telegram session must be stopped before ownership can be released")]
     Shutdown,
 }
@@ -98,6 +100,30 @@ impl SessionLease {
     pub fn account_id(&self) -> Option<i64> {
         self.account_id
     }
+}
+
+/// A narrow admission policy for experimental protected staging; full vault
+/// lifecycle and encrypted catalog modes belong to Phase 14.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProtectedUploadMode {
+    Contents,
+    ContentsAndMetadata,
+}
+
+impl ProtectedUploadMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Contents => "contents",
+            Self::ContentsAndMetadata => "contents_and_metadata",
+        }
+    }
+}
+
+pub async fn create_protected(user_id: i64, mode: ProtectedUploadMode) -> laravel::Result<i64> {
+    let mode = mode.as_str();
+    let row=db::query!("INSERT INTO telegram_sessions (user_id,kind,protected_upload_mode) VALUES ({user_id},'personal',{mode}) RETURNING id")
+        .insert_returning().await?.ok_or(SessionError::Corrupt)?;
+    row.try_get("id")
 }
 
 pub async fn create(user_id: i64, kind: ConnectionKind) -> laravel::Result<i64> {
