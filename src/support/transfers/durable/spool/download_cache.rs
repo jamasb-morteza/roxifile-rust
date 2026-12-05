@@ -3,7 +3,7 @@
 use super::*;
 use crate::support::telegram::{
     provider::{self, ProviderError, UploadBinding},
-    publication::{PublicationTransport, RemoteReadError},
+    publication::{PublicationTransport, ReferenceRefresh, RemoteReadError, check_document, reference_failure},
 };
 use serde::Serialize;
 
@@ -59,7 +59,7 @@ impl Spool {
             if status.state!="missing"{return Ok(status);}
             let size=status.total_bytes.parse::<i64>()?;
             if size<=0{return Err(DurableError::CorruptCheckpoint.into());}
-            let eligible=db::query!("SELECT EXISTS(SELECT 1 FROM upload_transfers t JOIN telegram_upload_bindings b ON b.transfer_id=t.id AND b.user_id=t.user_id JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.user_id AND s.telegram_account_id=b.account_id WHERE t.id={object} AND t.user_id={user} AND t.state='completed' AND t.spool_state='cleaned' AND t.spool_key IS NOT NULL AND s.state='authorized' AND s.verified_home_dc=b.dc_id)").scalar::<bool>().await?;
+            let eligible=db::query!("SELECT EXISTS(SELECT 1 FROM upload_transfers t JOIN telegram_upload_bindings b ON b.transfer_id=t.id AND b.user_id=t.user_id JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.user_id AND s.telegram_account_id=b.account_id WHERE t.id={object} AND t.user_id={user} AND t.state='completed' AND t.spool_state='cleaned' AND t.spool_key IS NOT NULL AND s.state='authorized' AND s.invalid_session_at IS NULL AND s.verified_home_dc=b.dc_id)").scalar::<bool>().await?;
             if eligible!=Some(true){return Err(ProviderError::Unavailable.into());}
             ensure_capacity(self.root.clone(),self.min_free,size as u64).await?;
             let fits=db::query!("WITH reservations AS (SELECT user_id,total_bytes FROM upload_transfers WHERE spool_key IS NOT NULL AND spool_state<>'cleaned' UNION ALL SELECT user_id,total_bytes FROM download_cache UNION ALL SELECT user_id,reserved_bytes FROM source_repairs WHERE released_at IS NULL AND abandoned_at IS NULL) SELECT COALESCE(sum(total_bytes),0)+{size}<={global} AND COALESCE(sum(total_bytes) FILTER(WHERE user_id={user}),0)+{size}<={user_limit} FROM reservations").scalar::<bool>().await?;
@@ -94,6 +94,11 @@ impl Spool {
             return Err(ProviderError::ScopeMismatch.into());
         }
         provider::check_scope(user, b.transfer, transport.scope()).await?;
+        match crate::support::telegram::rpc::ensure_ready(user, b.session_id).await {
+            Ok(()) => {}
+            Err(error) if error.downcast_ref::<RemoteReadError>().is_some() => return Ok(CacheTick::Idle),
+            Err(error) => return Err(error),
+        }
         let identity = self.root_identity.as_str();
         let key=db::query!("SELECT spool_key::text FROM upload_transfers WHERE id={object} AND user_id={user} AND state='completed' AND spool_state='cleaned' AND EXISTS(SELECT 1 FROM upload_spool_budget WHERE singleton AND root_identity={identity})").scalar::<String>().await?.ok_or(SpoolError::MissingBytes)?;
         let guard = match self.guard(&key).await {
@@ -142,20 +147,28 @@ impl Spool {
                 ensure_capacity(self.root.clone(),self.min_free,0).await?;
                 // Refetch the exact document metadata every tick (fresh file reference).
                 if self.cache_removal_requested(user,object).await? {return Ok(CacheTick::Idle);}
-                let remote=tokio::time::timeout(std::time::Duration::from_secs(30),transport.inspect(message)).await.map_err(|_|ProviderError::Unavailable)??;
-                if remote.locator.key()!=locator || remote.locator.account_id!=b.account_id || remote.locator.dc_id!=b.dc_id || remote.size.to_db()!=total || remote.filename!=format!("roxifile-{object}.bin") || remote.caption!=format!("RoxiFile upload {random}"){return Err(ProviderError::ScopeMismatch.into());}
+                let mut remote=crate::support::telegram::rpc::call(b,async {tokio::time::timeout(std::time::Duration::from_secs(30),transport.inspect(message)).await.map_err(|_|ProviderError::Unavailable)?}).await?;
+                if remote.locator.key()!=locator {return Err(ProviderError::ScopeMismatch.into());}
+                check_document(&remote,b,message,FileSize::new(u64::try_from(total)?)?,random,None)?;
+                let mut refresh=ReferenceRefresh::new(b,&remote,random);
                 if self.cache_removal_requested(user,object).await? {return Ok(CacheTick::Idle);}
+                crate::support::telegram::rpc::ensure_ready(user,b.session_id).await?;
                 let offsets=(0..width).map(|i|offset+i64::from(i)*CHUNK as i64).take_while(|start|*start<total);
                 let replies=futures_util::future::join_all(offsets.map(|start|{
                     let location=&remote.location;
                     async move{
-                        let bytes=tokio::time::timeout(std::time::Duration::from_secs(30),transport.read_chunk(location,start)).await.map_err(|_|ProviderError::Unavailable)??;
-                        Ok::<_,laravel::Error>((start,bytes))
+                        let bytes=crate::support::telegram::rpc::record_error(b,async {
+                            tokio::time::timeout(std::time::Duration::from_secs(30),transport.read_chunk(location,start)).await.map_err(|_|ProviderError::Unavailable)?
+                        }.await).await;
+                        (start,bytes)
                     }
                 })).await;
+                if replies.iter().any(|(_,r)|r.as_ref().err().is_some_and(|e|e.downcast_ref::<crate::support::telegram::rpc::InvalidSession>().is_some())) {return Err(crate::support::telegram::rpc::InvalidSession.into());}
+                if replies.iter().any(|(_,r)|r.as_ref().err().is_some_and(|e|e.downcast_ref::<crate::support::telegram::rpc::AuthenticationRequired>().is_some())) {return Err(crate::support::telegram::rpc::AuthenticationRequired.into());}
+                if let Some(error)=replies.iter().find_map(|(_,r)|r.as_ref().err()?.downcast_ref::<crate::support::telegram::rpc::DcMigrationRequired>()) {return Err((*error).into());}
                 // Account pacing applies to the whole batch, even when the
                 // longest wait belongs to a later offset or cancellation is pending.
-                if let Some(seconds)=replies.iter().filter_map(|reply| {
+                if let Some(seconds)=replies.iter().filter_map(|(_,reply)| {
                     match reply.as_ref().err()?.downcast_ref::<RemoteReadError>()? {
                         RemoteReadError::RateLimited(seconds)=>Some(*seconds),
                     }
@@ -164,16 +177,22 @@ impl Spool {
                 }
                 // Validate and commit in order even when RPCs finish out of order.
                 let mut replies=replies.into_iter();
-                while let Some(reply)=replies.next(){
+                while let Some((start,reply))=replies.next(){
                     // An uncertain RPC still takes the normal retry path; never
                     // erase its pacing deadline just because cancellation arrived.
                     if self.cache_removal_requested(user,object).await? {
-                        return match std::iter::once(reply).chain(replies).find_map(Result::err) {
+                        return match std::iter::once(reply).chain(replies.map(|(_,r)|r)).find_map(Result::err) {
                             Some(error)=>Err(error),
                             None=>Ok(CacheTick::Idle),
                         };
                     }
-                    let (start,bytes)=reply?;
+                    let bytes=refresh.retry_expired(transport,&mut remote,start,reply,||async {
+                        // The file guard spans refresh. Also recheck the exact
+                        // cursor/fence and removal intent before each new RPC.
+                        let valid=db::query!("SELECT EXISTS(SELECT 1 FROM download_cache WHERE object_id={object} AND user_id={user} AND fence={fence} AND state='queued' AND NOT removal_requested AND confirmed_bytes={start} AND NOT EXISTS(SELECT 1 FROM storage_object_deletion_requests r WHERE r.object_id={object} AND r.user_id={user}))").scalar::<bool>().await?;
+                        if valid!=Some(true){return Err(DurableError::NotOwned.into());}
+                        Ok(())
+                    }).await?;
                     let expected=(total-start).min(CHUNK as i64) as usize;
                     if start!=next || bytes.len()!=expected{return Err(DurableError::ClaimConflict.into());}
                     let first=(start as u64/part_size) as usize;
@@ -191,7 +210,7 @@ impl Spool {
                     let count=db::query!("UPDATE download_cache SET confirmed_bytes={next},failures=0,updated_at=clock_timestamp() WHERE object_id={object} AND user_id={user} AND fence={fence} AND state='queued' AND NOT removal_requested AND confirmed_bytes={start}").update().await?;
                     if count!=1{
                         if self.cache_removal_requested(user,object).await? {
-                            return match replies.find_map(Result::err) {
+                            return match replies.find_map(|(_,r)|r.err()) {
                                 Some(error)=>Err(error),
                                 None=>Ok(CacheTick::Idle),
                             };
@@ -239,16 +258,36 @@ impl Spool {
                     RemoteReadError::RateLimited(seconds) => i64::from((*seconds).max(1)),
                 });
                 let delay = rate_wait.unwrap_or(60);
-                let terminal = rate_wait.is_none()
-                    && (current_failures >= 4
-                        || error.downcast_ref::<DurableError>().is_some()
-                        || error.downcast_ref::<SpoolError>().is_some()
-                        || error
-                            .downcast_ref::<ProviderError>()
-                            .is_some_and(|e| matches!(e, ProviderError::ScopeMismatch | ProviderError::Unsupported)));
-                let state = if terminal { "failed" } else { "retry_waiting" };
-                let count=db::query!("UPDATE download_cache SET state={state},failures=LEAST(failures+1,5),retry_at=CASE WHEN {terminal} THEN NULL ELSE clock_timestamp()+({delay}*interval '1 second') END,updated_at=clock_timestamp() WHERE object_id={object} AND user_id={user} AND fence={fence} AND state='queued'").update().await?;
+                let auth_failed = error
+                    .downcast_ref::<crate::support::telegram::rpc::AuthenticationRequired>()
+                    .is_some()
+                    || error
+                        .downcast_ref::<crate::support::telegram::rpc::InvalidSession>()
+                        .is_some()
+                    || error
+                        .downcast_ref::<crate::support::telegram::rpc::DcMigrationRequired>()
+                        .is_some();
+                let terminal = auth_failed
+                    || reference_failure(&error)
+                    || rate_wait.is_none()
+                        && (current_failures >= 4
+                            || error.downcast_ref::<DurableError>().is_some()
+                            || error.downcast_ref::<SpoolError>().is_some()
+                            || error.downcast_ref::<ProviderError>().is_some_and(|e| {
+                                matches!(e, ProviderError::ScopeMismatch | ProviderError::Unsupported)
+                            }));
+                let state = if auth_failed {
+                    "paused"
+                } else if terminal {
+                    "failed"
+                } else {
+                    "retry_waiting"
+                };
+                let count=db::query!("UPDATE download_cache SET state={state},failures=CASE WHEN {auth_failed} THEN failures ELSE LEAST(failures+1,5) END,retry_at=CASE WHEN {terminal} THEN NULL ELSE GREATEST(retry_at,clock_timestamp()+({delay}*interval '1 second')) END,updated_at=clock_timestamp() WHERE object_id={object} AND user_id={user} AND fence={fence} AND state='queued'").update().await?;
                 if count != 1 {
+                    return Err(error);
+                }
+                if auth_failed || reference_failure(&error) {
                     return Err(error);
                 }
                 Ok(if terminal {
@@ -330,7 +369,7 @@ impl Spool {
                     db::query!("UPDATE download_cache SET removal_requested=true,updated_at=clock_timestamp() WHERE object_id={object} AND user_id={user}").update().await?;
                 },
                 CacheAction::Evict if state=="ready" && (!stale_only || row.try_get::<bool>("stale")?)=>{
-                    let recoverable=db::query!("SELECT EXISTS(SELECT 1 FROM telegram_upload_bindings b JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.user_id AND s.telegram_account_id=b.account_id WHERE b.transfer_id={object} AND b.user_id={user} AND s.state='authorized' AND s.verified_home_dc=b.dc_id)").scalar::<bool>().await?;
+                    let recoverable=db::query!("SELECT EXISTS(SELECT 1 FROM telegram_upload_bindings b JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.user_id AND s.telegram_account_id=b.account_id WHERE b.transfer_id={object} AND b.user_id={user} AND s.state='authorized' AND s.invalid_session_at IS NULL AND s.verified_home_dc=b.dc_id)").scalar::<bool>().await?;
                     if recoverable!=Some(true){return Err(laravel::abort_with(409,"Cannot evict cache of unavailable storage connection."));}
 
                     db::query!("UPDATE download_cache SET removal_requested=true,updated_at=clock_timestamp() WHERE object_id={object} AND user_id={user}").update().await?;

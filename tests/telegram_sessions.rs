@@ -127,7 +127,11 @@ async fn authorized_identity_is_unique_and_requires_checkpoint(_app: Application
 }
 
 #[cfg(feature = "grammers-client")]
-#[laravel::test]
+#[path = "support/tus_app.rs"]
+mod tus_app;
+
+#[cfg(feature = "grammers-client")]
+#[laravel::test(app = tus_app::isolated_tus_app)]
 async fn runtime_start_and_shutdown_reserve_then_release_without_network(_app: Application) -> laravel::Result<()> {
     use app::support::telegram::runtime::Runtime;
     let owner = user().await?;
@@ -142,5 +146,56 @@ async fn runtime_start_and_shutdown_reserve_then_release_without_network(_app: A
     assert!(!registry::info(owner, id).await?.owned);
     let next = Runtime::start(owner, id, 1, None, true).await?;
     next.shutdown().await?;
+    Ok(())
+}
+
+#[laravel::test]
+async fn session_heartbeat_is_fenced_and_stale_is_not_an_expiring_lease(_app: Application) -> laravel::Result<()> {
+    use app::support::telegram::registry::OwnershipHealth;
+    let owner = user().await?;
+    let id = registry::create(owner, ConnectionKind::Personal).await?;
+    let first = registry::acquire(owner, id).await?;
+    let healthy = registry::info(owner, id).await?;
+    assert_eq!(healthy.ownership_health, OwnershipHealth::Healthy);
+    db::query!("UPDATE telegram_sessions SET last_heartbeat_at=clock_timestamp()-interval '30 seconds' WHERE id={id}")
+        .update()
+        .await?;
+    registry::heartbeat(&first).await?;
+    assert_eq!(
+        db::query!(
+            "SELECT last_heartbeat_at>clock_timestamp()-interval '5 seconds' FROM telegram_sessions WHERE id={id}"
+        )
+        .scalar::<bool>()
+        .await?,
+        Some(true)
+    );
+    db::query!("UPDATE telegram_sessions SET last_heartbeat_at=clock_timestamp()-interval '91 seconds' WHERE id={id}")
+        .update()
+        .await?;
+    assert_eq!(
+        registry::info(owner, id).await?.ownership_health,
+        OwnershipHealth::Stale
+    );
+    assert!(registry::heartbeat(&first).await.is_err());
+    assert!(registry::acquire(owner, id).await.is_err());
+    registry::release(&first).await?;
+    assert_eq!(
+        registry::info(owner, id).await?.ownership_health,
+        OwnershipHealth::Unowned
+    );
+    let next = registry::acquire(owner, id).await?;
+    assert!(registry::info(owner, id).await?.fence > healthy.fence);
+    assert!(registry::heartbeat(&first).await.is_err());
+    assert!(registry::release(&first).await.is_err());
+    db::query!("UPDATE telegram_sessions SET last_heartbeat_at=NULL WHERE id={id}")
+        .update()
+        .await?;
+    assert_eq!(
+        registry::info(owner, id).await?.ownership_health,
+        OwnershipHealth::Unknown
+    );
+    assert!(registry::heartbeat(&next).await.is_err());
+    assert!(registry::acquire(owner, id).await.is_err());
+    registry::release(&next).await?;
     Ok(())
 }

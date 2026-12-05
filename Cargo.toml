@@ -26,12 +26,15 @@ futures-util = { version = "0.3", default-features = false, features = ["alloc"]
 grammers-session = { version = "=0.12.0", default-features = false, features = ["serde"], optional = true }
 md5 = "=0.8.1"
 url = "2"
+# Same pinned SOCKS error type used by Grammers 0.12.0.
+tokio-socks = { version = "=0.5.3", optional = true }
 getrandom = "0.4"
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "socks", "stream"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 
 [dev-dependencies]
 tempfile = "3"
+tokio-socks = "=0.5.3"
 
 # Line tables keep panic and backtrace locations while making builds faster and binaries smaller.
 [profile.dev]
@@ -41,4 +44,4 @@ debug = "line-tables-only"
 debug = false
 
 [features]
-grammers-client = ["dep:grammers-client", "dep:grammers-session"]
+grammers-client = ["dep:grammers-client", "dep:grammers-session", "dep:tokio-socks"]

@@ -42,6 +42,15 @@ impl ProxyRoute {
     }
 }
 
+/// Grammers 0.12 wraps SOCKS negotiation/connect errors directly as the
+/// inner io::Error payload before handing the requested RPC to the sender.
+/// Generic socket errors (including ConnectionAborted) are NOT evidence.
+#[cfg(feature = "grammers-client")]
+pub(crate) fn before_dispatch(error: &grammers_client::InvocationError) -> bool {
+    matches!(error, grammers_client::InvocationError::Io(io)
+        if io.get_ref().is_some_and(|inner| inner.is::<tokio_socks::Error>()))
+}
+
 /// A pinned owner-only directory and a replaceable owner-only file. The
 /// operator publishes a complete new value with an atomic rename.
 pub struct ProxyFile {
@@ -108,6 +117,26 @@ impl ProxyFile {
 mod tests {
     use super::*;
     use std::os::unix::fs::{PermissionsExt, symlink};
+
+    #[cfg(feature = "grammers-client")]
+    #[test]
+    fn proxy_failure_evidence_requires_the_typed_socks_setup_error() {
+        use grammers_client::InvocationError;
+        use std::io::{Error, ErrorKind};
+        let typed = InvocationError::Io(Error::new(
+            ErrorKind::ConnectionAborted,
+            tokio_socks::Error::ConnectionRefused,
+        ));
+        assert!(before_dispatch(&typed));
+        // Identical error kind or display text is insufficient.
+        let generic = InvocationError::Io(Error::new(ErrorKind::ConnectionAborted, "Connection refused"));
+        assert!(!before_dispatch(&generic));
+        assert!(!before_dispatch(&InvocationError::Io(Error::from(
+            ErrorKind::ConnectionReset
+        ))));
+        assert!(!before_dispatch(&InvocationError::Io(Error::from(ErrorKind::TimedOut))));
+        assert!(!before_dispatch(&InvocationError::Dropped("response dropped")));
+    }
 
     #[test]
     fn proxy_route_is_strict_and_has_no_direct_fallback() {

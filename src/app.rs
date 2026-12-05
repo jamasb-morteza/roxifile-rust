@@ -1,7 +1,7 @@
 use laravel::foundation::ApplicationBuilder;
 use laravel::{Application, inertia, model};
 
-use crate::config::{SpoolStorage, TelegramLogin, TusProtocol};
+use crate::config::{MaintenanceQueue, SpoolStorage, TelegramLogin, TusProtocol};
 use crate::http::middleware::{HandleInertiaRequests, example_middleware};
 use crate::models::User;
 use crate::routes;
@@ -12,6 +12,15 @@ pub fn configure() -> ApplicationBuilder {
             config.set(SpoolStorage::from_env(env));
             config.set(TusProtocol::from_env(env));
             config.set(TelegramLogin::from_env(env));
+            config.set(MaintenanceQueue::from_env(env));
+        })
+        .with_ticks(|ticks, _| {
+            use laravel::time::ToSpan;
+            ticks
+                .every(60.seconds(), crate::listeners::flush_transfer_maintenance_metrics)
+                .name("transfer-maintenance-metrics")
+                .when(|host| host.is_worker())
+                .run_on_shutdown();
         })
         .with_migrations(laravel::db::migrations!("database/migrations"))
         .with_schema(laravel::db::schema!("database/schema"))

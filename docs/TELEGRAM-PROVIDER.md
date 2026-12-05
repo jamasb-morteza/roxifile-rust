@@ -167,7 +167,7 @@ not an isolated Telegram identity. This is bounded smoke-test evidence only.
 
 ## Transfer crash recovery update
 
-The account worker now periodically classifies expired transfer leases under the transfer row lock. No outstanding current-generation claims and no publication intent allow a clean checkpoint to resume; unresolved claims are paused, publication intents require review, and all old worker writes are fenced. This does not clear a stale Telegram session owner token or prove remote RPC settlement. See CRASH-RECOVERY.md for the private-cluster and SIGKILL evidence.
+The account worker now periodically classifies expired transfer leases under the transfer row lock. No outstanding current-generation claims and no publication intent allow a clean checkpoint to resume; unresolved claims are paused, publication intents require review, and all old worker writes are fenced. This does not itself clear a stale Telegram session owner token or prove remote RPC settlement. The later explicit same-host recovery command is documented below. See CRASH-RECOVERY.md for the private-cluster and SIGKILL evidence.
 
 
 ## ROXI-08C finalization hardening — 2026-12-04
@@ -186,3 +186,214 @@ at most two immediate read-only refreshes for an explicit FILE_REFERENCE_EXPIRED
 per attempt, with strict same-document metadata validation and no replay of
 publication. A final message inspection precedes atomic completion.
 Live behavior and cross-DC/CDN are not certified.
+
+
+## Automatic single-host transfer supervisor (ROXI-05D)
+
+The Grammers-enabled binary now registers the native Laravel Rust 0.1.6 long-running command
+`telegram:supervise`. It discovers durable work without a per-upload command or a Redis wakeup.
+It does not log in, select an arbitrary DC, use an unassigned proxy, or fall back to direct access.
+Existing manual `telegram:forward` shares the same dispatch loop and keeps its explicit routing
+and confirmation guards.
+
+### Operator configuration
+
+Use an already-authorized personal session and an enabled owner-scoped proxy assignment.
+The existing `proxy:create USER_ID NAME PRIVATE_ROUTE_FILE` and
+`proxy:assign USER_ID SESSION_ID PROXY_ID` commands manage the assignment.
+The SOCKS5 URL file must be private; never put its credentials on the command line.
+Set `TELEGRAM_APP_ID` in the application's private configuration. The supervisor reads this ID,
+not the API hash, and does not prompt for credentials. Use the same database, spool root,
+service user and application configuration as the HTTP server.
+
+Build and run in a dedicated foreground process (or configure an external service manager):
+
+```bash
+cargo build --locked --features grammers-client
+./target/debug/roxifile-rust telegram:supervise --confirm --workers 2 --width 4 --download --adaptive
+```
+
+The example is for local development. Use the appropriate release binary for deployment.
+The explicit `--confirm` authorizes publication of bound uploads to their already-authorized
+Saved Messages destination. `--download` and `--adaptive` are optional; upload publication is
+always enabled for this opt-in service. The existing maintenance schedule should run separately
+(e.g. `laravel schedule:work` in local development, or the documented scheduler deployment).
+No system service or proxy assignment is installed automatically by this change.
+
+### Lifecycle and limits
+
+- A private spool-root flock permits one automatic supervisor for that root; it is not a
+  distributed lock. The existing PostgreSQL session ownership and transfer lease fences still
+  arbitrate with manual workers. The persisted spool budget must match the configured root.
+- A bounded, keyset-paged session scan and existing provider dispatch predicates admit only
+  eligible authorized account/DC bindings. Expired transfer leases can enter conservative
+  recovery classification; uncertain parts and publication intents are not automatically replayed.
+- Default two accounts, configurable one through four; upload part width one through eight,
+  default four; download width one. The cap applies to this supervisor, not other manual
+  workers or a distributed fleet. Discovery is at most once per second while slots are free;
+  active account workers poll at 500 ms when idle.
+- Each admitted runtime keeps its sender across batches, checks assignment changes at the
+  same drain boundary as manual forwarding and shares the existing weighted work order.
+  A 15-second idle or 120-second active time slice allows other accounts a turn; these
+  are cooperative boundaries, not hard RPC/publication timeouts.
+- Runtime errors delay local readmission for 30 seconds; normal exits delay it one second.
+  Persisted provider retry/flood-wait and review gates are still checked. This local cooldown
+  is not a durable account-wide retry policy.
+- Ctrl+C/SIGTERM or discovery failure stops new admission and requests active workers to
+  stop after their current operation. No in-flight future is intentionally dropped on this
+  path; the existing runtime joins its sender before releasing session ownership.
+  SIGKILL or uncertain sender shutdown may leave ownership for operator review. Do not clear
+  that owner token merely because a clock expired; use the explicit guarded recovery below.
+- Publication and destination verification reuse the existing immutable intent, receipt,
+  source and destination SHA-256 checks and fenced catalog commit. Successful sources are
+  retained until the existing explicit retirement policy; cleanup remains scheduled.
+
+### Laravel primitive selection
+
+Version-matched Laravel Rust 0.1.6 queue, workflow, cache lock, event, tick, scheduler and
+console APIs were inspected. Native commands handle the stateful sender lifetime and the
+native scheduler handles bounded maintenance. PostgreSQL already persists ingress, part
+ACKs, leases, retry deadlines, publication intent, verification and cleanup checkpoints.
+Adding a second native Workflow or Queue job per part would introduce duplicate durable
+state and another delivery/replay boundary. A cache lock cannot prove that a sender stopped.
+Use native queues/workflows for independent coarse-grained operations where useful (copy,
+storage migration, notifications) in their respective implementation phases. Process-local
+events/ticks are not a cross-process durable wakeup; they are not required for this polling
+candidate. Native integrations for suitable coarse operations are described below; no per-part queue or workflow is introduced.
+
+### Validation and limitations
+
+Local provider integration suite: 30 passing tests, including authorized route assignment,
+unowned session admission, partial ingress readiness, owned/disabled session exclusion,
+and rediscovery after new committed bytes. Existing provider regressions cover flood waits,
+uncertain dispatch and checksum-gated publication. Grammers-enabled library: 60 tests passed,
+one intentional subprocess fixture ignored; includes exclusive spool-root supervisor lock.
+A local TCP simulator test drove discovery, early first-part dispatch, remaining ingress,
+publication and full verification to the completed state, then confirmed no further work.
+Strict feature-enabled library Clippy and compile check, formatting and diff checks passed.
+This tests discovery and the data-plane primitives, not actual multi-account MTProto
+supervisor operation or production service deployment. No live supervisor has been started.
+
+### Native orchestration operations
+
+The default scheduler still performs maintenance directly. Set
+`ROXIFILE_MAINTENANCE_QUEUE=true` only with a running worker on the **same host and
+configured spool root**. Use the existing configured queue connection and include
+the dedicated maintenance queue and the ordinary workflow queue, e.g.:
+
+```sh
+cargo run --features grammers-client -- queue:work --queue=roxifile-maintenance,default
+```
+
+The scheduler must also be running for recurring dispatch. Do not enable the
+flag with an unconsumed queue; jobs would accumulate. The job checks the persisted
+spool identity/limits before touching any transfer or cache, acquires a five-minute
+advisory cache lock, and runs bounded expiration, pruning, retirement and
+reclamation passes. It retries up to three times (10/30-second backoff; 120-second
+attempt timeout). PostgreSQL and filesystem fences, not cache locks, remain the
+authority. The completion event aggregates counts in each worker and a named
+60-second tick logs them, including on graceful worker shutdown. These metrics
+are process-local and best effort, never durable transfer status. The direct
+scheduler is retained so deployments without a queue worker do not silently
+lose maintenance. The actual configured queue/cache worker lifecycle is still a
+deployment test gate.
+
+Explicit operator commands (use a new lowercase UUID per new logical operation,
+and the same UUID for retries):
+
+```sh
+cargo run --features grammers-client -- catalog:copy-workflow USER_ID SOURCE_FILE_ID REQUEST_UUID --confirm
+cargo run --features grammers-client -- catalog:storage-cutover USER_ID FILE_ID SOURCE_VERSION DESTINATION_FILE_ID DESTINATION_VERSION REQUEST_UUID --confirm
+```
+
+Both commands submit native workflows. Inspect the returned run ID with the
+framework workflow CLI. The copy operation is a logical same-owner copy of an
+already verified object, not an independent remote upload. The cutover operation
+requires two visible same-owner catalog files, distinct storage objects on
+different authorized personal Telegram accounts, matching size and SHA-256,
+verified durable publication evidence, current expected versions and no deletion
+intent. It locks the owner and session evidence, appends an immutable version and
+switches only the source file's current object, leaving both original objects,
+destination file and prior versions intact. No remote calls are made during
+cutover; the destination must have been independently uploaded and verified first.
+A durable owner/UUID receipt commits atomically with each mutation, so replay
+after a crash between DB commit and workflow checkpoint cannot duplicate a
+copy or append another version. Reusing the key with different parameters fails.
+Receipts record the original result, not a guarantee that the entry is still
+visible or current. No automatic remote deletion, storage reclamation, cross-driver
+migration or byte staging is implemented. Full migration remains open.
+
+Validation: 9 TUS HTTP, 30 provider, 60 Grammers-enabled library and two targeted
+local TCP simulator workflow tests passed (101 distinct passing tests; one
+intentional library fixture ignored). Both workflow tests use the PostgreSQL
+workflow store and assert two completed run rows while proving one catalog
+mutation on replay. The maintenance test rejects a wrong root and a held lock,
+then completes and emits counts; the cutover rejects different SHA-256 at equal
+size. All 15 pending development migrations applied (batch 21, three new plus
+twelve previous). No live queue worker or supervisor was started; no Telegram
+account or remote file was modified during this validation.
+
+### Session ownership, heartbeats and local crash recovery
+
+ROXI-05E retains the nonexpiring PostgreSQL session reservation. The live
+Grammers runtime now requires the existing configured private persistent spool
+root, even for auth-only commands, and takes a stable per-session lock named
+`.telegram-session-USER_ID-SESSION_ID.lock`. The session adapter retains the
+open locked file descriptor; Grammers sender/runner references keep the
+adapter alive. The persisted guard identity hashes the host machine ID,
+root and lock device/inode, owner/session IDs and an fsynced random nonce.
+The lock is never unlinked during shutdown or spool orphan maintenance.
+Only same-host cooperating processes using the same dedicated local root
+are supported; do not put these locks on shared/network filesystems, copy
+or replace them, or run older unguarded binaries concurrently. Reboot/remount
+identity changes may conservatively prevent recovery.
+
+A dedicated task refreshes the exact token/fence every 15 seconds, with a
+five-second DB timeout. Ownership is stale after 90 seconds without a
+successful heartbeat; missing heartbeat evidence is unknown. A failed
+heartbeat or preflight latches the runtime as unusable. New logical
+operations check current PostgreSQL ownership and the running sender;
+live adapters also check the in-process failure latch before each RPC,
+without a DB write per part. Already issued requests may remain ambiguous.
+Session checkpoint writes and authorization require the current fresh
+fence. The durable transfer ledger still owns claims, ACKs, generation,
+publication intent, verification and cleanup. Expired transfer leases
+quarantine unresolved dispatches rather than blindly replay them.
+
+Graceful shutdown disconnects and joins the sender pool, then stops the
+heartbeat and releases the exact owner token. Proxy reconnection joins the
+previous pool without releasing ownership. Abandoning a runtime does not
+release its database reservation. Use these operator commands:
+
+```sh
+cargo run --features grammers-client -- telegram:session-status USER_ID SESSION_ID
+cargo run --features grammers-client -- telegram:session-recover USER_ID SESSION_ID OBSERVED_FENCE --confirm
+```
+
+The status command reports health and fence without exposing credentials or
+owner tokens. Recovery is **explicit and local only**: it requires a stale
+heartbeat, acquires the original existing inode exclusively without creating
+a replacement, verifies its persisted identity and exact observed fence,
+then atomically clears the reservation, increments the fence and records
+a recovery receipt. It never issues a Telegram request or replays a transfer.
+If a process still owns the lock, the old owner is unknown/unguarded, the
+root or inode differs, or the fence changed, recovery fails closed. An
+operator must investigate legacy reservations; never force-clear them on
+a timer. Starting a new runtime requires normal verified identity/route
+restoration and durable transfer classification.
+
+Validation: 63 feature-enabled library tests passed (two intentional
+subprocess fixtures ignored in the ordinary run), 6 session tests, 12
+durable upload tests, 30 provider tests and 9 targeted local TCP simulator
+tests = 120 distinct passing. New tests cover stale/unknown heartbeat,
+old-fence rejection, idle heartbeat refresh and failure latch, clean
+shutdown, original-inode proof (including refusal of a replacement with
+identical content), an independently held kernel lock and SIGKILL of the
+lock-holder before recovery. Existing targeted tests cover ingress SIGKILL,
+expired claims and publication/verification, and proxy switching. The
+subprocess holds the exact lock but is not a real MTProto sender; an actual
+in-flight Grammers process-crash/restart and deployed service validation
+remain release gates. Strict feature-enabled library Clippy, default and
+feature compile checks, formatting and diff checks passed. The heartbeat/
+guard/recovery-receipt migration ran on local roxi_storage, batch 22. No
+real Telegram recovery, publication, service restart or deployment performed.

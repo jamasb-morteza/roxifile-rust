@@ -24,9 +24,36 @@ pub async fn create_session(user_id: i64, #[arg(long)] bot: bool, console: &mut 
 pub async fn session_status(user_id: i64, session_id: i64, console: &mut Console) -> laravel::Result<()> {
     let info = registry::info(user_id, session_id).await?;
     console.line(format!(
-        "Session {}: {:?}, {:?}, owned={}",
-        info.id, info.kind, info.state, info.owned
+        "Session {}: {:?}, {:?}, owned={}, heartbeat={:?}, fence={}, authentication_required={}, invalid_session={}, dc_migration_required={}, migration_target_dc={:?}",
+        info.id,
+        info.kind,
+        info.state,
+        info.owned,
+        info.ownership_health,
+        info.fence,
+        info.authentication_required,
+        info.invalid_session,
+        info.dc_migration_required,
+        info.migration_target_dc
     ));
+    Ok(())
+}
+
+/// Clear a stale local sender reservation only after original kernel lock proof.
+#[command("telegram:session-recover")]
+async fn recover_session(
+    user_id: i64,
+    session_id: i64,
+    fence: i64,
+    #[arg(long)] confirm: bool,
+    console: &mut Console,
+) -> laravel::Result<()> {
+    if !confirm {
+        return Err(SessionError::Unavailable.into());
+    }
+    let spool = laravel::config().section::<crate::config::SpoolStorage>().open()?;
+    registry::recover_stale_local(&spool, user_id, session_id, fence).await?;
+    console.success("Stale local session fenced; no remote request or transfer replay performed.");
     Ok(())
 }
 
@@ -111,7 +138,7 @@ async fn proxy_prompt(console: &mut Console, direct: bool) -> laravel::Result<Op
 }
 
 async fn authenticate(runtime: &mut Runtime, kind: ConnectionKind, console: &mut Console) -> laravel::Result<i64> {
-    match runtime.restore().await? {
+    match runtime.restore_interactive().await? {
         AuthOutcome::Authorized(id) => return Ok(id),
         AuthOutcome::NotAuthorized => {}
         _ => return Err(SessionError::Identity.into()),
@@ -198,15 +225,8 @@ pub async fn forward(
     spool_config: laravel::config::Section<crate::config::SpoolStorage>,
     console: &mut Console,
 ) -> laravel::Result<()> {
-    use crate::support::telegram::{provider, proxy::ProxyFile, proxy_registry, registry::SessionState};
-    use crate::support::transfers::{
-        durable::{
-            pipeline::{TickOutcome, adaptive::AdaptiveWindow},
-            spool::CacheTick,
-        },
-        qos::{BulkPacer, DispatchOrder, WorkClass},
-    };
-    use std::{num::NonZeroU32, time::Duration};
+    use crate::support::telegram::{proxy::ProxyFile, proxy_registry, registry::SessionState};
+    use std::num::NonZeroU32;
     if confirmation_required(assume_yes) {
         require_terminal()?;
     }
@@ -246,7 +266,7 @@ pub async fn forward(
         .as_deref()
         .map(|path| ProxyFile::open(std::path::Path::new(path)))
         .transpose()?;
-    let mut active_route = if assigned_proxy {
+    let active_route = if assigned_proxy {
         Some(proxy_registry::assigned(user_id, session_id).await?.route)
     } else {
         control.as_ref().map(ProxyFile::read).transpose()?
@@ -258,13 +278,99 @@ pub async fn forward(
     };
     let spool = spool_config.open()?;
     let shutdown = console.trap_shutdown()?;
+    run_forward_session(
+        ForwardRun {
+            user_id,
+            session_id,
+            api_id,
+            direct,
+            assigned_proxy,
+            active_route,
+            proxy,
+            control: control.as_ref(),
+            width,
+            adaptive,
+            once,
+            publish,
+            download,
+            download_width,
+            bulk_kib_per_second,
+            slice: None,
+            stop: None,
+        },
+        &spool,
+        &shutdown,
+        |message| console.line(message),
+    )
+    .await
+}
+
+struct ForwardRun<'a> {
+    user_id: i64,
+    session_id: i64,
+    api_id: i32,
+    direct: bool,
+    assigned_proxy: bool,
+    active_route: Option<crate::support::telegram::proxy::ProxyRoute>,
+    proxy: Option<String>,
+    control: Option<&'a crate::support::telegram::proxy::ProxyFile>,
+    width: std::num::NonZeroU32,
+    adaptive: bool,
+    once: bool,
+    publish: bool,
+    download: bool,
+    download_width: u32,
+    bulk_kib_per_second: u32,
+    slice: Option<(std::time::Duration, std::time::Duration)>,
+    stop: Option<&'a std::sync::atomic::AtomicBool>,
+}
+
+async fn run_forward_session(
+    options: ForwardRun<'_>,
+    spool: &crate::support::transfers::durable::spool::Spool,
+    shutdown: &laravel::console::Shutdown,
+    mut log: impl FnMut(String),
+) -> laravel::Result<()> {
+    use crate::support::telegram::{provider, proxy::ProxyFile, proxy_registry};
+    use crate::support::transfers::{
+        durable::{
+            pipeline::{TickOutcome, adaptive::AdaptiveWindow},
+            spool::CacheTick,
+        },
+        qos::{BulkPacer, DispatchOrder, WorkClass},
+    };
+    use std::time::Duration;
+    let ForwardRun {
+        user_id,
+        session_id,
+        api_id,
+        direct,
+        assigned_proxy,
+        mut active_route,
+        proxy,
+        control,
+        width,
+        adaptive,
+        once,
+        publish,
+        download,
+        download_width,
+        bulk_kib_per_second,
+        slice,
+        stop,
+    } = options;
+    let stopping =
+        || shutdown.is_requested() || stop.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed));
+    if stopping() {
+        return Ok(());
+    }
     let mut runtime = Runtime::start(user_id, session_id, api_id, proxy, direct).await?;
     let result = async {
         if !matches!(runtime.restore().await?, AuthOutcome::Authorized(_)) {
             return Err(SessionError::Identity.into());
         }
         let dc = runtime.forwarding_dc()?;
-        console.info(format!(
+        log(format!(
             "Forwarding session {session_id}, home DC {dc}; only committed parts are dispatched."
         ));
         let mut controller = AdaptiveWindow::new(width);
@@ -273,31 +379,37 @@ pub async fn forward(
         // Recovery uses the same exclusive, restored runtime as forwarding.
         // Recheck periodically, not on every productive batch.
         let mut recovery_due = std::time::Instant::now();
-        while !shutdown.is_requested() {
+        let started = std::time::Instant::now();
+        let mut last_work = started;
+        while !stopping() {
+            if slice.is_some_and(|(max, idle)| started.elapsed() >= max || last_work.elapsed() >= idle) {
+                break;
+            }
             let desired = if assigned_proxy {
                 Some(proxy_registry::assigned(user_id, session_id).await?.route)
             } else {
-                control.as_ref().map(ProxyFile::read).transpose()?
+                control.map(ProxyFile::read).transpose()?
             };
             if let Some(desired) = desired
                 && active_route.as_ref() != Some(&desired)
             {
-                if shutdown.is_requested() {
+                if stopping() {
                     break;
                 }
-                console.info("Proxy change requested; draining the previous sender.");
+                log("Proxy change requested; draining the previous sender.".into());
                 runtime.reconnect_proxy(desired.clone()).await?;
                 active_route = Some(desired);
                 controller = AdaptiveWindow::new(width);
                 recovery_due = std::time::Instant::now();
-                console.success("Proxy changed; account and home DC verified.");
+                log("Proxy changed; account and home DC verified.".into());
                 // Recheck the file and shutdown before any new work, even
                 // if another replacement arrived during the handshake.
                 continue;
             }
             if std::time::Instant::now() >= recovery_due {
+                runtime.check_ownership().await?;
                 for (id, outcome) in provider::recover_expired_work(user_id, session_id, dc).await? {
-                    console.line(format!("Transfer {} recovery: {:?}", id.get(), outcome));
+                    log(format!("Transfer {} recovery: {:?}", id.get(), outcome));
                 }
                 if download {
                     spool.reconcile_download_cache_removals().await?;
@@ -314,16 +426,17 @@ pub async fn forward(
                 pacer.ready(std::time::Instant::now()),
             )
             .await?;
-            if shutdown.is_requested() {
+            if stopping() {
                 break;
             }
             if let Some((slot, class, binding)) = selected {
+                last_work = std::time::Instant::now();
                 order.dispatched(slot);
                 let productive = match class {
                     WorkClass::Download => {
                         pacer.charge(std::time::Instant::now(), u64::from(download_width) * 512 * 1024);
-                        let outcome = runtime.download_cache(&spool, binding, download_width).await?;
-                        console.line(format!(
+                        let outcome = runtime.download_cache(spool, binding, download_width).await?;
+                        log(format!(
                             "Object {} download cache: {:?}",
                             binding.transfer.get(),
                             outcome
@@ -336,20 +449,33 @@ pub async fn forward(
                     WorkClass::Upload => {
                         let current = if adaptive { controller.width() } else { width };
                         pacer.charge(std::time::Instant::now(), u64::from(current.get()) * 512 * 1024);
-                        let report = runtime.forward(&spool, binding, current).await?;
+                        let report = runtime.forward(spool, binding, current).await?;
                         if adaptive {
                             controller.observe(report.outcome, report.sample);
                             if controller.width() != current {
-                                console.line(format!("Adaptive width: {} -> {}", current, controller.width()));
+                                log(format!("Adaptive width: {} -> {}", current, controller.width()));
                             }
                         }
-                        console.line(format!(
+                        log(format!(
                             "Transfer {}: {:?}; ingress={}, confirmed={}",
                             binding.transfer.get(),
                             report.outcome,
                             report.progress.ingress.get(),
                             report.progress.confirmed.get()
                         ));
+                        if report.outcome == TickOutcome::ReviewRequired
+                            && registry::info(user_id, session_id).await?.invalid_session
+                        {
+                            return Err(crate::support::telegram::rpc::InvalidSession.into());
+                        }
+                        if report.outcome == TickOutcome::ReviewRequired
+                            && registry::info(user_id, session_id).await?.authentication_required
+                        {
+                            return Err(crate::support::telegram::rpc::AuthenticationRequired.into());
+                        }
+                        if report.outcome == TickOutcome::ReviewRequired {
+                            crate::support::telegram::rpc::ensure_dc_route(user_id, session_id).await?;
+                        }
                         // Never issue more RPCs from an uncertain or rate-limited runtime.
                         if matches!(
                             report.outcome,
@@ -360,8 +486,8 @@ pub async fn forward(
                         matches!(report.outcome, TickOutcome::Progress | TickOutcome::ReadyToPublish)
                     }
                     WorkClass::Publish => {
-                        let locator = runtime.publish(&spool, binding).await?;
-                        console.success(format!(
+                        let locator = runtime.publish(spool, binding).await?;
+                        log(format!(
                             "Transfer {}: completed after full destination checksum verification; message {}",
                             binding.transfer.get(),
                             locator.message_id
@@ -373,6 +499,7 @@ pub async fn forward(
                     break;
                 }
                 if productive {
+                    last_work = std::time::Instant::now();
                     continue;
                 }
             } else if once {
@@ -1172,4 +1299,150 @@ async fn bench_append(
     let progress = result?;
     tracing::info!(target:"roxifile_bench",transfer_id=id.get(),offset,bytes=chunk.len(),ingress=progress.ingress.get(),confirmed=progress.confirmed.get(),seconds=started.elapsed().as_secs_f64(),"ingress chunk committed");
     Ok(())
+}
+
+/// Automatically dispatch durable uploads for explicitly assigned Telegram sessions.
+/// Run as a dedicated foreground service, alongside Laravel schedule:work.
+#[command("telegram:supervise", long_running)]
+pub async fn supervise(
+    /// Explicit operator opt-in: allows verified publication to Saved Messages.
+    #[arg(long)]
+    confirm: bool,
+    /// Maximum simultaneously restored accounts (1-4).
+    #[arg(long, default_value_t = 2)]
+    workers: usize,
+    /// Maximum simultaneous upload parts per account (1-8).
+    #[arg(long, default_value_t = 4)]
+    width: u32,
+    /// Also process requested remote download cache fills.
+    #[arg(long)]
+    download: bool,
+    /// Opt in to adaptive part width.
+    #[arg(long)]
+    adaptive: bool,
+    telegram: laravel::config::Section<crate::config::TelegramLogin>,
+    spool_config: laravel::config::Section<crate::config::SpoolStorage>,
+    console: &mut Console,
+) -> laravel::Result<()> {
+    use crate::support::telegram::{orchestration, proxy_registry};
+    use futures_util::{StreamExt, stream::FuturesUnordered};
+    use std::{
+        collections::{HashMap, HashSet},
+        num::NonZeroU32,
+        sync::atomic::{AtomicBool, Ordering},
+        time::{Duration, Instant},
+    };
+
+    if !confirm || !(1..=4).contains(&workers) || telegram.api_id <= 0 {
+        return Err(SessionError::Unavailable.into());
+    }
+    let width = NonZeroU32::new(width)
+        .filter(|n| n.get() <= 8)
+        .ok_or(SessionError::Unavailable)?;
+    let spool = spool_config.open()?;
+    let _admission = spool.lock_supervisor()?;
+    let shutdown = console.trap_shutdown()?;
+    let api_id = telegram.api_id;
+    let stop = AtomicBool::new(false);
+    let mut active = FuturesUnordered::new();
+    let mut running = HashSet::new();
+    let mut cooldown = HashMap::new();
+    let mut cursor = 0;
+    let mut discovery_due = Instant::now();
+    console.info("Transfer supervisor ready; assigned SOCKS5 routes only.");
+
+    let result = async {
+        while !shutdown.is_requested() {
+            if active.len() < workers && Instant::now() >= discovery_due {
+                cooldown.retain(|_, until: &mut Instant| *until > Instant::now());
+                if spool.supervisor_root_ready().await? {
+                    let page = orchestration::candidates(cursor).await?;
+                    if page.is_empty() {
+                        cursor = 0;
+                    }
+                    for candidate in page {
+                        if active.len() >= workers || shutdown.is_requested() {
+                            break;
+                        }
+                        cursor = candidate.session_id;
+                        if running.contains(&cursor)
+                            || cooldown.contains_key(&cursor)
+                            || !orchestration::is_ready(candidate, download).await?
+                        {
+                            continue;
+                        }
+                        let route = match proxy_registry::assigned(candidate.user_id, candidate.session_id).await {
+                            Ok(snapshot) => snapshot.route,
+                            Err(_) => {
+                                cooldown.insert(cursor, Instant::now() + Duration::from_secs(30));
+                                tracing::warn!(session_id = cursor, "Assigned route unavailable");
+                                continue;
+                            }
+                        };
+                        running.insert(cursor);
+                        let spool = &spool;
+                        let shutdown = &shutdown;
+                        let stop = &stop;
+                        active.push(async move {
+                            let session_id = candidate.session_id;
+                            let result = run_forward_session(
+                                ForwardRun {
+                                    user_id: candidate.user_id,
+                                    session_id,
+                                    api_id,
+                                    direct: false,
+                                    assigned_proxy: true,
+                                    proxy: Some(route.as_str().to_owned()),
+                                    active_route: Some(route),
+                                    control: None,
+                                    width,
+                                    adaptive,
+                                    once: false,
+                                    publish: true,
+                                    download,
+                                    download_width: 1,
+                                    bulk_kib_per_second: 0,
+                                    slice: Some((Duration::from_secs(120), Duration::from_secs(15))),
+                                    stop: Some(stop),
+                                },
+                                spool,
+                                shutdown,
+                                |message| tracing::info!(session_id, "{message}"),
+                            )
+                            .await;
+                            (session_id, result)
+                        });
+                    }
+                }
+                discovery_due = Instant::now() + Duration::from_secs(1);
+            }
+            tokio::select! {
+                _ = shutdown.wait() => break,
+                Some((session_id, result)) = active.next(), if !active.is_empty() => {
+                    running.remove(&session_id);
+                    let delay = if result.is_ok() { 1 } else { 30 };
+                    if result.is_err() {
+                        // Do not log provider errors which might contain route credentials.
+                        tracing::warn!(session_id, "Transfer runtime stopped with an error; retry admission delayed");
+                    }
+                    cooldown.insert(session_id, Instant::now() + Duration::from_secs(delay));
+                }
+                _ = tokio::time::sleep(Duration::from_millis(250)) => {}
+            }
+        }
+        Ok::<(), laravel::Error>(())
+    }
+    .await;
+
+    // Never drop in-flight runtime futures on graceful stop or discovery failure.
+    stop.store(true, Ordering::Relaxed);
+    while let Some((session_id, result)) = active.next().await {
+        if result.is_err() {
+            tracing::warn!(
+                session_id,
+                "Transfer runtime did not shut down cleanly; ownership may require review"
+            );
+        }
+    }
+    result
 }

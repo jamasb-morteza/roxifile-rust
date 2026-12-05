@@ -34,6 +34,9 @@ type Upload = {
     active_part_claims: number;
     retry_seconds: number | null;
     retry_class: string | null;
+    authentication_required?: boolean;
+    invalid_session?: boolean;
+    dc_migration_required?: boolean;
     directory: string | null;
 };
 type Download = {
@@ -44,6 +47,9 @@ type Download = {
     confirmed_bytes: string;
     state: string;
     retry_seconds: number | null;
+    authentication_required?: boolean;
+    invalid_session?: boolean;
+    dc_migration_required?: boolean;
 };
 type HistoryEntry = {
     transfer_id: string;
@@ -1265,6 +1271,39 @@ export default memo(function TransferManager({
                                                           's'
                                                         : ''}
                                                 </p>
+                                                {u.invalid_session && (
+                                                    <p
+                                                        role="status"
+                                                        className="text-xs text-amber-700 dark:text-amber-300"
+                                                    >
+                                                        {t(
+                                                            'Telegram session is invalid. Contact the operator; automatic requests are stopped.',
+                                                            'نشست تلگرام نامعتبر است. با اپراتور تماس بگیرید؛ درخواست‌های خودکار متوقف شده‌اند.',
+                                                        )}
+                                                    </p>
+                                                )}
+                                                {u.authentication_required && !u.invalid_session && (
+                                                    <p
+                                                        role="status"
+                                                        className="text-xs text-amber-700 dark:text-amber-300"
+                                                    >
+                                                        {t(
+                                                            'Telegram authentication requires attention. Contact the operator; automatic requests are stopped.',
+                                                            'احراز هویت تلگرام نیازمند بررسی است. با اپراتور تماس بگیرید؛ درخواست‌های خودکار متوقف شده‌اند.',
+                                                        )}
+                                                    </p>
+                                                )}
+                                                {u.dc_migration_required && (
+                                                    <p
+                                                        role="status"
+                                                        className="text-xs text-amber-700 dark:text-amber-300"
+                                                    >
+                                                        {t(
+                                                            'Telegram data center migration requires operator review. Automatic requests are stopped.',
+                                                            'تغییر دیتاسنتر تلگرام نیازمند بررسی اپراتور است. درخواست‌های خودکار متوقف شده‌اند.',
+                                                        )}
+                                                    </p>
+                                                )}
                                                 <details className="rounded border border-zinc-200 p-2 text-xs dark:border-zinc-700">
                                                     <summary className="cursor-pointer font-medium">
                                                         {t('Transfer details', 'جزئیات انتقال')}
@@ -1390,6 +1429,21 @@ export default memo(function TransferManager({
                                     </p>
                                     <p className="text-xs">
                                         {stateLabel(d.state, locale)}
+                                        {d.invalid_session &&
+                                            ' · ' + t('Telegram session is invalid', 'نشست تلگرام نامعتبر است')}
+                                        {d.authentication_required &&
+                                            !d.invalid_session &&
+                                            ' · ' +
+                                                t(
+                                                    'Telegram authentication requires attention',
+                                                    'احراز هویت تلگرام نیازمند بررسی است',
+                                                )}
+                                        {d.dc_migration_required &&
+                                            ' · ' +
+                                                t(
+                                                    'Telegram DC migration requires review',
+                                                    'تغییر دیتاسنتر تلگرام نیازمند بررسی است',
+                                                )}
                                         {d.state === 'retry_waiting' && d.retry_seconds !== null
                                             ? ' · ' + d.retry_seconds + 's'
                                             : ''}

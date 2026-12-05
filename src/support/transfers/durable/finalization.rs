@@ -79,7 +79,7 @@ async fn check_destination(id: i64, user: i64, destination: &str) -> laravel::Re
             return Err(DurableError::NotOwned.into());
         }
         let authorized=db::query!("SELECT id FROM telegram_sessions WHERE id={session_id} AND user_id={user}
-            AND telegram_account_id={account} AND verified_home_dc={dc} AND state='authorized' AND kind='personal' FOR SHARE").select_one().await?;
+            AND telegram_account_id={account} AND verified_home_dc={dc} AND state='authorized' AND invalid_session_at IS NULL AND kind='personal' FOR SHARE").select_one().await?;
         if authorized.is_none() {
             return Err(DurableError::NotOwned.into());
         }

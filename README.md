@@ -12,7 +12,7 @@ RoxiFile is a self-hosted personal cloud drive and music platform, initially pow
 | --- | --- |
 | File manager | Virtual folders, upload/download, previews, bulk operations, copy/move, trash, restore, metadata and organization |
 | Telegram storage | Initial personal/bot registry, encrypted PostgreSQL Session backend and interactive local auth CLI; shared/invite, live QA and routing pending |
-| Transfer engine | Native TUS 1.0 HTTP endpoints with session auth/CSRF, creation, HEAD/PATCH/DELETE, expiry, SHA-256 checksums and a durable single-host spool; bounded overlapping forwarding tested with a simulated provider; optional Grammers adapter compiled, live account routing and supervisor pending |
+| Transfer engine | Native TUS 1.0 HTTP endpoints with session auth/CSRF, creation, HEAD/PATCH/DELETE, expiry, SHA-256 checksums and a durable single-host spool; bounded overlapping forwarding tested with a simulated provider; optional Grammers adapter and opt-in single-host automatic supervisor candidate; native maintenance queue, database-backed copy and verified storage cutover, fenced session heartbeat and explicit same-host kernel-lock crash recovery; automatic byte migration, deployment and live supervisor validation pending |
 | Transfer manager | Dual progress and speeds, ETA, queues, pause/resume/cancel/retry, realtime updates |
 | Search & organization | Tags, hierarchies, smart folders, saved searches, PostgreSQL fuzzy/full-text search, later semantic search |
 | Offline | OPFS, IndexedDB, local filesystem driver, selective sync, offline music, recovery and account isolation |

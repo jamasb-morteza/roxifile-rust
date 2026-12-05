@@ -33,7 +33,7 @@ fn client_id(metadata: &str) -> Option<String> {
 
 pub async fn index(user: Authenticated<User>) -> laravel::Result<Response> {
     let owner = catalog::owner(&user)?;
-    let sessions = db::query!("SELECT id FROM telegram_sessions WHERE user_id={owner} AND kind='personal' AND state='authorized' AND verified_home_dc IS NOT NULL ORDER BY id LIMIT 100").select().await?;
+    let sessions = db::query!("SELECT id FROM telegram_sessions WHERE user_id={owner} AND kind='personal' AND state='authorized' AND invalid_session_at IS NULL AND authentication_required_at IS NULL AND dc_migration_required_at IS NULL AND verified_home_dc IS NOT NULL ORDER BY id LIMIT 100").select().await?;
     let connections = sessions
         .into_iter()
         .map(|row| row.try_get::<i64>("id").map(|id| id.to_string()))
@@ -44,6 +44,9 @@ pub async fn index(user: Authenticated<User>) -> laravel::Result<Response> {
         tus_expires_at<=clock_timestamp() AND ingress_bytes<total_bytes AS expired,
         CASE WHEN retry_at IS NOT NULL THEN GREATEST(0,CEIL(EXTRACT(EPOCH FROM (retry_at-clock_timestamp()))))::bigint END AS retry_seconds,
         retry_class,target_directory_id,
+        EXISTS(SELECT 1 FROM telegram_upload_bindings b JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.user_id WHERE b.transfer_id=upload_transfers.id AND b.user_id=upload_transfers.user_id AND s.authentication_required_at IS NOT NULL) AS authentication_required,
+        EXISTS(SELECT 1 FROM telegram_upload_bindings b JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.user_id WHERE b.transfer_id=upload_transfers.id AND b.user_id=upload_transfers.user_id AND s.dc_migration_required_at IS NOT NULL) AS dc_migration_required,
+        EXISTS(SELECT 1 FROM telegram_upload_bindings b JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.user_id WHERE b.transfer_id=upload_transfers.id AND b.user_id=upload_transfers.user_id AND (s.invalid_session_at IS NOT NULL OR s.state='invalidated')) AS invalid_session,
         CASE WHEN state='transferring' AND lease_owner IS NOT NULL AND lease_expires_at>clock_timestamp() THEN
             (SELECT count(*) FROM upload_transfer_parts p WHERE p.transfer_id=upload_transfers.id
                 AND p.generation=upload_transfers.generation AND p.claim_fence=upload_transfers.fence
@@ -74,12 +77,18 @@ pub async fn index(user: Authenticated<User>) -> laravel::Result<Response> {
             "configured_concurrency":row.try_get::<i32>("window_width")?,
             "retry_seconds":row.try_get::<Option<i64>>("retry_seconds")?,
             "retry_class":row.try_get::<Option<String>>("retry_class")?,
+            "authentication_required":row.try_get::<bool>("authentication_required")?,
+            "dc_migration_required":row.try_get::<bool>("dc_migration_required")?,
+            "invalid_session":row.try_get::<bool>("invalid_session")?,
             "active_part_claims":row.try_get::<i64>("active_part_claims")?,
             "directory":row.try_get::<Option<i64>>("target_directory_id")?.map(|id|id.to_string())
         }));
     }
     let rows = db::query!("SELECT c.object_id,c.total_bytes,c.confirmed_bytes,c.state,c.removal_requested,o.original_name,
         CASE WHEN c.retry_at IS NOT NULL THEN GREATEST(0,CEIL(EXTRACT(EPOCH FROM (c.retry_at-clock_timestamp()))))::bigint END AS retry_seconds,
+        EXISTS(SELECT 1 FROM telegram_upload_bindings b JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.user_id WHERE b.transfer_id=c.object_id AND b.user_id=c.user_id AND s.authentication_required_at IS NOT NULL) AS authentication_required,
+        EXISTS(SELECT 1 FROM telegram_upload_bindings b JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.user_id WHERE b.transfer_id=c.object_id AND b.user_id=c.user_id AND s.dc_migration_required_at IS NOT NULL) AS dc_migration_required,
+        EXISTS(SELECT 1 FROM telegram_upload_bindings b JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.user_id WHERE b.transfer_id=c.object_id AND b.user_id=c.user_id AND (s.invalid_session_at IS NOT NULL OR s.state='invalidated')) AS invalid_session,
         (SELECT min(f.id) FROM files f WHERE f.object_id=c.object_id AND f.user_id=c.user_id AND f.deleted_at IS NULL) AS file_id
         FROM download_cache c JOIN storage_objects o ON o.id=c.object_id AND o.user_id=c.user_id
         WHERE c.user_id={owner} AND NOT EXISTS(SELECT 1 FROM storage_object_deletion_requests r WHERE r.object_id=c.object_id AND r.user_id=c.user_id)
@@ -95,6 +104,9 @@ pub async fn index(user: Authenticated<User>) -> laravel::Result<Response> {
             "total_bytes":row.try_get::<i64>("total_bytes")?.to_string(),
             "confirmed_bytes":row.try_get::<i64>("confirmed_bytes")?.to_string(),
             "retry_seconds":row.try_get::<Option<i64>>("retry_seconds")?,
+            "authentication_required":row.try_get::<bool>("authentication_required")?,
+            "dc_migration_required":row.try_get::<bool>("dc_migration_required")?,
+            "invalid_session":row.try_get::<bool>("invalid_session")?,
             "state":if row.try_get::<bool>("removal_requested")? {"removing"} else {state.as_str()}
         }));
     }

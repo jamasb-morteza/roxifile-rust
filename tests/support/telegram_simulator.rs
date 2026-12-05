@@ -36,7 +36,23 @@ const MAX_HEADER: usize = 8192;
 pub enum Fault {
     None,
     FloodOnce,
+    FloodMixedLong,
+    FloodPublicationReply,
+    FloodVerificationOnce,
+    DcMigrationPart,
+    DcMigrationPublication,
+    DcMigrationVerification,
+    InvalidSessionPart,
+    InvalidSessionPublication,
+    InvalidSessionVerification,
+    AuthenticationPart,
+    AuthenticationPublication,
+    AuthenticationVerification,
     TemporaryOnce,
+    TemporaryAlways,
+    TemporaryVerificationOnce,
+    TemporaryVerificationAlways,
+    TemporaryPublicationReply,
     LostPartAck,
     LostPublicationAck,
     CorruptDownload,
@@ -44,6 +60,15 @@ pub enum Fault {
     LostDeleteAck,
     DeleteStillPresent,
     AbsenceError,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReferenceFault {
+    ExpiresOnce,
+    AlwaysExpired,
+    ReplacedOnRefresh,
+    Invalid,
+    FloodOnRefresh,
 }
 
 #[derive(Serialize, Deserialize, Debug)]
@@ -83,8 +108,13 @@ enum Request {
 #[derive(Serialize, Deserialize, Debug)]
 enum Reply {
     Ok,
-    Flood,
+    Flood(u32),
     Temporary,
+    Authentication,
+    InvalidSession,
+    DcMigration(i32),
+    ReferenceExpired,
+    InvalidReference,
     Rejected,
     Published(i32),
     Document {
@@ -107,6 +137,11 @@ struct State {
     sends: usize,
     publishes: usize,
     deletes: usize,
+    read_offsets: Vec<i64>,
+    inspect_calls: usize,
+    temporary_inspect_used: bool,
+    reference_fault: Option<ReferenceFault>,
+    reference_expired_at: Option<usize>,
     acknowledgements: Vec<u32>,
     message_id: i32,
 }
@@ -122,6 +157,11 @@ impl State {
             sends: 0,
             publishes: 0,
             deletes: 0,
+            read_offsets: vec![],
+            inspect_calls: 0,
+            temporary_inspect_used: false,
+            reference_fault: None,
+            reference_expired_at: None,
             acknowledgements: Vec::new(),
         })
     }
@@ -303,6 +343,17 @@ impl Simulator {
     pub fn sends(&self) -> usize {
         self.state.lock().unwrap().sends
     }
+    pub fn read_offsets(&self) -> Vec<i64> {
+        self.state.lock().unwrap().read_offsets.clone()
+    }
+    pub fn arm_reference_fault(&self, fault: ReferenceFault) {
+        let mut st = self.state.lock().unwrap();
+        st.reference_fault = Some(fault);
+        st.reference_expired_at = None;
+    }
+    pub fn inspect_calls(&self) -> usize {
+        self.state.lock().unwrap().inspect_calls
+    }
     pub fn publishes(&self) -> usize {
         self.state.lock().unwrap().publishes
     }
@@ -352,8 +403,18 @@ async fn handle(
             st.sends += 1;
             if fault == Fault::FloodOnce && *index == 0 && !st.fault_used {
                 st.fault_used = true;
-                Some(Reply::Flood)
-            } else if fault == Fault::TemporaryOnce && *index == 0 && !st.fault_used {
+                Some(Reply::Flood(1))
+            } else if fault == Fault::FloodMixedLong && *index == 0 {
+                Some(Reply::Flood(172800))
+            } else if fault == Fault::DcMigrationPart && *index == 1 {
+                Some(Reply::DcMigration(4))
+            } else if fault == Fault::InvalidSessionPart && *index == 1 {
+                Some(Reply::InvalidSession)
+            } else if fault == Fault::AuthenticationPart && *index == 1 {
+                Some(Reply::Authentication)
+            } else if fault == Fault::TemporaryAlways
+                || (fault == Fault::TemporaryOnce && *index == 0 && !st.fault_used)
+            {
                 st.fault_used = true;
                 Some(Reply::Temporary)
             } else {
@@ -420,7 +481,8 @@ fn save(st: &mut State, req: Request, data: Vec<u8>, fault: Fault) -> Option<Rep
         return Some(Reply::Rejected);
     }
     st.parts[index as usize] = true;
-    if fault == Fault::LostPartAck && index == 0 && !st.fault_used {
+    if ((fault == Fault::LostPartAck && index == 0) || (fault == Fault::FloodMixedLong && index == 1)) && !st.fault_used
+    {
         st.fault_used = true;
         return None;
     }
@@ -476,6 +538,21 @@ fn other(st: &mut State, req: Request, fault: Fault) -> (Option<Reply>, Vec<u8>)
                 st.fault_used = true;
                 return (None, vec![]);
             }
+            if fault == Fault::FloodPublicationReply {
+                return (Some(Reply::Flood(180)), vec![]);
+            }
+            if fault == Fault::DcMigrationPublication {
+                return (Some(Reply::DcMigration(4)), vec![]);
+            }
+            if fault == Fault::InvalidSessionPublication {
+                return (Some(Reply::InvalidSession), vec![]);
+            }
+            if fault == Fault::AuthenticationPublication {
+                return (Some(Reply::Authentication), vec![]);
+            }
+            if fault == Fault::TemporaryPublicationReply {
+                return (Some(Reply::Temporary), vec![]);
+            }
             (Some(Reply::Published(st.message_id)), vec![])
         }
         Request::Delete { message } if message == st.message_id && st.publication.is_some() => {
@@ -502,13 +579,26 @@ fn other(st: &mut State, req: Request, fault: Fault) -> (Option<Reply>, Vec<u8>)
             )
         }
         Request::Inspect { message } if message == st.message_id => {
+            st.inspect_calls += 1;
+            let expired = st.reference_expired_at.is_some();
+            if expired && st.reference_fault == Some(ReferenceFault::FloodOnRefresh) {
+                return (Some(Reply::Flood(180)), vec![]);
+            }
+            if fault == Fault::TemporaryVerificationOnce && !st.temporary_inspect_used {
+                st.temporary_inspect_used = true;
+                return (Some(Reply::Temporary), vec![]);
+            }
             let Some((_, filename, caption)) = &st.publication else {
                 return rejected();
             };
             (
                 Some(Reply::Document {
                     message: st.message_id,
-                    document: 202,
+                    document: if expired && st.reference_fault == Some(ReferenceFault::ReplacedOnRefresh) {
+                        203
+                    } else {
+                        202
+                    },
                     total,
                     filename: filename.clone(),
                     caption: caption.clone(),
@@ -523,6 +613,46 @@ fn other(st: &mut State, req: Request, fault: Fault) -> (Option<Reply>, Vec<u8>)
                 && (offset as u64) < total
                 && (offset as usize).is_multiple_of(PART) =>
         {
+            st.read_offsets.push(offset);
+            if offset == PART as i64 {
+                match st.reference_fault {
+                    Some(ReferenceFault::Invalid) => return (Some(Reply::InvalidReference), vec![]),
+                    Some(ReferenceFault::AlwaysExpired) => return (Some(Reply::ReferenceExpired), vec![]),
+                    Some(
+                        ReferenceFault::ExpiresOnce
+                        | ReferenceFault::ReplacedOnRefresh
+                        | ReferenceFault::FloodOnRefresh,
+                    ) => {
+                        let first = *st.reference_expired_at.get_or_insert(st.inspect_calls);
+                        // Reading again with no intervening inspection still fails.
+                        if st.inspect_calls == first {
+                            return (Some(Reply::ReferenceExpired), vec![]);
+                        }
+                    }
+                    None => {}
+                }
+            }
+
+            if fault == Fault::DcMigrationVerification && offset == PART as i64 {
+                return (Some(Reply::DcMigration(4)), vec![]);
+            }
+            if fault == Fault::InvalidSessionVerification && offset == PART as i64 {
+                return (Some(Reply::InvalidSession), vec![]);
+            }
+            if fault == Fault::AuthenticationVerification && offset == PART as i64 {
+                return (Some(Reply::Authentication), vec![]);
+            }
+            if fault == Fault::FloodVerificationOnce && offset == PART as i64 && !st.fault_used {
+                st.fault_used = true;
+                return (Some(Reply::Flood(120)), vec![]);
+            }
+            if offset == PART as i64
+                && (fault == Fault::TemporaryVerificationAlways
+                    || (fault == Fault::TemporaryVerificationOnce && !st.fault_used))
+            {
+                st.fault_used = true;
+                return (Some(Reply::Temporary), vec![]);
+            }
             let Ok(mut data) = st.part_bytes(offset as usize / PART) else {
                 return rejected();
             };
@@ -537,6 +667,7 @@ fn other(st: &mut State, req: Request, fault: Fault) -> (Option<Reply>, Vec<u8>)
 /// Independent client used by the real crash-test subprocess.
 pub struct SimulatorClient {
     addr: SocketAddr,
+    proxy: Option<SocketAddr>,
     scope: String,
 }
 impl SimulatorClient {
@@ -546,15 +677,19 @@ impl SimulatorClient {
         }
         Ok(Self {
             addr,
+            proxy: None,
             scope: binding.scope(),
         })
     }
-}
-async fn call_at(addr: SocketAddr, req: Request, data: &[u8]) -> io::Result<(Reply, Vec<u8>)> {
-    let mut s = TcpStream::connect(addr).await?;
-    s.set_nodelay(true)?;
-    write_frame(&mut s, &req, data).await?;
-    read_frame(&mut s).await
+
+    pub fn via_proxy(proxy: SocketAddr, destination: SocketAddr, binding: UploadBinding) -> io::Result<Self> {
+        if !proxy.ip().is_loopback() {
+            return Err(io::Error::other("simulator proxy requires loopback"));
+        }
+        let mut client = Self::new(destination, binding)?;
+        client.proxy = Some(proxy);
+        Ok(client)
+    }
 }
 impl PartTransport for Simulator {
     fn scope(&self) -> &str {
@@ -563,6 +698,7 @@ impl PartTransport for Simulator {
     async fn send(&self, p: PartUpload, data: Vec<u8>) -> Result<(), SendError> {
         SimulatorClient {
             addr: self.addr,
+            proxy: None,
             scope: self.scope.clone(),
         }
         .send(p, data)
@@ -570,29 +706,54 @@ impl PartTransport for Simulator {
     }
 }
 impl PartTransport for SimulatorClient {
+    fn proxied(&self) -> bool {
+        self.proxy.is_some()
+    }
     fn scope(&self) -> &str {
         &self.scope
     }
     async fn send(&self, p: PartUpload, data: Vec<u8>) -> Result<(), SendError> {
-        match call_at(
-            self.addr,
-            Request::Save {
-                file: p.file_id,
-                index: p.index.get(),
-                count: p.part_count,
-                total: p.total_bytes.get(),
-                part_size: p.part_size,
-                big: p.total_bytes.get() > 10 * 1024 * 1024,
-            },
-            &data,
-        )
+        let mut socket = if let Some(proxy) = self.proxy {
+            tokio_socks::tcp::Socks5Stream::connect(proxy, self.addr)
+                .await
+                .map_err(|_| SendError::ProxyBeforeDispatch)?
+                .into_inner()
+        } else {
+            TcpStream::connect(self.addr)
+                .await
+                .map_err(|_| SendError::NetworkBeforeDispatch)?
+        };
+        socket.set_nodelay(true).map_err(|_| {
+            if self.proxied() {
+                SendError::ProxyBeforeDispatch
+            } else {
+                SendError::NetworkBeforeDispatch
+            }
+        })?;
+        let request = Request::Save {
+            file: p.file_id,
+            index: p.index.get(),
+            count: p.part_count,
+            total: p.total_bytes.get(),
+            part_size: p.part_size,
+            big: p.total_bytes.get() > 10 * 1024 * 1024,
+        };
+        // Once any frame write is attempted, errors are ambiguous.
+        match async {
+            write_frame(&mut socket, &request, &data).await?;
+            read_frame::<Reply>(&mut socket).await
+        }
         .await
         {
             Ok((Reply::Ok, _)) => Ok(()),
-            Ok((Reply::Flood, _)) => Err(SendError::RateLimited(1)),
+            Ok((Reply::Flood(seconds), _)) => Err(SendError::RateLimited(seconds)),
+            Ok((Reply::Authentication, _)) => Err(SendError::AuthenticationRequired),
+            Ok((Reply::InvalidSession, _)) => Err(SendError::InvalidSession),
+            Ok((Reply::DcMigration(dc), _)) => Err(SendError::DcMigration(Some(dc))),
             Ok((Reply::Temporary, _)) => Err(SendError::Temporary),
             Ok(_) => Err(SendError::Rejected),
-            Err(_) => Err(SendError::Uncertain),
+            Err(_) if self.proxied() => Err(SendError::ProxyUncertain),
+            Err(_) => Err(SendError::NetworkUncertain),
         }
     }
 }
@@ -619,6 +780,17 @@ impl PublicationTransport for Simulator {
             .await?
         {
             (Reply::Published(id), _) => Ok(id),
+            (Reply::Flood(seconds), _) => {
+                Err(app::support::telegram::publication::RemoteReadError::RateLimited(seconds).into())
+            }
+            (Reply::Authentication, _) => Err(app::support::telegram::rpc::AuthenticationRequired.into()),
+            (Reply::InvalidSession, _) => Err(app::support::telegram::rpc::InvalidSession.into()),
+            (Reply::DcMigration(dc), _) => {
+                Err(app::support::telegram::rpc::DcMigrationRequired { target: Some(dc) }.into())
+            }
+            (Reply::Temporary, _) => Err(app::support::telegram::rpc::TemporaryRpcFailure.into()),
+            (Reply::ReferenceExpired, _) => Err(app::support::telegram::publication::FileReferenceExpired.into()),
+            (Reply::InvalidReference, _) => Err(app::support::telegram::publication::InvalidFileReference.into()),
             _ => Err(io::Error::other("simulator refused publication").into()),
         }
     }
@@ -645,6 +817,17 @@ impl PublicationTransport for Simulator {
                 caption,
                 location: message,
             }),
+            (Reply::Flood(seconds), _) => {
+                Err(app::support::telegram::publication::RemoteReadError::RateLimited(seconds).into())
+            }
+            (Reply::Authentication, _) => Err(app::support::telegram::rpc::AuthenticationRequired.into()),
+            (Reply::InvalidSession, _) => Err(app::support::telegram::rpc::InvalidSession.into()),
+            (Reply::DcMigration(dc), _) => {
+                Err(app::support::telegram::rpc::DcMigrationRequired { target: Some(dc) }.into())
+            }
+            (Reply::Temporary, _) => Err(app::support::telegram::rpc::TemporaryRpcFailure.into()),
+            (Reply::ReferenceExpired, _) => Err(app::support::telegram::publication::FileReferenceExpired.into()),
+            (Reply::InvalidReference, _) => Err(app::support::telegram::publication::InvalidFileReference.into()),
             _ => Err(io::Error::other("simulator message missing").into()),
         }
     }
@@ -660,6 +843,17 @@ impl PublicationTransport for Simulator {
             .await?
         {
             (Reply::Bytes, data) => Ok(data),
+            (Reply::Flood(seconds), _) => {
+                Err(app::support::telegram::publication::RemoteReadError::RateLimited(seconds).into())
+            }
+            (Reply::Authentication, _) => Err(app::support::telegram::rpc::AuthenticationRequired.into()),
+            (Reply::InvalidSession, _) => Err(app::support::telegram::rpc::InvalidSession.into()),
+            (Reply::DcMigration(dc), _) => {
+                Err(app::support::telegram::rpc::DcMigrationRequired { target: Some(dc) }.into())
+            }
+            (Reply::Temporary, _) => Err(app::support::telegram::rpc::TemporaryRpcFailure.into()),
+            (Reply::ReferenceExpired, _) => Err(app::support::telegram::publication::FileReferenceExpired.into()),
+            (Reply::InvalidReference, _) => Err(app::support::telegram::publication::InvalidFileReference.into()),
             _ => Err(io::Error::other("simulator range missing").into()),
         }
     }

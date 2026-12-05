@@ -1,0 +1,79 @@
+//! Durable work discovery for the single-host transfer supervisor.
+use super::provider;
+use crate::support::transfers::qos::DispatchOrder;
+use laravel::db;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SessionCandidate {
+    pub user_id: i64,
+    pub session_id: i64,
+    pub dc_id: i32,
+}
+
+/// Scan a bounded keyset page; only registered, unowned, explicitly routed
+/// personal sessions with durable work are candidates. No secrets are read.
+pub async fn candidates(after: i64) -> laravel::Result<Vec<SessionCandidate>> {
+    let rows = db::query!("SELECT s.id,s.user_id,s.verified_home_dc
+        FROM telegram_sessions s
+        JOIN telegram_proxies p ON p.id=s.proxy_id AND p.user_id=s.user_id AND p.enabled
+        WHERE s.id>{after} AND s.state='authorized' AND s.kind='personal'
+        AND s.owner_token IS NULL AND s.verified_home_dc IS NOT NULL
+        AND s.invalid_session_at IS NULL AND s.authentication_required_at IS NULL AND s.dc_migration_required_at IS NULL AND (s.flood_until IS NULL OR s.flood_until<=clock_timestamp())
+        AND EXISTS(SELECT 1 FROM telegram_upload_bindings b
+            JOIN upload_transfers t ON t.id=b.transfer_id AND t.user_id=b.user_id
+            LEFT JOIN download_cache c ON c.object_id=t.id AND c.user_id=t.user_id
+            WHERE b.session_id=s.id AND b.user_id=s.user_id AND b.account_id=s.telegram_account_id
+            AND b.dc_id=s.verified_home_dc
+            AND (t.state IN ('queued','transferring','retry_waiting','ready_to_publish','publishing','verifying','needs_review')
+                OR c.state IN ('queued','retry_waiting')))
+        ORDER BY s.id LIMIT 32").select().await?;
+    rows.into_iter()
+        .map(|row| {
+            Ok(SessionCandidate {
+                user_id: row.try_get("user_id")?,
+                session_id: row.try_get("id")?,
+                dc_id: row.try_get("verified_home_dc")?,
+            })
+        })
+        .collect()
+}
+
+/// Reuse the exact dispatch predicates, including flood waits, backpressure
+/// and uncertain-publication gates, before opening an MTProto connection.
+pub async fn is_ready(candidate: SessionCandidate, download: bool) -> laravel::Result<bool> {
+    let SessionCandidate {
+        user_id,
+        session_id,
+        dc_id,
+    } = candidate;
+    if provider::next_scheduled(
+        user_id,
+        session_id,
+        dc_id,
+        &DispatchOrder::default(),
+        download,
+        true,
+        true,
+    )
+    .await?
+    .is_some()
+    {
+        return Ok(true);
+    }
+    // A verified runtime must also classify expired transfer leases even
+    // when the normal dispatch gate intentionally rejects them.
+    Ok(db::query!(
+        "SELECT EXISTS(SELECT 1 FROM upload_transfers t
+        JOIN telegram_upload_bindings b ON b.transfer_id=t.id AND b.user_id=t.user_id
+        JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.user_id AND s.telegram_account_id=b.account_id
+        WHERE b.user_id={user_id} AND b.session_id={session_id} AND b.dc_id={dc_id}
+        AND s.state='authorized' AND s.kind='personal' AND s.verified_home_dc=b.dc_id
+        AND s.invalid_session_at IS NULL AND s.authentication_required_at IS NULL AND s.dc_migration_required_at IS NULL AND (s.flood_until IS NULL OR s.flood_until<=clock_timestamp())
+        AND t.state IN ('transferring','ready_to_publish','publishing','verifying','needs_review')
+        AND t.lease_owner IS NOT NULL AND t.lease_expires_at<=clock_timestamp()
+        AND t.spool_state='retained' AND t.spool_key IS NOT NULL)"
+    )
+    .scalar::<bool>()
+    .await?
+        == Some(true))
+}

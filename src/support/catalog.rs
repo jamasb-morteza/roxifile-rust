@@ -2,6 +2,8 @@
 //! so cycle checks, visibility checks and writes share one transaction.
 pub mod audit_history;
 mod bulk;
+pub mod copy_workflow;
+pub mod migration;
 mod properties;
 mod purge;
 pub mod reconciliation;

@@ -297,7 +297,7 @@ pub async fn account_page(user: Authenticated<User>, session: Session) -> larave
     } else {
         Vec::new()
     };
-    let telegram_connections = db::query!("SELECT id,kind,state,telegram_account_id,verified_home_dc,owner_token IS NOT NULL AS in_use FROM telegram_sessions WHERE user_id={owner} ORDER BY id DESC LIMIT 50")
+    let telegram_connections = db::query!("SELECT id,kind,CASE WHEN invalid_session_at IS NOT NULL AND state<>'invalidated' THEN 'invalid_session' ELSE state END AS state,telegram_account_id,verified_home_dc,owner_token IS NOT NULL AS in_use FROM telegram_sessions WHERE user_id={owner} ORDER BY id DESC LIMIT 50")
         .select()
         .await?
         .into_iter()

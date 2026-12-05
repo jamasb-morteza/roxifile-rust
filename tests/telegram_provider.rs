@@ -214,8 +214,25 @@ async fn account_scheduler_honors_flood_wait_and_blocks_uncertain_dispatch(app: 
     let lease = durable::acquire(owner, first, "fake-worker", 60).await?;
     durable::schedule_retry(&lease, durable::RetryClass::RateLimited, 60).await?;
     assert!(provider::next_ready(owner, session, 2).await?.is_none());
+    let transport = FakeTransport(provider::read(owner, second).await?.unwrap().scope());
+    assert!(
+        pipeline::tick(
+            &spool,
+            &transport,
+            owner,
+            second,
+            "early-other-transfer",
+            NonZeroU32::new(1).unwrap()
+        )
+        .await
+        .is_err()
+    );
     let key = first.get();
     db::query!("UPDATE upload_transfers SET retry_at=clock_timestamp()-interval '1 second' WHERE id={key}")
+        .update()
+        .await?;
+    assert!(provider::next_ready(owner, session, 2).await?.is_none());
+    db::query!("UPDATE telegram_sessions SET flood_until=clock_timestamp()-interval '1 second' WHERE id={session}")
         .update()
         .await?;
     assert_eq!(provider::next_ready(owner, session, 2).await?.unwrap().transfer, second);
@@ -908,4 +925,54 @@ mod publication_tests {
     async fn destination_flood_wait_does_not_refresh_or_resend(_app: Application) -> laravel::Result<()> {
         verification_refused(Fault::ReadFloodWait, 1, 1).await
     }
+}
+
+#[laravel::test(app = isolated_tus_app)]
+async fn supervisor_discovers_only_routed_ready_unowned_sessions(app: Application) -> laravel::Result<()> {
+    use app::support::telegram::{orchestration, proxy::ProxyRoute, proxy_registry};
+    let user = User::factory().create().await?;
+    let owner = i64::try_from(user.id).unwrap();
+    let session = fixture(&user, ConnectionKind::Personal, 98101).await?;
+    let id = create_bound(&app, &user, session, PART + 4).await?;
+    let spool = app.config().section::<SpoolStorage>().open()?;
+    let ingress = durable::acquire_ingress(owner, id, 60).await?;
+    let route = ProxyRoute::parse("socks5://127.0.0.1:2080")?;
+    let proxy = proxy_registry::create(owner, "Supervisor fixture", &route).await?;
+    assert!(orchestration::candidates(0).await?.is_empty());
+    proxy_registry::assign(owner, session, Some(proxy)).await?;
+    let candidate = orchestration::SessionCandidate {
+        user_id: owner,
+        session_id: session,
+        dc_id: 2,
+    };
+    assert_eq!(orchestration::candidates(0).await?, vec![candidate]);
+    assert!(orchestration::candidates(session).await?.is_empty());
+    assert!(!orchestration::is_ready(candidate, false).await?);
+    spool.append_ingress(&ingress, ByteCount::ZERO, vec![7; PART]).await?;
+    assert!(orchestration::is_ready(candidate, false).await?);
+    let lease = registry::acquire(owner, session).await?;
+    assert!(orchestration::candidates(0).await?.is_empty());
+    registry::release(&lease).await?;
+    assert_eq!(orchestration::candidates(0).await?, vec![candidate]);
+    proxy_registry::configure(owner, proxy, false, false).await?;
+    assert!(orchestration::candidates(0).await?.is_empty());
+    proxy_registry::configure(owner, proxy, true, false).await?;
+    assert_eq!(orchestration::candidates(0).await?, vec![candidate]);
+    let binding = provider::read(owner, id).await?.unwrap();
+    let report = pipeline::tick(
+        &spool,
+        &FakeTransport(binding.scope()),
+        owner,
+        id,
+        "supervisor-test",
+        NonZeroU32::new(1).unwrap(),
+    )
+    .await?;
+    assert_eq!(report.outcome, TickOutcome::Progress);
+    assert!(!orchestration::is_ready(candidate, false).await?);
+    spool
+        .append_ingress(&ingress, ByteCount::new(PART as u64)?, vec![7; 4])
+        .await?;
+    assert!(orchestration::is_ready(candidate, false).await?);
+    Ok(())
 }

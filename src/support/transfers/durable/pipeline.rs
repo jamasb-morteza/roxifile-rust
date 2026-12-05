@@ -23,6 +23,20 @@ pub struct PartUpload {
 pub enum SendError {
     #[error("temporary provider failure")]
     Temporary,
+    #[error("Telegram authentication requires attention")]
+    AuthenticationRequired,
+    #[error("Telegram session is invalid")]
+    InvalidSession,
+    #[error("Telegram DC migration requires review")]
+    DcMigration(Option<i32>),
+    #[error("connection failed before any request bytes were sent")]
+    NetworkBeforeDispatch,
+    #[error("network interrupted after dispatch may have begun")]
+    NetworkUncertain,
+    #[error("SOCKS5 route failed before part dispatch")]
+    ProxyBeforeDispatch,
+    #[error("proxied connection interrupted with uncertain remote outcome")]
+    ProxyUncertain,
     #[error("provider requires a wait")]
     RateLimited(u32),
     #[error("provider rejected the part or requires operator review")]
@@ -35,6 +49,9 @@ pub enum SendError {
 /// The caller is responsible for binding that account to the application user.
 pub trait PartTransport: Sync {
     fn scope(&self) -> &str;
+    fn proxied(&self) -> bool {
+        false
+    }
     fn send(&self, part: PartUpload, bytes: Vec<u8>) -> impl Future<Output = Result<(), SendError>> + Send;
 }
 
@@ -94,12 +111,17 @@ async fn batch(lease: &UploadLease, limit: usize, scope: &str) -> laravel::Resul
 }
 
 async fn release(lease: &UploadLease, pause: bool) -> laravel::Result<()> {
+    release_with_reason(lease, pause, None).await
+}
+
+async fn release_with_reason(lease: &UploadLease, pause: bool, reason: Option<RetryClass>) -> laravel::Result<()> {
     let id = lease.id.0;
     let user = lease.user_id;
     let fence = lease.fence;
     let generation = lease.generation.get() as i64;
     let owner = lease.owner.as_str();
-    let changed=db::query!("UPDATE upload_transfers SET fence=fence+1,lease_owner=NULL,lease_expires_at=NULL,state=CASE WHEN {pause} THEN 'paused' ELSE state END,updated_at=clock_timestamp() WHERE id={id} AND user_id={user} AND generation={generation} AND fence={fence} AND lease_owner={owner} AND lease_expires_at>clock_timestamp() AND state IN ('transferring','ready_to_publish')").update().await?;
+    let reason = reason.map(RetryClass::as_str);
+    let changed=db::query!("UPDATE upload_transfers SET fence=fence+1,lease_owner=NULL,lease_expires_at=NULL,state=CASE WHEN {pause} THEN 'paused' ELSE state END,retry_class=COALESCE({reason},retry_class),updated_at=clock_timestamp() WHERE id={id} AND user_id={user} AND generation={generation} AND fence={fence} AND lease_owner={owner} AND lease_expires_at>clock_timestamp() AND state IN ('transferring','ready_to_publish')").update().await?;
     if changed != 1 {
         return Err(DurableError::NotOwned.into());
     }
@@ -164,6 +186,10 @@ pub async fn tick(
 ) -> laravel::Result<TickReport> {
     let limit = (width.get() as usize).min(MAX_BATCH);
     crate::support::telegram::provider::check_scope(user_id, id, transport.scope()).await?;
+    let binding = crate::support::telegram::provider::read(user_id, id).await?;
+    if let Some(b) = binding {
+        crate::support::telegram::rpc::ensure_ready(user_id, b.session_id).await?;
+    }
     let lease = acquire(user_id, id, owner, LEASE_SECONDS).await?;
     let snapshot = match batch(&lease, limit, transport.scope()).await {
         Ok(snapshot) => snapshot,
@@ -260,13 +286,16 @@ pub async fn tick(
             tracing::info!(target:"roxifile_bench", transfer_id=id.get(), part=part.index.get(), "part RPC started");
             let result = tokio::time::timeout(Duration::from_secs(30), transport.send(part, data))
                 .await
-                .unwrap_or(Err(SendError::Uncertain));
+                .unwrap_or(Err(if transport.proxied() {SendError::ProxyUncertain} else {SendError::NetworkUncertain}));
             tracing::info!(target:"roxifile_bench", transfer_id=id.get(), part=part.index.get(), seconds=started.elapsed().as_secs_f64(), success=result.is_ok(), "part RPC");
             (claim, result, started.elapsed())
         });
     }
     let mut failure = None;
     let mut db_failure = None;
+    let mut auth_failed = false;
+    let mut invalid_session = false;
+    let mut dc_migration = false;
     while let Some((claim, result, latency)) = calls.next().await {
         sample.max_latency = sample.max_latency.max(latency);
         match result {
@@ -278,12 +307,66 @@ pub async fn tick(
                 }
             }
             Err(error) => {
+                if let SendError::DcMigration(target) = error {
+                    dc_migration = true;
+                    if let Some(b) = binding
+                        && let Err(error) = crate::support::telegram::rpc::record_dc_migration(
+                            user_id,
+                            b.session_id,
+                            crate::support::telegram::rpc::DcMigrationRequired { target },
+                        )
+                        .await
+                    {
+                        db_failure = Some(error);
+                    }
+                }
+                if error == SendError::InvalidSession {
+                    invalid_session = true;
+                    if let Some(b) = binding
+                        && let Err(error) =
+                            crate::support::telegram::rpc::record_invalid_session(user_id, b.session_id).await
+                    {
+                        db_failure = Some(error);
+                    }
+                }
+                if error == SendError::AuthenticationRequired {
+                    auth_failed = true;
+                    if let Some(b) = binding
+                        && let Err(error) =
+                            crate::support::telegram::rpc::record_authentication(user_id, b.session_id).await
+                    {
+                        db_failure = Some(error);
+                    }
+                }
+                if let (Some(b), SendError::RateLimited(seconds)) = (binding, error)
+                    && let Err(error) = crate::support::telegram::flood::record(user_id, b.session_id, seconds).await
+                {
+                    db_failure = Some(error);
+                }
                 // A definite rejection or uncertain remote result takes precedence over retry.
                 failure = Some(match (failure, error) {
-                    (Some(SendError::Uncertain | SendError::Rejected), _) => failure.unwrap(),
-                    (_, SendError::Uncertain | SendError::Rejected) => error,
+                    (
+                        Some(
+                            SendError::Uncertain
+                            | SendError::NetworkUncertain
+                            | SendError::ProxyUncertain
+                            | SendError::Rejected,
+                        ),
+                        _,
+                    ) => failure.unwrap(),
+                    (
+                        _,
+                        SendError::Uncertain
+                        | SendError::NetworkUncertain
+                        | SendError::ProxyUncertain
+                        | SendError::Rejected,
+                    ) => error,
                     (Some(SendError::RateLimited(a)), SendError::RateLimited(b)) => SendError::RateLimited(a.max(b)),
                     (Some(SendError::RateLimited(a)), _) => SendError::RateLimited(a),
+                    (_, SendError::RateLimited(b)) => SendError::RateLimited(b),
+                    (Some(SendError::ProxyBeforeDispatch), _) => SendError::ProxyBeforeDispatch,
+                    (_, SendError::ProxyBeforeDispatch) => SendError::ProxyBeforeDispatch,
+                    (Some(SendError::NetworkBeforeDispatch), _) => SendError::NetworkBeforeDispatch,
                     (_, other) => other,
                 });
             }
@@ -294,7 +377,27 @@ pub async fn tick(
     }
     let progress = read_progress(user_id, id).await?;
     let outcome = match failure {
-        Some(SendError::Temporary | SendError::RateLimited(_)) => {
+        _ if invalid_session => {
+            release_with_reason(&lease, true, Some(RetryClass::InvalidSession)).await?;
+            TickOutcome::ReviewRequired
+        }
+        Some(SendError::InvalidSession) => unreachable!("invalid session recorded while draining"),
+        _ if auth_failed => {
+            release_with_reason(&lease, true, Some(RetryClass::Authentication)).await?;
+            TickOutcome::ReviewRequired
+        }
+        Some(SendError::AuthenticationRequired) => unreachable!("authentication recorded while draining"),
+        _ if dc_migration => {
+            release_with_reason(&lease, true, Some(RetryClass::DcMigration)).await?;
+            TickOutcome::ReviewRequired
+        }
+        Some(SendError::DcMigration(_)) => unreachable!("migration recorded while draining"),
+        Some(
+            SendError::Temporary
+            | SendError::NetworkBeforeDispatch
+            | SendError::ProxyBeforeDispatch
+            | SendError::RateLimited(_),
+        ) => {
             let key = id.0;
             let retries = db::query!("SELECT retry_count FROM upload_transfers WHERE id={key} AND user_id={user_id}")
                 .scalar::<i32>()
@@ -305,17 +408,41 @@ pub async fn tick(
                 _ => 5,
             };
             if retries >= 5 || delay > 86400 {
-                release(&lease, true).await?;
+                match failure {
+                    Some(SendError::ProxyBeforeDispatch) => {
+                        release_with_reason(&lease, true, Some(RetryClass::Proxy)).await?
+                    }
+                    Some(SendError::RateLimited(_)) => {
+                        release_with_reason(&lease, true, Some(RetryClass::RateLimited)).await?
+                    }
+                    Some(SendError::Temporary) => {
+                        release_with_reason(&lease, true, Some(RetryClass::TemporaryProvider)).await?
+                    }
+                    _ => release(&lease, true).await?,
+                }
                 TickOutcome::ReviewRequired
             } else {
                 let class = if matches!(failure, Some(SendError::RateLimited(_))) {
                     RetryClass::RateLimited
+                } else if matches!(failure, Some(SendError::ProxyBeforeDispatch)) {
+                    RetryClass::Proxy
+                } else if matches!(failure, Some(SendError::NetworkBeforeDispatch)) {
+                    RetryClass::Network
                 } else {
                     RetryClass::TemporaryProvider
                 };
                 schedule_retry(&lease, class, delay as i32).await?;
                 TickOutcome::RetryScheduled
             }
+        }
+        Some(SendError::NetworkUncertain) => {
+            // A socket error or timeout does not establish that the part was not accepted.
+            release_with_reason(&lease, true, Some(RetryClass::Network)).await?;
+            TickOutcome::ReviewRequired
+        }
+        Some(SendError::ProxyUncertain) => {
+            release_with_reason(&lease, true, Some(RetryClass::Proxy)).await?;
+            TickOutcome::ReviewRequired
         }
         Some(SendError::Rejected | SendError::Uncertain) => {
             // Dropping a future does not prove that the MTProto request stopped.
@@ -344,23 +471,30 @@ pub async fn tick(
 pub mod telegram {
     use super::*;
     use grammers_client::{Client, InvocationError, tl};
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     /// A fixed, explicitly authorized account and DC. No session credentials in the ledger.
     pub struct TelegramParts<'a> {
         client: &'a Client,
+        ownership_failed: &'a AtomicBool,
         scope: String,
         dc: i32,
+        proxied: bool,
     }
 
     impl<'a> TelegramParts<'a> {
         pub(crate) fn from_verified(
             client: &'a Client,
+            ownership_failed: &'a AtomicBool,
             binding: crate::support::telegram::provider::UploadBinding,
+            proxied: bool,
         ) -> Self {
             Self {
                 client,
+                ownership_failed,
                 scope: binding.scope(),
                 dc: binding.dc_id,
+                proxied,
             }
         }
     }
@@ -381,10 +515,16 @@ pub mod telegram {
     }
 
     impl PartTransport for TelegramParts<'_> {
+        fn proxied(&self) -> bool {
+            self.proxied
+        }
         fn scope(&self) -> &str {
             &self.scope
         }
         async fn send(&self, part: PartUpload, bytes: Vec<u8>) -> Result<(), SendError> {
+            if self.ownership_failed.load(Ordering::Acquire) {
+                return Err(SendError::Uncertain);
+            }
             if !valid_part(part, bytes.len()) {
                 return Err(SendError::Rejected);
             }
@@ -417,13 +557,35 @@ pub mod telegram {
             match result {
                 Ok(true) => Ok(()),
                 Ok(false) => Err(SendError::Rejected),
-                Err(InvocationError::Rpc(error))
-                    if matches!(error.name.as_str(), "FLOOD_WAIT" | "FLOOD_PREMIUM_WAIT") =>
-                {
-                    Err(SendError::RateLimited(error.value.unwrap_or(86401)))
+                Err(InvocationError::Rpc(error)) if crate::support::telegram::rpc::flood_seconds(&error).is_some() => {
+                    Err(SendError::RateLimited(
+                        crate::support::telegram::rpc::flood_seconds(&error).unwrap(),
+                    ))
                 }
-                Err(InvocationError::Rpc(error)) if error.code >= 500 => Err(SendError::Temporary),
+                Err(InvocationError::Rpc(error)) if crate::support::telegram::rpc::is_temporary(&error) => {
+                    Err(SendError::Temporary)
+                }
+                Err(InvocationError::Rpc(error)) if crate::support::telegram::rpc::is_authentication(&error) => {
+                    Err(SendError::AuthenticationRequired)
+                }
+                Err(InvocationError::Rpc(error)) if crate::support::telegram::rpc::is_invalid_session(&error) => {
+                    Err(SendError::InvalidSession)
+                }
+                Err(InvocationError::Rpc(error)) if crate::support::telegram::rpc::dc_migration(&error).is_some() => {
+                    Err(SendError::DcMigration(
+                        crate::support::telegram::rpc::dc_migration(&error).unwrap().target,
+                    ))
+                }
                 Err(InvocationError::Rpc(_)) => Err(SendError::Rejected),
+                // Grammers exposes I/O errors from both connection setup and
+                // the response path; the error alone is not proof of no send.
+                Err(error) if self.proxied && crate::support::telegram::proxy::before_dispatch(&error) => {
+                    Err(SendError::ProxyBeforeDispatch)
+                }
+                Err(InvocationError::Io(_) | InvocationError::Dropped(_)) if self.proxied => {
+                    Err(SendError::ProxyUncertain)
+                }
+                Err(InvocationError::Io(_)) => Err(SendError::NetworkUncertain),
                 Err(_) => Err(SendError::Uncertain),
             }
         }

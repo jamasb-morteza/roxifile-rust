@@ -94,7 +94,7 @@ async fn before_dispatch(b: UploadBinding, c: &Claim) -> laravel::Result<()> {
         AND EXISTS(SELECT 1 FROM upload_transfers t JOIN telegram_upload_bindings b ON b.transfer_id=t.id AND b.user_id=t.user_id
             JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.user_id AND s.telegram_account_id=b.account_id
             WHERE t.id=r.object_id AND t.user_id=r.user_id AND t.state='completed' AND t.telegram_message_id={message} AND t.file_identifier={locator}
-            AND s.state='authorized' AND s.kind='personal' AND s.verified_home_dc=b.dc_id)").update().await?;
+            AND s.state='authorized' AND s.invalid_session_at IS NULL AND s.kind='personal' AND s.verified_home_dc=b.dc_id)").update().await?;
     if changed != 1 {
         return Err(ProviderError::Unavailable.into());
     }
@@ -143,23 +143,34 @@ pub async fn settle(
     mode: Mode,
 ) -> laravel::Result<()> {
     checked_binding(b, transport.scope()).await?;
+    super::rpc::ensure_ready(b.user_id, b.session_id).await?;
     let _guard = spool.deletion_guard(b.user_id, b.transfer.get()).await?;
     let c = claim(b, mode).await?;
     let result = async {
         let message = c.evidence.locator.message_id;
         if mode == Mode::Dispatch {
-            let doc = tokio::time::timeout(DEADLINE, transport.inspect(message)).await??;
+            let doc = super::rpc::call(b, async {
+                tokio::time::timeout(DEADLINE, transport.inspect(message)).await?
+            })
+            .await?;
             if !matches_document(&doc, b, &c.evidence) {
                 return Err(ProviderError::ScopeMismatch.into());
             }
             checked_binding(b, transport.scope()).await?;
             // Persist irreversible intent before sending the only destructive RPC.
             before_dispatch(b, &c).await?;
-            tokio::time::timeout(DEADLINE, transport.delete_message(message)).await??;
+            super::rpc::call(b, async {
+                tokio::time::timeout(DEADLINE, transport.delete_message(message)).await?
+            })
+            .await?;
             acknowledge(b, &c).await?;
         }
         checked_binding(b, transport.scope()).await?;
-        if !tokio::time::timeout(DEADLINE, transport.absent(message)).await?? {
+        if !super::rpc::call(b, async {
+            tokio::time::timeout(DEADLINE, transport.absent(message)).await?
+        })
+        .await?
+        {
             return Err(ProviderError::Unavailable.into());
         }
         checked_binding(b, transport.scope()).await?;

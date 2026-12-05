@@ -44,7 +44,7 @@ pub async fn bind(user_id: i64, transfer: UploadId, session_id: i64) -> laravel:
         if size<=0 || !(1024..=524288).contains(&part) || part%1024!=0 || 524288%part!=0 || !(1..=4000).contains(&count) {
             return Err(ProviderError::Unsupported.into());
         }
-        let session=db::query!("SELECT telegram_account_id,verified_home_dc FROM telegram_sessions WHERE id={session_id} AND user_id={user_id} AND kind='personal' AND state='authorized' AND verified_home_dc IS NOT NULL FOR SHARE").select_one().await?.ok_or(ProviderError::Unavailable)?;
+        let session=db::query!("SELECT telegram_account_id,verified_home_dc FROM telegram_sessions WHERE id={session_id} AND user_id={user_id} AND kind='personal' AND state='authorized' AND invalid_session_at IS NULL AND authentication_required_at IS NULL AND dc_migration_required_at IS NULL AND verified_home_dc IS NOT NULL FOR SHARE").select_one().await?.ok_or(ProviderError::Unavailable)?;
         let account_id:i64=session.try_get("telegram_account_id")?;
         let dc_id:i32=session.try_get("verified_home_dc")?;
         db::query!("INSERT INTO telegram_upload_bindings (transfer_id,user_id,session_id,account_id,dc_id) VALUES ({id},{user_id},{session_id},{account_id},{dc_id}) ON CONFLICT (transfer_id) DO NOTHING").insert().await?;
@@ -90,9 +90,10 @@ pub(crate) async fn check_scope(user_id: i64, transfer: UploadId, scope: &str) -
         return Err(ProviderError::ScopeMismatch.into());
     }
     let session_id = binding.session_id;
+    super::rpc::ensure_valid_session(user_id, session_id).await?;
     let account_id = binding.account_id;
     let dc_id = binding.dc_id;
-    let valid=db::query!("SELECT EXISTS(SELECT 1 FROM telegram_sessions WHERE id={session_id} AND user_id={user_id} AND telegram_account_id={account_id} AND verified_home_dc={dc_id} AND kind='personal' AND state='authorized')").scalar::<bool>().await?;
+    let valid=db::query!("SELECT EXISTS(SELECT 1 FROM telegram_sessions WHERE id={session_id} AND user_id={user_id} AND telegram_account_id={account_id} AND verified_home_dc={dc_id} AND kind='personal' AND state='authorized' AND invalid_session_at IS NULL)").scalar::<bool>().await?;
     if valid != Some(true) {
         return Err(ProviderError::Unavailable.into());
     }
@@ -149,6 +150,7 @@ async fn next_work(
         JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.user_id AND s.telegram_account_id=b.account_id
         WHERE b.user_id={user_id} AND b.session_id={session_id} AND b.dc_id={dc_id}
         AND s.state='authorized' AND s.kind='personal' AND s.verified_home_dc=b.dc_id
+        AND s.invalid_session_at IS NULL AND s.authentication_required_at IS NULL AND s.dc_migration_required_at IS NULL AND (s.flood_until IS NULL OR s.flood_until<=clock_timestamp())
         AND t.tus_enabled AND t.tus_terminated_at IS NULL AND (t.ingress_bytes=t.total_bytes OR t.tus_expires_at>clock_timestamp())
         AND t.spool_state='retained' AND t.spool_key IS NOT NULL AND t.lease_owner IS NULL
         AND (({publication} AND t.state='ready_to_publish' AND t.publication_key IS NULL)
@@ -187,7 +189,7 @@ pub async fn recover_expired_work(
         JOIN telegram_upload_bindings b ON b.transfer_id=t.id AND b.user_id=t.user_id
         JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.user_id AND s.telegram_account_id=b.account_id
         WHERE b.user_id={user_id} AND b.session_id={session_id} AND b.dc_id={dc_id}
-        AND s.state='authorized' AND s.kind='personal' AND s.verified_home_dc=b.dc_id
+        AND s.state='authorized' AND s.invalid_session_at IS NULL AND s.kind='personal' AND s.verified_home_dc=b.dc_id
         AND t.state IN ('transferring','ready_to_publish','publishing','verifying','needs_review')
         AND t.lease_owner IS NOT NULL AND t.lease_expires_at<=clock_timestamp()
         AND t.spool_state='retained' AND t.spool_key IS NOT NULL
@@ -214,6 +216,7 @@ pub async fn next_download(user_id: i64, session_id: i64, dc_id: i32) -> laravel
         JOIN upload_transfers t ON t.id=b.transfer_id AND t.user_id=b.user_id
         WHERE b.user_id={user_id} AND b.session_id={session_id} AND b.dc_id={dc_id}
         AND s.state='authorized' AND s.kind='personal' AND s.verified_home_dc=b.dc_id
+        AND s.invalid_session_at IS NULL AND s.authentication_required_at IS NULL AND s.dc_migration_required_at IS NULL AND (s.flood_until IS NULL OR s.flood_until<=clock_timestamp())
         AND t.state='completed' AND t.spool_state='cleaned'
         AND NOT c.removal_requested AND NOT EXISTS(SELECT 1 FROM storage_object_deletion_requests r WHERE r.object_id=c.object_id AND r.user_id=c.user_id) AND (c.state='queued' OR (c.state='retry_waiting' AND c.retry_at<=clock_timestamp()))
         AND NOT EXISTS(SELECT 1 FROM telegram_upload_bindings r JOIN upload_transfers x ON x.id=r.transfer_id WHERE r.session_id=b.session_id AND ((x.state='retry_waiting' AND x.retry_class='rate_limited' AND x.retry_at>clock_timestamp()) OR (x.state='paused' AND x.provider_upload_id IS NOT NULL) OR x.state IN ('publishing','verifying','needs_review') OR (x.state IN ('transferring','ready_to_publish') AND x.lease_owner IS NOT NULL AND x.lease_expires_at<=clock_timestamp())))

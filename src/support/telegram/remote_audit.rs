@@ -3,7 +3,7 @@
 use super::{
     deletion::DeletionTransport,
     provider::{self, ProviderError, UploadBinding},
-    publication::{MessageLocator, RemoteReadError, check_document},
+    publication::{MessageLocator, ReferenceRefresh, RemoteReadError, check_document, reference_failure},
 };
 use crate::support::transfers::{FileSize, Sha256Digest};
 use laravel::db;
@@ -24,6 +24,10 @@ pub enum Outcome {
     ContentMismatch,
     SizeLimit,
     Unavailable,
+    AuthenticationRequired,
+    InvalidSession,
+    InvalidFileReference,
+    DcMigrationRequired,
     RateLimited(u32),
     TimedOut,
     LocalEvidenceChanged,
@@ -49,7 +53,7 @@ pub(crate) async fn evidence(b: UploadBinding) -> laravel::Result<Option<Evidenc
         JOIN telegram_upload_bindings b ON b.transfer_id=t.id AND b.user_id=t.user_id
         JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.user_id
         WHERE o.id={id} AND o.user_id={owner} AND b.session_id={session} AND b.account_id={account} AND b.dc_id={dc}
-        AND s.state='authorized' AND s.kind='personal' AND s.telegram_account_id=b.account_id AND s.verified_home_dc=b.dc_id
+        AND s.state='authorized' AND s.invalid_session_at IS NULL AND s.kind='personal' AND s.telegram_account_id=b.account_id AND s.verified_home_dc=b.dc_id
         AND t.state='completed' AND t.destination_key={destination} AND t.telegram_message_id>0
         AND t.total_bytes=o.size_bytes AND t.ingress_bytes=o.size_bytes AND t.confirmed_bytes=o.size_bytes
         AND t.verified_bytes=o.size_bytes AND t.verified_digest=o.sha256 AND t.source_digest=o.sha256
@@ -104,12 +108,19 @@ pub(crate) async fn evidence(b: UploadBinding) -> laravel::Result<Option<Evidenc
     }))
 }
 
+async fn registry_invalid(b: UploadBinding) -> laravel::Result<bool> {
+    Ok(super::registry::info(b.user_id, b.session_id).await?.invalid_session)
+}
+
 /// An exclusively restored runtime supplies the live transport. The absence
 /// operation is reused from deletion settlement, but no destructive method is
 /// ever invoked here. A full audit reads at most 64 MiB, one chunk at a time.
 pub async fn audit(transport: &impl DeletionTransport, b: UploadBinding, full: bool) -> laravel::Result<Outcome> {
     if transport.scope() != b.scope() || provider::read(b.user_id, b.transfer).await? != Some(b) {
         return Err(ProviderError::ScopeMismatch.into());
+    }
+    if registry_invalid(b).await? {
+        return Ok(Outcome::InvalidSession);
     }
     let expected = evidence(b).await?.ok_or(ProviderError::Unavailable)?;
     if full && expected.size.get() > MAX_HASH {
@@ -120,6 +131,12 @@ pub async fn audit(transport: &impl DeletionTransport, b: UploadBinding, full: b
         Ok(Ok(outcome)) => outcome,
         Ok(Err(error)) => match error.downcast_ref::<RemoteReadError>() {
             Some(RemoteReadError::RateLimited(seconds)) => Outcome::RateLimited(*seconds),
+            None if error.downcast_ref::<super::rpc::DcMigrationRequired>().is_some() => Outcome::DcMigrationRequired,
+            None if reference_failure(&error) => Outcome::InvalidFileReference,
+            None if error.downcast_ref::<super::rpc::InvalidSession>().is_some() => Outcome::InvalidSession,
+            None if error.downcast_ref::<super::rpc::AuthenticationRequired>().is_some() => {
+                Outcome::AuthenticationRequired
+            }
             None if error.downcast_ref::<tokio::time::error::Elapsed>().is_some() => Outcome::TimedOut,
             None => Outcome::Unavailable,
         },
@@ -127,6 +144,9 @@ pub async fn audit(transport: &impl DeletionTransport, b: UploadBinding, full: b
     };
     // A concurrent purge, registry invalidation or receipt change makes the
     // observation stale. Do not retain a misleading positive/absence result.
+    if outcome == Outcome::InvalidSession {
+        return Ok(outcome);
+    }
     if evidence(b).await?.as_ref() != Some(&expected) {
         return Ok(Outcome::LocalEvidenceChanged);
     }
@@ -142,20 +162,39 @@ async fn inspect(
     let message = e.locator.message_id;
     // Explicit, exact provider absence response only. No absence inference
     // from failed inspect, missing bytes, timeout, auth or FloodWait.
-    if tokio::time::timeout(RPC_TIMEOUT, transport.absent(message)).await?? {
+    if super::rpc::call(b, async {
+        tokio::time::timeout(RPC_TIMEOUT, transport.absent(message)).await?
+    })
+    .await?
+    {
         return Ok(Outcome::ExplicitlyAbsent);
     }
-    let remote = tokio::time::timeout(RPC_TIMEOUT, transport.inspect(message)).await??;
+    let mut remote = super::rpc::call(b, async {
+        tokio::time::timeout(RPC_TIMEOUT, transport.inspect(message)).await?
+    })
+    .await?;
     if check_document(&remote, b, message, e.size, e.random_id, Some(e.locator)).is_err() {
         return Ok(Outcome::MetadataMismatch);
     }
     if !full {
         return Ok(Outcome::MetadataMatches);
     }
+    let mut refresh = ReferenceRefresh::new(b, &remote, e.random_id);
     let mut hash = Sha256::new();
     let mut offset = 0;
     while offset < e.size.get() {
-        let bytes = tokio::time::timeout(RPC_TIMEOUT, transport.read_chunk(&remote.location, offset as i64)).await??;
+        let reply = super::rpc::call(b, async {
+            tokio::time::timeout(RPC_TIMEOUT, transport.read_chunk(&remote.location, offset as i64)).await?
+        })
+        .await;
+        let bytes = refresh
+            .retry_expired(transport, &mut remote, offset as i64, reply, || async {
+                if evidence(b).await?.as_ref() != Some(e) {
+                    return Err(ProviderError::Unavailable.into());
+                }
+                Ok(())
+            })
+            .await?;
         if bytes.len() as u64 != (e.size.get() - offset).min(CHUNK) {
             return Ok(Outcome::ContentMismatch);
         }
@@ -165,7 +204,10 @@ async fn inspect(
     if Sha256Digest::from_bytes(hash.finalize().into()) != e.digest {
         return Ok(Outcome::ContentMismatch);
     }
-    let last = tokio::time::timeout(RPC_TIMEOUT, transport.inspect(message)).await??;
+    let last = super::rpc::call(b, async {
+        tokio::time::timeout(RPC_TIMEOUT, transport.inspect(message)).await?
+    })
+    .await?;
     if check_document(&last, b, message, e.size, e.random_id, Some(e.locator)).is_err() {
         return Ok(Outcome::MetadataMismatch);
     }

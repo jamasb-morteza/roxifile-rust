@@ -79,3 +79,76 @@ async fn acknowledge_audit(
     console.line("Acknowledged for manual review; no storage change performed.");
     Ok(())
 }
+
+/// Queue one same-owner logical file copy with a caller-supplied stable UUID.
+#[command("catalog:copy-workflow")]
+async fn copy_workflow(
+    user_id: u64,
+    source_file_id: i64,
+    request_id: String,
+    #[arg(long)] directory: Option<i64>,
+    #[arg(long)] name: Option<String>,
+    #[arg(long)] confirm: bool,
+    console: &mut Console,
+) -> laravel::Result<()> {
+    use crate::{support::catalog, workflows::CopyCatalogFile};
+    if !confirm || user_id == 0 {
+        return Err(laravel::abort_with(
+            422,
+            "Explicit copy confirmation and owner required.",
+        ));
+    }
+    catalog::copy_workflow::validate_request(&request_id, source_file_id, directory, name.as_deref())?;
+    crate::models::User::find_or_fail(user_id).await?;
+    let run = CopyCatalogFile {
+        user_id,
+        request_id,
+        source_file_id,
+        target_directory_id: directory,
+        target_name: name,
+    }
+    .start()
+    .await?;
+    console.success(format!("Catalog copy workflow submitted: {run}"));
+    Ok(())
+}
+
+/// Switch one file to a separately verified same-owner Telegram destination.
+/// Old storage remains referenced by immutable version history.
+#[command("catalog:storage-cutover")]
+async fn storage_cutover(
+    user_id: u64,
+    file_id: i64,
+    source_version: i32,
+    destination_file_id: i64,
+    destination_version: i32,
+    request_id: String,
+    #[arg(long)] confirm: bool,
+    console: &mut Console,
+) -> laravel::Result<()> {
+    if !confirm
+        || user_id == 0
+        || file_id == destination_file_id
+        || !(1..=99).contains(&source_version)
+        || !(1..=100).contains(&destination_version)
+    {
+        return Err(laravel::abort_with(
+            422,
+            "Explicit confirmation and valid cutover versions required.",
+        ));
+    }
+    crate::support::catalog::copy_workflow::validate_request(&request_id, file_id, Some(destination_file_id), None)?;
+    crate::models::User::find_or_fail(user_id).await?;
+    let run = crate::workflows::VerifiedStorageCutover {
+        user_id,
+        request_id,
+        file_id,
+        source_version,
+        destination_file_id,
+        destination_version,
+    }
+    .start()
+    .await?;
+    console.success(format!("Verified storage cutover workflow submitted: {run}"));
+    Ok(())
+}

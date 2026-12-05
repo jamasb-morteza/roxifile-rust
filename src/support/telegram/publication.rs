@@ -1,5 +1,8 @@
 //! Saved Messages publication and independent bounded destination verification.
-use super::provider::{self, ProviderError, UploadBinding};
+use super::{
+    provider::{self, ProviderError, UploadBinding},
+    rpc::TemporaryRpcFailure,
+};
 use crate::support::transfers::{
     FileSize, Sha256Digest,
     durable::{
@@ -14,6 +17,9 @@ use std::{future::Future, time::Duration};
 const CHUNK: usize = 512 * 1024;
 const DEADLINE: Duration = Duration::from_secs(30);
 const MAX_REFERENCE_REFRESHES: u8 = 2;
+// Bound retries across the entire read-only verification, not per chunk.
+const MAX_TEMPORARY_READ_RETRIES: u8 = 2;
+const TEMPORARY_READ_DELAY: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MessageLocator {
@@ -52,6 +58,15 @@ pub enum RemoteReadError {
 #[derive(Debug, thiserror::Error)]
 #[error("Telegram file reference expired")]
 pub struct FileReferenceExpired;
+
+/// A non-refreshable reference/file identifier rejection.
+#[derive(Debug, thiserror::Error)]
+#[error("Telegram file reference or identifier is invalid")]
+pub struct InvalidFileReference;
+
+pub(crate) fn reference_failure(error: &laravel::Error) -> bool {
+    error.downcast_ref::<FileReferenceExpired>().is_some() || error.downcast_ref::<InvalidFileReference>().is_some()
+}
 
 pub struct RemoteDocument<L> {
     pub locator: MessageLocator,
@@ -107,6 +122,7 @@ pub async fn publish_and_verify(
         return Err(ProviderError::ScopeMismatch.into());
     }
     provider::check_scope(binding.user_id, binding.transfer, transport.scope()).await?;
+    super::rpc::ensure_ready(binding.user_id, binding.session_id).await?;
     let id = binding.transfer.get();
     let source_started = std::time::Instant::now();
     let lease = durable::acquire_new_publication(binding.user_id, binding.transfer).await?;
@@ -134,7 +150,7 @@ pub async fn publish_and_verify(
 
     let result = async {
         let started = std::time::Instant::now();
-        let message_id = tokio::time::timeout(DEADLINE, transport.publish(&req)).await??;
+        let message_id = super::rpc::call(binding,async {tokio::time::timeout(DEADLINE, transport.publish(&req)).await?}).await?;
         tracing::info!(target:"roxifile_bench", transfer_id=id, seconds=started.elapsed().as_secs_f64(), "publication RPC");
         if message_id <= 0 {
             return Err(ProviderError::Unavailable.into());
@@ -166,6 +182,7 @@ pub async fn verify_existing(
         return Err(ProviderError::ScopeMismatch.into());
     }
     provider::check_scope(binding.user_id, binding.transfer, transport.scope()).await?;
+    super::rpc::ensure_ready(binding.user_id, binding.session_id).await?;
     let snapshot = durable::read_finalization(binding.user_id, binding.transfer).await?;
     if !matches!(snapshot.state.as_str(), "publishing" | "verifying" | "needs_review")
         || snapshot.destination_key.as_deref() != Some(binding.destination_key().as_str())
@@ -217,6 +234,98 @@ pub(crate) fn check_document<L>(
     Ok(())
 }
 
+/// A read-only refresh budget for one operation, anchored to its already
+/// validated document identity. Never accepts a replacement message/document.
+pub(crate) struct ReferenceRefresh {
+    binding: UploadBinding,
+    locator: MessageLocator,
+    size: FileSize,
+    random_id: i64,
+    remaining: u8,
+}
+
+impl ReferenceRefresh {
+    pub(crate) fn new<L>(binding: UploadBinding, remote: &RemoteDocument<L>, random_id: i64) -> Self {
+        Self {
+            binding,
+            locator: remote.locator,
+            size: remote.size,
+            random_id,
+            remaining: MAX_REFERENCE_REFRESHES,
+        }
+    }
+
+    /// The caller supplies its original read result so successful offsets in
+    /// a drained parallel batch need not be requested a second time.
+    pub(crate) async fn retry_expired<T, F>(
+        &mut self,
+        transport: &T,
+        remote: &mut RemoteDocument<T::Location>,
+        offset: i64,
+        mut result: laravel::Result<Vec<u8>>,
+        mut before_rpc: impl FnMut() -> F,
+    ) -> laravel::Result<Vec<u8>>
+    where
+        T: PublicationTransport,
+        F: Future<Output = laravel::Result<()>>,
+    {
+        while self.remaining > 0
+            && result
+                .as_ref()
+                .err()
+                .is_some_and(|e| e.downcast_ref::<FileReferenceExpired>().is_some())
+        {
+            self.remaining -= 1;
+            before_rpc().await?;
+            provider::check_scope(self.binding.user_id, self.binding.transfer, transport.scope()).await?;
+            let refreshed = super::rpc::call(self.binding, async {
+                tokio::time::timeout(DEADLINE, transport.inspect(self.locator.message_id)).await?
+            })
+            .await?;
+            check_document(
+                &refreshed,
+                self.binding,
+                self.locator.message_id,
+                self.size,
+                self.random_id,
+                Some(self.locator),
+            )?;
+            *remote = refreshed;
+            before_rpc().await?;
+            provider::check_scope(self.binding.user_id, self.binding.transfer, transport.scope()).await?;
+            result = super::rpc::call(self.binding, async {
+                tokio::time::timeout(DEADLINE, transport.read_chunk(&remote.location, offset)).await?
+            })
+            .await;
+        }
+        result
+    }
+}
+
+/// Only used for metadata and byte reads of an already known message. Never
+/// call with SendMedia. Retain the same fence, locator and hash cursor.
+async fn verification_read<T, F: Future<Output = laravel::Result<T>>>(
+    lease: &durable::UploadLease,
+    binding: UploadBinding,
+    scope: &str,
+    retries: &mut u8,
+    mut read: impl FnMut() -> F,
+) -> laravel::Result<T> {
+    loop {
+        match super::rpc::call(binding, async { tokio::time::timeout(DEADLINE, read()).await? }).await {
+            Err(error)
+                if error.downcast_ref::<TemporaryRpcFailure>().is_some() && *retries < MAX_TEMPORARY_READ_RETRIES =>
+            {
+                *retries += 1;
+                tokio::time::sleep(TEMPORARY_READ_DELAY).await;
+                provider::check_scope(binding.user_id, binding.transfer, scope).await?;
+                durable::renew(lease, 300).await?;
+            }
+            result => return result,
+        }
+    }
+}
+
 async fn verify_message(
     transport: &impl PublicationTransport,
     binding: UploadBinding,
@@ -233,7 +342,11 @@ async fn verify_message(
         .ok_or(ProviderError::ScopeMismatch)?;
     let dest = binding.destination_key();
     durable::renew(lease, 300).await?;
-    let mut remote = tokio::time::timeout(DEADLINE, transport.inspect(message_id)).await??;
+    let mut retries = 0;
+    let mut remote = verification_read(lease, binding, transport.scope(), &mut retries, || {
+        transport.inspect(message_id)
+    })
+    .await?;
     check_document(&remote, binding, message_id, size, random_id, None)?;
     let locator = remote.locator;
     let file = remote.locator.key();
@@ -246,7 +359,11 @@ async fn verify_message(
     let mut refreshes = 0;
     while offset < size.get() {
         durable::renew(lease, 300).await?;
-        let bytes = match tokio::time::timeout(DEADLINE, transport.read_chunk(&remote.location, offset as i64)).await? {
+        let bytes = match verification_read(lease, binding, transport.scope(), &mut retries, || {
+            transport.read_chunk(&remote.location, offset as i64)
+        })
+        .await
+        {
             Ok(bytes) => bytes,
             Err(error)
                 if error.downcast_ref::<FileReferenceExpired>().is_some() && refreshes < MAX_REFERENCE_REFRESHES =>
@@ -256,7 +373,10 @@ async fn verify_message(
                 // digest and offset; never mix bytes from different documents.
                 provider::check_scope(binding.user_id, binding.transfer, transport.scope()).await?;
                 durable::renew(lease, 300).await?;
-                let refreshed = tokio::time::timeout(DEADLINE, transport.inspect(message_id)).await??;
+                let refreshed = verification_read(lease, binding, transport.scope(), &mut retries, || {
+                    transport.inspect(message_id)
+                })
+                .await?;
                 check_document(&refreshed, binding, message_id, size, random_id, Some(locator))?;
                 remote = refreshed;
                 continue;
@@ -282,7 +402,10 @@ async fn verify_message(
     // Check that the message still resolves to the same document after the
     // checksum scan. This cannot guarantee future remote availability.
     durable::renew(lease, 300).await?;
-    let final_document = tokio::time::timeout(DEADLINE, transport.inspect(message_id)).await??;
+    let final_document = verification_read(lease, binding, transport.scope(), &mut retries, || {
+        transport.inspect(message_id)
+    })
+    .await?;
     check_document(&final_document, binding, message_id, size, random_id, Some(locator))?;
     durable::commit_verification_with_content(
         lease,
@@ -303,29 +426,56 @@ async fn verify_message(
 pub(crate) mod telegram {
     use super::*;
     use grammers_client::{Client, InvocationError, tl};
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     fn read_error(error: InvocationError) -> laravel::Error {
         match error {
             InvocationError::Rpc(error) if error.name == "FILE_REFERENCE_EXPIRED" => FileReferenceExpired.into(),
-            InvocationError::Rpc(error) if matches!(error.name.as_str(), "FLOOD_WAIT" | "FLOOD_PREMIUM_WAIT") => {
-                RemoteReadError::RateLimited(error.value.unwrap_or(86401).max(1)).into()
+            InvocationError::Rpc(error)
+                if matches!(
+                    error.name.as_str(),
+                    "FILE_REFERENCE_INVALID" | "FILE_REFERENCE_EMPTY" | "FILE_ID_INVALID"
+                ) =>
+            {
+                InvalidFileReference.into()
             }
+            InvocationError::Rpc(error) if super::super::rpc::flood_seconds(&error).is_some() => {
+                RemoteReadError::RateLimited(super::super::rpc::flood_seconds(&error).unwrap()).into()
+            }
+            InvocationError::Rpc(error) if super::super::rpc::is_invalid_session(&error) => {
+                super::super::rpc::InvalidSession.into()
+            }
+            InvocationError::Rpc(error) if super::super::rpc::is_authentication(&error) => {
+                super::super::rpc::AuthenticationRequired.into()
+            }
+            InvocationError::Rpc(error) if super::super::rpc::dc_migration(&error).is_some() => {
+                super::super::rpc::dc_migration(&error).unwrap().into()
+            }
+            InvocationError::Rpc(error) if super::super::rpc::is_temporary(&error) => TemporaryRpcFailure.into(),
             _ => ProviderError::Unavailable.into(),
         }
     }
 
     pub struct TelegramPublication<'a> {
         client: &'a Client,
+        ownership_failed: &'a AtomicBool,
         binding: UploadBinding,
         scope: String,
     }
     impl<'a> TelegramPublication<'a> {
-        pub(crate) fn new(client: &'a Client, binding: UploadBinding) -> Self {
+        pub(crate) fn new(client: &'a Client, ownership_failed: &'a AtomicBool, binding: UploadBinding) -> Self {
             Self {
                 client,
+                ownership_failed,
                 binding,
                 scope: binding.scope(),
             }
+        }
+        fn check_ownership(&self) -> laravel::Result<()> {
+            if self.ownership_failed.load(Ordering::Acquire) {
+                return Err(ProviderError::Unavailable.into());
+            }
+            Ok(())
         }
     }
 
@@ -360,6 +510,7 @@ pub(crate) mod telegram {
             &self.scope
         }
         async fn publish(&self, r: &PublishRequest) -> laravel::Result<i32> {
+            self.check_ownership()?;
             let parts = i32::try_from(r.parts).map_err(|_| ProviderError::Unsupported)?;
             let file = if r.size.get() > 10 * 1024 * 1024 {
                 tl::types::InputFileBig {
@@ -425,10 +576,11 @@ pub(crate) mod telegram {
                     },
                 )
                 .await
-                .map_err(|_| ProviderError::Unavailable)?;
+                .map_err(read_error)?;
             sent_id(updates, r.random_id)
         }
         async fn inspect(&self, id: i32) -> laravel::Result<RemoteDocument<Self::Location>> {
+            self.check_ownership()?;
             let result = self
                 .client
                 .invoke_in_dc(
@@ -493,6 +645,7 @@ pub(crate) mod telegram {
             })
         }
         async fn read_chunk(&self, location: &Self::Location, offset: i64) -> laravel::Result<Vec<u8>> {
+            self.check_ownership()?;
             let result = self
                 .client
                 .invoke_in_dc(
@@ -515,6 +668,7 @@ pub(crate) mod telegram {
     }
     impl super::super::deletion::DeletionTransport for TelegramPublication<'_> {
         async fn delete_message(&self, id: i32) -> laravel::Result<()> {
+            self.check_ownership()?;
             if id <= 0 {
                 return Err(ProviderError::ScopeMismatch.into());
             }
@@ -535,6 +689,7 @@ pub(crate) mod telegram {
             Ok(())
         }
         async fn absent(&self, id: i32) -> laravel::Result<bool> {
+            self.check_ownership()?;
             if id <= 0 {
                 return Err(ProviderError::ScopeMismatch.into());
             }
@@ -582,6 +737,49 @@ pub(crate) mod telegram {
     mod tests {
         use super::*;
         #[test]
+        fn temporary_read_classification_does_not_promote_uncertain_io() {
+            let rpc = |code, name: &str| {
+                InvocationError::Rpc(grammers_client::sender::RpcError {
+                    code,
+                    name: name.into(),
+                    value: None,
+                    caused_by: None,
+                })
+            };
+            assert!(
+                read_error(rpc(500, "INTERNAL"))
+                    .downcast_ref::<TemporaryRpcFailure>()
+                    .is_some()
+            );
+            for error in [
+                rpc(401, "AUTH_KEY_UNREGISTERED"),
+                rpc(400, "FILE_REFERENCE_EXPIRED"),
+                rpc(420, "FLOOD_WAIT"),
+                InvocationError::Io(std::io::ErrorKind::TimedOut.into()),
+                InvocationError::Dropped("unknown"),
+            ] {
+                assert!(read_error(error).downcast_ref::<TemporaryRpcFailure>().is_none());
+            }
+        }
+
+        #[test]
+        fn dc_migration_read_adapter_never_promotes_redirect_to_reference_refresh() {
+            let error = InvocationError::Rpc(grammers_client::sender::RpcError {
+                code: 303,
+                name: "FILE_MIGRATE".into(),
+                value: Some(4),
+                caused_by: None,
+            });
+            let error = read_error(error);
+            assert_eq!(
+                error.downcast_ref::<crate::support::telegram::rpc::DcMigrationRequired>(),
+                Some(&crate::support::telegram::rpc::DcMigrationRequired { target: Some(4) })
+            );
+            assert!(!reference_failure(&error));
+            assert!(error.downcast_ref::<TemporaryRpcFailure>().is_none());
+        }
+
+        #[test]
         fn only_explicit_reference_expiry_is_refreshable() {
             let error = |name: &str| {
                 InvocationError::Rpc(grammers_client::sender::RpcError {
@@ -596,6 +794,18 @@ pub(crate) mod telegram {
                     .downcast_ref::<FileReferenceExpired>()
                     .is_some()
             );
+            let indexed = grammers_client::sender::RpcError::from(tl::types::RpcError {
+                error_code: 400,
+                error_message: "FILE_REFERENCE_1_EXPIRED".into(),
+            });
+            assert!(
+                read_error(InvocationError::Rpc(indexed))
+                    .downcast_ref::<FileReferenceExpired>()
+                    .is_some()
+            );
+            for name in ["FILE_REFERENCE_INVALID", "FILE_REFERENCE_EMPTY", "FILE_ID_INVALID"] {
+                assert!(read_error(error(name)).downcast_ref::<InvalidFileReference>().is_some());
+            }
             for name in ["FILE_REFERENCE_INVALID", "FILE_ID_INVALID", "AUTH_KEY_UNREGISTERED"] {
                 assert!(read_error(error(name)).downcast_ref::<FileReferenceExpired>().is_none());
             }

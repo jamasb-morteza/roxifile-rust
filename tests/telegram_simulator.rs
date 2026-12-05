@@ -210,6 +210,10 @@ async fn local_flood_wait_resumes_without_replaying_acked_parts(_app: Applicatio
         ByteCount::ZERO
     );
     let id = b.transfer.get();
+    let session = b.session_id;
+    db::query!("UPDATE telegram_sessions SET flood_until=clock_timestamp()-interval '1 second' WHERE id={session}")
+        .update()
+        .await?;
     db::query!("UPDATE upload_transfers SET retry_at=clock_timestamp()-interval '1 second' WHERE id={id}")
         .update()
         .await?;
@@ -225,6 +229,21 @@ async fn local_lost_part_ack_pauses_and_preserves_source(_app: Application) -> l
     let sim = Simulator::start(b, Duration::from_millis(10), Fault::LostPartAck).await?;
     assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReviewRequired);
     assert_eq!(durable::read_finalization(b.user_id, b.transfer).await?.state, "paused");
+    let id = b.transfer.get();
+    assert_eq!(
+        db::query!("SELECT retry_class FROM upload_transfers WHERE id={id}")
+            .scalar::<String>()
+            .await?
+            .as_deref(),
+        Some("network")
+    );
+    assert!(provider::next_ready(b.user_id, b.session_id, b.dc_id).await?.is_none());
+    assert!(
+        pipeline::tick(&spool, &sim, b.user_id, b.transfer, "new-worker", nz(1))
+            .await
+            .is_err()
+    );
+    assert_eq!(sim.sends(), 2);
     assert_eq!(sim.publishes(), 0);
     assert!(durable::request_spool_cleanup(b.user_id, b.transfer).await.is_err());
     Ok(())
@@ -236,6 +255,15 @@ async fn local_lost_publication_ack_reconciles_without_resend(_app: Application)
     assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
     assert!(publication::publish_and_verify(&spool, &sim, b).await.is_err());
     assert_eq!(sim.publishes(), 1);
+    assert_eq!(
+        durable::read_finalization(b.user_id, b.transfer).await?.state,
+        "needs_review"
+    );
+    assert!(
+        provider::next_publication(b.user_id, b.session_id, b.dc_id)
+            .await?
+            .is_none()
+    );
     assert!(publication::publish_and_verify(&spool, &sim, b).await.is_err());
     let id = b.transfer.get();
     db::query!("UPDATE upload_transfers SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE id={id}")
@@ -334,7 +362,7 @@ async fn local_temporary_failure_and_retry_deadline(_app: Application) -> larave
     assert_eq!(forward(&spool, &sim, b, 4).await?, TickOutcome::RetryScheduled);
     let id = b.transfer.get();
     let row = db::query!(
-        "SELECT retry_class,retry_count,retry_at>clock_timestamp() AS waiting FROM upload_transfers WHERE id={id}"
+        "SELECT retry_class,retry_count,retry_at>clock_timestamp() AS waiting,generation,fence,provider_upload_id,lease_owner IS NULL AS released FROM upload_transfers WHERE id={id}"
     )
     .select_one()
     .await?
@@ -348,12 +376,34 @@ async fn local_temporary_failure_and_retry_deadline(_app: Application) -> larave
             .is_err()
     );
     assert_eq!(sim.sends(), 4);
+    assert!(row.try_get::<bool>("released")?);
+    let mut acked = sim.acknowledged_order();
+    acked.sort_unstable();
+    assert_eq!(acked, vec![1, 2, 3]);
+    assert_eq!(
+        db::query!("SELECT count(*) FROM upload_transfer_parts WHERE transfer_id={id} AND acknowledged_at IS NOT NULL")
+            .scalar::<i64>()
+            .await?,
+        Some(3)
+    );
+    let generation = row.try_get::<i64>("generation")?;
+    let provider_id = row.try_get::<String>("provider_upload_id")?;
+    let fence = row.try_get::<i64>("fence")?;
+    assert!(provider::next_ready(b.user_id, b.session_id, b.dc_id).await?.is_none());
     db::query!("UPDATE upload_transfers SET retry_at=clock_timestamp()-interval '1 second' WHERE id={id}")
         .update()
         .await?;
     assert_eq!(forward(&spool, &sim, b, 1).await?, TickOutcome::ReadyToPublish);
     assert_eq!(sim.sends(), 5);
+    let after = db::query!("SELECT generation,provider_upload_id,fence FROM upload_transfers WHERE id={id}")
+        .select_one()
+        .await?
+        .unwrap();
+    assert_eq!(after.try_get::<i64>("generation")?, generation);
+    assert_eq!(after.try_get::<String>("provider_upload_id")?, provider_id);
+    assert!(after.try_get::<i64>("fence")? > fence);
     publication::publish_and_verify(&spool, &sim, b).await?;
+    assert_eq!(sim.publishes(), 1);
     Ok(())
 }
 
@@ -2257,6 +2307,18 @@ async fn cache_flood_wait_preserves_longest_deadline_and_retry_budget(_app: Appl
     assert!(provider::next_download(user, b.session_id, b.dc_id).await?.is_none());
     assert!(spool.control_cache(user, id, CacheAction::Cancel).await.is_err());
     assert_eq!(spool.fill_cache_parallel(&sim, b, 4).await?, CacheTick::Idle);
+    let session = b.session_id;
+    assert_eq!(
+        db::query!(
+            "SELECT flood_until>=clock_timestamp()+interval '175 seconds' FROM telegram_sessions WHERE id={session}"
+        )
+        .scalar::<bool>()
+        .await?,
+        Some(true)
+    );
+    db::query!("UPDATE telegram_sessions SET flood_until=clock_timestamp()-interval '1 second' WHERE id={session}")
+        .update()
+        .await?;
     db::query!("UPDATE download_cache SET retry_at=clock_timestamp()-interval '1 second' WHERE object_id={id}")
         .update()
         .await?;
@@ -2868,6 +2930,26 @@ async fn provider_deletion_verified_then_reclaims_retained_spool(app: Applicatio
     // Read-only reconciliation is not allowed before a durable dispatch.
     assert!(deletion::settle(&spool, &sim, b, Mode::Reconcile).await.is_err());
     assert_eq!(sim.deletes(), 0);
+    let session = b.session_id;
+    app::support::telegram::flood::record(b.user_id, session, 120).await?;
+    let inspections = sim.inspect_calls();
+    let error = deletion::settle(&spool, &sim, b, Mode::Dispatch).await.unwrap_err();
+    assert!(matches!(
+        error.downcast_ref::<publication::RemoteReadError>(),
+        Some(publication::RemoteReadError::RateLimited(_))
+    ));
+    assert_eq!(sim.inspect_calls(), inspections);
+    assert_eq!(sim.deletes(), 0);
+    assert_eq!(
+        db::query!("SELECT state FROM storage_object_deletion_requests WHERE object_id={object}")
+            .scalar::<String>()
+            .await?
+            .as_deref(),
+        Some("pending")
+    );
+    db::query!("UPDATE telegram_sessions SET flood_until=clock_timestamp()-interval '1 second' WHERE id={session}")
+        .update()
+        .await?;
     deletion::settle(&spool, &sim, b, Mode::Dispatch).await?;
     assert_eq!(sim.deletes(), 1);
     assert_eq!(deletion::record_reclaimed().await?, 0);
@@ -3631,6 +3713,16 @@ async fn remote_storage_audit_checks_metadata_hash_and_explicit_absence(_app: Ap
     let receipt = db::query!("SELECT row_to_json(t)::text AS snapshot FROM upload_transfers t WHERE id={object}")
         .scalar::<String>()
         .await?;
+    let session = b.session_id;
+    app::support::telegram::flood::record(owner, session, 120).await?;
+    let inspections = sim.inspect_calls();
+    let reads = sim.read_offsets();
+    assert!(matches!(audit(&sim,b,true).await?,Outcome::RateLimited(seconds) if seconds>0 && seconds<=120));
+    assert_eq!(sim.inspect_calls(), inspections);
+    assert_eq!(sim.read_offsets(), reads);
+    db::query!("UPDATE telegram_sessions SET flood_until=clock_timestamp()-interval '1 second' WHERE id={session}")
+        .update()
+        .await?;
     assert_eq!(audit(&sim, b, false).await?, Outcome::MetadataMatches);
     assert_eq!(audit(&sim, b, true).await?, Outcome::ContentMatches);
     let original = sim.change_fixture_caption("changed".into());
@@ -4220,6 +4312,24 @@ async fn file_recovery_reconstructs_missing_spool_and_ready_cache_without_new_re
         .scalar::<String>()
         .await?;
     std::fs::remove_file(&data)?;
+    let session = b.session_id;
+    app::support::telegram::flood::record(owner, session, 120).await?;
+    let inspections = sim.inspect_calls();
+    let reads = sim.read_offsets();
+    let error = spool
+        .recover_missing_source(&sim, b, RecoveryTarget::Spool)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error.downcast_ref::<publication::RemoteReadError>(),
+        Some(publication::RemoteReadError::RateLimited(_))
+    ));
+    assert_eq!(sim.inspect_calls(), inspections);
+    assert_eq!(sim.read_offsets(), reads);
+    assert!(!data.exists());
+    db::query!("UPDATE telegram_sessions SET flood_until=clock_timestamp()-interval '1 second' WHERE id={session}")
+        .update()
+        .await?;
     spool.recover_missing_source(&sim, b, RecoveryTarget::Spool).await?;
     assert_eq!(std::fs::read(&data)?, payload(0, PART + 17));
     let LocalAudit::Inspected { spool: local, .. } = spool.audit_local(owner, id, true).await? else {
@@ -4944,5 +5054,1879 @@ async fn repair_generations_abandon_then_retry_keeps_old_receipt_and_new_reserva
         spool.audit_budget(owner).await?.owner_reserved_bytes,
         (2 * (PART + 17)).to_string()
     );
+    Ok(())
+}
+
+#[laravel::test]
+async fn supervisor_discovery_drives_local_tcp_pipeline_to_verified_completion(
+    _app: Application,
+) -> laravel::Result<()> {
+    use app::support::telegram::{orchestration, proxy::ProxyRoute, proxy_registry};
+    use app::support::transfers::qos::{DispatchOrder, WorkClass};
+
+    let (_root, spool, b) = empty_fixture(PART + 19, 2).await?;
+    let route = ProxyRoute::parse("socks5://127.0.0.1:2080")?;
+    let proxy = proxy_registry::create(b.user_id, "Simulator route", &route).await?;
+    proxy_registry::assign(b.user_id, b.session_id, Some(proxy)).await?;
+    let candidate = orchestration::candidates(0).await?.into_iter().next().unwrap();
+    assert_eq!(candidate.session_id, b.session_id);
+    assert!(!orchestration::is_ready(candidate, false).await?);
+    let sim = Simulator::start(b, Duration::ZERO, Fault::None).await?;
+    let mut order = DispatchOrder::default();
+
+    append(&spool, b, 0, PART).await?;
+    assert!(orchestration::is_ready(candidate, false).await?);
+    let (slot, class, selected) = provider::next_scheduled(b.user_id, b.session_id, b.dc_id, &order, false, true, true)
+        .await?
+        .unwrap();
+    assert_eq!((class, selected), (WorkClass::Upload, b));
+    order.dispatched(slot);
+    let report = pipeline::tick(&spool, &sim, b.user_id, b.transfer, "automatic-fixture", nz(2)).await?;
+    assert_eq!(report.progress.confirmed.get(), PART as u64);
+    assert!(!orchestration::is_ready(candidate, false).await?);
+
+    append(&spool, b, PART, PART + 19).await?;
+    assert!(orchestration::is_ready(candidate, false).await?);
+    assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
+    assert!(orchestration::is_ready(candidate, false).await?);
+    let (_, class, selected) = provider::next_scheduled(b.user_id, b.session_id, b.dc_id, &order, false, true, true)
+        .await?
+        .unwrap();
+    assert_eq!((class, selected), (WorkClass::Publish, b));
+    publication::publish_and_verify(&spool, &sim, selected).await?;
+    assert_eq!(sim.publishes(), 1);
+    assert_eq!(sim.sends(), 2);
+    assert_eq!(
+        durable::read_finalization(b.user_id, b.transfer).await?.state,
+        "completed"
+    );
+    assert!(!orchestration::is_ready(candidate, false).await?);
+    assert!(orchestration::candidates(0).await?.is_empty());
+    Ok(())
+}
+
+fn database_workflow_app() -> Application {
+    app::testing::configure()
+        .with_envs([("WORKFLOW_STORE", "database")])
+        .create()
+}
+
+#[laravel::test(app = database_workflow_app)]
+async fn native_copy_workflow_replays_without_duplicate_catalog_entries(app: Application) -> laravel::Result<()> {
+    use app::{support::catalog::copy_workflow, workflows::CopyCatalogFile};
+    let (_root, spool, b) = fixture(64, 1).await?;
+    let sim = Simulator::start(b, Duration::ZERO, Fault::None).await?;
+    assert_eq!(forward(&spool, &sim, b, 1).await?, TickOutcome::ReadyToPublish);
+    publication::publish_and_verify(&spool, &sim, b).await?;
+    let object = b.transfer.get();
+    let owner = b.user_id;
+    let source = db::query!("SELECT id FROM files WHERE user_id={owner} AND object_id={object}")
+        .scalar::<i64>()
+        .await?
+        .unwrap();
+    let user_id = u64::try_from(owner)?;
+    let user = User::find_or_fail(user_id).await?;
+    let request_id = "58c5a5cc-d105-4a63-ae84-777a552c2a42";
+    let make = || CopyCatalogFile {
+        user_id,
+        request_id: request_id.into(),
+        source_file_id: source,
+        target_directory_id: None,
+        target_name: Some("copy.bin".into()),
+    };
+    let run = app.workflow(make()).await;
+    run.assert_completed();
+    let result = db::query!("SELECT result_file_id FROM catalog_copy_receipts WHERE user_id={owner} AND request_id=CAST({request_id} AS uuid)").scalar::<i64>().await?.unwrap();
+    assert_ne!(source, result);
+    app.workflow(make()).await.assert_completed_with(result);
+    assert_eq!(
+        copy_workflow::copy_once(&user, request_id, source, None, Some("copy.bin")).await?,
+        result
+    );
+    assert!(
+        copy_workflow::copy_once(&user, request_id, source, None, Some("different.bin"))
+            .await
+            .is_err()
+    );
+    let other = User::factory().create().await?;
+    assert!(
+        copy_workflow::copy_once(&other, request_id, source, None, None)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        db::query!("SELECT count(*) FROM files WHERE user_id={owner} AND object_id={object}")
+            .scalar::<i64>()
+            .await?,
+        Some(2)
+    );
+    assert_eq!(
+        db::query!("SELECT count(*) FROM catalog_copy_receipts WHERE user_id={owner}")
+            .scalar::<i64>()
+            .await?,
+        Some(1)
+    );
+    assert_eq!(
+        db::query!(
+            "SELECT count(*) FROM workflow_runs WHERE workflow='roxifile.catalog.copy.v1' AND status='completed'"
+        )
+        .scalar::<i64>()
+        .await?,
+        Some(2)
+    );
+    assert_eq!(sim.publishes(), 1);
+    Ok(())
+}
+
+#[laravel::test(app = database_workflow_app)]
+async fn verified_storage_cutover_preserves_source_and_rejects_mismatches(app: Application) -> laravel::Result<()> {
+    use app::{support::catalog::migration, workflows::VerifiedStorageCutover};
+    let (_root, spool, source) = fixture(64, 1).await?;
+    let source_sim = Simulator::start(source, Duration::ZERO, Fault::None).await?;
+    assert_eq!(
+        forward(&spool, &source_sim, source, 1).await?,
+        TickOutcome::ReadyToPublish
+    );
+    publication::publish_and_verify(&spool, &source_sim, source).await?;
+    let owner = source.user_id;
+    let user_id = u64::try_from(owner)?;
+    let user = User::find_or_fail(user_id).await?;
+    let source_object = source.transfer.get();
+    let file_id = db::query!("SELECT id FROM files WHERE user_id={owner} AND object_id={source_object}")
+        .scalar::<i64>()
+        .await?
+        .unwrap();
+    let session = registry::create(owner, ConnectionKind::Personal).await?;
+    db::query!("UPDATE telegram_sessions SET state='authorized',telegram_account_id=987654321,verified_home_dc=2,encrypted_snapshot='simulated-test-only' WHERE id={session}").update().await?;
+    let (public_id, _) = spool
+        .reserve_tus(
+            owner,
+            FileSize::new(64)?,
+            nz(PART as u32),
+            nz(4000),
+            nz(1),
+            TusReservationOptions {
+                metadata: String::new(),
+                ttl_seconds: 3600,
+            },
+        )
+        .await?;
+    let destination = provider::bind(owner, durable::tus_info(owner, &public_id).await?.id, session).await?;
+    append(&spool, destination, 0, 64).await?;
+    let dest_sim = Simulator::start(destination, Duration::ZERO, Fault::None).await?;
+    assert_eq!(
+        forward(&spool, &dest_sim, destination, 1).await?,
+        TickOutcome::ReadyToPublish
+    );
+    publication::publish_and_verify(&spool, &dest_sim, destination).await?;
+    let dest_object = destination.transfer.get();
+    let dest_file = db::query!("SELECT id FROM files WHERE user_id={owner} AND object_id={dest_object}")
+        .scalar::<i64>()
+        .await?
+        .unwrap();
+    let request_id = "3ee084e3-1f91-4ce2-bac5-834f92530deb";
+    let other = User::factory().create().await?;
+    assert!(
+        migration::cutover(&other, request_id, file_id, 1, dest_file, 1)
+            .await
+            .is_err()
+    );
+    assert!(
+        migration::cutover(&user, request_id, file_id, 2, dest_file, 1)
+            .await
+            .is_err()
+    );
+    let alias = app::support::catalog::copy_file(&user, file_id, None, Some("alias")).await?;
+    assert!(
+        migration::cutover(&user, request_id, file_id, 1, alias, 1)
+            .await
+            .is_err()
+    );
+    // A real independently published object with different bytes must not
+    // be eligible for cutover, even with an authorized destination account.
+    let (different_public_id, _) = spool
+        .reserve_tus(
+            owner,
+            FileSize::new(64)?,
+            nz(PART as u32),
+            nz(4000),
+            nz(1),
+            TusReservationOptions {
+                metadata: String::new(),
+                ttl_seconds: 3600,
+            },
+        )
+        .await?;
+    let different = provider::bind(owner, durable::tus_info(owner, &different_public_id).await?.id, session).await?;
+    let ingress = durable::acquire_ingress(owner, different.transfer, 60).await?;
+    spool.append_ingress(&ingress, ByteCount::ZERO, vec![7; 64]).await?;
+    durable::release_ingress(&ingress).await?;
+    let different_sim = Simulator::start(different, Duration::ZERO, Fault::None).await?;
+    assert_eq!(
+        forward(&spool, &different_sim, different, 1).await?,
+        TickOutcome::ReadyToPublish
+    );
+    publication::publish_and_verify(&spool, &different_sim, different).await?;
+    let different_object = different.transfer.get();
+    let different_file = db::query!("SELECT id FROM files WHERE user_id={owner} AND object_id={different_object}")
+        .scalar::<i64>()
+        .await?
+        .unwrap();
+    assert!(
+        migration::cutover(&user, request_id, file_id, 1, different_file, 1)
+            .await
+            .is_err()
+    );
+    let make = || VerifiedStorageCutover {
+        user_id,
+        request_id: request_id.into(),
+        file_id,
+        source_version: 1,
+        destination_file_id: dest_file,
+        destination_version: 1,
+    };
+    app.workflow(make()).await.assert_completed_with(2i32);
+    app.workflow(make()).await.assert_completed_with(2i32);
+    assert_eq!(
+        migration::cutover(&user, request_id, file_id, 1, dest_file, 1).await?,
+        2
+    );
+    assert!(
+        migration::cutover(&user, request_id, file_id, 1, alias, 1)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        db::query!("SELECT object_id FROM files WHERE id={file_id} AND user_id={owner}")
+            .scalar::<i64>()
+            .await?,
+        Some(dest_object)
+    );
+    assert_eq!(
+        db::query!(
+            "SELECT object_id FROM file_versions WHERE file_id={file_id} AND user_id={owner} AND version_number=1"
+        )
+        .scalar::<i64>()
+        .await?,
+        Some(source_object)
+    );
+    assert_eq!(
+        db::query!("SELECT count(*) FROM file_versions WHERE file_id={file_id} AND user_id={owner}")
+            .scalar::<i64>()
+            .await?,
+        Some(2)
+    );
+    assert_eq!(
+        db::query!("SELECT count(*) FROM storage_objects WHERE user_id={owner}")
+            .scalar::<i64>()
+            .await?,
+        Some(3)
+    );
+    assert_eq!(db::query!("SELECT count(*) FROM workflow_runs WHERE workflow='roxifile.storage.verified-cutover.v1' AND status='completed'").scalar::<i64>().await?, Some(2));
+    assert_eq!(source_sim.publishes(), 1);
+    assert_eq!(dest_sim.publishes(), 1);
+    Ok(())
+}
+
+/// A real refused loopback TCP connection proves that no part frame was
+/// dispatched. Resume on a fresh client using the same persisted provider file.
+#[laravel::test(app = isolated_tus_app)]
+async fn network_interruption_http_tus_resumes_from_durable_ack(app: Application) -> laravel::Result<()> {
+    use app::config::SpoolStorage;
+    use laravel::http::Method;
+    use sha2::{Digest, Sha256};
+    use simulator::SimulatorClient;
+    let user = User::factory().create().await?;
+    let owner = i64::try_from(user.id)?;
+    let session = registry::create(owner, ConnectionKind::Personal).await?;
+    db::query!("UPDATE telegram_sessions SET state='authorized',telegram_account_id=123456789,verified_home_dc=2,encrypted_snapshot='simulated-test-only' WHERE id={session}").update().await?;
+    let size = 2 * PART + 17;
+    let created = app
+        .post("/tus")
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .header("upload-length", size.to_string())
+        .header("roxifile-telegram-session", session.to_string())
+        .await;
+    created.assert_created();
+    let location = created.header("location").unwrap().to_owned();
+    let id = durable::tus_info(owner, location.rsplit('/').next().unwrap()).await?.id;
+    let key = id.get();
+    let binding = provider::read(owner, id).await?.unwrap();
+    let spool = app.config().section::<SpoolStorage>().open()?;
+    let sim = Simulator::start(binding, Duration::ZERO, Fault::None).await?;
+    app.patch(&location)
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .header("upload-offset", "0")
+        .header("content-type", "application/offset+octet-stream")
+        .body(payload(0, PART))
+        .await
+        .assert_no_content();
+    let client = SimulatorClient::new(sim.address(), binding)?;
+    let first = pipeline::tick(&spool, &client, owner, id, "network-first", nz(1)).await?;
+    assert_eq!(first.progress.confirmed.get(), PART as u64);
+    assert_eq!(sim.sends(), 1);
+    let provider_id = db::query!("SELECT provider_upload_id FROM upload_transfers WHERE id={key}")
+        .scalar::<String>()
+        .await?
+        .unwrap();
+    let first_fence = db::query!("SELECT fence FROM upload_transfers WHERE id={key}")
+        .scalar::<i64>()
+        .await?
+        .unwrap();
+    app.patch(&location)
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .header("upload-offset", PART.to_string())
+        .header("content-type", "application/offset+octet-stream")
+        .body(payload(PART, 2 * PART))
+        .await
+        .assert_no_content();
+
+    // Reserve a loopback address without listening: connect is refused
+    // before any frame can be sent, while the real simulator retains part 0.
+    let socket = tokio::net::TcpSocket::new_v4()?;
+    socket.bind("127.0.0.1:0".parse().unwrap())?;
+    let disconnected = SimulatorClient::new(socket.local_addr()?, binding)?;
+    let failed = pipeline::tick(&spool, &disconnected, owner, id, "network-disconnected", nz(1)).await?;
+    assert_eq!(failed.outcome, TickOutcome::RetryScheduled);
+    assert_eq!(failed.progress.confirmed.get(), PART as u64);
+    assert_eq!(sim.sends(), 1);
+    let row=db::query!("SELECT state,retry_class,retry_count,retry_at>clock_timestamp() AS waiting,fence,lease_owner IS NULL AS released FROM upload_transfers WHERE id={key}").select_one().await?.unwrap();
+    assert_eq!(row.try_get::<String>("state")?, "retry_waiting");
+    assert_eq!(row.try_get::<String>("retry_class")?, "network");
+    assert_eq!(row.try_get::<i32>("retry_count")?, 1);
+    assert!(row.try_get::<bool>("waiting")? && row.try_get::<bool>("released")?);
+    assert!(row.try_get::<i64>("fence")? > first_fence);
+    assert!(provider::next_ready(owner, session, 2).await?.is_none());
+    assert!(
+        pipeline::tick(&spool, &client, owner, id, "too-early", nz(1))
+            .await
+            .is_err()
+    );
+    app.get("/transfers/status")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_json_path("uploads.0.retry_class", "network")
+        .assert_json_path("uploads.0.confirmed_bytes", PART.to_string());
+
+    // Browser ingress is independently fenced and remains resumable.
+    app.patch(&location)
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .header("upload-offset", (2 * PART).to_string())
+        .header("content-type", "application/offset+octet-stream")
+        .body(payload(2 * PART, size))
+        .await
+        .assert_no_content();
+    assert_eq!(
+        app.request(Method::HEAD, &location)
+            .acting_as(&user)
+            .header("tus-resumable", "1.0.0")
+            .await
+            .header("upload-offset"),
+        Some(size.to_string().as_str())
+    );
+    drop(disconnected);
+    drop(socket);
+    drop(client);
+    drop(spool);
+    // Advance only the test retry deadline, not the persisted ACK or generation.
+    db::query!("UPDATE upload_transfers SET retry_at=clock_timestamp()-interval '1 second' WHERE id={key}")
+        .update()
+        .await?;
+    let spool = app.config().section::<SpoolStorage>().open()?;
+    let restarted = SimulatorClient::new(sim.address(), binding)?;
+    assert_eq!(provider::next_ready(owner, session, 2).await?, Some(binding));
+    let final_batch = pipeline::tick(&spool, &restarted, owner, id, "network-restarted", nz(2)).await?;
+    assert_eq!(final_batch.outcome, TickOutcome::ReadyToPublish);
+    assert_eq!(final_batch.progress.generation, first.progress.generation);
+    assert_eq!(final_batch.progress.confirmed.get(), size as u64);
+    assert_eq!(sim.sends(), 3);
+    let mut acked = sim.acknowledged_order();
+    acked.sort_unstable();
+    assert_eq!(acked, vec![0, 1, 2]);
+    assert_eq!(
+        db::query!("SELECT provider_upload_id FROM upload_transfers WHERE id={key}")
+            .scalar::<String>()
+            .await?,
+        Some(provider_id)
+    );
+    publication::publish_and_verify(&spool, &sim, binding).await?;
+    assert_eq!(sim.publishes(), 1);
+    assert!(publication::publish_and_verify(&spool, &sim, binding).await.is_err());
+    assert_eq!(sim.publishes(), 1);
+    let expected = Sha256::digest(payload(0, size)).to_vec();
+    let row = db::query!("SELECT state,source_digest,verified_digest FROM upload_transfers WHERE id={key}")
+        .select_one()
+        .await?
+        .unwrap();
+    assert_eq!(row.try_get::<String>("state")?, "completed");
+    assert_eq!(row.try_get::<Vec<u8>>("source_digest")?, expected);
+    assert_eq!(row.try_get::<Vec<u8>>("verified_digest")?, expected);
+    app.get("/files/verified")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_json_count_at("data", 1);
+    Ok(())
+}
+
+/// Test-only SOCKS5 server. Only the exact loopback simulator address is
+/// permitted; no proxy DNS or external forwarding is possible.
+#[derive(Clone, Copy)]
+enum SocksFailureMode {
+    Forward,
+    RejectConnect,
+    DropSecondReply,
+}
+struct SocksFailureFixture {
+    address: std::net::SocketAddr,
+    connections: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    task: tokio::task::JoinHandle<()>,
+}
+impl SocksFailureFixture {
+    async fn start(destination: std::net::SocketAddr, mode: SocksFailureMode) -> std::io::Result<Self> {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        assert!(destination.ip().is_loopback() && destination.is_ipv4());
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+        let address = listener.local_addr()?;
+        let connections = Arc::new(AtomicUsize::new(0));
+        let count = connections.clone();
+        let task = tokio::spawn(async move {
+            let mut clients = tokio::task::JoinSet::new();
+            loop {
+                tokio::select! {
+                    conn=listener.accept()=>{
+                        let Ok((mut incoming,_))=conn else {break;};
+                        let index=count.fetch_add(1,Ordering::SeqCst);
+                        clients.spawn(async move {
+                            let mut greeting=[0u8;3];
+                            incoming.read_exact(&mut greeting).await?;
+                            if greeting!=[5,1,0] {return Err(std::io::Error::other("unexpected SOCKS5 greeting"));}
+                            incoming.write_all(&[5,0]).await?;
+                            let mut request=[0u8;10];
+                            incoming.read_exact(&mut request).await?;
+                            let std::net::SocketAddr::V4(expected)=destination else {unreachable!()};
+                            if request[..4]!=[5,1,0,1] || request[4..8]!=expected.ip().octets() || request[8..]!=expected.port().to_be_bytes() {
+                                return Err(std::io::Error::other("unexpected SOCKS target"));
+                            }
+                            if matches!(mode,SocksFailureMode::RejectConnect) {
+                                incoming.write_all(&[5,5,0,1,0,0,0,0,0,0]).await?;
+                                return Ok(());
+                            }
+                            let mut outgoing=tokio::net::TcpStream::connect(destination).await?;
+                            incoming.write_all(&[5,0,0,1,0,0,0,0,0,0]).await?;
+                            if matches!(mode,SocksFailureMode::DropSecondReply) && index==1 {
+                                // Read the first upstream reply byte, proving the
+                                // simulator accepted the frame, but forward no reply.
+                                let (mut client_read,_)=incoming.split();
+                                let (mut upstream_read,mut upstream_write)=outgoing.split();
+                                tokio::select! {
+                                    result=tokio::io::copy(&mut client_read,&mut upstream_write)=>{result?;}
+                                    result=upstream_read.read_u8()=>{result?;}
+                                }
+                            } else {
+                                tokio::io::copy_bidirectional(&mut incoming,&mut outgoing).await?;
+                            }
+                            Ok::<(),std::io::Error>(())
+                        });
+                    }
+                    _=clients.join_next(),if !clients.is_empty()=>{}
+                }
+            }
+        });
+        Ok(Self {
+            address,
+            connections,
+            task,
+        })
+    }
+    fn count(&self) -> usize {
+        self.connections.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+impl Drop for SocksFailureFixture {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+#[laravel::test]
+async fn proxy_failure_before_dispatch_recovers_on_authorized_route_without_replaying_ack(
+    _app: Application,
+) -> laravel::Result<()> {
+    use app::support::telegram::{proxy::ProxyRoute, proxy_registry};
+    use sha2::{Digest, Sha256};
+    use simulator::SimulatorClient;
+    let (_root, spool, b) = fixture(2 * PART + 17, 2).await?;
+    let sim = Simulator::start(b, Duration::ZERO, Fault::None).await?;
+    let first = SocksFailureFixture::start(sim.address(), SocksFailureMode::Forward).await?;
+    let broken = SocksFailureFixture::start(sim.address(), SocksFailureMode::RejectConnect).await?;
+    let replacement = SocksFailureFixture::start(sim.address(), SocksFailureMode::Forward).await?;
+    let create_route = |addr| ProxyRoute::parse(&format!("socks5://{addr}"));
+    let owner = b.user_id;
+    let session = b.session_id;
+    let id = b.transfer.get();
+    let good_id = proxy_registry::create(owner, "First QA route", &create_route(first.address)?).await?;
+    let bad_id = proxy_registry::create(owner, "Rejected QA route", &create_route(broken.address)?).await?;
+    let next_id = proxy_registry::create(owner, "Replacement QA route", &create_route(replacement.address)?).await?;
+    proxy_registry::assign(owner, session, Some(good_id)).await?;
+    let lease = registry::acquire(owner, session).await?;
+    let fence = registry::info(owner, session).await?.fence;
+    let assigned_client = |route: ProxyRoute| {
+        SimulatorClient::via_proxy(
+            route.as_str().strip_prefix("socks5://").unwrap().parse().unwrap(),
+            sim.address(),
+            b,
+        )
+    };
+    let initial = assigned_client(proxy_registry::assigned(owner, session).await?.route)?;
+    let first_report = pipeline::tick(&spool, &initial, owner, b.transfer, "first-proxy", nz(1)).await?;
+    assert_eq!(first_report.progress.confirmed.get(), PART as u64);
+    assert_eq!(first.count(), 1);
+    let provider_id = db::query!("SELECT provider_upload_id FROM upload_transfers WHERE id={id}")
+        .scalar::<String>()
+        .await?
+        .unwrap();
+    drop(initial);
+    proxy_registry::assign(owner, session, Some(bad_id)).await?;
+    let failed_client = assigned_client(proxy_registry::assigned(owner, session).await?.route)?;
+    let failed = pipeline::tick(&spool, &failed_client, owner, b.transfer, "failed-proxy", nz(1)).await?;
+    assert_eq!(failed.outcome, TickOutcome::RetryScheduled);
+    assert_eq!(failed.progress.confirmed.get(), PART as u64);
+    assert_eq!(broken.count(), 1);
+    assert_eq!(sim.sends(), 1);
+    let row = db::query!(
+        "SELECT retry_class,retry_count,retry_at>clock_timestamp() AS waiting FROM upload_transfers WHERE id={id}"
+    )
+    .select_one()
+    .await?
+    .unwrap();
+    assert_eq!(row.try_get::<String>("retry_class")?, "proxy");
+    assert_eq!(row.try_get::<i32>("retry_count")?, 1);
+    assert!(row.try_get::<bool>("waiting")?);
+    assert!(provider::next_ready(owner, session, b.dc_id).await?.is_none());
+    drop(failed_client);
+    // Disabled or foreign routes cannot be selected as implicit fallbacks.
+    proxy_registry::configure(owner, bad_id, false, false).await?;
+    assert!(proxy_registry::assigned(owner, session).await.is_err());
+    let other = i64::try_from(User::factory().create().await?.id)?;
+    let foreign = proxy_registry::create(other, "Foreign QA route", &create_route(replacement.address)?).await?;
+    assert!(proxy_registry::assign(owner, session, Some(foreign)).await.is_err());
+    assert_eq!(replacement.count(), 0);
+    proxy_registry::assign(owner, session, Some(next_id)).await?;
+    let recovered = assigned_client(proxy_registry::assigned(owner, session).await?.route)?;
+    assert!(
+        pipeline::tick(&spool, &recovered, owner, b.transfer, "early-proxy", nz(1))
+            .await
+            .is_err()
+    );
+    assert_eq!(replacement.count(), 0);
+    db::query!("UPDATE upload_transfers SET retry_at=clock_timestamp()-interval '1 second' WHERE id={id}")
+        .update()
+        .await?;
+    assert_eq!(provider::next_ready(owner, session, b.dc_id).await?, Some(b));
+    let resumed = pipeline::tick(&spool, &recovered, owner, b.transfer, "replacement-proxy", nz(2)).await?;
+    assert_eq!(resumed.outcome, TickOutcome::ReadyToPublish);
+    assert_eq!(resumed.progress.generation, first_report.progress.generation);
+    assert_eq!(replacement.count(), 2);
+    assert_eq!(first.count(), 1);
+    assert_eq!(sim.sends(), 3);
+    assert_eq!(
+        db::query!("SELECT provider_upload_id FROM upload_transfers WHERE id={id}")
+            .scalar::<String>()
+            .await?,
+        Some(provider_id)
+    );
+    let mut acked = sim.acknowledged_order();
+    acked.sort_unstable();
+    assert_eq!(acked, vec![0, 1, 2]);
+    assert!(registry::acquire(owner, session).await.is_err());
+    assert_eq!(registry::info(owner, session).await?.fence, fence);
+    // Existing simulator publication verifies the exact remote object, not real MTProto.
+    publication::publish_and_verify(&spool, &sim, b).await?;
+    assert_eq!(sim.publishes(), 1);
+    let expected = Sha256::digest(payload(0, 2 * PART + 17)).to_vec();
+    assert_eq!(
+        db::query!("SELECT verified_digest FROM upload_transfers WHERE id={id}")
+            .scalar::<Vec<u8>>()
+            .await?,
+        Some(expected)
+    );
+    assert!(publication::publish_and_verify(&spool, &sim, b).await.is_err());
+    assert_eq!(sim.publishes(), 1);
+    drop(recovered);
+    registry::release(&lease).await?;
+    Ok(())
+}
+
+#[laravel::test]
+async fn proxy_failure_after_dispatch_keeps_ack_and_blocks_unsafe_replay(_app: Application) -> laravel::Result<()> {
+    use app::support::telegram::{proxy::ProxyRoute, proxy_registry};
+    use simulator::SimulatorClient;
+    let (_root, spool, b) = fixture(3 * PART, 1).await?;
+    let sim = Simulator::start(b, Duration::ZERO, Fault::None).await?;
+    let old = SocksFailureFixture::start(sim.address(), SocksFailureMode::DropSecondReply).await?;
+    let new = SocksFailureFixture::start(sim.address(), SocksFailureMode::Forward).await?;
+    let owner = b.user_id;
+    let session = b.session_id;
+    let id = b.transfer.get();
+    let old_id = proxy_registry::create(
+        owner,
+        "Old QA route",
+        &ProxyRoute::parse(&format!("socks5://{}", old.address))?,
+    )
+    .await?;
+    let new_id = proxy_registry::create(
+        owner,
+        "New QA route",
+        &ProxyRoute::parse(&format!("socks5://{}", new.address))?,
+    )
+    .await?;
+    proxy_registry::assign(owner, session, Some(old_id)).await?;
+    let lease = registry::acquire(owner, session).await?;
+    let fence = registry::info(owner, session).await?.fence;
+    let first = SimulatorClient::via_proxy(old.address, sim.address(), b)?;
+    let progress = pipeline::tick(&spool, &first, owner, b.transfer, "proxy-ack", nz(1)).await?;
+    assert_eq!(progress.progress.confirmed.get(), PART as u64);
+    let result = pipeline::tick(&spool, &first, owner, b.transfer, "proxy-lost-reply", nz(1)).await?;
+    assert_eq!(result.outcome, TickOutcome::ReviewRequired);
+    assert_eq!(result.progress.confirmed.get(), PART as u64);
+    assert_eq!(result.progress.generation, progress.progress.generation);
+    assert_eq!(sim.sends(), 2);
+    let row = db::query!("SELECT state,retry_class,retry_count,spool_state FROM upload_transfers WHERE id={id}")
+        .select_one()
+        .await?
+        .unwrap();
+    assert_eq!(row.try_get::<String>("state")?, "paused");
+    assert_eq!(row.try_get::<String>("retry_class")?, "proxy");
+    assert_eq!(row.try_get::<i32>("retry_count")?, 0);
+    assert_eq!(row.try_get::<String>("spool_state")?, "retained");
+    drop(first);
+    proxy_registry::assign(owner, session, Some(new_id)).await?;
+    let replacement = SimulatorClient::via_proxy(new.address, sim.address(), b)?;
+    assert!(provider::next_ready(owner, session, b.dc_id).await?.is_none());
+    assert!(
+        pipeline::tick(&spool, &replacement, owner, b.transfer, "proxy-replay", nz(1))
+            .await
+            .is_err()
+    );
+    assert!(publication::publish_and_verify(&spool, &sim, b).await.is_err());
+    assert_eq!(new.count(), 0);
+    assert_eq!(sim.sends(), 2);
+    assert_eq!(sim.publishes(), 0);
+    // Both parts were accepted remotely, but only part zero was ACKed durably.
+    assert_eq!(sim.acknowledged_order(), vec![0, 1]);
+    assert_eq!(
+        db::query!("SELECT count(*) FROM upload_transfer_parts WHERE transfer_id={id} AND acknowledged_at IS NOT NULL")
+            .scalar::<i64>()
+            .await?,
+        Some(1)
+    );
+    assert_eq!(registry::info(owner, session).await?.fence, fence);
+    assert!(registry::acquire(owner, session).await.is_err());
+    drop(replacement);
+    registry::release(&lease).await?;
+    Ok(())
+}
+
+#[laravel::test]
+async fn temporary_provider_exhaustion_preserves_transfer_and_blocks_dispatch(
+    _app: Application,
+) -> laravel::Result<()> {
+    let (_root, spool, b) = fixture(PART + 17, 1).await?;
+    let sim = Simulator::start(b, Duration::ZERO, Fault::TemporaryAlways).await?;
+    let id = b.transfer.get();
+    for attempt in 1..=6 {
+        let report = pipeline::tick(&spool, &sim, b.user_id, b.transfer, "temporary-provider", nz(1)).await?;
+        assert_eq!(report.progress.confirmed.get(), 0);
+        let row = db::query!(
+            "SELECT state,retry_class,retry_count,lease_owner IS NULL AS released FROM upload_transfers WHERE id={id}"
+        )
+        .select_one()
+        .await?
+        .unwrap();
+        assert_eq!(row.try_get::<String>("retry_class")?, "temporary_provider");
+        assert!(row.try_get::<bool>("released")?);
+        if attempt <= 5 {
+            assert_eq!(report.outcome, TickOutcome::RetryScheduled);
+            assert_eq!(row.try_get::<i32>("retry_count")?, attempt);
+            assert_eq!(row.try_get::<String>("state")?, "retry_waiting");
+            db::query!("UPDATE upload_transfers SET retry_at=clock_timestamp()-interval '1 second' WHERE id={id}")
+                .update()
+                .await?;
+        } else {
+            assert_eq!(report.outcome, TickOutcome::ReviewRequired);
+            assert_eq!(row.try_get::<String>("state")?, "paused");
+        }
+    }
+    assert!(provider::next_ready(b.user_id, b.session_id, b.dc_id).await?.is_none());
+    assert!(
+        pipeline::tick(&spool, &sim, b.user_id, b.transfer, "blocked", nz(1))
+            .await
+            .is_err()
+    );
+    assert_eq!(sim.sends(), 6);
+    assert_eq!(sim.publishes(), 0);
+    Ok(())
+}
+
+#[laravel::test]
+async fn temporary_verification_reads_retry_same_message_and_offset(_app: Application) -> laravel::Result<()> {
+    use sha2::{Digest, Sha256};
+    let size = PART + 17;
+    let (_root, spool, b) = fixture(size, 2).await?;
+    let sim = Simulator::start(b, Duration::ZERO, Fault::TemporaryVerificationOnce).await?;
+    assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
+    let locator = publication::publish_and_verify(&spool, &sim, b).await?;
+    assert_eq!(locator.message_id, sim.message_id());
+    assert_eq!(sim.publishes(), 1);
+    assert_eq!(sim.inspect_calls(), 3);
+    assert_eq!(sim.read_offsets(), vec![0, PART as i64, PART as i64]);
+    let id = b.transfer.get();
+    assert_eq!(
+        db::query!("SELECT verified_digest FROM upload_transfers WHERE id={id}")
+            .scalar::<Vec<u8>>()
+            .await?,
+        Some(Sha256::digest(payload(0, size)).to_vec())
+    );
+    assert_eq!(
+        durable::read_finalization(b.user_id, b.transfer).await?.state,
+        "completed"
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn temporary_verification_exhaustion_retains_receipt_without_resend(_app: Application) -> laravel::Result<()> {
+    use app::support::telegram::rpc::TemporaryRpcFailure;
+    let (_root, spool, b) = fixture(PART + 17, 2).await?;
+    let sim = Simulator::start(b, Duration::ZERO, Fault::TemporaryVerificationAlways).await?;
+    assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
+    let error = publication::publish_and_verify(&spool, &sim, b).await.unwrap_err();
+    assert!(error.downcast_ref::<TemporaryRpcFailure>().is_some());
+    let saved = durable::read_finalization(b.user_id, b.transfer).await?;
+    assert_eq!(saved.state, "needs_review");
+    assert_eq!(saved.telegram_message_id, Some(sim.message_id()));
+    assert_eq!(saved.spool_state, "retained");
+    assert!(saved.publication_key.is_some());
+    assert_eq!(sim.read_offsets(), vec![0, PART as i64, PART as i64, PART as i64]);
+    assert!(
+        provider::next_publication(b.user_id, b.session_id, b.dc_id)
+            .await?
+            .is_none()
+    );
+    assert!(publication::publish_and_verify(&spool, &sim, b).await.is_err());
+    assert_eq!(sim.publishes(), 1);
+    Ok(())
+}
+
+#[laravel::test]
+async fn temporary_publication_response_never_replays_send_media(_app: Application) -> laravel::Result<()> {
+    use app::support::telegram::rpc::TemporaryRpcFailure;
+    let (_root, spool, b) = fixture(PART + 17, 2).await?;
+    let sim = Simulator::start(b, Duration::ZERO, Fault::TemporaryPublicationReply).await?;
+    assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
+    let error = publication::publish_and_verify(&spool, &sim, b).await.unwrap_err();
+    assert!(error.downcast_ref::<TemporaryRpcFailure>().is_some());
+    let state = durable::read_finalization(b.user_id, b.transfer).await?;
+    assert_eq!(state.state, "needs_review");
+    assert!(state.publication_key.is_some());
+    assert!(state.telegram_message_id.is_none());
+    assert_eq!(state.spool_state, "retained");
+    assert!(
+        provider::next_publication(b.user_id, b.session_id, b.dc_id)
+            .await?
+            .is_none()
+    );
+    assert!(publication::publish_and_verify(&spool, &sim, b).await.is_err());
+    assert_eq!(sim.publishes(), 1);
+    // Expire only the test lease to simulate the prior runtime's settled shutdown.
+    let id = b.transfer.get();
+    db::query!("UPDATE upload_transfers SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE id={id}")
+        .update()
+        .await?;
+    publication::verify_existing(&sim, b, sim.message_id()).await?;
+    assert_eq!(sim.publishes(), 1);
+    let result = durable::read_finalization(b.user_id, b.transfer).await?;
+    assert_eq!(result.state, "completed");
+    assert_eq!(result.publication_key, state.publication_key);
+    Ok(())
+}
+
+#[laravel::test]
+async fn flood_mixed_with_uncertain_ack_retains_long_session_deadline(_app: Application) -> laravel::Result<()> {
+    use app::support::telegram::flood;
+    let (_root, spool, b) = fixture(3 * PART, 3).await?;
+    let sim = Simulator::start(b, Duration::from_millis(5), Fault::FloodMixedLong).await?;
+    let report = pipeline::tick(&spool, &sim, b.user_id, b.transfer, "flood-mixed", nz(3)).await?;
+    assert_eq!(report.outcome, TickOutcome::ReviewRequired);
+    let id = b.transfer.get();
+    let session = b.session_id;
+    assert_eq!(durable::read_finalization(b.user_id, b.transfer).await?.state, "paused");
+    assert_eq!(sim.sends(), 3);
+    assert_eq!(
+        db::query!("SELECT count(*) FROM upload_transfer_parts WHERE transfer_id={id} AND acknowledged_at IS NOT NULL")
+            .scalar::<i64>()
+            .await?,
+        Some(1)
+    );
+    let before = db::query!("SELECT flood_until::text FROM telegram_sessions WHERE id={session}")
+        .scalar::<String>()
+        .await?
+        .unwrap();
+    assert_eq!(
+        db::query!(
+            "SELECT flood_until>=clock_timestamp()+interval '172790 seconds' FROM telegram_sessions WHERE id={session}"
+        )
+        .scalar::<bool>()
+        .await?,
+        Some(true)
+    );
+    flood::record(b.user_id, session, 1).await?;
+    assert_eq!(
+        db::query!("SELECT flood_until::text FROM telegram_sessions WHERE id={session}")
+            .scalar::<String>()
+            .await?,
+        Some(before)
+    );
+    assert!(
+        pipeline::tick(&spool, &sim, b.user_id, b.transfer, "early", nz(1))
+            .await
+            .is_err()
+    );
+    assert_eq!(sim.sends(), 3);
+    assert!(provider::next_ready(b.user_id, session, b.dc_id).await?.is_none());
+    durable::request_cancellation(b.user_id, b.transfer).await?;
+    assert!(flood::ensure_ready(b.user_id, session).await.is_err());
+    assert_eq!(sim.publishes(), 0);
+    Ok(())
+}
+
+#[laravel::test]
+async fn flood_publication_reply_preserves_intent_and_blocks_reconciliation_until_due(
+    _app: Application,
+) -> laravel::Result<()> {
+    use app::support::telegram::publication::RemoteReadError;
+    let (_root, spool, b) = fixture(PART + 17, 2).await?;
+    let sim = Simulator::start(b, Duration::ZERO, Fault::FloodPublicationReply).await?;
+    assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
+    let err = publication::publish_and_verify(&spool, &sim, b).await.unwrap_err();
+    assert!(matches!(
+        err.downcast_ref::<RemoteReadError>(),
+        Some(RemoteReadError::RateLimited(180))
+    ));
+    let state = durable::read_finalization(b.user_id, b.transfer).await?;
+    assert_eq!(state.state, "needs_review");
+    assert!(state.publication_key.is_some());
+    let session = b.session_id;
+    let id = b.transfer.get();
+    assert_eq!(
+        db::query!(
+            "SELECT flood_until>=clock_timestamp()+interval '175 seconds' FROM telegram_sessions WHERE id={session}"
+        )
+        .scalar::<bool>()
+        .await?,
+        Some(true)
+    );
+    db::query!("UPDATE upload_transfers SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE id={id}")
+        .update()
+        .await?;
+    assert!(publication::verify_existing(&sim, b, sim.message_id()).await.is_err());
+    assert_eq!(sim.inspect_calls(), 0);
+    assert_eq!(sim.publishes(), 1);
+    db::query!("UPDATE telegram_sessions SET flood_until=clock_timestamp()-interval '1 second' WHERE id={session}")
+        .update()
+        .await?;
+    publication::verify_existing(&sim, b, sim.message_id()).await?;
+    assert_eq!(sim.publishes(), 1);
+    let after = durable::read_finalization(b.user_id, b.transfer).await?;
+    assert_eq!(after.state, "completed");
+    assert_eq!(after.publication_key, state.publication_key);
+    Ok(())
+}
+
+#[laravel::test]
+async fn flood_verification_reply_preserves_receipt_without_read_retry(_app: Application) -> laravel::Result<()> {
+    let (_root, spool, b) = fixture(PART + 17, 2).await?;
+    let sim = Simulator::start(b, Duration::ZERO, Fault::FloodVerificationOnce).await?;
+    assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
+    let err = publication::publish_and_verify(&spool, &sim, b).await.unwrap_err();
+    assert!(matches!(
+        err.downcast_ref::<publication::RemoteReadError>(),
+        Some(publication::RemoteReadError::RateLimited(120))
+    ));
+    assert_eq!(sim.read_offsets(), vec![0, PART as i64]);
+    let state = durable::read_finalization(b.user_id, b.transfer).await?;
+    assert_eq!(state.state, "needs_review");
+    assert_eq!(state.telegram_message_id, Some(sim.message_id()));
+    let id = b.transfer.get();
+    let session = b.session_id;
+    db::query!("UPDATE upload_transfers SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE id={id}")
+        .update()
+        .await?;
+    assert!(publication::verify_existing(&sim, b, sim.message_id()).await.is_err());
+    assert_eq!(sim.read_offsets(), vec![0, PART as i64]);
+    db::query!("UPDATE telegram_sessions SET flood_until=clock_timestamp()-interval '1 second' WHERE id={session}")
+        .update()
+        .await?;
+    publication::verify_existing(&sim, b, sim.message_id()).await?;
+    assert_eq!(sim.publishes(), 1);
+    assert_eq!(
+        durable::read_finalization(b.user_id, b.transfer).await?.state,
+        "completed"
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn authentication_part_failure_preserves_acks_and_blocks_other_requests(
+    _app: Application,
+) -> laravel::Result<()> {
+    use app::support::telegram::rpc::AuthenticationRequired;
+    let (_root, spool, b) = fixture(3 * PART, 1).await?;
+    let sim = Simulator::start(b, Duration::ZERO, Fault::AuthenticationPart).await?;
+    let first = pipeline::tick(&spool, &sim, b.user_id, b.transfer, "auth-first", nz(1)).await?;
+    assert_eq!(first.progress.confirmed.get(), PART as u64);
+    let id = b.transfer.get();
+    let before = db::query!("SELECT generation,fence,provider_upload_id FROM upload_transfers WHERE id={id}")
+        .select_one()
+        .await?
+        .unwrap();
+    let report = pipeline::tick(&spool, &sim, b.user_id, b.transfer, "auth-failed", nz(1)).await?;
+    assert_eq!(report.outcome, TickOutcome::ReviewRequired);
+    assert_eq!(report.progress.confirmed.get(), PART as u64);
+    let after=db::query!("SELECT state,generation,fence,provider_upload_id,retry_class,retry_count,retry_at IS NULL AS no_retry,lease_owner IS NULL AS released FROM upload_transfers WHERE id={id}").select_one().await?.unwrap();
+    assert_eq!(after.try_get::<String>("state")?, "paused");
+    assert_eq!(after.try_get::<String>("retry_class")?, "authentication");
+    assert_eq!(after.try_get::<i32>("retry_count")?, 0);
+    assert!(after.try_get::<bool>("no_retry")? && after.try_get::<bool>("released")?);
+    assert_eq!(
+        before.try_get::<i64>("generation")?,
+        after.try_get::<i64>("generation")?
+    );
+    assert_eq!(
+        before.try_get::<String>("provider_upload_id")?,
+        after.try_get::<String>("provider_upload_id")?
+    );
+    assert!(after.try_get::<i64>("fence")? > before.try_get::<i64>("fence")?);
+    assert!(registry::info(b.user_id, b.session_id).await?.authentication_required);
+    let error = pipeline::tick(&spool, &sim, b.user_id, b.transfer, "auth-restarted", nz(1))
+        .await
+        .unwrap_err();
+    assert!(error.downcast_ref::<AuthenticationRequired>().is_some());
+    assert_eq!(sim.sends(), 2);
+    assert_eq!(sim.publishes(), 0);
+    assert!(provider::next_ready(b.user_id, b.session_id, b.dc_id).await?.is_none());
+    assert!(
+        provider::next_publication(b.user_id, b.session_id, b.dc_id)
+            .await?
+            .is_none()
+    );
+    let owner = User::query()
+        .filter(User::id.eq(b.user_id as u64))
+        .first_or_fail()
+        .await?;
+    _app.get("/transfers/status")
+        .acting_as(&owner)
+        .await
+        .assert_ok()
+        .assert_json_path("uploads.0.authentication_required", true)
+        .assert_json_path("uploads.0.retry_class", "authentication")
+        .assert_json_count_at("connections", 0);
+    let other = User::factory().create().await?;
+    _app.get("/transfers/status")
+        .acting_as(&other)
+        .await
+        .assert_ok()
+        .assert_json_count_at("uploads", 0);
+    Ok(())
+}
+
+#[laravel::test]
+async fn authentication_publication_failure_keeps_unknown_intent_without_replay(
+    _app: Application,
+) -> laravel::Result<()> {
+    use app::support::telegram::rpc::AuthenticationRequired;
+    let (_root, spool, b) = fixture(PART + 17, 2).await?;
+    let sim = Simulator::start(b, Duration::ZERO, Fault::AuthenticationPublication).await?;
+    assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
+    let error = publication::publish_and_verify(&spool, &sim, b).await.unwrap_err();
+    assert!(error.downcast_ref::<AuthenticationRequired>().is_some());
+    let state = durable::read_finalization(b.user_id, b.transfer).await?;
+    assert_eq!(state.state, "needs_review");
+    assert!(state.publication_key.is_some());
+    assert!(state.telegram_message_id.is_none());
+    assert_eq!(state.spool_state, "retained");
+    assert_eq!(sim.publishes(), 1);
+    assert!(publication::publish_and_verify(&spool, &sim, b).await.is_err());
+    let id = b.transfer.get();
+    db::query!("UPDATE upload_transfers SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE id={id}")
+        .update()
+        .await?;
+    assert!(
+        publication::verify_existing(&sim, b, sim.message_id())
+            .await
+            .unwrap_err()
+            .downcast_ref::<AuthenticationRequired>()
+            .is_some()
+    );
+    assert_eq!(sim.inspect_calls(), 0);
+    assert_eq!(sim.publishes(), 1);
+    assert_eq!(
+        durable::read_finalization(b.user_id, b.transfer).await?.publication_key,
+        state.publication_key
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn authentication_verification_failure_keeps_receipt_without_read_retry(
+    _app: Application,
+) -> laravel::Result<()> {
+    use app::support::telegram::rpc::AuthenticationRequired;
+    let (_root, spool, b) = fixture(PART + 17, 2).await?;
+    let sim = Simulator::start(b, Duration::ZERO, Fault::AuthenticationVerification).await?;
+    assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
+    assert!(
+        publication::publish_and_verify(&spool, &sim, b)
+            .await
+            .unwrap_err()
+            .downcast_ref::<AuthenticationRequired>()
+            .is_some()
+    );
+    let state = durable::read_finalization(b.user_id, b.transfer).await?;
+    assert_eq!(state.state, "needs_review");
+    assert_eq!(state.telegram_message_id, Some(sim.message_id()));
+    assert_eq!(state.spool_state, "retained");
+    assert_eq!(sim.read_offsets(), vec![0, PART as i64]);
+    assert!(publication::verify_existing(&sim, b, sim.message_id()).await.is_err());
+    assert_eq!(sim.read_offsets(), vec![0, PART as i64]);
+    assert_eq!(sim.publishes(), 1);
+    Ok(())
+}
+
+struct AuthenticationRead<'a> {
+    inner: &'a Simulator,
+}
+impl publication::PublicationTransport for AuthenticationRead<'_> {
+    type Location = i32;
+    fn scope(&self) -> &str {
+        publication::PublicationTransport::scope(self.inner)
+    }
+    async fn publish(&self, _: &publication::PublishRequest) -> laravel::Result<i32> {
+        panic!("read-only")
+    }
+    async fn inspect(&self, id: i32) -> laravel::Result<publication::RemoteDocument<i32>> {
+        publication::PublicationTransport::inspect(self.inner, id).await
+    }
+    async fn read_chunk(&self, id: &i32, offset: i64) -> laravel::Result<Vec<u8>> {
+        if offset == PART as i64 {
+            return Err(app::support::telegram::rpc::AuthenticationRequired.into());
+        }
+        if offset == 2 * PART as i64 {
+            return Err(publication::RemoteReadError::RateLimited(180).into());
+        }
+        publication::PublicationTransport::read_chunk(self.inner, id, offset).await
+    }
+}
+
+#[laravel::test]
+async fn authentication_cache_failure_pauses_without_spending_retry_budget(_app: Application) -> laravel::Result<()> {
+    use app::support::telegram::{
+        remote_audit::{Outcome, audit},
+        rpc::AuthenticationRequired,
+    };
+    use app::support::transfers::durable::spool::CacheTick;
+    let (_root, spool, b) = fixture(2 * PART + 17, 2).await?;
+    let sim = Simulator::start(b, Duration::ZERO, Fault::None).await?;
+    assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
+    publication::publish_and_verify(&spool, &sim, b).await?;
+    let id = b.transfer.get();
+    let owner = b.user_id;
+    durable::request_spool_cleanup(owner, b.transfer).await?;
+    let lease = durable::acquire_cleanup(owner, b.transfer, "auth-cache", 60).await?;
+    spool.cleanup(&lease).await?;
+    spool.request_cache(owner, id).await?;
+    assert_eq!(spool.fill_cache_parallel(&sim, b, 1).await?, CacheTick::Progress);
+    let prior = spool.cache_status(owner, id).await?;
+    assert_eq!(prior.confirmed_bytes, PART.to_string());
+    let error = spool
+        .fill_cache_parallel(&AuthenticationRead { inner: &sim }, b, 2)
+        .await
+        .unwrap_err();
+    assert!(error.downcast_ref::<AuthenticationRequired>().is_some());
+    let status = spool.cache_status(owner, id).await?;
+    assert_eq!(status.state, "paused");
+    assert_eq!(status.confirmed_bytes, prior.confirmed_bytes);
+    let row = db::query!("SELECT failures,retry_at IS NULL AS no_retry FROM download_cache WHERE object_id={id}")
+        .select_one()
+        .await?
+        .unwrap();
+    assert_eq!(row.try_get::<i32>("failures")?, 0);
+    assert!(row.try_get::<bool>("no_retry")?);
+    let session = b.session_id;
+    assert_eq!(
+        db::query!(
+            "SELECT flood_until>=clock_timestamp()+interval '175 seconds' FROM telegram_sessions WHERE id={session}"
+        )
+        .scalar::<bool>()
+        .await?,
+        Some(true)
+    );
+    let user = User::query().filter(User::id.eq(owner as u64)).first_or_fail().await?;
+    _app.get("/transfers/status")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_json_path("downloads.0.authentication_required", true)
+        .assert_json_path("downloads.0.state", "paused");
+
+    let reads = sim.read_offsets();
+    let inspections = sim.inspect_calls();
+    assert!(
+        spool
+            .fill_cache_parallel(&sim, b, 1)
+            .await
+            .unwrap_err()
+            .downcast_ref::<AuthenticationRequired>()
+            .is_some()
+    );
+    assert_eq!(audit(&sim, b, true).await?, Outcome::AuthenticationRequired);
+    assert_eq!(sim.read_offsets(), reads);
+    assert_eq!(sim.inspect_calls(), inspections);
+    assert!(provider::next_download(owner, b.session_id, b.dc_id).await?.is_none());
+    assert_eq!(sim.publishes(), 1);
+    assert_eq!(durable::read_finalization(owner, b.transfer).await?.state, "completed");
+    Ok(())
+}
+
+#[laravel::test]
+async fn invalid_session_part_failure_preserves_acks_and_blocks_other_requests(
+    _app: Application,
+) -> laravel::Result<()> {
+    use app::support::telegram::rpc::InvalidSession;
+    let (_root, spool, b) = fixture(3 * PART, 1).await?;
+    let sim = Simulator::start(b, Duration::ZERO, Fault::InvalidSessionPart).await?;
+    let lease = registry::acquire(b.user_id, b.session_id).await?;
+    let session_fence = registry::info(b.user_id, b.session_id).await?.fence;
+    let first = pipeline::tick(&spool, &sim, b.user_id, b.transfer, "auth-first", nz(1)).await?;
+    assert_eq!(first.progress.confirmed.get(), PART as u64);
+    let id = b.transfer.get();
+    let before = db::query!("SELECT generation,fence,provider_upload_id FROM upload_transfers WHERE id={id}")
+        .select_one()
+        .await?
+        .unwrap();
+    let report = pipeline::tick(&spool, &sim, b.user_id, b.transfer, "auth-failed", nz(1)).await?;
+    assert_eq!(report.outcome, TickOutcome::ReviewRequired);
+    assert_eq!(report.progress.confirmed.get(), PART as u64);
+    let after=db::query!("SELECT state,generation,fence,provider_upload_id,retry_class,retry_count,retry_at IS NULL AS no_retry,lease_owner IS NULL AS released FROM upload_transfers WHERE id={id}").select_one().await?.unwrap();
+    assert_eq!(after.try_get::<String>("state")?, "paused");
+    assert_eq!(after.try_get::<String>("retry_class")?, "invalid_session");
+    assert_eq!(after.try_get::<i32>("retry_count")?, 0);
+    assert!(after.try_get::<bool>("no_retry")? && after.try_get::<bool>("released")?);
+    assert_eq!(
+        before.try_get::<i64>("generation")?,
+        after.try_get::<i64>("generation")?
+    );
+    assert_eq!(
+        before.try_get::<String>("provider_upload_id")?,
+        after.try_get::<String>("provider_upload_id")?
+    );
+    assert!(after.try_get::<i64>("fence")? > before.try_get::<i64>("fence")?);
+    let session = registry::info(b.user_id, b.session_id).await?;
+    assert!(session.invalid_session && session.owned);
+    assert_eq!(session.fence, session_fence);
+    assert_eq!(session.state, registry::SessionState::Authorized);
+    assert!(registry::acquire(b.user_id, b.session_id).await.is_err());
+    let error = pipeline::tick(&spool, &sim, b.user_id, b.transfer, "auth-restarted", nz(1))
+        .await
+        .unwrap_err();
+    assert!(error.downcast_ref::<InvalidSession>().is_some());
+    assert_eq!(sim.sends(), 2);
+    assert_eq!(sim.publishes(), 0);
+    assert!(provider::next_ready(b.user_id, b.session_id, b.dc_id).await?.is_none());
+    assert!(
+        provider::next_publication(b.user_id, b.session_id, b.dc_id)
+            .await?
+            .is_none()
+    );
+    let owner = User::query()
+        .filter(User::id.eq(b.user_id as u64))
+        .first_or_fail()
+        .await?;
+    _app.get("/transfers/status")
+        .acting_as(&owner)
+        .await
+        .assert_ok()
+        .assert_json_path("uploads.0.invalid_session", true)
+        .assert_json_path("uploads.0.retry_class", "invalid_session")
+        .assert_json_count_at("connections", 0);
+    let other = User::factory().create().await?;
+    _app.get("/transfers/status")
+        .acting_as(&other)
+        .await
+        .assert_ok()
+        .assert_json_count_at("uploads", 0);
+    registry::release(&lease).await?;
+    let session = registry::info(b.user_id, b.session_id).await?;
+    assert_eq!(session.state, registry::SessionState::Invalidated);
+    assert!(!session.owned);
+    assert_eq!(session.fence, session_fence + 1);
+    // New account authorization must not rebind the old transfer.
+    let replacement = registry::create(b.user_id, ConnectionKind::Personal).await?;
+    db::query!("UPDATE telegram_sessions SET state='authorized',telegram_account_id=123456789,verified_home_dc=2,encrypted_snapshot='simulated-replacement' WHERE id={replacement}").update().await?;
+    assert!(provider::next_ready(b.user_id, replacement, b.dc_id).await?.is_none());
+    assert!(provider::bind(b.user_id, b.transfer, replacement).await.is_err());
+    assert_eq!(provider::read(b.user_id, b.transfer).await?, Some(b));
+    Ok(())
+}
+
+#[laravel::test]
+async fn invalid_session_publication_failure_keeps_unknown_intent_without_replay(
+    _app: Application,
+) -> laravel::Result<()> {
+    use app::support::telegram::rpc::InvalidSession;
+    let (_root, spool, b) = fixture(PART + 17, 2).await?;
+    let sim = Simulator::start(b, Duration::ZERO, Fault::InvalidSessionPublication).await?;
+    assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
+    let error = publication::publish_and_verify(&spool, &sim, b).await.unwrap_err();
+    assert!(error.downcast_ref::<InvalidSession>().is_some());
+    let state = durable::read_finalization(b.user_id, b.transfer).await?;
+    assert_eq!(state.state, "needs_review");
+    assert!(state.publication_key.is_some());
+    assert!(state.telegram_message_id.is_none());
+    assert_eq!(state.spool_state, "retained");
+    assert_eq!(
+        registry::info(b.user_id, b.session_id).await?.state,
+        registry::SessionState::Invalidated
+    );
+    assert_eq!(sim.publishes(), 1);
+    assert!(publication::publish_and_verify(&spool, &sim, b).await.is_err());
+    let id = b.transfer.get();
+    db::query!("UPDATE upload_transfers SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE id={id}")
+        .update()
+        .await?;
+    assert!(
+        publication::verify_existing(&sim, b, sim.message_id())
+            .await
+            .unwrap_err()
+            .downcast_ref::<InvalidSession>()
+            .is_some()
+    );
+    assert_eq!(sim.inspect_calls(), 0);
+    assert_eq!(sim.publishes(), 1);
+    assert_eq!(
+        durable::read_finalization(b.user_id, b.transfer).await?.publication_key,
+        state.publication_key
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn invalid_session_verification_failure_keeps_receipt_without_read_retry(
+    _app: Application,
+) -> laravel::Result<()> {
+    use app::support::telegram::rpc::InvalidSession;
+    let (_root, spool, b) = fixture(PART + 17, 2).await?;
+    let sim = Simulator::start(b, Duration::ZERO, Fault::InvalidSessionVerification).await?;
+    assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
+    assert!(
+        publication::publish_and_verify(&spool, &sim, b)
+            .await
+            .unwrap_err()
+            .downcast_ref::<InvalidSession>()
+            .is_some()
+    );
+    let state = durable::read_finalization(b.user_id, b.transfer).await?;
+    assert_eq!(state.state, "needs_review");
+    assert_eq!(state.telegram_message_id, Some(sim.message_id()));
+    assert_eq!(state.spool_state, "retained");
+    assert_eq!(
+        registry::info(b.user_id, b.session_id).await?.state,
+        registry::SessionState::Invalidated
+    );
+    assert_eq!(sim.read_offsets(), vec![0, PART as i64]);
+    assert!(publication::verify_existing(&sim, b, sim.message_id()).await.is_err());
+    assert_eq!(sim.read_offsets(), vec![0, PART as i64]);
+    assert_eq!(sim.publishes(), 1);
+    Ok(())
+}
+
+struct InvalidSessionRead<'a> {
+    inner: &'a Simulator,
+}
+impl publication::PublicationTransport for InvalidSessionRead<'_> {
+    type Location = i32;
+    fn scope(&self) -> &str {
+        publication::PublicationTransport::scope(self.inner)
+    }
+    async fn publish(&self, _: &publication::PublishRequest) -> laravel::Result<i32> {
+        panic!("read-only")
+    }
+    async fn inspect(&self, id: i32) -> laravel::Result<publication::RemoteDocument<i32>> {
+        publication::PublicationTransport::inspect(self.inner, id).await
+    }
+    async fn read_chunk(&self, id: &i32, offset: i64) -> laravel::Result<Vec<u8>> {
+        if offset == PART as i64 {
+            return Err(app::support::telegram::rpc::InvalidSession.into());
+        }
+        if offset == 2 * PART as i64 {
+            return Err(publication::RemoteReadError::RateLimited(180).into());
+        }
+        publication::PublicationTransport::read_chunk(self.inner, id, offset).await
+    }
+}
+
+#[laravel::test]
+async fn invalid_session_cache_failure_pauses_without_spending_retry_budget(_app: Application) -> laravel::Result<()> {
+    use app::support::telegram::{
+        remote_audit::{Outcome, audit},
+        rpc::InvalidSession,
+    };
+    use app::support::transfers::durable::spool::CacheTick;
+    let (_root, spool, b) = fixture(2 * PART + 17, 2).await?;
+    let sim = Simulator::start(b, Duration::ZERO, Fault::None).await?;
+    assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
+    publication::publish_and_verify(&spool, &sim, b).await?;
+    let id = b.transfer.get();
+    let owner = b.user_id;
+    durable::request_spool_cleanup(owner, b.transfer).await?;
+    let lease = durable::acquire_cleanup(owner, b.transfer, "auth-cache", 60).await?;
+    spool.cleanup(&lease).await?;
+    spool.request_cache(owner, id).await?;
+    assert_eq!(spool.fill_cache_parallel(&sim, b, 1).await?, CacheTick::Progress);
+    let prior = spool.cache_status(owner, id).await?;
+    assert_eq!(prior.confirmed_bytes, PART.to_string());
+    let error = spool
+        .fill_cache_parallel(&InvalidSessionRead { inner: &sim }, b, 2)
+        .await
+        .unwrap_err();
+    assert!(error.downcast_ref::<InvalidSession>().is_some());
+    let status = spool.cache_status(owner, id).await?;
+    assert_eq!(status.state, "paused");
+    assert_eq!(status.confirmed_bytes, prior.confirmed_bytes);
+    let row = db::query!("SELECT failures,retry_at IS NULL AS no_retry FROM download_cache WHERE object_id={id}")
+        .select_one()
+        .await?
+        .unwrap();
+    assert_eq!(row.try_get::<i32>("failures")?, 0);
+    assert!(row.try_get::<bool>("no_retry")?);
+    let session = b.session_id;
+    assert_eq!(
+        db::query!(
+            "SELECT flood_until>=clock_timestamp()+interval '175 seconds' FROM telegram_sessions WHERE id={session}"
+        )
+        .scalar::<bool>()
+        .await?,
+        Some(true)
+    );
+    let user = User::query().filter(User::id.eq(owner as u64)).first_or_fail().await?;
+    _app.get("/transfers/status")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_json_path("downloads.0.invalid_session", true)
+        .assert_json_path("downloads.0.state", "paused");
+
+    let reads = sim.read_offsets();
+    let inspections = sim.inspect_calls();
+    assert!(
+        spool
+            .fill_cache_parallel(&sim, b, 1)
+            .await
+            .unwrap_err()
+            .downcast_ref::<InvalidSession>()
+            .is_some()
+    );
+    assert_eq!(audit(&sim, b, true).await?, Outcome::InvalidSession);
+    assert_eq!(sim.read_offsets(), reads);
+    assert_eq!(sim.inspect_calls(), inspections);
+    assert!(provider::next_download(owner, b.session_id, b.dc_id).await?.is_none());
+    assert_eq!(sim.publishes(), 1);
+    assert_eq!(durable::read_finalization(owner, b.transfer).await?.state, "completed");
+    Ok(())
+}
+
+#[laravel::test]
+async fn file_reference_expiry_verification_refreshes_only_failed_offset(_app: Application) -> laravel::Result<()> {
+    use simulator::ReferenceFault;
+    let (_root, spool, b) = fixture(PART + 17, 2).await?;
+    let sim = Simulator::start(b, Duration::ZERO, Fault::None).await?;
+    assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
+    sim.arm_reference_fault(ReferenceFault::ExpiresOnce);
+    let locator = publication::publish_and_verify(&spool, &sim, b).await?;
+    assert_eq!(locator.document_id, 202);
+    assert_eq!(sim.read_offsets(), vec![0, PART as i64, PART as i64]);
+    assert_eq!(sim.inspect_calls(), 3);
+    assert_eq!(sim.publishes(), 1);
+    let state = durable::read_finalization(b.user_id, b.transfer).await?;
+    assert_eq!(state.state, "completed");
+    assert_eq!(state.telegram_message_id, Some(sim.message_id()));
+    Ok(())
+}
+
+#[laravel::test]
+async fn file_reference_expiry_cache_keeps_prefix_and_successful_parallel_reply(
+    _app: Application,
+) -> laravel::Result<()> {
+    use app::support::transfers::durable::spool::CacheTick;
+    use simulator::ReferenceFault;
+    let (_root, spool, b) = fixture(2 * PART + 17, 3).await?;
+    let sim = Simulator::start(b, Duration::ZERO, Fault::None).await?;
+    assert_eq!(forward(&spool, &sim, b, 3).await?, TickOutcome::ReadyToPublish);
+    publication::publish_and_verify(&spool, &sim, b).await?;
+    let id = b.transfer.get();
+    durable::request_spool_cleanup(b.user_id, b.transfer).await?;
+    let lease = durable::acquire_cleanup(b.user_id, b.transfer, "ref-cache", 60).await?;
+    spool.cleanup(&lease).await?;
+    spool.request_cache(b.user_id, id).await?;
+    assert_eq!(spool.fill_cache_parallel(&sim, b, 1).await?, CacheTick::Progress);
+    assert_eq!(
+        spool.cache_status(b.user_id, id).await?.confirmed_bytes,
+        PART.to_string()
+    );
+    let before = sim.read_offsets().len();
+    let inspections = sim.inspect_calls();
+    sim.arm_reference_fault(ReferenceFault::ExpiresOnce);
+    assert_eq!(spool.fill_cache_parallel(&sim, b, 2).await?, CacheTick::Ready);
+    let offsets = sim.read_offsets();
+    let mut actual = offsets[before..].to_vec();
+    actual.sort_unstable();
+    assert_eq!(actual, vec![PART as i64, PART as i64, 2 * PART as i64]);
+    assert_eq!(sim.inspect_calls() - inspections, 2);
+    let source = spool.verified_source(b.user_id, id).await?;
+    let mut offset = 0;
+    while offset < source.size {
+        let bytes = source.read_next(offset, source.size).await?;
+        assert_eq!(bytes, payload(offset as usize, offset as usize + bytes.len()));
+        offset += bytes.len() as u64;
+    }
+    assert_eq!(sim.publishes(), 1);
+    Ok(())
+}
+
+#[laravel::test]
+async fn file_reference_expiry_cache_exhaustion_stops_without_losing_prefix(_app: Application) -> laravel::Result<()> {
+    use app::support::transfers::durable::spool::CacheTick;
+    use simulator::ReferenceFault;
+    let (_root, spool, b) = fixture(2 * PART + 17, 3).await?;
+    let sim = Simulator::start(b, Duration::ZERO, Fault::None).await?;
+    assert_eq!(forward(&spool, &sim, b, 3).await?, TickOutcome::ReadyToPublish);
+    publication::publish_and_verify(&spool, &sim, b).await?;
+    let id = b.transfer.get();
+    durable::request_spool_cleanup(b.user_id, b.transfer).await?;
+    let lease = durable::acquire_cleanup(b.user_id, b.transfer, "ref-exhaust", 60).await?;
+    spool.cleanup(&lease).await?;
+    spool.request_cache(b.user_id, id).await?;
+    assert_eq!(spool.fill_cache_parallel(&sim, b, 1).await?, CacheTick::Progress);
+    let reads = sim.read_offsets().len();
+    let inspections = sim.inspect_calls();
+    sim.arm_reference_fault(ReferenceFault::AlwaysExpired);
+    let error = spool.fill_cache_parallel(&sim, b, 1).await.unwrap_err();
+    assert!(error.downcast_ref::<publication::FileReferenceExpired>().is_some());
+    assert_eq!(&sim.read_offsets()[reads..], &[PART as i64; 3]);
+    assert_eq!(sim.inspect_calls() - inspections, 3);
+    let status = spool.cache_status(b.user_id, id).await?;
+    assert_eq!(status.state, "failed");
+    assert_eq!(status.confirmed_bytes, PART.to_string());
+    assert_eq!(
+        db::query!("SELECT retry_at IS NULL FROM download_cache WHERE object_id={id}")
+            .scalar::<bool>()
+            .await?,
+        Some(true)
+    );
+    assert!(
+        provider::next_download(b.user_id, b.session_id, b.dc_id)
+            .await?
+            .is_none()
+    );
+    assert_eq!(spool.fill_cache_parallel(&sim, b, 1).await?, CacheTick::Idle);
+    assert_eq!(&sim.read_offsets()[reads..], &[PART as i64; 3]);
+    assert_eq!(sim.publishes(), 1);
+    assert_eq!(
+        durable::read_finalization(b.user_id, b.transfer).await?.state,
+        "completed"
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn file_reference_refresh_rejects_replaced_document_and_invalid_identifier(
+    _app: Application,
+) -> laravel::Result<()> {
+    use app::support::telegram::remote_audit::{self, Outcome};
+    use simulator::ReferenceFault;
+    let (root, spool, b) = fixture(PART + 17, 2).await?;
+    let sim = Simulator::start(b, Duration::ZERO, Fault::None).await?;
+    assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
+    publication::publish_and_verify(&spool, &sim, b).await?;
+    let id = b.transfer.get();
+    let key = db::query!("SELECT spool_key::text FROM upload_transfers WHERE id={id}")
+        .scalar::<String>()
+        .await?
+        .unwrap();
+    let path = root.path().join(format!("{key}.data"));
+    let saved = durable::read_finalization(b.user_id, b.transfer).await?;
+    let before = sim.inspect_calls();
+    let reads = sim.read_offsets().len();
+    sim.arm_reference_fault(ReferenceFault::Invalid);
+    assert_eq!(remote_audit::audit(&sim, b, true).await?, Outcome::InvalidFileReference);
+    assert_eq!(sim.inspect_calls() - before, 1);
+    assert_eq!(&sim.read_offsets()[reads..], &[0, PART as i64]);
+    // A replacement on refresh must never install bytes under the old receipt.
+    sim.arm_reference_fault(ReferenceFault::ReplacedOnRefresh);
+    std::fs::remove_file(&path)?;
+    let reads = sim.read_offsets().len();
+    let err = spool
+        .recover_missing_source(&sim, b, app::support::transfers::durable::spool::RecoveryTarget::Spool)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        err.downcast_ref::<provider::ProviderError>(),
+        Some(provider::ProviderError::ScopeMismatch)
+    ));
+    assert_eq!(&sim.read_offsets()[reads..], &[0, PART as i64]);
+    assert!(!path.exists());
+    let after = durable::read_finalization(b.user_id, b.transfer).await?;
+    assert_eq!(after.file_identifier, saved.file_identifier);
+    assert_eq!(after.publication_key, saved.publication_key);
+    assert_eq!(after.state, "completed");
+    assert_eq!(sim.publishes(), 1);
+    Ok(())
+}
+
+#[laravel::test]
+async fn file_reference_refresh_audit_and_source_recovery_keep_hash_cursor(_app: Application) -> laravel::Result<()> {
+    use app::support::telegram::remote_audit::{self, Outcome};
+    use app::support::transfers::durable::spool::RecoveryTarget;
+    use simulator::ReferenceFault;
+    let (root, spool, b) = fixture(PART + 17, 2).await?;
+    let sim = Simulator::start(b, Duration::ZERO, Fault::None).await?;
+    assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
+    publication::publish_and_verify(&spool, &sim, b).await?;
+    let id = b.transfer.get();
+    let before = db::query!("SELECT row_to_json(t)::text FROM upload_transfers t WHERE id={id}")
+        .scalar::<String>()
+        .await?;
+    sim.arm_reference_fault(ReferenceFault::ExpiresOnce);
+    let reads = sim.read_offsets().len();
+    let inspections = sim.inspect_calls();
+    assert_eq!(remote_audit::audit(&sim, b, true).await?, Outcome::ContentMatches);
+    assert_eq!(&sim.read_offsets()[reads..], &[0, PART as i64, PART as i64]);
+    assert_eq!(sim.inspect_calls() - inspections, 3);
+    let key = db::query!("SELECT spool_key::text FROM upload_transfers WHERE id={id}")
+        .scalar::<String>()
+        .await?
+        .unwrap();
+    let path = root.path().join(format!("{key}.data"));
+    std::fs::remove_file(&path)?;
+    sim.arm_reference_fault(ReferenceFault::ExpiresOnce);
+    let reads = sim.read_offsets().len();
+    spool.recover_missing_source(&sim, b, RecoveryTarget::Spool).await?;
+    assert_eq!(&sim.read_offsets()[reads..], &[0, PART as i64, PART as i64]);
+    assert_eq!(std::fs::read(path)?, payload(0, PART + 17));
+    assert_eq!(
+        db::query!("SELECT row_to_json(t)::text FROM upload_transfers t WHERE id={id}")
+            .scalar::<String>()
+            .await?,
+        before
+    );
+    assert_eq!(sim.publishes(), 1);
+    assert_eq!(sim.deletes(), 0);
+    Ok(())
+}
+
+#[laravel::test]
+async fn file_reference_refresh_flood_wait_stops_new_reads_and_preserves_cache_cursor(
+    _app: Application,
+) -> laravel::Result<()> {
+    use app::support::transfers::durable::spool::CacheTick;
+    use simulator::ReferenceFault;
+    let (_root, spool, b) = fixture(PART + 17, 2).await?;
+    let sim = Simulator::start(b, Duration::ZERO, Fault::None).await?;
+    assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
+    publication::publish_and_verify(&spool, &sim, b).await?;
+    let id = b.transfer.get();
+    durable::request_spool_cleanup(b.user_id, b.transfer).await?;
+    let lease = durable::acquire_cleanup(b.user_id, b.transfer, "ref-flood", 60).await?;
+    spool.cleanup(&lease).await?;
+    spool.request_cache(b.user_id, id).await?;
+    assert_eq!(spool.fill_cache_parallel(&sim, b, 1).await?, CacheTick::Progress);
+    sim.arm_reference_fault(ReferenceFault::FloodOnRefresh);
+    let reads = sim.read_offsets().len();
+    let inspections = sim.inspect_calls();
+    assert_eq!(spool.fill_cache_parallel(&sim, b, 1).await?, CacheTick::RetryWaiting);
+    assert_eq!(
+        spool.cache_status(b.user_id, id).await?.confirmed_bytes,
+        PART.to_string()
+    );
+    assert_eq!(sim.inspect_calls() - inspections, 2);
+    assert_eq!(&sim.read_offsets()[reads..], &[PART as i64]);
+    assert_eq!(spool.fill_cache_parallel(&sim, b, 1).await?, CacheTick::Idle);
+    let session = b.session_id;
+    assert_eq!(
+        db::query!(
+            "SELECT flood_until>=clock_timestamp()+interval '175 seconds' FROM telegram_sessions WHERE id={session}"
+        )
+        .scalar::<bool>()
+        .await?,
+        Some(true)
+    );
+    assert_eq!(&sim.read_offsets()[reads..], &[PART as i64]);
+    assert_eq!(sim.publishes(), 1);
+    Ok(())
+}
+
+#[laravel::test]
+async fn dc_migration_part_failure_preserves_binding_and_acknowledgements(_app: Application) -> laravel::Result<()> {
+    use app::support::telegram::rpc::DcMigrationRequired;
+    let (_root, spool, b) = fixture(3 * PART, 1).await?;
+    let sim = Simulator::start(b, Duration::ZERO, Fault::DcMigrationPart).await?;
+    let lease = registry::acquire(b.user_id, b.session_id).await?;
+    let session_fence = registry::info(b.user_id, b.session_id).await?.fence;
+    let first = pipeline::tick(&spool, &sim, b.user_id, b.transfer, "auth-first", nz(1)).await?;
+    assert_eq!(first.progress.confirmed.get(), PART as u64);
+    let id = b.transfer.get();
+    let before = db::query!("SELECT generation,fence,provider_upload_id FROM upload_transfers WHERE id={id}")
+        .select_one()
+        .await?
+        .unwrap();
+    let report = pipeline::tick(&spool, &sim, b.user_id, b.transfer, "auth-failed", nz(1)).await?;
+    assert_eq!(report.outcome, TickOutcome::ReviewRequired);
+    assert_eq!(report.progress.confirmed.get(), PART as u64);
+    let after=db::query!("SELECT state,generation,fence,provider_upload_id,retry_class,retry_count,retry_at IS NULL AS no_retry,lease_owner IS NULL AS released FROM upload_transfers WHERE id={id}").select_one().await?.unwrap();
+    assert_eq!(after.try_get::<String>("state")?, "paused");
+    assert_eq!(after.try_get::<String>("retry_class")?, "dc_migration");
+    assert_eq!(after.try_get::<i32>("retry_count")?, 0);
+    assert!(after.try_get::<bool>("no_retry")? && after.try_get::<bool>("released")?);
+    assert_eq!(
+        before.try_get::<i64>("generation")?,
+        after.try_get::<i64>("generation")?
+    );
+    assert_eq!(
+        before.try_get::<String>("provider_upload_id")?,
+        after.try_get::<String>("provider_upload_id")?
+    );
+    assert!(after.try_get::<i64>("fence")? > before.try_get::<i64>("fence")?);
+    let session = registry::info(b.user_id, b.session_id).await?;
+    assert!(session.dc_migration_required && session.owned);
+    assert_eq!(session.fence, session_fence);
+    assert_eq!(session.state, registry::SessionState::Authorized);
+    assert_eq!(session.migration_target_dc, Some(4));
+    assert!(registry::acquire(b.user_id, b.session_id).await.is_err());
+    let error = pipeline::tick(&spool, &sim, b.user_id, b.transfer, "auth-restarted", nz(1))
+        .await
+        .unwrap_err();
+    assert!(error.downcast_ref::<DcMigrationRequired>().is_some());
+    assert_eq!(sim.sends(), 2);
+    assert_eq!(sim.publishes(), 0);
+    assert!(provider::next_ready(b.user_id, b.session_id, b.dc_id).await?.is_none());
+    assert!(
+        provider::next_publication(b.user_id, b.session_id, b.dc_id)
+            .await?
+            .is_none()
+    );
+    let owner = User::query()
+        .filter(User::id.eq(b.user_id as u64))
+        .first_or_fail()
+        .await?;
+    _app.get("/transfers/status")
+        .acting_as(&owner)
+        .await
+        .assert_ok()
+        .assert_json_path("uploads.0.dc_migration_required", true)
+        .assert_json_path("uploads.0.retry_class", "dc_migration")
+        .assert_json_count_at("connections", 0);
+    let other = User::factory().create().await?;
+    _app.get("/transfers/status")
+        .acting_as(&other)
+        .await
+        .assert_ok()
+        .assert_json_count_at("uploads", 0);
+    registry::release(&lease).await?;
+    let session = registry::info(b.user_id, b.session_id).await?;
+    assert_eq!(session.state, registry::SessionState::Authorized);
+    assert!(!session.owned);
+    assert_eq!(session.fence, session_fence + 1);
+    let session_id = b.session_id;
+    // A redirect must not rebind the old transfer.
+    assert!(provider::next_ready(b.user_id, b.session_id, 4).await?.is_none());
+    assert_eq!(
+        db::query!("SELECT verified_home_dc FROM telegram_sessions WHERE id={session_id}")
+            .scalar::<i32>()
+            .await?,
+        Some(b.dc_id)
+    );
+    assert_eq!(provider::read(b.user_id, b.transfer).await?, Some(b));
+    Ok(())
+}
+
+#[laravel::test]
+async fn dc_migration_publication_preserves_unknown_intent(_app: Application) -> laravel::Result<()> {
+    use app::support::telegram::rpc::DcMigrationRequired;
+    let (_root, spool, b) = fixture(PART + 17, 2).await?;
+    let sim = Simulator::start(b, Duration::ZERO, Fault::DcMigrationPublication).await?;
+    assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
+    let error = publication::publish_and_verify(&spool, &sim, b).await.unwrap_err();
+    assert!(error.downcast_ref::<DcMigrationRequired>().is_some());
+    let state = durable::read_finalization(b.user_id, b.transfer).await?;
+    assert_eq!(state.state, "needs_review");
+    assert!(state.publication_key.is_some());
+    assert!(state.telegram_message_id.is_none());
+    assert_eq!(state.spool_state, "retained");
+    assert_eq!(
+        registry::info(b.user_id, b.session_id).await?.state,
+        registry::SessionState::Authorized
+    );
+    assert_eq!(sim.publishes(), 1);
+    assert!(publication::publish_and_verify(&spool, &sim, b).await.is_err());
+    let id = b.transfer.get();
+    db::query!("UPDATE upload_transfers SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE id={id}")
+        .update()
+        .await?;
+    assert!(
+        publication::verify_existing(&sim, b, sim.message_id())
+            .await
+            .unwrap_err()
+            .downcast_ref::<DcMigrationRequired>()
+            .is_some()
+    );
+    assert_eq!(sim.inspect_calls(), 0);
+    assert_eq!(sim.publishes(), 1);
+    assert_eq!(
+        durable::read_finalization(b.user_id, b.transfer).await?.publication_key,
+        state.publication_key
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn dc_migration_verification_keeps_receipt_without_read_retry(_app: Application) -> laravel::Result<()> {
+    use app::support::telegram::rpc::DcMigrationRequired;
+    let (_root, spool, b) = fixture(PART + 17, 2).await?;
+    let sim = Simulator::start(b, Duration::ZERO, Fault::DcMigrationVerification).await?;
+    assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
+    assert!(
+        publication::publish_and_verify(&spool, &sim, b)
+            .await
+            .unwrap_err()
+            .downcast_ref::<DcMigrationRequired>()
+            .is_some()
+    );
+    let state = durable::read_finalization(b.user_id, b.transfer).await?;
+    assert_eq!(state.state, "needs_review");
+    assert_eq!(state.telegram_message_id, Some(sim.message_id()));
+    assert_eq!(state.spool_state, "retained");
+    assert_eq!(
+        registry::info(b.user_id, b.session_id).await?.state,
+        registry::SessionState::Authorized
+    );
+    assert_eq!(sim.read_offsets(), vec![0, PART as i64]);
+    assert!(publication::verify_existing(&sim, b, sim.message_id()).await.is_err());
+    assert_eq!(sim.read_offsets(), vec![0, PART as i64]);
+    assert_eq!(sim.publishes(), 1);
+    Ok(())
+}
+
+struct DcMigrationRead<'a> {
+    inner: &'a Simulator,
+}
+impl publication::PublicationTransport for DcMigrationRead<'_> {
+    type Location = i32;
+    fn scope(&self) -> &str {
+        publication::PublicationTransport::scope(self.inner)
+    }
+    async fn publish(&self, _: &publication::PublishRequest) -> laravel::Result<i32> {
+        panic!("read-only")
+    }
+    async fn inspect(&self, id: i32) -> laravel::Result<publication::RemoteDocument<i32>> {
+        publication::PublicationTransport::inspect(self.inner, id).await
+    }
+    async fn read_chunk(&self, id: &i32, offset: i64) -> laravel::Result<Vec<u8>> {
+        if offset == PART as i64 {
+            return Err(app::support::telegram::rpc::DcMigrationRequired { target: Some(4) }.into());
+        }
+        if offset == 2 * PART as i64 {
+            return Err(publication::RemoteReadError::RateLimited(180).into());
+        }
+        publication::PublicationTransport::read_chunk(self.inner, id, offset).await
+    }
+}
+
+#[laravel::test]
+async fn dc_migration_cache_preserves_prefix_and_flood_wait(_app: Application) -> laravel::Result<()> {
+    use app::support::telegram::{
+        remote_audit::{Outcome, audit},
+        rpc::DcMigrationRequired,
+    };
+    use app::support::transfers::durable::spool::CacheTick;
+    let (_root, spool, b) = fixture(2 * PART + 17, 2).await?;
+    let sim = Simulator::start(b, Duration::ZERO, Fault::None).await?;
+    assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
+    publication::publish_and_verify(&spool, &sim, b).await?;
+    let id = b.transfer.get();
+    let owner = b.user_id;
+    durable::request_spool_cleanup(owner, b.transfer).await?;
+    let lease = durable::acquire_cleanup(owner, b.transfer, "auth-cache", 60).await?;
+    spool.cleanup(&lease).await?;
+    spool.request_cache(owner, id).await?;
+    assert_eq!(spool.fill_cache_parallel(&sim, b, 1).await?, CacheTick::Progress);
+    let prior = spool.cache_status(owner, id).await?;
+    assert_eq!(prior.confirmed_bytes, PART.to_string());
+    let error = spool
+        .fill_cache_parallel(&DcMigrationRead { inner: &sim }, b, 2)
+        .await
+        .unwrap_err();
+    assert!(error.downcast_ref::<DcMigrationRequired>().is_some());
+    let status = spool.cache_status(owner, id).await?;
+    assert_eq!(status.state, "paused");
+    assert_eq!(status.confirmed_bytes, prior.confirmed_bytes);
+    let row = db::query!("SELECT failures,retry_at IS NULL AS no_retry FROM download_cache WHERE object_id={id}")
+        .select_one()
+        .await?
+        .unwrap();
+    assert_eq!(row.try_get::<i32>("failures")?, 0);
+    assert!(row.try_get::<bool>("no_retry")?);
+    let session = b.session_id;
+    assert_eq!(
+        db::query!(
+            "SELECT flood_until>=clock_timestamp()+interval '175 seconds' FROM telegram_sessions WHERE id={session}"
+        )
+        .scalar::<bool>()
+        .await?,
+        Some(true)
+    );
+    let user = User::query().filter(User::id.eq(owner as u64)).first_or_fail().await?;
+    _app.get("/transfers/status")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_json_path("downloads.0.dc_migration_required", true)
+        .assert_json_path("downloads.0.state", "paused");
+
+    let reads = sim.read_offsets();
+    let inspections = sim.inspect_calls();
+    assert!(
+        spool
+            .fill_cache_parallel(&sim, b, 1)
+            .await
+            .unwrap_err()
+            .downcast_ref::<DcMigrationRequired>()
+            .is_some()
+    );
+    assert_eq!(audit(&sim, b, true).await?, Outcome::DcMigrationRequired);
+    assert_eq!(sim.read_offsets(), reads);
+    assert_eq!(sim.inspect_calls(), inspections);
+    assert!(provider::next_download(owner, b.session_id, b.dc_id).await?.is_none());
+    assert_eq!(sim.publishes(), 1);
+    assert_eq!(durable::read_finalization(owner, b.transfer).await?.state, "completed");
     Ok(())
 }

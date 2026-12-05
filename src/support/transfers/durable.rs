@@ -464,16 +464,24 @@ pub async fn request_cancellation(user_id: i64, id: UploadId) -> laravel::Result
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RetryClass {
     Network,
+    Proxy,
     RateLimited,
     TemporaryProvider,
+    Authentication,
+    InvalidSession,
+    DcMigration,
 }
 
 impl RetryClass {
     fn as_str(self) -> &'static str {
         match self {
             Self::Network => "network",
+            Self::Proxy => "proxy",
             Self::RateLimited => "rate_limited",
             Self::TemporaryProvider => "temporary_provider",
+            Self::Authentication => "authentication",
+            Self::InvalidSession => "invalid_session",
+            Self::DcMigration => "dc_migration",
         }
     }
 }
@@ -481,17 +489,28 @@ impl RetryClass {
 /// Call only after outstanding work is drained. The scheduler/worker decides the
 /// retry budget; the database persists the decision and prevents early acquisition.
 pub async fn schedule_retry(lease: &UploadLease, class: RetryClass, delay_seconds: i32) -> laravel::Result<()> {
+    if matches!(
+        class,
+        RetryClass::Authentication | RetryClass::InvalidSession | RetryClass::DcMigration
+    ) {
+        return Err(DurableError::InvalidConfiguration.into());
+    }
     if !(1..=86400).contains(&delay_seconds) {
         return Err(DurableError::InvalidConfiguration.into());
     }
     db::transaction(async |_| {
         locked(lease).await?;
+        if class == RetryClass::RateLimited
+            && let Some(b) = crate::support::telegram::provider::read(lease.user_id, lease.id).await?
+        {
+            crate::support::telegram::flood::record(b.user_id,b.session_id,delay_seconds as u32).await?;
+        }
         super::UploadState::Transferring.transition(super::UploadEvent::RetryAfterDrain)?;
         let id=lease.id.0;
         let fence=lease.fence;
         let generation=lease.generation.get() as i64;
         let class=class.as_str();
-        let changed=db::query!("UPDATE upload_transfers SET state='retry_waiting',retry_count=retry_count+1,retry_class={class},retry_at=clock_timestamp()+make_interval(secs=>CAST({delay_seconds} AS double precision)),fence=fence+1,lease_owner=NULL,lease_expires_at=NULL,updated_at=clock_timestamp() WHERE id={id} AND fence={fence} AND generation={generation} AND state='transferring' AND lease_expires_at > clock_timestamp()").update().await?;
+        let changed=db::query!("UPDATE upload_transfers SET state='retry_waiting',retry_count=retry_count+1,retry_class={class},retry_at=GREATEST(retry_at,clock_timestamp()+make_interval(secs=>CAST({delay_seconds} AS double precision))),fence=fence+1,lease_owner=NULL,lease_expires_at=NULL,updated_at=clock_timestamp() WHERE id={id} AND fence={fence} AND generation={generation} AND state='transferring' AND lease_expires_at > clock_timestamp()").update().await?;
         if changed != 1 { return Err(DurableError::NotOwned.into()); }
         Ok(())
     }).await

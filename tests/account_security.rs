@@ -546,6 +546,42 @@ async fn account_settings_lists_only_owned_telegram_connections_without_secrets(
                         && connection["account_id"] != foreign_account_id.to_string()
                 })
         });
+    // A quarantined sender is still owned until joined shutdown; show the
+    // invalid-session status without exposing the retained ciphertext.
+    let lease = registry::acquire(owner, authorized).await?;
+    app::support::telegram::rpc::record_invalid_session(owner, authorized).await?;
+    app.get("/account")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Auth/AccountSettings")
+        .satisfies("telegram_connections", |connections: Vec<Value>| {
+            connections.len() == 2
+                && connections.iter().any(|c| {
+                    c["id"] == authorized.to_string()
+                        && c["state"] == "invalid_session"
+                        && c["in_use"] == true
+                        && c.get("encrypted_snapshot").is_none()
+                        && c.get("owner_token").is_none()
+                })
+        });
+    registry::release(&lease).await?;
+    app.get("/account")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Auth/AccountSettings")
+        .satisfies("telegram_connections", |connections: Vec<Value>| {
+            connections.len() == 2
+                && connections.iter().any(|c| {
+                    c["id"] == authorized.to_string()
+                        && c["state"] == "invalidated"
+                        && c["in_use"] == false
+                        && c["home_dc"].is_null()
+                })
+        });
     Ok(())
 }
 

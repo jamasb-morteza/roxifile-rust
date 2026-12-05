@@ -123,3 +123,15 @@ and host restart, isolated Redis-dependent workloads, multi-host fencing, actual
 interrupted MTProto requests, and database failover remain unverified. No
 automatic reset of a publication intent or source retirement after ambiguous
 publication is permitted.
+
+### ROXI-05E — Session reservation recovery (2026-12-05)
+
+Session ownership is now independently monitored by a fenced PostgreSQL
+heartbeat. The local operator recovery command requires the original
+persistent kernel lock identity and exact stale fence; elapsed time alone
+never grants ownership. See [session ownership and local recovery](TELEGRAM-PROVIDER.md#session-ownership-heartbeats-and-local-crash-recovery)
+for the command, single-host limitations and 120 passing local tests.
+The new independent subprocess test proves recovery rejects a held inode
+and succeeds after SIGKILL of that holder, not the settlement of real
+in-flight MTProto RPCs. Existing uncertain-part/publication review gates
+remain mandatory.

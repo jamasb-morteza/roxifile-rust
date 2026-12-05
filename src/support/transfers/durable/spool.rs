@@ -144,6 +144,14 @@ fn reconcile(file: &File, committed: u64) -> laravel::Result<()> {
     Ok(())
 }
 
+/// A stable local lock is retained by the session adapter, including while
+/// any sender still owns it. The identity never contains session credentials.
+#[cfg(feature = "grammers-client")]
+pub(crate) struct SessionProcessGuard {
+    _file: File,
+    pub(crate) identity: String,
+}
+
 impl Spool {
     /// Root must already exist, be mode 0700, and have trusted ancestors.
     /// The deployment must use a separate persistent root per database/host.
@@ -171,6 +179,72 @@ impl Spool {
             user_limit,
             min_free,
         })
+    }
+
+    /// Recovery must open the original existing inode, never create a new lock.
+    #[cfg(feature = "grammers-client")]
+    pub(crate) fn lock_session(&self, user: i64, id: i64, create: bool) -> laravel::Result<SessionProcessGuard> {
+        if user <= 0 || id <= 0 {
+            return Err(SpoolError::UnsafePath.into());
+        }
+        let machine = std::fs::read_to_string("/etc/machine-id")?;
+        let machine = machine.trim();
+        if machine.len() != 32 || !machine.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(SpoolError::UnsafePath.into());
+        }
+        let name = format!(".telegram-session-{user}-{id}.lock");
+        let mut file = open_private(&self.root, &name, create)?;
+        match fs::flock(&file, FlockOperation::NonBlockingLockExclusive) {
+            Ok(()) => {}
+            Err(rustix::io::Errno::WOULDBLOCK) => return Err(SpoolError::Busy.into()),
+            Err(error) => return Err(error.into()),
+        }
+        let mut nonce = [0u8; 32];
+        if file.metadata()?.len() == 0 && create {
+            getrandom::fill(&mut nonce).map_err(|_| std::io::Error::other("randomness unavailable"))?;
+            file.write_all(&nonce)?;
+            file.sync_all()?;
+            self.root.sync_all()?;
+        } else {
+            if file.metadata()?.len() != 32 {
+                return Err(SpoolError::UnsafePath.into());
+            }
+            file.read_exact(&mut nonce)?;
+        }
+        // Verify that the name still refers to the same locked file.
+        let check = open_private(&self.root, &name, false)?;
+        let metadata = file.metadata()?;
+        let other = check.metadata()?;
+        if metadata.dev() != other.dev() || metadata.ino() != other.ino() {
+            return Err(SpoolError::UnsafePath.into());
+        }
+        let mut hash = Sha256::new();
+        hash.update(format!(
+            "roxifile-session-v1:{machine}:{}:{}:{}:{user}:{id}:",
+            self.root_identity,
+            metadata.dev(),
+            metadata.ino()
+        ));
+        hash.update(nonce);
+        let identity = hash.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>();
+        Ok(SessionProcessGuard { _file: file, identity })
+    }
+
+    /// One automatic supervisor per private spool root. PostgreSQL session
+    /// ownership remains authoritative; this lock only bounds local admission.
+    #[cfg(feature = "grammers-client")]
+    pub(crate) fn lock_supervisor(&self) -> laravel::Result<File> {
+        let file = open_private(&self.root, ".transfer-supervisor.lock", true)?;
+        match fs::flock(&file, FlockOperation::NonBlockingLockExclusive) {
+            Ok(()) => Ok(file),
+            Err(rustix::io::Errno::WOULDBLOCK) => Err(SpoolError::Busy.into()),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    #[cfg(feature = "grammers-client")]
+    pub(crate) async fn supervisor_root_ready(&self) -> laravel::Result<bool> {
+        self.retirement_root_matches().await
     }
 
     /// Reserve the whole declared length before creating a managed transfer.
@@ -733,3 +807,24 @@ mod quarantine;
 mod repair;
 mod settlement;
 pub use settlement::RepairSettlement;
+
+#[cfg(all(test, feature = "grammers-client"))]
+mod supervisor_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn supervisor_lock_is_exclusive_and_released_without_unlink() -> laravel::Result<()> {
+        let root = tempfile::tempdir()?;
+        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))?;
+        let limit = ByteCount::new(1024 * 1024)?;
+        let first = Spool::open(root.path(), limit, limit, ByteCount::ZERO)?;
+        let second = Spool::open(root.path(), limit, limit, ByteCount::ZERO)?;
+        let guard = first.lock_supervisor()?;
+        assert!(second.lock_supervisor().is_err());
+        let inode = guard.metadata()?.ino();
+        drop(guard);
+        assert_eq!(second.lock_supervisor()?.metadata()?.ino(), inode);
+        Ok(())
+    }
+}

@@ -10,11 +10,19 @@ use grammers_client::{
     client::{LoginToken, PasswordToken},
     sender::{ConnectionParams, NoRetries},
 };
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 use tokio::task::JoinHandle;
 
 const RPC_DEADLINE: Duration = Duration::from_secs(45);
 const MAX_AUTH_ATTEMPTS: u8 = 5;
+const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(15);
+const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AuthOutcome {
@@ -39,9 +47,12 @@ pub struct Runtime {
     session: Arc<PostgresSession>,
     client: Client,
     runner: Option<JoinHandle<()>>,
+    heartbeat: JoinHandle<()>,
+    ownership_failed: Arc<AtomicBool>,
     challenge: Challenge,
     attempts: u8,
     api_id: i32,
+    proxied: bool,
 }
 
 impl Runtime {
@@ -66,16 +77,91 @@ impl Runtime {
         if context.is_request() {
             return Err(SessionError::Unavailable.into());
         }
-        let session = Arc::new(PostgresSession::open(user_id, id).await?);
+        let spool = laravel::config().section::<crate::config::SpoolStorage>().open()?;
+        let session = Arc::new(PostgresSession::open_guarded(user_id, id, &spool).await?);
+        let proxied = proxy_url.is_some();
         let (client, runner) = Self::sender(&session, api_id, proxy_url);
+        let ownership_failed = Arc::new(AtomicBool::new(false));
+        let heartbeat = Self::spawn_heartbeat(session.clone(), ownership_failed.clone(), HEARTBEAT_INTERVAL);
         Ok(Self {
             session,
             client,
             runner: Some(runner),
+            heartbeat,
+            ownership_failed,
             challenge: Challenge::Idle,
             attempts: 0,
             api_id,
+            proxied,
         })
+    }
+
+    fn spawn_heartbeat(session: Arc<PostgresSession>, failed: Arc<AtomicBool>, interval: Duration) -> JoinHandle<()> {
+        laravel::task::spawn(async move {
+            loop {
+                tokio::time::sleep(interval).await;
+                if !matches!(
+                    tokio::time::timeout(HEARTBEAT_TIMEOUT, registry::heartbeat(session.lease())).await,
+                    Ok(Ok(()))
+                ) {
+                    failed.store(true, Ordering::Release);
+                    tracing::warn!(
+                        session_id = session.lease().id(),
+                        "Telegram ownership heartbeat failed; new work fenced"
+                    );
+                    break;
+                }
+            }
+        })
+    }
+
+    /// Check persisted ownership at every logical RPC boundary, not per byte.
+    /// Once uncertain, this runtime cannot resume even if the DB recovers.
+    pub async fn check_ownership(&mut self) -> laravel::Result<()> {
+        let valid = tokio::time::timeout(
+            HEARTBEAT_TIMEOUT,
+            super::rpc::ensure_valid_session(self.session.lease().user_id(), self.session.lease().id()),
+        )
+        .await;
+        if let Ok(Err(ref error)) = valid
+            && error.downcast_ref::<super::rpc::InvalidSession>().is_some()
+        {
+            self.ownership_failed.store(true, Ordering::Release);
+            self.challenge = Challenge::Blocked;
+            return Err(super::rpc::InvalidSession.into());
+        }
+        if !matches!(valid, Ok(Ok(())))
+            || self.ownership_failed.load(Ordering::Acquire)
+            || self.heartbeat.is_finished()
+            || self.runner.as_ref().is_none_or(|runner| runner.is_finished())
+            || !matches!(
+                tokio::time::timeout(HEARTBEAT_TIMEOUT, registry::check_current(self.session.lease())).await,
+                Ok(Ok(()))
+            )
+        {
+            self.ownership_failed.store(true, Ordering::Release);
+            self.challenge = Challenge::Blocked;
+            self.client.disconnect();
+            return Err(SessionError::Unavailable.into());
+        }
+        match tokio::time::timeout(
+            HEARTBEAT_TIMEOUT,
+            super::rpc::ensure_dc_route(self.session.lease().user_id(), self.session.lease().id()),
+        )
+        .await
+        {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(error)) if error.downcast_ref::<super::rpc::DcMigrationRequired>().is_some() => {
+                self.challenge = Challenge::Blocked;
+                Err(error)
+            }
+            _ => {
+                self.ownership_failed.store(true, Ordering::Release);
+                self.challenge = Challenge::Blocked;
+                self.client.disconnect();
+                Err(SessionError::Unavailable.into())
+            }
+        }
     }
 
     fn sender(session: &Arc<PostgresSession>, api_id: i32, proxy_url: Option<String>) -> (Client, JoinHandle<()>) {
@@ -95,30 +181,128 @@ impl Runtime {
         (client, runner)
     }
 
-    /// Check the real authorized identity before exposing an account as usable.
-    pub async fn restore(&mut self) -> laravel::Result<AuthOutcome> {
-        self.restore_expected(None).await
+    async fn restore_failure(&self, error: grammers_client::InvocationError) -> laravel::Error {
+        if let grammers_client::InvocationError::Rpc(rpc) = &error
+            && let Some(migration) = super::rpc::dc_migration(rpc)
+        {
+            if let Err(error) =
+                super::rpc::record_dc_migration(self.session.lease().user_id(), self.session.lease().id(), migration)
+                    .await
+            {
+                return error;
+            }
+            return migration.into();
+        }
+        if let grammers_client::InvocationError::Session(inner) = &error
+            && let Some(migration) = inner.downcast_ref::<super::registry::SessionError>()
+            && matches!(migration, super::registry::SessionError::DcMigration)
+        {
+            return match super::rpc::ensure_dc_route(self.session.lease().user_id(), self.session.lease().id()).await {
+                Err(error) => error,
+                Ok(()) => super::rpc::DcMigrationRequired { target: None }.into(),
+            };
+        }
+        if let grammers_client::InvocationError::Rpc(rpc) = &error
+            && super::rpc::is_invalid_session(rpc)
+        {
+            if let Err(error) =
+                super::rpc::record_invalid_session(self.session.lease().user_id(), self.session.lease().id()).await
+            {
+                return error;
+            }
+            return super::rpc::InvalidSession.into();
+        }
+        if let grammers_client::InvocationError::Rpc(rpc) = &error
+            && let Some(seconds) = super::rpc::flood_seconds(rpc)
+        {
+            if let Err(error) =
+                super::flood::record(self.session.lease().user_id(), self.session.lease().id(), seconds).await
+            {
+                return error;
+            }
+            return super::publication::RemoteReadError::RateLimited(seconds).into();
+        }
+        if let grammers_client::InvocationError::Rpc(rpc) = &error
+            && super::rpc::is_authentication(rpc)
+        {
+            if self.session.lease().account_id().is_some()
+                && let Err(error) =
+                    super::rpc::record_authentication(self.session.lease().user_id(), self.session.lease().id()).await
+            {
+                return error;
+            }
+            return super::rpc::AuthenticationRequired.into();
+        }
+        self.restore_error(error).into()
+    }
+    async fn check_flood(&self) -> laravel::Result<()> {
+        super::flood::ensure_ready(self.session.lease().user_id(), self.session.lease().id()).await
     }
 
-    async fn restore_expected(&mut self, expected: Option<(i64, i32)>) -> laravel::Result<AuthOutcome> {
+    fn restore_error(&self, error: grammers_client::InvocationError) -> SessionError {
+        if self.proxied && super::proxy::before_dispatch(&error) {
+            SessionError::ProxyBeforeDispatch
+        } else {
+            SessionError::Remote
+        }
+    }
+
+    /// Check the real authorized identity before exposing an account as usable.
+    pub async fn restore(&mut self) -> laravel::Result<AuthOutcome> {
+        self.restore_expected(None, false).await
+    }
+
+    pub(crate) async fn restore_interactive(&mut self) -> laravel::Result<AuthOutcome> {
+        self.restore_expected(None, true).await
+    }
+
+    async fn restore_expected(
+        &mut self,
+        expected: Option<(i64, i32)>,
+        interactive: bool,
+    ) -> laravel::Result<AuthOutcome> {
+        self.check_ownership().await?;
+        self.check_flood().await?;
+        super::rpc::ensure_dc_route(self.session.lease().user_id(), self.session.lease().id()).await?;
+        if !interactive {
+            super::rpc::ensure_authenticated(self.session.lease().user_id(), self.session.lease().id()).await?;
+        }
         if !matches!(self.challenge, Challenge::Idle) {
             return Err(SessionError::Unavailable.into());
         }
         self.challenge = Challenge::Blocked;
-        if !tokio::time::timeout(RPC_DEADLINE, self.client.is_authorized())
+        // Grammers is_authorized() collapses all 401 responses to false.
+        // Preserve the typed reply on registered accounts. A fresh pending
+        // connection may still enter the existing interactive login flow.
+        if self.session.lease().account_id().is_some() {
+            if let Err(error) = tokio::time::timeout(
+                RPC_DEADLINE,
+                self.client
+                    .invoke(&grammers_client::tl::functions::updates::GetState {}),
+            )
             .await
             .map_err(|_| SessionError::Remote)?
-            .map_err(|_| SessionError::Remote)?
-        {
-            if self.session.lease().account_id().is_none() {
-                self.challenge = Challenge::Idle;
+            {
+                return Err(self.restore_failure(error).await);
             }
-            return Ok(AuthOutcome::NotAuthorized);
+        } else {
+            let authorized = match tokio::time::timeout(RPC_DEADLINE, self.client.is_authorized())
+                .await
+                .map_err(|_| SessionError::Remote)?
+            {
+                Ok(value) => value,
+                Err(error) => return Err(self.restore_failure(error).await),
+            };
+            if !authorized {
+                self.challenge = Challenge::Idle;
+                return Ok(AuthOutcome::NotAuthorized);
+            }
         }
         self.finish(expected).await
     }
 
     pub async fn request_code(&mut self, phone: &str, api_hash: &str) -> laravel::Result<AuthOutcome> {
+        self.check_ownership().await?;
         if self.session.lease().kind() != ConnectionKind::Personal
             || self.session.lease().account_id().is_some()
             || !matches!(self.challenge, Challenge::Idle)
@@ -128,22 +312,30 @@ impl Runtime {
             return Err(SessionError::Unavailable.into());
         }
         self.challenge = Challenge::Blocked;
-        if tokio::time::timeout(RPC_DEADLINE, self.client.is_authorized())
+        let authorized = match tokio::time::timeout(RPC_DEADLINE, self.client.is_authorized())
             .await
-            .map_err(|_| SessionError::Remote)?
             .map_err(|_| SessionError::Remote)?
         {
+            Ok(value) => value,
+            Err(error) => return Err(self.restore_failure(error).await),
+        };
+        if authorized {
             return Err(SessionError::Identity.into());
         }
-        let token = tokio::time::timeout(RPC_DEADLINE, self.client.request_login_code(phone, api_hash))
+        self.check_ownership().await?;
+        let token = match tokio::time::timeout(RPC_DEADLINE, self.client.request_login_code(phone, api_hash))
             .await
             .map_err(|_| SessionError::Remote)?
-            .map_err(|_| SessionError::Remote)?;
+        {
+            Ok(value) => value,
+            Err(error) => return Err(self.restore_failure(error).await),
+        };
         self.challenge = Challenge::Code(token);
         Ok(AuthOutcome::CodeRequired)
     }
 
     pub async fn submit_code(&mut self, code: &str) -> laravel::Result<AuthOutcome> {
+        self.check_ownership().await?;
         if code.is_empty()
             || code.len() > 12
             || !code.bytes().all(|b| b.is_ascii_digit())
@@ -170,11 +362,13 @@ impl Runtime {
                 Ok(AuthOutcome::InvalidCode)
             }
             Err(SignInError::SignUpRequired) => Ok(AuthOutcome::SignUpRequired),
+            Err(SignInError::Other(error)) => Err(self.restore_failure(error).await),
             Err(_) => Err(SessionError::Remote.into()),
         }
     }
 
     pub async fn submit_password(&mut self, password: &[u8]) -> laravel::Result<AuthOutcome> {
+        self.check_ownership().await?;
         if password.is_empty() || password.len() > 1024 || self.attempts >= MAX_AUTH_ATTEMPTS {
             return Err(SessionError::Unavailable.into());
         }
@@ -191,11 +385,13 @@ impl Runtime {
                 self.challenge = Challenge::Password(token);
                 Ok(AuthOutcome::InvalidPassword)
             }
+            Err(SignInError::Other(error)) => Err(self.restore_failure(error).await),
             Err(_) => Err(SessionError::Remote.into()),
         }
     }
 
     pub async fn sign_in_bot(&mut self, token: &str, api_hash: &str) -> laravel::Result<AuthOutcome> {
+        self.check_ownership().await?;
         if self.session.lease().kind() != ConnectionKind::Bot
             || self.session.lease().account_id().is_some()
             || !matches!(self.challenge, Challenge::Idle)
@@ -206,26 +402,37 @@ impl Runtime {
             return Err(SessionError::Unavailable.into());
         }
         self.challenge = Challenge::Blocked;
-        if tokio::time::timeout(RPC_DEADLINE, self.client.is_authorized())
+        let authorized = match tokio::time::timeout(RPC_DEADLINE, self.client.is_authorized())
             .await
-            .map_err(|_| SessionError::Remote)?
             .map_err(|_| SessionError::Remote)?
         {
+            Ok(value) => value,
+            Err(error) => return Err(self.restore_failure(error).await),
+        };
+        if authorized {
             return Err(SessionError::Identity.into());
         }
-        tokio::time::timeout(RPC_DEADLINE, self.client.bot_sign_in(token, api_hash))
+        self.check_ownership().await?;
+        if let Err(error) = tokio::time::timeout(RPC_DEADLINE, self.client.bot_sign_in(token, api_hash))
             .await
             .map_err(|_| SessionError::Remote)?
-            .map_err(|_| SessionError::Remote)?;
+        {
+            return Err(self.restore_failure(error).await);
+        }
         self.finish(None).await
     }
 
     async fn finish(&mut self, expected: Option<(i64, i32)>) -> laravel::Result<AuthOutcome> {
+        self.check_ownership().await?;
         self.challenge = Challenge::Blocked;
-        let user = tokio::time::timeout(RPC_DEADLINE, self.client.get_me())
+        self.check_flood().await?;
+        let user = match tokio::time::timeout(RPC_DEADLINE, self.client.get_me())
             .await
             .map_err(|_| SessionError::Remote)?
-            .map_err(|_| SessionError::Remote)?;
+        {
+            Ok(value) => value,
+            Err(error) => return Err(self.restore_failure(error).await),
+        };
         let account = user.id().bare_id().ok_or(SessionError::Identity)?;
         let home_dc = grammers_client::session::Session::home_dc_id(self.session.as_ref())?;
         if expected.is_some_and(|identity| identity != (account, home_dc)) {
@@ -251,6 +458,7 @@ impl Runtime {
         binding: super::provider::UploadBinding,
         width: std::num::NonZeroU32,
     ) -> laravel::Result<crate::support::transfers::durable::pipeline::TickReport> {
+        self.check_ownership().await?;
         use crate::support::transfers::durable::pipeline::{self, telegram::TelegramParts};
         if !matches!(self.challenge, Challenge::Verified(account) if account==binding.account_id)
             || self.session.lease().id() != binding.session_id
@@ -259,7 +467,7 @@ impl Runtime {
         {
             return Err(SessionError::Identity.into());
         }
-        let transport = TelegramParts::from_verified(&self.client, binding);
+        let transport = TelegramParts::from_verified(&self.client, &self.ownership_failed, binding, self.proxied);
         pipeline::tick(
             spool,
             &transport,
@@ -276,6 +484,7 @@ impl Runtime {
         spool: &crate::support::transfers::durable::spool::Spool,
         binding: super::provider::UploadBinding,
     ) -> laravel::Result<super::publication::MessageLocator> {
+        self.check_ownership().await?;
         if !matches!(self.challenge, Challenge::Verified(account) if account==binding.account_id)
             || self.session.lease().id() != binding.session_id
             || self.session.lease().user_id() != binding.user_id
@@ -283,7 +492,8 @@ impl Runtime {
         {
             return Err(SessionError::Identity.into());
         }
-        let transport = super::publication::telegram::TelegramPublication::new(&self.client, binding);
+        let transport =
+            super::publication::telegram::TelegramPublication::new(&self.client, &self.ownership_failed, binding);
         super::publication::publish_and_verify(spool, &transport, binding).await
     }
 
@@ -292,6 +502,7 @@ impl Runtime {
         binding: super::provider::UploadBinding,
         message_id: i32,
     ) -> laravel::Result<super::publication::MessageLocator> {
+        self.check_ownership().await?;
         if !matches!(self.challenge, Challenge::Verified(account) if account==binding.account_id)
             || self.session.lease().id() != binding.session_id
             || self.session.lease().user_id() != binding.user_id
@@ -299,7 +510,8 @@ impl Runtime {
         {
             return Err(SessionError::Identity.into());
         }
-        let transport = super::publication::telegram::TelegramPublication::new(&self.client, binding);
+        let transport =
+            super::publication::telegram::TelegramPublication::new(&self.client, &self.ownership_failed, binding);
         super::publication::verify_existing(&transport, binding, message_id).await
     }
 
@@ -308,6 +520,7 @@ impl Runtime {
         binding: super::provider::UploadBinding,
         full: bool,
     ) -> laravel::Result<super::remote_audit::Outcome> {
+        self.check_ownership().await?;
         if !matches!(self.challenge,Challenge::Verified(account) if account==binding.account_id)
             || self.session.lease().id() != binding.session_id
             || self.session.lease().user_id() != binding.user_id
@@ -315,7 +528,8 @@ impl Runtime {
         {
             return Err(SessionError::Identity.into());
         }
-        let transport = super::publication::telegram::TelegramPublication::new(&self.client, binding);
+        let transport =
+            super::publication::telegram::TelegramPublication::new(&self.client, &self.ownership_failed, binding);
         super::remote_audit::audit(&transport, binding, full).await
     }
 
@@ -326,6 +540,7 @@ impl Runtime {
         kind: crate::support::transfers::durable::spool::RecoveryTarget,
         corrupt: bool,
     ) -> laravel::Result<()> {
+        self.check_ownership().await?;
         if !matches!(self.challenge,Challenge::Verified(account) if account==binding.account_id)
             || self.session.lease().id() != binding.session_id
             || self.session.lease().user_id() != binding.user_id
@@ -333,7 +548,8 @@ impl Runtime {
         {
             return Err(SessionError::Identity.into());
         }
-        let transport = super::publication::telegram::TelegramPublication::new(&self.client, binding);
+        let transport =
+            super::publication::telegram::TelegramPublication::new(&self.client, &self.ownership_failed, binding);
         if corrupt {
             spool.recover_corrupted_source(&transport, binding, kind).await
         } else {
@@ -347,6 +563,7 @@ impl Runtime {
         binding: super::provider::UploadBinding,
         mode: super::deletion::Mode,
     ) -> laravel::Result<()> {
+        self.check_ownership().await?;
         if !matches!(self.challenge,Challenge::Verified(account) if account==binding.account_id)
             || self.session.lease().id() != binding.session_id
             || self.session.lease().user_id() != binding.user_id
@@ -354,7 +571,8 @@ impl Runtime {
         {
             return Err(SessionError::Identity.into());
         }
-        let transport = super::publication::telegram::TelegramPublication::new(&self.client, binding);
+        let transport =
+            super::publication::telegram::TelegramPublication::new(&self.client, &self.ownership_failed, binding);
         super::deletion::settle(spool, &transport, binding, mode).await
     }
 
@@ -364,6 +582,7 @@ impl Runtime {
         binding: super::provider::UploadBinding,
         width: u32,
     ) -> laravel::Result<crate::support::transfers::durable::spool::CacheTick> {
+        self.check_ownership().await?;
         if !matches!(self.challenge,Challenge::Verified(account) if account==binding.account_id)
             || self.session.lease().id() != binding.session_id
             || self.session.lease().user_id() != binding.user_id
@@ -371,13 +590,18 @@ impl Runtime {
         {
             return Err(SessionError::Identity.into());
         }
-        let transport = super::publication::telegram::TelegramPublication::new(&self.client, binding);
+        let transport =
+            super::publication::telegram::TelegramPublication::new(&self.client, &self.ownership_failed, binding);
         spool.fill_cache_parallel(&transport, binding, width).await
     }
 
     /// Only call between settled dispatches. The old pool must join before
     /// creating the replacement; the database owner token is never released.
     pub async fn reconnect_proxy(&mut self, route: ProxyRoute) -> laravel::Result<()> {
+        self.check_ownership().await?;
+        self.check_flood().await?;
+        super::rpc::ensure_dc_route(self.session.lease().user_id(), self.session.lease().id()).await?;
+        super::rpc::ensure_authenticated(self.session.lease().user_id(), self.session.lease().id()).await?;
         let Challenge::Verified(account) = self.challenge else {
             return Err(SessionError::Identity.into());
         };
@@ -391,8 +615,9 @@ impl Runtime {
         let (client, runner) = Self::sender(&self.session, self.api_id, Some(route.into_url()));
         self.client = client;
         self.runner = Some(runner);
+        self.proxied = true;
         self.challenge = Challenge::Idle;
-        if self.restore_expected(Some((account, dc))).await? != AuthOutcome::Authorized(account) {
+        if self.restore_expected(Some((account, dc)), false).await? != AuthOutcome::Authorized(account) {
             self.challenge = Challenge::Blocked;
             return Err(SessionError::Identity.into());
         }
@@ -411,26 +636,45 @@ impl Runtime {
 
     pub async fn shutdown(mut self) -> laravel::Result<()> {
         self.stop().await?;
-        grammers_client::session::Session::home_dc_id(self.session.as_ref())?;
+        if !registry::info(self.session.lease().user_id(), self.session.lease().id())
+            .await?
+            .invalid_session
+        {
+            grammers_client::session::Session::home_dc_id(self.session.as_ref())?;
+        }
+        self.heartbeat.abort();
+        let _ = (&mut self.heartbeat).await;
         registry::release(self.session.lease()).await
     }
 
     /// Only call in response to an explicit authorized logout request.
     pub async fn logout(mut self) -> laravel::Result<()> {
+        self.check_ownership().await?;
+        if let Err(error) = super::rpc::ensure_ready(self.session.lease().user_id(), self.session.lease().id()).await {
+            self.shutdown().await?;
+            return Err(error);
+        }
         if !matches!(self.challenge, Challenge::Verified(_)) {
             return Err(SessionError::Identity.into());
         }
-        tokio::time::timeout(RPC_DEADLINE, self.client.sign_out())
+        if let Err(error) = tokio::time::timeout(RPC_DEADLINE, self.client.sign_out())
             .await
             .map_err(|_| SessionError::Remote)?
-            .map_err(|_| SessionError::Remote)?;
+        {
+            let error = self.restore_failure(error).await;
+            self.shutdown().await?;
+            return Err(error);
+        }
         self.stop().await?;
+        self.heartbeat.abort();
+        let _ = (&mut self.heartbeat).await;
         registry::invalidate(self.session.lease()).await
     }
 }
 
 impl Drop for Runtime {
     fn drop(&mut self) {
+        self.heartbeat.abort();
         // Best effort only. Ownership is deliberately retained on abandoned runtimes.
         self.client.disconnect();
     }
@@ -449,7 +693,355 @@ fn valid_hash(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[laravel::test(app = crate::testing::create)]
+    fn runtime_test_app() -> laravel::Application {
+        crate::testing::configure()
+            .with_config(|config, _| {
+                let root = tempfile::tempdir().expect("private session lock root");
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+                config.set(crate::config::SpoolStorage {
+                    path: root.path().to_str().unwrap().into(),
+                    global_limit_bytes: 64 * 1024 * 1024,
+                    user_limit_bytes: 64 * 1024 * 1024,
+                    min_free_bytes: 0,
+                });
+                config.set(root);
+            })
+            .create()
+    }
+
+    #[laravel::test(app = runtime_test_app)]
+    async fn dc_migration_blocks_restore_and_keeps_registered_home_dc_and_owner() -> laravel::Result<()> {
+        use super::super::{
+            flood,
+            rpc::{self, DcMigrationRequired},
+        };
+        use crate::models::User;
+        use grammers_client::{InvocationError, sender::RpcError, session::Session};
+        use laravel::db;
+        let owner = i64::try_from(User::factory().create().await?.id)?;
+        let other = i64::try_from(User::factory().create().await?.id)?;
+        let id = registry::create(owner, ConnectionKind::Personal).await?;
+        let initial = PostgresSession::open(owner, id).await?;
+        initial.set_home_dc_id(2).await?;
+        registry::authorize(initial.lease(), 123456789, false, 2).await?;
+        initial.close().await?;
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+        let route = format!("socks5://{}", listener.local_addr()?);
+        let mut runtime = Runtime::start(owner, id, 1, Some(route.clone()), false).await?;
+        let fence = registry::info(owner, id).await?.fence;
+        let snapshot = db::query!("SELECT encrypted_snapshot FROM telegram_sessions WHERE id={id}")
+            .scalar::<String>()
+            .await?;
+        let err = runtime
+            .restore_failure(InvocationError::Rpc(RpcError {
+                code: 303,
+                name: "NETWORK_MIGRATE".into(),
+                value: Some(4),
+                caused_by: None,
+            }))
+            .await;
+        assert_eq!(
+            err.downcast_ref::<DcMigrationRequired>(),
+            Some(&DcMigrationRequired { target: Some(4) })
+        );
+        assert!(
+            rpc::record_dc_migration(other, id, DcMigrationRequired { target: Some(3) })
+                .await
+                .is_err()
+        );
+        rpc::record_dc_migration(owner, id, DcMigrationRequired { target: Some(3) }).await?;
+        flood::record(owner, id, 120).await?;
+        assert!(runtime.session.set_home_dc_id(4).await.is_err());
+        assert_eq!(runtime.session.home_dc_id()?, 2);
+        assert!(
+            registry::authorize(runtime.session.lease(), 123456789, false, 4)
+                .await
+                .is_err()
+        );
+        assert!(
+            registry::authorize(runtime.session.lease(), 123456789, false, 2)
+                .await
+                .is_err()
+        );
+        let info = registry::info(owner, id).await?;
+        assert!(info.dc_migration_required && info.owned && !info.invalid_session && !info.authentication_required);
+        assert_eq!(info.migration_target_dc, Some(4));
+        assert_eq!(info.fence, fence);
+        assert!(registry::acquire(owner, id).await.is_err());
+        assert!(
+            runtime
+                .restore_interactive()
+                .await
+                .unwrap_err()
+                .downcast_ref::<DcMigrationRequired>()
+                .is_some()
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), listener.accept())
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            db::query!("SELECT encrypted_snapshot FROM telegram_sessions WHERE id={id}")
+                .scalar::<String>()
+                .await?,
+            snapshot
+        );
+        runtime.shutdown().await?;
+        let mut next = Runtime::start(owner, id, 1, Some(route), false).await?;
+        assert!(
+            next.restore()
+                .await
+                .unwrap_err()
+                .downcast_ref::<DcMigrationRequired>()
+                .is_some()
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), listener.accept())
+                .await
+                .is_err()
+        );
+        assert_eq!(next.session.home_dc_id()?, 2);
+        next.shutdown().await?;
+        assert_eq!(
+            db::query!(
+                "SELECT verified_home_dc=2 AND flood_until>clock_timestamp() FROM telegram_sessions WHERE id={id}"
+            )
+            .scalar::<bool>()
+            .await?,
+            Some(true)
+        );
+        Ok(())
+    }
+
+    #[laravel::test(app = runtime_test_app)]
+    async fn dc_migration_registered_checkpoint_cannot_follow_login_helper() -> laravel::Result<()> {
+        use super::super::rpc::DcMigrationRequired;
+        use crate::models::User;
+        use grammers_client::session::Session;
+        let owner = i64::try_from(User::factory().create().await?.id)?;
+        let id = registry::create(owner, ConnectionKind::Personal).await?;
+        let initial = PostgresSession::open(owner, id).await?;
+        // Pending login is not bound to a verified account/DC yet.
+        initial.set_home_dc_id(3).await?;
+        initial.set_home_dc_id(2).await?;
+        registry::authorize(initial.lease(), 123456789, false, 2).await?;
+        initial.close().await?;
+        let session = PostgresSession::open(owner, id).await?;
+        assert!(session.set_home_dc_id(4).await.is_err());
+        assert_eq!(session.home_dc_id()?, 2);
+        let marker = super::super::rpc::ensure_dc_route(owner, id).await.unwrap_err();
+        assert_eq!(
+            marker.downcast_ref::<DcMigrationRequired>(),
+            Some(&DcMigrationRequired { target: Some(4) })
+        );
+        session.close().await?;
+        Ok(())
+    }
+
+    #[laravel::test(app = runtime_test_app)]
+    async fn invalid_session_quarantines_owner_until_join_and_never_reuses_checkpoint() -> laravel::Result<()> {
+        use super::super::{
+            flood,
+            rpc::{self, InvalidSession},
+        };
+        use crate::models::User;
+        use grammers_client::{InvocationError, sender::RpcError, session::Session};
+        use laravel::db;
+        let owner = i64::try_from(User::factory().create().await?.id)?;
+        let other = i64::try_from(User::factory().create().await?.id)?;
+        let id = registry::create(owner, ConnectionKind::Personal).await?;
+        let initial = PostgresSession::open(owner, id).await?;
+        initial.set_home_dc_id(2).await?;
+        registry::authorize(initial.lease(), 123456789, false, 2).await?;
+        initial.close().await?;
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+        let route = format!("socks5://{}", listener.local_addr()?);
+        let mut runtime = Runtime::start(owner, id, 1, Some(route.clone()), false).await?;
+        let fence = registry::info(owner, id).await?.fence;
+        flood::record(owner, id, 180).await?;
+        assert!(rpc::record_invalid_session(other, id).await.is_err());
+        let reply = InvocationError::Rpc(RpcError {
+            code: 406,
+            name: "AUTH_KEY_DUPLICATED".into(),
+            value: None,
+            caused_by: None,
+        });
+        let error = runtime.restore_failure(reply).await;
+        assert!(error.downcast_ref::<InvalidSession>().is_some());
+        assert!(!error.to_string().contains("AUTH_KEY_DUPLICATED"));
+        let info = registry::info(owner, id).await?;
+        assert!(info.invalid_session && info.owned);
+        assert_eq!(info.state, registry::SessionState::Authorized);
+        assert_eq!(info.fence, fence);
+        let retained = db::query!("SELECT encrypted_snapshot IS NOT NULL FROM telegram_sessions WHERE id={id}")
+            .scalar::<bool>()
+            .await?;
+        assert_eq!(retained, Some(true));
+        assert!(registry::acquire(owner, id).await.is_err());
+        assert!(
+            registry::authorize(runtime.session.lease(), 123456789, false, 2)
+                .await
+                .is_err()
+        );
+        assert!(
+            registry::save(runtime.session.lease(), "forbidden checkpoint")
+                .await
+                .is_err()
+        );
+        assert!(
+            runtime
+                .restore_interactive()
+                .await
+                .unwrap_err()
+                .downcast_ref::<InvalidSession>()
+                .is_some()
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), listener.accept())
+                .await
+                .is_err()
+        );
+        runtime.shutdown().await?;
+        let info = registry::info(owner, id).await?;
+        assert!(info.invalid_session && !info.owned);
+        assert_eq!(info.state, registry::SessionState::Invalidated);
+        assert_eq!(info.fence, fence + 1);
+        assert_eq!(info.account_id, Some(123456789));
+        assert_eq!(db::query!("SELECT encrypted_snapshot IS NULL AND verified_home_dc IS NULL AND flood_until>clock_timestamp() FROM telegram_sessions WHERE id={id}").scalar::<bool>().await?,Some(true));
+        assert!(Runtime::start(owner, id, 1, Some(route), false).await.is_err());
+        rpc::record_invalid_session(owner, id).await?;
+        assert_eq!(registry::info(owner, id).await?.fence, info.fence);
+        Ok(())
+    }
+
+    #[laravel::test(app = runtime_test_app)]
+    async fn invalid_session_guarded_recovery_requires_original_lock_release() -> laravel::Result<()> {
+        use super::super::rpc;
+        use crate::models::User;
+        use laravel::db;
+        let owner = i64::try_from(User::factory().create().await?.id)?;
+        let id = registry::create(owner, ConnectionKind::Personal).await?;
+        let spool = laravel::config().section::<crate::config::SpoolStorage>().open()?;
+        let session = PostgresSession::open_guarded(owner, id, &spool).await?;
+        let fence = registry::info(owner, id).await?.fence;
+        rpc::record_invalid_session(owner, id).await?;
+        db::query!(
+            "UPDATE telegram_sessions SET last_heartbeat_at=clock_timestamp()-interval '91 seconds' WHERE id={id}"
+        )
+        .update()
+        .await?;
+        assert!(registry::recover_stale_local(&spool, owner, id, fence).await.is_err());
+        drop(session);
+        registry::recover_stale_local(&spool, owner, id, fence).await?;
+        let info = registry::info(owner, id).await?;
+        assert_eq!(info.state, registry::SessionState::Invalidated);
+        assert!(info.invalid_session && !info.owned);
+        assert_eq!(info.fence, fence + 1);
+        assert_eq!(
+            db::query!("SELECT count(*) FROM telegram_session_recovery_receipts WHERE session_id={id}")
+                .scalar::<i64>()
+                .await?,
+            Some(1)
+        );
+        assert!(registry::acquire(owner, id).await.is_err());
+        Ok(())
+    }
+
+    #[laravel::test(app = runtime_test_app)]
+    async fn authentication_failure_blocks_fresh_runtime_and_requires_verified_identity() -> laravel::Result<()> {
+        use super::super::{flood, rpc::AuthenticationRequired};
+        use crate::models::User;
+        use grammers_client::{InvocationError, sender::RpcError, session::Session};
+        let owner = i64::try_from(User::factory().create().await?.id)?;
+        let other = i64::try_from(User::factory().create().await?.id)?;
+        let id = registry::create(owner, ConnectionKind::Personal).await?;
+        let initial = PostgresSession::open(owner, id).await?;
+        initial.set_home_dc_id(2).await?;
+        registry::authorize(initial.lease(), 123456789, false, 2).await?;
+        initial.close().await?;
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+        let route = format!("socks5://{}", listener.local_addr()?);
+        let runtime = Runtime::start(owner, id, 1, Some(route.clone()), false).await?;
+        let fence = registry::info(owner, id).await?.fence;
+        let typed = InvocationError::Rpc(RpcError {
+            code: 401,
+            name: "UNAUTHORIZED_fixture_sensitive_payload".into(),
+            value: None,
+            caused_by: None,
+        });
+        let error = runtime.restore_failure(typed).await;
+        assert!(error.downcast_ref::<AuthenticationRequired>().is_some());
+        assert!(!error.to_string().contains("fixture_sensitive_payload"));
+        assert!(registry::info(owner, id).await?.authentication_required);
+        assert!(registry::info(other, id).await.is_err());
+        assert!(registry::acquire(owner, id).await.is_err());
+        assert_eq!(registry::info(owner, id).await?.fence, fence);
+        runtime.shutdown().await?;
+        let mut next = Runtime::start(owner, id, 1, Some(route), false).await?;
+        assert!(
+            next.restore()
+                .await
+                .unwrap_err()
+                .downcast_ref::<AuthenticationRequired>()
+                .is_some()
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), listener.accept())
+                .await
+                .is_err()
+        );
+        let next_fence = registry::info(owner, id).await?.fence;
+        assert!(next_fence > fence);
+        assert!(
+            registry::authorize(next.session.lease(), 123456790, false, 2)
+                .await
+                .is_err()
+        );
+        assert!(
+            registry::authorize(next.session.lease(), 123456789, false, 4)
+                .await
+                .is_err()
+        );
+        assert!(registry::info(owner, id).await?.authentication_required);
+        flood::record(owner, id, 120).await?;
+        // Simulate only the verified identity checkpoint; no external auth RPC.
+        registry::authorize(next.session.lease(), 123456789, false, 2).await?;
+        assert!(!registry::info(owner, id).await?.authentication_required);
+        assert_eq!(registry::info(owner, id).await?.fence, next_fence);
+        assert!(flood::ensure_ready(owner, id).await.is_err());
+        next.shutdown().await?;
+        Ok(())
+    }
+
+    #[laravel::test(app = runtime_test_app)]
+    async fn flood_wait_blocks_runtime_restore_before_socks_connection() -> laravel::Result<()> {
+        use super::super::{flood, publication::RemoteReadError};
+        use crate::models::User;
+        let owner = i64::try_from(User::factory().create().await?.id)?;
+        let id = registry::create(owner, ConnectionKind::Personal).await?;
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+        let route = format!("socks5://{}", listener.local_addr()?);
+        flood::record(owner, id, 120).await?;
+        let mut runtime = Runtime::start(owner, id, 1, Some(route), false).await?;
+        let err = runtime.restore().await.unwrap_err();
+        assert!(
+            matches!(err.downcast_ref::<RemoteReadError>(),Some(RemoteReadError::RateLimited(seconds)) if *seconds>0 && *seconds<=120)
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), listener.accept())
+                .await
+                .is_err()
+        );
+        assert!(registry::info(owner, id).await?.owned);
+        runtime.shutdown().await?;
+        assert!(!registry::info(owner, id).await?.owned);
+        assert!(flood::ensure_ready(owner, id).await.is_err());
+        Ok(())
+    }
+
+    #[laravel::test(app = runtime_test_app)]
     async fn proxy_reconnect_failure_joins_old_pool_and_keeps_owner_until_shutdown() -> laravel::Result<()> {
         use crate::models::User;
         use grammers_client::session::Session;
@@ -497,7 +1089,12 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(3), server)
             .await
             .expect("local proxy reached")??;
-        assert!(result.is_err());
+        assert!(
+            result
+                .unwrap_err()
+                .downcast_ref::<SessionError>()
+                .is_some_and(|e| matches!(e, SessionError::ProxyBeforeDispatch))
+        );
         assert!(previous.is_finished());
         assert!(runtime.forwarding_dc().is_err());
         assert!(registry::info(owner, id).await?.owned);
@@ -516,6 +1113,286 @@ mod tests {
         );
         runtime.shutdown().await?;
         assert!(!registry::info(owner, id).await?.owned);
+        Ok(())
+    }
+
+    #[laravel::test(app = runtime_test_app)]
+    async fn proxy_forward_socks_rejection_is_safe_before_part_dispatch() -> laravel::Result<()> {
+        use crate::models::User;
+        use crate::support::transfers::{
+            ByteCount, FileSize,
+            durable::{self, pipeline::TickOutcome, spool::TusReservationOptions},
+        };
+        use grammers_client::session::Session;
+        use laravel::db;
+        use std::num::NonZeroU32;
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
+        };
+        let owner = i64::try_from(User::factory().create().await?.id)?;
+        let id = registry::create(owner, ConnectionKind::Personal).await?;
+        let initial = PostgresSession::open(owner, id).await?;
+        initial.set_home_dc_id(2).await?;
+        registry::authorize(initial.lease(), 123456789, false, 2).await?;
+        initial.close().await?;
+        let spool = laravel::config().section::<crate::config::SpoolStorage>().open()?;
+        let (public_id, _) = spool
+            .reserve_tus(
+                owner,
+                FileSize::new(1024)?,
+                NonZeroU32::new(524288).unwrap(),
+                NonZeroU32::new(4000).unwrap(),
+                NonZeroU32::new(1).unwrap(),
+                TusReservationOptions {
+                    metadata: String::new(),
+                    ttl_seconds: 3600,
+                },
+            )
+            .await?;
+        let transfer = durable::tus_info(owner, &public_id).await?.id;
+        let binding = super::super::provider::bind(owner, transfer, id).await?;
+        let ingress = durable::acquire_ingress(owner, transfer, 60).await?;
+        spool.append_ingress(&ingress, ByteCount::ZERO, vec![42; 1024]).await?;
+        durable::release_ingress(&ingress).await?;
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+        let route = format!("socks5://{}", listener.local_addr()?);
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await?;
+            let mut hello = [0; 2];
+            socket.read_exact(&mut hello).await?;
+            assert_eq!(hello[0], 5);
+            let mut methods = vec![0; hello[1] as usize];
+            socket.read_exact(&mut methods).await?;
+            socket.write_all(&[5, 255]).await?;
+            Ok::<(), std::io::Error>(())
+        });
+        let mut runtime = Runtime::start(owner, id, 1, Some(route), false).await?;
+        // Test-only verified marker: no real account or MTProto connection.
+        runtime.challenge = Challenge::Verified(123456789);
+        let fence = registry::info(owner, id).await?.fence;
+        let report = runtime.forward(&spool, binding, NonZeroU32::new(1).unwrap()).await?;
+        tokio::time::timeout(Duration::from_secs(3), server)
+            .await
+            .expect("local SOCKS server reached")??;
+        assert_eq!(report.outcome, TickOutcome::RetryScheduled);
+        assert_eq!(report.progress.confirmed, ByteCount::ZERO);
+        let key = transfer.get();
+        let row=db::query!("SELECT retry_class,state,retry_count,retry_at>clock_timestamp() AS waiting,lease_owner IS NULL AS released FROM upload_transfers WHERE id={key}").select_one().await?.unwrap();
+        assert_eq!(row.try_get::<String>("retry_class")?, "proxy");
+        assert_eq!(row.try_get::<String>("state")?, "retry_waiting");
+        assert_eq!(row.try_get::<i32>("retry_count")?, 1);
+        assert!(row.try_get::<bool>("waiting")? && row.try_get::<bool>("released")?);
+        assert!(registry::acquire(owner, id).await.is_err());
+        assert_eq!(registry::info(owner, id).await?.fence, fence);
+        runtime.shutdown().await?;
+        assert!(!registry::info(owner, id).await?.owned);
+        Ok(())
+    }
+
+    #[laravel::test(app = runtime_test_app)]
+    async fn stale_runtime_refuses_new_work_but_clean_shutdown_releases_owner() -> laravel::Result<()> {
+        use super::registry::OwnershipHealth;
+        use crate::models::User;
+        use laravel::db;
+        let owner = i64::try_from(User::factory().create().await?.id)?;
+        let id = registry::create(owner, ConnectionKind::Personal).await?;
+        let mut runtime = Runtime::start(owner, id, 1, None, true).await?;
+        runtime.check_ownership().await?;
+        db::query!(
+            "UPDATE telegram_sessions SET last_heartbeat_at=clock_timestamp()-interval '91 seconds' WHERE id={id}"
+        )
+        .update()
+        .await?;
+        assert!(runtime.check_ownership().await.is_err());
+        assert_eq!(
+            registry::info(owner, id).await?.ownership_health,
+            OwnershipHealth::Stale
+        );
+        // Even a manually refreshed diagnostic timestamp cannot revive this runtime.
+        db::query!("UPDATE telegram_sessions SET last_heartbeat_at=clock_timestamp() WHERE id={id}")
+            .update()
+            .await?;
+        assert!(runtime.restore().await.is_err());
+        assert!(registry::acquire(owner, id).await.is_err());
+        runtime.shutdown().await?;
+        assert_eq!(
+            registry::info(owner, id).await?.ownership_health,
+            OwnershipHealth::Unowned
+        );
+        Ok(())
+    }
+
+    #[laravel::test(app = runtime_test_app)]
+    async fn heartbeat_task_updates_idle_owner_and_latches_failure() -> laravel::Result<()> {
+        use crate::models::User;
+        use laravel::db;
+        let owner = i64::try_from(User::factory().create().await?.id)?;
+        let id = registry::create(owner, ConnectionKind::Personal).await?;
+        let spool = laravel::config().section::<crate::config::SpoolStorage>().open()?;
+        let session = Arc::new(PostgresSession::open_guarded(owner, id, &spool).await?);
+        db::query!(
+            "UPDATE telegram_sessions SET last_heartbeat_at=clock_timestamp()-interval '30 seconds' WHERE id={id}"
+        )
+        .update()
+        .await?;
+        let failed = Arc::new(AtomicBool::new(false));
+        let task = Runtime::spawn_heartbeat(session.clone(), failed.clone(), Duration::from_millis(10));
+        tokio::time::timeout(Duration::from_secs(3),async {
+            loop {
+                if db::query!("SELECT last_heartbeat_at>clock_timestamp()-interval '5 seconds' FROM telegram_sessions WHERE id={id}").scalar::<bool>().await.unwrap()==Some(true) {break;}
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }).await.expect("heartbeat advances during idle work");
+        db::query!(
+            "UPDATE telegram_sessions SET last_heartbeat_at=clock_timestamp()-interval '91 seconds' WHERE id={id}"
+        )
+        .update()
+        .await?;
+        tokio::time::timeout(Duration::from_secs(3), task)
+            .await
+            .expect("heartbeat stops on stale ownership")?;
+        assert!(failed.load(Ordering::Acquire));
+        assert!(registry::info(owner, id).await?.owned);
+        Arc::try_unwrap(session)
+            .ok()
+            .expect("heartbeat released its reference")
+            .close()
+            .await?;
+        Ok(())
+    }
+
+    // Subprocess fixture: independent OS process holding the exact persistent inode.
+    #[test]
+    #[ignore = "subprocess fixture for session ownership crash recovery"]
+    fn session_guard_subprocess_fixture() {
+        use std::io::Write;
+        let path = std::env::var_os("ROXI_TEST_SESSION_LOCK").expect("fixture path");
+        let file = std::fs::OpenOptions::new().read(true).write(true).open(path).unwrap();
+        rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive).unwrap();
+        println!("SESSION_LOCK_READY");
+        std::io::stdout().flush().unwrap();
+        loop {
+            std::thread::park();
+        }
+    }
+
+    #[laravel::test(app = runtime_test_app)]
+    async fn stale_session_recovery_requires_original_unlocked_inode_and_exact_fence() -> laravel::Result<()> {
+        use crate::models::User;
+        use laravel::db;
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        let owner = i64::try_from(User::factory().create().await?.id)?;
+        let other = i64::try_from(User::factory().create().await?.id)?;
+        let id = registry::create(owner, ConnectionKind::Personal).await?;
+        let app_config = laravel::config();
+        let config = app_config.section::<crate::config::SpoolStorage>();
+        let spool = config.open()?;
+        let path = std::path::Path::new(&config.path).join(format!(".telegram-session-{owner}-{id}.lock"));
+        let session = PostgresSession::open_guarded(owner, id, &spool).await?;
+        let info = registry::info(owner, id).await?;
+        assert!(
+            registry::recover_stale_local(&spool, owner, id, info.fence)
+                .await
+                .is_err()
+        );
+        db::query!(
+            "UPDATE telegram_sessions SET last_heartbeat_at=clock_timestamp()-interval '91 seconds' WHERE id={id}"
+        )
+        .update()
+        .await?;
+        assert!(
+            registry::recover_stale_local(&spool, owner, id, info.fence)
+                .await
+                .is_err()
+        );
+        // Abandonment does not release the DB reservation.
+        drop(session);
+        assert!(registry::info(owner, id).await?.owned);
+        assert!(
+            registry::recover_stale_local(&spool, other, id, info.fence)
+                .await
+                .is_err()
+        );
+        assert!(
+            registry::recover_stale_local(&spool, owner, id, info.fence + 1)
+                .await
+                .is_err()
+        );
+        // Same bytes copied into a replacement inode do not prove the old lock is free.
+        let original = path.with_extension("original");
+        std::fs::rename(&path, &original)?;
+        std::fs::copy(&original, &path)?;
+        assert!(
+            registry::recover_stale_local(&spool, owner, id, info.fence)
+                .await
+                .is_err()
+        );
+        std::fs::remove_file(&path)?;
+        std::fs::rename(&original, &path)?;
+        let mut child = tokio::process::Command::new(std::env::current_exe()?)
+            .args([
+                "--ignored",
+                "--exact",
+                "support::telegram::runtime::tests::session_guard_subprocess_fixture",
+                "--nocapture",
+            ])
+            .env("ROXI_TEST_SESSION_LOCK", &path)
+            .stdout(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()?;
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(line) = lines.next_line().await.unwrap() {
+                if line.contains("SESSION_LOCK_READY") {
+                    return;
+                }
+            }
+            panic!("lock subprocess exited before readiness");
+        })
+        .await
+        .expect("subprocess lock readiness");
+        assert!(
+            registry::recover_stale_local(&spool, owner, id, info.fence)
+                .await
+                .is_err()
+        );
+        child.kill().await?;
+        child.wait().await?;
+        registry::recover_stale_local(&spool, owner, id, info.fence).await?;
+        let recovered = registry::info(owner, id).await?;
+        assert!(!recovered.owned);
+        assert_eq!(recovered.fence, info.fence + 1);
+        assert_eq!(
+            db::query!(
+                "SELECT count(*) FROM telegram_session_recovery_receipts WHERE session_id={id} AND user_id={owner}"
+            )
+            .scalar::<i64>()
+            .await?,
+            Some(1)
+        );
+        assert!(
+            registry::recover_stale_local(&spool, owner, id, info.fence)
+                .await
+                .is_err()
+        );
+        let next = PostgresSession::open_guarded(owner, id, &spool).await?;
+        assert!(registry::info(owner, id).await?.fence > recovered.fence);
+        next.close().await?;
+        // A legacy or unguarded reservation cannot use the local recovery path.
+        let legacy = registry::acquire(owner, id).await?;
+        let legacy_fence = registry::info(owner, id).await?.fence;
+        db::query!(
+            "UPDATE telegram_sessions SET last_heartbeat_at=clock_timestamp()-interval '91 seconds' WHERE id={id}"
+        )
+        .update()
+        .await?;
+        assert!(
+            registry::recover_stale_local(&spool, owner, id, legacy_fence)
+                .await
+                .is_err()
+        );
+        registry::release(&legacy).await?;
         Ok(())
     }
 

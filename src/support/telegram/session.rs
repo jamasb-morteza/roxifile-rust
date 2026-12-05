@@ -34,6 +34,7 @@ impl Default for Snapshot {
 
 pub struct PostgresSession {
     lease: SessionLease,
+    _process_guard: Option<crate::support::transfers::durable::spool::SessionProcessGuard>,
     context: Context,
     data: RwLock<Snapshot>,
     writes: Mutex<()>,
@@ -42,8 +43,30 @@ pub struct PostgresSession {
 
 impl PostgresSession {
     pub async fn open(user_id: i64, id: i64) -> laravel::Result<Self> {
+        Self::open_inner(user_id, id, None).await
+    }
+
+    pub(crate) async fn open_guarded(
+        user_id: i64,
+        id: i64,
+        spool: &crate::support::transfers::durable::spool::Spool,
+    ) -> laravel::Result<Self> {
+        spool.retirement_root_matches().await?;
+        let guard = spool.lock_session(user_id, id, true)?;
+        Self::open_inner(user_id, id, Some(guard)).await
+    }
+
+    async fn open_inner(
+        user_id: i64,
+        id: i64,
+        guard: Option<crate::support::transfers::durable::spool::SessionProcessGuard>,
+    ) -> laravel::Result<Self> {
         let context = Context::current().ok_or(SessionError::Unavailable)?;
-        let lease = registry::acquire(user_id, id).await?;
+        let lease = if let Some(guard) = &guard {
+            registry::acquire_guarded(user_id, id, guard).await?
+        } else {
+            registry::acquire(user_id, id).await?
+        };
         let loaded = async {
             let data: Option<Snapshot> = registry::load(&lease).await?;
             if data.is_none() && lease.account_id().is_some() {
@@ -71,6 +94,7 @@ impl PostgresSession {
         };
         Ok(Self {
             lease,
+            _process_guard: guard,
             context,
             data: RwLock::new(data),
             writes: Mutex::new(()),
@@ -98,7 +122,21 @@ impl PostgresSession {
     async fn mutate(&self, apply: impl FnOnce(&mut Snapshot) + Send) -> Result<(), SessionError> {
         let _guard = self.writes.lock().await;
         let mut next = self.read()?.clone();
+        let previous_dc = next.home_dc;
         apply(&mut next);
+        if next.home_dc != previous_dc && self.lease.account_id().is_some() {
+            let target = Some(next.home_dc).filter(|dc| (1..=5).contains(dc));
+            self.context
+                .clone()
+                .scope(super::rpc::record_dc_migration(
+                    self.lease.user_id(),
+                    self.lease.id(),
+                    super::rpc::DcMigrationRequired { target },
+                ))
+                .await
+                .map_err(|_| SessionError::Unavailable)?;
+            return Err(SessionError::DcMigration);
+        }
         if next.dcs.len() > 64 || next.peers.len() > 16384 || next.updates.channels.len() > 16384 {
             return Err(SessionError::Capacity);
         }

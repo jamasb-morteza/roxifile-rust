@@ -20,7 +20,7 @@ pub struct OrphanAudit {
 }
 
 impl Spool {
-    pub(super) async fn retirement_root_matches(&self) -> laravel::Result<bool> {
+    pub(crate) async fn retirement_root_matches(&self) -> laravel::Result<bool> {
         let identity = self.root_identity.as_str();
         let global = self.global_limit.to_db();
         let user = self.user_limit.to_db();
@@ -151,7 +151,15 @@ impl Spool {
                     unrecognized += 1;
                     continue;
                 };
-                if matches!(name, "." | "..") {
+                if matches!(name, "." | ".." | ".transfer-supervisor.lock")
+                    || name
+                        .strip_prefix(".telegram-session-")
+                        .and_then(|v| v.strip_suffix(".lock"))
+                        .and_then(|v| v.split_once('-'))
+                        .is_some_and(|(user, id)| {
+                            user.parse::<i64>().is_ok_and(|v| v > 0) && id.parse::<i64>().is_ok_and(|v| v > 0)
+                        })
+                {
                     continue;
                 }
                 let Some((key, suffix)) = name.rsplit_once('.') else {

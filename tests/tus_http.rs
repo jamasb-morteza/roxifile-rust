@@ -494,3 +494,56 @@ async fn malformed_checksum_and_encoded_body_are_rejected_without_progress(app: 
     assert_eq!(durable::read_progress(owner, info.id).await?.ingress.get(), 0);
     Ok(())
 }
+
+#[laravel::test(app = isolated_tus_app)]
+async fn queued_transfer_maintenance_is_locked_replay_safe_and_emits_metrics(app: Application) -> laravel::Result<()> {
+    use app::{events::TransferMaintenanceCompleted, jobs::TransferMaintenance};
+    use laravel::{cache, event, time::ToSpan};
+
+    let user = User::factory().create().await?;
+    let owner = i64::try_from(user.id)?;
+    let created = app
+        .post("/tus")
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .header("upload-length", "4")
+        .await;
+    created.assert_created();
+    let public_id = created.header("location").unwrap().rsplit('/').next().unwrap();
+    let id = durable::tus_info(owner, public_id).await?.id.get();
+    db::query!("UPDATE upload_transfers SET tus_expires_at=clock_timestamp()-interval '1 second' WHERE id={id}")
+        .update()
+        .await?;
+
+    let events = event::fake();
+    let identity = db::query!("SELECT root_identity FROM upload_spool_budget WHERE singleton")
+        .scalar::<String>()
+        .await?
+        .unwrap();
+    db::query!("UPDATE upload_spool_budget SET root_identity='wrong-host-test' WHERE singleton")
+        .update()
+        .await?;
+    app.job(TransferMaintenance {}).await.assert_failed();
+    assert_eq!(durable::tus_info(owner, public_id).await?.state, "queued");
+    events.assert_not_dispatched::<TransferMaintenanceCompleted>();
+    db::query!("UPDATE upload_spool_budget SET root_identity={identity} WHERE singleton")
+        .update()
+        .await?;
+    let lock = cache::lock("roxifile:transfer-maintenance:v1", 5.minutes())?;
+    assert!(lock.acquire().await?);
+    app.job(TransferMaintenance {}).await.assert_succeeded();
+    assert_eq!(durable::tus_info(owner, public_id).await?.state, "queued");
+    events.assert_not_dispatched::<TransferMaintenanceCompleted>();
+    lock.release().await?;
+
+    app.job(TransferMaintenance {}).await.assert_succeeded();
+    let info = durable::tus_info(owner, public_id).await?;
+    assert!(info.terminated);
+    assert_eq!(info.state, "cancelled");
+    events.assert_dispatched_where::<TransferMaintenanceCompleted>(|event| event.expired == 1 && event.retired == 1);
+
+    app.job(TransferMaintenance {}).await.assert_succeeded();
+    events.assert_dispatched_where::<TransferMaintenanceCompleted>(|event| event.expired == 0 && event.retired == 0);
+    assert_eq!(durable::tus_info(owner, public_id).await?.state, "cancelled");
+    Ok(())
+}

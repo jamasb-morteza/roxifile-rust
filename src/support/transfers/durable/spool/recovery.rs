@@ -3,7 +3,7 @@
 use super::*;
 use crate::support::telegram::{
     provider::{self, ProviderError, UploadBinding},
-    publication::{PublicationTransport, check_document},
+    publication::{PublicationTransport, ReferenceRefresh, check_document},
     remote_audit,
 };
 use std::time::Duration;
@@ -101,6 +101,7 @@ impl Spool {
         if transport.scope() != b.scope() || provider::read(b.user_id, b.transfer).await? != Some(b) {
             return Err(ProviderError::ScopeMismatch.into());
         }
+        crate::support::telegram::rpc::ensure_ready(b.user_id, b.session_id).await?;
         if !self.retirement_root_matches().await? {
             return Err(SpoolError::Quota.into());
         }
@@ -162,7 +163,10 @@ impl Spool {
             if repair.is_some() {
                 ensure_capacity(self.root.clone(), self.min_free, 0).await?;
             }
-            let remote = tokio::time::timeout(RPC, transport.inspect(expected.locator.message_id)).await??;
+            let mut remote = crate::support::telegram::rpc::call(b, async {
+                tokio::time::timeout(RPC, transport.inspect(expected.locator.message_id)).await?
+            })
+            .await?;
             check_document(
                 &remote,
                 b,
@@ -171,6 +175,7 @@ impl Spool {
                 expected.random_id,
                 Some(expected.locator),
             )?;
+            let mut refresh = ReferenceRefresh::new(b, &remote, expected.random_id);
             // Linux anonymous inode: no named partial file can survive a crash.
             // Fail closed on filesystems without O_TMPFILE support.
             let fd = fs::openat(
@@ -185,8 +190,20 @@ impl Spool {
                 let mut offset = 0;
                 let mut hash = Sha256::new();
                 while offset < size {
-                    let bytes =
-                        tokio::time::timeout(RPC, transport.read_chunk(&remote.location, offset as i64)).await??;
+                    let reply = crate::support::telegram::rpc::call(b, async {
+                        tokio::time::timeout(RPC, transport.read_chunk(&remote.location, offset as i64)).await?
+                    })
+                    .await;
+                    let bytes = refresh
+                        .retry_expired(transport, &mut remote, offset as i64, reply, || async {
+                            if target(b, kind).await?.as_ref() != Some(&current)
+                                || remote_audit::evidence(b).await?.as_ref() != Some(&expected)
+                            {
+                                return Err(ProviderError::Unavailable.into());
+                            }
+                            Ok(())
+                        })
+                        .await?;
                     if bytes.len() as u64 != (size - offset).min(CHUNK) {
                         return Err(DurableError::ClaimConflict.into());
                     }
@@ -241,7 +258,10 @@ impl Spool {
                     Ok(())
                 })
                 .await??;
-                let last = tokio::time::timeout(RPC, transport.inspect(expected.locator.message_id)).await??;
+                let last = crate::support::telegram::rpc::call(b, async {
+                    tokio::time::timeout(RPC, transport.inspect(expected.locator.message_id)).await?
+                })
+                .await?;
                 check_document(
                     &last,
                     b,
