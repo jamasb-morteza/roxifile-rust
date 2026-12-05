@@ -20,6 +20,8 @@ let upload = null,
     retryDeadline = null,
     statusPolls = 0,
     manualRetryFailures = 0,
+    capacityBlocked = true,
+    capacityFailures = 0,
     manualRemoteRequests = 0,
     manualRemoteState = 'paused',
     blocked = true,
@@ -138,7 +140,7 @@ const server = createServer(async (req, res) => {
                                   retry_remaining_ms: null,
                                   flood_remaining_ms: null,
                                   retry_class: null,
-                                  directory: null,
+                                  directory: '77',
                               },
                           ]
                         : []),
@@ -407,6 +409,11 @@ const server = createServer(async (req, res) => {
                 tus(res, 503, { 'Retry-After': '0' });
                 return;
             }
+            if (upload.offset && capacityBlocked) {
+                capacityFailures++;
+                tus(res, 507, { 'Upload-Offset': String(upload.offset) });
+                return;
+            }
             patches.push(upload.offset);
             upload.offset += bytes.length;
             if (!dropped) {
@@ -428,29 +435,36 @@ await new Promise((r) => server.listen(0, '127.0.0.1', r));
 const base = 'http://127.0.0.1:' + server.address().port;
 const temp = await mkdtemp(join(tmpdir(), 'roxifile-transfer-browser-'));
 const profile = join(temp, 'profile');
-const child = spawn(
-    process.env.CHROMIUM ?? 'chromium',
-    [
-        '--headless',
-        '--disable-gpu',
-        '--disable-dev-shm-usage',
-        '--no-first-run',
-        '--no-default-browser-check',
-        '--disable-background-networking',
-        '--remote-debugging-address=127.0.0.1',
-        '--remote-debugging-port=0',
-        '--user-data-dir=' + profile,
-        '--window-size=1280,900',
-        'about:blank',
-    ],
-    { stdio: ['ignore', 'ignore', 'pipe'] },
-);
+const launchBrowser = () =>
+    spawn(
+        process.env.CHROMIUM ?? 'chromium',
+        [
+            '--headless',
+            '--disable-gpu',
+            '--disable-dev-shm-usage',
+            '--no-first-run',
+            '--no-default-browser-check',
+            '--disable-background-networking',
+            '--remote-debugging-address=127.0.0.1',
+            '--remote-debugging-port=0',
+            '--user-data-dir=' + profile,
+            '--window-size=1280,900',
+            'about:blank',
+        ],
+        { stdio: ['ignore', 'ignore', 'pipe'] },
+    );
+let child;
 let stderr = '';
-child.stderr.on('data', (d) => {
-    stderr = (stderr + d).slice(-4096);
-});
 let ws;
-try {
+const pending = new Map();
+let sequence = 0;
+const runtimeErrors = [];
+async function connectBrowser() {
+    stderr = '';
+    child = launchBrowser();
+    child.stderr.on('data', (d) => {
+        stderr = (stderr + d).slice(-4096);
+    });
     let port;
     for (let i = 0; i < 100; i++) {
         try {
@@ -468,9 +482,6 @@ try {
         ws.addEventListener('open', ok, { once: true });
         ws.addEventListener('error', fail, { once: true });
     });
-    const pending = new Map();
-    let sequence = 0;
-    const runtimeErrors = [];
     ws.addEventListener('message', (e) => {
         const msg = JSON.parse(e.data);
         if (msg.id) {
@@ -484,36 +495,38 @@ try {
                 msg.params.exceptionDetails.text + ' ' + (msg.params.exceptionDetails.exception?.description ?? ''),
             );
     });
-    function cdp(method, params = {}) {
-        return new Promise((resolve, reject) => {
-            const id = ++sequence;
-            pending.set(id, { resolve, reject });
-            ws.send(JSON.stringify({ id, method, params }));
-        });
+}
+function cdp(method, params = {}) {
+    return new Promise((resolve, reject) => {
+        const id = ++sequence;
+        pending.set(id, { resolve, reject });
+        ws.send(JSON.stringify({ id, method, params }));
+    });
+}
+async function evaluate(expression) {
+    const r = await cdp('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+    if (r.exceptionDetails) throw Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
+    return r.result.value;
+}
+async function wait(expression, attempts = 100) {
+    for (let i = 0; i < attempts; i++) {
+        if (await evaluate(expression)) return;
+        await sleep(100);
     }
-    async function evaluate(expression) {
-        const r = await cdp('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
-        if (r.exceptionDetails) throw Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
-        return r.result.value;
-    }
-    async function wait(expression, attempts = 100) {
-        for (let i = 0; i < attempts; i++) {
-            if (await evaluate(expression)) return;
-            await sleep(100);
-        }
-        throw Error(
-            'Timed out: ' +
-                expression +
-                '\n' +
-                (await evaluate('document.body.innerText')) +
-                '\n' +
-                'Fixture server failure: ' +
-                String(failure) +
-                '\n' +
-                runtimeErrors.join('\n'),
-        );
-    }
+    throw Error(
+        'Timed out: ' +
+            expression +
+            '\n' +
+            (await evaluate('document.body.innerText')) +
+            '\n' +
+            'Fixture server failure: ' +
+            String(failure) +
+            '\n' +
+            runtimeErrors.join('\n'),
+    );
+}
 
+async function preparePage() {
     await cdp('Page.enable');
     await cdp('Runtime.enable');
     await cdp('Page.addScriptToEvaluateOnNewDocument', {
@@ -538,6 +551,10 @@ try {
         `,
     });
     await cdp('Page.navigate', { url: base + '/files' });
+}
+try {
+    await connectBrowser();
+    await preparePage();
     const aside = 'document.querySelector(' + JSON.stringify('aside[aria-label="Transfer manager"]') + ')';
     await wait(aside + '!==null');
     await evaluate(aside + '.querySelector("button").click()');
@@ -575,6 +592,38 @@ try {
     await wait('!' + aside + '.querySelector("input[type=file]").disabled');
     await dropFile();
     await wait(aside + '.innerText.includes("Retry waiting")');
+    await wait(
+        'Boolean(Array.from(' + aside + '.querySelectorAll("button")).find(b=>b.textContent.trim()==="Pause browser"))',
+    );
+    assert.equal(upload.offset, 1048576);
+    await cdp('Network.enable');
+    await cdp('Network.emulateNetworkConditions', {
+        offline: true,
+        latency: 0,
+        downloadThroughput: 0,
+        uploadThroughput: 0,
+    });
+    await wait('navigator.onLine===false');
+    await wait(aside + '.innerText.includes("Waiting for network")');
+    const offlineHeads = heads;
+    await sleep(1500);
+    assert.equal(heads, offlineHeads, 'no HEAD requests during offline wait');
+    assert.deepEqual(patches, [0]);
+    assert.equal(creations, 1);
+    await cdp('Network.emulateNetworkConditions', {
+        offline: false,
+        latency: 0,
+        downloadThroughput: -1,
+        uploadThroughput: -1,
+    });
+    await wait('navigator.onLine===true');
+    for (let i = 0; i < 100 && heads === offlineHeads; i++) await sleep(100);
+    assert.ok(heads > offlineHeads, 'reconnection must automatically reconcile HEAD');
+    assert.equal(creations, 1);
+    assert.equal(upload.offset, 1048576);
+    assert.deepEqual(patches, [0]);
+    await wait('!' + aside + '.innerText.includes("Waiting for network")');
+
     await evaluate('window.dispatchEvent(new Event("roxifile:transfer-refresh"))');
     await wait(aside + '.innerText.includes("Active part claims: 2")');
     assert.equal(await evaluate('window.__permissionRequests'), 0, 'notification permission waits for user consent');
@@ -657,7 +706,7 @@ try {
     assert.ok(transferDetails.includes(id));
     assert.ok(transferDetails.includes(upload.meta['roxifile-client-id']));
     assert.ok(transferDetails.includes(upload.meta['roxifile-fingerprint']));
-    assert.ok(transferDetails.includes('Root folder'));
+    assert.ok(transferDetails.includes('77'));
     await evaluate(
         'Array.from(document.querySelectorAll("summary")).find(s=>s.textContent.includes("Completed transfer history")).click()',
     );
@@ -728,10 +777,52 @@ try {
     await selectFile(reselect, true);
     await wait(aside + '.innerText.includes("Selected file does not match the original source")');
     assert.equal(upload.offset, 1048576);
+    // Reload is not a browser restart: terminate the entire Chromium process,
+    // start a new one with the same profile and no restored page session.
+    const oldPid = child.pid;
+    const exited = new Promise((resolve) => child.once('exit', resolve));
+    ws.close();
+    child.kill('SIGTERM');
+    await exited;
+    await rm(join(profile, 'DevToolsActivePort'), { force: true });
+    await connectBrowser();
+    assert.notEqual(child.pid, oldPid);
+    await preparePage();
+    await wait(aside + '!==null');
+    if (!(await evaluate(aside + '.querySelector("button").getAttribute("aria-expanded")==="true"')))
+        await evaluate(aside + '.querySelector("button").click()');
+    assert.equal(await evaluate('sessionStorage.getItem("roxifile.transfer-queue.v1:9007199254740993")'), null);
+    assert.equal(creations, 1);
+    const remoteReselect =
+        'Array.from(' +
+        aside +
+        '.querySelectorAll("label")).find(l=>l.textContent.includes("Resume with exact file")).querySelector("input")';
+    await wait(
+        'Boolean(Array.from(' +
+            aside +
+            '.querySelectorAll("label")).find(l=>l.textContent.includes("Resume with exact file"))?.querySelector("input:not(:disabled)"))',
+    );
+    const headsBeforeWrongFile = heads;
+    await selectFile(remoteReselect, true);
+    await wait(aside + '.innerText.includes("Selected file does not match the original source")');
+    assert.equal(heads, headsBeforeWrongFile, 'wrong source must be rejected before any TUS request');
+    assert.deepEqual(patches, [0]);
+    assert.equal(upload.offset, 1048576);
+    assert.equal(creations, 1);
     blocked = false;
     await selectFile(reselect);
     await wait('Array.from(' + aside + '.querySelectorAll("button")).some(b=>b.textContent==="Retry upload")', 400);
     assert.equal(manualRetryFailures, 7, 'all automatic transient retries are exhausted before manual retry');
+    await evaluate(
+        'Array.from(' + aside + '.querySelectorAll("button")).find(b=>b.textContent==="Retry upload").click()',
+    );
+    await wait(aside + '.innerText.includes("Free capacity before retrying.")');
+    assert.equal(capacityFailures, 1);
+    await sleep(1200);
+    assert.equal(capacityFailures, 1, '507 must not trigger automatic retries');
+    assert.equal(upload.offset, 1048576);
+    assert.equal(creations, 1);
+    capacityBlocked = false;
     await evaluate(
         'Array.from(' + aside + '.querySelectorAll("button")).find(b=>b.textContent==="Retry upload").click()',
     );
@@ -741,6 +832,26 @@ try {
     assert.equal(upload.offset, size);
     assert.equal(creations, 1);
     assert.deepEqual(patches, [0, 1048576]);
+    // The restarted profile may not have flushed the prior consent preference.
+    // Grant consent explicitly before testing background notification delivery.
+    if (
+        await evaluate(
+            'Array.from(' +
+                aside +
+                '.querySelectorAll("button")).some(b=>b.textContent.includes("Enable browser notifications"))',
+        )
+    ) {
+        await evaluate(
+            'Array.from(' +
+                aside +
+                '.querySelectorAll("button")).find(b=>b.textContent.includes("Enable browser notifications")).click()',
+        );
+    }
+    await wait(
+        'Array.from(' +
+            aside +
+            '.querySelectorAll("button")).some(b=>b.textContent.includes("Disable browser notifications"))',
+    );
     await evaluate('window.__docHidden=true');
     verified = true;
     await evaluate('window.dispatchEvent(new Event("roxifile:transfer-refresh"))');
@@ -799,11 +910,11 @@ try {
     assert.equal(failure, undefined);
     assert.deepEqual(runtimeErrors, []);
     console.log(
-        'PASS: Chromium TUS transfer details and paginated history, independent speeds and ETAs, retry countdown, guarded browser and server-authorized Telegram manual retry after transient failure, consent-gated deduplicated browser notifications, interrupted PATCH, current-lease part claims, failed/cancelled outcomes, confirmed-byte receipt, browser download filename, theme contrast, pause/reselection, wrong-source rejection, verified completion, cache distinction, RTL/mobile.',
+        'PASS: Chromium TUS transfer details and paginated history, independent speeds and ETAs, retry countdown, guarded browser and server-authorized Telegram manual retry after transient failure, consent-gated deduplicated browser notifications, interrupted PATCH, Chromium offline/online recovery, 507 capacity recovery, current-lease part claims, failed/cancelled outcomes, confirmed-byte receipt, browser download filename, theme contrast, pause/reselection, full Chromium process restart without sessionStorage, wrong-source rejection, verified completion, cache distinction, RTL/mobile.',
     );
 } finally {
     ws?.close();
-    child.kill('SIGTERM');
+    child?.kill('SIGTERM');
     server.closeAllConnections();
     await new Promise((r) => server.close(r));
     await sleep(250);

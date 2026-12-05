@@ -178,9 +178,42 @@ function retryable(error: unknown): boolean {
         ? [408, 409, 423, 429, 500, 502, 503, 504].includes(error.status)
         : error instanceof TypeError || (error instanceof DOMException && error.name === 'TimeoutError');
 }
+// Capacity failures need an explicit retry after space has been freed.
 export function retryableUploadFailure(error: unknown): boolean {
-    return retryable(error);
+    return retryable(error) || (error instanceof TusError && error.status === 507);
 }
+type NetworkState = { online: () => boolean; events: EventTarget };
+type UploadNetworkOptions = { onOffline?: () => void; network?: NetworkState };
+
+function browserNetwork(): NetworkState | undefined {
+    return typeof window === 'undefined' ? undefined : { online: () => navigator.onLine, events: window };
+}
+
+async function waitForNetwork(network: NetworkState | undefined, signal: AbortSignal, onOffline?: () => void) {
+    signal.throwIfAborted();
+    if (!network || network.online()) return;
+    onOffline?.();
+    await new Promise<void>((resolve, reject) => {
+        const cleanup = () => {
+            network.events.removeEventListener('online', online);
+            signal.removeEventListener('abort', abort);
+        };
+        const online = () => {
+            if (!network.online()) return;
+            cleanup();
+            resolve();
+        };
+        const abort = () => {
+            cleanup();
+            reject(signal.reason);
+        };
+        network.events.addEventListener('online', online);
+        signal.addEventListener('abort', abort, { once: true });
+        if (signal.aborted) abort();
+        else online();
+    });
+}
+
 export async function uploadBytes(
     path: string,
     file: Blob,
@@ -190,16 +223,20 @@ export async function uploadBytes(
     request = browserRequest,
     sleep = delay,
     fingerprint?: string,
+    options: UploadNetworkOptions = {},
 ): Promise<void> {
     resourcePath(path);
     const size = blobSize(file);
     let failures = 0;
     let last = -1n;
-    while (true) {
+    const network = options.network ?? browserNetwork();
+    reconcile: while (true) {
+        await waitForNetwork(network, signal, options.onOffline);
         signal.throwIfAborted();
         try {
             // A timeout or stale offset always re-enters through HEAD.
             const offset = await readOffset(path, size, signal, request, fingerprint);
+            if (offset < last) throw new Error('Server committed offset moved backwards');
             if (offset > last) {
                 last = offset;
                 failures = 0;
@@ -213,6 +250,7 @@ export async function uploadBytes(
                 const body = file.slice(Number(cursor), Number(end));
                 const checksum = new Uint8Array(await crypto.subtle.digest('SHA-256', await body.arrayBuffer()));
                 signal.throwIfAborted();
+                if (network && !network.online()) continue reconcile;
                 const response = await requireStatus(
                     await request(path, {
                         method: 'PATCH',
@@ -236,7 +274,11 @@ export async function uploadBytes(
             return;
         } catch (error) {
             signal.throwIfAborted();
-            if (!retryable(error) || failures >= MAX_ATTEMPTS) throw error;
+            if (!retryable(error)) throw error;
+            // Offline transport errors do not consume the online retry budget.
+            // HTTP Retry-After still applies to explicit server responses.
+            if (!(error instanceof TusError) && network && !network.online()) continue reconcile;
+            if (failures >= MAX_ATTEMPTS) throw error;
             const ms = retryDelay(failures++, error instanceof TusError ? error.delay : 0);
             onRetry(ms);
             await sleep(ms, signal);

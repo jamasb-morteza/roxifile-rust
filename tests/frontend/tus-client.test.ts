@@ -112,10 +112,10 @@ void test('409 and 429 use authoritative offsets and bounded retry', async () =>
     );
     assert.equal(errors, 7);
 });
-void test('manual retry is limited to transient upload failures', () => {
-    for (const status of [408, 409, 423, 429, 500, 502, 503, 504])
+void test('manual retry includes capacity failures but excludes permanent failures', () => {
+    for (const status of [408, 409, 423, 429, 500, 502, 503, 504, 507])
         assert.equal(retryableUploadFailure(new TusError(status)), true, String(status));
-    for (const status of [400, 401, 403, 404, 410, 412, 413, 419, 422, 460, 507])
+    for (const status of [400, 401, 403, 404, 410, 412, 413, 419, 422, 460])
         assert.equal(retryableUploadFailure(new TusError(status)), false, String(status));
     assert.equal(retryableUploadFailure(new Error('Server source identity mismatch')), false);
 });
@@ -185,4 +185,151 @@ void test('cancellation and interruption do not issue extra PATCH requests', asy
         assert.equal(init.method, 'DELETE');
         return answer(204);
     });
+});
+
+void test('offline transport failures wait for reconnection and reconcile without consuming retry budget', async () => {
+    const file = new Blob([new Uint8Array(CHUNK_BYTES + 3)]);
+    let online = true;
+    const events = new EventTarget();
+    let committed = 0n;
+    let offlineWaits = 0;
+    let heads = 0;
+    const patches: bigint[] = [];
+    const retries: number[] = [];
+    await uploadBytes(
+        path,
+        file,
+        signal(),
+        () => {},
+        (ms) => retries.push(ms),
+        async (_path, init) => {
+            assert.equal(online, true, 'no requests while offline');
+            if (init.method === 'HEAD') {
+                heads++;
+                return head(committed, BigInt(file.size));
+            }
+            patches.push(BigInt(new Headers(init.headers).get('Upload-Offset')!));
+            if (patches.length === 1) {
+                committed = BigInt(CHUNK_BYTES);
+                online = false;
+                throw new TypeError('connection lost after server commit');
+            }
+            committed += BigInt((init.body as Blob).size);
+            return answer(204, { 'Upload-Offset': String(committed) });
+        },
+        async () => {
+            throw new Error('offline must not consume backoff');
+        },
+        undefined,
+        {
+            network: { online: () => online, events },
+            onOffline: () => {
+                offlineWaits++;
+                queueMicrotask(() => {
+                    events.dispatchEvent(new Event('online'));
+                    assert.equal(online, false);
+                    online = true;
+                    events.dispatchEvent(new Event('online'));
+                });
+            },
+        },
+    );
+    assert.equal(offlineWaits, 1);
+    assert.equal(heads, 2);
+    assert.deepEqual(patches, [0n, BigInt(CHUNK_BYTES)]);
+    assert.deepEqual(retries, []);
+    assert.equal(committed, BigInt(file.size));
+});
+
+void test('offline wait is abortable without issuing requests', async () => {
+    const controller = new AbortController();
+    const events = new EventTarget();
+    let calls = 0;
+    await assert.rejects(
+        uploadBytes(
+            path,
+            new Blob(['a']),
+            controller.signal,
+            () => {},
+            () => {},
+            async () => {
+                calls++;
+                throw new Error('unexpected request');
+            },
+            undefined,
+            undefined,
+            { network: { online: () => false, events }, onOffline: () => controller.abort() },
+        ),
+        { name: 'AbortError' },
+    );
+    events.dispatchEvent(new Event('online'));
+    assert.equal(calls, 0);
+});
+
+void test('timeout re-enters HEAD and backwards committed offset fails closed', async () => {
+    const file = new Blob([new Uint8Array(CHUNK_BYTES + 3)]);
+    let heads = 0;
+    let patches = 0;
+    const offsets: bigint[] = [];
+    await assert.rejects(
+        uploadBytes(
+            path,
+            file,
+            signal(),
+            (n) => offsets.push(n),
+            () => {},
+            async (_p, init) => {
+                if (init.method === 'HEAD') {
+                    heads++;
+                    return head(heads === 1 ? 0n : 1n, BigInt(file.size));
+                }
+                if (++patches === 1) return answer(204, { 'Upload-Offset': String(CHUNK_BYTES) });
+                throw new DOMException('request timed out', 'TimeoutError');
+            },
+            async () => {},
+        ),
+        /moved backwards/,
+    );
+    assert.equal(heads, 2);
+    assert.equal(patches, 2);
+    assert.deepEqual(offsets, [0n, BigInt(CHUNK_BYTES)]);
+});
+
+void test('507 stops automatic PATCH retries and explicit retry resumes at authoritative offset', async () => {
+    const file = new Blob(['abcd']);
+    let capacity = false;
+    let offset = 2n;
+    let patches = 0;
+    let heads = 0;
+    const request = async (_path: string, init: RequestInit) => {
+        if (init.method === 'HEAD') {
+            heads++;
+            return head(offset, 4n);
+        }
+        patches++;
+        assert.equal(new Headers(init.headers).get('Upload-Offset'), '2');
+        assert.equal(await (init.body as Blob).text(), 'cd');
+        if (!capacity) return answer(507);
+        offset = 4n;
+        return answer(204, { 'Upload-Offset': '4' });
+    };
+    const run = () =>
+        uploadBytes(
+            path,
+            file,
+            signal(),
+            () => {},
+            () => {
+                throw new Error('507 must not trigger automatic retry');
+            },
+            request,
+        );
+    await assert.rejects(run(), (e: unknown) => e instanceof TusError && e.status === 507 && retryableUploadFailure(e));
+    assert.equal(patches, 1);
+    assert.equal(offset, 2n);
+    capacity = true;
+    await run();
+    assert.equal(heads, 2);
+    assert.equal(patches, 2);
+    assert.equal(offset, 4n);
 });

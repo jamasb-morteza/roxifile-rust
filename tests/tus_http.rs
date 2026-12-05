@@ -459,6 +459,117 @@ async fn failed_source_digest_checkpoint_keeps_offset_and_reconciles_tail(app: A
 }
 
 #[laravel::test(app = isolated_tus_app)]
+async fn partial_patch_checkpoint_rolls_back_all_new_digests_and_recovers_committed_prefix(
+    app: Application,
+) -> laravel::Result<()> {
+    const PART: usize = 524_288;
+    let user = User::factory().create().await?;
+    let owner = i64::try_from(user.id)?;
+    let total = 3 * PART;
+    let created = app
+        .post("/tus")
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .header("upload-length", total.to_string())
+        .await;
+    created.assert_created();
+    let location = created.header("location").unwrap().to_owned();
+    let public_id = location.rsplit('/').next().unwrap();
+    let id = durable::tus_info(owner, public_id).await?.id.get();
+    let key = db::query!("SELECT spool_key::text FROM upload_transfers WHERE id={id}")
+        .scalar::<String>()
+        .await?
+        .unwrap();
+    let path = std::path::Path::new(&app.config().section::<SpoolStorage>().path).join(format!("{key}.data"));
+    let prefix = vec![0x31; PART];
+    let abandoned = vec![0x72; 2 * PART];
+    let retry_body = (0..2 * PART).map(|i| (i % 251) as u8).collect::<Vec<_>>();
+    let patch = |offset: usize, body: Vec<u8>| {
+        let checksum = format!("sha256 {}", base64(&sha2::Sha256::digest(&body)));
+        app.patch(&location)
+            .acting_as(&user)
+            .header("tus-resumable", "1.0.0")
+            .header("upload-offset", offset.to_string())
+            .header("content-type", "application/offset+octet-stream")
+            .header("upload-checksum", checksum)
+            .body(body)
+    };
+    let first = patch(0, prefix.clone()).await;
+    first.assert_no_content();
+    assert_eq!(first.header("upload-offset"), Some(PART.to_string().as_str()));
+    assert_eq!(std::fs::read(&path)?, prefix);
+
+    // Force the last of two new digest inserts to conflict, after the first
+    // new digest has already been inserted inside the ingress transaction.
+    let start = (2 * PART) as i64;
+    let end = total as i64;
+    let sentinel = vec![0u8; 32];
+    db::query!("INSERT INTO upload_source_part_digests (transfer_id,part_index,start_byte,end_byte,digest) VALUES ({id},2,{start},{end},{sentinel})")
+        .insert().await?;
+    let failed = patch(PART, abandoned.clone()).await;
+    assert_eq!(failed.status().as_u16(), 500);
+    assert_eq!(failed.header("upload-offset"), Some(PART.to_string().as_str()));
+    let row = db::query!("SELECT ingress_bytes, confirmed_bytes, ingress_lease_owner IS NULL AS released FROM upload_transfers WHERE id={id}")
+        .select_one().await?.unwrap();
+    assert_eq!(row.try_get::<i64>("ingress_bytes")?, PART as i64);
+    assert_eq!(row.try_get::<i64>("confirmed_bytes")?, 0);
+    assert!(row.try_get::<bool>("released")?);
+    let rows = db::query!(
+        "SELECT part_index,digest FROM upload_source_part_digests WHERE transfer_id={id} ORDER BY part_index"
+    )
+    .select()
+    .await?;
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].try_get::<i64>("part_index")?, 0);
+    assert_eq!(
+        rows[0].try_get::<Vec<u8>>("digest")?,
+        sha2::Sha256::digest(&prefix).as_slice()
+    );
+    assert_eq!(rows[1].try_get::<i64>("part_index")?, 2);
+    assert_eq!(rows[1].try_get::<Vec<u8>>("digest")?, sentinel);
+    let mut uncommitted = prefix.clone();
+    uncommitted.extend_from_slice(&abandoned);
+    assert_eq!(std::fs::read(&path)?, uncommitted);
+
+    let head = app
+        .request(Method::HEAD, &location)
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .await;
+    head.assert_ok();
+    assert_eq!(head.header("upload-offset"), Some(PART.to_string().as_str()));
+    assert_eq!(std::fs::read(&path)?, uncommitted);
+    let stale = patch(2 * PART, vec![0x55; PART]).await;
+    assert_eq!(stale.status().as_u16(), 409);
+    assert_eq!(stale.header("upload-offset"), Some(PART.to_string().as_str()));
+    assert_eq!(std::fs::read(&path)?, uncommitted);
+
+    db::query!("DELETE FROM upload_source_part_digests WHERE transfer_id={id} AND part_index=2")
+        .delete()
+        .await?;
+    let retry = patch(PART, retry_body.clone()).await;
+    retry.assert_no_content();
+    assert_eq!(retry.header("upload-offset"), Some(total.to_string().as_str()));
+    let mut expected = prefix;
+    expected.extend_from_slice(&retry_body);
+    assert_eq!(std::fs::read(&path)?, expected);
+    let rows = db::query!("SELECT part_index,start_byte,end_byte,digest FROM upload_source_part_digests WHERE transfer_id={id} ORDER BY part_index")
+        .select().await?;
+    assert_eq!(rows.len(), 3);
+    for (i, row) in rows.iter().enumerate() {
+        assert_eq!(row.try_get::<i64>("part_index")?, i as i64);
+        assert_eq!(row.try_get::<i64>("start_byte")?, (i * PART) as i64);
+        assert_eq!(row.try_get::<i64>("end_byte")?, ((i + 1) * PART) as i64);
+        assert_eq!(
+            row.try_get::<Vec<u8>>("digest")?,
+            sha2::Sha256::digest(&expected[i * PART..(i + 1) * PART]).as_slice()
+        );
+    }
+    assert_eq!(durable::tus_info(owner, public_id).await?.offset.get(), total as u64);
+    Ok(())
+}
+
+#[laravel::test(app = isolated_tus_app)]
 async fn malformed_checksum_and_encoded_body_are_rejected_without_progress(app: Application) -> laravel::Result<()> {
     let user = User::factory().create().await?;
     let owner = i64::try_from(user.id).unwrap();

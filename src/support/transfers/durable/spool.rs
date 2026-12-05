@@ -1546,6 +1546,96 @@ mod disk_tests {
     }
 
     #[laravel::test(app = disk_test_app)]
+    async fn disk_capacity_floor_rejection_preserves_checkpoint_and_allows_resume(
+        _app: Application,
+    ) -> laravel::Result<()> {
+        let (root, spool) = fixture()?;
+        let owner = i64::try_from(User::factory().create().await?.id)?;
+        let (public, _) = spool
+            .reserve_tus(
+                owner,
+                FileSize::new(8)?,
+                nz(4),
+                nz(16),
+                nz(1),
+                TusReservationOptions {
+                    metadata: String::new(),
+                    ttl_seconds: 3600,
+                },
+            )
+            .await?;
+        let id = durable::tus_info(owner, &public).await?.id;
+        let key = id.get();
+        let name = db::query!("SELECT spool_key::text FROM upload_transfers WHERE id={key}")
+            .scalar::<String>()
+            .await?
+            .unwrap();
+        let path = root.path().join(format!("{name}.data"));
+        let lease = durable::acquire_ingress(owner, id, 60).await?;
+        spool.append_ingress(&lease, ByteCount::ZERO, b"abcd".to_vec()).await?;
+        durable::release_ingress(&lease).await?;
+        let before = durable::read_progress(owner, id).await?;
+        let digest =
+            db::query!("SELECT digest FROM upload_source_part_digests WHERE transfer_id={key} AND part_index=0")
+                .scalar::<Vec<u8>>()
+                .await?
+                .unwrap();
+
+        // Exercise the real filesystem free-space guard without allocating
+        // gigabytes or exhausting the host: impose a deliberately impossible floor.
+        let limit = ByteCount::new(4 * 1024 * 1024)?;
+        let constrained = Spool::open(root.path(), limit, limit, ByteCount::new(i64::MAX as u64)?)?;
+        let lease = durable::acquire_ingress(owner, id, 60).await?;
+        let error = constrained
+            .append_ingress(&lease, ByteCount::new(4)?, b"efgh".to_vec())
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            error.downcast_ref::<SpoolError>(),
+            Some(SpoolError::DiskSpace)
+        ));
+        durable::release_ingress(&lease).await?;
+        assert_eq!(durable::read_progress(owner, id).await?, before);
+        assert_eq!(durable::tus_info(owner, &public).await?.offset.get(), 4);
+        assert_eq!(std::fs::read(&path)?, b"abcd");
+        assert_eq!(
+            db::query!("SELECT count(*) FROM upload_source_part_digests WHERE transfer_id={key}")
+                .scalar::<i64>()
+                .await?,
+            Some(1)
+        );
+        assert_eq!(
+            db::query!("SELECT digest FROM upload_source_part_digests WHERE transfer_id={key} AND part_index=0")
+                .scalar::<Vec<u8>>()
+                .await?,
+            Some(digest)
+        );
+
+        // Reopen with normal capacity settings and acquire a fresh ingress fence.
+        let restored = Spool::open(root.path(), limit, limit, ByteCount::ZERO)?;
+        let lease = durable::acquire_ingress(owner, id, 60).await?;
+        restored
+            .append_ingress(&lease, ByteCount::new(4)?, b"efgh".to_vec())
+            .await?;
+        durable::release_ingress(&lease).await?;
+        assert_eq!(durable::tus_info(owner, &public).await?.offset.get(), 8);
+        assert_eq!(std::fs::read(&path)?, b"abcdefgh");
+        assert_eq!(
+            db::query!("SELECT count(*) FROM upload_source_part_digests WHERE transfer_id={key}")
+                .scalar::<i64>()
+                .await?,
+            Some(2)
+        );
+        assert_eq!(
+            db::query!("SELECT digest FROM upload_source_part_digests WHERE transfer_id={key} AND part_index=1")
+                .scalar::<Vec<u8>>()
+                .await?,
+            Some(Sha256::digest(b"efgh").to_vec())
+        );
+        Ok(())
+    }
+
+    #[laravel::test(app = disk_test_app)]
     async fn disk_cleanup_sync_failure_keeps_reservation_until_receipt(_app: Application) -> laravel::Result<()> {
         let (root, spool) = fixture()?;
         let owner = i64::try_from(User::factory().create().await?.id)?;

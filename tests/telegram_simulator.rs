@@ -1419,6 +1419,508 @@ fn local_http_patch_server_crash_recovers_upload_offset() {
     });
 }
 
+#[test]
+#[ignore = "requires disposable PostgreSQL cluster; use scripts/qa-crash-local.sh --disconnect"]
+fn local_http_tus_client_disconnect_preserves_committed_prefix() {
+    use sha2::{Digest, Sha256};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let root = crash_cluster_root();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let app = crash_app(&root);
+        app.scope(async || verify_crash_cluster(&root).await).await.unwrap();
+        app.command("migrate --force").await.assert_successful();
+        app.scope(async || -> laravel::Result<()> {
+            let user = User::factory().create().await?;
+            let owner = i64::try_from(user.id)?;
+            let dir = tempfile::tempdir()?;
+            std::fs::set_permissions(dir.path(), std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
+            let (mut server, address) = start_http_server(&root, dir.path())?;
+            wait_http_server(&mut server, address).await?;
+            let (cookies, csrf) = auth_via_http(address, &user.email, "password").await?;
+            let cookie = cookie_header(&cookies);
+            const PART: usize = 524_288;
+            let bytes = payload(0, 2 * PART + 17);
+            let created = http_request(address, "POST", "/tus", &[
+                ("Tus-Resumable", "1.0.0".into()), ("Upload-Length", bytes.len().to_string()),
+                ("X-CSRF-TOKEN", csrf.clone()), ("Cookie", cookie.clone()),
+            ], &[]).await?;
+            assert_eq!(created.status, 201);
+            let location = created.header("location").unwrap().to_owned();
+            let public_id = location.rsplit('/').next().unwrap();
+            let id = durable::tus_info(owner, public_id).await?.id.get();
+            let patch = |offset: usize, data: &[u8]| {
+                let headers = vec![
+                    ("Tus-Resumable", "1.0.0".into()), ("Upload-Offset", offset.to_string()),
+                    ("Content-Type", "application/offset+octet-stream".into()),
+                    ("X-CSRF-TOKEN", csrf.clone()), ("Cookie", cookie.clone()),
+                ];
+                let location = location.clone();
+                let data = data.to_vec();
+                async move { http_request(address, "PATCH", &location, &headers, &data).await }
+            };
+            let first = patch(0, &bytes[..PART]).await?;
+            assert_eq!(first.status, 204);
+            assert_eq!(first.header("upload-offset"), Some("524288"));
+            let row = db::query!("SELECT spool_key::text AS spool_key, ingress_fence FROM upload_transfers WHERE id={id}").select_one().await?.unwrap();
+            let key = row.try_get::<String>("spool_key")?;
+            let fence = row.try_get::<i64>("ingress_fence")?;
+            let data_path = dir.path().join(format!("{key}.data"));
+
+            // A real incomplete HTTP message, not a shorter valid PATCH.
+            // Test both HTTP/1.1 framing modes without restarting the server.
+            for framing in [format!("Content-Length: {}\r\n", bytes.len() - PART), "Transfer-Encoding: chunked\r\n".into()] {
+                let mut stream = tokio::net::TcpStream::connect(address).await?;
+                let headers = format!("PATCH {location} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n{framing}Tus-Resumable: 1.0.0\r\nUpload-Offset: {PART}\r\nContent-Type: application/offset+octet-stream\r\nX-CSRF-TOKEN: {csrf}\r\nCookie: {cookie}\r\n\r\n");
+                stream.write_all(headers.as_bytes()).await?;
+                if framing.starts_with("Transfer-Encoding") {
+                    stream.write_all(b"4000\r\n").await?;
+                }
+                stream.write_all(&bytes[PART..PART + 8192]).await?;
+                stream.shutdown().await?;
+                let mut response = Vec::new();
+                // Wait for the server to observe EOF, rather than racing a HEAD
+                // against an unfinished request.
+                let _ = tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut response))
+                    .await.expect("server must close incomplete request");
+                assert!(!response.starts_with(b"HTTP/1.1 204"), "truncated PATCH must not succeed");
+                assert!(server.0.try_wait()?.is_none(), "server must remain alive");
+                let head = http_request(address, "HEAD", &location, &[
+                    ("Tus-Resumable", "1.0.0".into()), ("Cookie", cookie.clone()),
+                ], &[]).await?;
+                assert_eq!(head.status, 200);
+                assert_eq!(head.header("upload-offset"), Some("524288"));
+                assert_eq!(durable::tus_info(owner, public_id).await?.offset.get(), PART as u64);
+                assert_eq!(std::fs::read(&data_path)?, bytes[..PART]);
+                assert_eq!(db::query!("SELECT ingress_fence FROM upload_transfers WHERE id={id}").scalar::<i64>().await?, Some(fence));
+                let rows = db::query!("SELECT digest FROM upload_source_part_digests WHERE transfer_id={id} ORDER BY part_index").select().await?;
+                assert_eq!(rows.len(), 1);
+                assert_eq!(rows[0].try_get::<Vec<u8>>("digest")?, Sha256::digest(&bytes[..PART]).as_slice());
+            }
+            let done = patch(PART, &bytes[PART..]).await?;
+            assert_eq!(done.status, 204);
+            assert_eq!(done.header("upload-offset"), Some(bytes.len().to_string().as_str()));
+            assert_eq!(std::fs::read(&data_path)?, bytes);
+            let rows = db::query!("SELECT digest FROM upload_source_part_digests WHERE transfer_id={id} ORDER BY part_index").select().await?;
+            assert_eq!(rows.len(), 3);
+            for (row, part) in rows.iter().zip(bytes.chunks(PART)) {
+                assert_eq!(row.try_get::<Vec<u8>>("digest")?, Sha256::digest(part).as_slice());
+            }
+            assert_eq!(durable::tus_info(owner, public_id).await?.offset.get(), bytes.len() as u64);
+            println!("HTTP_DISCONNECT_RESULT framing=content-length,chunked unchanged_offset=524288 unchanged_fence=true unchanged_digest=true exact_resume=true");
+            Ok(())
+        }).await.unwrap();
+    });
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL cluster; use scripts/qa-crash-local.sh --application-restart"]
+fn local_http_application_restart_preserves_ingress_and_provider_ack() {
+    use sha2::{Digest, Sha256};
+    use std::os::unix::process::ExitStatusExt;
+    use tokio::io::AsyncWriteExt;
+    let root = crash_cluster_root();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let app = crash_app(&root);
+        app.scope(async || verify_crash_cluster(&root).await).await.unwrap();
+        app.command("migrate --force").await.assert_successful();
+        app.scope(async || -> laravel::Result<()> {
+            let user = User::factory().create().await?;
+            let owner = i64::try_from(user.id)?;
+            let session = registry::create(owner, ConnectionKind::Personal).await?;
+            db::query!("UPDATE telegram_sessions SET state='authorized',telegram_account_id=123456789,verified_home_dc=2,encrypted_snapshot='simulated-test-only' WHERE id={session}").update().await?;
+            let dir = tempfile::tempdir()?;
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))?;
+            let limit = ByteCount::new(64 * 1024 * 1024)?;
+            let spool = Spool::open(dir.path(), limit, limit, ByteCount::ZERO)?;
+            let total = 2 * PART + 17;
+            let source = payload(0, total);
+            let (mut server, address) = start_http_server(&root, dir.path())?;
+            wait_http_server(&mut server, address).await?;
+            let (cookies, csrf) = auth_via_http(address, &user.email, "password").await?;
+            let cookie = cookie_header(&cookies);
+            let created = http_request(address, "POST", "/tus", &[
+                ("Tus-Resumable", "1.0.0".into()), ("Upload-Length", total.to_string()),
+                ("Roxifile-Telegram-Session", session.to_string()),
+                ("X-CSRF-TOKEN", csrf.clone()), ("Cookie", cookie.clone()),
+            ], &[]).await?;
+            assert_eq!(created.status, 201);
+            let location = created.header("location").unwrap().to_owned();
+            let public_id = location.rsplit('/').next().unwrap();
+            let id = durable::tus_info(owner, public_id).await?.id;
+            let key = id.get();
+            let b = provider::read(owner, id).await?.unwrap();
+            let first = http_request(address, "PATCH", &location, &[
+                ("Tus-Resumable", "1.0.0".into()), ("Upload-Offset", "0".into()),
+                ("Content-Type", "application/offset+octet-stream".into()),
+                ("X-CSRF-TOKEN", csrf.clone()), ("Cookie", cookie.clone()),
+            ], &source[..PART]).await?;
+            assert_eq!(first.status, 204);
+            assert_eq!(first.header("upload-offset"), Some(PART.to_string().as_str()));
+            let sim = Simulator::start(b, Duration::ZERO, Fault::None).await?;
+            let report = pipeline::tick(&spool, &sim, owner, id, "before-http-restart", nz(1)).await?;
+            assert_eq!(report.progress.confirmed.get(), PART as u64);
+            assert_eq!(sim.sends(), 1);
+            let before = durable::read_progress(owner, id).await?;
+            let provider_id = db::query!("SELECT provider_upload_id FROM upload_transfers WHERE id={key}").scalar::<String>().await?.unwrap();
+            let spool_key = db::query!("SELECT spool_key::text FROM upload_transfers WHERE id={key}").scalar::<String>().await?.unwrap();
+            let data_path = dir.path().join(format!("{spool_key}.data"));
+            assert_eq!(std::fs::read(&data_path)?, source[..PART]);
+
+            // Interrupt an incomplete next HTTP message after a nonzero durable ACK.
+            let mut stream = tokio::net::TcpStream::connect(address).await?;
+            let headers = format!("PATCH {location} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\nContent-Length: {}\r\nTus-Resumable: 1.0.0\r\nUpload-Offset: {PART}\r\nContent-Type: application/offset+octet-stream\r\nX-CSRF-TOKEN: {csrf}\r\nCookie: {cookie}\r\n\r\n",total-PART);
+            stream.write_all(headers.as_bytes()).await?;
+            stream.write_all(&source[PART..PART+8192]).await?;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let old_pid = server.0.id();
+            assert_eq!(server.stop()?.signal(), Some(9));
+            drop(stream);
+            drop(spool);
+
+            let (mut server, address) = start_http_server(&root, dir.path())?;
+            assert_ne!(server.0.id(), old_pid);
+            wait_http_server(&mut server, address).await?;
+            let (cookies, csrf) = auth_via_http(address, &user.email, "password").await?;
+            let cookie = cookie_header(&cookies);
+            let head = http_request(address, "HEAD", &location, &[
+                ("Tus-Resumable", "1.0.0".into()), ("Cookie", cookie.clone()),
+            ], &[]).await?;
+            assert_eq!(head.status, 200);
+            assert_eq!(head.header("upload-offset"), Some(PART.to_string().as_str()));
+            assert_eq!(durable::read_progress(owner, id).await?, before);
+            assert_eq!(std::fs::read(&data_path)?, source[..PART]);
+            let status = http_request(address, "GET", "/transfers/status", &[("Cookie", cookie.clone()), ("Accept", "application/json".into())], &[]).await?;
+            assert_eq!(status.status, 200);
+            let snapshot: serde_json::Value = serde_json::from_slice(&status.body)?;
+            assert_eq!(snapshot["uploads"][0]["id"], public_id);
+            assert_eq!(snapshot["uploads"][0]["ingress_bytes"], PART.to_string());
+            assert_eq!(snapshot["uploads"][0]["confirmed_bytes"], PART.to_string());
+            let patch = |offset: usize, body: Vec<u8>| {
+                let headers = vec![
+                    ("Tus-Resumable", "1.0.0".into()), ("Upload-Offset", offset.to_string()),
+                    ("Content-Type", "application/offset+octet-stream".into()),
+                    ("X-CSRF-TOKEN", csrf.clone()), ("Cookie", cookie.clone()),
+                ];
+                let location = location.clone();
+                async move { http_request(address, "PATCH", &location, &headers, &body).await }
+            };
+            assert_eq!(patch(0, source[..PART].to_vec()).await?.status, 409);
+            let done = patch(PART, source[PART..].to_vec()).await?;
+            assert_eq!(done.status, 204);
+            assert_eq!(done.header("upload-offset"), Some(total.to_string().as_str()));
+            assert_eq!(std::fs::read(&data_path)?, source);
+            let spool = Spool::open(dir.path(), limit, limit, ByteCount::ZERO)?;
+            assert_eq!(provider::read(owner, id).await?, Some(b));
+            assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
+            assert_eq!(sim.sends(), 3, "the prior acknowledged part must not be sent again");
+            let after = durable::read_progress(owner, id).await?;
+            assert_eq!(after.generation, before.generation);
+            assert_eq!(after.confirmed.get(), total as u64);
+            assert_eq!(db::query!("SELECT provider_upload_id FROM upload_transfers WHERE id={key}").scalar::<String>().await?, Some(provider_id));
+            publication::publish_and_verify(&spool, &sim, b).await?;
+            let row = db::query!("SELECT state,verified_digest FROM upload_transfers WHERE id={key}").select_one().await?.unwrap();
+            assert_eq!(row.try_get::<String>("state")?, "completed");
+            assert_eq!(row.try_get::<Vec<u8>>("verified_digest")?, Sha256::digest(&source).as_slice());
+            assert_eq!(sim.publishes(), 1);
+            assert_eq!(db::query!("SELECT count(*) FROM storage_objects WHERE id={key}").scalar::<i64>().await?, Some(1));
+            server.stop()?;
+            println!("APPLICATION_RESTART_RESULT server_signal=9 recovered_offset={PART} durable_ack_before={PART} total_sends=3 publications=1 sha256_verified=true");
+            Ok(())
+        }).await.unwrap();
+    });
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL cluster; use scripts/qa-crash-local.sh --database-outage"]
+fn local_http_database_outage_recovers_without_server_restart() {
+    use sha2::{Digest, Sha256};
+    let root = crash_cluster_root();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let app = crash_app(&root);
+        app.scope(async || verify_crash_cluster(&root).await).await.unwrap();
+        app.command("migrate --force").await.assert_successful();
+        app.scope(async || -> laravel::Result<()> {
+            let user = User::factory().create().await?;
+            let owner = i64::try_from(user.id)?;
+            let session = registry::create(owner, ConnectionKind::Personal).await?;
+            db::query!("UPDATE telegram_sessions SET state='authorized',telegram_account_id=123456789,verified_home_dc=2,encrypted_snapshot='simulated-test-only' WHERE id={session}").update().await?;
+            let dir = tempfile::tempdir()?;
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))?;
+            let limit = ByteCount::new(64 * 1024 * 1024)?;
+            let spool = Spool::open(dir.path(), limit, limit, ByteCount::ZERO)?;
+            let total = 2 * PART + 17;
+            let source = payload(0, total);
+            let (mut server, address) = start_http_server(&root, dir.path())?;
+            wait_http_server(&mut server, address).await?;
+            let (cookies, csrf) = auth_via_http(address, &user.email, "password").await?;
+            let cookie = cookie_header(&cookies);
+            let created = http_request(address, "POST", "/tus", &[
+                ("Tus-Resumable", "1.0.0".into()), ("Upload-Length", total.to_string()),
+                ("Roxifile-Telegram-Session", session.to_string()),
+                ("X-CSRF-TOKEN", csrf.clone()), ("Cookie", cookie.clone()),
+            ], &[]).await?;
+            assert_eq!(created.status, 201);
+            let location = created.header("location").unwrap().to_owned();
+            let public_id = location.rsplit('/').next().unwrap();
+            let id = durable::tus_info(owner, public_id).await?.id;
+            let key = id.get();
+            let b = provider::read(owner, id).await?.unwrap();
+            let first = http_request(address, "PATCH", &location, &[
+                ("Tus-Resumable", "1.0.0".into()), ("Upload-Offset", "0".into()),
+                ("Content-Type", "application/offset+octet-stream".into()),
+                ("X-CSRF-TOKEN", csrf.clone()), ("Cookie", cookie.clone()),
+            ], &source[..PART]).await?;
+            assert_eq!(first.status, 204);
+            assert_eq!(first.header("upload-offset"), Some(PART.to_string().as_str()));
+            let sim = Simulator::start(b, Duration::ZERO, Fault::None).await?;
+            let report = pipeline::tick(&spool, &sim, owner, id, "before-db-outage", nz(1)).await?;
+            assert_eq!(report.progress.confirmed.get(), PART as u64);
+            assert_eq!(sim.sends(), 1);
+            let before = durable::read_progress(owner, id).await?;
+            let provider_id = db::query!("SELECT provider_upload_id FROM upload_transfers WHERE id={key}").scalar::<String>().await?.unwrap();
+            let spool_key = db::query!("SELECT spool_key::text FROM upload_transfers WHERE id={key}").scalar::<String>().await?.unwrap();
+            let data_path = dir.path().join(format!("{spool_key}.data"));
+            assert_eq!(std::fs::read(&data_path)?, source[..PART]);
+
+            let pid = server.0.id();
+            let started = db::query!("SELECT pg_postmaster_start_time()::text").scalar::<String>().await?.unwrap();
+            let digest_before = db::query!("SELECT digest FROM upload_source_part_digests WHERE transfer_id={key} AND part_index=0").scalar::<Vec<u8>>().await?.unwrap();
+            // The cluster is explicitly verified above; never stop a shared database.
+            let stop = tokio::process::Command::new("pg_ctl").arg("-D").arg(root.join("db")).args(["-m","immediate","-w","stop"]).output().await?;
+            assert!(stop.status.success(), "private cluster stop failed: {}", String::from_utf8_lossy(&stop.stderr));
+            let head_headers = [("Tus-Resumable","1.0.0".into()),("Cookie",cookie.clone()),("Accept","application/json".into())];
+            let patch_headers = [
+                ("Tus-Resumable","1.0.0".into()),("Upload-Offset",PART.to_string()),
+                ("Content-Type","application/offset+octet-stream".into()),("X-CSRF-TOKEN",csrf.clone()),
+                ("Cookie",cookie.clone()),("Accept","application/json".into()),
+            ];
+            let (head_down, patch_down) = tokio::join!(
+                tokio::time::timeout(Duration::from_secs(40), http_request(address,"HEAD",&location,&head_headers,&[])),
+                tokio::time::timeout(Duration::from_secs(40), http_request(address,"PATCH",&location,&patch_headers,&source[PART..])),
+            );
+            let head_down = head_down??;
+            let patch_down = patch_down??;
+            println!("DATABASE_OUTAGE_HTTP head={} patch={}",head_down.status,patch_down.status);
+            assert!([500,502,503,504].contains(&head_down.status));
+            assert!([500,502,503,504].contains(&patch_down.status));
+            assert!(head_down.header("upload-offset").is_none());
+            assert!(patch_down.header("upload-offset").is_none());
+            assert_eq!(std::fs::read(&data_path)?,source[..PART]);
+            assert_eq!(sim.sends(),1);
+            assert!(server.0.try_wait()?.is_none());
+            let start = tokio::process::Command::new("pg_ctl").arg("-D").arg(root.join("db")).arg("-l").arg(root.join("pg.log")).arg("-o").arg(format!("-h '' -k {} -p 5432",root.join("socket").display())).args(["-w","start"]).output().await?;
+            assert!(start.status.success(),"private cluster start failed: {}\n{}",String::from_utf8_lossy(&start.stderr),std::fs::read_to_string(root.join("pg.log")).unwrap_or_default());
+            let deadline = Instant::now()+Duration::from_secs(20);
+            loop {
+                match tokio::time::timeout(Duration::from_secs(3),durable::read_progress(owner,id)).await {
+                    Ok(Ok(value)) => {assert_eq!(value,before); break;}
+                    _ if Instant::now()<deadline => tokio::time::sleep(Duration::from_millis(100)).await,
+                    _ => return Err(std::io::Error::other("database recovery deadline exceeded").into()),
+                }
+            }
+            assert_ne!(db::query!("SELECT pg_postmaster_start_time()::text").scalar::<String>().await?.unwrap(),started);
+            assert_eq!(db::query!("SELECT digest FROM upload_source_part_digests WHERE transfer_id={key} AND part_index=0").scalar::<Vec<u8>>().await?,Some(digest_before));
+            assert_eq!(server.0.id(),pid);
+            assert!(server.0.try_wait()?.is_none());
+            let head = http_request(address, "HEAD", &location, &[
+                ("Tus-Resumable", "1.0.0".into()), ("Cookie", cookie.clone()),
+            ], &[]).await?;
+            assert_eq!(head.status, 200);
+            assert_eq!(head.header("upload-offset"), Some(PART.to_string().as_str()));
+            assert_eq!(durable::read_progress(owner, id).await?, before);
+            assert_eq!(std::fs::read(&data_path)?, source[..PART]);
+            let status = http_request(address, "GET", "/transfers/status", &[("Cookie", cookie.clone()), ("Accept", "application/json".into())], &[]).await?;
+            assert_eq!(status.status, 200);
+            let snapshot: serde_json::Value = serde_json::from_slice(&status.body)?;
+            assert_eq!(snapshot["uploads"][0]["id"], public_id);
+            assert_eq!(snapshot["uploads"][0]["ingress_bytes"], PART.to_string());
+            assert_eq!(snapshot["uploads"][0]["confirmed_bytes"], PART.to_string());
+            let patch = |offset: usize, body: Vec<u8>| {
+                let headers = vec![
+                    ("Tus-Resumable", "1.0.0".into()), ("Upload-Offset", offset.to_string()),
+                    ("Content-Type", "application/offset+octet-stream".into()),
+                    ("X-CSRF-TOKEN", csrf.clone()), ("Cookie", cookie.clone()),
+                ];
+                let location = location.clone();
+                async move { http_request(address, "PATCH", &location, &headers, &body).await }
+            };
+            assert_eq!(patch(0, source[..PART].to_vec()).await?.status, 409);
+            let done = patch(PART, source[PART..].to_vec()).await?;
+            assert_eq!(done.status, 204);
+            assert_eq!(done.header("upload-offset"), Some(total.to_string().as_str()));
+            assert_eq!(std::fs::read(&data_path)?, source);
+            assert_eq!(provider::read(owner, id).await?, Some(b));
+            assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
+            assert_eq!(sim.sends(), 3, "the prior acknowledged part must not be sent again");
+            let after = durable::read_progress(owner, id).await?;
+            assert_eq!(after.generation, before.generation);
+            assert_eq!(after.confirmed.get(), total as u64);
+            assert_eq!(db::query!("SELECT provider_upload_id FROM upload_transfers WHERE id={key}").scalar::<String>().await?, Some(provider_id));
+            publication::publish_and_verify(&spool, &sim, b).await?;
+            let row = db::query!("SELECT state,verified_digest FROM upload_transfers WHERE id={key}").select_one().await?.unwrap();
+            assert_eq!(row.try_get::<String>("state")?, "completed");
+            assert_eq!(row.try_get::<Vec<u8>>("verified_digest")?, Sha256::digest(&source).as_slice());
+            assert_eq!(sim.publishes(), 1);
+            assert_eq!(db::query!("SELECT count(*) FROM storage_objects WHERE id={key}").scalar::<i64>().await?, Some(1));
+            server.stop()?;
+            println!("DATABASE_OUTAGE_RESULT same_http_pid=true recovered_offset={PART} durable_ack_before={PART} total_sends=3 publications=1 sha256_verified=true");
+            Ok(())
+        }).await.unwrap();
+    });
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL cluster; use scripts/qa-crash-local.sh --cancelled-upload"]
+fn local_http_cancel_active_upload_fences_both_sides_and_releases_capacity() {
+    use sha2::{Digest, Sha256};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let root = crash_cluster_root();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let app = crash_app(&root);
+        app.scope(async || verify_crash_cluster(&root).await).await.unwrap();
+        app.command("migrate --force").await.assert_successful();
+        app.scope(async || -> laravel::Result<()> {
+            let user = User::factory().create().await?;
+            let owner = i64::try_from(user.id)?;
+            let session = registry::create(owner, ConnectionKind::Personal).await?;
+            db::query!("UPDATE telegram_sessions SET state='authorized',telegram_account_id=123456789,verified_home_dc=2,encrypted_snapshot='simulated-test-only' WHERE id={session}").update().await?;
+            let dir = tempfile::tempdir()?;
+            std::fs::set_permissions(dir.path(),std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
+            let limit = ByteCount::new(64*1024*1024)?;
+            let spool = Spool::open(dir.path(),limit,limit,ByteCount::ZERO)?;
+            let total = 3*PART;
+            let source = payload(0,total);
+            let (mut server,address)=start_http_server(&root,dir.path())?;
+            wait_http_server(&mut server,address).await?;
+            let (cookies,csrf)=auth_via_http(address,&user.email,"password").await?;
+            let cookie=cookie_header(&cookies);
+            let created=http_request(address,"POST","/tus",&[
+                ("Tus-Resumable","1.0.0".into()),("Upload-Length",total.to_string()),
+                ("Roxifile-Telegram-Session",session.to_string()),
+                ("X-CSRF-TOKEN",csrf.clone()),("Cookie",cookie.clone()),
+            ],&[]).await?;
+            assert_eq!(created.status,201);
+            let location=created.header("location").unwrap().to_owned();
+            let public_id=location.rsplit('/').next().unwrap();
+            let id=durable::tus_info(owner,public_id).await?.id;
+            let key=id.get();
+            let b=provider::read(owner,id).await?.unwrap();
+            let patch=|offset:usize,body:Vec<u8>| {
+                let headers=vec![
+                    ("Tus-Resumable","1.0.0".into()),("Upload-Offset",offset.to_string()),
+                    ("Content-Type","application/offset+octet-stream".into()),
+                    ("X-CSRF-TOKEN",csrf.clone()),("Cookie",cookie.clone()),
+                ];
+                let location=location.clone();
+                async move {http_request(address,"PATCH",&location,&headers,&body).await}
+            };
+            let first=patch(0,source[..PART].to_vec()).await?;
+            assert_eq!(first.status,204);
+            assert_eq!(first.header("upload-offset"),Some(PART.to_string().as_str()));
+            let spool_key=db::query!("SELECT spool_key::text FROM upload_transfers WHERE id={key}").scalar::<String>().await?.unwrap();
+            let path=dir.path().join(format!("{spool_key}.data"));
+            let ingress=durable::acquire_ingress(owner,id,60).await?;
+            let sim=Simulator::start(b,Duration::ZERO,Fault::None).await?;
+            let gate=sim.hold_next_save();
+            let cancel_headers=[("Tus-Resumable","1.0.0".into()),("X-CSRF-TOKEN",csrf.clone()),("Cookie",cookie.clone())];
+            let head_headers=[("Tus-Resumable","1.0.0".into()),("Cookie",cookie.clone())];
+            let (report,cancelled)=tokio::join!(
+                pipeline::tick(&spool,&sim,owner,id,"cancel-http-in-flight",nz(1)),
+                async {
+                    let result=tokio::time::timeout(Duration::from_secs(8),async {
+                        gate.arrived.notified().await;
+                        // Keep a second real HTTP PATCH in flight with an incomplete body.
+                        let mut stream=tokio::net::TcpStream::connect(address).await?;
+                        let headers=format!("PATCH {location} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\nContent-Length: {PART}\r\nTus-Resumable: 1.0.0\r\nUpload-Offset: {PART}\r\nContent-Type: application/offset+octet-stream\r\nX-CSRF-TOKEN: {csrf}\r\nCookie: {cookie}\r\n\r\n");
+                        stream.write_all(headers.as_bytes()).await?;
+                        stream.write_all(&source[PART..PART+8192]).await?;
+                        let before=db::query!("SELECT fence,ingress_fence FROM upload_transfers WHERE id={key}").select_one().await?.unwrap();
+                        let deleted=http_request(address,"DELETE",&location,&cancel_headers,&[]).await?;
+                        assert_eq!(deleted.status,204);
+                        let row=db::query!("SELECT state,fence,ingress_fence,lease_owner IS NULL AS worker_released,ingress_lease_owner IS NULL AS ingress_released FROM upload_transfers WHERE id={key}").select_one().await?.unwrap();
+                        assert_eq!(row.try_get::<String>("state")?,"cancellation_requested");
+                        assert!(row.try_get::<i64>("fence")?>before.try_get::<i64>("fence")?);
+                        assert!(row.try_get::<i64>("ingress_fence")?>before.try_get::<i64>("ingress_fence")?);
+                        assert!(row.try_get::<bool>("worker_released")? && row.try_get::<bool>("ingress_released")?);
+                        // Finish the already-open HTTP request after cancellation.
+                        stream.write_all(&source[PART+8192..2*PART]).await?;
+                        let mut response=Vec::new();
+                        stream.read_to_end(&mut response).await?;
+                        assert!(response.starts_with(b"HTTP/1.1 410"),"{}",String::from_utf8_lossy(&response));
+                        assert_eq!(http_request(address,"HEAD",&location,&head_headers,&[]).await?.status,410);
+                        assert_eq!(patch(PART,source[PART..2*PART].to_vec()).await?.status,410);
+                        assert_eq!(http_request(address,"DELETE",&location,&cancel_headers,&[]).await?.status,204);
+                        assert!(spool.append_ingress(&ingress,ByteCount::new(PART as u64)?,source[PART..2*PART].to_vec()).await.is_err());
+                        assert!(durable::acquire_ingress(owner,id,60).await.is_err());
+                        assert!(provider::next_ready(owner,session,2).await?.is_none());
+                        let retirement=spool.retire_spools().await?;
+                        assert_eq!((retirement.settled,retirement.cleaned),(0,0));
+                        assert_eq!(std::fs::read(&path)?,source[..PART]);
+                        assert!(spool.reserve(owner,FileSize::new(limit.get())?,nz(PART as u32),nz(4000),nz(1)).await.is_err());
+                        Ok::<_,laravel::Error>(())
+                    }).await;
+                    gate.release.notify_one();
+                    result?
+                }
+            );
+            cancelled?;
+            let report=report?;
+            assert_eq!(report.outcome,TickOutcome::CancellationObserved);
+            assert_eq!(report.progress.ingress.get(),PART as u64);
+            assert_eq!(report.progress.confirmed.get(),PART as u64);
+            assert_eq!(sim.sends(),1);
+            assert_eq!(sim.publishes(),0);
+            assert!(publication::publish_and_verify(&spool,&sim,b).await.is_err());
+            assert_eq!(db::query!("SELECT count(*) FROM upload_source_part_digests WHERE transfer_id={key}").scalar::<i64>().await?,Some(1));
+            assert_eq!(db::query!("SELECT digest FROM upload_source_part_digests WHERE transfer_id={key} AND part_index=0").scalar::<Vec<u8>>().await?,Some(Sha256::digest(&source[..PART]).to_vec()));
+            assert_eq!(db::query!("SELECT count(*) FROM upload_transfer_parts WHERE transfer_id={key} AND acknowledged_at IS NOT NULL").scalar::<i64>().await?,Some(1));
+            // Simulate local I/O still holding the stable file lock after remote drain.
+            let lock=std::fs::OpenOptions::new().read(true).write(true).open(path.with_extension("lock"))?;
+            rustix::fs::flock(&lock,rustix::fs::FlockOperation::NonBlockingLockExclusive)?;
+            let deferred=spool.retire_spools().await?;
+            assert_eq!((deferred.settled,deferred.cleaned),(0,0));
+            assert_eq!(deferred.deferred,1);
+            assert!(path.exists());
+            assert!(spool.reserve(owner,FileSize::new(limit.get())?,nz(PART as u32),nz(4000),nz(1)).await.is_err());
+            drop(lock);
+            let retired=spool.retire_spools().await?;
+            assert_eq!((retired.settled,retired.cleaned),(1,1));
+            assert!(!path.exists());
+            let finalization=durable::read_finalization(owner,id).await?;
+            assert_eq!(finalization.state,"cancelled");
+            assert_eq!(finalization.spool_state,"cleaned");
+            assert_eq!(spool.retire_spools().await?.cleaned,0);
+            assert!(spool.recover_expired_transfers().await?.is_empty());
+            assert_eq!(spool.recover_expired_ingress().await?,0);
+            assert!(provider::next_ready(owner,session,2).await?.is_none());
+            assert_eq!(http_request(address,"HEAD",&location,&head_headers,&[]).await?.status,410);
+            assert_eq!(patch(PART,source[PART..2*PART].to_vec()).await?.status,410);
+            assert_eq!(http_request(address,"DELETE",&location,&cancel_headers,&[]).await?.status,204);
+            assert_eq!(db::query!("SELECT count(*) FROM storage_objects WHERE id={key}").scalar::<i64>().await?,Some(0));
+            let _reservation=spool.reserve(owner,FileSize::new(limit.get())?,nz(PART as u32),nz(4000),nz(1)).await?;
+            server.stop()?;
+            println!("CANCELLED_UPLOAD_RESULT http_delete=204 in_flight_patch=410 admitted_acks=1 new_sends=0 publications=0 quota_released_after_cleanup=true terminal_resume_rejected=true");
+            Ok(())
+        }).await.unwrap()
+    });
+}
+
 async fn verify_crash_cluster(root: &std::path::Path) -> laravel::Result<()> {
     let row=db::query!("SELECT current_database() AS database,current_user AS role,current_setting('unix_socket_directories') AS socket,current_setting('listen_addresses') AS listen").select_one().await?.unwrap();
     assert_eq!(row.try_get::<String>("database")?, "roxi_storage_test");

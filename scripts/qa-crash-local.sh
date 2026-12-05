@@ -27,10 +27,14 @@ run_case() (
 )
 # Each case has a distinct persisted spool budget and private cluster.
 case "${1:-}" in
+    --cancelled-upload) run_case local_http_cancel_active_upload_fences_both_sides_and_releases_capacity ;;
+    --database-outage) run_case local_http_database_outage_recovers_without_server_restart ;;
+    --application-restart) run_case local_http_application_restart_preserves_ingress_and_provider_ack ;;
+    --disconnect) run_case local_http_tus_client_disconnect_preserves_committed_prefix ;;
     --protected-resume) run_case local_protected_http_restart_resumes_only_identical_ciphertext ;;
     --overlap) run_case local_http_socket_ingress_overlaps_forwarding_and_enforces_backlog_from_binding ;;
     "") run_case local_committed_worker_and_database_crash
         run_case local_http_patch_server_crash_recovers_upload_offset
         run_case local_publication_receipt_worker_crash_never_republishes ;;
-    *) echo "Usage: $0 [--overlap|--protected-resume]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [--overlap|--protected-resume|--disconnect|--application-restart|--database-outage|--cancelled-upload]" >&2; exit 2 ;;
 esac

@@ -100,6 +100,7 @@ const states: Record<string, [string, string]> = {
     fingerprint: ['Checking exact source', 'بررسی محتوای فایل'],
     create: ['Creating upload', 'ایجاد آپلود'],
     ingress: ['Uploading to RoxiFile', 'در حال آپلود به روکسی‌فایل'],
+    offline: ['Waiting for network', 'در انتظار اتصال شبکه'],
     reselect: ['Reselect source', 'انتخاب دوباره فایل'],
     review: ['Creation uncertain; review before retry', 'ایجاد نامشخص؛ نیازمند بررسی'],
 };
@@ -189,7 +190,10 @@ function message(error: unknown, locale: Locale): string {
             'بافر ارسال یا محدودیت نرخ؛ پیش از ادامه صبر کنید.',
         ],
         460: ['Chunk checksum mismatch; verify the source and retry.', 'عدم تطابق چک‌سام بخش فایل؛ منبع را بررسی کنید.'],
-        507: ['Insufficient spool quota or free disk capacity.', 'سهمیه یا فضای ذخیره‌سازی کافی نیست.'],
+        507: [
+            'Insufficient spool quota or free disk capacity. Free capacity before retrying.',
+            'سهمیه یا فضای ذخیره‌سازی کافی نیست. پیش از تلاش مجدد فضا آزاد کنید.',
+        ],
     };
     if (error instanceof CreationUncertain)
         return fa
@@ -773,7 +777,9 @@ export default memo(function TransferManager({
                         () => {
                             if (alive.current)
                                 setActive((a) =>
-                                    a?.phase === 'retry_waiting' ? { key: item.key, path, phase: 'ingress' } : a,
+                                    a?.phase === 'retry_waiting' || a?.phase === 'offline'
+                                        ? { key: item.key, path, phase: 'ingress' }
+                                        : a,
                                 );
                         },
                         (ms) => {
@@ -783,6 +789,12 @@ export default memo(function TransferManager({
                         browserRequest,
                         undefined,
                         hash,
+                        {
+                            onOffline: () => {
+                                if (alive.current && owner.current === scope)
+                                    setActive({ key: item.key, path, phase: 'offline' });
+                            },
+                        },
                     ),
                 );
                 if (alive.current && owner.current === scope) remove(item.key);
@@ -1108,8 +1120,8 @@ export default memo(function TransferManager({
                             </label>
                             <p className="text-xs text-zinc-500 dark:text-zinc-400">
                                 {t(
-                                    'Dropped folders preserve paths for files inside them, up to 100 files, 1,000 entries and 32 levels. Empty folders are skipped; folders create only when their first file uploads. Pausing ingress does not stop Telegram forwarding. After reload, reselect the exact file.',
-                                    'مسیر فایل‌های داخل پوشه‌های رهاشده تا ۱۰۰ فایل، ۱۰۰۰ مورد و ۳۲ سطح حفظ می‌شود. پوشه‌های خالی نادیده گرفته می‌شوند و پوشه هنگام بارگذاری نخستین فایل ساخته می‌شود. توقف آپلود مرورگر، ارسال تلگرام را متوقف نمی‌کند. پس از بارگذاری مجدد همان فایل را انتخاب کنید.',
+                                    'Dropped folders preserve paths for files inside them, up to 100 files, 1,000 entries and 32 levels. Empty folders are skipped; folders create only when their first file uploads. Pausing ingress does not stop Telegram forwarding. After reload, reselect the exact file. After closing the browser, find the registered upload in the server transfer list and choose Resume with exact file. Unregistered queue items are session-only.',
+                                    'مسیر فایل‌های داخل پوشه‌های رهاشده تا ۱۰۰ فایل، ۱۰۰۰ مورد و ۳۲ سطح حفظ می‌شود. پوشه‌های خالی نادیده گرفته می‌شوند و پوشه هنگام بارگذاری نخستین فایل ساخته می‌شود. توقف آپلود مرورگر، ارسال تلگرام را متوقف نمی‌کند. پس از بارگذاری مجدد همان فایل را انتخاب کنید. پس از بستن مرورگر، آپلود ثبت‌شده را در فهرست انتقال‌های سرور پیدا کنید و ادامه با همان فایل را بزنید. آیتم‌های ثبت‌نشده فقط در نشست فعلی می‌مانند.',
                                 )}
                             </p>
                         </section>
