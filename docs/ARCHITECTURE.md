@@ -10,9 +10,84 @@ Status: proposed domain boundaries; implementation and technical gates tracked i
 - Telegram transport: Grammers candidate behind a narrow storage provider boundary, provider-specific locators opaque to file management. Session owner has a renewable lease plus durable fencing; proxy-required routes fail closed. No custom IPC unless needed.
 - React/Inertia: compact file and music UI; browser-native Web Crypto, OPFS, IndexedDB and TUS client. Preserve framework-independent TypeScript where possible. Authenticated snapshots recover WebSocket progress after reconnect.
 
-## Domain boundaries
+## Domain-first modular monolith (ROXI-REF)
 
-Identity and access; storage connections and Telegram; file/folder metadata; transfer ingress and forwarding; sharing and workspaces; encryption metadata/device grants; media/playlist; search/organization; monitoring and administration. Keep a modular monolith, extract crates only when tested contracts justify it. Use native Laravel policies and authorized queries before pagination/counts. No Authority package.
+Decision (2026-12-06): use a small domain-first modular monolith, not full DDD, Clean Architecture, microservices or separate crates. The installed Laravel Rust 0.1.6 structure guide explicitly permits grouping a larger feature into a declared module; attribute-discovered commands/jobs/listeners work in any declared module. Keep native framework conventions and existing bootstrap.
+
+### Domain ownership
+
+| Domain path under `src/domains/` | Owns | Existing source / persistence boundary |
+| --- | --- | --- |
+| `identity` | Users, authentication, account settings, sessions, password proof, OAuth, account-level administration membership | account/google handlers, User model and policy, recent-password mechanism; users, sessions, account_google_identities, account_administrators |
+| `catalog` | File and directory identity, hierarchy, visibility, metadata, versions, favorites, trash, bulk edits, catalog copies | src/domains/catalog (http, actions, dto, existing core/bulk/properties/versions/purge/copy_workflow, File and Directory models); catalog tables and their revisions |
+| `storage` | Durable storage objects, quota/admission, placement, provider deletion requests, reconciliation/audit, verified storage migration | src/domains/storage/actions/quota.rs and models/storage_object.rs; reconciliation/audit_history/migration ownership pending REF-09, storage-object/deletion/quota tables; provider-neutral contracts only when needed |
+| `transfers` | Upload/download use cases, TUS, protected ingress, preview/read admission, spool/cache, durable ledger, retry, finalization and recovery, transfer scheduling/QoS | src/domains/transfers (ingress actions, dto and HTTP handlers); download/transfer handler logic and support/transfers engine pending REF-07/08, transfer maintenance; upload/tus/spool/download-cache/checkpoint tables |
+| `telegram` | Telegram identity/auth challenges, encrypted session persistence, MTProto transport, publication/read/delete operations and provider-specific errors | src/domains/telegram (registry, session, runtime, orchestration, provider, publication, rpc, flood, remote_audit, deletion); telegram session/locator/publication evidence; Grammers runtime and transport |
+| `networking` | Proxy definitions/assignment, routes and diagnostics/probe scheduling, transport failover policy | src/domains/networking/{actions,services}; thin console/proxy adapter; proxy registry/probe tables. Telegram owns safe reconnect of its sessions |
+| `discovery` | Search queries, saved definitions, smart folders and future tag taxonomy | src/domains/discovery (actions, dto, http/handlers, queries/search.sql); saved-search data; catalog remains authoritative for file metadata; compatibility support::search reexport |
+| `sharing` (future) | Share links, file requests, workspaces, member roles and resource grants | create only with real ROXI-15 implementation; use catalog/storage/identity APIs |
+| `protection` (future) | Protected metadata/envelopes, public device keys, recipient grants, key exchange | create only when ROXI-14 requires independent use cases; existing protected ingress remains transfers; private/master keys and encryption stay client-side |
+| `media` (future) | Music discovery/library, playlists, collaboration and listening stats; Gallery timeline, albums and photo/video metadata | create with ROXI-16 and ROXI-UX-09/10; generic byte streaming and playback QoS remain transfers |
+
+Account-wide roles/membership belong to identity; resource-specific authorization belongs to the resource's policy, and workspace/share grants belong to sharing. No separate authorization framework/package is introduced. Administration composes owning-domain use cases, not a second owner of their data. Notifications are native mail/events/notifications within the owning module until independent lifecycle justifies a domain. Browser OPFS, WebCrypto and playback belong to frontend modules; the backend owns only its server contracts. Do not pre-create future domain folders.
+
+### Mandatory folder-first module structure
+
+Owner decision (2026-12-06): group by responsibility even for a single implementation. Rust modules supply namespace and visibility; each category directory declares its modules using `mod.rs`. Domain roots contain declarations and explicit compatibility exports, not use-case implementation.
+
+```text
+src/
+  domains/
+    mod.rs
+    catalog/
+      mod.rs
+      actions/
+        mod.rs
+        entries.rs
+        listing.rs
+        properties.rs
+      dto/
+        mod.rs
+        listing.rs
+      models/
+        mod.rs
+        directory.rs
+        file.rs
+      http/
+        mod.rs
+        handlers/
+          mod.rs
+          files.rs
+    identity/
+    storage/
+    transfers/
+    telegram/
+    networking/
+    discovery/
+  app.rs
+  lib.rs
+  routes/              # central route registration/composition
+  http/handlers/       # application-wide handlers only
+  http/middleware/     # app-wide middleware
+  config/
+  console/
+  jobs/ workflows/ events/ listeners/ # registered adapters until safe to relocate
+  testing.rs
+```
+
+Add the relevant category folder when the first real implementation exists: actions, dto, models, http/handlers, http/middleware, services, queries, jobs, workflows, events, listeners, policies, rules, notifications, mail and console/commands. Never use flat category modules or implementation files at a domain root, even for one file. Do not create empty folders, artificial wrapper actions or one-file-per-function boilerplate. Native model policies/factories may remain together in the model file as recommended by Laravel Rust; standalone ones belong in their own category. Keep migrations, seeders, tests and frontend entry points in existing locations. Retain compatibility exports where required and preserve persisted queue/workflow/event identities. The remaining transfer engine ownership and storage audit/workflow refactors stay in REF-08/09; folder moves alone do not complete those use cases. CI and local `bash scripts/check-domain-layout.sh` enforce the structural convention.
+
+### Dependency and transaction rules
+
+- HTTP/CLI/job/workflow adapters call the owning domain's actions; actions accept a trusted actor/capability plus normalized DTO or direct typed arguments for simple operations. They return typed results, not HTTP Response or Inertia Page. Native session/auth capability dependencies are allowed in identity; no fabricated verification proof.
+- Use direct async snake_case functions, native Laravel validation/models/policies, and the existing concrete domain services. Prefer private internals and explicit module APIs over generic interfaces. Do not add pass-through actions for engine primitives or static page handlers. Existing useful functions can become actions without wrappers.
+- Catalog owns file/folder metadata; storage owns durable bytes/objects/quota/placement; transfer owns ingress and execution state. Discovery and sharing read authorized catalog data and do not write catalog tables independently. Identity account overview may compose sanitized Telegram summaries. Telegram consumes networking route policy; networking never owns Telegram authentication state.
+- REF-05 separates networking and Telegram ownership. Networking retains the existing shared Telegram SessionError type and atomic session proxy assignment SQL; Telegram consumes networking route policy through compatibility exports. This preserves existing error downcasts and transaction boundaries. The support::telegram alias and legacy proxy module reexports remain for transfer callers; no separate runtime or provider implementation is introduced. CLI prompts, confirmation and command attributes remain at adapters; storage settlement and transfer orchestration cleanup remain REF-08/09.
+- The current implementation has real reciprocal integration: transfers finalization calls catalog materialization and Telegram binding; Telegram provider/runtime uses transfer IDs, QoS, spool and pipeline; quota admission now belongs to storage (REF-03), still called inside the existing provider binding transaction. These are migration boundaries, not evidence that clean dependency directions already exist. Preserve existing transactions, owner locks, lease/fencing, atomic verified materialization and publication receipts. Separate ownership in small steps and use explicit coordination at the use-case boundary; never split an atomic cross-domain commit or introduce asynchronous events solely to remove an import. Document necessary temporary/internal dependencies; do not invent a universal service interface.
+- Keep HTTP protocol parsing/status/headers, streaming and CSRF at adapters. Do not load file bytes into DTOs; retain bounded streams and byte units. Protect credentials, current-password verification, OAuth subject/state, owner-scoped queries before pagination/counts, revision checks, idempotency, feature flags, and provider fail-closed behavior.
+- Every move must preserve routes, CLI names, wire formats, DB schema, existing public test APIs (or narrowly scoped reexports), durable job/workflow identity and behavior. No feature redesign, new migrations or engine rewrites merely to satisfy folder structure.
+
+See [ACTION-INVENTORY.md](ACTION-INVENTORY.md) and the staged ROXI-REF roadmap. Architecture planning does not itself complete any product feature or release gate.
 
 ## Transfer invariants
 
@@ -27,3 +102,7 @@ Bounded channels, buffers and per-account/global concurrency. Explicit state mac
 5. Static legacy inventory includes a dirty working tree. Source paths and original claims are not independently validated behavior; do not mark feature parity complete.
 
 See [capability matrix](LARAVEL-CAPABILITIES.md), [source inventory](LEGACY-SOURCE-INVENTORY.md), [feature parity](FEATURE-PARITY.md) and [roadmap](ROADMAP.md).
+
+ROXI-REF-02 (2026-12-06): Identity now owns User, UserPolicy and UserFactory in src/domains/identity/models/user.rs; crate::models reexports are intentionally retained. Password mutation/revocation/confirmation use native validated requests with current-password proof and authenticated actor matching. Native reset-page validation and protected confirmation status remain thin HTTP adapters. No new persistence or generic authorization layer. See ACTION-INVENTORY and ROADMAP for evidence.
+
+ROXI-REF-03 (2026-12-06): catalog contains its real HTTP adapter, normalized listing DTOs and extracted read actions, existing atomic core/bulk/purge/copy logic and File/Directory models. The eight coupled child modules moved byte-for-byte; metadata/version and storage audit/cutover ownership reviews remain staged REF-04/09. Storage owns quota admission and usage; identity owns owner conversion. Old support::catalog, catalog::quota and models paths are compatibility reexports, not second implementations. All original listing/core/quota SQL and transaction boundaries retained. No schema or durable registration changes. 19/19 targeted catalog/quota/simulator/concurrency tests passed; see ROADMAP.

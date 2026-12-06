@@ -1,15 +1,8 @@
+import { buttonVariants } from '@/components/ui/button';
 import { useEffect, useState } from 'react';
-import {
-    button,
-    empty,
-    errorLabel,
-    json,
-    url,
-    type Folder,
-    type Crumb,
-    type Locale,
-    type Page,
-} from '../../lib/catalog-ui';
+import { empty, errorLabel, json, url, type Folder, type Crumb, type Locale, type Page } from '../../lib/catalog-ui';
+
+const button = buttonVariants({ variant: 'outline', size: 'sm' });
 
 type Props = {
     initial: string | null;
@@ -91,19 +84,21 @@ export default function DestinationPicker({
                 ))}
             </nav>
             {error && (
-                <div role="alert" className="text-sm text-red-600">
+                <div role="alert" className="text-sm text-danger-text">
                     {error}{' '}
                     <button type="button" className={button} onClick={() => setRevision((n) => n + 1)}>
                         {t('Retry', 'تلاش دوباره')}
                     </button>
                 </div>
             )}
-            <div className="max-h-64 overflow-auto rounded-md border border-zinc-200 p-2 dark:border-zinc-700">
+            <div className="max-h-64 overflow-auto rounded-md border border-border p-2 ">
                 {loading ? (
                     <p role="status">{t('Loading…', 'در حال بارگذاری…')}</p>
                 ) : (
                     page.data.length === 0 && (
-                        <p className="p-3 text-sm text-zinc-500">{t('No subfolders', 'زیرپوشه‌ای وجود ندارد')}</p>
+                        <p className="p-3 text-sm text-muted-foreground">
+                            {t('No subfolders', 'زیرپوشه‌ای وجود ندارد')}
+                        </p>
                     )
                 )}
                 {page.data.map((f) => (
@@ -111,7 +106,7 @@ export default function DestinationPicker({
                         key={f.id}
                         type="button"
                         disabled={loading || busy || blocked || forbidden.has(f.id)}
-                        className="block w-full rounded-md p-2 text-start hover:bg-zinc-100 disabled:opacity-40 dark:hover:bg-zinc-800"
+                        className="block w-full rounded-md p-2 text-start hover:bg-muted disabled:opacity-40 dark:hover:bg-zinc-800"
                         onClick={() => {
                             setPath([...path, f]);
                             setParent(f.id);

@@ -1,77 +1,49 @@
-import { useEffect, useRef, useState } from 'react';
+import { Head, Link } from '@inertiajs/react';
+import { FolderClosed } from 'lucide-react';
+import { buttonVariants } from '@/components/ui/button';
+import AppearanceControls from '@/components/account/AppearanceControls';
+import { useLocale } from '../lib/ui-preferences';
 
-import laravel from '../../images/laravel.svg';
-import sky from '../../images/sky.webp';
-
-interface Props {
-    laravelVersion: string;
-}
-
-const docs = 'https://laravel.com/rust/docs';
-
-export default function Welcome({ laravelVersion }: Props) {
+export default function Welcome() {
+    const locale = useLocale();
+    const t = (en: string, fa: string) => (locale === 'fa' ? fa : en);
     return (
-        <>
-            <div className="relative flex min-h-screen flex-col items-center justify-center overflow-hidden bg-white text-[#706f6c]">
-                <Terrain />
-
-                <footer className="absolute inset-x-0 bottom-6 flex items-center justify-center gap-4">
-                    <img
-                        src={laravel}
-                        alt="Laravel"
-                        title={`Laravel for Rust v${laravelVersion}`}
-                        className="h-6 w-auto opacity-65"
-                    />
-                    <a
-                        href={docs}
-                        target="_blank"
-                        className="font-medium text-zinc-400 underline decoration-zinc-500/30 underline-offset-4 transition hover:decoration-zinc-500 text-[11px]"
-                    >
-                        Documentation
-                    </a>
-                </footer>
-            </div>
-        </>
-    );
-}
-
-/** Draws the WebGPU terrain, keeping the sky image for browsers without WebGPU. */
-function Terrain() {
-    const canvas = useRef<HTMLCanvasElement>(null);
-    const [rendering, setRendering] = useState(false);
-
-    useEffect(() => {
-        let stop: (() => void) | undefined;
-        let cancelled = false;
-
-        import('../welcome/terrain')
-            .then(({ renderTerrain }) => {
-                if (cancelled || !canvas.current) return;
-                return renderTerrain(canvas.current);
-            })
-            .then((dispose) => {
-                if (!dispose) return;
-                if (cancelled) return dispose();
-                stop = dispose;
-                setRendering(true);
-            })
-            .catch(() => undefined);
-
-        return () => {
-            cancelled = true;
-            stop?.();
-        };
-    }, []);
-
-    return (
-        <>
-            {!rendering && (
-                <div
-                    className="absolute inset-0 bg-cover bg-top bg-no-repeat opacity-20"
-                    style={{ backgroundImage: `url(${sky})` }}
-                />
-            )}
-            <canvas ref={canvas} aria-hidden className="pointer-events-none absolute inset-0 size-full" />
-        </>
+        <div
+            className="flex min-h-dvh flex-col bg-background text-foreground"
+            lang={locale}
+            dir={locale === 'fa' ? 'rtl' : 'ltr'}
+        >
+            <Head title="RoxiFile" />
+            <header className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3 sm:px-6">
+                <span className="flex items-center gap-2 font-semibold">
+                    <FolderClosed className="size-5" aria-hidden="true" />
+                    RoxiFile
+                </span>
+                <AppearanceControls />
+            </header>
+            <main className="mx-auto flex w-full max-w-lg flex-1 flex-col items-start justify-center gap-4 p-6">
+                <h1 className="text-2xl font-semibold tracking-tight">
+                    {t('Your files, in one place.', 'فایل‌های شما، در یک مکان.')}
+                </h1>
+                <p className="text-sm leading-relaxed text-muted-foreground">
+                    {t(
+                        'Organize files, search your library and manage transfers from a single workspace.',
+                        'فایل‌ها را مرتب کنید، در کتابخانه جست‌وجو کنید و انتقال‌ها را از یک فضای کاری مدیریت کنید.',
+                    )}
+                </p>
+                <div className="flex flex-wrap gap-2">
+                    <Link href="/files" className={buttonVariants()}>
+                        {t('Open files', 'باز کردن فایل‌ها')}
+                    </Link>
+                    <Link href="/login" className={buttonVariants({ variant: 'outline' })}>
+                        {t('Sign in', 'ورود')}
+                    </Link>
+                    <Link href="/register" className={buttonVariants({ variant: 'ghost' })}>
+                        {t('Create account', 'ایجاد حساب')}
+                    </Link>
+                </div>
+            </main>
+            <footer className="border-t px-4 py-3 text-xs text-muted-foreground">RoxiFile</footer>
+        </div>
     );
 }

@@ -1,0 +1,250 @@
+# Handler / DTO / Action inventory
+
+Baseline: `d270786` (pre-refactor checkpoint, 2026-12-06). This is an application use-case inventory, not a feature-completion claim. Existing domain functions may already implement the behavior. A candidate may be combined with a related use case or retained as an engine primitive after review; do not generate pass-through wrappers mechanically.
+
+- Extracted = action has been moved from the handler into its owning domain. Validation evidence is tracked in ROADMAP.
+- Pending = not yet extracted or reviewed; not necessarily an unimplemented product feature.
+- Framework/session-only responses and protocol mechanics need not be separate actions. Page rendering, redirects, authorization middleware, low-level database fencing, transport part I/O, byte geometry, and browser OPFS/crypto stay in their proper layers.
+
+## Authentication — identity — ROXI-REF-02
+
+Baseline source: `src/http/handlers/account.rs; google.rs`.
+
+| Candidate use case (Rust function name) | Refactor status |
+| --- | --- |
+| `login` | Extracted |
+| `register_user` | Extracted |
+| `logout` | Extracted |
+| `send_password_reset_link` | Extracted |
+| `validate_password_reset_token` | Reviewed; direct native token validation retained in reset-page adapter (cache/referrer handling) |
+| `reset_password` | Extracted |
+| `send_email_verification` | Extracted |
+| `verify_email` | Extracted |
+| `authenticate_with_google` | Extracted |
+
+## Account & Security — identity — ROXI-REF-02
+
+Baseline source: `src/http/handlers/account.rs; recent_password.rs`.
+
+| Candidate use case (Rust function name) | Refactor status |
+| --- | --- |
+| `get_account_details` | Extracted |
+| `update_profile` | Extracted |
+| `change_password` | Extracted; native ValidRequest current-password proof and same actor |
+| `confirm_password` | Extracted; native ValidRequest and session-bound confirmation |
+| `revoke_other_sessions` | Extracted; native ValidRequest and native session lifecycle |
+| `list_user_sessions` | Included in get_account_details; review independent reuse |
+| `list_user_telegram_connections` | Included in get_account_details; review independent reuse |
+| `get_password_confirmation_status` | Reviewed; middleware owns check, protected adapter returns 204 |
+
+## Files — catalog (quota: storage, offline owner: identity) — ROXI-REF-03
+
+Baseline source: `src/http/handlers/files.rs; src/support/catalog.rs`.
+
+| Candidate use case (Rust function name) | Refactor status |
+| --- | --- |
+| `list_files` | Extracted: catalog/actions/listing.rs; normalized Listing |
+| `get_file` | Reviewed: owner-scoped file lookup and native policy; internal primitive |
+| `get_file_properties` | Existing owner-scoped action reviewed in REF-04; transaction and verified-object boundary retained |
+| `rename_file` | Existing edit_file(Edit::Rename) relocated; no redundant wrapper |
+| `move_file` | Existing edit_file(Edit::Move) relocated |
+| `copy_file` | Existing atomic copy_file relocated |
+| `trash_file` | Existing edit_file(Edit::Trash) relocated |
+| `restore_file` | Existing edit_file(Edit::Restore) relocated |
+| `permanently_delete_file` | Existing atomic purge (bulk of one) relocated |
+| `set_file_favorite` | Existing owner-scoped action reviewed in REF-04; transaction and verified-object boundary retained |
+| `get_storage_quota` | Storage quota::usage relocated; native error and admission preserved |
+| `get_offline_owner` | Identity owner conversion reused directly; no wrapper |
+
+## Directories — catalog — ROXI-REF-03
+
+Baseline source: `src/http/handlers/files.rs; src/support/catalog.rs`.
+
+| Candidate use case (Rust function name) | Refactor status |
+| --- | --- |
+| `list_directories` | Extracted: catalog/actions/listing.rs |
+| `get_directory_breadcrumbs` | Extracted: catalog/actions/listing.rs |
+| `create_directory` | Existing atomic action relocated |
+| `rename_directory` | Existing edit_directory(Edit::Rename) relocated |
+| `move_directory` | Existing edit_directory(Edit::Move) relocated |
+| `copy_directory` | Existing bounded copy_tree through bulk_edit relocated |
+| `trash_directory` | Existing edit_directory(Edit::Trash) relocated |
+| `restore_directory` | Existing edit_directory(Edit::Restore) relocated |
+| `permanently_delete_directory` | Existing atomic purge (bulk of one) relocated |
+
+## Bulk & Trash — catalog (pending provider deletion: storage) — ROXI-REF-03
+
+Baseline source: `src/support/catalog/bulk.rs; purge.rs; files.rs handler`.
+
+| Candidate use case (Rust function name) | Refactor status |
+| --- | --- |
+| `bulk_move_items` | Existing bulk_edit(BulkAction::Move) relocated |
+| `bulk_copy_items` | Existing bulk_edit(BulkAction::Copy) relocated |
+| `bulk_trash_items` | Existing bulk_edit(BulkAction::Trash) relocated |
+| `bulk_restore_items` | Existing bulk_edit(BulkAction::Restore) relocated |
+| `bulk_purge_items` | Existing atomic purge relocated; explicit HTTP confirmation retained |
+| `list_trashed_items` | Included in normalized catalog listing scopes |
+| `list_pending_deletions` | Existing read action relocated unchanged; storage ownership review REF-09 |
+
+## Metadata & Versions — catalog — ROXI-REF-04
+
+Baseline source: `src/support/catalog/properties.rs; versions.rs`.
+
+| Candidate use case (Rust function name) | Refactor status |
+| --- | --- |
+| `replace_file_metadata` | Existing properties::replace_metadata; canonical revision normalized at HTTP boundary, fenced update retained |
+| `bulk_set_metadata` | Existing properties::bulk_metadata with Some(value); atomic preflight retained |
+| `bulk_remove_metadata` | Existing properties::bulk_metadata with None; atomic preflight retained |
+| `list_file_versions` | Existing versions::history; owner and visibility checks retained |
+| `append_file_version` | Existing versions::append(Source::File); immutable verified object and source revision retained |
+| `restore_file_version` | Existing versions::append(Source::Version); append-only restoration retained |
+| `get_file_version` | Reviewed: version history and existing download pin admission; stream-specific pin SQL remains REF-07 |
+
+## Search — discovery — ROXI-REF-04
+
+Baseline source: `src/http/handlers/search.rs; src/support/search.rs`.
+
+| Candidate use case (Rust function name) | Refactor status |
+| --- | --- |
+| `search_files` | Relocated to discovery/actions/search.rs search; Definition and result DTOs in discovery/dto/search.rs |
+| `list_saved_searches` | Relocated: discovery::saved |
+| `create_saved_search` | Relocated: discovery::save(None); owner lock and bounded count retained |
+| `update_saved_search` | Relocated: discovery::save(Some(id)); owner lock and duplicate handling retained |
+| `delete_saved_search` | Relocated: discovery::delete; owner filter retained |
+| `execute_saved_search` | Relocated: discovery::run_saved; stored definition and owner-bound cursor retained |
+
+## TUS & Protected Uploads — transfers — ROXI-REF-06
+
+Baseline source: `src/http/handlers/tus.rs; protected_upload.rs; durable/spool.rs`.
+
+| Candidate use case (Rust function name) | Refactor status |
+| --- | --- |
+| `create_tus_upload` | Extracted transfers/actions/ingress.rs create_tus_upload; normalized TusCreation and atomic owner lock/reservation/binding/placement |
+| `get_tus_upload_status` | Reviewed: reuse durable::tus_info and owner-scoped HEAD adapter; protected prefix proof remains existing spool primitive |
+| `append_tus_chunk` | Extracted transfers/actions/ingress.rs append_tus_chunk; typed conflict/gone/storage outcomes; lease acquire/append/release and offset reconciliation retained |
+| `terminate_tus_upload` | Reviewed: existing durable::terminate_tus retained; HTTP phase/status and idempotent DELETE semantics unchanged |
+| `register_protected_upload` | Extracted transfers/actions/ingress.rs register_protected_upload; consuming validated descriptor in dto/protected_upload.rs; atomic quota/binding/descriptor commit |
+| `get_protected_upload_metadata` | Extracted owner-scoped get_protected_upload_metadata; typed opaque response; unchanged SQL and no-store header |
+| `expire_incomplete_uploads` | Reviewed: existing durable::expire_incomplete_tus; scheduled job adapter review REF-09 |
+| `bind_upload_destination` | Existing Telegram provider bind/bind_protected reused inside creation transactions; no extra wrapper |
+
+## Downloads & Preview — transfers — ROXI-REF-07
+
+Baseline source: `src/http/handlers/download.rs; durable/spool/download_cache.rs`.
+
+| Candidate use case (Rust function name) | Refactor status |
+| --- | --- |
+| `prepare_file_download` | Pending |
+| `open_file_download_stream` | Pending |
+| `open_file_preview_stream` | Pending |
+| `get_text_preview` | Pending |
+| `get_download_status` | Pending |
+| `pause_download` | Pending |
+| `resume_download` | Pending |
+| `cancel_download` | Pending |
+| `record_playback_feedback` | Pending |
+
+## Transfers — transfers — ROXI-REF-08
+
+Baseline source: `src/http/handlers/transfer_*.rs; support/transfers; jobs`.
+
+| Candidate use case (Rust function name) | Refactor status |
+| --- | --- |
+| `get_active_transfers` | Pending |
+| `get_transfer_history` | Pending |
+| `get_transfer_progress` | Pending |
+| `retry_transfer` | Pending |
+| `cancel_transfer` | Pending |
+| `process_upload_transfer` | Pending |
+| `process_download_transfer` | Pending |
+| `schedule_transfer_retry` | Pending |
+| `recover_expired_transfers` | Pending |
+| `run_transfer_maintenance` | Pending |
+
+## Recovery — transfers — ROXI-REF-08
+
+Baseline source: `src/support/transfers/durable/{finalization,recovery,spool}.rs`.
+
+| Candidate use case (Rust function name) | Refactor status |
+| --- | --- |
+| `finalize_upload` | Pending |
+| `verify_destination` | Pending |
+| `reconcile_uncertain_publication` | Pending |
+| `recover_missing_source` | Pending |
+| `recover_corrupted_source` | Pending |
+| `recover_expired_ingress` | Pending |
+| `release_quarantined_source` | Pending |
+| `settle_source_repair` | Pending |
+| `retire_verified_spools` | Pending |
+| `audit_spool_integrity` | Pending |
+| `audit_orphaned_spools` | Pending |
+| `reconcile_download_cache` | Pending |
+
+## Telegram — telegram — ROXI-REF-05
+
+Baseline source: `src/console/telegram.rs; src/support/telegram/{runtime,registry}.rs`.
+
+| Candidate use case (Rust function name) | Refactor status |
+| --- | --- |
+| `create_telegram_session` | Existing registry::create/create_protected relocated; operator mode selection retained |
+| `get_telegram_session_status` | Existing registry::info relocated; owner-scoped status |
+| `recover_telegram_session` | Existing registry::recover_stale_local relocated; original process lock and fence required |
+| `request_telegram_login_code` | Existing Runtime::request_code relocated; secret prompts remain CLI |
+| `submit_telegram_login_code` | Existing Runtime::submit_code relocated; challenge and attempt bounds retained |
+| `submit_telegram_password` | Existing Runtime::submit_password relocated; challenge bounds retained |
+| `authenticate_telegram_bot` | Existing Runtime::sign_in_bot relocated; identity proof retained |
+| `logout_telegram_session` | Existing Runtime::logout relocated; native joined shutdown retained |
+| `switch_telegram_proxy` | Existing Runtime::reconnect_proxy relocated; route policy owned by networking |
+| `audit_telegram_storage` | Existing remote_audit and Runtime audit operations relocated; storage coordination remains REF-09 |
+| `settle_telegram_deletion` | Existing deletion and Runtime settlement relocated; CLI preflight and storage ownership review REF-09 |
+
+## Proxies — networking — ROXI-REF-05
+
+Baseline source: `src/console/proxy.rs; src/support/telegram/proxy_{registry,probe}.rs`.
+
+| Candidate use case (Rust function name) | Refactor status |
+| --- | --- |
+| `create_proxy` | Relocated networking::proxy_registry::create |
+| `update_proxy` | Relocated networking::proxy_registry::update |
+| `configure_proxy` | Relocated networking::proxy_registry::configure |
+| `delete_proxy` | Relocated networking::proxy_registry::delete |
+| `assign_proxy_to_session` | Relocated networking::proxy_registry::assign; atomic session assignment retained |
+| `list_proxies` | Relocated networking::proxy_registry::list; redacted status |
+| `run_proxy_probe` | Relocated networking::proxy_probe::run |
+| `run_extended_proxy_probe` | Relocated networking::proxy_probe::run_extended |
+| `get_proxy_probe_history` | Relocated networking::proxy_probe::history |
+| `get_proxy_probe_runs` | Relocated networking::proxy_probe::run_history |
+| `get_proxy_availability` | Relocated networking::proxy_probe::availability |
+| `run_scheduled_proxy_probes` | Relocated networking::proxy_probe::scheduled; scheduler calls owning domain directly |
+
+## Storage & Workflows — storage (catalog copy: catalog, cache prune: transfers) — ROXI-REF-09
+
+Baseline source: `src/console/catalog.rs; src/support/catalog; src/workflows/mod.rs`.
+
+| Candidate use case (Rust function name) | Refactor status |
+| --- | --- |
+| `audit_storage` | Pending |
+| `record_storage_audit` | Pending |
+| `get_storage_audit_history` | Pending |
+| `list_storage_incidents` | Pending |
+| `acknowledge_storage_incident` | Pending |
+| `execute_verified_storage_cutover` | Pending |
+| `copy_catalog_file_once` | Pending |
+| `prune_download_cache` | Pending |
+
+## Future features
+
+Future owners: sharing (links, requests, workspaces and resource grants), protection (device identity and encrypted metadata/key exchange), media (music and playlists). Tags belong to discovery; account API credentials to identity; integration/webhook actions belong to their owning domain until independent lifecycle warrants a new one. Do not create empty folders. See ARCHITECTURE.md for the canonical ownership map.
+
+New Sharing, File Requests, Workspaces, Tags, Music, Playlists, device keys, API tokens, webhooks and multi-storage use cases must use this architecture from their first implementation. Do not introduce placeholder actions before the feature exists. Preserve all existing ROXI feature IDs and security gates.
+
+## Current implementation boundaries
+
+ROXI-REF-01.02 moved ten previously extracted operations and their HTTP adapters into identity; 19/19 account_security tests passed after domain relocation.
+
+- `src/domains/identity/actions/auth.rs`: eight extracted native authentication operations. HTTP-only OAuth state/verified profile retrieval remains inside the Google authentication action; do not accept caller-asserted Google verification.
+- `src/domains/identity/actions/account.rs`: owner-scoped account details and profile update, including sanitized session/Telegram connection output.
+- `src/domains/identity/dto/{auth,account}.rs`: internal input/output types; native validated HTTP inputs remain with their adapter or security action as appropriate. ROXI-REF-02 extracts three sensitive operations into actions/security.rs with private-field inputs and native ValidRequest; existing native current-password validation is preserved. User model/factory/policy moved together to identity/models/user.rs with public models compatibility exports; 20/20 account_security tests passed.
+- No new public cross-entry-point authorization contract is introduced by this initial slice. Native request-scoped auth capabilities remain explicit dependencies. Subsequent CLI/job callers must have their own trusted actor and authorization.
+
+ROXI-REF-03: catalog now owns existing cohesive operations and models, listing actions and typed DTOs; storage owns quota/admission. Compatibility reexports retain existing support/catalog/model paths. Metadata/version modules were relocated unchanged, not marked REF-04 complete; storage reconciliation/audit/cutover and atomic cross-domain publication boundaries are retained pending REF-09. See ROADMAP for 19/19 targeted PostgreSQL and simulator tests.

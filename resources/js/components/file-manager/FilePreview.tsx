@@ -1,16 +1,11 @@
+import { buttonVariants } from '@/components/ui/button';
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { watchPlayback } from '../../lib/playback-feedback';
 const PdfPreview = lazy(() => import('./PdfPreview'));
 const DocumentPreview = lazy(() => import('./DocumentPreview'));
-import {
-    button,
-    errorLabel,
-    json,
-    mutate,
-    type DownloadStatus,
-    type FileEntry,
-    type Locale,
-} from '../../lib/catalog-ui';
+import { errorLabel, json, mutate, type DownloadStatus, type FileEntry, type Locale } from '../../lib/catalog-ui';
+
+const button = buttonVariants({ variant: 'outline', size: 'sm' });
 type Kind = 'image' | 'audio' | 'video' | 'pdf' | 'text' | 'document' | 'unsupported';
 function kind(file: FileEntry): Kind {
     const size = BigInt(file.size_bytes);
@@ -202,7 +197,7 @@ export default function FilePreview({
     return (
         <div className="space-y-3">
             <p className="break-all font-medium">{file.name}</p>
-            <p dir="ltr" className="text-xs text-zinc-500">
+            <p dir="ltr" className="text-xs text-muted-foreground">
                 {file.mime_type} · {file.size_bytes} B
             </p>
             {mode === 'unsupported' && (
@@ -214,7 +209,7 @@ export default function FilePreview({
                 </p>
             )}
             {error && (
-                <p role="alert" className="text-sm text-red-600 dark:text-red-400">
+                <p role="alert" className="text-sm text-danger-text">
                     {error}
                 </p>
             )}
@@ -243,7 +238,7 @@ export default function FilePreview({
                 </p>
             )}
             {ready && available && (
-                <div className="rounded-lg border border-zinc-200 p-2 dark:border-zinc-700">
+                <div className="rounded-lg border border-border p-2 ">
                     {mode === 'image' && (
                         <img
                             src={base + '/preview' + pin}
@@ -308,7 +303,7 @@ export default function FilePreview({
                     )}
                 </div>
             )}
-            <p className="text-xs text-zinc-500">
+            <p className="text-xs text-muted-foreground">
                 {t(
                     'Preview uses the verified local source or download cache. Preparing it may transfer the full file; closing the dialog does not cancel the cache job.',
                     'پیش‌نمایش از منبع محلی تأییدشده یا کش دانلود استفاده می‌کند؛ آماده‌سازی ممکن است کل فایل را دریافت کند و بستن پنجره کش را لغو نمی‌کند.',

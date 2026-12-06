@@ -75,6 +75,64 @@ async fn login_and_password_confirmed_session_revocation(app: Application) -> la
 }
 
 #[laravel::test]
+async fn password_change_requires_current_proof_and_invalidates_other_sessions(
+    app: Application,
+) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let first = app
+        .post("/login")
+        .form([("email", user.email.as_str()), ("password", "password")])
+        .await;
+    let second = app
+        .post("/login")
+        .form([("email", user.email.as_str()), ("password", "password")])
+        .await;
+    let confirmed = app
+        .post("/account/confirm-password")
+        .with_cookies_from(&second)
+        .form([("password", "password")])
+        .await;
+    confirmed.assert_redirect();
+    app.put("/account/password")
+        .with_cookies_from(&confirmed)
+        .json(json!({"current_password":"wrong","password":NEW_PASSWORD,"password_confirmation":NEW_PASSWORD}))
+        .await
+        .assert_status(422);
+    app.put("/account/password")
+        .with_cookies_from(&confirmed)
+        .json(json!({"current_password":"password","password":NEW_PASSWORD,"password_confirmation":"different"}))
+        .await
+        .assert_status(422);
+    let unchanged = User::find_or_fail(user.id).await?;
+    assert_eq!(unchanged.password.as_str(), user.password.as_str());
+    let changed = app
+        .put("/account/password")
+        .with_cookies_from(&confirmed)
+        .form([
+            ("current_password", "password"),
+            ("password", NEW_PASSWORD),
+            ("password_confirmation", NEW_PASSWORD),
+        ])
+        .await;
+    changed.assert_redirect().assert_authenticated_as(&user);
+    app.get("/account")
+        .with_cookies_from(&first)
+        .header("accept", "application/json")
+        .await
+        .assert_status(401);
+    app.get("/account").with_cookies_from(&changed).await.assert_ok();
+    app.get("/account/confirmation")
+        .with_cookies_from(&changed)
+        .await
+        .assert_status(403);
+    app.post("/login")
+        .form([("email", user.email.as_str()), ("password", NEW_PASSWORD)])
+        .await
+        .assert_authenticated_as(&user);
+    Ok(())
+}
+
+#[laravel::test]
 async fn account_access_and_cross_site_mutation_are_denied(app: Application) -> laravel::Result<()> {
     let user = User::factory().create().await?;
     let other = User::factory().create().await?;

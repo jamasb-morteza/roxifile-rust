@@ -1,3 +1,4 @@
+import { runProductionUXAudit } from './ux-audit-browser.mjs';
 // Local Chromium smoke test using the real production-built Inertia page.
 // No application database, live sessions, Telegram or external network.
 import assert from 'node:assert/strict';
@@ -123,16 +124,114 @@ let failNext = false;
 let nextId = 100;
 let deletionRequests = [];
 let offlineOwner = '42';
-const page = (u) => ({
-    component: 'Files/Index',
-    props: {
-        offline_owner: offlineOwner,
-        directory: u.searchParams.get('directory'),
-        trash: u.searchParams.get('trash') === '1',
-        global_trash: u.searchParams.get('trash_scope') === 'all',
-        collection: u.searchParams.get('collection'),
-        errors: {},
+let quotaFailure = false;
+let quotaInvalid = false;
+let quotaRequests = 0;
+const quotaFixture = {
+    limit_bytes: '1073741824',
+    charged_bytes: '536870912',
+    remaining_bytes: '536870912',
+    reserved_bytes: '134217728',
+    verified_bytes: '268435456',
+    retirement_pending_bytes: '134217728',
+    logical_file_bytes: '18446744073709551614',
+    logical_file_count: '5',
+};
+let searchFailure = false;
+let savedFailure = false;
+let catalogFailure = false;
+let savedViews = [
+    {
+        id: '90',
+        name: 'Initial view',
+        kind: 'search',
+        definition: { version: 1, q: 'Notes', mode: 'contains', sort: 'updated', direction: 'desc' },
     },
+];
+let nextSavedView = 91;
+const searchRequests = [];
+const result = (id, name, kind = 'file', directory_id = null) => ({
+    id,
+    kind,
+    name,
+    original_name: name,
+    directory_id,
+    size_bytes: kind === 'file' ? '9007199254740993' : null,
+    mime_type: kind === 'file' ? 'text/plain' : null,
+    created_at_unix: '1796380000',
+    updated_at_unix: '1796380000',
+    trashed: false,
+});
+const authModes = new Map([
+    ['/login', 'login'],
+    ['/register', 'register'],
+    ['/forgot-password', 'forgot'],
+    ['/reset-password/fixture-token', 'reset'],
+    ['/reset-password/expired', 'expired'],
+    ['/verify-email', 'verify'],
+]);
+const page = (u) => ({
+    component:
+        u.pathname === '/'
+            ? 'Welcome'
+            : u.pathname === '/missing-page'
+              ? 'Error'
+              : authModes.has(u.pathname)
+                ? 'Auth/AccountForm'
+                : u.pathname === '/search'
+                  ? 'Search/Index'
+                  : u.pathname === '/account'
+                    ? 'Auth/AccountSettings'
+                    : 'Files/Index',
+    props:
+        u.pathname === '/'
+            ? { laravelVersion: 'fixture' }
+            : u.pathname === '/missing-page'
+              ? { error: { status: 404, message: 'Fixture missing resource' } }
+              : authModes.has(u.pathname)
+                ? {
+                      mode: authModes.get(u.pathname),
+                      google: ['/login', '/register'].includes(u.pathname),
+                      email: ['/verify-email', '/reset-password/fixture-token'].includes(u.pathname)
+                          ? 'fixture@example.test'
+                          : undefined,
+                      token: u.pathname === '/reset-password/fixture-token' ? 'fixture-token' : undefined,
+                      errors: {},
+                  }
+                : u.pathname === '/account'
+                  ? {
+                        name: 'Fixture',
+                        email: 'fixture@example.test',
+                        verified: true,
+                        session_inventory_supported: true,
+                        sessions: [
+                            {
+                                current: true,
+                                ip_address: '192.0.2.1',
+                                user_agent: 'Fixture browser',
+                                last_activity_unix: '1796380000',
+                            },
+                        ],
+                        telegram_connections: [
+                            {
+                                id: '42',
+                                kind: 'personal',
+                                state: 'authorized',
+                                account_id: '12345',
+                                home_dc: 2,
+                                in_use: true,
+                            },
+                        ],
+                        errors: {},
+                    }
+                  : {
+                        offline_owner: offlineOwner,
+                        directory: u.searchParams.get('directory'),
+                        trash: u.searchParams.get('trash') === '1',
+                        global_trash: u.searchParams.get('trash_scope') === 'all',
+                        collection: u.searchParams.get('collection'),
+                        errors: {},
+                    },
     url: u.pathname + u.search,
     version: 'fixture',
     clearHistory: false,
@@ -155,7 +254,11 @@ const server = createServer(async (req, res) => {
             res.end(await readFile(path));
             return;
         }
-        if (u.pathname === '/files' && req.method === 'GET') {
+        if (
+            (authModes.has(u.pathname) ||
+                ['/', '/missing-page', '/files', '/search', '/account'].includes(u.pathname)) &&
+            req.method === 'GET'
+        ) {
             if (req.headers['x-inertia']) {
                 send(res, 200, page(u), { 'X-Inertia': 'true', Vary: 'X-Inertia' });
                 return;
@@ -174,6 +277,64 @@ const server = createServer(async (req, res) => {
                     JSON.stringify(page(u)) +
                     '</script><div id="app"></div></body></html>',
             );
+            return;
+        }
+        if (req.method === 'GET' && u.pathname === '/files/quota') {
+            quotaRequests++;
+            if (quotaFailure) {
+                quotaFailure = false;
+                send(res, 503, {});
+                return;
+            }
+            if (quotaInvalid) {
+                quotaInvalid = false;
+                send(res, 200, { ...quotaFixture, remaining_bytes: '0' });
+                return;
+            }
+            send(res, 200, quotaFixture);
+            return;
+        }
+        if (req.method === 'GET' && u.pathname === '/search/results') {
+            const spec = JSON.parse(u.searchParams.get('spec'));
+            const cursor = u.searchParams.get('cursor');
+            searchRequests.push({ spec, cursor });
+            if (searchFailure || spec.q === 'error') {
+                searchFailure = false;
+                send(res, 503, {});
+                return;
+            }
+            if (spec.q === 'none') {
+                send(res, 200, { data: [], next_cursor: null });
+                return;
+            }
+            if (cursor === 'next-fixture') {
+                send(res, 200, { data: [result('9007199254740993', 'Second result', 'directory')], next_cursor: null });
+                return;
+            }
+            send(res, 200, {
+                data: [result('7', 'Notes.txt'), result('8', 'Archive', 'directory')],
+                next_cursor: 'next-fixture',
+            });
+            return;
+        }
+        if (req.method === 'GET' && u.pathname === '/search/saved') {
+            if (savedFailure) {
+                savedFailure = false;
+                send(res, 503, {});
+                return;
+            }
+            send(res, 200, savedViews);
+            return;
+        }
+        if (req.method === 'DELETE' && /^\/search\/saved\/\d+$/.test(u.pathname)) {
+            assert.equal(req.headers['x-csrf-token'], 'fixture-token');
+            savedViews = savedViews.filter((item) => item.id !== u.pathname.split('/').at(-1));
+            send(res, 200, { deleted: true });
+            return;
+        }
+        if (req.method === 'GET' && u.pathname === '/files/verified' && catalogFailure) {
+            catalogFailure = false;
+            send(res, 503, {});
             return;
         }
         if (req.method === 'GET' && u.pathname === '/files/offline-owner') {
@@ -376,10 +537,21 @@ const server = createServer(async (req, res) => {
             for await (const chunk of req) raw += chunk;
             assert.equal(req.headers['x-csrf-token'], 'fixture-token');
             const body = raw ? JSON.parse(raw) : null;
-            requests.push({ path: u.pathname, body });
+            if (!u.pathname.startsWith('/search/saved')) requests.push({ path: u.pathname, body });
             if (failNext) {
                 failNext = false;
                 send(res, 409, {});
+                return;
+            }
+            if (u.pathname === '/search/saved' || /^\/search\/saved\/\d+$/.test(u.pathname)) {
+                const definition = JSON.parse(body.definition);
+                assert.equal(definition.version, 1);
+                const id = req.method === 'POST' ? String(nextSavedView++) : u.pathname.split('/').at(-1);
+                savedViews = [
+                    ...savedViews.filter((item) => item.id !== id),
+                    { id, name: body.name, kind: body.kind, definition },
+                ];
+                send(res, 200, { saved: true });
                 return;
             }
             if (u.pathname === '/files/bulk-metadata') {
@@ -641,6 +813,327 @@ try {
     await cdp('Page.enable');
     await cdp('Page.navigate', { url: base + '/files' });
     await wait(row('file:9007199254740993') + '!==null');
+    await button('Upload');
+    await wait(
+        'document.querySelector("[data-transfer-slot] aside > button").getAttribute("aria-expanded") === "true"',
+    );
+    assert.equal(
+        await evaluate(
+            'document.querySelector("[data-shell-content]").getBoundingClientRect().bottom <= document.querySelector("[data-transfer-slot]").getBoundingClientRect().top',
+        ),
+        true,
+    );
+    await evaluate('document.querySelector("[data-transfer-slot] aside > button").click()');
+    await button('New folder');
+    await wait('!!document.querySelector("dialog[open] input")');
+    await button('Cancel', 'document.querySelector("dialog")');
+    await wait('!document.querySelector("dialog")');
+    catalogFailure = true;
+    await button('Refresh');
+    await wait('document.body.innerText.includes("Unable to load entries.")');
+    await button('Refresh');
+    await wait(row('file:9007199254740993') + '!==null');
+    const catalogDesktop = join(temp, 'catalog-desktop.png');
+    await writeFile(
+        catalogDesktop,
+        Buffer.from((await cdp('Page.captureScreenshot', { format: 'png' })).data, 'base64'),
+    );
+    await cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
+    await wait('innerWidth === 390');
+    assert.equal(
+        await evaluate(
+            'document.querySelector("table").parentElement.scrollWidth <= document.querySelector("table").parentElement.clientWidth',
+        ),
+        true,
+    );
+    assert.equal(
+        await evaluate('getComputedStyle(document.querySelector("thead th:nth-child(3)")).display === "none"'),
+        true,
+    );
+    await writeFile(
+        join(temp, 'catalog-mobile.png'),
+        Buffer.from((await cdp('Page.captureScreenshot', { format: 'png' })).data, 'base64'),
+    );
+    await cdp('Emulation.clearDeviceMetricsOverride');
+    await wait('innerWidth > 1024');
+    console.log(
+        'PASS: catalog upload entry, new-folder dialog, error recovery, mobile table containment and desktop/mobile screenshots.',
+    );
+    await evaluate(
+        'window.shellTransfer = document.querySelector("[data-transfer-slot] aside"); window.shellContent = document.querySelector("[data-shell-content]"); void 0;',
+    );
+    await evaluate('document.querySelector(\'aside a[href="/search"]\').click()');
+    await wait('location.pathname === "/search" && document.body.innerText.includes("File discovery")');
+    assert.equal(await evaluate('window.shellTransfer === document.querySelector("[data-transfer-slot] aside")'), true);
+    assert.equal(await evaluate('window.shellContent === document.querySelector("[data-shell-content]")'), true);
+    await wait('document.body.innerText.includes("Results on this page: 2")');
+    assert.equal(await evaluate('document.querySelector("main input[type=search]") !== null'), true);
+    await input('main input[type=search]', 'Notes');
+    await wait('document.body.innerText.includes("Results on this page: 2")');
+    assert.equal(searchRequests.at(-1).spec.q, 'Notes');
+    await evaluate('document.querySelector("main input[type=search]").focus()');
+    await press('ArrowDown');
+    assert.equal(
+        await evaluate(
+            'document.activeElement.tagName === "A" && document.activeElement.textContent.includes("Notes.txt")',
+        ),
+        true,
+    );
+    await press('ArrowDown');
+    assert.equal(await evaluate('document.activeElement.textContent.includes("Archive")'), true);
+    await press('Escape');
+    assert.equal(await evaluate('document.activeElement.type === "search"'), true);
+    await button('Next');
+    await wait('document.body.innerText.includes("Second result")');
+    assert.equal(searchRequests.at(-1).cursor, 'next-fixture');
+    assert.equal(
+        await evaluate('document.querySelector("main section[aria-label=Results] a").getAttribute("href")'),
+        '/files?directory=9007199254740993',
+    );
+    await button('Previous');
+    await wait('document.body.innerText.includes("Notes.txt")');
+    await evaluate('document.querySelector("main details summary").click()');
+    await evaluate('document.querySelector("main details input[type=number]").focus()');
+    await input('main details input[type=number]', '100');
+    await wait('document.body.innerText.includes("Results on this page: 2")');
+    assert.equal(searchRequests.at(-1).spec.min_size, 100);
+    await evaluate(
+        'Array.from(document.querySelectorAll("main summary")).find(s=>s.textContent.includes("AND/OR")).click()',
+    );
+    await input('main input[aria-label=Value]', 'Notes');
+    await button('Apply conditions');
+    await wait(
+        'document.body.innerText.includes("Conditions are active.") && document.body.innerText.includes("Results on this page: 2")',
+    );
+    assert.equal(searchRequests.at(-1).spec.conditions.rules[0].value, 'Notes');
+    await button('Saved views');
+    await wait('document.body.innerText.includes("Initial view")');
+    await input('main input[aria-label="Saved view name"]', 'QA smart folder');
+    await evaluate(
+        '(()=>{const e=document.querySelector("main select[aria-label=\\"Saved view type\\"]");e.value="smart_folder";e.dispatchEvent(new Event("change",{bubbles:true}));})()',
+    );
+    await button('Save current filters');
+    await wait('document.body.innerText.includes("QA smart folder")');
+    const view = savedViews.find((item) => item.name === 'QA smart folder');
+    assert.equal(view.kind, 'smart_folder');
+    assert.equal(view.definition.min_size, 100);
+    assert.equal(view.definition.conditions.rules[0].value, 'Notes');
+    await evaluate(
+        'Array.from(document.querySelectorAll("main li")).find(li=>li.textContent.includes("QA smart folder")).querySelectorAll("button")[1].click()',
+    );
+    await wait('document.body.innerText.includes("Update saved view")');
+    await input('main input[aria-label="Saved view name"]', 'QA updated');
+    await button('Update saved view');
+    await wait('document.body.innerText.includes("QA updated")');
+    assert.equal(savedViews.find((item) => item.id === view.id).name, 'QA updated');
+    await evaluate('document.querySelector("button[aria-label=\\"Delete saved view: QA updated\\"]").click()');
+    await wait('document.body.innerText.includes("Confirm delete")');
+    await button('Cancel');
+    assert.equal(
+        savedViews.some((item) => item.id === view.id),
+        true,
+    );
+    await evaluate('document.querySelector("button[aria-label=\\"Delete saved view: QA updated\\"]").click()');
+    await button('Confirm delete');
+    await wait('!document.body.innerText.includes("QA updated")');
+    assert.equal(
+        savedViews.some((item) => item.id === view.id),
+        false,
+    );
+    await button('Initial view');
+    await wait(
+        'document.querySelector("main input[type=search]").value === "Notes" && document.body.innerText.includes("Results on this page: 2")',
+    );
+    await button('Reset filters');
+    await wait(
+        'document.querySelector("main input[type=search]").value === "" && document.body.innerText.includes("Results on this page: 2")',
+    );
+    await button('Reset filters');
+    await wait('document.body.innerText.includes("Results on this page: 2")');
+    await input('main input[type=search]', 'none');
+    await wait('document.body.innerText.includes("No matching entries")');
+    searchFailure = true;
+    await input('main input[type=search]', 'again');
+    await wait('document.body.innerText.includes("Search failed or filters are invalid.")');
+    await button('Retry');
+    await wait('document.body.innerText.includes("Results on this page: 2")');
+    await button('Saved views');
+    const searchDesktop = join(temp, 'search-desktop.png');
+    await writeFile(
+        searchDesktop,
+        Buffer.from((await cdp('Page.captureScreenshot', { format: 'png' })).data, 'base64'),
+    );
+    await button('فارسی');
+    await wait('document.querySelector("main").dir === "rtl"');
+    await cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
+    await wait('innerWidth === 390');
+    assert.equal(
+        await evaluate(
+            'document.querySelector("[data-shell-content]").scrollWidth <= document.querySelector("[data-shell-content]").clientWidth',
+        ),
+        true,
+    );
+    await writeFile(
+        join(temp, 'search-rtl-mobile.png'),
+        Buffer.from((await cdp('Page.captureScreenshot', { format: 'png' })).data, 'base64'),
+    );
+    await button('English');
+    await cdp('Emulation.clearDeviceMetricsOverride');
+    await wait('innerWidth > 1024');
+    console.log(
+        'PASS: Search debounced query, keyboard focus, cursor pagination, exact bigint link, advanced filters, AND/OR, saved smart-folder create/edit/cancel/delete, load/reset, empty/error/retry and RTL mobile.',
+    );
+    await evaluate('document.querySelector(\'aside a[href="/account"]\').click()');
+    await wait('location.pathname === "/account" && document.body.innerText.includes("Account settings")');
+    assert.equal(await evaluate('window.shellTransfer === document.querySelector("[data-transfer-slot] aside")'), true);
+    assert.equal(await evaluate('document.querySelector("label[for=profile-name]").control.name'), 'name');
+    await button('Password');
+    await wait('!!document.querySelector("#change-current")');
+    assert.deepEqual(await evaluate('Array.from(new FormData(document.querySelector("main form")).keys())'), [
+        'current_password',
+        'password',
+        'password_confirmation',
+    ]);
+    await button('Sensitive operations');
+    await wait('!!document.querySelector("#step-up-password")');
+    assert.deepEqual(await evaluate('Array.from(new FormData(document.querySelector("main form")).keys())'), [
+        'password',
+    ]);
+    await button('Devices & sessions');
+    await wait('document.body.innerText.includes("Current device") && !!document.querySelector("#revoke-password")');
+    assert.deepEqual(await evaluate('Array.from(new FormData(document.querySelector("main form")).keys())'), [
+        'password',
+    ]);
+    quotaFailure = true;
+    await button('Storage usage');
+    await wait('document.body.innerText.includes("Storage usage is unavailable.")');
+    await button('Refresh usage');
+    await wait('document.querySelector("main progress")?.value === 50');
+    assert.equal(
+        await evaluate(
+            'Array.from(document.querySelectorAll("main bdi")).find(b=>b.title==="536870912 B")?.textContent',
+        ),
+        '512.0 MiB',
+    );
+    assert.equal(await evaluate('document.querySelector("main details").open'), false);
+    await evaluate('document.querySelector("main details summary").click()');
+    await wait('document.body.innerText.includes("Logical file size")');
+    assert.equal(
+        await evaluate(
+            '!!Array.from(document.querySelectorAll("main bdi")).find(b=>b.title==="18446744073709551614 B")',
+        ),
+        true,
+    );
+    quotaInvalid = true;
+    await button('Refresh usage');
+    await wait('document.body.innerText.includes("Storage usage is unavailable.")');
+    assert.equal(await evaluate('!!document.querySelector("main progress")'), false);
+    await button('Refresh usage');
+    await wait('document.querySelector("main progress")?.value === 50');
+    assert.equal(quotaRequests, 4);
+    await writeFile(
+        join(temp, 'storage-desktop.png'),
+        Buffer.from((await cdp('Page.captureScreenshot', { format: 'png' })).data, 'base64'),
+    );
+    await button('فارسی');
+    await wait(
+        'document.querySelector("main").dir==="rtl" && document.body.innerText.includes("سهمیه فضای ذخیره‌سازی حساب")',
+    );
+    await cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
+    await wait('innerWidth===390');
+    assert.equal(
+        await evaluate(
+            'document.querySelector("[data-shell-content]").scrollWidth <= document.querySelector("[data-shell-content]").clientWidth',
+        ),
+        true,
+    );
+    await writeFile(
+        join(temp, 'storage-rtl-mobile.png'),
+        Buffer.from((await cdp('Page.captureScreenshot', { format: 'png' })).data, 'base64'),
+    );
+    await button('English');
+    await cdp('Emulation.clearDeviceMetricsOverride');
+    await wait('innerWidth > 1024');
+    await button('Advanced settings');
+    await wait(
+        'document.body.innerText.includes("Offline storage on this device") && document.body.innerText.includes("64.0 MiB")',
+    );
+    assert.equal(await evaluate('document.querySelector("main details").open'), false);
+    await evaluate('document.querySelector("main details summary").click()');
+    await wait('document.body.innerText.includes("Origin-wide estimate")');
+    await evaluate(
+        '(()=>{const e=Array.from(document.querySelectorAll("main select")).find(s=>s.querySelector("option[value=dark]"));e.value="dark";e.dispatchEvent(new Event("change",{bubbles:true}));})()',
+    );
+    await wait('document.documentElement.classList.contains("dark")');
+    assert.equal(await evaluate('document.querySelector("header select").value'), 'dark');
+    await evaluate(
+        '(()=>{const e=Array.from(document.querySelectorAll("main select")).find(s=>s.querySelector("option[value=system]"));e.value="system";e.dispatchEvent(new Event("change",{bubbles:true}));})()',
+    );
+    assert.equal(await evaluate('document.querySelector("header select").value'), 'system');
+    await writeFile(
+        join(temp, 'advanced-settings-desktop.png'),
+        Buffer.from((await cdp('Page.captureScreenshot', { format: 'png' })).data, 'base64'),
+    );
+    console.log(
+        'PASS: real quota contract display, exact aggregate bytes, malformed/error recovery, RTL mobile, offline capability/limits and shared theme preferences.',
+    );
+    await button('Storage connections');
+    await wait('document.body.innerText.includes("Personal account")');
+    assert.equal(await evaluate('document.querySelector("main details").open'), false);
+    await evaluate('document.querySelector("main details summary").click()');
+    await wait('document.querySelector("main details").open && document.body.innerText.includes("12345")');
+    await button('فارسی');
+    await wait(
+        'document.querySelector("main").dir === "rtl" && document.body.innerText.includes("اتصال‌های ذخیره‌سازی")',
+    );
+    await cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
+    await wait('innerWidth === 390');
+    assert.equal(
+        await evaluate(
+            'document.documentElement.scrollWidth <= innerWidth && document.querySelector("[data-shell-content]").scrollWidth <= document.querySelector("[data-shell-content]").clientWidth',
+        ),
+        true,
+    );
+    const settingsScreenshot = join(temp, 'account-settings-rtl-mobile.png');
+    await writeFile(
+        settingsScreenshot,
+        Buffer.from((await cdp('Page.captureScreenshot', { format: 'png' })).data, 'base64'),
+    );
+    await button('English');
+    await cdp('Emulation.clearDeviceMetricsOverride');
+    await wait('innerWidth > 1024');
+    console.log(
+        'PASS: account profile, isolated security forms, session inventory, on-demand connection details and Persian mobile settings.',
+    );
+    console.log('Synthetic settings screenshot: ' + settingsScreenshot);
+    await evaluate('document.querySelector(\'aside a[href="/files"]\').click()');
+    await wait(row('file:9007199254740993') + '!==null');
+    assert.equal(await evaluate('window.shellTransfer === document.querySelector("[data-transfer-slot] aside")'), true);
+    assert.equal(
+        await evaluate(
+            'Array.from(document.querySelectorAll("aside nav a")).every(a=>!a.href.includes("/music")&&!a.href.includes("/gallery"))',
+        ),
+        true,
+    );
+    await evaluate(
+        '(()=>{const e=document.querySelector("header select");e.value="dark";e.dispatchEvent(new Event("change",{bubbles:true}));})()',
+    );
+    await wait('document.documentElement.classList.contains("dark")');
+    await cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] });
+    assert.equal(await evaluate('document.documentElement.classList.contains("dark")'), true);
+    await evaluate(
+        '(()=>{const e=document.querySelector("header select");e.value="light";e.dispatchEvent(new Event("change",{bubbles:true}));})()',
+    );
+    await wait('!document.documentElement.classList.contains("dark")');
+    await evaluate(
+        '(()=>{const e=document.querySelector("header select");e.value="system";e.dispatchEvent(new Event("change",{bubbles:true}));})()',
+    );
+    assert.equal(await evaluate('localStorage.getItem("roxifile.theme")'), 'system');
+    const desktopShell = await cdp('Page.captureScreenshot', { format: 'png' });
+    await writeFile(join(temp, 'shell-desktop.png'), Buffer.from(desktopShell.data, 'base64'));
+    console.log(
+        'PASS: shared shell and transfer DOM persist across Files, Search and Account; active-only workspace, explicit themes and system preference.',
+    );
     await cdp('Emulation.setEmulatedMedia', {
         features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }],
     });
@@ -713,6 +1206,7 @@ try {
         },
     });
     await clickRow('file:7');
+    await wait('Array.from(document.querySelectorAll("button")).some(b=>b.textContent.trim()==="Copy"&&!b.disabled)');
     await button('Copy');
     await wait(
         '!!document.querySelector("dialog input") && document.querySelector("dialog").innerText.includes("Archive")',
@@ -731,6 +1225,11 @@ try {
             '.dispatchEvent(new MouseEvent("contextmenu",{bubbles:true,cancelable:true,clientX:200,clientY:280}))',
     );
     await wait('!!document.querySelector(' + JSON.stringify('[aria-label="Entry actions"]') + ')');
+    await wait(
+        'Array.from(document.querySelectorAll(' +
+            JSON.stringify('[aria-label="Entry actions"] button') +
+            ')).some(b=>b.textContent.trim()==="Move"&&!b.disabled)',
+    );
     await button('Move', 'document.querySelector(' + JSON.stringify('[aria-label="Entry actions"]') + ')');
     await wait(
         '!!document.querySelector("dialog[open]") && document.querySelector("dialog").innerText.includes("Archive")',
@@ -1009,7 +1508,7 @@ try {
     }
     await button('☆', row('file:7'));
     await wait(row('file:7') + '.querySelector(\'button[aria-label="Remove favorite"]\')!==null');
-    await button('Favorites');
+    await evaluate('document.querySelector("aside a[href=\\"/files?collection=favorites\\"]").click()');
     await wait(
         'location.search.includes("collection=favorites") && ' +
             row('file:7') +
@@ -1019,7 +1518,7 @@ try {
     );
     await button('★', row('file:7'));
     await wait(row('file:7') + '===null');
-    await button('Recent additions');
+    await evaluate('document.querySelector("aside a[href=\\"/files?collection=recent\\"]").click()');
     await wait('location.search.includes("collection=recent") && ' + row('file:13') + '!==null');
     await clickRow('file:7');
     await clickRow('file:13', { ctrlKey: true });
@@ -1083,7 +1582,7 @@ try {
     files.push(file('5002', 'Nested deleted file.txt', '7', true));
     files.push(file('5003', 'Hidden deleted file.txt', '5001', true));
     for (let i = 0; i < 50; i++) files.push(file(String(5100 + i), 'Trash page ' + i + '.txt', '8', true));
-    await button('Trash');
+    await evaluate('document.querySelector("aside a[href=\\"/files?trash=1&trash_scope=all\\"]").click()');
     await wait('location.search.includes("trash_scope=all") && ' + row('directory:5001') + '!==null');
     assert.equal(await evaluate(row('file:5003') + '===null'), true);
     await button('More files');
@@ -1133,6 +1632,43 @@ try {
         true,
         'mobile content overflows viewport',
     );
+    assert.equal(
+        await evaluate(
+            'document.querySelector("table").parentElement.scrollWidth <= document.querySelector("table").parentElement.clientWidth',
+        ),
+        true,
+    );
+    assert.equal(await evaluate('document.documentElement.dir === "rtl"'), true);
+    await evaluate('document.querySelector("header button[aria-haspopup=dialog]").click()');
+    await wait('!!document.querySelector("dialog[open]")');
+    assert.equal(
+        await evaluate('document.querySelector("dialog[open]").getBoundingClientRect().right === innerWidth'),
+        true,
+    );
+    await evaluate('document.querySelector("dialog[open] button").click()');
+    await wait('!document.querySelector("dialog")');
+    assert.equal(
+        await evaluate('document.activeElement === document.querySelector("header button[aria-haspopup=dialog]")'),
+        true,
+    );
+    assert.equal(
+        await evaluate(
+            'document.querySelector("[data-shell-content]").getBoundingClientRect().bottom <= document.querySelector("[data-transfer-slot]").getBoundingClientRect().top',
+        ),
+        true,
+    );
+    await evaluate('document.querySelector("[data-transfer-slot] aside > button").click()');
+    await wait(
+        'document.querySelector("[data-transfer-slot] aside > button").getAttribute("aria-expanded") === "true"',
+    );
+    assert.equal(
+        await evaluate(
+            'document.querySelector("[data-shell-content]").getBoundingClientRect().bottom <= document.querySelector("[data-transfer-slot]").getBoundingClientRect().top',
+        ),
+        true,
+    );
+    await evaluate('document.querySelector("[data-transfer-slot] aside > button").click()');
+    console.log('PASS: mobile RTL drawer, focus restoration and non-overlapping collapsed/expanded transfer slot.');
     assert.deepEqual(runtimeErrors, []);
     const image = await cdp('Page.captureScreenshot', { format: 'png' });
     const screenshot = join(temp, 'file-manager-rtl-mobile.png');
@@ -1141,6 +1677,67 @@ try {
         'PASS: production Chromium interaction, selection, mixed and named copy, context menu, folder picker, conflict recovery, drag/drop, navigation, rename, saved browser download bytes and filename, restore, purge confirmation, deletion status, file properties, revision-fenced metadata, inert text, decoded PNG/WAV/MP4, rendered PDF navigation/zoom, inert DOCX/ODT, malformed documents, favorites/recent additions, bulk metadata, matching content, version history/restore, OPFS pin/export/unpin, global trash pagination, nested location and restore, and mobile RTL.',
     );
     console.log('Synthetic fixture screenshot: ' + screenshot);
+    await cdp('Page.navigate', { url: base + '/login' });
+    await wait('!!document.querySelector("#auth-email") && !!document.querySelector("button[type=submit]")');
+    assert.equal(await evaluate('document.querySelector("label[for=auth-email]").control.id'), 'auth-email');
+    assert.equal(await evaluate('document.querySelector("#auth-password").type'), 'password');
+    assert.equal(
+        await evaluate('Array.from(document.links).some(a=>a.getAttribute("href")==="/auth/google/redirect")'),
+        true,
+    );
+    await cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] });
+    await wait('document.documentElement.classList.contains("dark")');
+    await cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] });
+    await wait('!document.documentElement.classList.contains("dark")');
+    await input('#auth-email', 'fixture@example.test');
+    await evaluate('document.querySelector("#auth-remember").click()');
+    assert.equal(await evaluate('new FormData(document.querySelector("form")).get("email")'), 'fixture@example.test');
+    assert.equal(await evaluate('new FormData(document.querySelector("form")).get("remember")'), 'true');
+    assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true);
+    assert.deepEqual(runtimeErrors, []);
+    const authImage = await cdp('Page.captureScreenshot', { format: 'png' });
+    const authScreenshot = join(temp, 'auth-starter-kit-mobile.png');
+    await writeFile(authScreenshot, Buffer.from(authImage.data, 'base64'));
+    console.log(
+        'PASS: UI SDK login field/label/button, Google link, system theme switching, form field serialization and mobile containment.',
+    );
+    console.log('Synthetic auth screenshot: ' + authScreenshot);
+    await wait('document.querySelector("main").dir === "rtl" && document.querySelector("h1").textContent === "ورود"');
+    for (const [path, expected, fields] of [
+        ['/register', 'ایجاد حساب', ['name', 'email', 'password', 'password_confirmation']],
+        ['/forgot-password', 'بازیابی حساب', ['email']],
+        ['/reset-password/fixture-token', 'بازنشانی رمز عبور', ['email', 'token', 'password', 'password_confirmation']],
+        ['/verify-email', 'تأیید ایمیل', []],
+        ['/reset-password/expired', 'پیوند بازنشانی منقضی شده', null],
+    ]) {
+        await cdp('Page.navigate', { url: base + path });
+        await wait('document.querySelector("h1")?.textContent === ' + JSON.stringify(expected));
+        assert.equal(
+            await evaluate(
+                'document.querySelector("main").dir === "rtl" && document.documentElement.scrollWidth <= innerWidth',
+            ),
+            true,
+        );
+        if (fields === null) {
+            assert.equal(await evaluate('!document.querySelector("form")'), true);
+        } else {
+            assert.deepEqual(await evaluate('Array.from(new FormData(document.querySelector("form")).keys())'), fields);
+        }
+        if (path === '/reset-password/fixture-token') {
+            assert.equal(
+                await evaluate(
+                    'document.querySelector("#auth-email").readOnly && new FormData(document.querySelector("form")).get("token") === "fixture-token"',
+                ),
+                true,
+            );
+        }
+    }
+    assert.deepEqual(runtimeErrors, []);
+    console.log(
+        'PASS: all six auth modes, Persian RTL, recovery and verification form contracts, expired-link fallback.',
+    );
+    await runProductionUXAudit({ cdp, evaluate, wait, base, temp, sleep });
+    assert.deepEqual(runtimeErrors, []);
 } finally {
     ws?.close();
     child.kill();

@@ -1,5 +1,5 @@
 //! Local operator commands; secret inputs never appear in CLI arguments.
-use crate::support::telegram::{
+use crate::domains::telegram::{
     registry::{self, ConnectionKind, SessionError},
     runtime::{AuthOutcome, Runtime},
 };
@@ -241,7 +241,7 @@ pub async fn forward(
     spool_config: laravel::config::Section<crate::config::SpoolStorage>,
     console: &mut Console,
 ) -> laravel::Result<()> {
-    use crate::support::telegram::{proxy::ProxyFile, proxy_registry, registry::SessionState};
+    use crate::domains::telegram::{proxy::ProxyFile, proxy_registry, registry::SessionState};
     use std::num::NonZeroU32;
     if confirmation_required(assume_yes) {
         require_terminal()?;
@@ -327,9 +327,9 @@ struct ForwardRun<'a> {
     api_id: i32,
     direct: bool,
     assigned_proxy: bool,
-    active_route: Option<crate::support::telegram::proxy::ProxyRoute>,
+    active_route: Option<crate::domains::telegram::proxy::ProxyRoute>,
     proxy: Option<String>,
-    control: Option<&'a crate::support::telegram::proxy::ProxyFile>,
+    control: Option<&'a crate::domains::telegram::proxy::ProxyFile>,
     width: std::num::NonZeroU32,
     adaptive: bool,
     once: bool,
@@ -347,7 +347,7 @@ async fn run_forward_session(
     shutdown: &laravel::console::Shutdown,
     mut log: impl FnMut(String),
 ) -> laravel::Result<()> {
-    use crate::support::telegram::{provider, proxy::ProxyFile, proxy_registry};
+    use crate::domains::telegram::{provider, proxy::ProxyFile, proxy_registry};
     use crate::support::transfers::{
         durable::{
             pipeline::{TickOutcome, adaptive::AdaptiveWindow},
@@ -380,7 +380,7 @@ async fn run_forward_session(
     if stopping() {
         return Ok(());
     }
-    crate::support::telegram::flood::ensure_ready(user_id, session_id).await?;
+    crate::domains::telegram::flood::ensure_ready(user_id, session_id).await?;
     let mut runtime = Runtime::start(user_id, session_id, api_id, proxy, direct).await?;
     let result = async {
         if !matches!(runtime.restore().await?, AuthOutcome::Authorized(_)) {
@@ -404,7 +404,7 @@ async fn run_forward_session(
             }
             // A wait can be recorded after discovery or during a drained
             // batch. Yield the sender/slot instead of idling or reconnecting.
-            crate::support::telegram::flood::ensure_ready(user_id, session_id).await?;
+            crate::domains::telegram::flood::ensure_ready(user_id, session_id).await?;
             let desired = if assigned_proxy {
                 Some(proxy_registry::assigned(user_id, session_id).await?.route)
             } else {
@@ -464,7 +464,7 @@ async fn run_forward_session(
                         if matches!(outcome, CacheTick::RetryWaiting | CacheTick::Failed) {
                             // Persisted flood is account-wide. An ordinary
                             // cache failure only delays this object.
-                            crate::support::telegram::flood::ensure_ready(user_id, session_id).await?;
+                            crate::domains::telegram::flood::ensure_ready(user_id, session_id).await?;
                             if once || slice.is_none() {
                                 break;
                             }
@@ -505,14 +505,14 @@ async fn run_forward_session(
                         ) {
                             let session = registry::info(user_id, session_id).await?;
                             if session.invalid_session {
-                                return Err(crate::support::telegram::rpc::InvalidSession.into());
+                                return Err(crate::domains::telegram::rpc::InvalidSession.into());
                             }
                             if session.authentication_required {
-                                return Err(crate::support::telegram::rpc::AuthenticationRequired.into());
+                                return Err(crate::domains::telegram::rpc::AuthenticationRequired.into());
                             }
-                            crate::support::telegram::rpc::ensure_dc_route(user_id, session_id).await?;
+                            crate::domains::telegram::rpc::ensure_dc_route(user_id, session_id).await?;
                         }
-                        crate::support::telegram::flood::ensure_ready(user_id, session_id).await?;
+                        crate::domains::telegram::flood::ensure_ready(user_id, session_id).await?;
                         // Never issue more RPCs from an uncertain or rate-limited runtime.
                         if matches!(
                             report.outcome,
@@ -534,7 +534,7 @@ async fn run_forward_session(
                         true
                     }
                 };
-                crate::support::telegram::flood::ensure_ready(user_id, session_id).await?;
+                crate::domains::telegram::flood::ensure_ready(user_id, session_id).await?;
                 if once {
                     break;
                 }
@@ -589,12 +589,12 @@ mod forward_mode_tests {
     #[test]
     fn flood_wait_releases_supervisor_slot_without_extra_error_cooldown() {
         use super::supervisor_cooldown;
-        use crate::support::telegram::publication::RemoteReadError;
+        use crate::domains::telegram::publication::RemoteReadError;
         assert_eq!(supervisor_cooldown(&Ok(())), 1);
         assert_eq!(supervisor_cooldown(&Err(RemoteReadError::RateLimited(120).into())), 0);
         assert_eq!(supervisor_cooldown(&Err(SessionError::Remote.into())), 30);
         assert_eq!(
-            supervisor_cooldown(&Err(crate::support::telegram::rpc::ProviderEvidenceUnstored.into())),
+            supervisor_cooldown(&Err(crate::domains::telegram::rpc::ProviderEvidenceUnstored.into())),
             30
         );
     }
@@ -1359,7 +1359,7 @@ fn supervisor_cooldown(result: &laravel::Result<()>) -> u64 {
         Ok(()) => 1,
         Err(error)
             if error
-                .downcast_ref::<crate::support::telegram::publication::RemoteReadError>()
+                .downcast_ref::<crate::domains::telegram::publication::RemoteReadError>()
                 .is_some() =>
         {
             0
@@ -1391,7 +1391,7 @@ pub async fn supervise(
     spool_config: laravel::config::Section<crate::config::SpoolStorage>,
     console: &mut Console,
 ) -> laravel::Result<()> {
-    use crate::support::telegram::{orchestration, proxy_registry};
+    use crate::domains::telegram::{orchestration, proxy_registry};
     use futures_util::{StreamExt, stream::FuturesUnordered};
     use std::{
         collections::{HashMap, HashSet},

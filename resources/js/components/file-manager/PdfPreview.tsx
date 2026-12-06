@@ -1,7 +1,10 @@
+import { buttonVariants } from '@/components/ui/button';
 import { useEffect, useRef, useState } from 'react';
 import { AnnotationMode, getDocument, PDFWorker, type PDFDocumentProxy, type RenderTask } from 'pdfjs-dist';
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
-import { button, type Locale } from '../../lib/catalog-ui';
+import { type Locale } from '../../lib/catalog-ui';
+
+const button = buttonVariants({ variant: 'outline', size: 'sm' });
 
 const MAX_BYTES = 32 * 1024 * 1024;
 const MAX_PIXELS = 4_000_000;
@@ -203,7 +206,7 @@ export default function PdfPreview({ url, size, locale }: { url: string; size: s
                 </div>
             )}
             <div className="max-h-[55vh] overflow-auto" hidden={failed || loading}>
-                <canvas ref={canvas} aria-label={t('PDF page', 'صفحه PDF')} className="mx-auto bg-white" />
+                <canvas ref={canvas} aria-label={t('PDF page', 'صفحه PDF')} className="mx-auto bg-card" />
             </div>
         </section>
     );

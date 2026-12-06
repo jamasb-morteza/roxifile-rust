@@ -37,7 +37,7 @@ pub fn configure() -> ApplicationBuilder {
         })
         .with_errors(|errors, _| {
             errors.dont_flash(["token", "code", "state"]);
-            errors.respond(crate::http::handlers::account::preserve_protocol_unauthorized);
+            errors.respond(crate::domains::identity::http::handlers::account::preserve_protocol_unauthorized);
         })
         .with_middleware(|middleware, _| {
             middleware.web(|web| {

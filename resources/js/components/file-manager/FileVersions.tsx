@@ -1,5 +1,8 @@
+import { buttonVariants } from '@/components/ui/button';
 import { useEffect, useRef, useState } from 'react';
-import { button, errorLabel, json, mutate, type FileEntry, type Locale } from '../../lib/catalog-ui';
+import { errorLabel, json, mutate, type FileEntry, type Locale } from '../../lib/catalog-ui';
+
+const button = buttonVariants({ variant: 'outline', size: 'sm' });
 type Version = {
     number: number;
     original_name: string;
@@ -74,7 +77,7 @@ export default function FileVersions({
     return (
         <div className="space-y-3">
             {error && (
-                <p role="alert" className="text-sm text-red-600">
+                <p role="alert" className="text-sm text-danger-text">
                     {error}
                 </p>
             )}
@@ -86,10 +89,7 @@ export default function FileVersions({
                     </p>
                     <div className="max-h-[45vh] space-y-2 overflow-auto">
                         {data.versions.map((v) => (
-                            <div
-                                key={v.number}
-                                className="rounded-md border border-zinc-300 p-2 text-sm dark:border-zinc-700"
-                            >
+                            <div key={v.number} className="rounded-md border border-border p-2 text-sm ">
                                 <div className="flex flex-wrap items-center justify-between gap-2">
                                     <strong>
                                         {t('Version', 'نسخه')} {v.number}
@@ -121,7 +121,7 @@ export default function FileVersions({
                         ))}
                     </div>
                     {!data.trashed && (
-                        <section className="space-y-2 border-t border-zinc-300 pt-3 dark:border-zinc-700">
+                        <section className="space-y-2 border-t border-border pt-3 ">
                             <label className="block text-sm">
                                 {t('New version from another verified file', 'نسخه جدید از فایل تأییدشده دیگر')}
                                 <select
@@ -140,7 +140,7 @@ export default function FileVersions({
                                     ))}
                                 </select>
                             </label>
-                            <p className="text-xs text-zinc-500">
+                            <p className="text-xs text-muted-foreground">
                                 {t(
                                     'Upload a replacement first, then select it here. Only files in the loaded view are offered. No new Telegram upload is performed.',
                                     'ابتدا فایل جایگزین را آپلود کنید، سپس اینجا انتخاب کنید. فقط فایل‌های نمای بارگذاری‌شده نمایش داده می‌شوند. آپلود مجدد تلگرام انجام نمی‌شود.',

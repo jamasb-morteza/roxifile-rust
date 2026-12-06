@@ -1,0 +1,322 @@
+use super::super::super::actions::security::{ChangePassword, ConfirmPassword};
+use super::super::super::actions::{account as account_actions, auth as auth_actions, security as security_actions};
+use super::super::super::dto::{
+    account::{GetAccountDetailsDto, UpdateProfileDto},
+    auth::{LoginDto, RegisterUserDto, ResetPasswordDto, SendPasswordResetLinkDto},
+};
+use crate::http::middleware::recent_password;
+use crate::models::User;
+use laravel::auth::{Auth, Authenticate, EmailVerification, Passwords, RedirectIfAuthenticated};
+use laravel::hash::Password;
+use laravel::http::middleware::{LimitBody, Throttle};
+use laravel::inertia::{self, Inertia, Page, props};
+use laravel::prelude::*;
+use laravel::validation::ValidRequest;
+
+pub fn routes(route: &mut Router) {
+    route.middleware(RedirectIfAuthenticated).group(|route| {
+        route.get("/login", login_page);
+        route
+            .get("/auth/google/redirect", super::google::redirect)
+            .middleware(Throttle::per_minute(5).bucket("google-start"));
+        route
+            .get("/auth/google/callback", super::google::callback)
+            .middleware(Throttle::per_minute(5).bucket("google-callback"));
+        route
+            .post("/login", login)
+            .middleware(Throttle::per_minute(5).bucket("account-login"))
+            .middleware(LimitBody::bytes(8192));
+        route.get("/register", register_page);
+        route
+            .post("/register", register)
+            .middleware(Throttle::per_minute(5).bucket("account-register"))
+            .middleware(LimitBody::bytes(8192));
+        route.get("/forgot-password", forgot_page);
+        route
+            .post("/forgot-password", forgot)
+            .middleware(Throttle::per_minute(5).bucket("account-forgot"))
+            .middleware(LimitBody::bytes(8192));
+        route.get("/reset-password/{token}", reset_page);
+        route
+            .post("/reset-password", reset)
+            .middleware(Throttle::per_minute(5).bucket("account-reset"))
+            .middleware(LimitBody::bytes(8192));
+    });
+    route.middleware(Authenticate).group(|route| {
+        route.post("/logout", logout);
+        route.get("/verify-email", verification_page);
+        route
+            .post("/verify-email", resend)
+            .middleware(Throttle::per_minute(6).bucket("account-resend"));
+        route
+            .get("/verify-email/{id}/{hash}", verify)
+            .middleware(Throttle::per_minute(6).bucket("account-verify"));
+        route.get("/account", account_page);
+        route
+            .post("/account/confirm-password", confirm_password)
+            .middleware(Throttle::per_minute(5).bucket("account-confirm"))
+            .middleware(LimitBody::bytes(8192));
+        route
+            .get("/account/confirmation", confirmation_status)
+            .middleware(recent_password::require_recent_password);
+        route
+            .patch("/account/profile", profile)
+            .middleware(LimitBody::bytes(8192));
+        route
+            .put("/account/password", password)
+            .middleware(Throttle::per_minute(5).bucket("account-password"))
+            .middleware(LimitBody::bytes(8192));
+        route
+            .post("/account/revoke-other-sessions", revoke)
+            .middleware(Throttle::per_minute(5).bucket("account-revoke"))
+            .middleware(LimitBody::bytes(8192));
+    });
+}
+
+#[laravel::input]
+#[validate(anyone)]
+pub struct Login {
+    #[transform(lowercase)]
+    #[validate(required, email, max_length(255))]
+    email: String,
+    #[validate(required)]
+    password: Password,
+    #[serde(default)]
+    remember: bool,
+}
+
+#[laravel::input]
+#[validate(anyone)]
+pub struct Registration {
+    #[validate(required, max_length(255))]
+    name: String,
+    #[transform(lowercase)]
+    #[validate(required, email, max_length(255), unique(User::email))]
+    email: String,
+    #[validate(required, password, confirmed)]
+    password: Password,
+}
+
+#[laravel::input]
+#[validate(anyone)]
+pub struct Recovery {
+    #[transform(lowercase)]
+    #[validate(required, email, max_length(255))]
+    email: String,
+}
+
+#[laravel::input]
+#[validate(anyone)]
+pub struct Reset {
+    #[validate(required, max_length(255))]
+    token: String,
+    #[transform(lowercase)]
+    #[validate(required, email, max_length(255))]
+    email: String,
+    #[validate(required, password, confirmed)]
+    password: Password,
+}
+
+#[laravel::query]
+pub struct ResetLink {
+    #[default]
+    email: String,
+}
+
+#[laravel::input]
+#[validate(authenticated)]
+pub struct Profile {
+    #[validate(required, max_length(255))]
+    name: String,
+}
+
+#[laravel::auth::page(login)]
+pub async fn login_page() -> Page {
+    inertia::render(
+        "Auth/AccountForm",
+        props! { "mode" => "login", "google" => super::google::configured() },
+    )
+}
+
+pub async fn login(auth: Auth<User>, Valid(form): Valid<Login>) -> laravel::Result<Redirect> {
+    auth_actions::login(
+        auth,
+        LoginDto {
+            email: form.email,
+            password: form.password,
+            remember: form.remember,
+        },
+    )
+    .await?;
+    Ok(Redirect::to("/files"))
+}
+
+pub async fn register_page() -> Page {
+    inertia::render(
+        "Auth/AccountForm",
+        props! { "mode" => "register", "google" => super::google::configured() },
+    )
+}
+
+pub async fn register(
+    auth: Auth<User>,
+    verification: EmailVerification<User>,
+    Valid(form): Valid<Registration>,
+) -> laravel::Result<Redirect> {
+    auth_actions::register_user(
+        auth,
+        verification,
+        RegisterUserDto {
+            name: form.name,
+            email: form.email,
+            password: form.password,
+        },
+    )
+    .await?;
+    Ok(Redirect::to("/verify-email"))
+}
+
+pub async fn logout(auth: Auth<User>, inertia: Inertia) -> laravel::Result<Redirect> {
+    auth_actions::logout(auth).await?;
+    inertia.clear_history();
+    Ok(Redirect::to("/login"))
+}
+
+pub async fn forgot_page() -> Page {
+    inertia::render("Auth/AccountForm", props! { "mode" => "forgot" })
+}
+
+pub async fn forgot(passwords: Passwords<User>, Valid(form): Valid<Recovery>) -> laravel::Result<Redirect> {
+    auth_actions::send_password_reset_link(passwords, SendPasswordResetLinkDto { email: form.email }).await?;
+    Ok(Redirect::back().with("status", "If that email has an account, a reset link has been sent."))
+}
+
+#[laravel::auth::page(reset_password)]
+pub async fn reset_page(
+    passwords: Passwords<User>,
+    Params(token): Params<String>,
+    Query(link): Query<ResetLink>,
+) -> laravel::Result<Response> {
+    if passwords.validate(&link.email, &token).await?.is_none() {
+        return Ok(inertia::render("Auth/AccountForm", props! { "mode" => "expired" })
+            .into_response()
+            .with_header("cache-control", "no-store")
+            .with_header("referrer-policy", "no-referrer"));
+    }
+    Ok(inertia::render(
+        "Auth/AccountForm",
+        props! { "mode" => "reset", "token" => token, "email" => link.email },
+    )
+    .into_response()
+    .with_header("cache-control", "no-store")
+    .with_header("referrer-policy", "no-referrer"))
+}
+
+pub async fn reset(passwords: Passwords<User>, Valid(form): Valid<Reset>) -> laravel::Result<Redirect> {
+    auth_actions::reset_password(
+        passwords,
+        ResetPasswordDto {
+            email: form.email,
+            token: form.token,
+            password: form.password,
+        },
+    )
+    .await?;
+    Ok(Redirect::to("/login").with("status", "Your password has been reset."))
+}
+
+#[laravel::auth::page(verification_notice)]
+pub async fn verification_page(user: Authenticated<User>) -> Page {
+    inertia::render(
+        "Auth/AccountForm",
+        props! { "mode" => "verify", "email" => &user.email },
+    )
+}
+
+pub async fn resend(user: Authenticated<User>, verification: EmailVerification<User>) -> laravel::Result<Redirect> {
+    auth_actions::send_email_verification(verification, &user).await?;
+    Ok(Redirect::back().with("status", "Verification link requested."))
+}
+
+#[laravel::auth::page(verify_email)]
+pub async fn verify(verification: EmailVerification<User>) -> laravel::Result<Redirect> {
+    auth_actions::verify_email(verification).await?;
+    Ok(Redirect::to("/files"))
+}
+
+pub async fn account_page(user: Authenticated<User>, session: Session) -> laravel::Result<Page> {
+    let details = account_actions::get_account_details(GetAccountDetailsDto {
+        actor: &user,
+        current_session_id: session.id(),
+    })
+    .await?;
+    Ok(inertia::render(
+        "Auth/AccountSettings",
+        props! {
+            "name" => &user.name,
+            "email" => &user.email,
+            "verified" => user.email_verified_at.is_some(),
+            "session_inventory_supported" => details.session_inventory_supported,
+            "sessions" => details.sessions,
+            "telegram_connections" => details.telegram_connections,
+        },
+    ))
+}
+
+pub async fn profile(
+    Authenticated(mut user): Authenticated<User>,
+    Valid(form): Valid<Profile>,
+) -> laravel::Result<Redirect> {
+    account_actions::update_profile(UpdateProfileDto {
+        actor: &mut user,
+        name: form.name,
+    })
+    .await?;
+    Ok(Redirect::back().with("status", "Profile updated."))
+}
+
+pub async fn password(auth: Auth<User>, form: ValidRequest<ChangePassword>) -> laravel::Result<Redirect> {
+    security_actions::change_password(auth, form).await?;
+    Ok(Redirect::back().with("status", "Password updated."))
+}
+
+pub async fn revoke(auth: Auth<User>, form: ValidRequest<ConfirmPassword>) -> laravel::Result<Redirect> {
+    security_actions::revoke_other_sessions(auth, form).await?;
+    Ok(Redirect::back().with("status", "Other sessions revoked."))
+}
+
+pub async fn confirm_password(form: ValidRequest<ConfirmPassword>) -> laravel::Result<Redirect> {
+    security_actions::confirm_password(form).await?;
+    Ok(Redirect::back().with("status", "Password confirmed for five minutes."))
+}
+
+pub async fn confirmation_status() -> Response {
+    (laravel::http::StatusCode::NO_CONTENT, "").into_response()
+}
+
+pub fn preserve_protocol_unauthorized(response: Response, error: &laravel::Error, request: &Request) -> Response {
+    use laravel::http::StatusCode;
+    if error.status() != StatusCode::UNAUTHORIZED || !response.status().is_redirection() {
+        return response;
+    }
+    let tus = request.path() == "/tus" || request.path().starts_with("/tus/");
+    let browser = request.header("x-inertia").is_some()
+        || request
+            .acceptable_types()
+            .iter()
+            .any(|kind| kind == "text/html" || kind == "application/xhtml+xml");
+    if tus || !browser {
+        if request.expects_json() {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(serde_json::json!({"message":"Unauthenticated."})),
+            )
+                .into_response()
+                .with_header("cache-control", "no-store");
+        }
+        return (StatusCode::UNAUTHORIZED, "Unauthenticated.")
+            .into_response()
+            .with_header("cache-control", "no-store");
+    }
+    response
+}

@@ -1,0 +1,30 @@
+import { Folder, type LucideIcon } from 'lucide-react';
+
+export type WorkspaceId = 'files' | 'music' | 'gallery';
+
+export type Workspace = {
+    id: WorkspaceId;
+    label: readonly [english: string, persian: string];
+    href: string;
+    icon: LucideIcon;
+    owns: (component: string) => boolean;
+};
+
+// Register new workspaces only when their authenticated routes and capabilities exist.
+export const workspaces: readonly Workspace[] = [
+    {
+        id: 'files',
+        label: ['Files', 'فایل‌ها'],
+        href: '/files',
+        icon: Folder,
+        owns: (component) => component.startsWith('Files/') || component.startsWith('Search/'),
+    },
+];
+
+export function workspaceFor(component: string) {
+    return workspaces.find((workspace) => workspace.owns(component));
+}
+
+export function usesAppShell(component: string) {
+    return !!workspaceFor(component) || component === 'Auth/AccountSettings';
+}

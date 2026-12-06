@@ -1,0 +1,59 @@
+use super::super::dto::account::{
+    AccountDetails, GetAccountDetailsDto, TelegramConnectionSummary, UpdateProfileDto, WebSession,
+};
+use laravel::config::session::Driver as SessionDriver;
+use laravel::db;
+use laravel::model::update;
+
+pub(crate) async fn get_account_details(dto: GetAccountDetailsDto<'_>) -> laravel::Result<AccountDetails> {
+    let config = laravel::config();
+    let owner = i64::try_from(dto.actor.id)?;
+    let inventory_supported = config.session.driver == SessionDriver::Database
+        && config.session.table == "sessions"
+        && config.session.connection.is_none();
+    let sessions = if inventory_supported {
+        let current_session = dto.current_session_id;
+        let lifetime_seconds = config.session.lifetime.as_secs() as f64;
+        db::query!("SELECT id,ip_address,left(user_agent,256) AS user_agent,floor(extract(epoch FROM last_activity))::bigint AS last_activity_unix FROM sessions WHERE user_id={owner} AND last_activity > clock_timestamp() - make_interval(secs=>{lifetime_seconds}) ORDER BY last_activity DESC,id DESC LIMIT 25")
+            .select()
+            .await?
+            .into_iter()
+            .map(|row| {
+                Ok::<_, laravel::Error>(WebSession {
+                    current: row.try_get::<String>("id")? == current_session,
+                    ip_address: row.try_get("ip_address")?,
+                    user_agent: row.try_get("user_agent")?,
+                    last_activity_unix: row.try_get::<i64>("last_activity_unix")?.to_string(),
+                })
+            })
+            .collect::<laravel::Result<Vec<_>>>()?
+    } else {
+        Vec::new()
+    };
+    let telegram_connections = db::query!("SELECT id,kind,CASE WHEN invalid_session_at IS NOT NULL AND state<>'invalidated' THEN 'invalid_session' ELSE state END AS state,telegram_account_id,verified_home_dc,owner_token IS NOT NULL AS in_use FROM telegram_sessions WHERE user_id={owner} ORDER BY id DESC LIMIT 50")
+        .select()
+        .await?
+        .into_iter()
+        .map(|row| {
+            Ok::<_, laravel::Error>(TelegramConnectionSummary {
+                id: row.try_get::<i64>("id")?.to_string(),
+                kind: row.try_get("kind")?,
+                state: row.try_get("state")?,
+                account_id: row.try_get::<Option<i64>>("telegram_account_id")?.map(|id| id.to_string()),
+                home_dc: row.try_get("verified_home_dc")?,
+                in_use: row.try_get("in_use")?,
+            })
+        })
+        .collect::<laravel::Result<Vec<_>>>()?;
+    Ok(AccountDetails {
+        session_inventory_supported: inventory_supported,
+        sessions,
+        telegram_connections,
+    })
+}
+
+pub(crate) async fn update_profile(dto: UpdateProfileDto<'_>) -> laravel::Result<()> {
+    let user = dto.actor;
+    update!(user { name: &dto.name }).await?;
+    Ok(())
+}

@@ -47,7 +47,7 @@ export default function DocumentPreview({
     if (text === null) return <p role="status">{t('Reading document…', 'در حال خواندن سند…')}</p>;
     return (
         <>
-            <p className="text-xs text-zinc-500">
+            <p className="text-xs text-muted-foreground">
                 {t(
                     'Text only — formatting, images, links and macros are not loaded. Sheets/slides use package part order; formulas are not calculated and repeated cells are not expanded.',
                     'فقط متن — قالب‌بندی، تصاویر، پیوندها و ماکروها بارگذاری نمی‌شوند. ترتیب بخش‌های بسته نمایش داده می‌شود؛ فرمول‌ها محاسبه و سلول‌های تکراری گسترش داده نمی‌شوند.',

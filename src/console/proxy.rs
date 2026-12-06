@@ -1,4 +1,4 @@
-use crate::support::telegram::{proxy::ProxyFile, proxy_probe, proxy_registry};
+use crate::domains::networking::{proxy::ProxyFile, proxy_probe, proxy_registry};
 use laravel::console::{Console, command};
 use std::path::Path;
 

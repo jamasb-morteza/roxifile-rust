@@ -1,12 +1,16 @@
 import '../css/app.css';
 import { createInertiaApp, router } from '@inertiajs/react';
-import TransferLayout from './components/transfers/TransferLayout';
+import AppShell from './layouts/AppShell';
+import { usesAppShell } from './layouts/workspaces';
+import { initializePreferences } from './lib/ui-preferences';
+
+initializePreferences();
 
 void createInertiaApp({
     serverHead: true,
-    layout: (name) => name.startsWith('Files/') || name.startsWith('Search/') || name === 'Auth/AccountSettings' ? TransferLayout : undefined,
+    layout: (name) => (usesAppShell(name) ? AppShell : undefined),
     progress: {
-        color: '#F53003',
+        color: '#71717a',
     },
 });
 

@@ -1,5 +1,8 @@
+import { buttonVariants } from '@/components/ui/button';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { button, empty, errorLabel, json, type Locale, type Page } from '../../lib/catalog-ui';
+import { empty, errorLabel, json, type Locale, type Page } from '../../lib/catalog-ui';
+
+const button = buttonVariants({ variant: 'outline', size: 'sm' });
 type Receipt = {
     object_id: string;
     size_bytes: string;
@@ -57,7 +60,7 @@ export default function DeletionRequests({ locale, revision }: { locale: Locale;
             reclaimed: t('Local storage reclaimed', 'فضای محلی آزاد شد'),
         })[state] ?? t('Unknown', 'نامشخص');
     return (
-        <section className="mt-4 rounded-lg border border-zinc-200 bg-white p-3 dark:border-zinc-800 dark:bg-zinc-900">
+        <section className="mt-4 rounded-lg border border-border bg-card p-3  ">
             <div className="flex flex-wrap items-center justify-between gap-2">
                 <button className={button} aria-expanded={open} onClick={() => setOpen((v) => !v)}>
                     {t('Deletion requests', 'درخواست‌های حذف')}
@@ -70,14 +73,14 @@ export default function DeletionRequests({ locale, revision }: { locale: Locale;
             </div>
             {open && (
                 <div className="mt-3 space-y-2">
-                    <p className="text-xs text-zinc-500">
+                    <p className="text-xs text-muted-foreground">
                         {t(
                             'All folders · Read-only provider deletion history. Message absence does not guarantee physical erasure.',
                             'همه پوشه‌ها؛ تاریخچه حذف فقط خواندنی است. نبودن پیام تضمین پاک‌سازی فیزیکی نیست.',
                         )}
                     </p>
                     {error && (
-                        <p role="alert" className="text-sm text-red-600 dark:text-red-400">
+                        <p role="alert" className="text-sm text-danger-text">
                             {error}
                         </p>
                     )}
@@ -87,16 +90,18 @@ export default function DeletionRequests({ locale, revision }: { locale: Locale;
                         </p>
                     )}
                     {!loading && !error && !page.data.length && (
-                        <p className="text-sm text-zinc-500">{t('No deletion requests', 'درخواستی وجود ندارد')}</p>
+                        <p className="text-sm text-muted-foreground">
+                            {t('No deletion requests', 'درخواستی وجود ندارد')}
+                        </p>
                     )}
                     {page.data.map((r) => (
                         <div
                             key={r.object_id}
-                            className="flex flex-wrap justify-between gap-2 border-t border-zinc-100 pt-2 text-sm dark:border-zinc-800"
+                            className="flex flex-wrap justify-between gap-2 border-t border-border pt-2 text-sm "
                         >
                             <span dir="ltr">#{r.object_id}</span>
                             <span>{status(r.state)}</span>
-                            <span dir="ltr" className="break-all text-xs tabular-nums text-zinc-500">
+                            <span dir="ltr" className="break-all text-xs tabular-nums text-muted-foreground">
                                 {r.size_bytes} B
                             </span>
                         </div>

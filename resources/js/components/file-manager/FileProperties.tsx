@@ -1,5 +1,8 @@
+import { buttonVariants } from '@/components/ui/button';
 import { useEffect, useRef, useState } from 'react';
-import { button, errorLabel, json, mutate, type Locale } from '../../lib/catalog-ui';
+import { errorLabel, json, mutate, type Locale } from '../../lib/catalog-ui';
+
+const button = buttonVariants({ variant: 'outline', size: 'sm' });
 type Properties = {
     id: string;
     name: string;
@@ -25,7 +28,7 @@ type Properties = {
 };
 type Entry = { key: string; value: string; localId: number; reserved?: boolean };
 const reserved = (key: string) => key === 'description' || key === 'tags';
-const field = 'w-full min-w-0 rounded-md border border-zinc-300 bg-transparent p-2 text-sm dark:border-zinc-700';
+const field = 'w-full min-w-0 rounded-md border border-border bg-transparent p-2 text-sm ';
 function validText(value: string): boolean {
     for (const c of value) {
         const n = c.codePointAt(0) ?? 0;
@@ -182,7 +185,7 @@ export default function FileProperties({
     return (
         <div className="space-y-4">
             {error && (
-                <p role="alert" className="text-sm text-red-600 dark:text-red-400">
+                <p role="alert" className="text-sm text-danger-text">
                     {error}
                 </p>
             )}
@@ -199,22 +202,22 @@ export default function FileProperties({
                         <dl className="grid grid-cols-[minmax(0,1fr)_minmax(0,2fr)] gap-x-3 gap-y-2 text-sm">
                             {rows.map(([label, value]) => (
                                 <div key={label} className="contents">
-                                    <dt className="text-zinc-500">{label}</dt>
+                                    <dt className="text-muted-foreground">{label}</dt>
                                     <dd dir="auto" className="min-w-0 wrap-anywhere">
                                         {value}
                                     </dd>
                                 </div>
                             ))}
                         </dl>
-                        <p className="text-xs text-zinc-500">
+                        <p className="text-xs text-muted-foreground">
                             {t(
                                 'Encryption status describes RoxiFile-managed encryption only; it does not inspect arbitrary encrypted input files.',
                                 'وضعیت رمزنگاری فقط مربوط به رمزنگاری تحت مدیریت RoxiFile است؛ محتوای فایل رمزنگاری‌شده توسط ابزارهای دیگر بررسی نمی‌شود.',
                             )}
                         </p>
-                        <section className="border-t border-zinc-200 pt-3 dark:border-zinc-700">
+                        <section className="border-t border-border pt-3 ">
                             <h3 className="font-medium">{t('Custom metadata', 'فراداده سفارشی')}</h3>
-                            <p className="my-2 text-xs text-zinc-500">
+                            <p className="my-2 text-xs text-muted-foreground">
                                 {t(
                                     'Up to 16 text fields. Do not store passwords or secrets. Copies receive an independent snapshot.',
                                     'حداکثر ۱۶ فیلد متنی. رمز عبور یا اطلاعات محرمانه وارد نکنید. کپی‌ها فراداده مستقل دارند.',
@@ -231,7 +234,7 @@ export default function FileProperties({
                                     value={description?.value ?? ''}
                                     onChange={(e) => changeReserved('description', e.target.value)}
                                 />
-                                <span className="text-xs text-zinc-500">
+                                <span className="text-xs text-muted-foreground">
                                     {t(
                                         'Single-line description, up to 256 UTF-8 bytes; searchable.',
                                         'توضیح تک‌خطی تا ۲۵۶ بایت UTF-8؛ قابل جست‌وجو.',
@@ -248,7 +251,7 @@ export default function FileProperties({
                                     value={tags?.value ?? ''}
                                     onChange={(e) => changeReserved('tags', e.target.value)}
                                 />
-                                <span className="text-xs text-zinc-500">
+                                <span className="text-xs text-muted-foreground">
                                     {t(
                                         'Comma-separated labels, 256 UTF-8 bytes total. Dedicated tag filters are not yet available.',
                                         'برچسب‌های جداشده با ویرگول، حداکثر ۲۵۶ بایت UTF-8. فیلتر اختصاصی هنوز آماده نیست.',
@@ -321,7 +324,7 @@ export default function FileProperties({
                                     ))}
                             </div>
                             {!valid && (
-                                <p role="alert" className="mt-2 text-xs text-red-600">
+                                <p role="alert" className="mt-2 text-xs text-danger-text">
                                     {t(
                                         'Use unique ASCII keys starting with a letter, excluding description and tags; values up to 256 UTF-8 bytes and 4096 encoded bytes total.',
                                         'کلیدهای یکتا با حرف انگلیسی آغاز شوند و description و tags نباشند؛ مقدار حداکثر ۲۵۶ بایت و مجموع ۴۰۹۶ بایت.',

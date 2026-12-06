@@ -1,3 +1,12 @@
+import { Button, buttonVariants } from '@/components/ui/button';
+import { Badge } from '@/components/ui/badge';
+import { Input } from '@/components/ui/input';
+import { Skeleton } from '@/components/ui/skeleton';
+import { Breadcrumb, BreadcrumbList, BreadcrumbItem } from '@/components/ui/breadcrumb';
+import { ArrowUp, FolderPlus, Upload, RefreshCw, FolderOpen, Trash2, Ellipsis } from 'lucide-react';
+import CatalogIcon from '../../components/file-manager/CatalogIcon';
+import { useNavigationGuard } from '../../layouts/navigation-guard';
+import { useLocale } from '../../lib/ui-preferences';
 import { Head, Link, router } from '@inertiajs/react';
 import { useCallback, useEffect, useRef, useState, type DragEvent, type MouseEvent, type ReactNode } from 'react';
 import { parseByteCount } from '../../lib/byte-units';
@@ -11,7 +20,6 @@ import {
     type Item,
 } from '../../lib/file-selection';
 import {
-    button,
     empty,
     errorLabel,
     json,
@@ -31,6 +39,7 @@ import FileProperties from '../../components/file-manager/FileProperties';
 
 import FilePreview from '../../components/file-manager/FilePreview';
 
+const button = buttonVariants({ variant: 'outline', size: 'sm' });
 type Collection = 'favorites' | 'recent' | 'duplicates';
 import FileVersions from '../../components/file-manager/FileVersions';
 import OfflinePins from '../../components/file-manager/OfflinePins';
@@ -171,7 +180,7 @@ function Modal({
                 e.preventDefault();
                 if (!busy) onClose();
             }}
-            className="m-auto max-h-[85vh] w-[min(94vw,36rem)] overflow-auto rounded-xl border border-zinc-300 bg-white p-5 text-zinc-900 shadow-xl backdrop:bg-black/40 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+            className="m-auto max-h-[85dvh] w-[min(94vw,36rem)] overflow-auto rounded-lg border bg-background p-5 text-foreground shadow-lg backdrop:bg-black/40"
         >
             <h2 className="mb-4 text-lg font-semibold">{title}</h2>
             {children}
@@ -180,23 +189,7 @@ function Modal({
 }
 
 export default function Index(props: Props) {
-    const [locale, setLocale] = useState<Locale>('en');
-    useEffect(() => {
-        try {
-            if (localStorage.getItem('roxifile.locale') === 'fa') setLocale('fa');
-        } catch {
-            /* optional preference */
-        }
-    }, []);
-    function changeLocale(next: Locale) {
-        setLocale(next);
-        try {
-            localStorage.setItem('roxifile.locale', next);
-            window.dispatchEvent(new Event('roxifile:locale-change'));
-        } catch {
-            /* optional preference */
-        }
-    }
+    const locale = useLocale();
     return (
         <FileManager
             key={
@@ -211,7 +204,6 @@ export default function Index(props: Props) {
             }
             {...props}
             locale={locale}
-            changeLocale={changeLocale}
         />
     );
 }
@@ -223,8 +215,7 @@ function FileManager({
     global_trash = false,
     collection,
     locale,
-    changeLocale,
-}: Props & { locale: Locale; changeLocale: (locale: Locale) => void }) {
+}: Props & { locale: Locale }) {
     const t = (en: string, fa: string) => (locale === 'fa' ? fa : en);
     const [offlineReady, setOfflineReady] = useState(false);
     useEffect(() => {
@@ -295,6 +286,7 @@ function FileManager({
     const allCount = Math.min(entries.length, MAX_SELECTION);
     const allChecked = allCount > 0 && keys.slice(0, MAX_SELECTION).every((k) => selected.has(k));
     const unavailable = loading || busy;
+    useNavigationGuard(unavailable || !!action);
     function filesUrl(before?: string) {
         const path = url('/files/verified', directory, trash, before, global_trash);
         return collection ? path + (path.includes('?') ? '&' : '?') + 'collection=' + collection : path;
@@ -750,7 +742,7 @@ function FileManager({
         })[kind];
     function operationButtons(items: Entry[], compact = false) {
         const cls = compact
-            ? 'block w-full rounded-md px-3 py-2 text-start text-sm hover:bg-zinc-100 dark:hover:bg-zinc-800 disabled:opacity-50'
+            ? 'block w-full rounded-md px-3 py-2 text-start text-sm hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50'
             : button;
         return (
             <>
@@ -813,7 +805,7 @@ function FileManager({
                 {(trash ? (['restore', 'purge'] as const) : (['move', 'copy', 'trash'] as const)).map((kind) => (
                     <button
                         key={kind}
-                        className={cls + (kind === 'purge' ? ' text-red-600 dark:text-red-400' : '')}
+                        className={cls + (kind === 'purge' ? ' text-danger-text' : '')}
                         disabled={unavailable}
                         onClick={() => bulk(kind, items)}
                     >
@@ -834,7 +826,7 @@ function FileManager({
                 }}
                 {...dropProps(target, name)}
                 className={
-                    'rounded px-2 py-1 hover:bg-zinc-100 dark:hover:bg-zinc-800 ' +
+                    'rounded px-2 py-1 wrap-anywhere hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring ' +
                     (active ? 'font-semibold' : '') +
                     (dropTarget === (target ?? 'root') ? ' ring-2 ring-sky-500' : '')
                 }
@@ -860,14 +852,13 @@ function FileManager({
             ref={mainRef}
             dir={locale === 'fa' ? 'rtl' : 'ltr'}
             lang={locale}
-            className="min-h-screen bg-zinc-50 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100"
+            className="min-h-full bg-background text-foreground"
         >
             <Head title={t('Files — RoxiFile', 'فایل‌ها — RoxiFile')} />
-            <div className="mx-auto max-w-6xl px-4 py-8 sm:px-8">
-                <header className="flex flex-wrap items-center justify-between gap-4 border-b border-zinc-200 pb-5 dark:border-zinc-800">
+            <div className="mx-auto max-w-screen-2xl space-y-3 px-3 py-4 sm:px-6 sm:py-6">
+                <header className="flex flex-wrap items-center justify-between gap-3">
                     <div>
-                        <p className="text-sm font-semibold tracking-widest text-zinc-500 uppercase">RoxiFile</p>
-                        <h1 className="text-2xl font-semibold">
+                        <h1 className="text-xl font-semibold tracking-tight">
                             {collection === 'favorites'
                                 ? t('Favorites', 'علاقه‌مندی‌ها')
                                 : collection === 'recent'
@@ -882,34 +873,15 @@ function FileManager({
                         </h1>
                     </div>
                     <div className="flex flex-wrap gap-2">
-                        <Link
-                            className={button}
-                            href="/search"
-                            onClick={(event) => {
-                                if (unavailable || action) event.preventDefault();
-                            }}
-                        >
-                            {t('Search', 'جستجو')}
-                        </Link>
-                        <Link
-                            className={button}
-                            href="/account"
-                            onClick={(event) => {
-                                if (unavailable || action) event.preventDefault();
-                            }}
-                        >
-                            {t('Account', 'حساب کاربری')}
-                        </Link>
-                        <button
-                            className={button}
-                            disabled={unavailable || !!action}
-                            onClick={() => {
-                                if (trash) go(directory, false);
-                                else if (!locked.current) router.visit(url('/files', null, true, undefined, true));
-                            }}
-                        >
-                            {trash ? t('Active files', 'فایل‌های فعال') : t('Trash', 'سطل زباله')}
-                        </button>
+                        {trash && (
+                            <button
+                                className={button}
+                                disabled={unavailable || !!action}
+                                onClick={() => go(directory, false)}
+                            >
+                                {t('Active files', 'فایل‌های فعال')}
+                            </button>
+                        )}
                         {!collection && !global_trash && (
                             <button
                                 className={button}
@@ -929,26 +901,6 @@ function FileManager({
                         <button
                             className={button}
                             disabled={unavailable}
-                            aria-pressed={collection === 'favorites'}
-                            onClick={() =>
-                                router.visit(collection === 'favorites' ? '/files' : '/files?collection=favorites')
-                            }
-                        >
-                            {t('Favorites', 'علاقه‌مندی‌ها')}
-                        </button>
-                        <button
-                            className={button}
-                            disabled={unavailable}
-                            aria-pressed={collection === 'recent'}
-                            onClick={() =>
-                                router.visit(collection === 'recent' ? '/files' : '/files?collection=recent')
-                            }
-                        >
-                            {t('Recent additions', 'فایل‌های اخیر')}
-                        </button>
-                        <button
-                            className={button}
-                            disabled={unavailable}
                             aria-pressed={collection === 'duplicates'}
                             onClick={() =>
                                 router.visit(collection === 'duplicates' ? '/files' : '/files?collection=duplicates')
@@ -957,41 +909,67 @@ function FileManager({
                             {t('Matching content', 'محتوای مشابه')}
                         </button>
                         {!trash && !collection && (
-                            <button className={button} disabled={unavailable} onClick={() => begin({ kind: 'create' })}>
-                                {label('create')}
-                            </button>
+                            <>
+                                <Button
+                                    type="button"
+                                    size="sm"
+                                    disabled={unavailable || !!action}
+                                    onClick={() => window.dispatchEvent(new Event('roxifile:open-upload'))}
+                                >
+                                    <Upload aria-hidden="true" />
+                                    {t('Upload', 'بارگذاری')}
+                                </Button>
+                                <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={unavailable || !!action}
+                                    onClick={() => begin({ kind: 'create' })}
+                                >
+                                    <FolderPlus aria-hidden="true" />
+                                    {label('create')}
+                                </Button>
+                            </>
                         )}
-                        <button className={button} disabled={busy} onClick={refresh}>
+                        <Button type="button" variant="ghost" size="sm" disabled={busy || !!action} onClick={refresh}>
+                            <RefreshCw aria-hidden="true" />
                             {t('Refresh', 'تازه‌سازی')}
-                        </button>
-                        <button
-                            className={button}
-                            disabled={unavailable}
-                            onClick={() => changeLocale(locale === 'en' ? 'fa' : 'en')}
-                        >
-                            {locale === 'en' ? 'فارسی' : 'English'}
-                        </button>
+                        </Button>
                     </div>
                 </header>
-                <nav
+                <Breadcrumb
                     aria-label={t('Breadcrumbs', 'مسیر پوشه')}
-                    className="flex flex-wrap items-center gap-1 py-4 text-sm"
+                    className="rounded-md border bg-card px-2 py-1.5"
                 >
-                    {directory && (
-                        <button className={button} disabled={unavailable} onClick={() => go(parent)}>
-                            {t('Up', 'بالا')}
-                        </button>
-                    )}
-                    {navLink(null, t('My files', 'فایل‌های من'), 'root', !directory && !collection && !global_trash)}
-                    {crumbs.map((c) => (
-                        <span className="flex items-center gap-1" key={c.id}>
-                            <span aria-hidden="true">/</span>
-                            {navLink(c.id, c.name, c.id, c.id === directory)}
-                        </span>
-                    ))}
-                </nav>
+                    <BreadcrumbList>
+                        {directory && (
+                            <BreadcrumbItem>
+                                <Button variant="ghost" size="sm" disabled={unavailable} onClick={() => go(parent)}>
+                                    <ArrowUp aria-hidden="true" />
+                                    {t('Up', 'بالا')}
+                                </Button>
+                            </BreadcrumbItem>
+                        )}
+                        <BreadcrumbItem>
+                            {navLink(
+                                null,
+                                t('My files', 'فایل‌های من'),
+                                'root',
+                                !directory && !collection && !global_trash,
+                            )}
+                        </BreadcrumbItem>
+                        {crumbs.map((c) => (
+                            <BreadcrumbItem key={c.id}>
+                                <span aria-hidden="true" className="text-muted-foreground">
+                                    /
+                                </span>
+                                {navLink(c.id, c.name, c.id, c.id === directory)}
+                            </BreadcrumbItem>
+                        ))}
+                    </BreadcrumbList>
+                </Breadcrumb>
                 {collection && (
-                    <p className="mb-3 text-xs text-zinc-500">
+                    <p className="text-xs text-muted-foreground">
                         {collection === 'recent'
                             ? t(
                                   'Newest catalog entries across visible folders, including copies.',
@@ -1006,7 +984,7 @@ function FileManager({
                     </p>
                 )}
                 {trash && (
-                    <p className="mb-3 text-xs text-zinc-500">
+                    <p className="text-xs text-muted-foreground">
                         {global_trash
                             ? t(
                                   'Deleted entries across all active folders. Restore a deleted parent first to see its separately deleted children. Restoring returns entries to their original folder.',
@@ -1018,24 +996,26 @@ function FileManager({
                 {error && (
                     <p
                         role="alert"
-                        className="mb-4 rounded-md border border-red-300 p-3 text-sm text-red-700 dark:text-red-300"
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/40 bg-destructive/5 p-3 text-sm text-danger-text"
                     >
                         {error}
+                        {!loading && !entries.length && !action && (
+                            <Button variant="outline" size="sm" disabled={busy} onClick={refresh}>
+                                {t('Refresh', 'تازه‌سازی')}
+                            </Button>
+                        )}
                     </p>
                 )}
                 {notice && (
-                    <p
-                        role="status"
-                        className="mb-4 rounded-md border border-zinc-300 p-3 text-sm dark:border-zinc-700"
-                    >
+                    <p role="status" className="rounded-md border bg-muted/40 p-3 text-sm">
                         {notice}
                     </p>
                 )}
                 <section
                     aria-label={t('Selection actions', 'عملیات انتخاب')}
-                    className="mb-3 flex min-h-12 flex-wrap items-center gap-2 rounded-lg border border-zinc-200 bg-white p-2 dark:border-zinc-800 dark:bg-zinc-900"
+                    className="flex min-h-10 flex-wrap items-center gap-1.5 rounded-lg border bg-card p-2"
                 >
-                    <span aria-live="polite" className="me-2 text-sm tabular-nums">
+                    <span aria-live="polite" className="me-2 text-sm font-medium tabular-nums">
                         {selection.length} {t('selected', 'انتخاب شده')}
                     </span>
                     {selection.length ? (
@@ -1051,24 +1031,30 @@ function FileManager({
                         </button>
                     )}
                     {entries.length > MAX_SELECTION && (
-                        <span className="text-xs text-zinc-500">
+                        <span className="text-xs text-muted-foreground">
                             {t('Up to 100 per operation', 'حداکثر ۱۰۰ مورد در هر عملیات')}
                         </span>
                     )}
                 </section>
                 {loading ? (
-                    <p role="status" className="py-12 text-center text-zinc-500">
-                        {t('Loading files…', 'در حال بارگذاری فایل‌ها…')}
-                    </p>
+                    <div className="space-y-3 rounded-lg border p-4" aria-busy="true">
+                        <p role="status" className="text-sm text-muted-foreground">
+                            {t('Loading files…', 'در حال بارگذاری فایل‌ها…')}
+                        </p>
+                        {Array.from({ length: 5 }, (_, i) => (
+                            <Skeleton key={i} className="h-9 w-full" />
+                        ))}
+                    </div>
                 ) : (
-                    <div className="overflow-x-auto rounded-lg border border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-900">
-                        <table ref={listRef} className="w-full min-w-[560px] text-start text-sm">
-                            <thead className="border-b border-zinc-200 text-zinc-500 dark:border-zinc-800">
+                    <div className="min-w-0 overflow-x-auto rounded-lg border bg-card">
+                        <table ref={listRef} className="w-full table-fixed text-start text-sm">
+                            <thead className="border-b bg-muted/40 text-muted-foreground">
                                 <tr>
-                                    <th scope="col" className="w-10 p-3">
+                                    <th scope="col" className="w-8 p-2 sm:w-10">
                                         <input
                                             ref={headerCheck}
                                             type="checkbox"
+                                            className="size-4 accent-primary"
                                             aria-label={t('Select loaded entries', 'انتخاب آیتم‌های بارگذاری‌شده')}
                                             checked={allChecked}
                                             disabled={unavailable || !entries.length}
@@ -1078,18 +1064,18 @@ function FileManager({
                                     <th scope="col" className="p-3 text-start">
                                         {t('Name', 'نام')}
                                     </th>
-                                    <th scope="col" className="p-3 text-start">
+                                    <th scope="col" className="hidden w-24 p-2 text-start xl:table-cell">
                                         {t('Size', 'حجم')}
                                     </th>
-                                    <th scope="col" className="p-3 text-start">
+                                    <th scope="col" className="hidden w-32 p-2 text-start xl:table-cell">
                                         {t('Type', 'نوع')}
                                     </th>
-                                    <th scope="col" className="p-3 text-end">
+                                    <th scope="col" className="w-[42%] p-2 text-end sm:w-[34%]">
                                         {t('Actions', 'عملیات')}
                                     </th>
                                 </tr>
                             </thead>
-                            <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
+                            <tbody className="divide-y">
                                 {entries.map((entry) => {
                                     const key = itemKey(entry);
                                     const checked = selected.has(key);
@@ -1101,10 +1087,8 @@ function FileManager({
                                             tabIndex={0}
                                             aria-selected={checked}
                                             className={
-                                                'cursor-default outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-sky-500 ' +
-                                                (checked
-                                                    ? 'bg-sky-50 dark:bg-sky-950/50 '
-                                                    : 'hover:bg-zinc-50 dark:hover:bg-zinc-800/50 ') +
+                                                'cursor-default outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ' +
+                                                (checked ? 'bg-accent ' : 'hover:bg-muted/50 ') +
                                                 (entry.kind === 'directory' && dropTarget === entry.id
                                                     ? 'ring-2 ring-inset ring-sky-500'
                                                     : '')
@@ -1160,9 +1144,10 @@ function FileManager({
                                             }}
                                             {...(entry.kind === 'directory' ? dropProps(entry.id, entry.name) : {})}
                                         >
-                                            <td className="p-3">
+                                            <td className="p-2 align-top sm:align-middle">
                                                 <input
                                                     type="checkbox"
+                                                    className="size-4 accent-primary"
                                                     aria-label={t('Select ', 'انتخاب ') + entry.name}
                                                     checked={checked}
                                                     disabled={
@@ -1171,12 +1156,13 @@ function FileManager({
                                                     onChange={() => choose(entry, true)}
                                                 />
                                             </td>
-                                            <td className="max-w-[360px] p-3 font-medium">
+                                            <td className="min-w-0 p-2 align-top font-medium sm:align-middle">
                                                 <div className="flex items-start gap-2">
-                                                    <span aria-hidden="true">
-                                                        {entry.kind === 'directory' ? '📁' : '📄'}
-                                                    </span>
-                                                    <div className="min-w-0 break-words">
+                                                    <CatalogIcon
+                                                        kind={entry.kind}
+                                                        mime={entry.kind === 'file' ? entry.mime_type : null}
+                                                    />
+                                                    <div className="min-w-0 wrap-anywhere">
                                                         {entry.kind === 'directory' && !trash ? (
                                                             <Link
                                                                 className="hover:underline"
@@ -1190,13 +1176,23 @@ function FileManager({
                                                         ) : (
                                                             entry.name
                                                         )}
-                                                        <span className="block text-xs font-normal text-zinc-500">
+                                                        <span className="block text-xs font-normal text-muted-foreground">
                                                             {entry.kind === 'directory'
                                                                 ? t('Folder', 'پوشه')
-                                                                : entry.original_name}
+                                                                : entry.original_name !== entry.name
+                                                                  ? entry.original_name
+                                                                  : entry.mime_type}
                                                         </span>
+                                                        {entry.kind === 'file' && (
+                                                            <span
+                                                                className="block text-xs font-normal text-muted-foreground xl:hidden"
+                                                                dir="ltr"
+                                                            >
+                                                                {sizeLabel(entry.size_bytes)}
+                                                            </span>
+                                                        )}
                                                         {global_trash && entry.original_location !== undefined && (
-                                                            <span className="block break-all text-xs font-normal text-zinc-500">
+                                                            <span className="block break-all text-xs font-normal text-muted-foreground">
                                                                 {t('Original location:', 'مسیر اصلی:')}{' '}
                                                                 <bdi>{entry.original_location}</bdi>
                                                             </span>
@@ -1207,26 +1203,27 @@ function FileManager({
                                                                 aria-label={t('Tags', 'برچسب‌ها')}
                                                             >
                                                                 {entry.tags.map((tag, index) => (
-                                                                    <span
+                                                                    <Badge
                                                                         key={index}
-                                                                        className="rounded-full bg-zinc-100 px-2 py-0.5 text-xs font-normal text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"
+                                                                        variant="secondary"
+                                                                        className="max-w-full whitespace-normal wrap-anywhere font-normal"
                                                                     >
                                                                         {tag}
-                                                                    </span>
+                                                                    </Badge>
                                                                 ))}
                                                             </span>
                                                         )}
                                                     </div>
                                                 </div>
                                             </td>
-                                            <td className="p-3 tabular-nums" dir="ltr">
+                                            <td className="hidden p-2 text-start tabular-nums xl:table-cell" dir="ltr">
                                                 {entry.kind === 'file' ? sizeLabel(entry.size_bytes) : '—'}
                                             </td>
-                                            <td className="p-3 break-all">
+                                            <td className="hidden p-2 break-all xl:table-cell">
                                                 {entry.kind === 'file' ? entry.mime_type : t('Folder', 'پوشه')}
                                             </td>
-                                            <td className="p-3">
-                                                <div className="flex flex-wrap justify-end gap-2">
+                                            <td className="p-2 align-top sm:align-middle">
+                                                <div className="flex min-w-0 flex-wrap items-center justify-end gap-1 [&_button]:h-auto [&_button]:min-h-8 [&_button]:max-w-full [&_button]:whitespace-normal [&_button]:wrap-anywhere [&_a]:h-auto [&_a]:min-h-8 [&_a]:max-w-full [&_a]:whitespace-normal">
                                                     {!trash && entry.kind === 'file' && (
                                                         <button
                                                             className={button}
@@ -1316,7 +1313,7 @@ function FileManager({
                                                             )}
                                                             <span
                                                                 role="status"
-                                                                className="self-center text-xs text-zinc-500"
+                                                                className="self-center text-xs text-muted-foreground"
                                                             >
                                                                 {statusName(status.state)} ·{' '}
                                                                 {sizeLabel(status.confirmed_bytes)} /{' '}
@@ -1331,7 +1328,7 @@ function FileManager({
                                                         aria-expanded={!!menu?.items.some((i) => itemKey(i) === key)}
                                                         onClick={(e) => openMenu(e, entry, true)}
                                                     >
-                                                        ⋯
+                                                        <Ellipsis aria-hidden="true" className="size-4" />
                                                     </button>
                                                 </div>
                                             </td>
@@ -1340,10 +1337,19 @@ function FileManager({
                                 })}
                                 {!entries.length && (
                                     <tr>
-                                        <td colSpan={5} className="p-12 text-center text-zinc-500">
-                                            {trash
-                                                ? t('Trash is empty.', 'سطل زباله خالی است.')
-                                                : t('This folder is empty.', 'این پوشه خالی است.')}
+                                        <td colSpan={5} className="px-4 py-12 text-center text-muted-foreground">
+                                            {trash ? (
+                                                <Trash2 className="mx-auto mb-3 size-8" aria-hidden="true" />
+                                            ) : (
+                                                <FolderOpen className="mx-auto mb-3 size-8" aria-hidden="true" />
+                                            )}
+                                            {error
+                                                ? t('Unable to load entries.', 'بارگذاری آیتم‌ها ناموفق بود.')
+                                                : trash
+                                                  ? t('Trash is empty.', 'سطل زباله خالی است.')
+                                                  : collection
+                                                    ? t('No matching entries', 'نتیجه‌ای یافت نشد')
+                                                    : t('This folder is empty.', 'این پوشه خالی است.')}
                                         </td>
                                     </tr>
                                 )}
@@ -1374,33 +1380,38 @@ function FileManager({
                     </div>
                 )}
                 {trash && <DeletionRequests locale={locale} revision={revision} />}
-                <p className="mt-4 text-xs text-zinc-500">
-                    {t(
-                        'Ctrl/⌘ + A: select loaded · Shift: range · F2: rename · Delete: trash · Shift+Delete in trash: permanent deletion · Alt+↑: parent · Esc: clear',
-                        'Ctrl/⌘ + A: انتخاب · Shift: انتخاب بازه · F2: تغییر نام · Delete: سطل زباله · Shift+Delete در سطل زباله: حذف دائمی · Alt+↑: پوشه والد · Esc: لغو انتخاب',
-                    )}
-                </p>
-                <p className="mt-2 text-xs text-zinc-500">
-                    {t(
-                        'Prepare download requires the account worker when the content is not cached. Cache removal waits for safe cleanup.',
-                        'آماده‌سازی دانلود برای محتوای بدون کش به Worker حساب نیاز دارد. حذف کش پس از پاک‌سازی ایمن انجام می‌شود.',
-                    )}
-                </p>
+                <details className="text-xs text-muted-foreground">
+                    <summary className="cursor-pointer py-2">
+                        {t('Keyboard shortcuts & download help', 'میان‌برها و راهنمای دانلود')}
+                    </summary>
+                    <p className="mt-2">
+                        {t(
+                            'Ctrl/⌘ + A: select loaded · Shift: range · F2: rename · Delete: trash · Shift+Delete in trash: permanent deletion · Alt+↑: parent · Esc: clear',
+                            'Ctrl/⌘ + A: انتخاب · Shift: انتخاب بازه · F2: تغییر نام · Delete: سطل زباله · Shift+Delete در سطل زباله: حذف دائمی · Alt+↑: پوشه والد · Esc: لغو انتخاب',
+                        )}
+                    </p>
+                    <p className="mt-2">
+                        {t(
+                            'Prepare download requires the account worker when the content is not cached. Cache removal waits for safe cleanup.',
+                            'آماده‌سازی دانلود برای محتوای بدون کش به Worker حساب نیاز دارد. حذف کش پس از پاک‌سازی ایمن انجام می‌شود.',
+                        )}
+                    </p>
+                </details>
             </div>
             {menu && (
                 <div
                     ref={menuRef}
                     role="group"
                     aria-label={t('Entry actions', 'عملیات آیتم')}
-                    className="fixed z-30 w-52 max-h-[min(80vh,250px)] overflow-auto rounded-lg border border-zinc-200 bg-white p-1 shadow-xl dark:border-zinc-700 dark:bg-zinc-900"
+                    className="fixed z-30 w-52 max-w-[calc(100vw-16px)] max-h-[min(80dvh,250px)] overflow-auto rounded-md border bg-popover text-popover-foreground p-1 shadow-md"
                     style={{ left: menu.x, top: menu.y }}
                 >
-                    <p className="px-3 py-1 text-xs text-zinc-500">
+                    <p className="px-3 py-1 text-xs text-muted-foreground">
                         {menu.items.length} {t('selected', 'انتخاب شده')}
                     </p>
                     {operationButtons(menu.items, true)}
                     <button
-                        className="block w-full rounded-md px-3 py-2 text-start text-sm hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                        className="block w-full rounded-md px-3 py-2 text-start text-sm hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
                         onClick={closeMenu}
                     >
                         {t('Close', 'بستن')}
@@ -1410,12 +1421,12 @@ function FileManager({
             {action && (
                 <Modal title={label(action.kind)} busy={busy} onClose={() => setAction(null)}>
                     {error && (
-                        <p role="alert" className="mb-3 text-sm text-red-600 dark:text-red-400">
+                        <p role="alert" className="mb-3 text-sm text-danger-text">
                             {error}
                         </p>
                     )}
                     {'items' in action && (
-                        <p className="mb-3 text-sm text-zinc-500">
+                        <p className="mb-3 text-sm text-muted-foreground">
                             {action.items.length} {t('selected entries', 'آیتم انتخابی')}
                         </p>
                     )}
@@ -1498,8 +1509,8 @@ function FileManager({
                             {action.kind === 'copy' && action.items.length === 1 && action.items[0].kind === 'file' && (
                                 <label className="mb-3 block text-sm">
                                     {t('Copy name', 'نام کپی')}
-                                    <input
-                                        className="mt-1 block w-full rounded-md border border-zinc-300 bg-transparent p-2 dark:border-zinc-700"
+                                    <Input
+                                        className="mt-1"
                                         value={value}
                                         maxLength={255}
                                         disabled={busy}
@@ -1528,9 +1539,9 @@ function FileManager({
                             {(action.kind === 'create' || action.kind === 'rename') && (
                                 <label className="block text-sm">
                                     {t('Name', 'نام')}
-                                    <input
+                                    <Input
                                         autoFocus
-                                        className="mt-1 block w-full rounded-md border border-zinc-300 bg-transparent p-2 dark:border-zinc-700"
+                                        className="mt-1"
                                         value={value}
                                         maxLength={255}
                                         disabled={busy}
@@ -1568,7 +1579,7 @@ function FileManager({
                             )}
                             {action.kind === 'purge' && (
                                 <div className="space-y-3">
-                                    <p className="text-sm text-red-700 dark:text-red-400">
+                                    <p className="text-sm text-danger-text">
                                         {t(
                                             'This permanently deletes catalog entries, including descendants. The last reference queues provider deletion. This cannot be undone. Telegram deletion is not yet confirmed.',
                                             'رکوردهای انتخابی و زیرمجموعه‌های آن‌ها برای همیشه حذف می‌شوند. آخرین Reference درخواست حذف از فضای ذخیره‌سازی ایجاد می‌کند. این عملیات قابل بازگشت نیست؛ حذف از تلگرام هنوز تأیید نشده است.',
@@ -1579,10 +1590,10 @@ function FileManager({
                                             'Type PERMANENTLY_DELETE to confirm',
                                             'برای تأیید عبارت PERMANENTLY_DELETE را وارد کنید',
                                         )}
-                                        <input
+                                        <Input
                                             dir="ltr"
                                             autoComplete="off"
-                                            className="mt-1 block w-full rounded-md border border-zinc-300 bg-transparent p-2 dark:border-zinc-700"
+                                            className="mt-1"
                                             value={value}
                                             disabled={busy}
                                             onChange={(e) => setValue(e.target.value)}

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve, extname } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -30,6 +30,10 @@ let upload = null,
     notificationProbeState = 'transferring',
     retryNotificationProbeState = 'transferring',
     disabledNotificationProbeState = 'transferring';
+let measuredRequests = 0;
+let measuredResponse = null;
+let measuredOwner = '9007199254740993';
+const measuredBytes = Buffer.from('0123456789');
 let failure;
 const send = (res, status, data, headers = {}) => {
     res.writeHead(status, { 'Content-Type': 'application/json', ...headers });
@@ -63,6 +67,31 @@ const server = createServer(async (req, res) => {
             manualRemoteState = 'queued';
             res.writeHead(204);
             res.end();
+            return;
+        }
+        if (path === '/files/offline-owner') {
+            send(res, 200, { owner: measuredOwner }, { 'Cache-Control': 'private, no-store' });
+            return;
+        }
+        if (path === '/files/7/download' && req.method === 'GET') {
+            assert.equal(new URL(req.url, 'http://127.0.0.1').searchParams.get('object'), '9007199254740995');
+            assert.equal(req.headers.range, undefined, 'retry restarts from zero');
+            measuredRequests++;
+            res.writeHead(200, {
+                'Content-Type': 'application/octet-stream',
+                'Content-Disposition': 'attachment; filename="cached.bin"',
+                'Content-Length': '10',
+                'Cache-Control': 'private, no-store',
+            });
+            res.flushHeaders();
+            measuredResponse = res;
+            // Keep the second half pending until the browser has drawn the first half.
+            setTimeout(() => {
+                if (!res.destroyed) res.write(measuredBytes.subarray(0, 5));
+            }, 350);
+            res.on('close', () => {
+                if (measuredResponse === res) measuredResponse = null;
+            });
             return;
         }
         if (path === '/transfers/history') {
@@ -531,6 +560,17 @@ async function preparePage() {
     await cdp('Runtime.enable');
     await cdp('Page.addScriptToEvaluateOnNewDocument', {
         source: `
+            // Simulate only the OS picker. Chromium's actual OPFS writable stream
+            // performs the incremental writes and commit/abort semantics.
+            window.__pickerCalls = 0;
+            window.__pickerCancel = false;
+            Object.defineProperty(window,'showSaveFilePicker',{configurable:true,value:async options=>{
+                window.__pickerCalls++;
+                if(window.__pickerCancel) throw new DOMException('Cancelled','AbortError');
+                if(options.suggestedName !== 'cached.bin') throw new Error('Unexpected suggested filename');
+                const root = await navigator.storage.getDirectory();
+                return root.getFileHandle('measured-fixture.bin',{create:true});
+            }});
             window.__notifications = [];
             window.__permissionRequests = 0;
             class MockNotification {
@@ -595,7 +635,9 @@ try {
     await wait(
         'Boolean(Array.from(' + aside + '.querySelectorAll("button")).find(b=>b.textContent.trim()==="Pause browser"))',
     );
-    assert.equal(upload.offset, 1048576);
+    for (let i = 0; i < 100 && upload?.offset !== 1048576; i++) await sleep(100);
+    assert.equal(upload?.offset, 1048576, String(failure));
+    await wait(aside + '.innerText.includes("Retry waiting")');
     await cdp('Network.enable');
     await cdp('Network.emulateNetworkConditions', {
         offline: true,
@@ -625,6 +667,13 @@ try {
     await wait('!' + aside + '.innerText.includes("Waiting for network")');
 
     await evaluate('window.dispatchEvent(new Event("roxifile:transfer-refresh"))');
+    await wait('Array.from(' + aside + '.querySelectorAll("article")).some(a=>a.innerText.includes("fixture.bin"))');
+    assert.equal(await evaluate(aside + '.innerText.includes("Active part claims: 2")'), false);
+    await evaluate(
+        'Array.from(' +
+            aside +
+            '.querySelectorAll("article")).find(a=>a.innerText.includes("fixture.bin")).querySelector("details").open=true',
+    );
     await wait(aside + '.innerText.includes("Active part claims: 2")');
     assert.equal(await evaluate('window.__permissionRequests'), 0, 'notification permission waits for user consent');
     assert.ok(
@@ -657,10 +706,46 @@ try {
     const forwardingSpeed = await evaluate(
         'Array.from(' +
             aside +
-            '.querySelectorAll("article")).find(a=>a.innerText.includes("forwarding-eta.bin")).querySelector("progress[aria-label^=Telegram]").parentElement.innerText',
+            '.querySelectorAll("article")).find(a=>a.innerText.includes("forwarding-eta.bin")).querySelector("progress[aria-label*=Telegram]").parentElement.innerText',
     );
     assert.match(ingressSpeed, /[1-9][0-9]* B\/s/);
     assert.match(forwardingSpeed, /[1-9][0-9]* B\/s/);
+    const uploadTrack =
+        'Array.from(' +
+        aside +
+        '.querySelectorAll("article")).find(a=>a.innerText.includes("forwarding-eta.bin")).querySelector("[data-dual-track]")';
+    assert.equal(await evaluate(uploadTrack + '.children.length'), 2);
+    assert.equal(
+        await evaluate(
+            uploadTrack +
+                '.children[0].getBoundingClientRect().top === ' +
+                uploadTrack +
+                '.children[1].getBoundingClientRect().top',
+        ),
+        true,
+    );
+    assert.equal(await evaluate(uploadTrack + '.children[0].style.width'), '100%');
+    assert.equal(
+        await evaluate(
+            'parseFloat(' +
+                uploadTrack +
+                '.children[1].style.width) > 0 && parseFloat(' +
+                uploadTrack +
+                '.children[1].style.width) < 100',
+        ),
+        true,
+    );
+    assert.equal(
+        await evaluate(
+            'getComputedStyle(' +
+                uploadTrack +
+                '.children[0]).backgroundColor !== getComputedStyle(' +
+                uploadTrack +
+                '.children[1]).backgroundColor',
+        ),
+        true,
+    );
+
     await wait(
         'Array.from(' +
             aside +
@@ -697,7 +782,7 @@ try {
     await evaluate(
         '(()=>{const a=Array.from(' +
             aside +
-            '.querySelectorAll("article")).find(x=>x.innerText.includes("fixture.bin"));a.querySelector("details summary").click();})()',
+            '.querySelectorAll("article")).find(x=>x.innerText.includes("fixture.bin"));a.querySelector("details").open=true;})()',
     );
     await wait(aside + '.innerText.includes("Browser client ID")');
     const transferDetails = await evaluate(
@@ -717,6 +802,53 @@ try {
             '.querySelectorAll("button")).find(b=>b.textContent.includes("Load older completions")).click()',
     );
     await wait(aside + '.innerText.includes("archive-oldest.bin")');
+    const viewButton = (label) =>
+        'Array.from(' +
+        aside +
+        '.querySelectorAll("nav button")).find(b=>b.textContent.trim()===' +
+        JSON.stringify(label) +
+        ')';
+    await evaluate(viewButton('Downloads') + '.click()');
+    await wait(aside + '.innerText.includes("Shared download cache")');
+    assert.equal(await evaluate(aside + '.innerText.includes("fixture.bin")'), false);
+    await evaluate(viewButton('History') + '.click()');
+    await wait(aside + '.innerText.includes("archive-oldest.bin")');
+    assert.equal(await evaluate(aside + '.innerText.includes("Shared download cache")'), false);
+    await evaluate(viewButton('Uploads') + '.click()');
+    await wait(aside + '.innerText.includes("fixture.bin")');
+    assert.equal(await evaluate(aside + '.innerText.includes("archive-oldest.bin")'), false);
+    await evaluate(
+        '(()=>{const e=Array.from(' +
+            aside +
+            '.querySelectorAll("select")).find(s=>s.querySelector("option[value=attention]"));e.value="attention";e.dispatchEvent(new Event("change",{bubbles:true}));})()',
+    );
+    await wait(aside + '.innerText.includes("failed.bin")');
+    assert.equal(await evaluate(aside + '.innerText.includes("cancelled.bin")'), false);
+    await evaluate(
+        '(()=>{const e=Array.from(' +
+            aside +
+            '.querySelectorAll("select")).find(s=>s.querySelector("option[value=attention]"));e.value="all";e.dispatchEvent(new Event("change",{bubbles:true}));})()',
+    );
+    await evaluate(viewButton('All') + '.click()');
+    await wait(aside + '.innerText.includes("cancelled.bin")');
+    assert.equal(upload.offset, 1048576);
+    assert.equal(creations, 1);
+    await evaluate(uploadTrack + '.scrollIntoView({block:"center"})');
+    const transferScreenshot = join(tmpdir(), 'roxifile-transfer-ux07-desktop-' + process.pid + '.png');
+    await writeFile(
+        transferScreenshot,
+        Buffer.from((await cdp('Page.captureScreenshot', { format: 'png' })).data, 'base64'),
+    );
+    console.log(
+        'PASS: transfer view filters, active/attention separation, retained history and unchanged upload offset. Screenshot: ' +
+            transferScreenshot,
+    );
+
+    await evaluate(
+        'Array.from(' +
+            aside +
+            '.querySelectorAll("article")).find(a=>a.innerText.includes("fixture.bin")).querySelector("details").open=true',
+    );
     assert.ok(
         await evaluate(aside + '.innerText.includes("Active part claims: 2")'),
         await evaluate(aside + '.innerText'),
@@ -738,7 +870,9 @@ try {
         true,
     );
     await cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] });
-    assert.equal(await evaluate('matchMedia("(prefers-color-scheme: dark)").matches'), true);
+    await wait(
+        'matchMedia("(prefers-color-scheme: dark)").matches && document.documentElement.classList.contains("dark")',
+    );
     const darkPanel = await evaluate('getComputedStyle(' + aside + ').backgroundColor');
     const darkCardBorder = await evaluate('getComputedStyle(' + aside + '.querySelector("article")).borderTopColor');
     const darkFailure = await evaluate(
@@ -747,7 +881,9 @@ try {
             '.querySelectorAll("section")).find(s=>s.querySelector("h3")?.textContent==="Failed / expired").querySelector("h3")).color',
     );
     await cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] });
-    assert.equal(await evaluate('matchMedia("(prefers-color-scheme: light)").matches'), true);
+    await wait(
+        'matchMedia("(prefers-color-scheme: light)").matches && !document.documentElement.classList.contains("dark")',
+    );
     const lightPanel = await evaluate('getComputedStyle(' + aside + ').backgroundColor');
     const lightCardBorder = await evaluate('getComputedStyle(' + aside + '.querySelector("article")).borderTopColor');
     const lightFailure = await evaluate(
@@ -827,7 +963,7 @@ try {
         'Array.from(' + aside + '.querySelectorAll("button")).find(b=>b.textContent==="Retry upload").click()',
     );
     await wait(
-        aside + '.innerText.includes("fixture.bin · 99%") && ' + aside + '.innerText.includes("Verifying destination")',
+        aside + '.innerText.includes("fixture.bin\\n99%") && ' + aside + '.innerText.includes("Verifying destination")',
     );
     assert.equal(upload.offset, size);
     assert.equal(creations, 1);
@@ -856,7 +992,7 @@ try {
     verified = true;
     await evaluate('window.dispatchEvent(new Event("roxifile:transfer-refresh"))');
     await wait(
-        aside + '.innerText.includes("fixture.bin · 100%") && ' + aside + '.innerText.includes("Verified complete")',
+        aside + '.innerText.includes("fixture.bin\\n100%") && ' + aside + '.innerText.includes("Verified complete")',
     );
     await wait(aside + '.innerText.includes("fixture.bin: Verified complete")');
     await wait('window.__notifications.length===1');
@@ -897,16 +1033,128 @@ try {
         'disabled native notices leave in-app notices active',
     );
     assert.ok(await evaluate(aside + '.innerText.includes("Cache verified; ready to download")'));
+    const downloadRow =
+        'Array.from(' + aside + '.querySelectorAll("article")).find(a=>a.innerText.includes("cached.bin"))';
+    assert.equal(await evaluate(downloadRow + '.querySelector("[data-dual-track]").children.length'), 1);
+    assert.equal(await evaluate(downloadRow + '.querySelector("progress").value'), 100);
+    assert.equal(await evaluate(downloadRow + '.querySelectorAll("progress").length'), 1);
+    assert.ok(
+        await evaluate(
+            downloadRow +
+                '.innerText.includes("RoxiFile → Browser") && ' +
+                downloadRow +
+                '.innerText.includes("progress unavailable")',
+        ),
+    );
+
     assert.equal(
         await evaluate(aside + '.querySelector("a[href=\\\"/files/7/download?object=9007199254740995\\\"]")?.download'),
         'cached.bin',
     );
+    await evaluate(viewButton('Downloads') + '.click()');
+    const measuredButton = (label) =>
+        'Array.from(' +
+        downloadRow +
+        '.querySelectorAll("button")).find(b=>b.textContent.trim()===' +
+        JSON.stringify(label) +
+        ')';
+    const localProgress = downloadRow + '.querySelectorAll("progress")[1]';
+    await wait(
+        'Boolean(' +
+            measuredButton('Download with progress') +
+            ') && !' +
+            measuredButton('Download with progress') +
+            '.disabled',
+    );
+    // Cancelling the picker sends no HTTP request.
+    await evaluate('window.__pickerCancel=true');
+    await evaluate(measuredButton('Download with progress') + '.click()');
+    await wait(downloadRow + '.innerText.includes("Browser download cancelled")');
+    assert.equal(measuredRequests, 0);
+    await evaluate('window.__pickerCancel=false');
+    // Seed existing destination content to prove partial writes do not replace it.
+    await evaluate(
+        '(async()=>{const h=await (await navigator.storage.getDirectory()).getFileHandle("measured-fixture.bin",{create:true});const w=await h.createWritable();await w.write("original");await w.close();})()',
+    );
+    await evaluate(measuredButton('Download again with progress') + '.click()');
+    await wait(localProgress + '?.value===50');
+    assert.equal(await evaluate(downloadRow + '.querySelector("[data-dual-track]").children.length'), 2);
+    assert.equal(await evaluate(downloadRow + '.querySelector("[data-progress-stage=first]").style.width'), '100%');
+    assert.equal(await evaluate(downloadRow + '.querySelector("[data-progress-stage=second]").style.width'), '50%');
+    assert.ok(await evaluate(downloadRow + '.innerText.includes("Receiving in browser")'));
+    assert.equal(await evaluate(measuredButton('Download again with progress') + '.disabled'), true);
+    await evaluate(downloadRow + '.scrollIntoView({block:"center"})');
+    const downloadScreenshot = join(tmpdir(), 'roxifile-download-dual-progress-' + process.pid + '.png');
+    await writeFile(
+        downloadScreenshot,
+        Buffer.from((await cdp('Page.captureScreenshot', { format: 'png' })).data, 'base64'),
+    );
+    console.log('Measured download 50% screenshot: ' + downloadScreenshot);
+    await evaluate(measuredButton('Cancel browser download') + '.click()');
+    await wait(downloadRow + '.innerText.includes("Browser download cancelled")');
+    assert.equal(
+        await evaluate(
+            '(async()=>await (await (await (await navigator.storage.getDirectory()).getFileHandle("measured-fixture.bin")).getFile()).text())()',
+        ),
+        'original',
+    );
+    assert.equal(measuredRequests, 1);
+    // Retry from byte zero, exact content and commit.
+    await evaluate(measuredButton('Download again with progress') + '.click()');
+    await wait(localProgress + '?.value===50');
+    assert.ok(measuredResponse && !measuredResponse.destroyed);
+    measuredResponse.end(measuredBytes.subarray(5));
+    await wait(downloadRow + '.innerText.includes("Saved to device")');
+    assert.equal(await evaluate(localProgress + '.value'), 100);
+    assert.equal(
+        await evaluate(
+            '(async()=>await (await (await (await navigator.storage.getDirectory()).getFileHandle("measured-fixture.bin")).getFile()).text())()',
+        ),
+        '0123456789',
+    );
+    assert.equal(measuredRequests, 2);
+    // Owner changed after receipt: fail closed instead of committing.
+    await evaluate(measuredButton('Download again with progress') + '.click()');
+    await wait(localProgress + '?.value===50');
+    measuredOwner = '42';
+    assert.ok(measuredResponse && !measuredResponse.destroyed);
+    measuredResponse.end(measuredBytes.subarray(5));
+    await wait(downloadRow + '.innerText.includes("Browser download failed")');
+    assert.equal(
+        await evaluate(
+            '(async()=>await (await (await (await navigator.storage.getDirectory()).getFileHandle("measured-fixture.bin")).getFile()).text())()',
+        ),
+        '0123456789',
+    );
+    measuredOwner = '9007199254740993';
+    assert.equal(measuredRequests, 3);
+    // Simulate explicit logout/scope invalidation during a fourth attempt.
+    await evaluate(measuredButton('Download again with progress') + '.click()');
+    await wait(localProgress + '?.value===50');
+    await evaluate('window.dispatchEvent(new Event("roxifile:offline-owner-change"))');
+    await wait(downloadRow + '.querySelectorAll("progress").length===1');
+    assert.equal(
+        await evaluate(
+            '(async()=>await (await (await (await navigator.storage.getDirectory()).getFileHandle("measured-fixture.bin")).getFile()).text())()',
+        ),
+        '0123456789',
+    );
+    console.log(
+        'PASS: measured download actual Chromium writable stream, 50% overlapping layer, picker cancel, cancellation preserves existing file, exact retry commit, owner recheck, and scope invalidation.',
+    );
+    await evaluate(viewButton('All') + '.click()');
     await cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
     await evaluate(
-        'localStorage.setItem("roxifile.locale","fa");window.dispatchEvent(new Event("roxifile:locale-change"))',
+        'Array.from(document.querySelectorAll("header button")).find(b=>b.textContent.trim()==="فارسی").click()',
     );
     await wait('document.querySelector("aside[dir=rtl]")!==null');
     assert.ok(await evaluate('document.querySelector("aside[dir=rtl]").getBoundingClientRect().width <= innerWidth'));
+    const mobileTransfer = join(tmpdir(), 'roxifile-transfer-ux07-rtl-mobile-' + process.pid + '.png');
+    await writeFile(
+        mobileTransfer,
+        Buffer.from((await cdp('Page.captureScreenshot', { format: 'png' })).data, 'base64'),
+    );
+    console.log('Transfer RTL mobile screenshot: ' + mobileTransfer);
     assert.equal(failure, undefined);
     assert.deepEqual(runtimeErrors, []);
     console.log(

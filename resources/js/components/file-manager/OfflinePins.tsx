@@ -1,5 +1,6 @@
+import { buttonVariants } from '@/components/ui/button';
 import { useEffect, useRef, useState } from 'react';
-import { button, mutate, type FileEntry, type Locale } from '../../lib/catalog-ui';
+import { mutate, type FileEntry, type Locale } from '../../lib/catalog-ui';
 import {
     identity,
     status,
@@ -12,6 +13,8 @@ import {
     type PinIdentity,
     type PinStatus,
 } from '../../lib/offline-pins';
+
+const button = buttonVariants({ variant: 'outline', size: 'sm' });
 
 export default function OfflinePins({
     owner,

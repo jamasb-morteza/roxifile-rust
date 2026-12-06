@@ -1,0 +1,264 @@
+//! Telegram-specific routing metadata, kept out of the generic transfer aggregate.
+use crate::support::transfers::durable::UploadId;
+use laravel::db;
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum ProviderError {
+    #[error("Telegram storage connection unavailable")]
+    Unavailable,
+    #[error("Telegram destination or upload geometry unsupported")]
+    Unsupported,
+    #[error("Telegram transfer binding does not match the authorized session and DC")]
+    ScopeMismatch,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UploadBinding {
+    pub transfer: UploadId,
+    pub user_id: i64,
+    pub session_id: i64,
+    pub account_id: i64,
+    pub dc_id: i32,
+}
+
+impl UploadBinding {
+    pub fn scope(self) -> String {
+        format!("telegram:{}:{}:{}", self.session_id, self.account_id, self.dc_id)
+    }
+
+    pub fn destination_key(self) -> String {
+        format!("telegram:saved_messages:{}", self.account_id)
+    }
+}
+
+/// Only a fresh transfer with no forwarding history can be bound. The browser
+/// selects a session, never a peer, account identity or DC.
+pub async fn bind(user_id: i64, transfer: UploadId, session_id: i64) -> laravel::Result<UploadBinding> {
+    bind_with_mode(user_id, transfer, session_id, None).await
+}
+
+pub(crate) async fn bind_protected(
+    user_id: i64,
+    transfer: UploadId,
+    session_id: i64,
+    mode: super::registry::ProtectedUploadMode,
+) -> laravel::Result<UploadBinding> {
+    bind_with_mode(user_id, transfer, session_id, Some(mode.as_str())).await
+}
+
+async fn bind_with_mode(
+    user_id: i64,
+    transfer: UploadId,
+    session_id: i64,
+    mode: Option<&str>,
+) -> laravel::Result<UploadBinding> {
+    let id = transfer.get();
+    db::transaction(async |_| {
+        let row=db::query!("SELECT total_bytes,part_size,part_count FROM upload_transfers WHERE id={id} AND user_id={user_id} AND tus_enabled AND tus_terminated_at IS NULL AND tus_expires_at>clock_timestamp() AND state='queued' AND spool_state='retained' AND spool_key IS NOT NULL AND lease_owner IS NULL AND provider_upload_id IS NULL AND generation=1 AND confirmed_bytes=0 AND protected_header IS NULL FOR UPDATE").select_one().await?.ok_or(ProviderError::Unavailable)?;
+        let size:i64=row.try_get("total_bytes")?;
+        let part:i64=row.try_get("part_size")?;
+        let count:i64=row.try_get("part_count")?;
+        if size<=0 || !(1024..=524288).contains(&part) || part%1024!=0 || 524288%part!=0 || !(1..=4000).contains(&count) {
+            return Err(ProviderError::Unsupported.into());
+        }
+        let session=db::query!("SELECT telegram_account_id,verified_home_dc,protected_upload_mode FROM telegram_sessions WHERE id={session_id} AND user_id={user_id} AND kind='personal' AND state='authorized' AND invalid_session_at IS NULL AND authentication_required_at IS NULL AND dc_migration_required_at IS NULL AND verified_home_dc IS NOT NULL FOR SHARE").select_one().await?.ok_or(ProviderError::Unavailable)?;
+        if session.try_get::<Option<String>>("protected_upload_mode")?.as_deref()!=mode{
+            return Err(ProviderError::ScopeMismatch.into());
+        }
+        let account_id:i64=session.try_get("telegram_account_id")?;
+        let dc_id:i32=session.try_get("verified_home_dc")?;
+        // A replay of this exact binding consumes no second reservation.
+        if let Some(binding)=read(user_id,transfer).await? {
+            if binding.session_id!=session_id || binding.account_id!=account_id || binding.dc_id!=dc_id {
+                return Err(ProviderError::ScopeMismatch.into());
+            }
+            return Ok(binding);
+        }
+        crate::domains::storage::quota::admit(user_id,size).await?;
+        db::query!("INSERT INTO telegram_upload_bindings (transfer_id,user_id,session_id,account_id,dc_id) VALUES ({id},{user_id},{session_id},{account_id},{dc_id}) ON CONFLICT (transfer_id) DO NOTHING").insert().await?;
+        // Never allow rebinding, even if the second requested account is valid.
+        let binding=read(user_id,transfer).await?.ok_or(ProviderError::Unavailable)?;
+        if binding.session_id!=session_id || binding.account_id!=account_id || binding.dc_id!=dc_id {
+            return Err(ProviderError::ScopeMismatch.into());
+        }
+        Ok(binding)
+    }).await
+}
+
+pub async fn read(user_id: i64, transfer: UploadId) -> laravel::Result<Option<UploadBinding>> {
+    let id = transfer.get();
+    let row = db::query!(
+        "SELECT session_id,account_id,dc_id FROM telegram_upload_bindings WHERE transfer_id={id} AND user_id={user_id}"
+    )
+    .select_one()
+    .await?;
+    row.map(|r| {
+        Ok(UploadBinding {
+            transfer,
+            user_id,
+            session_id: r.try_get("session_id")?,
+            account_id: r.try_get("account_id")?,
+            dc_id: r.try_get("dc_id")?,
+        })
+    })
+    .transpose()
+}
+
+/// A provider tick must match the immutable binding and a currently authorized
+/// account. The same check runs under the transfer row lock before dispatch.
+pub(crate) async fn check_scope(user_id: i64, transfer: UploadId, scope: &str) -> laravel::Result<()> {
+    let Some(binding) = read(user_id, transfer).await? else {
+        return if scope.starts_with("telegram:") {
+            Err(ProviderError::ScopeMismatch.into())
+        } else {
+            Ok(())
+        };
+    };
+    if binding.scope() != scope {
+        return Err(ProviderError::ScopeMismatch.into());
+    }
+    let session_id = binding.session_id;
+    super::rpc::ensure_valid_session(user_id, session_id).await?;
+    let account_id = binding.account_id;
+    let dc_id = binding.dc_id;
+    let valid=db::query!("SELECT EXISTS(SELECT 1 FROM telegram_sessions WHERE id={session_id} AND user_id={user_id} AND telegram_account_id={account_id} AND verified_home_dc={dc_id} AND kind='personal' AND state='authorized' AND invalid_session_at IS NULL)").scalar::<bool>().await?;
+    if valid != Some(true) {
+        return Err(ProviderError::Unavailable.into());
+    }
+    Ok(())
+}
+
+/// PostgreSQL is the durable work queue. No notification is needed for correctness.
+/// Never automatically steal an expired transfer lease or retry an uncertain part.
+/// Weighted selection over the durable, eligibility-filtered account queues.
+pub async fn next_scheduled(
+    user_id: i64,
+    session_id: i64,
+    dc_id: i32,
+    order: &crate::support::transfers::qos::DispatchOrder,
+    download: bool,
+    publish: bool,
+    bulk_ready: bool,
+) -> laravel::Result<Option<(usize, crate::support::transfers::qos::WorkClass, UploadBinding)>> {
+    use crate::support::transfers::qos::WorkClass;
+    let mut checked = [false; 3];
+    for (slot, class) in order.candidates() {
+        if std::mem::replace(&mut checked[class as usize], true) {
+            continue;
+        }
+        let binding = match class {
+            WorkClass::Download if download && bulk_ready => next_download(user_id, session_id, dc_id).await?,
+            WorkClass::Upload if bulk_ready => next_ready(user_id, session_id, dc_id).await?,
+            WorkClass::Publish if publish => next_publication(user_id, session_id, dc_id).await?,
+            _ => None,
+        };
+        if let Some(binding) = binding {
+            return Ok(Some((slot, class, binding)));
+        }
+    }
+    Ok(None)
+}
+
+pub async fn next_ready(user_id: i64, session_id: i64, dc_id: i32) -> laravel::Result<Option<UploadBinding>> {
+    next_work(user_id, session_id, dc_id, false).await
+}
+
+pub async fn next_publication(user_id: i64, session_id: i64, dc_id: i32) -> laravel::Result<Option<UploadBinding>> {
+    next_work(user_id, session_id, dc_id, true).await
+}
+
+async fn next_work(
+    user_id: i64,
+    session_id: i64,
+    dc_id: i32,
+    publication: bool,
+) -> laravel::Result<Option<UploadBinding>> {
+    let row=db::query!("SELECT b.transfer_id,b.account_id FROM telegram_upload_bindings b
+        JOIN upload_transfers t ON t.id=b.transfer_id AND t.user_id=b.user_id
+        JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.user_id AND s.telegram_account_id=b.account_id
+        WHERE b.user_id={user_id} AND b.session_id={session_id} AND b.dc_id={dc_id}
+        AND s.state='authorized' AND s.kind='personal' AND s.verified_home_dc=b.dc_id
+        AND s.invalid_session_at IS NULL AND s.authentication_required_at IS NULL AND s.dc_migration_required_at IS NULL AND (s.flood_until IS NULL OR s.flood_until<=clock_timestamp())
+        AND t.protected_header IS NULL AND t.tus_enabled AND t.tus_terminated_at IS NULL AND (t.ingress_bytes=t.total_bytes OR t.tus_expires_at>clock_timestamp())
+        AND t.spool_state='retained' AND t.spool_key IS NOT NULL AND t.lease_owner IS NULL
+        AND (({publication} AND t.state='ready_to_publish' AND t.publication_key IS NULL)
+        OR (NOT {publication} AND (t.state IN ('queued','transferring') OR (t.state='retry_waiting' AND t.retry_at<=clock_timestamp()))
+        AND (t.ingress_bytes=t.total_bytes OR t.ingress_bytes-t.confirmed_bytes>=t.part_size)))
+        AND NOT EXISTS (SELECT 1 FROM telegram_upload_bindings r JOIN upload_transfers x ON x.id=r.transfer_id
+            WHERE r.session_id=b.session_id AND ((x.state='retry_waiting' AND x.retry_class='rate_limited' AND x.retry_at>clock_timestamp())
+            OR (x.state='paused' AND x.provider_upload_id IS NOT NULL)
+            OR x.state IN ('publishing','verifying','needs_review')
+            OR (x.state IN ('transferring','ready_to_publish') AND x.lease_owner IS NOT NULL AND x.lease_expires_at<=clock_timestamp())))
+        ORDER BY t.updated_at,t.id LIMIT 1").select_one().await?;
+    row.map(|r| {
+        Ok(UploadBinding {
+            transfer: UploadId::from_db(r.try_get("transfer_id")?)?,
+            user_id,
+            session_id,
+            account_id: r.try_get("account_id")?,
+            dc_id,
+        })
+    })
+    .transpose()
+}
+
+/// Reconcile a bounded set of expired transfer leases for an already verified
+/// account. This is safe even if an old remote result is still outstanding:
+/// unresolved claims are quarantined instead of replayed.
+pub async fn recover_expired_work(
+    user_id: i64,
+    session_id: i64,
+    dc_id: i32,
+) -> laravel::Result<Vec<(UploadId, crate::support::transfers::durable::recovery::RecoveryOutcome)>> {
+    use crate::support::transfers::durable::recovery;
+    let rows = db::query!(
+        "SELECT t.id FROM upload_transfers t
+        JOIN telegram_upload_bindings b ON b.transfer_id=t.id AND b.user_id=t.user_id
+        JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.user_id AND s.telegram_account_id=b.account_id
+        WHERE b.user_id={user_id} AND b.session_id={session_id} AND b.dc_id={dc_id}
+        AND s.state='authorized' AND s.invalid_session_at IS NULL AND s.kind='personal' AND s.verified_home_dc=b.dc_id
+        AND t.state IN ('transferring','ready_to_publish','publishing','verifying','needs_review')
+        AND t.lease_owner IS NOT NULL AND t.lease_expires_at<=clock_timestamp()
+        AND t.spool_state='retained' AND t.spool_key IS NOT NULL
+        ORDER BY t.lease_expires_at,t.id LIMIT 32"
+    )
+    .select()
+    .await?;
+    let mut result = Vec::with_capacity(rows.len());
+    for row in rows {
+        let id = UploadId::from_db(row.try_get("id")?)?;
+        let outcome = recovery::recover_expired(user_id, id).await?;
+        if outcome != recovery::RecoveryOutcome::Unchanged {
+            result.push((id, outcome));
+        }
+    }
+    Ok(result)
+}
+
+/// Discover durable cache work for the same verified account; no second sender.
+/// A cache retry deadline is object-local; the session flood deadline is
+/// authoritative for provider-wide waits (including legacy backfilled waits).
+pub async fn next_download(user_id: i64, session_id: i64, dc_id: i32) -> laravel::Result<Option<UploadBinding>> {
+    let row=db::query!("SELECT b.transfer_id,b.account_id FROM download_cache c
+        JOIN telegram_upload_bindings b ON b.transfer_id=c.object_id AND b.user_id=c.user_id
+        JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.user_id AND s.telegram_account_id=b.account_id
+        JOIN upload_transfers t ON t.id=b.transfer_id AND t.user_id=b.user_id
+        WHERE b.user_id={user_id} AND b.session_id={session_id} AND b.dc_id={dc_id}
+        AND s.state='authorized' AND s.kind='personal' AND s.verified_home_dc=b.dc_id
+        AND s.invalid_session_at IS NULL AND s.authentication_required_at IS NULL AND s.dc_migration_required_at IS NULL AND (s.flood_until IS NULL OR s.flood_until<=clock_timestamp())
+        AND t.state='completed' AND t.spool_state='cleaned'
+        AND NOT c.removal_requested AND NOT EXISTS(SELECT 1 FROM storage_object_deletion_requests r WHERE r.object_id=c.object_id AND r.user_id=c.user_id) AND (c.state='queued' OR (c.state='retry_waiting' AND c.retry_at<=clock_timestamp()))
+        AND NOT EXISTS(SELECT 1 FROM telegram_upload_bindings r JOIN upload_transfers x ON x.id=r.transfer_id WHERE r.session_id=b.session_id AND ((x.state='retry_waiting' AND x.retry_class='rate_limited' AND x.retry_at>clock_timestamp()) OR (x.state='paused' AND x.provider_upload_id IS NOT NULL) OR x.state IN ('publishing','verifying','needs_review') OR (x.state IN ('transferring','ready_to_publish') AND x.lease_owner IS NOT NULL AND x.lease_expires_at<=clock_timestamp())))
+        ORDER BY c.updated_at,c.object_id LIMIT 1").select_one().await?;
+    row.map(|r| {
+        Ok(UploadBinding {
+            transfer: UploadId::from_db(r.try_get("transfer_id")?)?,
+            user_id,
+            session_id,
+            account_id: r.try_get("account_id")?,
+            dc_id,
+        })
+    })
+    .transpose()
+}

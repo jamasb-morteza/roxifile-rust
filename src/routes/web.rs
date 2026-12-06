@@ -2,25 +2,46 @@ use laravel::http::Method;
 use laravel::http::middleware::{LimitBody, PreventRequestForgery};
 use laravel::prelude::*;
 
-use crate::http::handlers::{download, files, tus, welcome};
+use crate::domains::catalog::http::handlers::files;
+use crate::domains::transfers::http::handlers::download;
+use crate::domains::transfers::http::handlers::tus;
+use crate::http::handlers::welcome;
 use crate::support::transfers::durable::spool::MAX_CHUNK;
 
 pub fn routes(route: &mut Router) {
-    crate::http::handlers::account::routes(route);
+    crate::domains::identity::http::handlers::account::routes(route);
     route.get("/", welcome::show);
     route.get("/files", files::page);
-    route.get("/search", crate::http::handlers::search::page);
-    route.get("/search/results", crate::http::handlers::search::index);
-    route.get("/search/saved", crate::http::handlers::search::saved);
+    route.get("/search", crate::domains::discovery::http::handlers::search::page);
+    route.get(
+        "/search/results",
+        crate::domains::discovery::http::handlers::search::index,
+    );
+    route.get(
+        "/search/saved",
+        crate::domains::discovery::http::handlers::search::saved,
+    );
     route
-        .patch("/search/saved/{id}", crate::http::handlers::search::update)
+        .patch(
+            "/search/saved/{id}",
+            crate::domains::discovery::http::handlers::search::update,
+        )
         .middleware(LimitBody::bytes(8192));
-    route.get("/search/saved/{id}/results", crate::http::handlers::search::run_saved);
+    route.get(
+        "/search/saved/{id}/results",
+        crate::domains::discovery::http::handlers::search::run_saved,
+    );
     route
-        .post("/search/saved", crate::http::handlers::search::store)
+        .post(
+            "/search/saved",
+            crate::domains::discovery::http::handlers::search::store,
+        )
         .middleware(LimitBody::bytes(8192));
     route
-        .delete("/search/saved/{id}", crate::http::handlers::search::destroy)
+        .delete(
+            "/search/saved/{id}",
+            crate::domains::discovery::http::handlers::search::destroy,
+        )
         .middleware(LimitBody::bytes(0));
     route.get("/files/verified", files::verified);
     route.get("/files/quota", files::quota);
@@ -79,21 +100,33 @@ pub fn routes(route: &mut Router) {
 
     // TUS stays in the stateful web group so session authentication and CSRF
     // protection remain active. PATCH bodies are bounded independently of file size.
-    route.get("/transfers/status", crate::http::handlers::transfer_status::index);
+    route.get(
+        "/transfers/status",
+        crate::domains::transfers::http::handlers::transfer_status::index,
+    );
     route
-        .post("/transfers/{id}/retry", crate::http::handlers::transfer_retry::store)
+        .post(
+            "/transfers/{id}/retry",
+            crate::domains::transfers::http::handlers::transfer_retry::store,
+        )
         .middleware(LimitBody::bytes(1024));
-    route.get("/transfers/history", crate::http::handlers::transfer_history::index);
+    route.get(
+        "/transfers/history",
+        crate::domains::transfers::http::handlers::transfer_history::index,
+    );
     route.options("/tus", tus::options);
     route.options("/tus/{id}", tus::options);
     route.post("/tus", tus::create).middleware(LimitBody::bytes(0));
     route
-        .post("/tus/register", crate::http::handlers::protected_upload::store)
+        .post(
+            "/tus/register",
+            crate::domains::transfers::http::handlers::protected_upload::store,
+        )
         .middleware(LimitBody::bytes(128 * 1024));
     route
         .get(
             "/tus/{id}/protected-metadata",
-            crate::http::handlers::protected_upload::show,
+            crate::domains::transfers::http::handlers::protected_upload::show,
         )
         .middleware(LimitBody::bytes(0));
     route

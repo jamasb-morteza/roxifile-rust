@@ -1,0 +1,369 @@
+use crate::models::{Directory, DirectoryPolicy, File, FilePolicy, User};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use laravel::{db, prelude::*};
+
+pub fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 255
+        && name.trim() == name
+        && !matches!(name, "." | "..")
+        && !name
+            .chars()
+            .any(|c| c.is_control() || matches!(c,'/'|'\\'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
+}
+pub fn display_name(id: i64, metadata: &str) -> String {
+    metadata
+        .split(',')
+        .find_map(|entry| {
+            let (key, value) = entry.trim().split_once(' ')?;
+            if key != "filename" || value.len() > 1024 {
+                return None;
+            }
+            let name = String::from_utf8(STANDARD.decode(value).ok()?).ok()?;
+            valid_name(&name).then_some(name)
+        })
+        .unwrap_or_else(|| format!("roxifile-{id}.bin"))
+}
+
+pub use crate::domains::identity::owner;
+pub(crate) async fn lock_owner(user: i64) -> laravel::Result<()> {
+    db::query!("SELECT id FROM users WHERE id={user} FOR UPDATE")
+        .select_one()
+        .await?
+        .ok_or_else(|| laravel::abort_with(404, "Owner unavailable."))?;
+    Ok(())
+}
+/// A folder is visible only if all ancestors exist, are active and acyclic.
+/// Walk at most 64 edges even if data was corrupted outside application APIs.
+pub async fn require_visible(user: i64, id: Option<i64>) -> laravel::Result<()> {
+    let Some(id) = id else { return Ok(()) };
+    let ok=db::query!("WITH RECURSIVE ancestors AS (
+        SELECT id,parent_id,deleted_at,ARRAY[id] AS visited,1 AS depth FROM directories WHERE id={id} AND user_id={user}
+        UNION ALL SELECT d.id,d.parent_id,d.deleted_at,a.visited||d.id,a.depth+1
+        FROM directories d JOIN ancestors a ON d.id=a.parent_id
+        WHERE d.user_id={user} AND a.depth<64 AND NOT d.id=ANY(a.visited)
+    ) SELECT COALESCE(bool_and(deleted_at IS NULL),false) AND COALESCE(bool_or(parent_id IS NULL),false) FROM ancestors").scalar::<bool>().await?;
+    if ok != Some(true) {
+        return Err(laravel::abort_with(404, "Directory unavailable."));
+    }
+    Ok(())
+}
+pub(super) async fn unique_name(user: i64, parent: Option<i64>, name: &str, except: i64) -> laravel::Result<()> {
+    let exists=db::query!("SELECT EXISTS(SELECT 1 FROM directories WHERE user_id={user} AND parent_id IS NOT DISTINCT FROM CAST({parent} AS bigint) AND name={name} AND deleted_at IS NULL AND id<>{except})").scalar::<bool>().await?;
+    if exists == Some(true) {
+        return Err(laravel::abort_with(409, "Directory name already exists."));
+    }
+    Ok(())
+}
+pub(super) async fn folder(user: &User, id: i64) -> laravel::Result<Directory> {
+    let owner = owner(user)?;
+    let item = Directory::query()
+        .filter(Directory::id.eq(id) & Directory::user_id.eq(owner))
+        .first_or_fail()
+        .await?;
+    user.authorize(DirectoryPolicy::update, &item).await?;
+    Ok(item)
+}
+pub(crate) async fn file(user: &User, id: i64) -> laravel::Result<File> {
+    let owner = owner(user)?;
+    let item = File::query()
+        .filter(File::id.eq(id) & File::user_id.eq(owner))
+        .first_or_fail()
+        .await?;
+    user.authorize(FilePolicy::update, &item).await?;
+    Ok(item)
+}
+pub(super) fn validate_name(name: &str) -> laravel::Result<()> {
+    if !valid_name(name) {
+        return Err(laravel::abort_with(422, "Invalid name."));
+    }
+    Ok(())
+}
+/// Validate the entire subtree depth after relocation, not just the parent.
+pub(super) async fn placement(user: i64, parent: Option<i64>, moving: Option<i64>) -> laravel::Result<()> {
+    require_visible(user, parent).await?;
+    let parent_depth = if let Some(id) = parent {
+        let row=db::query!("WITH RECURSIVE a AS (
+            SELECT id,parent_id,1 AS depth FROM directories WHERE user_id={user} AND id={id}
+            UNION ALL SELECT d.id,d.parent_id,a.depth+1 FROM directories d JOIN a ON d.id=a.parent_id WHERE d.user_id={user} AND a.depth<64
+        ) SELECT max(depth) AS depth,COALESCE(bool_or(id=CAST({moving} AS bigint)),false) AS cycle FROM a").select_one().await?.ok_or_else(||laravel::abort_with(404,"Directory unavailable."))?;
+        if row.try_get::<bool>("cycle")? {
+            return Err(laravel::abort_with(409, "Circular directory move."));
+        }
+        row.try_get::<i32>("depth")?
+    } else {
+        0
+    };
+    let subtree_depth = if let Some(id) = moving {
+        db::query!("WITH RECURSIVE tree AS (
+            SELECT id,1 AS depth FROM directories WHERE user_id={user} AND id={id}
+            UNION ALL SELECT d.id,t.depth+1 FROM directories d JOIN tree t ON d.parent_id=t.id WHERE d.user_id={user} AND t.depth<=64
+        ) SELECT max(depth) FROM tree").scalar::<i32>().await?.unwrap_or(1)
+    } else {
+        1
+    };
+    if parent_depth + subtree_depth > 64 {
+        return Err(laravel::abort_with(409, "Directory depth limit exceeded."));
+    }
+    Ok(())
+}
+pub async fn create_directory(user: &User, parent: Option<i64>, name: &str) -> laravel::Result<i64> {
+    validate_name(name)?;
+    let owner = owner(user)?;
+    db::transaction(async |_| {
+        lock_owner(owner).await?;
+        placement(owner, parent, None).await?;
+        unique_name(owner, parent, name, 0).await?;
+        let row =
+            db::query!("INSERT INTO directories(user_id,parent_id,name) VALUES ({owner},{parent},{name}) RETURNING id")
+                .insert_returning()
+                .await?
+                .ok_or_else(|| laravel::abort_with(500, "Directory creation failed."))?;
+        row.try_get("id")
+    })
+    .await
+}
+#[derive(Clone, Copy)]
+pub enum Edit<'a> {
+    Rename(&'a str),
+    Move(Option<i64>),
+    Trash,
+    Restore,
+}
+pub async fn edit_directory(user: &User, id: i64, edit: Edit<'_>) -> laravel::Result<()> {
+    let owner = owner(user)?;
+    db::transaction(async |_| {
+        lock_owner(owner).await?;
+        edit_directory_locked(user, id, edit).await
+    })
+    .await
+}
+pub(super) async fn edit_directory_locked(user: &User, id: i64, edit: Edit<'_>) -> laravel::Result<()> {
+    let owner = owner(user)?;
+    let d = folder(user, id).await?;
+    require_visible(owner, d.parent_id).await?;
+    match edit {
+        Edit::Restore => {
+            if d.deleted_at.is_none() {
+                return Ok(());
+            }
+            unique_name(owner, d.parent_id, &d.name, id).await?;
+            db::query!(
+                "UPDATE directories SET deleted_at=NULL,updated_at=clock_timestamp() WHERE id={id} AND user_id={owner}"
+            )
+            .update()
+            .await?;
+        }
+        Edit::Trash => {
+            db::query!("UPDATE directories SET deleted_at=COALESCE(deleted_at,clock_timestamp()),updated_at=clock_timestamp() WHERE id={id} AND user_id={owner}").update().await?;
+        }
+        Edit::Rename(name) => {
+            require_visible(owner, Some(id)).await?;
+            validate_name(name)?;
+            unique_name(owner, d.parent_id, name, id).await?;
+            db::query!(
+                "UPDATE directories SET name={name},updated_at=clock_timestamp() WHERE id={id} AND user_id={owner}"
+            )
+            .update()
+            .await?;
+        }
+        Edit::Move(parent) => {
+            require_visible(owner, Some(id)).await?;
+            placement(owner, parent, Some(id)).await?;
+            unique_name(owner, parent, &d.name, id).await?;
+            db::query!("UPDATE directories SET parent_id={parent},updated_at=clock_timestamp() WHERE id={id} AND user_id={owner}").update().await?;
+        }
+    }
+    Ok(())
+}
+pub async fn edit_file(user: &User, id: i64, edit: Edit<'_>) -> laravel::Result<()> {
+    let owner = owner(user)?;
+    db::transaction(async |_| {
+        lock_owner(owner).await?;
+        edit_file_locked(user, id, edit).await
+    })
+    .await
+}
+pub(super) async fn edit_file_locked(user: &User, id: i64, edit: Edit<'_>) -> laravel::Result<()> {
+    let owner = owner(user)?;
+    let f = file(user, id).await?;
+    require_visible(owner, f.directory_id).await?;
+    if f.deleted_at.is_some() && !matches!(edit, Edit::Restore | Edit::Trash) {
+        return Err(laravel::abort_with(404, "File unavailable."));
+    }
+    match edit {
+        Edit::Rename(name) => {
+            validate_name(name)?;
+            db::query!("UPDATE files SET name={name},updated_at=clock_timestamp() WHERE id={id} AND user_id={owner}")
+                .update()
+                .await?;
+        }
+        Edit::Move(directory) => {
+            require_visible(owner, directory).await?;
+            db::query!("UPDATE files SET directory_id={directory},updated_at=clock_timestamp() WHERE id={id} AND user_id={owner}").update().await?;
+        }
+        Edit::Trash => {
+            db::query!("UPDATE files SET deleted_at=COALESCE(deleted_at,clock_timestamp()),updated_at=clock_timestamp() WHERE id={id} AND user_id={owner}").update().await?;
+        }
+        Edit::Restore => {
+            db::query!(
+                "UPDATE files SET deleted_at=NULL,updated_at=clock_timestamp() WHERE id={id} AND user_id={owner}"
+            )
+            .update()
+            .await?;
+        }
+    }
+    Ok(())
+}
+
+/// A conservative signature hint, not a decoder or proof of safe active content.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContentType {
+    Unknown,
+    Png,
+    Jpeg,
+    Gif,
+    Pdf,
+    Zip,
+    Webp,
+    Avif,
+    Mp3,
+    Ogg,
+    Flac,
+    Mp4,
+    Wav,
+}
+impl ContentType {
+    pub fn detect(prefix: &[u8]) -> Self {
+        if prefix.starts_with(b"\x89PNG\r\n\x1a\n") {
+            Self::Png
+        } else if prefix.starts_with(b"\xff\xd8\xff") {
+            Self::Jpeg
+        } else if prefix.starts_with(b"GIF87a") || prefix.starts_with(b"GIF89a") {
+            Self::Gif
+        } else if prefix.starts_with(b"%PDF-") {
+            Self::Pdf
+        } else if prefix.starts_with(b"PK\x03\x04") || prefix.starts_with(b"PK\x05\x06") {
+            Self::Zip
+        } else if prefix.starts_with(b"RIFF") && prefix.get(8..12) == Some(b"WEBP") {
+            Self::Webp
+        } else if prefix.starts_with(b"RIFF") && prefix.get(8..12) == Some(b"WAVE") {
+            Self::Wav
+        } else if prefix.get(4..8) == Some(b"ftyp") && matches!(prefix.get(8..12), Some(b"avif" | b"avis")) {
+            Self::Avif
+        } else if prefix.starts_with(b"ID3")
+            && prefix.len() >= 10
+            && matches!(prefix[3], 2..=4)
+            && prefix[4] != 255
+            && prefix[6..10].iter().all(|n| *n < 128)
+        {
+            Self::Mp3
+        } else if prefix.starts_with(b"OggS") {
+            Self::Ogg
+        } else if prefix.starts_with(b"fLaC") {
+            Self::Flac
+        } else if prefix.get(4..8) == Some(b"ftyp") && prefix.len() >= 12 {
+            Self::Mp4
+        } else {
+            Self::Unknown
+        }
+    }
+    pub fn mime(self) -> &'static str {
+        match self {
+            Self::Unknown => "application/octet-stream",
+            Self::Png => "image/png",
+            Self::Jpeg => "image/jpeg",
+            Self::Gif => "image/gif",
+            Self::Pdf => "application/pdf",
+            Self::Zip => "application/zip",
+            Self::Webp => "image/webp",
+            Self::Avif => "image/avif",
+            Self::Mp3 => "audio/mpeg",
+            Self::Ogg => "application/ogg",
+            Self::Flac => "audio/flac",
+            Self::Mp4 => "application/mp4",
+            Self::Wav => "audio/wav",
+        }
+    }
+    pub fn source(self) -> &'static str {
+        if self == Self::Unknown { "unknown" } else { "signature" }
+    }
+}
+pub fn extension(name: &str) -> Option<String> {
+    let (stem, ext) = name.rsplit_once('.')?;
+    if stem.is_empty() || ext.is_empty() || ext.len() > 16 || !ext.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        None
+    } else {
+        Some(ext.to_ascii_lowercase())
+    }
+}
+/// Called inside TUS creation transaction. A later trashed parent retains the
+/// original placement intent; completion stays hidden until its ancestor returns.
+pub(crate) async fn set_upload_directory(user: i64, id: i64, directory: Option<i64>) -> laravel::Result<()> {
+    if directory.is_none() {
+        return Ok(());
+    }
+    lock_owner(user).await?;
+    require_visible(user, directory).await?;
+    let count=db::query!("UPDATE upload_transfers SET target_directory_id={directory} WHERE id={id} AND user_id={user} AND state='queued' AND ingress_bytes=0 AND provider_upload_id IS NULL AND target_directory_id IS NULL").update().await?;
+    if count != 1 {
+        return Err(laravel::abort_with(409, "Upload placement unavailable."));
+    }
+    Ok(())
+}
+
+pub async fn copy_file(user: &User, id: i64, directory: Option<i64>, name: Option<&str>) -> laravel::Result<i64> {
+    let owner = owner(user)?;
+    db::transaction(async |_| {
+        lock_owner(owner).await?;
+        copy_file_locked(user, id, directory, name).await
+    })
+    .await
+}
+pub(super) async fn copy_file_locked(
+    user: &User,
+    id: i64,
+    directory: Option<i64>,
+    name: Option<&str>,
+) -> laravel::Result<i64> {
+    let owner = owner(user)?;
+    let source = file(user, id).await?;
+    require_visible(owner, source.directory_id).await?;
+    if source.deleted_at.is_some() {
+        return Err(laravel::abort_with(404, "File unavailable."));
+    }
+    require_visible(owner, directory).await?;
+    let name = name.unwrap_or(&source.name);
+    validate_name(name)?;
+    let object = source.object_id;
+    let row=db::query!("INSERT INTO files(user_id,object_id,directory_id,name,custom_metadata)
+            SELECT {owner},o.id,{directory},{name},f.custom_metadata FROM storage_objects o
+            JOIN files f ON f.object_id=o.id AND f.user_id=o.user_id AND f.id={id}
+            JOIN upload_transfers t ON t.id=o.id AND t.user_id=o.user_id
+            JOIN telegram_upload_bindings b ON b.transfer_id=t.id AND b.user_id=t.user_id
+            WHERE o.id={object} AND o.user_id={owner} AND t.state='completed'
+            AND t.total_bytes=o.size_bytes AND t.verified_bytes=o.size_bytes AND t.verified_digest=o.sha256 AND t.source_digest=o.sha256 AND t.destination_verified_at=o.verified_at AND t.file_identifier IS NOT NULL
+            AND NOT EXISTS(SELECT 1 FROM storage_object_deletion_requests r WHERE r.object_id=o.id AND r.user_id=o.user_id)
+            RETURNING id").insert_returning().await?.ok_or_else(||laravel::abort_with(404,"Verified object unavailable."))?;
+    row.try_get("id")
+}
+
+/// Runs inside the verified-completion transaction, never from browser input.
+pub(crate) async fn materialize_verified(user: i64, id: i64, content: ContentType) -> laravel::Result<()> {
+    let metadata=db::query!("SELECT t.tus_metadata FROM upload_transfers t JOIN telegram_upload_bindings b ON b.transfer_id=t.id AND b.user_id=t.user_id WHERE t.id={id} AND t.user_id={user} AND t.state='completed' AND t.verified_bytes=t.total_bytes AND t.verified_digest=t.source_digest AND t.destination_verified_at IS NOT NULL AND t.file_identifier IS NOT NULL").scalar::<String>().await?;
+    let Some(metadata) = metadata else { return Ok(()) };
+    let name = display_name(id, &metadata);
+    let mime = content.mime();
+    let source = content.source();
+    let count=db::query!("INSERT INTO storage_objects(id,user_id,original_name,size_bytes,sha256,verified_at,mime_type,mime_source)
+        SELECT id,user_id,{name},total_bytes,verified_digest,destination_verified_at,{mime},{source} FROM upload_transfers WHERE id={id} AND user_id={user} AND state='completed'").insert().await?;
+    if count.rows_affected() != 1 {
+        return Err(laravel::abort_with(500, "Storage object materialization failed."));
+    }
+    let count=db::query!("INSERT INTO files(user_id,object_id,directory_id,name)
+        SELECT user_id,id,target_directory_id,{name} FROM upload_transfers WHERE id={id} AND user_id={user} AND state='completed'").insert().await?;
+    if count.rows_affected() != 1 {
+        return Err(laravel::abort_with(500, "Catalog materialization failed."));
+    }
+    Ok(())
+}

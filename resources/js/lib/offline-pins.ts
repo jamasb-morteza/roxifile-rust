@@ -66,10 +66,10 @@ export function clearOfflineOwner() {
     try {
         localStorage.setItem(EPOCH, crypto.randomUUID());
         localStorage.removeItem(OFFLINE_OWNER_KEY);
-        window.dispatchEvent(new Event(OFFLINE_OWNER_EVENT));
     } catch {
         /* storage unavailable */
     }
+    window.dispatchEvent(new Event(OFFLINE_OWNER_EVENT));
 }
 function scope(owner: string) {
     if (!positive(owner) || localStorage.getItem(OFFLINE_OWNER_KEY) !== owner)

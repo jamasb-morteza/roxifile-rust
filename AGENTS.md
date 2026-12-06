@@ -14,9 +14,10 @@ This is a full-stack Laravel for Rust application with an Inertia + React + Type
 
 - `src/app.rs` — Application configuration (`Application::configure()`), migrations, auth, routing, and middleware.
 - `src/routes/` — Route definitions (`web.rs`, `api.rs`, `channels.rs`).
-- `src/http/handlers/` — Request handlers organized by resource.
+- `src/domains/<domain>/` — Folder-first home for owned actions, DTOs, models, HTTP handlers and concrete services.
+- `src/http/handlers/` — Existing resource handlers pending staged relocation; global endpoints may remain here.
 - `src/http/middleware/` — Application middleware (including `HandleInertiaRequests`).
-- `src/models/` — Database models and factories.
+- `src/models/` — Existing models and compatibility exports; move ownership into domains only when safe.
 - `src/config/` — Application configuration structs.
 - `src/console/` — Console commands.
 - `src/events/` & `src/listeners/` — Application events and listeners.
@@ -41,6 +42,25 @@ This is a full-stack Laravel for Rust application with an Inertia + React + Type
 - Keep handlers lean and resource-oriented, using standard CRUD actions (`index`, `show`, `create`, `store`, `edit`, `update`, `destroy`). When an operation doesn't fit those verbs, create a focused sub-resource handler module rather than adding custom verb functions to an existing resource.
 - Write expressive, direct, idiomatic Rust. Favor clear domain names, short cohesive functions, and shallow structure over layers of indirection (no speculative repositories or abstract wrappers). Use comments sparingly—only for a non-obvious *why*, never to narrate what the code does.
 - Keep tests straightforward and focused on app behavior. Write HTTP feature tests (`app.get`, `app.post`, etc.) with subsystem fakes (`queue::fake`, `mail::fake`, etc.), and test jobs, listeners, and scheduled logic directly in their own test files. Verify changes with real tests rather than throwaway scripts, and do not test framework behavior itself.
+
+## Application domains, Actions and DTOs (ROXI-REF)
+
+- Use a domain-first modular monolith. **Mandatory folder-first convention (owner decision 2026-12-06):** every implementation file belongs to its responsibility directory, even if it is the only file of that kind. Use `src/domains/<domain>/actions/<resource>.rs`, `dto/<resource>.rs`, `models/<model>.rs`, `http/handlers/<resource>.rs`, `http/middleware/<name>.rs`, `services/<name>.rs`, and `queries/<name>.sql`. Apply the same convention to jobs, workflows, events, listeners, policies, rules, notifications, mail and console/commands where independently needed. Never create flat `actions.rs`, `dto.rs`, `http.rs` or model/implementation files at the domain root. Domain root `mod.rs` is a module declaration/re-export boundary, not a place for business logic.
+- Create a category directory with its first implementation; never pre-create empty folders. Group cohesive related actions by resource, not necessarily one file per function. Keep framework-required model factory and policy declarations alongside their model unless an independently owned policy/factory requires extraction. Existing persisted job/workflow identities and shared framework entry points must not be moved blindly. Keep public compatibility reexports during staged migration.
+- Run `bash scripts/check-domain-layout.sh` (also enforced in CI) before closing every domain change. Do not create global action/DTO directories for new work.
+- Current owners: identity, catalog, storage, transfers, telegram, networking, discovery. Future: sharing (includes workspaces), protection (includes device keys), media. Do not pre-create empty modules; authorization stays with owning resource policies and identity account roles. Administration/notifications are composition/native mechanisms unless an independent lifecycle emerges. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+- Keep central bootstrap, route composition, shared middleware, migrations, frontend and test entry points. Native framework model/policy/factory and attribute-based registration remain intact. Do not rename serialized job/workflow types or durable identifiers without compatibility verification; keep temporary reexports where required.
+- Thin HTTP/CLI/jobs/workflows call application actions. Use concrete async snake_case functions, normalized typed DTOs where useful and direct typed arguments for simple operations. No generic BaseAction/dispatcher, speculative repository traits, CQRS or boilerplate wrappers. HTTP response rendering and protocol parsing remain in adapters; no new direct SQL in handlers/CLI.
+- Require trusted actors/capabilities and resource authorization regardless of entry point; never accept owner IDs from a request as proof. Preserve native current-password checks, OAuth state and provider subject proof. Sensitive DTOs are not logged or serialized.
+- Preserve API contracts, transactions, owner locks, revisions, fencing, durable offsets, retry and workflow idempotency, provider/streaming boundaries and feature flags. Do not split atomic cross-domain operations merely to remove an import; document and gradually reduce actual coupling. No placeholder actions for future features.
+- Maintain [docs/ACTION-INVENTORY.md](docs/ACTION-INVENTORY.md) and ROXI-REF evidence in [docs/ROADMAP.md](docs/ROADMAP.md); run scoped regression tests before checking off a stage.
+
+## Product UX and design system
+
+- Current delivery order (owner decision 2026-12-06): finish the shared UI/UX baseline and existing-screen redesign before resuming structural ROXI-REF domain migration. Preserve prior moves, current backend contracts and all unrelated changes; make only narrowly necessary compatibility/security fixes during UI work. Design fixtures must not appear as functional production features. See ROXI-UX execution order in ROADMAP.
+- Follow [docs/PRODUCT-UX.md](docs/PRODUCT-UX.md) and ROXI-UX. Files, Music and Gallery share one shadcn rust-react / UI SDK design system and application shell. Keep interfaces compact, neutral, accessible and fully responsive with FA/EN and RTL/LTR.
+- Prefer feature-local components and native Inertia/React state, semantic tokens and existing UI primitives. Keep queue/visualizer and gallery metadata panels on demand; never duplicate storage or transfer engines. Do not add dead menu items, competing component libraries, or decorative complexity. Keep persistent player and transfer UI from covering content.
+- Starter kit adoption is incremental; inspect changes, preserve existing functionality and verify tests, typecheck, build and browser interaction before closing a UX task.
 
 ## Skills
 

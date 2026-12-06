@@ -9,7 +9,7 @@ use laravel::schedule::{self, Schedule};
 fn schedule(schedule: &mut Schedule) {
     schedule.call(transfer_maintenance).every_minute();
     schedule
-        .call(crate::support::telegram::proxy_probe::scheduled)
+        .call(crate::domains::networking::proxy_probe::scheduled)
         .every_minute();
 }
 
