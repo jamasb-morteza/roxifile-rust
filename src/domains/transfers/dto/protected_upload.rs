@@ -53,7 +53,7 @@ impl Registration {
         }
         let header = canonical_base64(&self.encryption_header, 88)?;
         let fixed: &[u8; 64] = header.as_slice().try_into().ok()?;
-        if crate::support::transfers::protected::ciphertext_size(fixed, self.connection_id as u64) != Some(self.length)
+        if crate::domains::transfers::protected::ciphertext_size(fixed, self.connection_id as u64) != Some(self.length)
         {
             return None;
         }

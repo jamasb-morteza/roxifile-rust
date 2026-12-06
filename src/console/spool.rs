@@ -1,4 +1,4 @@
-use crate::{config::SpoolStorage, support::transfers::durable::UploadId};
+use crate::{config::SpoolStorage, domains::transfers::durable::UploadId};
 use laravel::{
     config::Section,
     console::{Console, command},
@@ -109,7 +109,7 @@ async fn release_quarantine(
     config: Section<SpoolStorage>,
     console: &mut Console,
 ) -> laravel::Result<()> {
-    use crate::support::transfers::durable::spool::RecoveryTarget;
+    use crate::domains::transfers::durable::spool::RecoveryTarget;
     use std::io::IsTerminal;
     if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
         return Err(laravel::abort_with(422, "Interactive terminal required."));
@@ -149,7 +149,7 @@ async fn settle_repair(
     config: Section<SpoolStorage>,
     console: &mut Console,
 ) -> laravel::Result<()> {
-    use crate::support::transfers::durable::spool::RecoveryTarget;
+    use crate::domains::transfers::durable::spool::RecoveryTarget;
     use std::io::IsTerminal;
     if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
         return Err(laravel::abort_with(422, "Interactive terminal required."));

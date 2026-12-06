@@ -205,7 +205,7 @@ mod tests {
         let mut child = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "support::transfers::durable::spool::quarantine::tests::quarantine_unlink_child",
+                "domains::transfers::services::engine::durable::spool::quarantine::tests::quarantine_unlink_child",
                 "--ignored",
                 "--nocapture",
             ])

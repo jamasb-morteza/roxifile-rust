@@ -1,4 +1,4 @@
-use crate::support::transfers::{ByteCount, durable::spool::Spool};
+use crate::domains::transfers::{ByteCount, durable::spool::Spool};
 use laravel::config::Section;
 use std::path::Path;
 

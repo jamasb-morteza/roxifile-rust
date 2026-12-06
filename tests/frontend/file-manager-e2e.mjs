@@ -157,6 +157,11 @@ try {
         await wait('!!(' + scope + ') && !!' + exp + ' && !' + exp + '.disabled');
         await ev(exp + '.click()');
     }
+    async function openGlobalTrash() {
+        const link = 'document.querySelector(' + JSON.stringify('aside a[href="/files?trash=1&trash_scope=all"]') + ')';
+        await wait('!!' + link);
+        await ev(link + '.click()');
+    }
     async function input(selector, value) {
         await wait('!!document.querySelector(' + JSON.stringify(selector) + ')');
         await ev(
@@ -587,7 +592,7 @@ try {
         await button('Move to trash');
         await confirm();
         await wait('!' + row(copy) + ' && !' + row(original) + ' && !document.querySelector("dialog[open]")');
-        await button('Trash');
+        await openGlobalTrash();
         await wait('location.search.includes("trash_scope=all") && !!' + row(copy) + ' && !!' + row(original));
         assert.ok(await ev(row(original) + '.innerText.includes("/Browser destination")'));
         await openProperties(original);
@@ -611,7 +616,7 @@ try {
         await button('Move to trash');
         await confirm();
         await wait('!' + row(copy) + ' && !' + row(original) + ' && !document.querySelector("dialog[open]")');
-        await button('Trash');
+        await openGlobalTrash();
         await wait('!!' + row(copy) + ' && !!' + row(original));
         await selectOnly(copy);
         await button('Delete permanently');

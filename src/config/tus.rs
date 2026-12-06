@@ -55,7 +55,7 @@ pub struct TusProtocol {
 
 impl TusProtocol {
     pub fn validate(&self) -> laravel::Result<()> {
-        use crate::support::transfers::durable::spool::MAX_CHUNK;
+        use crate::domains::transfers::durable::spool::MAX_CHUNK;
         use std::num::NonZeroU32;
 
         if self.max_file_bytes > i64::MAX as u64

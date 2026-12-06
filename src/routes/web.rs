@@ -3,10 +3,10 @@ use laravel::http::middleware::{LimitBody, PreventRequestForgery};
 use laravel::prelude::*;
 
 use crate::domains::catalog::http::handlers::files;
+use crate::domains::transfers::durable::spool::MAX_CHUNK;
 use crate::domains::transfers::http::handlers::download;
 use crate::domains::transfers::http::handlers::tus;
 use crate::http::handlers::welcome;
-use crate::support::transfers::durable::spool::MAX_CHUNK;
 
 pub fn routes(route: &mut Router) {
     crate::domains::identity::http::handlers::account::routes(route);

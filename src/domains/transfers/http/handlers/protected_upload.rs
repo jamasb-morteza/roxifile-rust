@@ -7,8 +7,8 @@ use super::{
 use crate::{
     config::{SpoolStorage, TusProtocol},
     domains::telegram::provider::ProviderError,
+    domains::transfers::FileSize,
     models::User,
-    support::transfers::FileSize,
 };
 use laravel::{
     auth::Authenticated,

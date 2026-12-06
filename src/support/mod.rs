@@ -2,4 +2,4 @@
 pub use crate::domains::catalog;
 pub use crate::domains::discovery as search;
 pub use crate::domains::telegram;
-pub mod transfers;
+pub use crate::domains::transfers;

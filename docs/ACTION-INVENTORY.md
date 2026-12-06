@@ -134,15 +134,15 @@ Baseline source: `src/http/handlers/download.rs; durable/spool/download_cache.rs
 
 | Candidate use case (Rust function name) | Refactor status |
 | --- | --- |
-| `prepare_file_download` | Pending |
-| `open_file_download_stream` | Pending |
-| `open_file_preview_stream` | Pending |
-| `get_text_preview` | Pending |
-| `get_download_status` | Pending |
-| `pause_download` | Pending |
-| `resume_download` | Pending |
-| `cancel_download` | Pending |
-| `record_playback_feedback` | Pending |
+| `prepare_file_download` | Extracted transfers/actions/download.rs prepare_download with explicit enqueue flag; GET remains read-only |
+| `open_file_download_stream` | Extracted open_download; authorized and version-pinned verified source retains bounded stream/reader guard; HTTP adapter renders range and attachment headers |
+| `open_file_preview_stream` | Shared open_download with preview admission, signature MIME limits and authorized playback lane; response security headers retained |
+| `get_text_preview` | Extracted get_text_preview with 1 MiB pre/post read bound and inert UTF-8 validation; HTTP renders JSON |
+| `get_download_status` | Existing cache_status invoked through prepare_download without enqueue |
+| `pause_download` | Extracted control_download with typed CacheAction::Pause |
+| `resume_download` | Extracted control_download with typed CacheAction::Resume |
+| `cancel_download` | Extracted control_download with typed CacheAction::Cancel; eviction uses same action |
+| `record_playback_feedback` | Extracted record_playback_feedback; flag, rate limit, owner/version/MIME check and Redis pressure retained |
 
 ## Transfers — transfers — ROXI-REF-08
 
@@ -150,16 +150,16 @@ Baseline source: `src/http/handlers/transfer_*.rs; support/transfers; jobs`.
 
 | Candidate use case (Rust function name) | Refactor status |
 | --- | --- |
-| `get_active_transfers` | Pending |
-| `get_transfer_history` | Pending |
-| `get_transfer_progress` | Pending |
-| `retry_transfer` | Pending |
-| `cancel_transfer` | Pending |
-| `process_upload_transfer` | Pending |
-| `process_download_transfer` | Pending |
-| `schedule_transfer_retry` | Pending |
-| `recover_expired_transfers` | Pending |
-| `run_transfer_maintenance` | Pending |
+| `get_active_transfers` | Extracted transfers/actions/status.rs get_transfer_status; typed UploadStatus/DownloadStatus/TransferStatus projections preserve existing limits |
+| `get_transfer_history` | Extracted transfers/actions/history.rs get_transfer_history and typed history cursor/page DTOs |
+| `get_transfer_progress` | Existing owner-scoped durable progress and get_transfer_status projection; dual-progress and retry/claim evidence preserved |
+| `retry_transfer` | Extracted transfers/actions/retry.rs retry_transfer; existing manual_retry evidence and fence checks retained |
+| `cancel_transfer` | Existing TUS termination and durable request_cancellation/settle_cancellation retained; no redundant wrapper |
+| `process_upload_transfer` | Relocated services/engine/durable/pipeline.rs tick and extracted supervised session loop to services/worker.rs |
+| `process_download_transfer` | Relocated existing fill_cache/fill_cache_parallel and runtime dispatch to transfers engine/worker |
+| `schedule_transfer_retry` | Relocated durable::schedule_retry unchanged |
+| `recover_expired_transfers` | Relocated durable/recovery.rs and worker periodic recovery; existing fences retained |
+| `run_transfer_maintenance` | Existing fenced job body and persisted entry point retained; maintenance action extraction scheduled REF-09 |
 
 ## Recovery — transfers — ROXI-REF-08
 
@@ -167,18 +167,18 @@ Baseline source: `src/support/transfers/durable/{finalization,recovery,spool}.rs
 
 | Candidate use case (Rust function name) | Refactor status |
 | --- | --- |
-| `finalize_upload` | Pending |
-| `verify_destination` | Pending |
-| `reconcile_uncertain_publication` | Pending |
-| `recover_missing_source` | Pending |
-| `recover_corrupted_source` | Pending |
-| `recover_expired_ingress` | Pending |
-| `release_quarantined_source` | Pending |
-| `settle_source_repair` | Pending |
-| `retire_verified_spools` | Pending |
-| `audit_spool_integrity` | Pending |
-| `audit_orphaned_spools` | Pending |
-| `reconcile_download_cache` | Pending |
+| `finalize_upload` | Relocated durable/finalization.rs; existing Telegram publish_and_verify and atomic verified catalog materialization retained |
+| `verify_destination` | Existing telegram publication::verify_existing and publish_and_verify; durable commit_verification now domain-owned |
+| `reconcile_uncertain_publication` | Relocated publication_uncertain/reconcile_absent and recovery classification unchanged |
+| `recover_missing_source` | Relocated Spool::recover_missing_source |
+| `recover_corrupted_source` | Relocated Spool::recover_corrupted_source |
+| `recover_expired_ingress` | Relocated Spool::recover_expired_ingress |
+| `release_quarantined_source` | Relocated Spool::release_quarantine; private subprocess fixture selector updated |
+| `settle_source_repair` | Relocated Spool::settle_repair |
+| `retire_verified_spools` | Relocated request_verified_retirement/retire_spools; existing verified retirement checks |
+| `audit_spool_integrity` | Relocated audit_budget/audit_local; storage audit entry-point ownership remains REF-09 |
+| `audit_orphaned_spools` | Relocated Spool::audit_orphans |
+| `reconcile_download_cache` | Relocated reconcile_download_cache_removals and prune_download_cache; maintenance adapter review REF-09 |
 
 ## Telegram — telegram — ROXI-REF-05
 

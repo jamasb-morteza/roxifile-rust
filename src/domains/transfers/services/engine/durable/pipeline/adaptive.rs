@@ -44,7 +44,7 @@ pub struct AdaptiveInputs {
     pub proxy_degraded: bool,
     pub available_memory: Option<u64>,
     pub memory_floor: u64,
-    pub playback: crate::support::transfers::playback::Pressure,
+    pub playback: crate::domains::transfers::playback::Pressure,
 }
 
 impl AdaptiveWindow {
@@ -98,7 +98,7 @@ impl AdaptiveWindow {
         if input.proxy_degraded || memory_cap == 1 {
             self.reset(1);
         }
-        use crate::support::transfers::playback::Pressure;
+        use crate::domains::transfers::playback::Pressure;
         let active = input.playback != Pressure::Idle;
         if active != self.playback_active {
             // Resume exploration from conservative width when playback ends.
@@ -347,7 +347,7 @@ pub async fn read_inputs(
         proxy_degraded: row.try_get("degraded")?,
         available_memory: available_memory(),
         memory_floor: u64::from(config.adaptive_memory_floor_mib) * MIB,
-        playback: crate::support::transfers::playback::read(user).await,
+        playback: crate::domains::transfers::playback::read(user).await,
     })
 }
 
@@ -649,7 +649,7 @@ mod tests {
 
     #[test]
     fn playback_caps_and_recovers_without_learning_from_throttled_batches() {
-        use crate::support::transfers::playback::Pressure;
+        use crate::domains::transfers::playback::Pressure;
         let mut a = AdaptiveWindow::new(NonZeroU32::new(8).unwrap());
         a.prepare(input());
         grow(&mut a);

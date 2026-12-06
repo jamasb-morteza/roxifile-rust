@@ -318,7 +318,7 @@ async fn validate_protected_geometry(user: i64, id: i64, header: &[u8; 64], tota
             .scalar::<i64>()
             .await?
             .ok_or(DurableError::CorruptCheckpoint)?;
-    if crate::support::transfers::protected::ciphertext_size(
+    if crate::domains::transfers::protected::ciphertext_size(
         header,
         u64::try_from(session).map_err(|_| DurableError::CorruptCheckpoint)?,
     ) != Some(total)
@@ -1246,7 +1246,7 @@ pub struct VerifiedSource {
     parts: Vec<(u64, usize, [u8; 32])>,
     part_size: u64,
     pub size: u64,
-    permit: Arc<crate::support::transfers::qos::ReadPermit>,
+    permit: Arc<crate::domains::transfers::qos::ReadPermit>,
 }
 
 impl Spool {
@@ -1261,7 +1261,7 @@ impl Spool {
     }
 
     pub async fn verified_source(&self, user: i64, object: i64) -> laravel::Result<VerifiedSource> {
-        self.verified_source_for(user, object, crate::support::transfers::qos::ReadClass::Bulk)
+        self.verified_source_for(user, object, crate::domains::transfers::qos::ReadClass::Bulk)
             .await
     }
 
@@ -1269,9 +1269,9 @@ impl Spool {
         &self,
         user: i64,
         object: i64,
-        class: crate::support::transfers::qos::ReadClass,
+        class: crate::domains::transfers::qos::ReadClass,
     ) -> laravel::Result<VerifiedSource> {
-        let permit = Arc::new(crate::support::transfers::qos::admit_read(user, class).ok_or(SpoolError::Busy)?);
+        let permit = Arc::new(crate::domains::transfers::qos::admit_read(user, class).ok_or(SpoolError::Busy)?);
         let identity = self.root_identity.as_str();
         let row=db::query!("SELECT t.spool_key::text AS key,t.total_bytes,t.ingress_bytes,t.confirmed_bytes,t.generation,t.part_size,t.part_count,t.window_width
             FROM storage_objects o JOIN upload_transfers t ON t.id=o.id AND t.user_id=o.user_id
@@ -1415,8 +1415,8 @@ mod supervisor_tests {
 #[cfg(test)]
 mod disk_tests {
     use super::*;
+    use crate::domains::transfers::durable;
     use crate::models::User;
-    use crate::support::transfers::durable;
     use laravel::testing::prelude::*;
     use std::os::unix::fs::PermissionsExt;
 
@@ -1708,7 +1708,7 @@ mod disk_tests {
     async fn database_failure_ack_confirmation_lost_after_write_rechecks_same_attempt(
         _app: Application,
     ) -> laravel::Result<()> {
-        use crate::support::transfers::durable::{self, confirm_checkpoint};
+        use crate::domains::transfers::durable::{self, confirm_checkpoint};
         let (_root, spool, b, _transport) = bound_fixture(PART).await?;
         let lease = durable::acquire(b.user_id, b.transfer, "db-commit-uncertain", 60).await?;
         durable::bind_provider_upload(&lease, &format!("{}:12345", b.scope())).await?;

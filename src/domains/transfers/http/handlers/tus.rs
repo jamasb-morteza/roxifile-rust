@@ -14,14 +14,14 @@ use sha1::Sha1;
 use sha2::{Digest, Sha256};
 
 use crate::config::{SpoolStorage, TusProtocol};
-use crate::models::User;
-use crate::support::transfers::{
+use crate::domains::transfers::{
     ByteCount,
     durable::{
         self, DurableError, TusInfo,
         spool::{MAX_CHUNK, SpoolError},
     },
 };
+use crate::models::User;
 
 const VERSION: &str = "1.0.0";
 const CHECKSUM_ALGORITHMS: &str = "sha1,sha256";
@@ -785,7 +785,7 @@ mod tests {
 
     #[test]
     fn disk_error_responses_distinguish_capacity_from_io() {
-        use crate::support::transfers::durable::spool::classify_disk_io;
+        use crate::domains::transfers::durable::spool::classify_disk_io;
         for errno in [rustix::io::Errno::NOSPC, rustix::io::Errno::DQUOT] {
             let error = classify_disk_io(std::io::Error::from_raw_os_error(errno.raw_os_error()).into());
             assert_eq!(storage_error(&error).status(), StatusCode::INSUFFICIENT_STORAGE);

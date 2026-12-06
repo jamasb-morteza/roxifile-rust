@@ -3,18 +3,18 @@
 use crate::domains::transfers::dto::{Descriptor, OpaqueMetadata, ProtectedMetadata};
 use crate::{
     config::TusProtocol,
+    domains::transfers::{
+        ByteCount, FileSize,
+        durable::{
+            self, DurableError, DurableProgress, TusInfo,
+            spool::{Spool, TusReservationOptions},
+        },
+    },
     domains::{
         catalog,
         telegram::{
             provider::{self, ProviderError},
             registry::ProtectedUploadMode,
-        },
-    },
-    support::transfers::{
-        ByteCount, FileSize,
-        durable::{
-            self, DurableError, DurableProgress, TusInfo,
-            spool::{Spool, TusReservationOptions},
         },
     },
 };
