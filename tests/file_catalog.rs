@@ -563,3 +563,151 @@ async fn purge_removes_hidden_subtree_but_rejects_over_budget_atomically(app: Ap
     app.assert_database_count("directories", 256).await;
     Ok(())
 }
+
+#[laravel::test]
+async fn global_trash_lists_only_actionable_roots_and_preserves_scoped_trash(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let other = User::factory().create().await?;
+    let a = create(&app, &user, "Projects", None).await;
+    let b = create(&app, &user, "Archive", None).await;
+    let nested = create(&app, &user, "Nested", Some(&a)).await;
+    let leaf = create(&app, &user, "Deleted child", Some(&nested)).await;
+    let second = create(&app, &user, "Deleted sibling", Some(&b)).await;
+    let root_deleted = create(&app, &user, "Deleted root", None).await;
+    let foreign = create(&app, &other, "Private foreign", None).await;
+    for id in [&leaf, &second, &root_deleted] {
+        app.patch(format!("/directories/{id}"))
+            .acting_as(&user)
+            .json(json!({"action":"trash"}))
+            .await
+            .assert_no_content();
+    }
+    app.patch(format!("/directories/{foreign}"))
+        .acting_as(&other)
+        .json(json!({"action":"trash"}))
+        .await
+        .assert_no_content();
+    let path = "/directories?trash=1&trash_scope=all";
+    app.get(path).await.assert_status(401);
+    app.get(path)
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_header("cache-control", "private, no-store")
+        .assert_json_count_at("data", 3)
+        .assert_json_path("data.0.id", &root_deleted)
+        .assert_json_path("data.0.original_location", "/")
+        .assert_json_path("data.1.original_location", "/Archive")
+        .assert_json_path("data.2.original_location", "/Projects/Nested");
+    app.get("/directories?trash=1")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_json_count_at("data", 1);
+    app.get(format!("/directories?directory={b}&trash=1"))
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_json_path("data.0.id", &second);
+    app.get("/files?trash=1&trash_scope=all")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Files/Index")
+        .equals("trash", true)
+        .equals("global_trash", true);
+    for invalid in [
+        "/directories?trash_scope=all".to_owned(),
+        "/files/verified?trash=1&trash_scope=bad".to_owned(),
+        format!("/directories?directory={a}&trash=1&trash_scope=all"),
+        "/files?trash=1&trash_scope=all&collection=favorites".to_owned(),
+    ] {
+        app.get(invalid).acting_as(&user).await.assert_status(400);
+    }
+    app.patch(format!("/directories/{nested}"))
+        .acting_as(&user)
+        .json(json!({"action":"trash"}))
+        .await
+        .assert_no_content();
+    let response = app.get(path).acting_as(&user).await;
+    response.assert_ok().assert_json_count_at("data", 3);
+    assert!(
+        !response.json()["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["id"] == leaf)
+    );
+    app.post("/files/bulk")
+        .acting_as(&user)
+        .json(json!({"action":"restore","items":[directory_item(&nested),directory_item(&second)]}))
+        .await
+        .assert_ok();
+    let response = app.get(path).acting_as(&user).await;
+    response.assert_ok().assert_json_count_at("data", 2);
+    assert!(
+        response.json()["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["id"] == leaf)
+    );
+    app.post("/files/purge")
+        .acting_as(&user)
+        .json(purge_body(json!([
+            directory_item(&leaf),
+            directory_item(&root_deleted)
+        ])))
+        .await
+        .assert_ok()
+        .assert_json_path("deleted_directories", 2)
+        .assert_json_path("provider_deletion_confirmed", false);
+    app.get(path)
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_json_count_at("data", 0);
+    app.get(path)
+        .acting_as(&other)
+        .await
+        .assert_ok()
+        .assert_json_path("data.0.id", &foreign);
+    Ok(())
+}
+
+#[laravel::test]
+async fn global_trash_directory_cursor_is_exclusive_across_parents(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let owner = i64::try_from(user.id).unwrap();
+    let a = create(&app, &user, "A", None).await.parse::<i64>()?;
+    let b = create(&app, &user, "B", None).await.parse::<i64>()?;
+    db::query!(
+        "INSERT INTO directories(user_id,parent_id,name,deleted_at)
+        SELECT {owner},CASE WHEN n%2=0 THEN {a} ELSE {b} END,'Deleted '||n,clock_timestamp()
+        FROM generate_series(1,53) n"
+    )
+    .insert()
+    .await?;
+    let path = "/directories?trash=1&trash_scope=all";
+    let first = app.get(path).acting_as(&user).await;
+    first.assert_ok().assert_json_count_at("data", 50);
+    let cursor = first.json()["next_cursor"].as_str().unwrap().to_owned();
+    let second = app.get(format!("{path}&before={cursor}")).acting_as(&user).await;
+    second.assert_ok().assert_json_count_at("data", 3);
+    assert!(second.json()["next_cursor"].is_null());
+    let first_data = first.json();
+    let second_data = second.json();
+    let mut ids = std::collections::BTreeSet::new();
+    for row in first_data["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .chain(second_data["data"].as_array().unwrap())
+    {
+        assert!(ids.insert(row["id"].as_str().unwrap()));
+        assert!(matches!(row["original_location"].as_str(), Some("/A" | "/B")));
+    }
+    assert_eq!(ids.len(), 53);
+    Ok(())
+}

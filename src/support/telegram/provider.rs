@@ -68,6 +68,14 @@ async fn bind_with_mode(
         }
         let account_id:i64=session.try_get("telegram_account_id")?;
         let dc_id:i32=session.try_get("verified_home_dc")?;
+        // A replay of this exact binding consumes no second reservation.
+        if let Some(binding)=read(user_id,transfer).await? {
+            if binding.session_id!=session_id || binding.account_id!=account_id || binding.dc_id!=dc_id {
+                return Err(ProviderError::ScopeMismatch.into());
+            }
+            return Ok(binding);
+        }
+        crate::support::catalog::quota::admit(user_id,size).await?;
         db::query!("INSERT INTO telegram_upload_bindings (transfer_id,user_id,session_id,account_id,dc_id) VALUES ({id},{user_id},{session_id},{account_id},{dc_id}) ON CONFLICT (transfer_id) DO NOTHING").insert().await?;
         // Never allow rebinding, even if the second requested account is valid.
         let binding=read(user_id,transfer).await?.ok_or(ProviderError::Unavailable)?;

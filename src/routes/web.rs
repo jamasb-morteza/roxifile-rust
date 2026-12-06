@@ -23,6 +23,7 @@ pub fn routes(route: &mut Router) {
         .delete("/search/saved/{id}", crate::http::handlers::search::destroy)
         .middleware(LimitBody::bytes(0));
     route.get("/files/verified", files::verified);
+    route.get("/files/quota", files::quota);
     route.get("/files/offline-owner", files::offline_owner);
     route
         .patch("/files/bulk-metadata", files::update_bulk_metadata)

@@ -26,6 +26,8 @@ struct VerifiedFile {
     tags: Vec<String>,
     metadata_revision: String,
     current_version: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    original_location: Option<String>,
 }
 #[derive(Serialize)]
 struct Folder {
@@ -33,6 +35,8 @@ struct Folder {
     name: String,
     parent_id: Option<String>,
     trashed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    original_location: Option<String>,
 }
 #[derive(Serialize)]
 struct Page<T> {
@@ -45,6 +49,7 @@ pub struct Cursor {
     before: Option<String>,
     directory: Option<String>,
     trash: Option<String>,
+    trash_scope: Option<String>,
     collection: Option<String>,
 }
 fn positive(value: &str) -> laravel::Result<i64> {
@@ -62,6 +67,17 @@ impl Cursor {
             _ => Err(laravel::abort_with(400, "Invalid catalog collection.")),
         }
     }
+    fn global_trash(&self) -> laravel::Result<bool> {
+        match self.trash_scope.as_deref() {
+            None => Ok(false),
+            Some("all")
+                if self.trash.as_deref() == Some("1") && self.directory.is_none() && self.collection.is_none() =>
+            {
+                Ok(true)
+            }
+            _ => Err(laravel::abort_with(400, "Invalid trash scope.")),
+        }
+    }
     fn values(&self) -> laravel::Result<(i64, Option<i64>, bool)> {
         let before = self.before.as_deref().map(positive).transpose()?.unwrap_or(i64::MAX);
         let directory = self.directory.as_deref().map(positive).transpose()?;
@@ -71,6 +87,7 @@ impl Cursor {
             _ => return Err(laravel::abort_with(400, "Invalid trash filter.")),
         };
         self.collection()?;
+        self.global_trash()?;
         if self.collection.is_some() && (directory.is_some() || trash) {
             return Err(laravel::abort_with(400, "Invalid collection scope."));
         }
@@ -93,10 +110,15 @@ pub async fn page(user: Authenticated<User>, Query(cursor): Query<Cursor>) -> la
             offline_owner => owner.to_string(),
             directory => directory.map(|id|id.to_string()),
             trash => trash,
+            global_trash => cursor.global_trash()?,
             collection => cursor.collection()?,
         },
     ))
 }
+pub async fn quota(user: Authenticated<User>) -> laravel::Result<Response> {
+    json_response(catalog::quota::usage(&user).await?, StatusCode::OK)
+}
+
 pub async fn offline_owner(user: Authenticated<User>) -> laravel::Result<Response> {
     json_response(
         serde_json::json!({"owner":catalog::owner(&user)?.to_string()}),
@@ -107,7 +129,8 @@ pub async fn verified(user: Authenticated<User>, Query(cursor): Query<Cursor>) -
     let owner = catalog::owner(&user)?;
     let (before, directory, trash) = cursor.values()?;
     let collection = cursor.collection()?;
-    let global = collection.is_some();
+    let global_trash = cursor.global_trash()?;
+    let global = collection.is_some() || global_trash;
     let favorites = collection == Some("favorites");
     let duplicates = collection == Some("duplicates");
     let limit = PAGE_SIZE + 1;
@@ -116,11 +139,12 @@ pub async fn verified(user: Authenticated<User>, Query(cursor): Query<Cursor>) -
         catalog::require_visible(owner, directory).await?;
         let rows = db::query!(
             "WITH RECURSIVE visible AS (
-                SELECT id,1 AS depth FROM directories WHERE {global} AND user_id={owner} AND parent_id IS NULL AND deleted_at IS NULL
-                UNION ALL SELECT d.id,v.depth+1 FROM directories d JOIN visible v ON d.parent_id=v.id WHERE d.user_id={owner} AND d.deleted_at IS NULL AND v.depth<64
+                SELECT id,1 AS depth, ARRAY[name] AS path FROM directories WHERE {global} AND user_id={owner} AND parent_id IS NULL AND deleted_at IS NULL
+                UNION ALL SELECT d.id,v.depth+1,v.path||d.name FROM directories d JOIN visible v ON d.parent_id=v.id WHERE d.user_id={owner} AND d.deleted_at IS NULL AND v.depth<64
             )
             SELECT f.id,f.name,f.directory_id,f.favorite,f.metadata_revision,f.current_version,f.custom_metadata->>'tags' AS tags,o.size_bytes,encode(o.sha256,'hex') AS sha256,o.original_name,o.mime_type,o.mime_source,floor(extract(epoch FROM f.created_at))::bigint AS created_at,floor(extract(epoch FROM f.updated_at))::bigint AS updated_at,
-            floor(extract(epoch FROM o.verified_at))::bigint AS verified_at,f.deleted_at IS NOT NULL AS trashed
+            floor(extract(epoch FROM o.verified_at))::bigint AS verified_at,f.deleted_at IS NOT NULL AS trashed,
+            CASE WHEN {global_trash} THEN COALESCE((SELECT '/'||array_to_string(v.path,'/') FROM visible v WHERE v.id=f.directory_id),'/') END AS original_location
             FROM files f JOIN storage_objects o ON o.id=f.object_id AND o.user_id=f.user_id JOIN upload_transfers t ON t.id=o.id AND t.user_id=o.user_id JOIN telegram_upload_bindings b ON b.transfer_id=t.id AND b.user_id=t.user_id WHERE t.state='completed' AND t.verified_bytes=o.size_bytes AND t.total_bytes=o.size_bytes AND t.verified_digest=o.sha256 AND t.source_digest=o.sha256 AND t.destination_verified_at=o.verified_at AND t.file_identifier IS NOT NULL AND f.user_id={owner}
             AND NOT EXISTS(SELECT 1 FROM storage_object_deletion_requests r WHERE r.object_id=o.id AND r.user_id=o.user_id)
             AND ((NOT {global} AND f.directory_id IS NOT DISTINCT FROM CAST({directory} AS bigint))
@@ -165,6 +189,7 @@ pub async fn verified(user: Authenticated<User>, Query(cursor): Query<Cursor>) -
                 tags: catalog::parse_tags(r.try_get::<Option<String>>("tags")?.as_deref()),
                 metadata_revision: r.try_get::<i64>("metadata_revision")?.to_string(),
                 current_version:r.try_get("current_version")?,
+                original_location:r.try_get("original_location")?,
             });
         }
         let next_cursor = if more { data.last().map(|f| f.id.clone()) } else { None };
@@ -176,14 +201,22 @@ pub async fn verified(user: Authenticated<User>, Query(cursor): Query<Cursor>) -
 pub async fn directories(user: Authenticated<User>, Query(cursor): Query<Cursor>) -> laravel::Result<Response> {
     let owner = catalog::owner(&user)?;
     let (before, parent, trash) = cursor.values()?;
+    let global_trash = cursor.global_trash()?;
     let limit = PAGE_SIZE + 1;
     let page = db::transaction(async |_| {
         catalog::lock_owner(owner).await?;
         catalog::require_visible(owner, parent).await?;
         let rows = db::query!(
-            "SELECT id,name,parent_id,deleted_at IS NOT NULL AS trashed FROM directories
-            WHERE user_id={owner} AND parent_id IS NOT DISTINCT FROM CAST({parent} AS bigint)
-            AND id<{before} AND (deleted_at IS NOT NULL)={trash} ORDER BY id DESC LIMIT {limit}"
+            "WITH RECURSIVE visible AS (
+                SELECT id,1 AS depth,ARRAY[name] AS path FROM directories WHERE {global_trash} AND user_id={owner} AND parent_id IS NULL AND deleted_at IS NULL
+                UNION ALL SELECT d.id,v.depth+1,v.path||d.name FROM directories d JOIN visible v ON d.parent_id=v.id WHERE d.user_id={owner} AND d.deleted_at IS NULL AND v.depth<64
+            )
+            SELECT d.id,d.name,d.parent_id,d.deleted_at IS NOT NULL AS trashed,
+                CASE WHEN {global_trash} THEN COALESCE((SELECT '/'||array_to_string(v.path,'/') FROM visible v WHERE v.id=d.parent_id),'/') END AS original_location
+            FROM directories d WHERE d.user_id={owner}
+            AND ((NOT {global_trash} AND d.parent_id IS NOT DISTINCT FROM CAST({parent} AS bigint))
+              OR ({global_trash} AND (d.parent_id IS NULL OR EXISTS(SELECT 1 FROM visible v WHERE v.id=d.parent_id))))
+            AND d.id<{before} AND (d.deleted_at IS NOT NULL)={trash} ORDER BY d.id DESC LIMIT {limit}"
         )
         .select()
         .await?;
@@ -195,6 +228,7 @@ pub async fn directories(user: Authenticated<User>, Query(cursor): Query<Cursor>
                 name: r.try_get("name")?,
                 parent_id: r.try_get::<Option<i64>>("parent_id")?.map(|v| v.to_string()),
                 trashed: r.try_get("trashed")?,
+                original_location: r.try_get("original_location")?,
             });
         }
         let next_cursor = if more { data.last().map(|f| f.id.clone()) } else { None };

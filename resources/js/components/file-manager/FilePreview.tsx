@@ -20,7 +20,11 @@ function kind(file: FileEntry): Kind {
     if (mime === 'application/pdf') return size <= 32n * 1024n * 1024n ? 'pdf' : 'unsupported';
     if (['audio/mpeg', 'audio/flac', 'audio/wav', 'application/ogg'].includes(mime)) return 'audio';
     if (mime === 'application/mp4') return 'video';
-    if (mime === 'application/zip' && ['docx', 'odt'].includes(file.extension ?? '') && size <= 8n * 1024n * 1024n)
+    if (
+        mime === 'application/zip' &&
+        ['docx', 'odt', 'xlsx', 'ods', 'pptx', 'odp'].includes(file.extension ?? '') &&
+        size <= 8n * 1024n * 1024n
+    )
         return 'document';
     return size <= 1024n * 1024n && ['application/octet-stream', 'text/plain'].includes(mime) ? 'text' : 'unsupported';
 }

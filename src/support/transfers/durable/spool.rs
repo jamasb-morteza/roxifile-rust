@@ -1481,6 +1481,9 @@ mod disk_tests {
         fn scope(&self) -> &str {
             &self.scope
         }
+        async fn preflight(&self) -> laravel::Result<()> {
+            Ok(())
+        }
         async fn publish(&self, request: &PublishRequest) -> laravel::Result<i32> {
             self.random.store(request.random_id, Ordering::SeqCst);
             self.publications.fetch_add(1, Ordering::SeqCst);

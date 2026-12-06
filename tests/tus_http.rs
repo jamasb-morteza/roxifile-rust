@@ -2733,3 +2733,334 @@ async fn protected_spool_retirement_defers_unsafe_file_and_releases_quota_only_a
     assert_eq!(s.retire_spools().await?.cleaned, 0);
     Ok(())
 }
+
+/// A completed ciphertext staging receipt is not a catalog publication.
+/// Exercise all ordinary catalog entry points against the actual transfer ID;
+/// the DB fence independently prevents creating any logical reference to it.
+#[laravel::test(app = tus_app::protected_header_app)]
+async fn protected_catalog_boundary_rejects_staging_as_ordinary_objects(app: Application) -> laravel::Result<()> {
+    use ::base64::{Engine as _, engine::general_purpose::STANDARD};
+    use app::support::telegram::registry::ProtectedUploadMode;
+    use serde_json::json;
+    let user = User::factory().create().await?;
+    let other = User::factory().create().await?;
+    let owner = i64::try_from(user.id)?;
+    let opaque = protected_session(&user, 19931).await?;
+    let contents = protected_session_mode(&user, 19932, ProtectedUploadMode::Contents).await?;
+    let spool = app.config().section::<SpoolStorage>();
+    for session in [opaque, contents] {
+        let mut descriptor = protected_descriptor(session, 0);
+        if session == contents {
+            descriptor["protected_metadata"] = serde_json::Value::Null;
+            descriptor["filename"] = "contents-only.pdf".into();
+            descriptor["plaintext_mime"] = "application/pdf".into();
+        }
+        let mut bytes = STANDARD.decode(descriptor["encryption_header"].as_str().unwrap())?;
+        bytes.resize(80, 0x55);
+        descriptor["expected_sha256"] = protected_test_sha256(&bytes).into();
+        let response = app
+            .post("/tus/register")
+            .acting_as(&user)
+            .header("tus-resumable", "1.0.0")
+            .json(&descriptor)
+            .await;
+        response.assert_created();
+        let path = response.header("location").unwrap().to_owned();
+        let public = path.rsplit('/').next().unwrap();
+        let id = durable::tus_info(owner, public).await?.id.get();
+        let attempt = || async {
+            db::transaction(async |_| {
+                db::query!(
+                    "INSERT INTO storage_objects(id,user_id,original_name,size_bytes,sha256,verified_at)
+                    VALUES({id},{owner},'forged.pdf',80,decode(repeat('00',32),'hex'),clock_timestamp())"
+                )
+                .insert()
+                .await?;
+                Ok::<_, laravel::Error>(())
+            })
+            .await
+        };
+        let rejected = attempt()
+            .await
+            .expect_err("registered ciphertext must not be cataloged before ingress");
+        assert!(
+            format!("{rejected:?}").contains("storage_objects_ordinary_transfer_fk"),
+            "unexpected database error: {rejected:?}"
+        );
+        let patched = app
+            .patch(&path)
+            .acting_as(&user)
+            .header("tus-resumable", "1.0.0")
+            .header("upload-offset", "0")
+            .header("content-type", "application/offset+octet-stream")
+            .header(
+                "roxifile-ciphertext-sha256",
+                descriptor["expected_sha256"].as_str().unwrap(),
+            )
+            .header("roxifile-committed-sha256", protected_test_sha256(&[]))
+            .header("upload-checksum", protected_patch_checksum(&bytes))
+            .body(bytes.clone())
+            .await;
+        patched.assert_no_content();
+        assert_eq!(patched.header("roxifile-protected-integrity"), Some("sha256-verified"));
+        let rejected = attempt()
+            .await
+            .expect_err("verified local ciphertext is still not an ordinary object");
+        assert!(
+            format!("{rejected:?}").contains("storage_objects_ordinary_transfer_fk"),
+            "unexpected database error: {rejected:?}"
+        );
+        for suffix in [
+            "properties",
+            "versions",
+            "download",
+            "preview",
+            "preview-text",
+            "download-status",
+        ] {
+            let url = format!("/files/{id}/{suffix}");
+            app.get(&url).acting_as(&user).await.assert_not_found();
+            app.get(&url).acting_as(&other).await.assert_not_found();
+        }
+        app.post(format!("/files/{id}/download-status"))
+            .acting_as(&user)
+            .await
+            .assert_not_found();
+        app.post(format!("/files/{id}/copy"))
+            .acting_as(&user)
+            .json(json!({"name":"copy.pdf"}))
+            .await
+            .assert_not_found();
+        app.post(format!("/files/{id}/versions"))
+            .acting_as(&user)
+            .json(json!({"expected_version":1,"restore_version":1}))
+            .await
+            .assert_not_found();
+        app.patch(format!("/files/{id}/metadata"))
+            .acting_as(&user)
+            .json(json!({"revision":"0","entries":[{"key":"project","value":"forged"}]}))
+            .await
+            .assert_not_found();
+        for action in ["move", "copy", "trash", "restore"] {
+            app.post("/files/bulk")
+                .acting_as(&user)
+                .json(json!({"action":action,"items":[{"kind":"file","id":id.to_string()}],"parent_id":null}))
+                .await
+                .assert_not_found();
+        }
+        app.post("/files/purge")
+            .acting_as(&user)
+            .json(json!({"confirmation":"PERMANENTLY_DELETE","items":[{"kind":"file","id":id.to_string()}]}))
+            .await
+            .assert_not_found();
+        for url in [
+            "/files/verified",
+            "/files/verified?trash=1&trash_scope=all",
+            "/files/verified?collection=favorites",
+            "/files/verified?collection=recent",
+        ] {
+            app.get(url)
+                .acting_as(&user)
+                .await
+                .assert_ok()
+                .assert_json_count_at("data", 0);
+        }
+        let search = format!(
+            "/search/results?{}",
+            url::form_urlencoded::Serializer::new(String::new())
+                .append_pair("spec", &json!({"kind":"file"}).to_string())
+                .finish()
+        );
+        app.get(search)
+            .acting_as(&user)
+            .await
+            .assert_ok()
+            .assert_json_count_at("data", 0);
+        assert_eq!(
+            db::query!("SELECT count(*) FROM storage_objects WHERE user_id={owner}")
+                .scalar::<i64>()
+                .await?,
+            Some(0)
+        );
+        assert_eq!(
+            db::query!("SELECT count(*) FROM files WHERE user_id={owner}")
+                .scalar::<i64>()
+                .await?,
+            Some(0)
+        );
+        assert_eq!(
+            db::query!("SELECT count(*) FROM storage_object_deletion_requests WHERE user_id={owner}")
+                .scalar::<i64>()
+                .await?,
+            Some(0)
+        );
+        assert_eq!(durable::tus_info(owner, public).await?.offset.get(), 80);
+        let spool_key = db::query!("SELECT spool_key::text FROM upload_transfers WHERE id={id}")
+            .scalar::<String>()
+            .await?
+            .unwrap();
+        assert_eq!(
+            std::fs::read(std::path::Path::new(&spool.path).join(format!("{spool_key}.data")))?,
+            bytes
+        );
+        app.delete(&path)
+            .acting_as(&user)
+            .header("tus-resumable", "1.0.0")
+            .await
+            .assert_no_content();
+        assert_eq!(spool.open()?.retire_spools().await?.cleaned, 1);
+    }
+    Ok(())
+}
+
+/// The reverse direction is fenced too: a parent referenced by an ordinary
+/// object cannot subsequently be registered as protected. The synthetic
+/// ordinary object deliberately has no file or publication, to isolate the FK.
+#[laravel::test(app = tus_app::protected_header_app)]
+async fn ordinary_catalog_reference_blocks_late_protected_registration(app: Application) -> laravel::Result<()> {
+    use ::base64::{Engine as _, engine::general_purpose::STANDARD};
+    let user = User::factory().create().await?;
+    let owner = i64::try_from(user.id)?;
+    let session = protected_session(&user, 19933).await?;
+    let created = app
+        .post("/tus")
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .header("upload-length", "80")
+        .await;
+    created.assert_created();
+    let path = created.header("location").unwrap();
+    let id = durable::tus_info(owner, path.rsplit('/').next().unwrap())
+        .await?
+        .id
+        .get();
+    db::query!(
+        "INSERT INTO storage_objects(id,user_id,original_name,size_bytes,sha256,verified_at)
+        VALUES({id},{owner},'ordinary.bin',80,decode(repeat('00',32),'hex'),clock_timestamp())"
+    )
+    .insert()
+    .await?;
+    let descriptor = protected_descriptor(session, 0);
+    let header = STANDARD.decode(descriptor["encryption_header"].as_str().unwrap())?;
+    let rejected=db::transaction(async |_| {
+        db::query!("UPDATE upload_transfers SET protected_header={header},expected_ciphertext_sha256=decode(repeat('ab',32),'hex'),
+            protected_filename='opaque_fixture' WHERE id={id} AND user_id={owner}").update().await?;
+        Ok::<_,laravel::Error>(())
+    }).await.expect_err("referenced transfer cannot become protected");
+    assert!(
+        format!("{rejected:?}").contains("storage_objects_ordinary_transfer_fk"),
+        "unexpected database error: {rejected:?}"
+    );
+    assert_eq!(
+        db::query!("SELECT ordinary_catalog_eligible FROM upload_transfers WHERE id={id}")
+            .scalar::<bool>()
+            .await?,
+        Some(true)
+    );
+    assert_eq!(
+        db::query!("SELECT count(*) FROM storage_objects WHERE id={id} AND user_id={owner}")
+            .scalar::<i64>()
+            .await?,
+        Some(1)
+    );
+    Ok(())
+}
+
+#[laravel::test(app = tus_app::protected_header_app)]
+async fn durable_storage_quota_rejects_growth_and_releases_only_settled_reservations(
+    app: Application,
+) -> laravel::Result<()> {
+    use app::support::telegram::registry::{self, ConnectionKind};
+    let user = User::factory().create().await?;
+    let owner = i64::try_from(user.id)?;
+    let other = User::factory().create().await?;
+    let ordinary = registry::create(owner, ConnectionKind::Personal).await?;
+    db::query!("UPDATE telegram_sessions SET state='authorized',telegram_account_id=19934,verified_home_dc=2,encrypted_snapshot='ordinary-test-only' WHERE id={ordinary}").update().await?;
+    let protected = protected_session(&user, 19935).await?;
+    db::query!("INSERT INTO storage_quota_limits(user_id,limit_bytes) VALUES({owner},100)")
+        .insert()
+        .await?;
+    let usage = |_| app.get("/files/quota").acting_as(&user);
+    app.get("/files/quota")
+        .header("Accept", "application/json")
+        .await
+        .assert_status(401);
+    usage(())
+        .await
+        .assert_ok()
+        .assert_json_path("limit_bytes", "100")
+        .assert_json_path("charged_bytes", "0");
+    let plain = |size: u64| {
+        app.post("/tus")
+            .acting_as(&user)
+            .header("tus-resumable", "1.0.0")
+            .header("upload-length", size.to_string())
+            .header("roxifile-telegram-session", ordinary.to_string())
+    };
+    let first = plain(20).await;
+    first.assert_created();
+    let first_path = first.header("location").unwrap().to_owned();
+    let body = protected_descriptor(protected, 0); // 80 ciphertext bytes
+    let register = || {
+        app.post("/tus/register")
+            .acting_as(&user)
+            .header("tus-resumable", "1.0.0")
+            .json(&body)
+    };
+    let second = register().await;
+    second.assert_created();
+    let second_path = second.header("location").unwrap().to_owned();
+    let full = usage(()).await;
+    full.assert_ok()
+        .assert_json_path("charged_bytes", "100")
+        .assert_json_path("remaining_bytes", "0")
+        .assert_json_path("reserved_bytes", "100")
+        .assert_json_path("verified_bytes", "0");
+    assert_eq!(full.header("cache-control"), Some("private, no-store"));
+    plain(1).await.assert_status(507);
+    register().await.assert_status(507);
+    app.get("/files/quota?user_id=".to_owned() + &owner.to_string())
+        .acting_as(&other)
+        .await
+        .assert_ok()
+        .assert_json_path("charged_bytes", "0");
+    assert_eq!(
+        db::query!("SELECT count(*) FROM upload_transfers WHERE user_id={owner}")
+            .scalar::<i64>()
+            .await?,
+        Some(2)
+    );
+    assert_eq!(
+        db::query!("SELECT count(*) FROM telegram_upload_bindings WHERE user_id={owner}")
+            .scalar::<i64>()
+            .await?,
+        Some(2)
+    );
+    let spool = app.config().section::<SpoolStorage>().open()?;
+    assert_eq!(spool.audit_budget(owner).await?.owner_reserved_bytes, "100");
+    app.delete(&second_path)
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .await
+        .assert_no_content();
+    usage(()).await.assert_json_path("charged_bytes", "100");
+    plain(1).await.assert_status(507);
+    assert_eq!(spool.retire_spools().await?.cleaned, 1);
+    usage(())
+        .await
+        .assert_json_path("charged_bytes", "20")
+        .assert_json_path("remaining_bytes", "80");
+    assert_eq!(spool.audit_budget(owner).await?.owner_reserved_bytes, "20");
+    let third = plain(80).await;
+    third.assert_created();
+    usage(()).await.assert_json_path("charged_bytes", "100");
+    app.delete(&first_path)
+        .acting_as(&user)
+        .header("tus-resumable", "1.0.0")
+        .await
+        .assert_no_content();
+    assert_eq!(spool.retire_spools().await?.cleaned, 1);
+    usage(()).await.assert_json_path("charged_bytes", "80");
+    assert_eq!(spool.audit_budget(owner).await?.owner_reserved_bytes, "80");
+    Ok(())
+}

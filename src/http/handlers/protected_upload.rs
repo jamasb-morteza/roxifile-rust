@@ -242,8 +242,8 @@ pub async fn store(
     };
     let size = FileSize::new(input.length)?;
     let result = db::transaction(async |_| {
+        catalog::lock_owner(owner).await?;
         if input.directory_id.is_some() {
-            catalog::lock_owner(owner).await?;
             catalog::require_visible(owner, input.directory_id)
                 .await
                 .map_err(|_| ProviderError::Unavailable)?;

@@ -226,6 +226,16 @@ async fn tus_ingress_uses_an_independent_fence_and_shares_the_worker_spool_safel
     )
     .update()
     .await?;
+    let worker_fence = worker.fence();
+    assert_eq!(s.recover_expired_ingress().await?, 1);
+    assert_eq!(s.recover_expired_ingress().await?, 0);
+    assert_eq!(durable::read_progress(user, info.id).await?.ingress, b(4));
+    assert_eq!(
+        db::query!("SELECT fence FROM upload_transfers WHERE id={key}")
+            .scalar::<i64>()
+            .await?,
+        Some(worker_fence)
+    );
     let next_ingress = durable::acquire_ingress(user, info.id, 60).await?;
     assert!(s.append_ingress(&old_ingress, b(4), b"bad!".to_vec()).await.is_err());
     assert_eq!(
@@ -233,6 +243,14 @@ async fn tus_ingress_uses_an_independent_fence_and_shares_the_worker_spool_safel
         b(8)
     );
     durable::release_ingress(&old_ingress).await?;
+    assert!(durable::acquire_ingress(user, info.id, 60).await.is_err());
+    assert_eq!(
+        db::query!("SELECT fence FROM upload_transfers WHERE id={key}")
+            .scalar::<i64>()
+            .await?,
+        Some(worker_fence)
+    );
+    durable::release_ingress(&next_ingress).await?;
     let (part, _) = s.read_part(&worker, PartIndex::new(1)).await?;
     assert_eq!(part, b"efgh");
     durable::renew(&worker, 60).await?;

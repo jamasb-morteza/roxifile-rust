@@ -263,7 +263,7 @@ pub(crate) async fn commit_verification_with_content(
     db::transaction(async |_| {
     db::query!("SELECT id FROM upload_transfers WHERE id={id} AND user_id={user} FOR UPDATE").select_one().await?.ok_or(DurableError::NotOwned)?;
     check_destination(id,user,destination).await?;
-    let changed=db::query!("UPDATE upload_transfers SET state='completed',verified_bytes={size},verified_digest={digest},destination_verified_at=clock_timestamp(),lease_owner=NULL,lease_expires_at=NULL,fence=fence+1,updated_at=clock_timestamp() WHERE id={id} AND user_id={user} AND generation={generation} AND fence={fence} AND lease_owner={owner} AND lease_expires_at>clock_timestamp() AND state='verifying' AND publication_key={key} AND destination_key={destination} AND file_identifier={file} AND total_bytes={size} AND source_digest={digest} AND ingress_bytes=total_bytes AND confirmed_bytes=total_bytes
+    let changed=db::query!("UPDATE upload_transfers SET state='completed',verified_bytes={size},verified_digest={digest},destination_verified_at=clock_timestamp(),lease_owner=NULL,lease_expires_at=NULL,fence=fence+1,updated_at=clock_timestamp() WHERE id={id} AND user_id={user} AND generation={generation} AND fence={fence} AND lease_owner={owner} AND lease_expires_at>clock_timestamp() AND state='verifying' AND publication_key={key} AND destination_key={destination} AND file_identifier={file} AND total_bytes={size} AND source_digest={digest} AND ingress_bytes=total_bytes AND confirmed_bytes=total_bytes AND protected_header IS NULL
     AND (NOT EXISTS(SELECT 1 FROM telegram_upload_bindings b WHERE b.transfer_id={id})
         OR (telegram_message_id IS NOT NULL AND split_part(file_identifier,':',4)=telegram_message_id::text))").update().await?;
     ensure_one(changed)?;

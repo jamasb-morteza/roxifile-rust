@@ -36,6 +36,7 @@ const MAX_HEADER: usize = 8192;
 pub enum Fault {
     None,
     FloodOnce,
+    FloodOnceLong,
     FloodMixedLong,
     FloodPublicationReply,
     FloodVerificationOnce,
@@ -54,6 +55,10 @@ pub enum Fault {
     TemporaryVerificationAlways,
     TemporaryPublicationReply,
     LostPartAck,
+    TruncatedPartAck,
+    TruncatedPublicationAck,
+    DestinationNotReady,
+    DestinationFloodWait,
     LostPublicationAck,
     CorruptDownload,
     ExpiredParts,
@@ -75,6 +80,7 @@ pub enum ReferenceFault {
 
 #[derive(Serialize, Deserialize, Debug)]
 enum Request {
+    Preflight,
     Save {
         file: i64,
         index: u32,
@@ -139,10 +145,12 @@ struct State {
     fault_used: bool,
     sends: usize,
     publishes: usize,
+    preflights: usize,
     deletes: usize,
     read_offsets: Vec<i64>,
     inspect_calls: usize,
     temporary_inspect_used: bool,
+    truncate_read_at: Option<i64>,
     reference_fault: Option<ReferenceFault>,
     reference_expired_at: Option<usize>,
     acknowledgements: Vec<u32>,
@@ -160,10 +168,12 @@ impl State {
             fault_used: false,
             sends: 0,
             publishes: 0,
+            preflights: 0,
             deletes: 0,
             read_offsets: vec![],
             inspect_calls: 0,
             temporary_inspect_used: false,
+            truncate_read_at: None,
             reference_fault: None,
             reference_expired_at: None,
             acknowledgements: Vec::new(),
@@ -375,8 +385,16 @@ impl Simulator {
         st.reference_fault = Some(fault);
         st.reference_expired_at = None;
     }
+    pub fn arm_truncated_read(&self, offset: i64) {
+        let mut st = self.state.lock().unwrap();
+        assert!(st.truncate_read_at.is_none());
+        st.truncate_read_at = Some(offset);
+    }
     pub fn inspect_calls(&self) -> usize {
         self.state.lock().unwrap().inspect_calls
+    }
+    pub fn preflights(&self) -> usize {
+        self.state.lock().unwrap().preflights
     }
     pub fn publishes(&self) -> usize {
         self.state.lock().unwrap().publishes
@@ -439,13 +457,14 @@ async fn handle(
         // may ACK first even when sent later. Delay is per RPC, not link bandwidth.
         tokio::time::sleep(if index % 2 == 0 { delay * 2 } else { delay }).await;
         link.transmit(data.len()).await;
+        let part_index = *index;
         let reply = {
             let mut st = state.lock().unwrap();
             st.sends += 1;
             st.save_observations.push((*file, *index, *count, data.len(), *big));
-            if fault == Fault::FloodOnce && *index == 0 && !st.fault_used {
+            if matches!(fault, Fault::FloodOnce | Fault::FloodOnceLong) && *index == 0 && !st.fault_used {
                 st.fault_used = true;
-                Some(Reply::Flood(1))
+                Some(Reply::Flood(if fault == Fault::FloodOnceLong { 180 } else { 1 }))
             } else if fault == Fault::FloodMixedLong && *index == 0 {
                 Some(Reply::Flood(172800))
             } else if matches!(fault, Fault::MissingUploadPart | Fault::MissingPartAndLostAck) && *index == 1 {
@@ -466,16 +485,47 @@ async fn handle(
             }
         };
         if let Some(reply) = reply {
+            if fault == Fault::TruncatedPartAck && part_index == 0 && matches!(reply, Reply::Ok) {
+                // Length prefix plus only one byte of a valid ACK header.
+                let header = serde_json::to_vec(&reply).map_err(io::Error::other)?;
+                s.write_u32(header.len() as u32).await?;
+                s.write_all(&header[..1]).await?;
+                s.shutdown().await?;
+                return Ok(());
+            }
             write_frame(&mut s, &reply, &[]).await?;
         }
         return Ok(());
     }
     tokio::time::sleep(delay).await;
-    let (reply, bytes) = {
+    let (reply, bytes, truncate) = {
         let mut st = state.lock().unwrap();
-        other(&mut st, req, fault)
+        let truncate = matches!(&req,Request::Read{offset,..} if st.truncate_read_at==Some(*offset));
+        if truncate {
+            st.truncate_read_at = None;
+        }
+        let (reply, bytes) = other(&mut st, req, fault);
+        (reply, bytes, truncate)
     };
     if let Some(reply) = reply {
+        if fault == Fault::TruncatedPublicationAck && matches!(reply, Reply::Published(_)) {
+            let header = serde_json::to_vec(&reply).map_err(io::Error::other)?;
+            s.write_u32(header.len() as u32).await?;
+            s.write_all(&header[..header.len() / 2]).await?;
+            s.shutdown().await?;
+            return Ok(());
+        }
+        if truncate && matches!(reply, Reply::Bytes) && bytes.len() > 1 {
+            let header = serde_json::to_vec(&reply).map_err(io::Error::other)?;
+            s.write_u32(header.len() as u32).await?;
+            s.write_all(&header).await?;
+            s.write_u32(bytes.len() as u32).await?;
+            let partial = bytes.len() / 2;
+            link.transmit(partial).await;
+            s.write_all(&bytes[..partial]).await?;
+            s.shutdown().await?;
+            return Ok(());
+        }
         if !bytes.is_empty() {
             link.transmit(bytes.len()).await;
         }
@@ -538,6 +588,17 @@ fn save(st: &mut State, req: Request, data: Vec<u8>, fault: Fault) -> Option<Rep
 }
 fn other(st: &mut State, req: Request, fault: Fault) -> (Option<Reply>, Vec<u8>) {
     let rejected = || (Some(Reply::Rejected), vec![]);
+    if matches!(req, Request::Preflight) {
+        st.preflights += 1;
+        return (
+            Some(match fault {
+                Fault::DestinationNotReady => Reply::Rejected,
+                Fault::DestinationFloodWait => Reply::Flood(180),
+                _ => Reply::Ok,
+            }),
+            vec![],
+        );
+    }
     let Some((file, count, total, big)) = st.upload else {
         return rejected();
     };
@@ -717,6 +778,7 @@ pub struct SimulatorClient {
     addr: SocketAddr,
     proxy: Option<SocketAddr>,
     scope: String,
+    binding: UploadBinding,
 }
 impl SimulatorClient {
     pub fn new(addr: SocketAddr, binding: UploadBinding) -> io::Result<Self> {
@@ -727,9 +789,23 @@ impl SimulatorClient {
             addr,
             proxy: None,
             scope: binding.scope(),
+            binding,
         })
     }
 
+    async fn call(&self, req: Request, data: &[u8]) -> io::Result<(Reply, Vec<u8>)> {
+        let mut socket = if let Some(proxy) = self.proxy {
+            tokio_socks::tcp::Socks5Stream::connect(proxy, self.addr)
+                .await
+                .map_err(io::Error::other)?
+                .into_inner()
+        } else {
+            TcpStream::connect(self.addr).await?
+        };
+        socket.set_nodelay(true)?;
+        write_frame(&mut socket, &req, data).await?;
+        read_frame(&mut socket).await
+    }
     pub fn via_proxy(proxy: SocketAddr, destination: SocketAddr, binding: UploadBinding) -> io::Result<Self> {
         if !proxy.ip().is_loopback() {
             return Err(io::Error::other("simulator proxy requires loopback"));
@@ -748,6 +824,7 @@ impl PartTransport for Simulator {
             addr: self.addr,
             proxy: None,
             scope: self.scope.clone(),
+            binding: self.binding,
         }
         .send(p, data)
         .await
@@ -810,6 +887,36 @@ impl PublicationTransport for Simulator {
     type Location = i32;
     fn scope(&self) -> &str {
         &self.scope
+    }
+    async fn preflight(&self) -> laravel::Result<()> {
+        SimulatorClient::new(self.addr, self.binding)?.preflight().await
+    }
+    async fn publish(&self, r: &PublishRequest) -> laravel::Result<i32> {
+        SimulatorClient::new(self.addr, self.binding)?.publish(r).await
+    }
+    async fn inspect(&self, message: i32) -> laravel::Result<RemoteDocument<i32>> {
+        SimulatorClient::new(self.addr, self.binding)?.inspect(message).await
+    }
+    async fn read_chunk(&self, message: &i32, offset: i64) -> laravel::Result<Vec<u8>> {
+        SimulatorClient::new(self.addr, self.binding)?
+            .read_chunk(message, offset)
+            .await
+    }
+}
+
+impl PublicationTransport for SimulatorClient {
+    type Location = i32;
+    fn scope(&self) -> &str {
+        &self.scope
+    }
+    async fn preflight(&self) -> laravel::Result<()> {
+        match self.call(Request::Preflight, &[]).await? {
+            (Reply::Ok, _) => Ok(()),
+            (Reply::Flood(seconds), _) => {
+                Err(app::support::telegram::publication::RemoteReadError::RateLimited(seconds).into())
+            }
+            _ => Err(io::Error::other("simulator destination unavailable").into()),
+        }
     }
     async fn publish(&self, r: &PublishRequest) -> laravel::Result<i32> {
         match self
@@ -935,6 +1042,9 @@ impl PublicationTransport for CrashAfterPublish {
     type Location = i32;
     fn scope(&self) -> &str {
         &self.client.scope
+    }
+    async fn preflight(&self) -> laravel::Result<()> {
+        self.client.preflight().await
     }
     async fn publish(&self, r: &PublishRequest) -> laravel::Result<i32> {
         let mut socket = TcpStream::connect(self.client.addr).await?;

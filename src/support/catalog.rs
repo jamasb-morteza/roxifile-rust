@@ -6,6 +6,7 @@ pub mod copy_workflow;
 pub mod migration;
 mod properties;
 mod purge;
+pub mod quota;
 pub mod reconciliation;
 pub mod versions;
 use crate::models::{Directory, DirectoryPolicy, File, FilePolicy, User};

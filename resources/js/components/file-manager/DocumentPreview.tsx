@@ -49,8 +49,8 @@ export default function DocumentPreview({
         <>
             <p className="text-xs text-zinc-500">
                 {t(
-                    'Text only — formatting, images, links and macros are not loaded.',
-                    'فقط متن — قالب‌بندی، تصاویر، پیوندها و ماکروها بارگذاری نمی‌شوند.',
+                    'Text only — formatting, images, links and macros are not loaded. Sheets/slides use package part order; formulas are not calculated and repeated cells are not expanded.',
+                    'فقط متن — قالب‌بندی، تصاویر، پیوندها و ماکروها بارگذاری نمی‌شوند. ترتیب بخش‌های بسته نمایش داده می‌شود؛ فرمول‌ها محاسبه و سلول‌های تکراری گسترش داده نمی‌شوند.',
                 )}
             </p>
             <pre dir="auto" className="max-h-[55vh] overflow-auto whitespace-pre-wrap wrap-anywhere text-sm">

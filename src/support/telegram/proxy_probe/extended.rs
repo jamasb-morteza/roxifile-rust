@@ -31,23 +31,43 @@ fn http_proxy(route: &ProxyRoute) -> Option<reqwest::Proxy> {
             url.password().unwrap_or("").replace('%', "%25")
         )
     };
-    reqwest::Proxy::all(format!("socks5h://{auth}{host}:{port}")).ok()
+    let proxy_url = url::Url::parse(&format!("socks5h://{auth}{host}:{port}")).ok()?;
+    // Reqwest accepts a URL before Hyper's HTTP-URI matcher parses it.
+    // That matcher silently drops invalid authorities, which otherwise
+    // permits direct requests. Check the actual matcher and auth bytes.
+    let matcher = hyper_util::client::proxy::matcher::Matcher::builder()
+        .all(proxy_url.as_str())
+        .build();
+    let matched = matcher.intercept(&DESTINATIONS[0].1.parse().ok()?)?;
+    let expected_auth = (!url.username().is_empty()).then(|| (url.username(), url.password().unwrap_or("")));
+    if matched.uri().scheme_str() != Some("socks5h")
+        || matched.uri().host() != Some(host)
+        || matched.uri().port_u16() != Some(port)
+        || matched.raw_auth() != expected_auth
+    {
+        return None;
+    }
+    reqwest::Proxy::all(proxy_url).ok()
 }
 
 fn client(route: &ProxyRoute) -> Option<reqwest::Client> {
+    client_builder(route)?.build().ok()
+}
+
+fn client_builder(route: &ProxyRoute) -> Option<reqwest::ClientBuilder> {
     // Match Laravel's ring provider; tolerate an already installed provider.
     let _ = rustls::crypto::ring::default_provider().install_default();
-    reqwest::Client::builder()
-        .no_proxy()
-        .proxy(http_proxy(route)?)
-        .https_only(true)
-        .redirect(reqwest::redirect::Policy::none())
-        .retry(reqwest::retry::never())
-        .connect_timeout(LIMIT)
-        .timeout(LIMIT)
-        .pool_max_idle_per_host(0)
-        .build()
-        .ok()
+    Some(
+        reqwest::Client::builder()
+            .no_proxy()
+            .proxy(http_proxy(route)?)
+            .https_only(true)
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .connect_timeout(LIMIT)
+            .timeout(LIMIT)
+            .pool_max_idle_per_host(0),
+    )
 }
 
 async fn https(client: &reqwest::Client, layer: &'static str, target: &'static str) -> Sample {
@@ -284,6 +304,28 @@ pub(super) async fn measure(route: &ProxyRoute) -> Vec<Sample> {
 mod tests {
     use super::*;
     #[test]
+    fn http_proxy_rejects_authorities_the_matcher_would_silently_drop() {
+        // URL's non-special host parser permits characters HTTP URI rejects.
+        // No network call is needed to reproduce the matcher discrepancy.
+        let route = ProxyRoute::parse(r#"socks5://bad"host:1080"#).unwrap();
+        let candidate = r#"socks5h://bad"host:1080"#;
+        assert!(reqwest::Proxy::all(candidate).is_ok());
+        let matcher = hyper_util::client::proxy::matcher::Matcher::builder()
+            .all(candidate)
+            .build();
+        assert!(matcher.intercept(&DESTINATIONS[0].1.parse().unwrap()).is_none());
+        assert!(client(&route).is_none());
+        for raw in [
+            "socks5://127.0.0.1:2080",
+            "socks5://[::1]:2080",
+            "socks5://user:pass@example.test:1080",
+            "socks5://fixture%40user:pass%25word@127.0.0.1:2080",
+        ] {
+            assert!(client(&ProxyRoute::parse(raw).unwrap()).is_some());
+        }
+    }
+
+    #[test]
     fn dns_response_requires_matching_question_and_answer_and_is_bounded() {
         let good=br#"{"Status":0,"TC":false,"Question":[{"name":"api.telegram.org.","type":1}],"Answer":[{"name":"api.telegram.org.","type":1,"data":"149.154.167.51"}]}"#;
         assert_eq!(dns_answers(good), Some(1));
@@ -338,3 +380,6 @@ mod tests {
         assert_eq!(s.http_status, None);
     }
 }
+
+#[cfg(test)]
+mod tls_tests;

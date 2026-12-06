@@ -280,6 +280,10 @@ mod publication_tests {
         ShortRead,
         InspectUnavailable,
         AuthorizationChanged,
+        PreflightAuthorizationChanged,
+        PreflightCancelled,
+        PreflightFlood,
+        PreflightAuthentication,
         ReferenceExpiresOnce,
         ReferenceAlwaysExpires,
         ReferenceReplaced,
@@ -298,6 +302,7 @@ mod publication_tests {
         scope: String,
         fault: Fault,
         sends: AtomicUsize,
+        preflights: AtomicUsize,
         inspections: AtomicUsize,
         reads: Mutex<Vec<(usize, i64)>>,
         intent: Mutex<Option<(i64, String, String)>>,
@@ -309,6 +314,7 @@ mod publication_tests {
                 scope: binding.scope(),
                 fault,
                 sends: AtomicUsize::new(0),
+                preflights: AtomicUsize::new(0),
                 inspections: AtomicUsize::new(0),
                 reads: Mutex::new(Vec::new()),
                 intent: Mutex::new(None),
@@ -320,6 +326,30 @@ mod publication_tests {
         type Location = usize;
         fn scope(&self) -> &str {
             &self.scope
+        }
+        async fn preflight(&self) -> laravel::Result<()> {
+            self.preflights.fetch_add(1, Ordering::SeqCst);
+            let b = self.binding;
+            let state = durable::read_finalization(b.user_id, b.transfer).await?;
+            assert_eq!(state.state, "ready_to_publish");
+            assert!(state.publication_key.is_none());
+            match self.fault {
+                Fault::PreflightAuthorizationChanged => {
+                    let session = b.session_id;
+                    db::query!("UPDATE telegram_sessions SET verified_home_dc=3 WHERE id={session}")
+                        .update()
+                        .await?;
+                }
+                Fault::PreflightCancelled => {
+                    durable::request_cancellation(b.user_id, b.transfer).await?;
+                }
+                Fault::PreflightFlood => return Err(publication::RemoteReadError::RateLimited(180).into()),
+                Fault::PreflightAuthentication => {
+                    return Err(app::support::telegram::rpc::AuthenticationRequired.into());
+                }
+                _ => {}
+            }
+            Ok(())
         }
         async fn publish(&self, r: &PublishRequest) -> laravel::Result<i32> {
             self.sends.fetch_add(1, Ordering::SeqCst);
@@ -687,6 +717,91 @@ mod publication_tests {
                 .await?,
             Some(1)
         );
+        assert_eq!(
+            db::query!("SELECT count(*) FROM files WHERE object_id={id}")
+                .scalar::<i64>()
+                .await?,
+            Some(1)
+        );
+        Ok(())
+    }
+
+    #[laravel::test]
+    async fn destination_preflight_rechecks_authorization_and_cancellation_before_intent(
+        _app: Application,
+    ) -> laravel::Result<()> {
+        let (_dir, spool, b) = ready().await?;
+        let remote = FakePublication::new(b, Fault::PreflightAuthorizationChanged);
+        assert!(publication::publish_and_verify(&spool, &remote, b).await.is_err());
+        assert_eq!(remote.preflights.load(Ordering::SeqCst), 1);
+        assert_eq!(remote.sends.load(Ordering::SeqCst), 0);
+        let id = b.transfer.get();
+        let session = b.session_id;
+        assert!(
+            durable::read_finalization(b.user_id, b.transfer)
+                .await?
+                .publication_key
+                .is_none()
+        );
+        assert_eq!(
+            db::query!("SELECT lease_owner IS NULL FROM upload_transfers WHERE id={id}")
+                .scalar::<bool>()
+                .await?,
+            Some(true)
+        );
+        db::query!("UPDATE telegram_sessions SET verified_home_dc=2 WHERE id={session}")
+            .update()
+            .await?;
+        let remote = FakePublication::new(b, Fault::PreflightCancelled);
+        assert!(publication::publish_and_verify(&spool, &remote, b).await.is_err());
+        assert_eq!(remote.preflights.load(Ordering::SeqCst), 1);
+        assert_eq!(remote.sends.load(Ordering::SeqCst), 0);
+        assert!(
+            durable::read_finalization(b.user_id, b.transfer)
+                .await?
+                .publication_key
+                .is_none()
+        );
+        assert_no_catalog(b).await?;
+        Ok(())
+    }
+
+    #[laravel::test]
+    async fn destination_preflight_records_restrictions_without_publication_intent(
+        _app: Application,
+    ) -> laravel::Result<()> {
+        let (_dir, spool, b) = ready().await?;
+        let session = b.session_id;
+        let id = b.transfer.get();
+        for fault in [Fault::PreflightFlood, Fault::PreflightAuthentication] {
+            let remote = FakePublication::new(b, fault);
+            assert!(publication::publish_and_verify(&spool, &remote, b).await.is_err());
+            assert_eq!(remote.preflights.load(Ordering::SeqCst), 1);
+            assert_eq!(remote.sends.load(Ordering::SeqCst), 0);
+            let state = durable::read_finalization(b.user_id, b.transfer).await?;
+            assert_eq!(state.state, "ready_to_publish");
+            assert!(state.publication_key.is_none());
+            assert_eq!(state.spool_state, "retained");
+            assert_eq!(
+                db::query!("SELECT lease_owner IS NULL FROM upload_transfers WHERE id={id}")
+                    .scalar::<bool>()
+                    .await?,
+                Some(true)
+            );
+            assert!(provider::next_publication(b.user_id, session, b.dc_id).await?.is_none());
+            assert_no_catalog(b).await?;
+            assert_eq!(db::query!("SELECT (flood_until>clock_timestamp() OR authentication_required_at IS NOT NULL) FROM telegram_sessions WHERE id={session}").scalar::<bool>().await?,Some(true));
+            let clean = FakePublication::new(b, Fault::None);
+            assert!(publication::publish_and_verify(&spool, &clean, b).await.is_err());
+            assert_eq!(clean.preflights.load(Ordering::SeqCst), 0);
+            // Isolated fixture only: model operator-authorized recovery and
+            // expiry of the provider's recorded waiting period.
+            db::query!("UPDATE telegram_sessions SET flood_until=clock_timestamp()-interval '1 second',authentication_required_at=NULL WHERE id={session}").update().await?;
+        }
+        let clean = FakePublication::new(b, Fault::None);
+        publication::publish_and_verify(&spool, &clean, b).await?;
+        assert_eq!(clean.preflights.load(Ordering::SeqCst), 1);
+        assert_eq!(clean.sends.load(Ordering::SeqCst), 1);
         assert_eq!(
             db::query!("SELECT count(*) FROM files WHERE object_id={id}")
                 .scalar::<i64>()

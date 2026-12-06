@@ -39,12 +39,14 @@ export default function FileProperties({
     locale,
     busy,
     onBusy,
+    onSnapshot,
     onClose,
 }: {
     id: string;
     locale: Locale;
     busy: boolean;
     onBusy: (busy: boolean) => void;
+    onSnapshot: (snapshot: Pick<Properties, 'id' | 'metadata_revision' | 'tags'>) => void;
     onClose: () => void;
 }) {
     const t = (en: string, fa: string) => (locale === 'fa' ? fa : en);
@@ -73,6 +75,7 @@ export default function FileProperties({
             .then((p) => {
                 if (!c.signal.aborted) {
                     setData(p);
+                    onSnapshot(p);
                     setEntries(
                         Object.entries(p.custom_metadata).map(([key, value]) => ({
                             key,
@@ -90,7 +93,7 @@ export default function FileProperties({
                 if (!c.signal.aborted) setLoading(false);
             });
         return () => c.abort();
-    }, [id, locale, reload]);
+    }, [id, locale, reload, onSnapshot]);
     const description = entries.find((e) => e.reserved && e.key === 'description');
     const tags = entries.find((e) => e.reserved && e.key === 'tags');
     function changeReserved(key: string, value: string) {
@@ -128,6 +131,7 @@ export default function FileProperties({
             });
             if (alive.current) {
                 setData(next);
+                onSnapshot(next);
                 setEntries(
                     Object.entries(next.custom_metadata).map(([key, value]) => ({
                         key,

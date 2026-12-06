@@ -82,6 +82,9 @@ pub struct RemoteDocument<L> {
 pub trait PublicationTransport: Sync {
     type Location: Send + Sync;
     fn scope(&self) -> &str;
+    /// Read-only current destination check, before any durable send intent.
+    /// This does not prove that temporary uploaded parts still exist.
+    fn preflight(&self) -> impl Future<Output = laravel::Result<()>> + Send;
     fn publish(&self, request: &PublishRequest) -> impl Future<Output = laravel::Result<i32>> + Send;
     fn inspect(&self, message_id: i32) -> impl Future<Output = laravel::Result<RemoteDocument<Self::Location>>> + Send;
     fn read_chunk(
@@ -136,6 +139,9 @@ pub async fn publish_and_verify(
         let key=format!("telegram:publication:{random_id}");
         let dest=binding.destination_key();
         provider::check_scope(binding.user_id,binding.transfer,transport.scope()).await?;
+        // Never hold a PostgreSQL row lock across remote I/O. The following
+        // intent transaction rechecks all local eligibility after the probe.
+        super::rpc::call(binding,async {tokio::time::timeout(DEADLINE,transport.preflight()).await?}).await?;
         durable::begin_publication(&lease,&key,&dest,source.sha256).await?;
         Ok::<_,laravel::Error>((source,req,key,dest))
     }.await;
@@ -531,10 +537,58 @@ pub(crate) mod telegram {
         Ok(id)
     }
 
+    fn check_self_user(users: &[tl::enums::User], account: i64) -> laravel::Result<()> {
+        if matches!(users,[tl::enums::User::User(user)] if user.id==account && user.is_self && !user.bot && !user.deleted && !user.min)
+        {
+            Ok(())
+        } else {
+            Err(ProviderError::ScopeMismatch.into())
+        }
+    }
+
     impl PublicationTransport for TelegramPublication<'_> {
         type Location = tl::enums::InputFileLocation;
         fn scope(&self) -> &str {
             &self.scope
+        }
+        async fn preflight(&self) -> laravel::Result<()> {
+            self.check_ownership()?;
+            let users = self
+                .client
+                .invoke_in_dc(
+                    self.binding.dc_id,
+                    &tl::functions::users::GetUsers {
+                        id: vec![tl::enums::InputUser::UserSelf],
+                    },
+                )
+                .await
+                .map_err(read_error)?;
+            check_self_user(&users, self.binding.account_id)?;
+            self.check_ownership()?;
+            super::super::rpc::ensure_ready(self.binding.user_id, self.binding.session_id).await?;
+            // Empty Saved Messages is valid. Only accept normal history
+            // result variants and never persist or log existing messages.
+            let history = self
+                .client
+                .invoke_in_dc(
+                    self.binding.dc_id,
+                    &tl::functions::messages::GetHistory {
+                        peer: tl::enums::InputPeer::PeerSelf,
+                        offset_id: 0,
+                        offset_date: 0,
+                        add_offset: 0,
+                        limit: 1,
+                        max_id: 0,
+                        min_id: 0,
+                        hash: 0,
+                    },
+                )
+                .await
+                .map_err(read_error)?;
+            match history {
+                tl::enums::messages::Messages::Messages(_) | tl::enums::messages::Messages::Slice(_) => Ok(()),
+                _ => Err(ProviderError::Unavailable.into()),
+            }
         }
         async fn publish(&self, r: &PublishRequest) -> laravel::Result<i32> {
             self.check_ownership()?;

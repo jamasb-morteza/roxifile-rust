@@ -200,6 +200,15 @@ fn not_found() -> Response {
 }
 
 pub(super) fn storage_error(error: &laravel::Error) -> Response {
+    if error
+        .downcast_ref::<crate::support::catalog::quota::QuotaExceeded>()
+        .is_some()
+    {
+        return response(
+            StatusCode::INSUFFICIENT_STORAGE,
+            "Storage quota exceeded. Free verified storage before starting another upload.",
+        );
+    }
     if laravel::db::is_lost_connection(error)
         || matches!(
             error.downcast_ref::<laravel::db::sqlx::Error>(),
@@ -383,8 +392,8 @@ pub async fn create(
     };
     // Creation and owner-scoped binding are atomic: a failed selection leaves no orphan upload.
     let reserved = laravel::db::transaction(async |_| {
+        crate::support::catalog::lock_owner(owner).await?;
         if directory.is_some() {
-            crate::support::catalog::lock_owner(owner).await?;
             crate::support::catalog::require_visible(owner, directory)
                 .await
                 .map_err(|_| ProviderError::Unavailable)?;

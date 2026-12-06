@@ -434,3 +434,54 @@ Initial edit formatting failure repaired against verified baseline
 a95f3f8 (already pushed through .07). No remaining code formatting error.
 All eight local candidates implemented; release still blocked by remaining
 deployment, authenticated encryption, UI, cap/performance and provider gates.
+
+## 2026-12-06 — ROXI-10D.05 ordinary catalog boundary
+
+Protected registration and verified local ciphertext staging remain
+experimental and default-off. Neither creates an ordinary Storage Object
+or File. Added migration 2026_12_06_000005_fence_protected_catalog:
+the transfer's stored generated eligibility marker is true exactly when
+protected_header IS NULL; the ordinary storage object's generated marker
+is always true. A composite foreign key (id, user_id, marker) references
+the unique transfer tuple and restricts updates/deletes. Thus a registered
+protected transfer cannot be inserted into storage_objects even through
+an incorrect internal SQL path, and a referenced ordinary transfer cannot
+later become a protected registration. This is a real PostgreSQL FK, not
+an application check or cross-table CHECK. Existing owner FKs remain.
+The normal verification completion UPDATE also explicitly requires
+protected_header IS NULL, preserving the existing staging/dispatch guards.
+
+All logical catalog operations reference existing ordinary Storage
+Objects/Files. Search, listing, versions, copy, move, trash, restore,
+properties, metadata, preview, download and purge cannot turn a protected
+TUS resource into a catalog file. Transfer IDs and logical file IDs are
+different namespaces; the negative tests use an empty catalog so that
+there is no independently valid ordinary file with the same numeric ID.
+The dedicated opaque metadata read and authenticated staging cancellation
+remain separate; cancellation is not a permanent catalog deletion.
+
+Actual tests: PID 440980 passed the new boundary test; PID 441962 exit 0,
+31 TUS tests (including both new tests), 14 catalog tests, one metadata/
+copy/visibility simulator regression, private real HTTP protected restart
+test (SIGKILL, offset 77, wrong identity/prefix rejected, exact final
+1104-byte checksum-verified staging) and ordinary authenticated browser
+File Manager E2E (13.37 s). 48 distinct passing top-level tests, zero
+failures, one unrelated opt-in Redis test ignored. Rust fmt and diff
+checks passed. Both supported protected admission modes tested, direct
+invalid storage INSERT before and after complete staging rejected by
+the named FK, reverse parent registration UPDATE rejected by the same FK,
+catalog reads and mutations rejected, search/list/trash/favorites empty,
+no deletion receipts, staged bytes unchanged, dedicated cancellation/
+cleanup succeeds. Ordinary verified publication and file lifecycle
+continue to work.
+
+Scope: this is an admission restriction, not cryptographic classification
+of arbitrary uploaded bytes or full encrypted-file operations. Ordinary
+uploads can contain opaque binary data. No protected catalog projection,
+key-domain sharing/move/copy, authorized decryption, protected versions
+or encrypted sharing is introduced. Phase 14 and sharing dependencies
+remain open; ROXI-10D.05 remains partially complete, not release accepted.
+Generated stored columns and additional unique index/FK may rewrite/lock
+tables during migration; production-size planning and independent
+concurrent-connection FK race tests remain open. No production migration,
+live Telegram use, dependency, commit, push, branch or worktree.

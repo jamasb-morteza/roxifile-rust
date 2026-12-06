@@ -73,14 +73,23 @@ impl ProxyFile {
             )
             .map_err(|_| SessionError::Unavailable)?,
         );
-        let meta = directory.metadata().map_err(|_| SessionError::Unavailable)?;
+        let control = Self { directory, name };
+        control.check_directory()?;
+        Ok(control)
+    }
+
+    fn check_directory(&self) -> Result<(), SessionError> {
+        let meta = self.directory.metadata().map_err(|_| SessionError::Unavailable)?;
         if !meta.is_dir() || meta.uid() != rustix::process::geteuid().as_raw() || meta.mode() & 0o777 != 0o700 {
             return Err(SessionError::Unavailable);
         }
-        Ok(Self { directory, name })
+        Ok(())
     }
 
     pub fn read(&self) -> Result<ProxyRoute, SessionError> {
+        // The pinned directory can lose its private permissions after open.
+        // Do not accept another route until the operator restores the contract.
+        self.check_directory()?;
         let file = File::from(
             fs::openat(
                 &self.directory,
@@ -109,6 +118,7 @@ impl ProxyFile {
         let text = std::str::from_utf8(&bytes).map_err(|_| SessionError::Unavailable)?;
         let text = text.strip_suffix('\n').unwrap_or(text);
         let text = text.strip_suffix('\r').unwrap_or(text);
+        self.check_directory()?;
         ProxyRoute::parse(text)
     }
 }
@@ -163,6 +173,21 @@ mod tests {
         ] {
             assert!(ProxyRoute::parse(raw).is_err());
         }
+    }
+
+    #[test]
+    fn already_open_proxy_directory_must_remain_private() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let path = root.path().join("proxy");
+        std::fs::write(&path, "socks5://127.0.0.1:2080").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let control = ProxyFile::open(&path).unwrap();
+        assert!(control.read().is_ok());
+        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(control.read().is_err());
+        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(control.read().is_ok());
     }
 
     #[test]

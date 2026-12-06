@@ -1517,15 +1517,17 @@ Evidence: PID 547508 four existing QoS unit tests passed. PID 550046 new integra
 
 ### Phase acceptance gate
 
-**Validation:** Not run.
+**Validation:** Six of seven local acceptance candidates verified; release remains blocked. See [Phase 7 acceptance evidence](PHASE-07-ACCEPTANCE.md).
 
-- [ ] **ROXI-07-GATE.01** Parallel uploads preserve exact file integrity.
-- [ ] **ROXI-07-GATE.02** Memory remains bounded.
-- [ ] **ROXI-07-GATE.03** Browser upload and Telegram upload overlap.
-- [ ] **ROXI-07-GATE.04** Interrupted transfers recover correctly.
-- [ ] **ROXI-07-GATE.05** Sequential fallback works.
-- [ ] **ROXI-07-GATE.06** Concurrent playback remains responsive.
-- [ ] **ROXI-07-GATE.07** Real A/B benchmark evidence exists.
+- [x] **ROXI-07-GATE.01** Parallel uploads preserve exact file integrity (local widths 1/2/4/8, exact part ledger and independently verified SHA-256, 50 MiB + 17 B).
+- [x] **ROXI-07-GATE.02** Memory remains bounded (local width-8 staged test process peak RSS 73,560 KiB at 4 MiB + 17 B and 74,208 KiB at 50 MiB + 17 B; scoped evidence, not a production RSS guarantee).
+- [x] **ROXI-07-GATE.03** Browser upload and Telegram upload overlap (actual authenticated TUS HTTP PATCH commits during held simulator RPC, 34 parts and one independently verified publication; actual browser plus live MTProto remains pending).
+- [x] **ROXI-07-GATE.04** Interrupted transfers recover correctly (real isolated PostgreSQL/worker/HTTP crash, disconnect, ACK outage and cancellation regressions; ambiguous remote outcomes fail closed for review).
+- [x] **ROXI-07-GATE.05** Sequential fallback works (fresh width-1 trials, exact part numbering, FloodWait fallback and durable ledger tests).
+- [x] **ROXI-07-GATE.06** Concurrent playback remains responsive (local media-range responsiveness candidate: actual authenticated PCM range delivery during admitted simulator upload with two bulk sockets and another media socket held; native player separately validated in 07D.09; simultaneous continuous browser playback/live upload stall benchmark remains pending).
+- [ ] **ROXI-07-GATE.07** Real A/B benchmark evidence exists (fresh repeatable local measurements and historical 2026-12-04 live ABBA evidence recorded; current-build live MTProto A/B not rerun).
+
+2026-12-06 — Acceptance run against base commit 3e9da0c plus test-only changes. PID 586844: six distinct benchmark tests (ten executions), exact ACKs/publication/destination verification, real local wall times 785/814/844 ms width 1 and 452/479/485 ms width 4; width 2 620 ms, width 8 380 ms; mean 814.33 vs 472 ms (42.04% shorter). Separate processes at fixed width 8: 4 MiB + 17 B, 9 parts, peak RSS 73,560 KiB; 50 MiB + 17 B, 101 parts, peak RSS 74,208 KiB (+0.88%). PID 588422: actual HTTP playback capacity/disconnect with five 8 KiB PCM ranges before and during admitted upload, latency 53/62/57/54/58 ms vs 62/50/50/59/58 ms; exact bytes and one verified upload publication. PID 589574 exit 0: nine private PostgreSQL real-process overlap/crash/outage/cancel cases, three private playback HTTP/Redis and three adaptive simulator tests, 17 durable_upload and 111 Grammers-enabled library tests passed. Total 150 distinct passing tests (154 executions), zero failures, two subprocess fixtures ignored. Formatting, script syntax and diff checks passed. No live Telegram, actual .env, development migrations, production account/DC settings or deployment changed. A current-build live benchmark requires explicitly approved QA session and prior migration verification. Release gate not closed.
 
 ---
 
@@ -1550,16 +1552,28 @@ Reimplement the original D-series recovery and verification requirements.
 Support recovery from:
 
 - [x] **ROXI-08A.01** HTTP process termination (real loopback app server SIGKILL during partial TUS PATCH; restart HEAD offset and completion verified; host restart remains open).
-- [ ] **ROXI-08A.02** Transfer worker termination (real committed worker SIGKILL + resume passed with simulator; production session ownership remains open).
-- [ ] **ROXI-08A.03** Full application restart.
-- [ ] **ROXI-08A.04** Redis restart.
+- [x] **ROXI-08A.02** Transfer worker termination (actual guarded Grammers Runtime ownership, two real worker SIGKILLs, exact fenced same-host recovery, preserved ACKs/snapshot, clean continuation and unresolved-claim quarantine locally verified; authenticated MTProto takeover remains a release gate).
+- [x] **ROXI-08A.03** Full application restart (local HTTP SIGKILL and fresh guarded worker/maintenance processes, persisted transfer discovery, exact TUS/ACK continuation and verified Transfer Manager completion; concurrent hard-stop of all deployed services and live MTProto remain release gates).
+- [x] **ROXI-08A.04** Redis restart (private Redis/Valkey restart during durable FloodWait and admitted retry, volatile queue/cache loss, guarded maintenance fallback, exact upload and download continuation and playback hint recovery; deployed queue-worker/HA remain release gates).
 - [x] **ROXI-08A.05** Database reconnect (private PostgreSQL immediate restart and existing pool reconnect; failover pending).
-- [ ] **ROXI-08A.06** Host restart where durable storage survives.
+- [ ] **ROXI-08A.06** Host restart where durable storage survives (combined local worker/PostgreSQL crash and original-spool reopen evidence passed; actual isolated guest/host boot and storage remount identity validation still required).
 - [x] **ROXI-08A.07** Lost wake-up events (durable PostgreSQL discovery without notifications).
-- [ ] **ROXI-08A.08** Expired leases (transfer and ingress recovery tested; production Telegram session ownership remains open).
-- [ ] **ROXI-08A.09** Interrupted Telegram requests.
+- [x] **ROXI-08A.08** Expired leases (local upload, independent ingress, finalization/verification, cleanup, guarded session ownership and download cache lock/fence recovery validated; live MTProto settlement and multi-host ownership remain release gates).
+- [x] **ROXI-08A.09** Interrupted Telegram requests (actual loopback TCP partial upload frame, truncated part/publication ACK and truncated read body; exact quarantine, reconciliation and verified cache continuation; live MTProto settlement remains unverified).
 
 2026-12-04: local TCP simulator covers definite temporary errors with persisted retry deadlines, no premature retry, sequential missing-part replay, and supervised pre-publication generation replacement. Does not prove actual process/host crash or expired bound-lease takeover.
+
+2026-12-06 — ROXI-08A.02: Combined previously separate worker/transfer and session-lock crash evidence in `scripts/qa-crash-local.sh --worker-ownership` (feature-enabled integration test). No new production recovery algorithm or API needed. Private PostgreSQL and spool; encrypted synthetic session snapshot created through PostgresSession, fixture-only authorization, real Grammers Runtime starts with loopback-only SOCKS route, checks ownership and holds original stable lock plus heartbeat, while transfer RPCs use the local TCP simulator (no authenticated MTProto restore/call). Two actual SIGKILLs: after two committed ACKs and during admitted outstanding part. Stale heartbeat while original lock is held cannot permit recovery or replacement; after SIGKILL direct acquisition still blocked by durable owner, wrong fence rejected, explicit exact-fence recovery writes receipt and preserves snapshot. Clean checkpoint retains generation/provider file ID, exact part ledger, resumes two remaining parts and verifies single publication; second checkpoint preserves unresolved claim, original source, no cleanup/replay/publication even after new runtime ownership. Test deadlines advanced in private DB instead of waiting 90/60 seconds. PID 63938 exit 0: combined guarded worker integration passed. PID 66477 exit 0: 18 runtime tests (one subprocess fixture ignored), 3 telegram_sessions, 17 durable_upload, 3 default real crash cases, one global concurrency SIGKILL and one ACK outage passed. Total 44 distinct passing, zero failures; rustfmt, shell syntax and diff checks passed. Test harness uses explicit synthetic test-only APP_KEY and private spool configuration; no production code, development database, credentials, actual .env, migrations, branch or worktree changed. Existing same-host operator recovery remains required; no automatic takeover, live MTProto settlement or host restart proof. Phase 7 acceptance uncommitted changes preserved. No commit/push.
+
+2026-12-06 — ROXI-08A.03: Extended the existing actual HTTP restart case with feature-enabled independent worker and maintenance subprocesses via `scripts/qa-crash-local.sh --full-application-restart`. Fresh guarded Grammers Runtime uses a valid synthetic encrypted snapshot and explicitly assigned loopback-only proxy. Both worker invocations discover the account via production orchestration::candidates/is_ready and select work with provider::next_scheduled; no user/transfer ID is passed to the subprocess. SimulatorClient supports the same simulated publication/read verification as Simulator. First worker commits one 512 KiB ACK and closes cleanly; first maintenance invocation exits. Existing HTTP server SIGKILL interrupts next incomplete PATCH. An abandoned test transfer lease is created/expired in private PostgreSQL; fresh maintenance subprocess invokes the real maintenance dispatch callback (sync mode), clears expired lease without changing progress or session snapshot. New HTTP process reauthenticates, HEAD and Transfer Manager API show exact 524288-byte ingress and ACK, stale PATCH offset rejected, correct tail completes. Fresh worker discovers durable work without notification, sends only remaining two parts, publishes once, verifies destination SHA-256, preserves provider ID/generation and closes session. Exact wire/ledger numbering, one catalog object/file, final status completed/verified and full byte count asserted. PID 82413 exit 0: enhanced restart case and its four subprocess invocations passed. PID 84080 exit 0: default HTTP restart, guarded-worker SIGKILL, ACK outage, 13 publication, four widths, four offline maintenance/recovery, 32 Telegram provider and 17 durable-upload tests passed. Total 74 top-level passing executions (72 distinct named tests, counting feature and default restart separately in executions, with one publication/recovery filter overlap), zero failures, three opt-in/subprocess entries ignored in filtered publication run; four successful child fixture invocations additionally. Rustfmt, shell syntax and Git diff checks passed. No production recovery implementation or migration needed. The combined test proves process replacement with real HTTP crash and controlled worker/maintenance exit; simultaneous SIGKILL of all roles was not executed, and the long-running supervisor/schedule:work executables were not launched. Separate .02 test still proves actual guarded worker crash recovery. No authenticated MTProto, Redis/host restart or deployed topology validated. Prior Phase 7 and .02 uncommitted changes preserved; no actual .env, production database, commit/push, branch or worktree change.
+
+2026-12-06 — ROXI-08A.04: Reused the production PostgreSQL durability and existing ROXI-05F.12 private Redis fixture; no production recovery logic or schema change required. Added test redis_restart_during_flood_wait_and_admitted_retry_preserves_exact_ledger with a test-only one-shot 180-second FloodWait simulator response, three out-of-order committed ACKs and exact one-use retry evidence. Private Redis with persistence disabled and Unix socket only is stopped/restarted twice: before persisted retry deadline, and while the sole eligible retry attempt is admitted with its simulated response held. Before and after first restart, exact PostgreSQL retry/flood timestamps, session fence, provider ID and generation survive, no premature send; adaptive controller uses persisted retry history after advisory playback/cache loss. After test-only deadlines expire, admitted attempt 2 consumes retry evidence, excludes competing dispatch before and after second restart, then commits the held ACK; exactly five simulator attempts for four parts, one publication, verified SHA-256, one catalog file and no further eligible work. Playback hints can be written again. Initial PID 113326 failed because existing one-second simulated FloodWait elapsed during actual Redis outage; deterministic test-only 180-second response corrected the timing assumption, no production defect inferred. PID 115000 exit 0: new retry restart, existing maintenance queue loss/restart, transfer/cache continuation, three playback HTTP tests passed. Existing maintenance test confirms readiness 200/503/200, volatile job/cache/lock loss, stable inode exclusion and safe fallback, queue re-dispatch and idempotent job handler; existing transfer case verifies continuation while Redis unavailable and download cache cursor resume after restart. PID 117059 exit 0: 29 TUS HTTP, 17 durable_upload, 32 telegram_provider, five ledger, four offline recovery and 11 flood-filtered tests passed; three opt-in entries skipped in standard selection were explicitly passed in PID 115000. 104 successful executions, 103 distinct passing (one overlapping recovery/flood case), zero final failures. Rustfmt, shell syntax and Git diff checks passed. All Redis instances are private disposable children, PostgreSQL isolated, Telegram simulated; test deadlines advanced only in fixture. No live production Redis, HA/failover, deployed long-running queue-worker or actual MTProto validated; maintenance handler directly invoked after native queue re-dispatch, not a live queue-consumer restart. Prior uncommitted changes preserved. No new migration, actual .env, commit/push, branch or worktree change.
+
+2026-12-06 — ROXI-08A.06 partial local acceptance: Added `scripts/qa-crash-local.sh --host-recovery-local`, reusing the actual guarded Grammers worker crash harness with two private PostgreSQL immediate restarts. On each SIGKILL, drop the local spool handle and reopen the same persistent root after reconnect. Confirm source bytes, reserved quota, exact durable progress, session lock nonce, fence and snapshot. Wrong root and copied lock with replacement inode cannot recover ownership or alter receipts; restoring the original inode permits only the existing explicit exact-fence stale recovery. Clean transfer continues with same provider file ID, four total sends, one verified publication; unresolved attempt remains retained and quarantined after second DB restart, no replay or publication. PID 129946 exit 0: new combined scenario passed. PID 131127 exit 0: existing guarded worker crash, enhanced HTTP/application restart, 18 Runtime, 17 persistent spool and 17 durable upload tests passed (one standalone subprocess fixture ignored). Total 55 distinct passing, zero failures, fmt/shell syntax/diff checks passed. Test coordinator and simulator remain alive; no kernel reboot, remount or physical power failure simulated. Current machine has no installed QEMU system executable or prepared disposable VM identified; no main Omarchy reboot, host/service configuration or production data change. Keep .06 unchecked until a separate QA host/guest actually reboots. Important deployment constraint: persisted root/session identities include st_dev/st_ino and session identity includes machine-id and a persistent nonce; a mount/device identity change after reboot can intentionally block recovery even if bytes survive. Do not weaken the guard, rewrite identity or clear ownership to force recovery. QA runbook in CRASH-RECOVERY.md. No production algorithm, migration, actual .env, commit/push, branch or worktree change. Continue .08/.09 local work independently of this physical reboot gate.
+
+2026-12-06 — ROXI-08A.08: Reused existing production lease/fence mechanisms; added two deterministic simulator tests and strengthened independent ingress maintenance test. HeldRead obtains actual simulator bytes before delaying the reply: expired verification is fenced by offline recovery, retained publication intent is reconciled by successor, then old reply is rejected without changing completed fence or duplicating the file/publication. Download cache intentionally has no timed lease: stable exclusive object flock plus per-batch durable fence. With a held read, competing fill is idle and pause denied; dropping abandoned future releases the guard, pause/resume and reopen preserve exact committed prefix, higher fence and verified remaining bytes only. Ingress maintenance fences expired browser lease once, is idempotent on second run, preserves forwarding fence and committed offset, and stale release cannot clear successor. Existing bound upload, publication intent, cleanup, guarded session and real SIGKILL tests cover the remaining paths; stale heartbeat alone never grants takeover. PID 139902 exit 0: three focused cases passed. PID 141115 exit 0: 17 durable_upload, 17 persistent_spool, three telegram_sessions, 32 telegram_provider, eight expired-filtered simulator, 22 cache-filtered simulator, 18 Runtime and one actual guarded worker crash case = 118 distinct passing, 121 successful top-level executions including focused reruns, zero failures; one standalone subprocess fixture ignored. Rustfmt, shell syntax and diff checks passed. No production recovery logic, migration, actual .env, commit/push, branch or worktree change. Test-only expiry deadlines; abandoned cache read is future cancellation, not a physical host reboot. Authenticated MTProto settlement and multi-host takeover remain unvalidated; explicit original-lock/exact-fence session recovery remains mandatory. .06 actual reboot remains open; next .09 interrupted Telegram requests.
+
+2026-12-06 — ROXI-08A.09: Four deterministic new loopback TCP interruption cases, no production algorithm change. Simulator can return a truncated part ACK or publication ACK after accepting the complete request, and one-shot truncate a read payload after declaring its full length. Test SOCKS proxy forwards only 8192 payload bytes of the second upload frame and closes before full admission; the client's ambiguous error does not authorize replay even though simulator knows the part was not accepted. Incomplete part ACK retains three valid peer ACKs (including 17-byte tail), unknown claim, exact source and unchanged generation; new sender, cleanup and publication refused. Truncated publication ACK retains durable intent with no receipt/catalog row; expired lease classifies to review; reconcile known message once by full SHA-256 without another publication. Truncated verification read blocks completion; supervised re-verification of same message succeeds. Truncated parallel cache read preserves only committed 512 KiB prefix despite later peer responses, waits for durable retry deadline, reopens and reads only remaining ranges; exact ready bytes and retry count verified. PID 166620 exit 0: four new tests passed. PID 167977 exit 0: four new, five lost-ACK, one network interruption, two proxy failure, eight expiry, one temporary failure, 22 cache, 32 Telegram provider, 17 durable upload and 111 feature-library tests passed; 203 distinct successful tests, 207 executions including focused reruns, zero failures, two standalone library subprocess fixtures ignored. Rustfmt, shell syntax and diff checks passed. No actual MTProto session/network interruption, external account, actual .env, production database, migration, commit/push, branch or worktree change. Test-only private deadlines advanced. Eight of nine local ROXI-08A candidates validated; .06 remains partial pending actual QA guest/host reboot. Live remote settlement, deployed topology, and multi-host ownership remain release gates.
 
 ### ROXI-08B — Proxy switching during active transfer
 
@@ -1582,10 +1596,12 @@ Define:
 - [x] **ROXI-08B.03** Session ownership handoff (same owner token/fence across pool replacement; local test passed).
 - [x] **ROXI-08B.04** In-flight request settlement (batch settlement and uncertain-ACK quarantine locally tested; live publication drain pending).
 - [x] **ROXI-08B.05** Transfer checkpoint preservation (generation, provider upload ID and ACK preservation verified with local simulator).
-- [ ] **ROXI-08B.06** Reconnect verification (candidate: same account/kind/DC; successful real reconnect pending).
-- [ ] **ROXI-08B.07** Safe transfer continuation (local simulator continuation verified without duplicate ACK or publication; successful real MTProto reconnect pending).
+- [ ] **ROXI-08B.06** Reconnect verification (post-handshake identity and atomic persisted restriction/fence checks locally validated; successful authenticated MTProto reconnect pending).
+- [ ] **ROXI-08B.07** Safe transfer continuation (local SOCKS5 upload, publication/verification drain and cache continuation validated without duplicate ACK or publication; successful real MTProto reconnect pending).
 
 Do not assume a proxy can be swapped underneath an existing authenticated connection without reconnecting.
+
+2026-12-06 — ROXI-08B.06/.07 local hardening: Reconnect previously used interactive registry authorization, which could clear an authentication restriction committed while the identity RPC was in flight. Separate confirm_reconnect final PostgreSQL predicate now requires the existing exact account/kind/DC, owner token/fence, valid heartbeat, authorized state and snapshot, no authentication/invalid/DC-migration restriction or future FloodWait. It updates only updated_at; never clears restrictions or rewrites identity. Runtime keeps challenge blocked until post-get_me ownership/readiness and atomic confirmation pass. Focused test invokes the real post-identity boundary with synthetic observations (not a successful remote handshake), rejects account/kind/DC mismatch, late auth/flood including the atomic predicate independently, preserves snapshot/fence and permits matching clean observation. SimulatorClient publication/inspection/read now actually traverse its configured SOCKS5 proxy instead of direct simulator connection. Three independent loopback SOCKS5 routes: four uploaded parts, route change during held verification read, old route drains entire publication, then cache fill on second route; switch during next held read, commit 1 MiB prefix, third route reads only remaining two ranges. Exact cache bytes, no further old-route requests, same session fence and upload generation/provider binding, one publication; route counts 11/4/3. Test explicitly models dispatch boundary, not the actual production reconnect loop. PID 190934 and PID 192794 each passed one focused case; PID 195196 exit 0: 112 feature-library, six proxy-filtered, four interrupted, two expired verification, one abandoned cache read, 32 provider, three session tests = 160 distinct passing, 162 successful executions including focused reruns, zero failures, two standalone library subprocess fixtures ignored. Rustfmt and diff checks passed. Both items remain unchecked because actual authenticated MTProto reconnect and live remote multipart retention are explicitly required. No live account accessed; no migration, actual .env, commit/push, branch or worktree change. Continue independent local Phase 8 work while live QA remains open.
 
 ### ROXI-08C — Finalization
 
@@ -1607,13 +1623,15 @@ Finalize only after:
 - [x] **ROXI-08C.04** Active transfer generation verified.
 - [x] **ROXI-08C.05** Authorization revalidated where required.
 - [x] **ROXI-08C.06** Cancellation state checked.
-- [ ] **ROXI-08C.07** Destination readiness confirmed (Saved Messages authorization/identity/DC locally checked; remote part lifetime and live readiness pending).
+- [ ] **ROXI-08C.07** Destination readiness confirmed (read-only exact-DC self identity and Saved Messages history preflight before intent implemented and locally validated; authenticated live readiness and temporary remote part lifetime remain pending).
 
 Use stable Telegram request identifiers where supported.
 
 Prevent duplicate Telegram messages and duplicate local metadata records.
 
 Reconcile ambiguous outcomes when Telegram succeeds but local persistence fails.
+
+2026-12-06 — ROXI-08C.07 local implementation: Added mandatory PublicationTransport::preflight for new publication only, after source/ACK scan and before durable intent. Real Grammers adapter performs users.getUsers(InputUserSelf) in bound DC, requires exactly the bound non-deleted non-bot full self user, then messages.getHistory(InputPeerSelf, limit=1, hash=0) in same DC; accepts normal empty or populated history, does not persist/log message data. Combined 30-second deadline, checks ownership and durable restrictions between requests; existing rpc::call records typed FloodWait/auth/invalid-session/migration evidence. No database lock spans remote requests. Existing begin_publication revalidates exact eligibility, identity, authorization, generation, digest ledger and cancellation after probe. Preflight failure releases pre-intent lease conditionally, retains source and all ACKs, no SendMedia, intent or catalog entry; existing reconciliation does not invoke preflight. Preflight is not write permission proof or a query for temporary multipart existence; actual SendMedia may still fail and existing missing-part/uncertain-intent safeguards remain authoritative. Four new tests cover two TCP refusals/FloodWait and provider restrictions plus auth/cancel race, clean subsequent publication. Initial PID 206173 provider tests passed but combined TCP fixture failed due unique authorized account reuse; split into isolated cases. PID 207554 exit 0: two TCP cases, 34 provider, 112 Grammers-enabled library and full default simulator suite (157 passed, 24 opt-in/child ignored) passed; 303 distinct passing, 307 successful executions including four focused runs, zero final failures; two library subprocess fixtures ignored. Rustfmt and git diff checks passed. No live MTProto request, new migration, actual .env, commit/push, branch or worktree. Checklist remains open for successful live QA; proceed with Phase 8 acceptance gates independently.
 
 ### ROXI-08D — Supervised destination verification
 
@@ -1668,13 +1686,15 @@ Implement orphan spool recovery and reconciliation.
 
 ### Phase acceptance gate
 
-**Validation:** Not run.
+**Validation:** 5/5 local acceptance gates passed (2026-12-06); see [PHASE-08-ACCEPTANCE.md](PHASE-08-ACCEPTANCE.md). **Release:** Not ready; actual guest/host reboot, successful authenticated MTProto reconnect, live destination readiness/remote multipart lifetime and live settlement remain open.
 
-- [ ] **ROXI-08-GATE.01** Worker crash tests pass.
-- [ ] **ROXI-08-GATE.02** Uncertain Telegram outcomes reconcile safely.
-- [ ] **ROXI-08-GATE.03** Duplicate publication is prevented under tested failure modes.
-- [ ] **ROXI-08-GATE.04** Spool cleanup is safe.
-- [ ] **ROXI-08-GATE.05** Failed verification cannot become successful publication.
+- [x] **ROXI-08-GATE.01** Worker crash tests pass.
+- [x] **ROXI-08-GATE.02** Uncertain Telegram outcomes reconcile safely.
+- [x] **ROXI-08-GATE.03** Duplicate publication is prevented under tested failure modes.
+- [x] **ROXI-08-GATE.04** Spool cleanup is safe.
+- [x] **ROXI-08-GATE.05** Failed verification cannot become successful publication.
+
+Current-build evidence: PID 222476 passed three private-cluster crash cases. PID 229191 ran the new executable `scripts/qa-phase-08-local.sh` to exit 0: six crash/outage/cancellation cases, 17 durable upload, 17 persistent spool, 34 provider, 15 targeted simulator and 112 Grammers-enabled library tests (201 distinct, 204 passing executions including initial reruns, zero failures; two optional library subprocess fixtures ignored as standalone entries). The enhanced pre-receipt SIGKILL case tests corrupt destination rejection, retention of exact source/quota, fresh full-byte reconciliation of the same message, deferred cleanup with active reader, stable lock identity, exactly-once quota release and verified cache rehydration without another publication. Rustfmt, shell syntax and Git diff checks passed. No production recovery change, migration, live account, actual environment, commit/push, branch or worktree. Local acceptance does not close the four outstanding task-level live/host criteria (.08A.06, .08B.06/.07, .08C.07).
 
 ---
 
@@ -1688,13 +1708,13 @@ Preserve and improve the original multi-layer proxy diagnostics.
 
 **Task priority:** P0/P1.
 
-**Implementation:** Operator CLI candidate — all 18 implementation checklist items covered; fixed extended HTTPS/DNS/DoH and host network observations added · **Validation:** Local parser, SOCKS5 failure and isolated PostgreSQL tests passed; positive TLS/live QA pending · **Release:** Not ready
+**Implementation:** Operator CLI candidate — all 18 implementation checklist items covered; fixed extended HTTPS/DNS/DoH and host network observations added · **Validation:** Local parser, SOCKS5, positive/negative TLS/HTTPS/DoH and isolated PostgreSQL tests passed; live QA pending · **Release:** Not ready
 
 **Dependencies:** ROXI-03D–03E; Phase 05 (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** 2026-12-04: see docs/PROXY-MANAGEMENT.md. 50 library + 5 database + 4 proxy-registry tests passed on Laravel Rust 0.1.6; strict Clippy both builds. New additive migration verified in isolated databases and applied to the development database; no live probe or scheduler deployment. Probe evidence and scheduling foundation also advances ROXI-09B. Fixed DC2 only. Extended increment: 53 library + 5 database + 5 registry tests passed. Additive extended evidence schema; fixed SOCKS5h TLS HEAD destinations, local destination DNS, bounded DoH response validation, kernel gateway ping and namespace TCP counter deltas. Explicit --extended mode; scheduled probes stay lightweight. Positive local TLS fixture execution blocked; live HTTPS/DoH/ICMP, authenticated Telegram API, administrative browser UI, other DCs and existing transfer-specific release gates remain open.
+**Evidence / limitations / commits:** 2026-12-04: see docs/PROXY-MANAGEMENT.md. 50 library + 5 database + 4 proxy-registry tests passed on Laravel Rust 0.1.6; strict Clippy both builds. New additive migration verified in isolated databases and applied to the development database; no live probe or scheduler deployment. Probe evidence and scheduling foundation also advances ROXI-09B. Fixed DC2 only. Extended increment: 53 library + 5 database + 5 registry tests passed. Additive extended evidence schema; fixed SOCKS5h TLS HEAD destinations, local destination DNS, bounded DoH response validation, kernel gateway ping and namespace TCP counter deltas. Explicit --extended mode; scheduled probes stay lightweight. Positive local TLS fixture blocker resolved 2026-12-06; live HTTPS/DoH/ICMP, authenticated Telegram API, administrative browser UI, other DCs and existing transfer-specific release gates remain open.
 
 Implement:
 
@@ -1713,24 +1733,26 @@ Support diagnostic layers where relevant:
 - [x] **ROXI-09A.10** SOCKS5 handshake.
 - [x] **ROXI-09A.11** Telegram DC connectivity (fixed DC2 SOCKS CONNECT; live validation pending).
 - [x] **ROXI-09A.12** MTProto protocol-level response (unauthenticated nonce-validated resPQ; local fixture).
-- [x] **ROXI-09A.13** Telegram API connectivity (unauthenticated Bot API HTTPS reachability; authenticated RPC/live QA pending).
-- [x] **ROXI-09A.14** Fixed external HTTPS destinations (strict TLS/no redirect candidate; positive TLS/live QA pending).
+- [x] **ROXI-09A.13** Telegram API connectivity (unauthenticated Bot API HTTPS path validated with local TLS fixture; authenticated RPC/live QA pending).
+- [x] **ROXI-09A.14** Fixed external HTTPS destinations (strict TLS/no redirect verified with local SOCKS5 fixture; live QA pending).
 - [x] **ROXI-09A.15** DNS resolution (proxy-host and explicit local destination lookup; live QA pending).
-- [x] **ROXI-09A.16** DNS-over-HTTPS (fixed A query; local parser validation; live QA pending).
+- [x] **ROXI-09A.16** DNS-over-HTTPS (fixed A query; local TLS/IP SAN, media type and bounded response validation passed; live QA pending).
 - [x] **ROXI-09A.17** Local gateway availability (kernel IPv4 route and bounded ICMP candidate; live QA pending).
 - [x] **ROXI-09A.18** TCP retransmission diagnostics where available (host namespace deltas, not proxy-path attribution).
+
+**2026-12-06 local TLS acceptance:** Four new loopback SOCKS5/TLS tests, seven extended tests total, 79 default library, 10 PostgreSQL proxy registry and 116 Grammers-enabled library tests passed; zero failures (126 distinct tests, 212 passing executions including reruns; subprocess fixtures ignored in standalone runs). Regression PID 251420 exited 0; rustfmt and diff checks passed. The test CA is ephemeral and scoped to the fixture client only; no external traffic or system trust changes. See [PROXY-MANAGEMENT.md](PROXY-MANAGEMENT.md). Live service reachability and authenticated RPC remain unverified.
 
 ### ROXI-09B — Probe evidence and scheduling
 
 **Task priority:** P0/P1.
 
-**Implementation:** Durable run admission, recovery, grouped evidence and observed availability · **Validation:** Local PostgreSQL/loopback tests passed · **Release:** Not ready
+**Implementation:** Durable run admission, recovery, grouped evidence and observed availability · **Validation:** Local PostgreSQL/loopback and real same-host process-crash/scheduler tests passed · **Release:** Not ready
 
 **Dependencies:** ROXI-03D–03E; Phase 05 (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** 2026-12-04: docs/PROBE-EVIDENCE.md. PostgreSQL admission gate (max two global admitted runs, one per route), 60s execution deadline, 90s claim, 5m cooldown, 300 complete terminal groups, current-revision observed reachability in retained 24h window. New run history and availability CLI. Interrupted/configuration/superseded evidence is unknown, not downtime. 53 library + 5 database + 10 proxy registry tests passed; strict Clippy both builds. Local cancellation and two concurrent loopback runs tested; no actual process-kill, multi-host, live network, scheduler deployment or full post-upgrade regression. ROXI-09A positive TLS/live/API/UI gates remain open.
+**Evidence / limitations / commits:** 2026-12-04: docs/PROBE-EVIDENCE.md. PostgreSQL admission gate (max two global admitted runs, one per route), 60s execution deadline, 90s claim, 5m cooldown, 300 complete terminal groups, current-revision observed reachability in retained 24h window. New run history and availability CLI. Interrupted/configuration/superseded evidence is unknown, not downtime. 53 library + 5 database + 10 proxy registry tests passed; strict Clippy both builds. Local cancellation and two concurrent loopback runs tested in the original increment; actual process-kill and local scheduler callback acceptance completed on 2026-12-06. Multi-host, live network, deployed scheduler and full application regression remain open. ROXI-09A local positive TLS gate validated; live/API/UI gates remain open.
 
 Use native Laravel Ticks, Scheduler, Queues, Cache, and Events where appropriate.
 
@@ -1748,6 +1770,14 @@ Do not expose proxy passwords, account authorization keys, or sensitive routing 
 
 A successful connectivity probe must not be treated as proof of sustained transfer throughput.
 
+**2026-12-06 — ROXI-09B local crash acceptance:** `scripts/qa-crash-local.sh --proxy-probe` exercises actual independent application processes and committed isolated PostgreSQL state. Actual SIGKILL, two global admissions, duplicate route rejection with one free slot, scheduler recovery after fixture lease expiry, unchanged cooldown and measured availability, unknown interrupted evidence, owner-scoped history, valid late resPQ rejection and successor token preservation all passed. PID 276326 compile failure (missing fixture import) corrected; PID 276754 initial case passed; PID 278130 exited 0 after two strengthened cases, 10 registry and 116 Grammers library tests. 127 distinct top-level tests, 129 passing executions, zero final failures; six successful child invocations and three intentional SIGKILLs. Rustfmt/shell syntax/diff checks passed. See [PROBE-EVIDENCE.md](PROBE-EVIDENCE.md). No production algorithm, migration, real account, actual environment, branch, worktree or commit/push changed. Deadlines advanced only in private DB; actual live scheduler deployment/multi-host/MTProto validation remains pending.
+
+### Phase 9 local acceptance
+
+**Validation:** PASS — local operator CLI, proxy diagnostics, durable scheduling and scoped security review. **Release:** Not ready. See [PHASE-09-ACCEPTANCE.md](PHASE-09-ACCEPTANCE.md).
+
+2026-12-06 — Fixed two security gaps: Reqwest can accept a malformed proxy authority that its hyper-util matcher silently drops, permitting potential direct fallback; the client now requires an exact matching SOCKS5h intercept and credential bytes before construction. The pinned private route directory is revalidated at each read before file open and after reading. Added old-revision/foreign-owner ciphertext and CLI stdout/stderr redaction regressions. PID 296846 exited 0: 5 database, 12 registry, 1 private-cluster crash, 81 default library and 118 Grammers library tests passed (217 top-level executions, overlapping configurations; zero final failures; standalone subprocess fixtures ignored). Two successful child invocations and one intentional SIGKILL. Rustfmt, shell syntax and diff checks passed. Reproduce with scripts/qa-phase-09-local.sh. The new direct hyper-util dependency uses the existing locked version. No live network, actual environment, development migration, deployment, commit/push, branch or worktree change. Phase 23 full security review, live authenticated RPC/network, multi-host and deployed scheduler, administrative browser UI, operational egress and third-party logging audit remain release gates. Continue independent Phase 10 work.
+
 ---
 
 ## Phase 10 — Core File Manager
@@ -1760,13 +1790,13 @@ Implement complete feature parity with the original file manager.
 
 **Task priority:** P0/P1.
 
-**Implementation:** PostgreSQL catalog, owner-scoped metadata/bulk/purge APIs and interactive React/Inertia file manager · **Validation:** Prior local backend tests; frontend unit/type/lint/build and loopback Chromium smoke passed · **Release:** Not ready
+**Implementation:** PostgreSQL catalog, owner-scoped metadata/bulk/purge APIs and interactive React/Inertia file manager · **Validation:** Authenticated Chromium-to-application E2E with private PostgreSQL and Telegram simulator passed; prior local backend/frontend tests passed · **Release:** Not ready
 
 **Dependencies:** Phases 02, 04–08 (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** ROXI-10A.04 browser-flow and authenticated backend/provider-simulator evidence is recorded in [Stream D](parallel/STREAM-D.md). No live Grammers account or Telegram RPC was used; live provider verification and a single authenticated browser-to-application end-to-end test remain release work.
+**Evidence / limitations / commits:** ROXI-10A.04 earlier split browser/backend evidence is recorded in [Stream D](parallel/STREAM-D.md). The single authenticated browser-to-application E2E is now accepted locally; see [FILE-MANAGER-E2E.md](FILE-MANAGER-E2E.md). Live Grammers/provider, deployed worker and production release gates remain open.
 
 - [x] **ROXI-10A.01** Virtual nested folders (64-level bounded hierarchy; application cycle guard).
 - [x] **ROXI-10A.02** Folder creation (owner-scoped POST and active sibling uniqueness).
@@ -1777,7 +1807,7 @@ Implement complete feature parity with the original file manager.
 - [x] **ROXI-10A.07** Move (file/folder metadata; owner/cycle/depth checks).
 - [x] **ROXI-10A.08** Copy (same-owner file copy references immutable object; bounded recursive directory copy via bulk API).
 - [x] **ROXI-10A.09** Bulk operations (atomic owner-scoped Move/Copy/Trash/Restore API; bounded recursive directory copy; multi-selection UI and folder picker connected).
-- [x] **ROXI-10A.10** Trash (per-parent metadata soft delete and browser controls; global trash pending).
+- [x] **ROXI-10A.10** Trash (global and per-parent soft-delete views, active-parent visibility, original location, independent cursors, bulk restore and confirmed purge; local PostgreSQL/simulator and Chromium fixture accepted).
 - [x] **ROXI-10A.11** Restore (including subtree and name-conflict checks).
 - [x] **ROXI-10A.12** Permanent deletion (atomic catalog purge, last-reference fence, explicit Telegram deletion/absence settlement and local cache/spool reclamation tested; typed browser confirmation and read-only receipt view implemented; live QA and automatic destructive worker policy remain open).
 - [x] **ROXI-10A.13** Breadcrumbs (bounded API and React breadcrumb navigation).
@@ -1804,17 +1834,21 @@ Implement complete feature parity with the original file manager.
 
 2026-12-04: interactive File Manager, typed-ID bounded selection, mixed bulk toolbar, folder picker, context menus, internal drag/drop confirmation, keyboard shortcuts, English/Persian RTL and read-only deletion receipts. Seven frontend tests, application/test typecheck, targeted lint (0 warnings/errors), production build and Chromium production-asset mock API smoke passed. See docs/FILE-MANAGER-INTERACTION.md. No Rust/schema change; real authenticated E2E, physical gesture/cross-browser/visual QA, global trash and live remote download remain open. No commit.
 
+2026-12-06: Global Trash local acceptance completed. Explicit trash_scope=all preserves existing per-parent endpoints; only actionable deleted roots with visible parents, original parent location, separate 50-entry file/folder cursors, existing mixed restore and confirmed purge. New partial indexes verified in isolated test DB; development migration pending. 14 catalog tests + 1 verified provider-simulator test + 40 frontend tests passed; typecheck, targeted lint/format, production build and Chromium mock-API browser smoke passed. See [GLOBAL-TRASH.md](GLOBAL-TRASH.md). Live provider, authenticated browser-to-app E2E and production-scale query performance remain open. No commit.
+
+2026-12-06 — ROXI-10A Final Local Acceptance: actual Chromium login and production assets, actual Laravel HTTP process with isolated environment, private migrated PostgreSQL and loopback Telegram simulator. Browser-originated TUS upload (3 parts, 1 publication, exact SHA-256), source retirement, browser-triggered remote cache, exact saved bytes/name, rename/copy/move, mixed global trash/restore, guest/foreign denial, explicit purge and pending receipt, then controlled provider deletion/absence and cache reclamation (1 delete, zero reserved bytes). PID 346263 harness selector failure corrected; PID 347784 and PID 349222 passed full E2E, latter after fresh asset build with all 14 catalog tests, targeted lint/format and static checks. 15 distinct top-level tests, 16 successful executions, zero final failures. Reproduce with npm run build and scripts/qa-crash-local.sh --file-manager-e2e. See [FILE-MANAGER-E2E.md](FILE-MANAGER-E2E.md). Local acceptance PASS; release not ready (real provider, deployed scheduler/queue, production scale, cross-browser and independent security audit). No production algorithm or development migration changed. Continue ROXI-10B metadata acceptance.
+
 ### ROXI-10B — Metadata
 
 **Task priority:** P0/P1.
 
-**Implementation:** Verified metadata projection, owner-scoped custom JSONB metadata with revision and Properties UI · **Validation:** Local PostgreSQL/simulator and Chromium fixture passed · **Release:** Not ready
+**Implementation:** Verified metadata projection, owner-scoped custom JSONB metadata with revision and Properties UI, synchronized catalog revision/tags · **Validation:** Authenticated Chromium-to-application E2E and independent PostgreSQL contention passed · **Release:** Not ready
 
 **Dependencies:** Phases 02, 04–08 (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** [FILE-PROPERTIES.md](FILE-PROPERTIES.md) — local acceptance 2026-12-06; live provider, richer parity, encryption and independent audit pending. No commit.
 
 - [x] **ROXI-10B.01** Filename (original verified entry name and independent editable display name).
 - [x] **ROXI-10B.02** MIME type (conservative verified-byte signature or unknown fallback).
@@ -1826,17 +1860,19 @@ Implement complete feature parity with the original file manager.
 - [x] **ROXI-10B.08** Content checksum (verified immutable SHA-256).
 - [x] **ROXI-10B.09** Encryption status (not_managed for current pipeline; Phase 14 encryption implementation remains open).
 - [x] **ROXI-10B.10** Custom metadata (bounded per-entry JSONB map, revision-fenced replacement, independent copy snapshot).
-- [x] **ROXI-10B.11** File properties (owner-scoped API and English/Persian React dialog; mock API browser smoke).
+- [x] **ROXI-10B.11** File properties (owner-scoped API and English/Persian React dialog; authenticated E2E and mock API browser smoke).
 
 2026-12-04: immutable storage object plus independent file metadata, content-signature MIME verified after remote SHA-256, extension, size, timestamps and Telegram provider. Old six objects retain existing catalog name and unknown MIME. Storage connection UI, encryption state, custom metadata and full properties remain pending. See docs/FILE-CATALOG.md.
 
 2026-12-04: GET properties, PATCH revision-fenced bounded metadata, redacted storage connection state, explicit not_managed encryption status, independent metadata snapshots on copies, EN/FA properties dialog. 18 backend tests, seven frontend tests, strict Clippy both builds, typecheck/lint/build and extended Chromium fixture passed. See docs/FILE-PROPERTIES.md. Phase 14 encryption, live authenticated E2E and full regression remain open. No commit.
 
+2026-12-06 — ROXI-10B Final Local Acceptance: fixed stale loaded catalog revision/tags after Properties GET/reload/save. Extended actual Chromium/Laravel/private PostgreSQL/simulator E2E validates redacted verified properties, exact SHA-256, binary MIME fallback, UTF-8 limits, real conflict/reload, independent copy snapshot, immediate bulk set, atomic stale rejection, bulk remove and trashed read-only properties. PID 380240 exit 0: TypeScript, production build and E2E (12.89 s). PID 381520 exit 0: independent pool revision race (one winner), three targeted simulator regressions (including recognized signature MIME), 14 catalog + 40 frontend tests, existing Chromium fixture and targeted lint/format/static checks. 59 distinct top-level tests, zero final failures, plus mock browser smoke. See FILE-PROPERTIES.md. Local PASS; no live provider/deployed worker, full encryption, dedicated tag filters or independent audit claimed. No migration or commit. Continue ROXI-10C.06 document-format scope and preview acceptance.
+
 ### ROXI-10C — Preview
 
 **Task priority:** P0/P1.
 
-**Implementation:** Verified inline media, bounded text, dedicated PDF.js canvas and DOCX/ODT text previews · **Validation:** Local backend and Chromium fixture passed · **Release:** Not ready
+**Implementation:** Verified inline media, bounded text, dedicated PDF.js canvas and six bounded Office/OpenDocument formats · **Validation:** Authenticated local media/PDF/text and document E2E, core lifecycle and targeted regressions passed · **Release:** Not ready
 
 **Dependencies:** Phases 02, 04–08 (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
@@ -1851,11 +1887,15 @@ Support existing preview capabilities for:
 - [x] **ROXI-10C.03** Video (MP4 Range streaming, native controls; synthetic MP4 metadata loaded).
 - [x] **ROXI-10C.04** PDF (bounded dedicated-worker canvas viewer; two-page Chromium rendering/navigation/zoom passed; release audit pending).
 - [x] **ROXI-10C.05** Text (bounded UTF-8 JSON, inert React rendering; HTML/script-shaped text tested).
-- [ ] **ROXI-10C.06** Supported document formats (bounded DOCX/ODT text implemented and fixture-tested; other Office formats and richer rendering pending).
+- [x] **ROXI-10C.06** Supported document formats (bounded DOCX/ODT text, XLSX/ODS cell values, PPTX/ODP slide text; actual authenticated document E2E accepted locally; rich rendering and legacy binary compatibility excluded from local scope).
 
 Implement safe HTTP response headers and MIME handling.
 
 Prevent unsafe active content from executing in the application's trusted origin.
+
+2026-12-06 — ROXI-10C.06 local acceptance: six bounded document formats, one ZIP index, exact member allowlist, namespace/body checks, CRC and bounded decompression, 32 parts/8 MiB cumulative XML, depth/output/node limits and macro/script/entity rejection. PHP reference has no Office renderer; Rust text/value extraction extends it. PID 406729: real authenticated document E2E 15 synthetic fixtures (6 rendered, 9 rejected), core file/metadata E2E, 41 frontend tests, TypeScript, build and expanded Chromium mock smoke passed. PID 411602: lint/format/static checks exit 0 after correcting fixture Node types and documenting sanitizer regex. See FILE-PREVIEW.md. 6/6 local checklist, not Production release. No external viewer, new dependency or migration. Live provider, full authenticated media/PDF/text E2E, legacy codecs, rich Office fidelity, cross-browser and independent security/resource audit remain open. No commit. Next: ROXI-10C final media/PDF/text acceptance.
+
+2026-12-06 — ROXI-10C Final Local Acceptance: real authenticated Chromium/Laravel/private PostgreSQL/simulator media E2E, seven files (five rendered, two rejected), native WAV/H.264 MP4 play/pause/seek and HTTP 206, exact cross-part/closed/open/suffix ranges, invalid 416, actual PDF page pixels/zoom, inert text, MIME and response headers, owner checks. Retired MP4 source returns expected 503 without cache admission; explicit Prepare preview then controlled remote-cache fill and playback. PID 421874 passed; PID 423191 exit 0: fresh build, three authenticated E2E suites, three backend preview regressions, 41 frontend tests (47 distinct passing top-level tests), Chromium fixture and static checks. See [FILE-PREVIEW.md](FILE-PREVIEW.md). Local PASS; no production logic/dependencies/migration changed. WebM/other codec coverage, live Telegram, deployed workers, network/scale, cross-browser and independent security/resource audit remain release gates. Continue ROXI-10D.05 encryption restrictions with dependency gates respected. No commit.
 
 ### ROXI-10D — File operations
 
@@ -1875,12 +1915,18 @@ Ensure operations preserve:
 - [x] **ROXI-10D.02** Authorization (guest/foreign/hidden/trashed checks tested; sharing/encryption gates remain).
 - [x] **ROXI-10D.03** Folder hierarchy (bounded depth, cycle prevention, opposing concurrent moves and rollback tested).
 - [x] **ROXI-10D.04** Storage identity (immutable DB guards, shared-reference copy and deletion receipt regression passed).
-- [ ] **ROXI-10D.05** Encryption restrictions.
-- [ ] **ROXI-10D.06** Sharing restrictions.
+- [ ] **ROXI-10D.05** Encryption restrictions (ordinary-catalog admission fence implemented and locally tested for both protected staging modes; full encrypted-file operations/key-domain policy blocked on Phase 14 and sharing dependencies).
+- [ ] **ROXI-10D.06** Sharing restrictions (owner-only source/destination, mixed-selection, version, receipt and reference boundaries locally accepted; actual grants/workspace ACLs, revocation and recipient copy remain Phase 15 dependent).
 - [x] **ROXI-10D.07** Metadata consistency (independent snapshots, revision fences, atomic bulk changes and concurrent write test passed).
-- [ ] **ROXI-10D.08** Quota accounting (physical reservation/settlement retained; remote/logical quota integration pending).
+- [x] **ROXI-10D.08** Quota accounting (per-owner durable bound-transfer admission, unique-object/version/reference accounting, independent temporary budget, verified reclamation and owner-only logical usage report locally accepted; per-connection caps, administration, full protected/sharing and production gates pending).
 
 Use transactions and workflows where appropriate.
+
+2026-12-06 — ROXI-10D.05 partial local acceptance: generated eligibility markers and composite PostgreSQL FK prevent protected transfer materialization as an ordinary storage object and reverse registration of referenced transfers. Normal completion explicitly excludes protected_header. Both contents/contents_and_metadata modes exercised; registered and checksum-verified staging rejected by ordinary catalog APIs/DB, listings and search empty, cancellation/cleanup preserved. PID 441962: 31 TUS + 14 catalog + 1 metadata simulator + 1 protected restart + 1 authenticated ordinary File Manager E2E = 48 distinct passes, zero failures, one unrelated opt-in Redis test ignored; fmt/diff passed. See PROTECTED-UPLOADS.md. No production migration or release claim. Full protected catalog/key-domain operations remain Phase 14 dependent. Next: ROXI-10D.06 sharing restrictions (respect dependency gates).
+
+2026-12-06 — ROXI-10D.06 partial local acceptance: read-only PHP share/workspace/recipient-copy audit and two-owner isolated simulator test with equal SHA-256, independent verified objects. Foreign reads/cache controls, mixed roots/destinations, versions/metadata/purge, receipt replay/cutover, TUS placement and direct cross-owner references rejected; no new publication/deletion, quota or metadata change from denied requests. Same-owner alias and own download succeed. PID 473779 fixture spool mismatch corrected; PID 475467 passed. PID 476245 exit 0: 14 catalog + 7 simulator + 1 independent connection contention + 1 private search discovery = 23 distinct passes, zero final failures, fmt/diff passed. See [SHARING-BOUNDARY.md](SHARING-BOUNDARY.md). No production algorithm/schema change. Actual share grants, ACL/revocation and recipient save require Phase 15 (encrypted Phase 14); .06 remains partial. Next: ROXI-10D.08 quota accounting.
+
+2026-12-06 — ROXI-10D.08 local acceptance: migration 2026_12_06_000006_storage_quota_accounting, owner-persisted 10 GiB initial configurable cap, PostgreSQL binding admission/charge view, private GET /files/quota with decimal durable/logical totals. Ordinary/protected HTTP 507 rolls back reservation; aliases/versions do not double charge; independent equal bytes charge separately; trash/purge retain until verified reclamation, cancellation until safe cleanup, cache/repair independent. PID 511717 initial fixture compile error (CacheTick) corrected; PID 512467 passed lifecycle and two-pool race; PID 515539 exit 0: 32 TUS + 17 spool + 34 provider + 14 catalog + 11 simulator + 3 private cluster/restart/browser = 111 distinct passes, zero final failures, one unrelated opt-in Redis ignored; static checks passed. See [STORAGE-QUOTA.md](STORAGE-QUOTA.md). 6/8 local checklist; .05/.06 remain dependent on Phases 14/15. No development migration or commit. Next: ROXI-10E local advanced-file-feature acceptance (versioning, favorites, duplicate detection, OPFS, reconciliation and recovery); release gates remain open.
 
 ### ROXI-10E — Advanced file features
 

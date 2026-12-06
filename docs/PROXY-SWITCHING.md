@@ -110,3 +110,49 @@ retention, failure during a real send, full publication/verification drain,
 automatic health-based failover, multi-host recovery and production
 operation remain release gates. No live Telegram account was contacted in
 this increment.
+
+## 2026-12-06 — Reconnect final identity guard and local drain acceptance
+
+Reconnect confirmation is now separate from interactive authorization.
+After the actual identity RPC, the runtime rechecks ownership and durable
+provider readiness, then atomically confirms the same account, kind, DC,
+owner token/fence, heartbeat and authorized snapshot in PostgreSQL. The
+final predicate rejects any authentication, invalid-session, migration
+or future FloodWait restriction. It updates only updated_at and never
+clears a restriction or rewrites identity. The runtime remains blocked
+unless confirmation succeeds. This closes a race where interactive
+authorization could erase a restriction recorded during reconnect.
+
+The focused Runtime test supplies synthetic post-get_me observations to
+the same completion function, rejecting wrong account/kind/DC and late
+authentication/FloodWait; it also exercises the atomic registry predicate
+directly, verifies snapshot/fence preservation and successful matching
+clean confirmation. This is not a successful live MTProto handshake.
+
+The simulator client now routes publication, inspection and read calls
+through its configured SOCKS5 proxy (previously these test-only calls
+connected directly to the simulator). The new test changes its private
+control file and owner-scoped assignment while a verification read is
+held, drains the existing publication on route A, then uses route B to
+fill cache. Another switch during an admitted read preserves the first
+1 MiB; route C reads just the remaining two ranges, verifies exact
+bytes, and leaves the original generation, provider binding and session
+fence unchanged. Counts: 11/4/3 actual loopback SOCKS5 connections,
+four uploads, one publication. The test drives dispatch boundaries
+explicitly, not the actual Grammers reconnect command.
+
+```bash
+cargo test --locked --offline --lib --features grammers-client reconnect_identity_completion -- --test-threads=1
+cargo test --locked --offline --test telegram_simulator proxy_switch_drains_publication -- --nocapture --test-threads=1
+```
+
+PIDs 190934 and 192794: both focused tests passed. PID 195196:
+112 feature-library, six proxy, four interrupted, two expired verification,
+one abandoned cache read, 32 provider and three session tests passed.
+160 distinct passing, 162 successful executions including the focused
+reruns, zero failures, two standalone library subprocess fixtures
+ignored. Rustfmt and diff checks passed.
+
+ROXI-08B.06/.07 still require successful authenticated MTProto reconnect
+and actual remote multipart retention on explicitly approved isolated QA
+routes. No live account contacted. No schema or environment change.

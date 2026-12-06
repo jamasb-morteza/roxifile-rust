@@ -79,3 +79,36 @@ cooldown remain release gates. No live RPC or external network benchmark
 is part of this increment.
 
 Final evidence: 29 provider, 49 library and 35 simulator tests passed (113 total, 0 failures, 3 dedicated simulator fixtures ignored). Strict all-target Clippy passed with and without Grammers; rustfmt and git diff checks passed. No schema migration was needed.
+
+## 2026-12-06 — Destination readiness before publication (ROXI-08C.07)
+
+New publications now require a read-only preflight after the local source
+and ACK ledger verification and before recording a durable publication
+intent. The real adapter invokes users.getUsers(InputUserSelf) in the
+bound DC, checks one matching full personal self account (not deleted,
+bot, or partial), then checks Saved Messages history using InputPeerSelf
+and a limit of one. Empty normal history is allowed. No message content
+is persisted or logged. The combined preflight deadline is 30 seconds.
+Ownership and persisted provider restrictions are checked between RPCs;
+typed provider restrictions are recorded through the existing RPC
+boundary. The intent transaction revalidates local eligibility after
+the read-only probe; no database lock spans the remote I/O.
+
+Failed preflight does not create an intent, SendMedia, message receipt
+or catalog entry; the pre-intent lease is conditionally released and
+source/ACKs retained. Existing recovery of a previously published
+message remains unchanged. This check is not evidence that temporary
+multipart parts have not expired, nor a guarantee that a subsequent
+write will succeed. The real publication response and full destination
+hash remain authoritative. Two additional read-only calls per new
+publication have not been benchmarked on live MTProto.
+
+Two provider tests verify restrictions and changes to authorization or
+cancellation during the probe; two TCP simulator cases verify refusal
+and FloodWait preserve the ready checkpoint. Initial combined simulator
+case reused a unique authorized account ID; splitting into separate
+test transactions fixed the fixture. PID 207554 completed successfully:
+34 provider, 112 feature library and 157 simulator tests (303 distinct),
+26 ignored opt-in/subprocess entries, zero final failures. Four focused
+test runs also passed. Rustfmt and git diff checks passed. Live QA
+destination readiness and remote part retention remain open.

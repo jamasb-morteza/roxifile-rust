@@ -1,4 +1,10 @@
-export type Folder = { id: string; name: string; parent_id: string | null; trashed: boolean };
+export type Folder = {
+    id: string;
+    name: string;
+    parent_id: string | null;
+    trashed: boolean;
+    original_location?: string;
+};
 export type FileEntry = {
     id: string;
     name: string;
@@ -9,6 +15,7 @@ export type FileEntry = {
     sha256: string;
     directory_id: string | null;
     trashed: boolean;
+    original_location?: string;
     favorite?: boolean;
     tags: string[];
     metadata_revision?: string;
@@ -25,10 +32,11 @@ export type Locale = 'en' | 'fa';
 export const button =
     'rounded-md border border-zinc-300 px-3 py-1.5 text-sm font-medium hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:hover:bg-zinc-800 focus-visible:outline-2 focus-visible:outline-sky-500';
 export const empty = <T>(): Page<T> => ({ data: [], next_cursor: null });
-export function url(path: string, directory: string | null, trash = false, before?: string) {
+export function url(path: string, directory: string | null, trash = false, before?: string, globalTrash = false) {
     const query = new URLSearchParams();
     if (directory) query.set('directory', directory);
     if (trash) query.set('trash', '1');
+    if (globalTrash) query.set('trash_scope', 'all');
     if (before) query.set('before', before);
     return query.size ? path + '?' + query.toString() : path;
 }

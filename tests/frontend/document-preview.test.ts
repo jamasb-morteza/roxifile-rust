@@ -29,3 +29,28 @@ void test('rejects malformed, oversized, duplicate, macro and entity-bearing arc
     corrupted[body] ^= 1;
     await assert.rejects(read(corrupted, 'content.xml'));
 });
+
+void test('spreadsheet and presentation XML uses a bounded exact member allowlist', async () => {
+    const { xlsxFixture, pptxFixture, odsFixture, odpFixture } = await import('./document-fixture.ts');
+    assert.match(await read(xlsxFixture, 'xl/sharedStrings.xml'), /Verified XLSX/);
+    assert.match(await read(xlsxFixture, 'xl/worksheets/sheet2.xml'), /literal cell/);
+    assert.match(await read(pptxFixture, 'ppt/slides/slide2.xml'), /Verified PPTX/);
+    assert.match(await read(odsFixture, 'content.xml'), /Verified ODS/);
+    assert.match(await read(odpFixture, 'content.xml'), /Verified ODP/);
+    for (const name of [
+        'xl/worksheets/../sheet2.xml',
+        'xl/worksheets/sheet02.xml',
+        'xl/_rels/workbook.xml.rels',
+        'ppt/slides/slide0.xml',
+    ])
+        await assert.rejects(read(xlsxFixture, name));
+    await assert.rejects(
+        read(
+            zipFixture([
+                { name: 'xl/worksheets/sheet2.xml', xml: '<a/>' },
+                { name: 'xl/worksheets/sheet2.xml', xml: '<b/>' },
+            ]),
+            'xl/worksheets/sheet2.xml',
+        ),
+    );
+});

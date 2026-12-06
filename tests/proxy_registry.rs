@@ -384,3 +384,117 @@ async fn run_retention_keeps_complete_groups_and_excludes_old_window(_app: Appli
     assert_eq!(probe::availability(owner, id).await?.percent(), Some(0.0));
     Ok(())
 }
+
+#[laravel::test]
+async fn old_revision_and_foreign_owner_ciphertexts_fail_closed(_app: Application) -> laravel::Result<()> {
+    let owner = user().await?;
+    let other = user().await?;
+    let route = ProxyRoute::parse("socks5://fixture:synthetic-replay@127.0.0.1:1080")?;
+    let id = registry::create(owner, "original", &route).await?;
+    let foreign_id = registry::create(other, "foreign", &route).await?;
+    let session = sessions::create(owner, sessions::ConnectionKind::Personal).await?;
+    registry::assign(owner, session, Some(id)).await?;
+    let old = db::query!("SELECT encrypted_route FROM telegram_proxies WHERE id={id}")
+        .scalar::<String>()
+        .await?
+        .unwrap();
+    registry::update(owner, id, "rotated", &route).await?;
+    let current = db::query!("SELECT encrypted_route FROM telegram_proxies WHERE id={id}")
+        .scalar::<String>()
+        .await?
+        .unwrap();
+    assert_ne!(old, current);
+    db::query!("UPDATE telegram_proxies SET encrypted_route={old} WHERE id={id}")
+        .update()
+        .await?;
+    assert!(registry::route(owner, id).await.is_err());
+    assert!(registry::assigned(owner, session).await.is_err());
+    assert!(probe::run(owner, id).await.is_err());
+    let runs = probe::run_history(owner, id).await?;
+    assert_eq!(runs[0].state, "configuration_error");
+    assert_eq!(probe::availability(owner, id).await?.percent(), None);
+    assert!(probe::history(owner, id).await?.is_empty());
+    db::query!("UPDATE telegram_proxies SET encrypted_route={current} WHERE id={foreign_id}")
+        .update()
+        .await?;
+    assert!(registry::route(other, foreign_id).await.is_err());
+    assert!(registry::update(other, id, "foreign attempt", &route).await.is_err());
+    assert!(registry::configure(other, id, false, false).await.is_err());
+    assert!(registry::delete(other, id).await.is_err());
+    db::query!("UPDATE telegram_proxies SET encrypted_route={current} WHERE id={id}")
+        .update()
+        .await?;
+    assert!(registry::assigned(owner, session).await?.route == route);
+    assert_eq!(registry::route(owner, id).await?.revision, 2);
+    Ok(())
+}
+
+#[laravel::test]
+async fn proxy_cli_redacts_route_and_credentials_on_success_and_failure(app: Application) -> laravel::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let owner = user().await?;
+    let other = user().await?;
+    let (route, server) = fake_proxy(true, true, false).await?;
+    let root = tempfile::tempdir()?;
+    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))?;
+    let file = root.path().join("private-route");
+    std::fs::write(&file, route.as_str())?;
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600))?;
+    let owner_arg = owner.to_string();
+    let result = app
+        .command_args(["proxy:create", &owner_arg, "fixture-route", file.to_str().unwrap()])
+        .await;
+    result
+        .assert_successful()
+        .assert_error_output_contains("Registered proxy");
+    let id = registry::list(owner, 0).await?[0].id;
+    let mut results = vec![result];
+    let (result, served) = tokio::join!(app.command(&format!("proxy:probe {owner} {id}")), server);
+    served??;
+    result
+        .assert_successful()
+        .assert_output_contains("socks5 auth_rejected");
+    results.push(result);
+    for command in [
+        format!("proxy:list {owner}"),
+        format!("proxy:history {owner} {id}"),
+        format!("proxy:runs {owner} {id}"),
+        format!("proxy:availability {owner} {id}"),
+    ] {
+        let result = app.command(&command).await;
+        result.assert_successful();
+        results.push(result);
+    }
+    let result = app.command(&format!("proxy:probe {other} {id}")).await;
+    result.assert_failed();
+    results.push(result);
+    let result = app.command(&format!("proxy:history {other} {id}")).await;
+    result.assert_successful().assert_no_output();
+    results.push(result);
+    let result = app.command(&format!("proxy:runs {other} {id}")).await;
+    result.assert_successful().assert_no_output();
+    results.push(result);
+    let result = app.command(&format!("proxy:availability {other} {id}")).await;
+    result.assert_failed();
+    results.push(result);
+    // Malformed input must not echo the original secret or private filename.
+    std::fs::write(&file, "socks5://fixture:synthetic@127.0.0.1:0")?;
+    let result = app
+        .command_args(["proxy:create", &owner_arg, "invalid", file.to_str().unwrap()])
+        .await;
+    result.assert_failed();
+    results.push(result);
+    for result in results {
+        for secret in [
+            "synthetic",
+            "fixture:",
+            "socks5://",
+            "127.0.0.1",
+            file.to_str().unwrap(),
+        ] {
+            result.assert_output_missing(secret).assert_error_output_missing(secret);
+        }
+    }
+    assert_eq!(probe::availability(owner, id).await?.unreachable, 1);
+    Ok(())
+}

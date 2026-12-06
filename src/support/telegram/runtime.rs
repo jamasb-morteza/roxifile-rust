@@ -460,10 +460,27 @@ impl Runtime {
         };
         let account = user.id().bare_id().ok_or(SessionError::Identity)?;
         let home_dc = grammers_client::session::Session::home_dc_id(self.session.as_ref())?;
-        if expected.is_some_and(|identity| identity != (account, home_dc)) {
-            return Err(SessionError::Identity.into());
+        self.finish_identity(expected, account, user.is_bot(), home_dc).await
+    }
+
+    async fn finish_identity(
+        &mut self,
+        expected: Option<(i64, i32)>,
+        account: i64,
+        is_bot: bool,
+        home_dc: i32,
+    ) -> laravel::Result<AuthOutcome> {
+        self.challenge = Challenge::Blocked;
+        if let Some(identity) = expected {
+            if identity != (account, home_dc) {
+                return Err(SessionError::Identity.into());
+            }
+            self.check_ownership().await?;
+            super::rpc::ensure_ready(self.session.lease().user_id(), self.session.lease().id()).await?;
+            registry::confirm_reconnect(self.session.lease(), account, is_bot, home_dc).await?;
+        } else {
+            registry::authorize(self.session.lease(), account, is_bot, home_dc).await?;
         }
-        registry::authorize(self.session.lease(), account, user.is_bot(), home_dc).await?;
         self.challenge = Challenge::Verified(account);
         Ok(AuthOutcome::Authorized(account))
     }
@@ -1193,6 +1210,85 @@ mod tests {
         // Simulate only the verified checkpoint, without contacting Telegram.
         runtime.challenge = Challenge::Verified(123456789);
         Ok((owner, id, runtime))
+    }
+
+    #[laravel::test(app = runtime_test_app)]
+    async fn reconnect_identity_completion_preserves_fence_and_rejects_late_restrictions() -> laravel::Result<()> {
+        use laravel::db;
+        let (owner, id, mut runtime) = reconnect_fixture().await?;
+        let expected = Some((123456789, 2));
+        let fence = registry::info(owner, id).await?.fence;
+        let snapshot = db::query!("SELECT encrypted_snapshot FROM telegram_sessions WHERE id={id}")
+            .scalar::<String>()
+            .await?;
+        // Exercise the post-get_me boundary directly; no remote authentication
+        // is simulated as successful. The real registry and guard are used.
+        for (account, bot, dc) in [(123456790, false, 2), (123456789, true, 2), (123456789, false, 4)] {
+            assert!(runtime.finish_identity(expected, account, bot, dc).await.is_err());
+            assert!(runtime.forwarding_dc().is_err());
+            assert_eq!(registry::info(owner, id).await?.fence, fence);
+        }
+        assert_eq!(
+            runtime.finish_identity(expected, 123456789, false, 2).await?,
+            AuthOutcome::Authorized(123456789)
+        );
+        assert_eq!(runtime.forwarding_dc()?, 2);
+        assert!(registry::acquire(owner, id).await.is_err());
+        super::super::rpc::record_authentication(owner, id).await?;
+        let auth = db::query!("SELECT authentication_required_at::text FROM telegram_sessions WHERE id={id}")
+            .scalar::<String>()
+            .await?;
+        // Directly exercise the final atomic predicate, independently of
+        // the earlier readiness check, modeling a late provider restriction.
+        assert!(
+            registry::confirm_reconnect(runtime.session.lease(), 123456789, false, 2)
+                .await
+                .is_err()
+        );
+        assert!(runtime.finish_identity(expected, 123456789, false, 2).await.is_err());
+        assert!(runtime.forwarding_dc().is_err());
+        assert_eq!(
+            db::query!("SELECT authentication_required_at::text FROM telegram_sessions WHERE id={id}")
+                .scalar::<String>()
+                .await?,
+            auth
+        );
+        db::query!("UPDATE telegram_sessions SET authentication_required_at=NULL WHERE id={id}")
+            .update()
+            .await?;
+        super::super::flood::record(owner, id, 180).await?;
+        let flood = db::query!("SELECT flood_until::text FROM telegram_sessions WHERE id={id}")
+            .scalar::<String>()
+            .await?;
+        assert!(
+            registry::confirm_reconnect(runtime.session.lease(), 123456789, false, 2)
+                .await
+                .is_err()
+        );
+        assert!(runtime.finish_identity(expected, 123456789, false, 2).await.is_err());
+        assert_eq!(
+            db::query!("SELECT flood_until::text FROM telegram_sessions WHERE id={id}")
+                .scalar::<String>()
+                .await?,
+            flood
+        );
+        db::query!("UPDATE telegram_sessions SET flood_until=clock_timestamp()-interval '1 second' WHERE id={id}")
+            .update()
+            .await?;
+        assert_eq!(
+            runtime.finish_identity(expected, 123456789, false, 2).await?,
+            AuthOutcome::Authorized(123456789)
+        );
+        assert_eq!(
+            db::query!("SELECT encrypted_snapshot FROM telegram_sessions WHERE id={id}")
+                .scalar::<String>()
+                .await?,
+            snapshot
+        );
+        assert_eq!(registry::info(owner, id).await?.fence, fence);
+        runtime.shutdown().await?;
+        assert!(!registry::info(owner, id).await?.owned);
+        Ok(())
     }
 
     #[laravel::test(app = runtime_test_app)]

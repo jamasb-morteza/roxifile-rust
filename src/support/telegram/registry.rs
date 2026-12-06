@@ -336,6 +336,43 @@ pub(crate) async fn authorize(
     check(changed)
 }
 
+/// Reconnect verification is not interactive authentication. Never clear a
+/// provider restriction recorded while the replacement handshake was in flight.
+#[cfg(feature = "grammers-client")]
+pub(crate) async fn confirm_reconnect(
+    lease: &SessionLease,
+    account_id: i64,
+    is_bot: bool,
+    home_dc: i32,
+) -> laravel::Result<()> {
+    if account_id <= 0
+        || !(1..=5).contains(&home_dc)
+        || is_bot != (lease.kind == ConnectionKind::Bot)
+        || lease.account_id != Some(account_id)
+    {
+        return Err(SessionError::Identity.into());
+    }
+    let id = lease.id;
+    let user = lease.user_id;
+    let fence = lease.fence;
+    let token = lease.token.as_str();
+    // Row-level predicate is authoritative even if a restriction is committed
+    // after the preceding readiness read. Do not write identity or restrictions.
+    let changed = db::query!(
+        "UPDATE telegram_sessions SET updated_at=clock_timestamp()
+        WHERE id={id} AND user_id={user} AND fence={fence} AND owner_token::text={token}
+        AND last_heartbeat_at>clock_timestamp()-interval '90 seconds'
+        AND state='authorized' AND encrypted_snapshot IS NOT NULL
+        AND telegram_account_id={account_id} AND verified_home_dc={home_dc}
+        AND authentication_required_at IS NULL AND invalid_session_at IS NULL
+        AND dc_migration_required_at IS NULL
+        AND (flood_until IS NULL OR flood_until<=clock_timestamp())"
+    )
+    .update()
+    .await?;
+    check(changed)
+}
+
 /// Internal callers must prove sender shutdown before releasing ownership.
 /// Never expose this as an ordinary HTTP endpoint.
 pub async fn release(lease: &SessionLease) -> laravel::Result<()> {

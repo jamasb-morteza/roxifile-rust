@@ -30,8 +30,8 @@ proxy deletion. A corrupt encrypted configuration records configuration_error
 and retains its cooldown so that the scheduler cannot continually select
 the same corrupt route. All layer samples and terminal run state commit
 atomically under token/revision fencing. Redis or an external queue is not
-required for correctness; PostgreSQL is the source of truth. No distributed
-physical-socket count or process-kill recovery test is claimed.
+required for correctness; PostgreSQL is the source of truth. No distributed physical-socket count is claimed. Actual same-host
+process-kill recovery was subsequently validated on 2026-12-06 (below).
 
 ## Availability semantics
 
@@ -87,3 +87,60 @@ The fixture is a local simulator; no external Telegram, HTTPS, DNS or
 gateway probes were executed. Existing positive TLS and live diagnostics
 gates from ROXI-09A remain open. No scheduler deployment or process-kill,
 multi-host concurrency, or complete post-upgrade regression is claimed.
+
+
+## Same-host process crash and scheduler acceptance (2026-12-06)
+
+Reproduce using the existing disposable-cluster harness:
+
+```bash
+scripts/qa-crash-local.sh --proxy-probe
+```
+
+The new test in tests/support/proxy_crash.rs uses independent application
+processes/pools and committed rows, not a shared rollback transaction.
+The private PostgreSQL server listens only on a temporary Unix socket;
+its database, role, socket directory and disabled TCP listen are verified
+before migrations or test activity. All proxy sockets are loopback-only.
+No external Telegram calls, DNS requests or real credentials are used.
+
+A successful simulated MTProto measurement is recorded before launching
+an independent scheduled probe and a manual probe for another owner.
+Two active runs block a third admission and deletion of the active proxy.
+Actual SIGKILL (signal 9) closes the scheduled worker's socket but does not
+prematurely release its durable slot. Advancing only the private fixture's
+claim deadline allows the scheduler callback to recover the interrupted
+run, keep the exact original cooldown and previous five samples, and
+probe a different due route. Availability remains 100% (one measured
+success, one unknown interruption); no failure or fabricated duration is
+stored. The scheduler later admits the original route after its fixture
+cooldown is advanced.
+
+With one global slot free, making the still-active manual route due does
+not allow duplicate admission. Its expired claim is recovered once; a
+second recovery is a no-op. A successor acquires a new token. The live
+old process receives a complete valid synthetic resPQ after the successor
+is admitted, but its result is refused, creates zero samples and cannot
+clear the successor token. The successor completes a verified local
+measurement. Owner-scoped history, exact sample counts and no remaining
+active claims are asserted. The real scheduler callback is invoked;
+no long-running deployed schedule:work service is started.
+
+Initial PID 276326 exposed a missing test trait import (compile failure,
+fixed without production changes). PID 276754 passed the initial crash
+scenario. PID 278130 exited 0 after two runs of the strengthened scenario,
+10 proxy registry and 116 Grammers-enabled library tests. Total: 127
+distinct passing top-level tests, 129 passing executions including both
+reruns of the crash scenario; six successful child invocations additionally,
+three intentional SIGKILLs, zero final failures. Two library subprocess
+fixtures ignored as standalone entries. Rustfmt, shell syntax and Git diff
+checks passed. The previous positive TLS fixture gap was closed by
+ROXI-09A separately. No production recovery algorithm, migration, actual
+environment or deployment was changed. No branch/worktree/commit/push.
+
+Limitations: lease/cooldown deadlines were advanced in the private DB,
+not waited out in real time. Same-host independent processes do not prove
+multi-host network or physical-socket limits. Live authenticated MTProto,
+deployed scheduler, browser administration and independent security audit
+remain release work. The probe result still measures reachability, not
+sustained throughput.

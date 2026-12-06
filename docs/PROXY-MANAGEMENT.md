@@ -146,6 +146,60 @@ No live probes or external DNS/gateway requests were issued for validation.
 Authenticated Telegram RPC diagnostics and administrative browser UI remain
 separate open release gates.
 
+## Positive local TLS/HTTPS/DoH acceptance (2026-12-06)
+
+The previous positive TLS fixture blocker is resolved. The test-only
+SOCKS5 peer terminates TLS locally after asserting the exact CONNECT
+hostname or IPv4 address and port; it never resolves or forwards those
+external destinations. The production client-builder configuration is
+shared with the tests. The only trust override is in the positive test
+client, using an ephemeral private CA generated with OpenSSL in a
+private temporary directory; no system trust store is modified, and
+no certificate or key is committed. A fresh CA and leaf are generated
+per test. The additional pinned tokio-rustls dependency is dev-only
+and uses the version already present in Cargo.lock.
+
+Four new tests cover successful authenticated SOCKS5 + TLS + HEAD,
+raw percent-escaped SOCKS credentials, HTTP 204/407 classification,
+observed but unfollowed 302, rejection of an untrusted CA and hostname
+mismatch, valid IP-SAN TLS and DNS JSON A answer, non-200 status,
+wrong media type, invalid IPv4 answer, oversized Content-Length and
+oversized chunked response. The existing failure/no-fallback and
+parser/host tests remain unchanged. The production network policy is
+unchanged: strict certificate/hostname validation, fixed targets,
+no redirects/retries or direct fallback. Run with OpenSSL available:
+
+```bash
+cargo test --locked --offline --lib proxy_probe::extended -- --test-threads=1
+```
+
+PID 246903: seven tests passed, zero failures (four new TLS tests and
+three existing extended diagnostics tests). PID 251420: default library
+79 passed, zero failures, one optional fixture ignored; 10 PostgreSQL
+proxy registry tests passed, zero failures. Grammers-enabled library:
+116 passed, zero failures, two subprocess fixtures ignored. Both
+regression builds and the formatting/diff checks completed with exit 0.
+Total: 126 distinct passing tests (212 passing executions including
+repeated tests across configurations and the initial focused run). The loopback
+fixture verifies protocol behavior, not reachability of live services,
+authenticated Telegram RPC, actual destination DNS/gateway observations,
+or production proxy availability. No live credentials, environment,
+network configuration, schema migration or external probe changed.
+
 ## ROXI-09B follow-up
 
 See [PROBE-EVIDENCE.md](PROBE-EVIDENCE.md) for the new durable run history, global admission, recovery and availability contract. The previous 400-sample retention policy is superseded by 300 complete terminal run groups; the 40-sample history display remains.
+
+
+## Final local security hardening (2026-12-06)
+
+Before building the extended HTTP client, require the same pinned
+hyper-util matcher used by Reqwest to recognize the exact SOCKS5h scheme,
+host, port and raw credentials. Some malformed URL authorities are
+accepted by the URL parser but silently dropped by the HTTP matcher;
+these are rejected without attempting network I/O. The private route
+control rechecks its pinned directory owner/mode before every read and
+after reading. CLI output and errors, ciphertext replay and owner
+isolation are covered by new regressions. See
+[PHASE-09-ACCEPTANCE.md](PHASE-09-ACCEPTANCE.md) for actual test results,
+operational logging/SSRF boundaries and remaining release work.

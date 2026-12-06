@@ -8,7 +8,8 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve, extname } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { docxFixture, odtFixture, zipFixture } from './document-fixture.ts';
+import { png, wave, unsafeText, fixturePdf } from './media-fixture.mjs';
+import { docxFixture, odtFixture, zipFixture, documentCases } from './document-fixture.ts';
 
 const root = resolve('public/build');
 const manifest = JSON.parse(await readFile(join(root, 'manifest.json'), 'utf8'));
@@ -34,48 +35,6 @@ let folders = [
     folder('10', 'Nested', '7'),
 ];
 let files = [file('7', 'Notes.txt'), file('9007199254740993', 'Big.txt'), file('11', 'Trash.txt', null, true)];
-const png = Buffer.from(
-    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jC1sAAAAASUVORK5CYII=',
-    'base64',
-);
-const wave = Buffer.alloc(44 + 8000 * 8);
-wave.write('RIFF', 0);
-wave.writeUInt32LE(wave.length - 8, 4);
-wave.write('WAVEfmt ', 8);
-wave.writeUInt32LE(16, 16);
-wave.writeUInt16LE(1, 20);
-wave.writeUInt16LE(1, 22);
-wave.writeUInt32LE(8000, 24);
-wave.writeUInt32LE(8000, 28);
-wave.writeUInt16LE(1, 32);
-wave.writeUInt16LE(8, 34);
-wave.write('data', 36);
-wave.writeUInt32LE(8000 * 8, 40);
-wave.fill(128, 44);
-const unsafeText = '<script>window.previewExecuted=true;</script>\n<html>plain text</html>';
-function pdfFixture() {
-    const objects = [
-        '<< /Type /Catalog /Pages 2 0 R /OpenAction << /S /JavaScript /JS (app.alert\\(unsafe\\)) >> >>',
-        '<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>',
-        '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 5 0 R >>',
-        '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 6 0 R >>',
-        '<< /Length 25 >>\nstream\n1 0 0 rg 0 0 200 200 re f\nendstream',
-        '<< /Length 25 >>\nstream\n0 0 1 rg 0 0 200 200 re f\nendstream',
-    ];
-    let data = '%PDF-1.7\n';
-    const offsets = [0];
-    for (const [i, body] of objects.entries()) {
-        offsets.push(data.length);
-        data += i + 1 + ' 0 obj\n' + body + '\nendobj\n';
-    }
-    const xref = data.length;
-    data += 'xref\n0 ' + offsets.length + '\n0000000000 65535 f \n';
-    for (const offset of offsets.slice(1)) data += String(offset).padStart(10, '0') + ' 00000 n \n';
-    return Buffer.from(
-        data + 'trailer\n<< /Size ' + offsets.length + ' /Root 1 0 R >>\nstartxref\n' + xref + '\n%%EOF\n',
-    );
-}
-const fixturePdf = pdfFixture();
 const browserDownload = Buffer.from('verified browser download fixture\n');
 let browserDownloadRequests = 0;
 const videoFixture = spawnSync(
@@ -124,6 +83,12 @@ const previews = new Map([
     ['20', { mime: 'application/pdf', bytes: Buffer.from('%PDF-1.7\ninvalid'), name: 'Bad.pdf' }],
 ]);
 const prepared = new Set(['13', '14', '15', '16', '17', '18', '19', '20']);
+const extraDocs = documentCases.slice(2).map((doc, i) => ({ ...doc, id: String(300 + i) }));
+for (const doc of extraDocs) {
+    previews.set(doc.id, { mime: 'application/zip', bytes: doc.bytes, name: doc.name });
+    prepared.add(doc.id);
+}
+
 for (const [id, p] of previews)
     files.push({
         ...file(id, p.name, '7'),
@@ -164,6 +129,7 @@ const page = (u) => ({
         offline_owner: offlineOwner,
         directory: u.searchParams.get('directory'),
         trash: u.searchParams.get('trash') === '1',
+        global_trash: u.searchParams.get('trash_scope') === 'all',
         collection: u.searchParams.get('collection'),
         errors: {},
     },
@@ -237,10 +203,8 @@ const server = createServer(async (req, res) => {
             res.end();
             return;
         }
-        const previewMatch = u.pathname.match(
-            /^\/files\/(12|13|14|15|16|17|18|19|20)\/(preview|preview-text|download-status|download)$/,
-        );
-        if (previewMatch && ['HEAD', 'GET'].includes(req.method)) {
+        const previewMatch = u.pathname.match(/^\/files\/(\d+)\/(preview|preview-text|download-status|download)$/);
+        if (previewMatch && previews.has(previewMatch[1]) && ['HEAD', 'GET'].includes(req.method)) {
             const [, id, action] = previewMatch,
                 p = previews.get(id);
             if (action === 'download-status') {
@@ -331,30 +295,60 @@ const server = createServer(async (req, res) => {
                 return;
             }
             if (u.pathname === '/directories' || u.pathname === '/files/verified') {
-                const data =
-                    u.pathname === '/directories'
-                        ? folders.filter((f) => f.parent_id === parent && f.trashed === trash)
-                        : u.searchParams.get('collection')
-                          ? files.filter(
-                                (f) =>
-                                    !f.trashed &&
-                                    (u.searchParams.get('collection') !== 'favorites' || f.favorite) &&
-                                    (u.searchParams.get('collection') !== 'duplicates' ||
-                                        files.some(
-                                            (other) =>
-                                                other.id !== f.id &&
-                                                !other.trashed &&
-                                                other.sha256 === f.sha256 &&
-                                                other.size_bytes === f.size_bytes,
-                                        )),
-                            )
-                          : files.filter((f) => f.directory_id === parent && f.trashed === trash);
+                const globalTrash = trash && u.searchParams.get('trash_scope') === 'all';
+                const locationOf = (parentId) => {
+                    const path = [];
+                    const visited = new Set();
+                    while (parentId !== null) {
+                        if (visited.has(parentId) || visited.size >= 64) return null;
+                        visited.add(parentId);
+                        const parent = folders.find((f) => f.id === parentId && !f.trashed);
+                        if (!parent) return null;
+                        path.unshift(parent.name);
+                        parentId = parent.parent_id;
+                    }
+                    return '/' + path.join('/');
+                };
+                const data = globalTrash
+                    ? (u.pathname === '/directories' ? folders : files)
+                          .filter((f) => f.trashed)
+                          .map((f) => ({
+                              ...f,
+                              original_location: locationOf(
+                                  u.pathname === '/directories' ? f.parent_id : f.directory_id,
+                              ),
+                          }))
+                          .filter((f) => f.original_location !== null)
+                    : u.pathname === '/directories'
+                      ? folders.filter((f) => f.parent_id === parent && f.trashed === trash)
+                      : u.searchParams.get('collection')
+                        ? files.filter(
+                              (f) =>
+                                  !f.trashed &&
+                                  (u.searchParams.get('collection') !== 'favorites' || f.favorite) &&
+                                  (u.searchParams.get('collection') !== 'duplicates' ||
+                                      files.some(
+                                          (other) =>
+                                              other.id !== f.id &&
+                                              !other.trashed &&
+                                              other.sha256 === f.sha256 &&
+                                              other.size_bytes === f.size_bytes,
+                                      )),
+                          )
+                        : files.filter((f) => f.directory_id === parent && f.trashed === trash);
+                const before = u.searchParams.get('before');
+                const ordered = globalTrash
+                    ? data
+                          .filter((f) => !before || BigInt(f.id) < BigInt(before))
+                          .sort((a, b) => (BigInt(a.id) > BigInt(b.id) ? -1 : 1))
+                    : data;
+                const visible = globalTrash ? ordered.slice(0, 50) : ordered;
                 send(res, 200, {
                     data:
                         u.pathname === '/files/verified'
-                            ? data.map((f) => ({ ...f, metadata_revision: properties(f.id).metadata_revision }))
-                            : data,
-                    next_cursor: null,
+                            ? visible.map((f) => ({ ...f, metadata_revision: properties(f.id).metadata_revision }))
+                            : visible,
+                    next_cursor: globalTrash && ordered.length > 50 ? visible.at(-1).id : null,
                 });
                 return;
             }
@@ -997,6 +991,22 @@ try {
     await button('Preview');
     await wait('document.querySelector("dialog [role=alert]")?.innerText.includes("cannot be displayed safely")');
     await button('Close', 'document.querySelector("dialog")');
+    for (const doc of extraDocs) {
+        await clickRow('file:' + doc.id);
+        await button('Preview');
+        if (doc.expected === null)
+            await wait(
+                'document.querySelector("dialog [role=alert]")?.innerText.includes("could not be displayed safely")',
+            );
+        else {
+            await wait('document.querySelector("dialog pre")?.innerText === ' + JSON.stringify(doc.expected));
+            assert.equal(
+                await evaluate('!document.querySelector("dialog pre script,dialog pre a,dialog iframe")'),
+                true,
+            );
+        }
+        await button('Close', 'document.querySelector("dialog")');
+    }
     await button('☆', row('file:7'));
     await wait(row('file:7') + '.querySelector(\'button[aria-label="Remove favorite"]\')!==null');
     await button('Favorites');
@@ -1068,13 +1078,32 @@ try {
     await clickRow('file:7');
     await press('ArrowUp', { altKey: true });
     await wait('location.search==="" && ' + row('directory:7') + '!==null');
+    // Add isolated global-trash fixtures only after active-view assertions.
+    folders.push(folder('5001', 'Deleted nested folder', '7', true));
+    files.push(file('5002', 'Nested deleted file.txt', '7', true));
+    files.push(file('5003', 'Hidden deleted file.txt', '5001', true));
+    for (let i = 0; i < 50; i++) files.push(file(String(5100 + i), 'Trash page ' + i + '.txt', '8', true));
     await button('Trash');
-    await wait('location.search.includes("trash=1") && ' + row('file:11') + '!==null');
+    await wait('location.search.includes("trash_scope=all") && ' + row('directory:5001') + '!==null');
+    assert.equal(await evaluate(row('file:5003') + '===null'), true);
+    await button('More files');
+    await wait(row('file:11') + '!==null && ' + row('file:5002') + '!==null');
+    assert.equal(await evaluate(row('file:5002') + '.innerText.includes("/Projects")'), true);
+    await clickRow('directory:5001');
+    await button('Restore');
+    await wait('!!document.querySelector("dialog[open]")');
+    await button('Confirm', 'document.querySelector("dialog")');
+    await wait(row('directory:5001') + '===null');
+    await button('More files');
+    await wait(row('file:5003') + '!==null && ' + row('file:11') + '!==null');
+    assert.equal(await evaluate(row('file:5003') + '.innerText.includes("/Projects/Deleted nested folder")'), true);
     await clickRow('directory:9');
     await button('Restore');
     await wait('!!document.querySelector("dialog[open]")');
     await button('Confirm', 'document.querySelector("dialog")');
-    await wait(row('directory:9') + '===null && ' + row('file:11') + '!==null');
+    await wait(row('directory:9') + '===null && ' + row('file:5100') + '!==null');
+    await button('More files');
+    await wait(row('file:11') + '!==null');
     await clickRow('file:11');
     await press('Delete', { shiftKey: true });
     await wait('!!document.querySelector("dialog input")');
@@ -1109,7 +1138,7 @@ try {
     const screenshot = join(temp, 'file-manager-rtl-mobile.png');
     await writeFile(screenshot, Buffer.from(image.data, 'base64'));
     console.log(
-        'PASS: production Chromium interaction, selection, mixed and named copy, context menu, folder picker, conflict recovery, drag/drop, navigation, rename, saved browser download bytes and filename, restore, purge confirmation, deletion status, file properties, revision-fenced metadata, inert text, decoded PNG/WAV/MP4, rendered PDF navigation/zoom, inert DOCX/ODT, malformed documents, favorites/recent additions, bulk metadata, matching content, version history/restore, OPFS pin/export/unpin and mobile RTL.',
+        'PASS: production Chromium interaction, selection, mixed and named copy, context menu, folder picker, conflict recovery, drag/drop, navigation, rename, saved browser download bytes and filename, restore, purge confirmation, deletion status, file properties, revision-fenced metadata, inert text, decoded PNG/WAV/MP4, rendered PDF navigation/zoom, inert DOCX/ODT, malformed documents, favorites/recent additions, bulk metadata, matching content, version history/restore, OPFS pin/export/unpin, global trash pagination, nested location and restore, and mobile RTL.',
     );
     console.log('Synthetic fixture screenshot: ' + screenshot);
 } finally {

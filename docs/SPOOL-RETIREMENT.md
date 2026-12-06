@@ -108,3 +108,14 @@ kill/power-loss test. Unowned-file recovery remains operator-assisted;
 live Telegram rehydration, independent multi-host storage, automatic
 successful-source retention policy and uncertain remote drain remain
 release gates. No new schema migration is necessary.
+
+## Phase 8 integrated acceptance — 2026-12-06
+
+The expanded actual pre-receipt publication SIGKILL test demonstrates
+failed hash verification preserves source and reservation, successful
+fresh reconciliation of the existing message permits explicit retirement,
+an active reader defers cleanup, and stable lock inode and catalog survive.
+Quota is released once; exact cache bytes rehydrate without new
+publication or provider deletion. See PHASE-08-ACCEPTANCE.md for the
+201-test current-build local gate run. Actual power-loss durability,
+production host reboot and authenticated remote rehydration remain open.

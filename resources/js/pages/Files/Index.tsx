@@ -1,5 +1,5 @@
 import { Head, Link, router } from '@inertiajs/react';
-import { useEffect, useRef, useState, type DragEvent, type MouseEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type DragEvent, type MouseEvent, type ReactNode } from 'react';
 import { parseByteCount } from '../../lib/byte-units';
 import {
     allLoaded,
@@ -36,7 +36,13 @@ import FileVersions from '../../components/file-manager/FileVersions';
 import OfflinePins from '../../components/file-manager/OfflinePins';
 import { activateOfflineOwner, OFFLINE_OWNER_EVENT, OFFLINE_OWNER_KEY } from '../../lib/offline-pins';
 
-type Props = { offline_owner?: string; directory: string | null; trash: boolean; collection?: Collection | null };
+type Props = {
+    offline_owner?: string;
+    directory: string | null;
+    trash: boolean;
+    global_trash?: boolean;
+    collection?: Collection | null;
+};
 type Entry = (Folder & { kind: 'directory' }) | (FileEntry & { kind: 'file' });
 type Operation = 'move' | 'copy' | 'trash' | 'restore' | 'purge';
 type Action =
@@ -199,6 +205,7 @@ export default function Index(props: Props) {
                 (props.directory ?? 'root') +
                 ':' +
                 String(props.trash) +
+                String(props.global_trash ?? false) +
                 ':' +
                 (props.collection ?? '')
             }
@@ -213,6 +220,7 @@ function FileManager({
     offline_owner,
     directory,
     trash,
+    global_trash = false,
     collection,
     locale,
     changeLocale,
@@ -267,6 +275,16 @@ function FileManager({
     const listRef = useRef<HTMLTableElement>(null);
     const mainRef = useRef<HTMLElement>(null);
     const headerCheck = useRef<HTMLInputElement>(null);
+    const syncProperties = useCallback((snapshot: { id: string; metadata_revision: string; tags: string[] }) => {
+        setFiles((old) => ({
+            ...old,
+            data: old.data.map((entry) =>
+                entry.id === snapshot.id
+                    ? { ...entry, metadata_revision: snapshot.metadata_revision, tags: snapshot.tags }
+                    : entry,
+            ),
+        }));
+    }, []);
     const entries: Entry[] = [
         ...folders.data.map((f) => ({ ...f, kind: 'directory' as const })),
         ...files.data.map((f) => ({ ...f, kind: 'file' as const })),
@@ -278,7 +296,7 @@ function FileManager({
     const allChecked = allCount > 0 && keys.slice(0, MAX_SELECTION).every((k) => selected.has(k));
     const unavailable = loading || busy;
     function filesUrl(before?: string) {
-        const path = url('/files/verified', directory, trash, before);
+        const path = url('/files/verified', directory, trash, before, global_trash);
         return collection ? path + (path.includes('?') ? '&' : '?') + 'collection=' + collection : path;
     }
 
@@ -304,7 +322,7 @@ function FileManager({
         void Promise.all([
             collection
                 ? Promise.resolve(empty<Folder>())
-                : json<Page<Folder>>(url('/directories', directory, trash), init),
+                : json<Page<Folder>>(url('/directories', directory, trash, undefined, global_trash), init),
             json<Page<FileEntry>>(filesUrl(), init),
             directory
                 ? json<{ data: Crumb[] }>('/directories/' + directory + '/breadcrumbs', init)
@@ -324,7 +342,7 @@ function FileManager({
                 if (!controller.signal.aborted) setLoading(false);
             });
         return () => controller.abort();
-    }, [directory, trash, collection, revision, locale]);
+    }, [directory, trash, global_trash, collection, revision, locale]);
     useEffect(() => {
         if (headerCheck.current) headerCheck.current.indeterminate = selection.length > 0 && !allChecked;
     }, [selection.length, allChecked]);
@@ -697,7 +715,9 @@ function FileManager({
     async function more(kind: 'folders' | 'files') {
         await perform(async () => {
             if (kind === 'folders' && folders.next_cursor) {
-                const page = await json<Page<Folder>>(url('/directories', directory, trash, folders.next_cursor));
+                const page = await json<Page<Folder>>(
+                    url('/directories', directory, trash, folders.next_cursor, global_trash),
+                );
                 if (mounted.current)
                     setFolders((old) => ({
                         data: [...old.data, ...page.data.filter((f) => !old.data.some((x) => x.id === f.id))],
@@ -807,7 +827,7 @@ function FileManager({
         return (
             <Link
                 key={key}
-                href={url('/files', target, trash)}
+                href={url('/files', target, global_trash ? false : trash)}
                 aria-current={active ? 'page' : undefined}
                 onClick={(e) => {
                     if (unavailable || action) e.preventDefault();
@@ -855,7 +875,9 @@ function FileManager({
                                   : collection === 'duplicates'
                                     ? t('Matching content', 'محتوای مشابه')
                                     : trash
-                                      ? t('Trash', 'سطل زباله')
+                                      ? global_trash
+                                          ? t('Global trash', 'سطل زباله سراسری')
+                                          : t('Trash', 'سطل زباله')
                                       : t('Files', 'فایل‌ها')}
                         </h1>
                     </div>
@@ -878,9 +900,32 @@ function FileManager({
                         >
                             {t('Account', 'حساب کاربری')}
                         </Link>
-                        <button className={button} disabled={unavailable} onClick={() => go(directory, !trash)}>
+                        <button
+                            className={button}
+                            disabled={unavailable || !!action}
+                            onClick={() => {
+                                if (trash) go(directory, false);
+                                else if (!locked.current) router.visit(url('/files', null, true, undefined, true));
+                            }}
+                        >
                             {trash ? t('Active files', 'فایل‌های فعال') : t('Trash', 'سطل زباله')}
                         </button>
+                        {!collection && !global_trash && (
+                            <button
+                                className={button}
+                                disabled={unavailable || !!action}
+                                onClick={() => {
+                                    if (!locked.current)
+                                        router.visit(
+                                            trash
+                                                ? url('/files', null, true, undefined, true)
+                                                : url('/files', directory, true),
+                                        );
+                                }}
+                            >
+                                {trash ? t('Global trash', 'سطل زباله سراسری') : t('Folder trash', 'سطل زباله پوشه')}
+                            </button>
+                        )}
                         <button
                             className={button}
                             disabled={unavailable}
@@ -937,7 +982,7 @@ function FileManager({
                             {t('Up', 'بالا')}
                         </button>
                     )}
-                    {navLink(null, t('My files', 'فایل‌های من'), 'root', !directory && !collection)}
+                    {navLink(null, t('My files', 'فایل‌های من'), 'root', !directory && !collection && !global_trash)}
                     {crumbs.map((c) => (
                         <span className="flex items-center gap-1" key={c.id}>
                             <span aria-hidden="true">/</span>
@@ -962,10 +1007,12 @@ function FileManager({
                 )}
                 {trash && (
                     <p className="mb-3 text-xs text-zinc-500">
-                        {t(
-                            'Trash for this folder. Browse active folders to find their own trash.',
-                            'سطل زباله این پوشه. برای دیدن سطل زباله پوشه‌های دیگر ابتدا به پوشه فعال بروید.',
-                        )}
+                        {global_trash
+                            ? t(
+                                  'Deleted entries across all active folders. Restore a deleted parent first to see its separately deleted children. Restoring returns entries to their original folder.',
+                                  'آیتم‌های حذف‌شده در همه پوشه‌های فعال. برای مشاهده فرزندان جداگانه حذف‌شده، ابتدا پوشه والد را بازیابی کنید. بازیابی به پوشه اصلی انجام می‌شود.',
+                              )
+                            : t('Trash for this folder.', 'سطل زباله این پوشه.')}
                     </p>
                 )}
                 {error && (
@@ -1148,6 +1195,12 @@ function FileManager({
                                                                 ? t('Folder', 'پوشه')
                                                                 : entry.original_name}
                                                         </span>
+                                                        {global_trash && entry.original_location !== undefined && (
+                                                            <span className="block break-all text-xs font-normal text-zinc-500">
+                                                                {t('Original location:', 'مسیر اصلی:')}{' '}
+                                                                <bdi>{entry.original_location}</bdi>
+                                                            </span>
+                                                        )}
                                                         {entry.kind === 'file' && entry.tags.length > 0 && (
                                                             <span
                                                                 className="mt-1 flex flex-wrap gap-1"
@@ -1429,6 +1482,7 @@ function FileManager({
                         />
                     ) : action.kind === 'properties' ? (
                         <FileProperties
+                            onSnapshot={syncProperties}
                             key={action.item.id}
                             id={action.item.id}
                             locale={locale}

@@ -23,10 +23,19 @@ run_case() (
     psql -X -h "$root/socket" -p 5432 -U qa_admin -d postgres -v ON_ERROR_STOP=1 -c 'GRANT pg_read_all_settings TO roxifile_rust_test' >/dev/null
     createdb -h "$root/socket" -p 5432 -U qa_admin -O roxifile_rust_test roxi_storage_test
     export ROXI_CRASH_CLUSTER_ROOT="$root"
-    cargo test --locked --offline --test telegram_simulator -- "$1" --exact --ignored --nocapture --test-threads=1
+    local test_name="$1"
+    shift
+    cargo test --locked --offline "$@" --test telegram_simulator -- "$test_name" --exact --ignored --nocapture --test-threads=1
 )
 # Each case has a distinct persisted spool budget and private cluster.
 case "${1:-}" in
+    --storage-quota) run_case local_storage_quota_concurrent_binding_admission ;;
+    --media-preview-e2e) run_case file_manager_e2e::local_authenticated_media_preview_browser ;;
+    --document-preview-e2e) run_case file_manager_e2e::local_authenticated_document_preview_browser ;;
+    --file-manager-e2e) run_case file_manager_e2e::local_authenticated_file_manager_browser ;;
+    --proxy-probe) run_case proxy_crash::local_probe_process_crash_and_late_result_fencing ;;
+    --host-recovery-local) run_case local_host_recovery_preserves_original_storage_and_fails_closed_on_replacement --features grammers-client ;;
+    --worker-ownership) run_case local_worker_sigkill_recovers_session_and_fences_unknown_parts --features grammers-client ;;
     --playback-capacity) run_case local_http_playback_capacity_survives_bulk_saturation_and_client_disconnect ;;
     --dc-concurrency) export ROXI_CRASH_GLOBAL_PARTS=2 ROXI_CRASH_ACCOUNT_PARTS=8 ROXI_CRASH_CONNECTION_PARTS=8 ROXI_CRASH_DC_PARTS=1; run_case local_dc_concurrency_isolates_centers_and_recovers_after_sigkill ;;
     --connection-concurrency) export ROXI_CRASH_GLOBAL_PARTS=2 ROXI_CRASH_ACCOUNT_PARTS=8 ROXI_CRASH_CONNECTION_PARTS=1; run_case local_connection_concurrency_isolates_connections_and_recovers_after_sigkill ;;
@@ -36,11 +45,12 @@ case "${1:-}" in
     --cancelled-upload) run_case local_http_cancel_active_upload_fences_both_sides_and_releases_capacity ;;
     --database-outage) run_case local_http_database_outage_recovers_without_server_restart ;;
     --application-restart) run_case local_http_application_restart_preserves_ingress_and_provider_ack ;;
+    --full-application-restart) run_case local_http_application_restart_preserves_ingress_and_provider_ack --features grammers-client ;;
     --disconnect) run_case local_http_tus_client_disconnect_preserves_committed_prefix ;;
     --protected-resume) run_case local_protected_http_restart_resumes_only_identical_ciphertext ;;
     --overlap) run_case local_http_socket_ingress_overlaps_forwarding_and_enforces_backlog_from_binding ;;
     "") run_case local_committed_worker_and_database_crash
         run_case local_http_patch_server_crash_recovers_upload_offset
         run_case local_publication_receipt_worker_crash_never_republishes ;;
-    *) echo "Usage: $0 [--overlap|--protected-resume|--disconnect|--application-restart|--database-outage|--cancelled-upload|--ack-outage|--global-concurrency|--account-concurrency|--connection-concurrency|--dc-concurrency|--playback-capacity]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [--overlap|--protected-resume|--disconnect|--application-restart|--database-outage|--cancelled-upload|--ack-outage|--global-concurrency|--account-concurrency|--connection-concurrency|--dc-concurrency|--playback-capacity|--worker-ownership|--full-application-restart|--host-recovery-local|--proxy-probe|--file-manager-e2e|--document-preview-e2e|--media-preview-e2e|--storage-quota]" >&2; exit 2 ;;
 esac

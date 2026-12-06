@@ -1,7 +1,7 @@
 use laravel::foundation::ApplicationBuilder;
 use laravel::{Application, inertia, model};
 
-use crate::config::{MaintenanceQueue, SpoolStorage, TelegramLogin, TusProtocol};
+use crate::config::{MaintenanceQueue, SpoolStorage, StorageQuota, TelegramLogin, TusProtocol};
 use crate::http::middleware::{HandleInertiaRequests, example_middleware};
 use crate::models::User;
 use crate::routes;
@@ -10,6 +10,7 @@ pub fn configure() -> ApplicationBuilder {
     Application::configure()
         .with_config(|config, env| {
             config.set(SpoolStorage::from_env(env));
+            config.set(StorageQuota::from_env(env));
             config.set(TusProtocol::from_env(env));
             config.set(TelegramLogin::from_env(env));
             config.set(MaintenanceQueue::from_env(env));
