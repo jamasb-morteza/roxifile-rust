@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { watchPlayback } from '../../lib/playback-feedback';
 const PdfPreview = lazy(() => import('./PdfPreview'));
 const DocumentPreview = lazy(() => import('./DocumentPreview'));
 import {
@@ -47,6 +48,8 @@ export default function FilePreview({
     const [checking, setChecking] = useState(false);
     const [text, setText] = useState<string | null>(null);
     const [ready, setReady] = useState(false);
+    const [musicAware, setMusicAware] = useState(false);
+    const audio = useRef<HTMLAudioElement>(null);
     const [reload, setReload] = useState(0);
     const locked = useRef(false);
     const mounted = useRef(true);
@@ -64,6 +67,7 @@ export default function FilePreview({
         setError('');
         setStatus(null);
         setReady(false);
+        setMusicAware(false);
         setText(null);
         void json<DownloadStatus>(base + '/download-status' + pin, { signal: c.signal })
             .then((s) => {
@@ -123,7 +127,10 @@ export default function FilePreview({
                           ? 'video/mp4'
                           : file.mime_type;
                 if (!r.ok || mime !== expected || r.redirected) throw new Error('Preview unavailable');
-                if (!c.signal.aborted) setReady(true);
+                if (!c.signal.aborted) {
+                    setMusicAware(mode === 'audio' && r.headers.get('X-Roxi-Music-Aware') === '1');
+                    setReady(true);
+                }
             }
         };
         void load()
@@ -141,6 +148,19 @@ export default function FilePreview({
             });
         return () => c.abort();
     }, [available, base, pin, mode, locale, reload, file.mime_type]);
+    useEffect(() => {
+        if (!musicAware || !ready || !available || mode !== 'audio' || !audio.current) return;
+        return watchPlayback(audio.current, (sample, signal) => {
+            const token = document.querySelector<HTMLMetaElement>('meta[name="csrf-token"]')?.content;
+            if (!token) return Promise.resolve();
+            return json<void>(base + '/playback-feedback' + pin, {
+                method: 'POST',
+                headers: { 'X-CSRF-TOKEN': token, 'Content-Type': 'application/json' },
+                body: JSON.stringify(sample),
+                signal,
+            });
+        });
+    }, [musicAware, ready, available, mode, base, pin]);
     async function prepare() {
         if (locked.current || busy || loading || checking) return;
         locked.current = true;
@@ -230,6 +250,7 @@ export default function FilePreview({
                     )}
                     {mode === 'audio' && (
                         <audio
+                            ref={audio}
                             controls
                             preload="metadata"
                             src={base + '/preview' + pin}

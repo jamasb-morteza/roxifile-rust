@@ -47,28 +47,28 @@ class is eligible.
 
 ## HTTP admission
 
-Four simultaneous verified-source streams per web process remain the total
-cap. Two permits are reserved for bounded interactive Range requests and
-two for bulk reads. Each authenticated owner can hold at most one permit
-in each lane. The permit is released when the verified-source snapshot is
-dropped, including failed opens and completed/aborted responses. There is
-no queue wait under an owner/database lock. Saturation returns the existing
-503 response. Only explicit single bounded or suffix ranges of at most
-2 MiB receive the interactive lane; open-ended ranges, full requests,
-multipart ranges and If-Range requests remain bulk. Authorization, digest
-checks, exact range semantics, private/no-store and attachment-only headers
-are unchanged. The existing stable exclusive per-object lock still excludes
-simultaneous reads of the same storage object. Local verified data only:
-this does not make an unrehydrated remote object playable immediately.
+Six simultaneous verified-source streams per web process are permitted:
+two bulk, two bounded interactive Range and two dedicated playback permits.
+Each authenticated owner can hold at most one permit per lane. Only authorized
+signature-verified inline audio/video preview requests with valid ranges
+(including open-ended and full requests) qualify for playback. Attachment
+downloads and non-media previews cannot borrow playback permits. The existing
+interactive classification applies to other explicit single bounded or suffix
+ranges of at most 2 MiB; open-ended, full and If-Range requests otherwise stay
+bulk. No queue wait occurs under an owner/database lock. Saturation returns the
+existing 503 response. Authorization, digest checks, exact range semantics,
+private/no-store and verified MIME policy remain unchanged.
 
-The reserved lane is a foundation for the future authorized media endpoint,
-not a music player or a guarantee of remote streaming capacity. The current
-system has no deployed playback route; no MIME/inline delivery policy was
-changed. The limit is per web process, not global across multiple hosts or
-workers. This increment does not implement a global network allocator,
-multi-account fairness, cross-process HTTP capacity, actual playback latency
-SLO, bandwidth shaping of publication verification, or A/B network
-benchmarks.
+Verified immutable sources may be read concurrently under shared stable
+per-object inode locks. Mutators, deletion, retirement and cache cleanup
+still require exclusive locks. Admission and object guards survive through
+outstanding blocking reads and opens even when an async response is cancelled.
+This is local verified-data admission only; an unrehydrated remote object
+must still be prepared. Per-process slots are not a bandwidth reservation,
+multi-host concurrency control or guaranteed playback latency. The existing
+experimental Music-Aware Adaptive Concurrency option is separate and default
+off. It can reduce upload width at batch boundaries, but neither policy
+preempts publication or guarantees remote streaming responsiveness.
 
 ## Validation
 
@@ -84,3 +84,19 @@ benchmarks.
 - Strict Grammers-enabled Clippy and compile checks passed on implementation.
 - No live Telegram RPC, external benchmark, production worker restart,
   migration, branch, worktree, commit or push was required.
+
+### 2026-12-06: reserved playback validation
+
+- All 166 selected local tests passed (including 111 feature-library and 17
+  persistent spool). Two subprocess fixtures ignored; an initial cleanup
+  fixture assertion was corrected for the existing cleanup lease expiry.
+- Real private HTTP server and PostgreSQL test held two 16 MiB bulk
+  downloads and two media previews simultaneously, verified saturation,
+  disconnected one client and reused its playback slot while bulk remained
+  saturated. Exact range bytes and server liveness checked.
+- Integration exercised all three lanes, same-object shared readers,
+  authenticated owner/version checks, audio/video classification, malformed
+  ranges, exclusive cleanup after last reader, and playback feedback/Redis.
+- Rustfmt, shell syntax and git diff checks passed. No live MTProto,
+  simultaneous actual music/upload performance A/B, production latency/RSS
+  guarantee or distributed bandwidth arbitration validated.

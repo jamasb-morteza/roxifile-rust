@@ -82,6 +82,15 @@ impl Drop for PrivateRedis {
 }
 
 pub fn create() -> Application {
+    create_with_playback(false)
+}
+
+#[allow(dead_code)]
+pub fn playback_app() -> Application {
+    create_with_playback(true)
+}
+
+fn create_with_playback(playback: bool) -> Application {
     let root = tempfile::tempdir().expect("private Redis root");
     let spool = tempfile::tempdir().expect("private spool root");
     for path in [root.path(), spool.path()] {
@@ -100,6 +109,7 @@ pub fn create() -> Application {
     app::testing::configure()
         .with_envs([
             ("CACHE_STORE", "redis".to_owned()),
+            ("ROXIFILE_MUSIC_AWARE_ADAPTIVE", playback.to_string()),
             ("CACHE_PREFIX", "roxi_redis_failure_fixture_".to_owned()),
             ("QUEUE_CONNECTION", "redis".to_owned()),
             ("REDIS_QUEUE_CONNECTION", "default".to_owned()),

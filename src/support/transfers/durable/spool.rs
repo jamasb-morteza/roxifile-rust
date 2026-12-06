@@ -279,9 +279,9 @@ fn key_name(key: &str, suffix: &str) -> laravel::Result<String> {
     Ok(format!("{key}.{suffix}"))
 }
 
-fn lock(root: &File, key: &str) -> laravel::Result<Arc<File>> {
+fn lock(root: &File, key: &str, operation: FlockOperation) -> laravel::Result<Arc<File>> {
     let f = open_private(root, &key_name(key, "lock")?, true)?;
-    match fs::flock(&f, FlockOperation::NonBlockingLockExclusive) {
+    match fs::flock(&f, operation) {
         Ok(()) => {
             private_entry(root, &key_name(key, "lock")?, &f)?;
             Ok(Arc::new(f))
@@ -720,11 +720,15 @@ impl Spool {
     }
 
     async fn guard(&self, key: &str) -> laravel::Result<Arc<File>> {
+        self.guard_with(key, FlockOperation::NonBlockingLockExclusive).await
+    }
+
+    async fn guard_with(&self, key: &str, operation: FlockOperation) -> laravel::Result<Arc<File>> {
         let spool = self.clone();
         let key = key.to_owned();
         tokio::task::spawn_blocking(move || {
             spool.check_root()?;
-            lock(&spool.root, &key)
+            lock(&spool.root, &key, operation)
         })
         .await?
         .map_err(classify_disk_io)
@@ -1242,7 +1246,7 @@ pub struct VerifiedSource {
     parts: Vec<(u64, usize, [u8; 32])>,
     part_size: u64,
     pub size: u64,
-    _permit: crate::support::transfers::qos::ReadPermit,
+    permit: Arc<crate::support::transfers::qos::ReadPermit>,
 }
 
 impl Spool {
@@ -1267,7 +1271,7 @@ impl Spool {
         object: i64,
         class: crate::support::transfers::qos::ReadClass,
     ) -> laravel::Result<VerifiedSource> {
-        let permit = crate::support::transfers::qos::admit_read(user, class).ok_or(SpoolError::Busy)?;
+        let permit = Arc::new(crate::support::transfers::qos::admit_read(user, class).ok_or(SpoolError::Busy)?);
         let identity = self.root_identity.as_str();
         let row=db::query!("SELECT t.spool_key::text AS key,t.total_bytes,t.ingress_bytes,t.confirmed_bytes,t.generation,t.part_size,t.part_count,t.window_width
             FROM storage_objects o JOIN upload_transfers t ON t.id=o.id AND t.user_id=o.user_id
@@ -1277,7 +1281,9 @@ impl Spool {
             AND t.ingress_bytes=t.total_bytes AND t.confirmed_bytes=t.total_bytes
             AND EXISTS (SELECT 1 FROM upload_spool_budget WHERE singleton AND root_identity={identity})").select_one().await?.ok_or(SpoolError::MissingBytes)?;
         let key: String = row.try_get("key")?;
-        let guard = self.guard(&key).await?;
+        // Verified readers can coexist. All mutators, deletion and cleanup
+        // still need the same stable inode's exclusive lock.
+        let guard = self.guard_with(&key, FlockOperation::NonBlockingLockShared).await?;
         // Cleanup may have acquired its lease before we acquired the lock.
         // Recheck state under the stable lock; never reopen a deleted source.
         let suffix=db::query!("SELECT CASE WHEN t.spool_state='retained' THEN 'data' WHEN EXISTS(SELECT 1 FROM download_cache c WHERE c.object_id=t.id AND c.user_id=t.user_id AND c.state='ready' AND NOT c.removal_requested AND c.confirmed_bytes=t.total_bytes) THEN 'cache' END FROM upload_transfers t WHERE t.id={object} AND t.user_id={user} AND t.state='completed' AND t.spool_key::text={key} AND NOT EXISTS(SELECT 1 FROM storage_object_deletion_requests r WHERE r.object_id=t.id AND r.user_id=t.user_id)").scalar::<Option<String>>().await?.flatten().ok_or(SpoolError::MissingBytes)?;
@@ -1291,10 +1297,12 @@ impl Spool {
         let parts = verified_parts(object, generation, &plan).await?;
         let root = self.root.clone();
         let io_guard = guard.clone();
+        let io_permit = permit.clone();
         let size = p.total.get();
         let cached = suffix == "cache";
         let file = tokio::task::spawn_blocking(move || -> laravel::Result<File> {
             let _guard = io_guard;
+            let _permit = io_permit;
             let file = open_private(&root, &key_name(&key, &suffix)?, false)?;
             if file.metadata()?.len() != size {
                 return Err(SpoolError::MissingBytes.into());
@@ -1311,7 +1319,7 @@ impl Spool {
             parts,
             part_size,
             size,
-            _permit: permit,
+            permit,
         })
     }
 }
@@ -1327,8 +1335,12 @@ impl VerifiedSource {
         let (offset, len, digest) = *self.parts.get(index).ok_or(DurableError::CorruptCheckpoint)?;
         let file = self.file.clone();
         let guard = self.guard.clone();
+        let permit = self.permit.clone();
         tokio::task::spawn_blocking(move || -> laravel::Result<Vec<u8>> {
             let _guard = guard;
+            // A cancelled async response cannot release admission while its
+            // already-started blocking read still owns a buffer.
+            let _permit = permit;
             let mut data = vec![0; len];
             file.read_exact_at(&mut data, offset)?;
             if Sha256::digest(&data).as_slice() != digest {

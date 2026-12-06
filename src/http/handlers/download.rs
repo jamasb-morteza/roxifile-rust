@@ -115,6 +115,76 @@ fn inline_mime(mime: &str, source: &str, size: u64) -> Option<&'static str> {
         _ => None,
     }
 }
+fn audio_mime(mime: &str) -> bool {
+    matches!(mime, "audio/mpeg" | "audio/flac" | "audio/wav" | "application/ogg")
+}
+
+#[laravel::input]
+#[validate(authenticated)]
+pub struct PlaybackSample {
+    #[validate(max_value(60000))]
+    buffer_ms: u32,
+    #[validate(max_value(60000))]
+    wait_ms: u32,
+}
+
+pub async fn playback_feedback(
+    user: Authenticated<User>,
+    Params(id): Params<String>,
+    Query(pin): Query<VersionPin>,
+    laravel::prelude::Valid(sample): laravel::prelude::Valid<PlaybackSample>,
+) -> laravel::Result<Response> {
+    use crate::support::transfers::playback;
+    if !playback::enabled() {
+        return Err(laravel::abort(404));
+    }
+    let id = id
+        .parse::<i64>()
+        .ok()
+        .filter(|n| *n > 0 && n.to_string() == id)
+        .ok_or_else(|| laravel::abort(404))?;
+    let owner = catalog::owner(&user)?;
+    laravel::rate_limit::attempt(
+        &format!("playback-feedback:{owner}"),
+        laravel::rate_limit::Limit::per_minute(60),
+    )
+    .await??;
+    db::transaction(async |_| {
+        catalog::lock_owner(owner).await?;
+        let file = catalog::file(&user, id).await?;
+        if file.deleted_at.is_some() {
+            return Err(laravel::abort(404));
+        }
+        catalog::require_visible(owner, file.directory_id).await?;
+        require_pin(owner, id, file.object_id, &pin).await?;
+        let object = file.object_id;
+        let row = db::query!(
+            "SELECT mime_type,mime_source,size_bytes FROM storage_objects WHERE id={object} AND user_id={owner}"
+        )
+        .select_one()
+        .await?
+        .ok_or_else(|| laravel::abort(404))?;
+        let size = u64::try_from(row.try_get::<i64>("size_bytes")?)?;
+        if !inline_mime(
+            &row.try_get::<String>("mime_type")?,
+            &row.try_get::<String>("mime_source")?,
+            size,
+        )
+        .is_some_and(audio_mime)
+        {
+            return Err(laravel::abort(415));
+        }
+        Ok::<_, laravel::Error>(())
+    })
+    .await?;
+    playback::record(owner, playback::classify(sample.buffer_ms, sample.wait_ms))
+        .await
+        .map_err(|_| laravel::abort_with(503, "Playback feedback unavailable."))?;
+    Ok(Response::new("")
+        .with_status(StatusCode::NO_CONTENT)
+        .with_header("Cache-Control", "private, no-store"))
+}
+
 fn preview_headers(response: Response) -> Response {
     response
         .with_header("Cache-Control", "private, no-store")
@@ -152,7 +222,7 @@ async fn stream(
         }
         catalog::require_visible(owner, file.directory_id).await?;
         require_pin(owner, id, file.object_id, &pin).await?;
-        let mime = if preview {
+        let (mime, media_size) = if preview {
             let object = file.object_id;
             let row = db::query!(
                 "SELECT mime_type,mime_source,size_bytes FROM storage_objects WHERE id={object} AND user_id={owner}"
@@ -161,14 +231,26 @@ async fn stream(
             .await?
             .ok_or_else(|| laravel::abort(404))?;
             let size = u64::try_from(row.try_get::<i64>("size_bytes")?)?;
-            inline_mime(
+            let mime = inline_mime(
                 &row.try_get::<String>("mime_type")?,
                 &row.try_get::<String>("mime_source")?,
                 size,
             )
-            .ok_or_else(|| laravel::abort_with(415, "Inline preview unavailable for this format or size."))?
+            .ok_or_else(|| laravel::abort_with(415, "Inline preview unavailable for this format or size."))?;
+            (mime, Some(size))
         } else {
-            "application/octet-stream"
+            ("application/octet-stream", None)
+        };
+        // A browser commonly requests an open-ended range for native media.
+        // Classify only after ownership, version and signature MIME checks;
+        // never allow an attachment request or malformed range to borrow this lane.
+        let class = if preview
+            && (audio_mime(mime) || mime == "video/mp4")
+            && media_size.is_some_and(|size| range(request.header("range"), size).is_some())
+        {
+            crate::support::transfers::qos::ReadClass::Playback
+        } else {
+            class
         };
         let source = spool
             .open()?
@@ -230,6 +312,9 @@ async fn stream(
         .with_header("Content-Length", (end - start).to_string());
     if partial {
         response = response.with_header("Content-Range", format!("bytes {}-{}/{size}", start, end - 1));
+    }
+    if preview && audio_mime(mime) && crate::support::transfers::playback::enabled() {
+        response = response.with_header("X-Roxi-Music-Aware", "1");
     }
     Ok(if preview { preview_headers(response) } else { response })
 }

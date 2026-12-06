@@ -103,6 +103,13 @@ pub struct BatchSample {
     pub dispatched: u32,
     pub acknowledged: u32,
     pub max_latency: Duration,
+    /// Bytes whose exact attempt ACK was durably confirmed, not cursor delta.
+    pub acknowledged_bytes: u64,
+    pub elapsed: Duration,
+    pub retryable_failures: u32,
+    pub proxy_failures: u32,
+    pub flood_wait_seconds: u32,
+    pub capacity_limited: bool,
 }
 
 struct Batch {
@@ -219,6 +226,7 @@ pub async fn tick(
     owner: &str,
     width: NonZeroU32,
 ) -> laravel::Result<TickReport> {
+    let started = std::time::Instant::now();
     let result = forward_batch(spool, transport, user_id, id, owner, width).await;
     if let Err(error) = &result
         && matches!(error.downcast_ref::<DurableError>(), Some(DurableError::NotOwned))
@@ -230,7 +238,10 @@ pub async fn tick(
             sample: BatchSample::default(),
         });
     }
-    result
+    result.map(|mut report| {
+        report.sample.elapsed = started.elapsed();
+        report
+    })
 }
 
 async fn batch_progress(user_id: i64, id: UploadId) -> laravel::Result<Option<(DurableProgress, bool)>> {
@@ -325,6 +336,7 @@ async fn forward_batch(
         });
     };
     let limit = slots.len();
+    let capacity_limited = limit < (width.get() as usize).min(MAX_BATCH);
     if let Some(dc_slots) = dc_slots.as_mut() {
         dc_slots.truncate(limit);
     }
@@ -475,18 +487,20 @@ async fn forward_batch(
     };
     let mut sample = BatchSample {
         dispatched: pending.len() as u32,
+        capacity_limited,
         ..Default::default()
     };
     let mut calls = FuturesUnordered::new();
     for (claim, part, data) in pending {
         calls.push(async move {
             let started = std::time::Instant::now();
+            let length=data.len() as u64;
             tracing::info!(target:"roxifile_bench", transfer_id=id.get(), part=part.index.get(), "part RPC started");
             let result = tokio::time::timeout(Duration::from_secs(30), transport.send(part, data))
                 .await
                 .unwrap_or(Err(if transport.proxied() {SendError::ProxyUncertain} else {SendError::NetworkUncertain}));
             tracing::info!(target:"roxifile_bench", transfer_id=id.get(), part=part.index.get(), seconds=started.elapsed().as_secs_f64(), success=result.is_ok(), "part RPC");
-            (claim, result, started.elapsed())
+            (claim, result, started.elapsed(),length)
         });
     }
     let mut failure = None;
@@ -499,7 +513,7 @@ async fn forward_batch(
     let mut missing_claims = Vec::new();
     let mut retry_claims = Vec::new();
     let mut other_failure = false;
-    while let Some((claim, result, latency)) = calls.next().await {
+    while let Some((claim, result, latency, length)) = calls.next().await {
         sample.max_latency = sample.max_latency.max(latency);
         match result {
             Ok(()) => {
@@ -507,6 +521,7 @@ async fn forward_batch(
                     db_failure = Some(error);
                 } else {
                     sample.acknowledged += 1;
+                    sample.acknowledged_bytes += length;
                 }
             }
             Err(error) => {
@@ -517,7 +532,14 @@ async fn forward_batch(
                     SendError::RateLimited(_) => Some("rate_limited"),
                     _ => None,
                 };
+                if let SendError::RateLimited(seconds) = error {
+                    sample.flood_wait_seconds = sample.flood_wait_seconds.max(seconds.max(1));
+                }
+                if matches!(error, SendError::ProxyBeforeDispatch | SendError::ProxyUncertain) {
+                    sample.proxy_failures += 1;
+                }
                 if let Some(evidence) = retry_evidence {
+                    sample.retryable_failures += 1;
                     retry_claims.push((claim, evidence));
                 }
                 let error = match error {

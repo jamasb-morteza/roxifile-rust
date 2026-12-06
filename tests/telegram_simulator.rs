@@ -840,14 +840,187 @@ async fn local_expired_parts_refuses_completion(_app: Application) -> laravel::R
 }
 
 #[laravel::test]
+async fn local_adaptive_inputs_use_committed_backlog_owner_and_current_proxy_evidence(
+    _app: Application,
+) -> laravel::Result<()> {
+    use app::support::{
+        telegram::{proxy::ProxyRoute, proxy_registry},
+        transfers::durable::pipeline::adaptive::{AdaptiveWindow, read_inputs},
+    };
+    let (_root, spool, b) = empty_fixture(3 * PART + 17, 4).await?;
+    let owner = b.user_id;
+    let session = b.session_id;
+    let id = b.transfer.get();
+    let proxy = proxy_registry::create(
+        owner,
+        "adaptive fixture",
+        &ProxyRoute::parse("socks5://127.0.0.1:2080")?,
+    )
+    .await?;
+    proxy_registry::assign(owner, session, Some(proxy)).await?;
+    assert_eq!(read_inputs(b, true).await?.ready_parts, 0);
+    append(&spool, b, 0, PART - 1).await?;
+    assert_eq!(read_inputs(b, true).await?.ready_parts, 0);
+    append(&spool, b, PART - 1, PART + 17).await?;
+    assert_eq!(read_inputs(b, true).await?.ready_parts, 1);
+    append(&spool, b, PART + 17, 2 * PART).await?;
+    append(&spool, b, 2 * PART, 3 * PART).await?;
+    append(&spool, b, 3 * PART, 3 * PART + 17).await?;
+    let input = read_inputs(b, true).await?;
+    assert_eq!(input.ready_parts, 4);
+    assert!(!input.competing_upload);
+    assert!(!input.proxy_degraded);
+    let mut foreign = b;
+    foreign.user_id += 1;
+    assert!(read_inputs(foreign, true).await.is_err());
+    let (public, _) = spool
+        .reserve_tus(
+            owner,
+            FileSize::new(PART as u64)?,
+            nz(PART as u32),
+            nz(4000),
+            nz(4),
+            TusReservationOptions {
+                metadata: String::new(),
+                ttl_seconds: 3600,
+            },
+        )
+        .await?;
+    let peer = provider::bind(owner, durable::tus_info(owner, &public).await?.id, session).await?;
+    assert!(!read_inputs(b, true).await?.competing_upload);
+    append(&spool, peer, 0, PART).await?;
+    assert!(read_inputs(b, true).await?.competing_upload);
+    let peer_id = peer.transfer.get();
+    db::query!("UPDATE upload_transfers SET state='paused' WHERE id={peer_id}")
+        .update()
+        .await?;
+    assert!(!read_inputs(b, true).await?.competing_upload);
+    // Only the assigned route's current revision and recent relevant layers
+    // are advisory. Old or unassigned observations must not throttle.
+    db::query!("INSERT INTO telegram_proxy_probes(proxy_id,user_id,revision,probe_token,layer,outcome,duration_ms,started_at,finished_at)
+        VALUES({proxy},{owner},1,gen_random_uuid(),'socks5','timeout',1,clock_timestamp()-interval '6 minutes',clock_timestamp()-interval '6 minutes')").insert().await?;
+    assert!(!read_inputs(b, true).await?.proxy_degraded);
+    db::query!(
+        "INSERT INTO telegram_proxy_probes(proxy_id,user_id,revision,probe_token,layer,outcome,duration_ms,started_at)
+        VALUES({proxy},{owner},1,gen_random_uuid(),'mtproto','failed',1,clock_timestamp())"
+    )
+    .insert()
+    .await?;
+    assert!(read_inputs(b, true).await?.proxy_degraded);
+    assert!(!read_inputs(b, false).await?.proxy_degraded);
+    let mut controller = AdaptiveWindow::new(nz(8));
+    let input = read_inputs(b, true).await?;
+    assert_eq!(controller.prepare(input).get(), 1);
+    db::query!(
+        "INSERT INTO telegram_proxy_probes(proxy_id,user_id,revision,probe_token,layer,outcome,duration_ms,started_at)
+        VALUES({proxy},{owner},1,gen_random_uuid(),'mtproto','ok',1,clock_timestamp())"
+    )
+    .insert()
+    .await?;
+    assert!(!read_inputs(b, true).await?.proxy_degraded);
+    db::query!(
+        "INSERT INTO telegram_proxy_probes(proxy_id,user_id,revision,probe_token,layer,outcome,duration_ms,started_at)
+        VALUES({proxy},{owner},1,gen_random_uuid(),'socks5','failed',1,clock_timestamp())"
+    )
+    .insert()
+    .await?;
+    assert!(read_inputs(b, true).await?.proxy_degraded);
+    proxy_registry::update(
+        owner,
+        proxy,
+        "adaptive fixture",
+        &ProxyRoute::parse("socks5://127.0.0.1:2081")?,
+    )
+    .await?;
+    assert!(!read_inputs(b, true).await?.proxy_degraded);
+    assert_eq!(
+        db::query!("SELECT count(*) FROM upload_transfer_parts WHERE transfer_id={id}")
+            .scalar::<i64>()
+            .await?,
+        Some(0)
+    );
+    let sim = Simulator::start(b, Duration::ZERO, Fault::None).await?;
+    let mut total = 0;
+    for _ in 0..8 {
+        let w = controller.prepare(read_inputs(b, true).await?);
+        let report = pipeline::tick(&spool, &sim, owner, b.transfer, "adaptive-tail", w).await?;
+        total += report.sample.acknowledged_bytes;
+        if report.outcome == TickOutcome::ReadyToPublish {
+            break;
+        }
+        controller.observe(report.outcome, report.sample);
+    }
+    assert_eq!(total, (3 * PART + 17) as u64);
+    assert_eq!(sim.sends(), 4);
+    publication::publish_and_verify(&spool, &sim, b).await?;
+    assert_eq!(sim.publishes(), 1);
+    Ok(())
+}
+
+#[laravel::test]
+async fn local_adaptive_flood_sample_counts_acked_bytes_not_contiguous_cursor(
+    _app: Application,
+) -> laravel::Result<()> {
+    use app::support::transfers::durable::pipeline::adaptive::{AdaptiveWindow, read_inputs};
+    let (_root, spool, b) = fixture(4 * PART, 4).await?;
+    let sim = Simulator::start(b, Duration::ZERO, Fault::FloodOnce).await?;
+    let report = pipeline::tick(&spool, &sim, b.user_id, b.transfer, "adaptive-flood", nz(4)).await?;
+    assert_eq!(report.outcome, TickOutcome::RetryScheduled);
+    assert_eq!(report.progress.confirmed, ByteCount::ZERO);
+    assert_eq!(report.sample.acknowledged, 3);
+    assert_eq!(report.sample.acknowledged_bytes, (3 * PART) as u64);
+    assert_eq!(report.sample.retryable_failures, 1);
+    assert!(report.sample.flood_wait_seconds > 0);
+    assert!(report.sample.elapsed >= report.sample.max_latency);
+    let mut fresh = AdaptiveWindow::new(nz(8));
+    let input = read_inputs(b, false).await?;
+    assert!(input.retry_history);
+    assert_eq!(fresh.prepare(input).get(), 1);
+    assert!(
+        pipeline::tick(&spool, &sim, b.user_id, b.transfer, "adaptive-early", fresh.width())
+            .await
+            .is_err()
+    );
+    assert_eq!(sim.sends(), 4);
+    let id = b.transfer.get();
+    let session = b.session_id;
+    db::query!("UPDATE upload_transfers SET retry_at=clock_timestamp()-interval '1 second' WHERE id={id}")
+        .update()
+        .await?;
+    db::query!("UPDATE telegram_sessions SET flood_until=clock_timestamp()-interval '1 second' WHERE id={session}")
+        .update()
+        .await?;
+    let resumed = pipeline::tick(&spool, &sim, b.user_id, b.transfer, "adaptive-resume", fresh.width()).await?;
+    assert_eq!(resumed.outcome, TickOutcome::ReadyToPublish);
+    assert_eq!(resumed.progress.confirmed.get(), (4 * PART) as u64);
+    assert_eq!(resumed.sample.acknowledged_bytes, PART as u64);
+    assert_eq!(resumed.sample.retryable_failures, 0);
+    assert_eq!(sim.sends(), 5);
+    publication::publish_and_verify(&spool, &sim, b).await?;
+    assert_eq!(sim.publishes(), 1);
+    Ok(())
+}
+
+#[laravel::test]
 async fn local_adaptive_pipeline_obeys_durable_window(_app: Application) -> laravel::Result<()> {
-    use app::support::transfers::durable::pipeline::adaptive::AdaptiveWindow;
+    use app::support::transfers::durable::pipeline::adaptive::{AdaptiveWindow, read_inputs};
     let (_root, spool, b) = fixture(8 * 1024 * 1024, 4).await?;
     let sim = Simulator::start(b, Duration::from_millis(20), Fault::None).await?;
     let mut controller = AdaptiveWindow::new(nz(8));
     let mut ready = false;
+    let mut acknowledged_bytes = 0;
     for _ in 0..32 {
-        let report = pipeline::tick(&spool, &sim, b.user_id, b.transfer, "adaptive-sim", controller.width()).await?;
+        let input = read_inputs(b, false).await?;
+        assert_eq!(input.durable_width, 4);
+        let width = controller.prepare(input);
+        let report = pipeline::tick(&spool, &sim, b.user_id, b.transfer, "adaptive-sim", width).await?;
+        assert!(report.sample.dispatched <= width.get());
+        assert_eq!(
+            report.sample.acknowledged_bytes,
+            u64::from(report.sample.acknowledged) * PART as u64
+        );
+        assert!(report.sample.elapsed >= report.sample.max_latency);
+        acknowledged_bytes += report.sample.acknowledged_bytes;
         assert!(report.sample.dispatched <= 4);
         assert!(report.sample.dispatched <= controller.width().get());
         assert_eq!(report.sample.dispatched, report.sample.acknowledged);
@@ -861,6 +1034,7 @@ async fn local_adaptive_pipeline_obeys_durable_window(_app: Application) -> lara
     assert!(ready);
     assert!(sim.peak() <= 4);
     assert_eq!(sim.sends(), 16);
+    assert_eq!(acknowledged_bytes, 8 * 1024 * 1024);
     publication::publish_and_verify(&spool, &sim, b).await?;
     assert_eq!(
         durable::read_finalization(b.user_id, b.transfer).await?.state,
@@ -900,7 +1074,12 @@ async fn local_shared_bandwidth_budget(_app: Application) -> laravel::Result<()>
 async fn local_temporary_failure_and_retry_deadline(_app: Application) -> laravel::Result<()> {
     let (_root, spool, b) = fixture(4 * PART, 4).await?;
     let sim = Simulator::start(b, Duration::from_millis(10), Fault::TemporaryOnce).await?;
-    assert_eq!(forward(&spool, &sim, b, 4).await?, TickOutcome::RetryScheduled);
+    let report = pipeline::tick(&spool, &sim, b.user_id, b.transfer, "temporary-sample", nz(4)).await?;
+    assert_eq!(report.outcome, TickOutcome::RetryScheduled);
+    assert_eq!(report.sample.retryable_failures, 1);
+    assert_eq!(report.sample.flood_wait_seconds, 0);
+    assert_eq!(report.sample.proxy_failures, 0);
+    assert_eq!(report.sample.acknowledged_bytes, (3 * PART) as u64);
     let id = b.transfer.get();
     let row = db::query!(
         "SELECT retry_class,retry_count,retry_at>clock_timestamp() AS waiting,generation,fence,provider_upload_id,lease_owner IS NULL AS released FROM upload_transfers WHERE id={id}"
@@ -2512,6 +2691,7 @@ fn local_global_concurrency_bounds_distinct_workers_and_recovers_after_sigkill()
             );
             saturated?;
             let report=result?;
+            assert!(report.sample.capacity_limited);
             assert_eq!(report.sample.dispatched,1);
             assert_eq!(report.sample.acknowledged,1);
             assert_eq!(second.sends(),1);
@@ -2527,6 +2707,7 @@ fn local_global_concurrency_bounds_distinct_workers_and_recovers_after_sigkill()
             }).await?;
             let next=pipeline::tick(&spool,&third,c.user_id,c.transfer,"capacity-reused",nz(4)).await?;
             assert_eq!(next.sample.dispatched,2);
+            assert!(next.sample.capacity_limited);
             assert_eq!(next.sample.acknowledged,2);
             assert_eq!(third.sends(),2);
             expire_worker(a).await?;
@@ -2699,6 +2880,126 @@ fn local_dc_concurrency_isolates_centers_and_recovers_after_sigkill() {
             assert_eq!(first.sends(),1);
             assert_eq!(first.publishes(),0);
             println!("DC_CONCURRENCY_RESULT global=2 dc_cap=1 cross_process=true dc2_other_account_wait=true dc4_progress=true post_sigkill_dc2_reused=true unknown_claim_retained=true");
+            Ok(())
+        }).await.unwrap()
+    });
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL cluster; use scripts/qa-crash-local.sh --playback-capacity"]
+fn local_http_playback_capacity_survives_bulk_saturation_and_client_disconnect() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let root = crash_cluster_root();
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+        let app=crash_app(&root);
+        app.scope(async || verify_crash_cluster(&root).await).await.unwrap();
+        app.command("migrate --force").await.assert_successful();
+        app.scope(async || -> laravel::Result<()> {
+            let dir=tempfile::tempdir()?;
+            std::fs::set_permissions(dir.path(),PermissionsExt::from_mode(0o700))?;
+            let limit=ByteCount::new(64*1024*1024)?;
+            let spool=Spool::open(dir.path(),limit,limit,ByteCount::ZERO)?;
+            // A large PCM source exceeds both the socket send buffer and the
+            // framework's sixteen-chunk channel. It makes held responses real
+            // backpressure rather than timing-only test assumptions.
+            async fn fixture(spool:&Spool,account:i64,parts:usize)->laravel::Result<(User,String)> {
+                let user=User::factory().create().await?;
+                let owner=i64::try_from(user.id)?;
+                let session=registry::create(owner,ConnectionKind::Personal).await?;
+                db::query!("UPDATE telegram_sessions SET state='authorized',telegram_account_id={account},verified_home_dc=2,encrypted_snapshot='simulated-test-only' WHERE id={session}").update().await?;
+                let size=parts*PART;
+                let (public,_)=spool.reserve_tus(owner,FileSize::new(size as u64)?,nz(PART as u32),nz(4000),nz(4),TusReservationOptions{metadata:String::new(),ttl_seconds:3600}).await?;
+                let binding=provider::bind(owner,durable::tus_info(owner,&public).await?.id,session).await?;
+                for offset in (0..size).step_by(PART) {
+                    let mut data=vec![128;PART];
+                    if offset==0 {
+                        data[..4].copy_from_slice(b"RIFF");
+                        data[4..8].copy_from_slice(&((size-8) as u32).to_le_bytes());
+                        data[8..16].copy_from_slice(b"WAVEfmt ");
+                        data[16..20].copy_from_slice(&16u32.to_le_bytes());
+                        data[20..22].copy_from_slice(&1u16.to_le_bytes());
+                        data[22..24].copy_from_slice(&1u16.to_le_bytes());
+                        data[24..28].copy_from_slice(&8000u32.to_le_bytes());
+                        data[28..32].copy_from_slice(&8000u32.to_le_bytes());
+                        data[32..34].copy_from_slice(&1u16.to_le_bytes());
+                        data[34..36].copy_from_slice(&8u16.to_le_bytes());
+                        data[36..40].copy_from_slice(b"data");
+                        data[40..44].copy_from_slice(&((size-44) as u32).to_le_bytes());
+                    }
+                    let lease=durable::acquire_ingress(owner,binding.transfer,60).await?;
+                    spool.append_ingress(&lease,ByteCount::new(offset as u64)?,data).await?;
+                    durable::release_ingress(&lease).await?;
+                }
+                let sim=Simulator::start(binding,Duration::ZERO,Fault::None).await?;
+                assert_eq!(forward(&spool,&sim,binding,4).await?,TickOutcome::ReadyToPublish);
+                publication::publish_and_verify(&spool,&sim,binding).await?;
+                let file=db::query!("SELECT id FROM files WHERE user_id={owner}").scalar::<i64>().await?.unwrap();
+                Ok((user,file.to_string()))
+            }
+            let (a,af)=fixture(&spool,123456789,32).await?;
+            let (b,bf)=fixture(&spool,123456790,32).await?;
+            let (c,cf)=fixture(&spool,123456791,1).await?;
+            let (mut server,address)=start_http_server(&root,dir.path())?;
+            wait_http_server(&mut server,address).await?;
+            let (ac,_)=auth_via_http(address,&a.email,"password").await?;
+            let (bc,_)=auth_via_http(address,&b.email,"password").await?;
+            let (cc,_)=auth_via_http(address,&c.email,"password").await?;
+            let ac=cookie_header(&ac);
+            let bc=cookie_header(&bc);
+            let cc=cookie_header(&cc);
+            async fn hold(address:std::net::SocketAddr,path:&str,cookie:&str,range:bool)->std::io::Result<tokio::net::TcpStream> {
+                let socket=tokio::net::TcpSocket::new_v4()?;
+                socket.set_recv_buffer_size(4096)?;
+                let mut stream=socket.connect(address).await?;
+                let range=if range {"Range: bytes=0-\r\n"} else {""};
+                stream.write_all(format!("GET {path} HTTP/1.1\r\nHost: {address}\r\nCookie: {cookie}\r\nConnection: close\r\n{range}\r\n").as_bytes()).await?;
+                let header=tokio::time::timeout(Duration::from_secs(10),async {
+                    let mut header=Vec::new();
+                    while !header.ends_with(b"\r\n\r\n") {
+                        if header.len()>16384 {return Err(std::io::Error::other("headers too large"));}
+                        header.push(stream.read_u8().await?);
+                    }
+                    Ok::<_,std::io::Error>(header)
+                }).await.map_err(std::io::Error::other)??;
+                let header=String::from_utf8_lossy(&header);
+                assert!(header.starts_with(if range.is_empty() {"HTTP/1.1 200"} else {"HTTP/1.1 206"}),"{header}");
+                Ok(stream)
+            }
+            let bulk_a=hold(address,&format!("/files/{af}/download"),&ac,false).await?;
+            let bulk_b=hold(address,&format!("/files/{bf}/download"),&bc,false).await?;
+            let cdownload=format!("/files/{cf}/download");
+            let cpreview=format!("/files/{cf}/preview");
+            let response=http_request(address,"GET",&cdownload,&[("Cookie",cc.clone())],&[]).await?;
+            assert_eq!(response.status,503);
+            let play_a=hold(address,&format!("/files/{af}/preview"),&ac,true).await?;
+            let play_b=hold(address,&format!("/files/{bf}/preview"),&bc,true).await?;
+            let response=http_request(address,"GET",&cpreview,&[("Cookie",cc.clone()),("Range","bytes=0-7".into())],&[]).await?;
+            assert_eq!(response.status,503);
+            // Real disconnected client releases only its own playback slot.
+            drop(play_a);
+            let resumed=tokio::time::timeout(Duration::from_secs(10),async {
+                loop {
+                    let response=http_request(address,"GET",&cpreview,&[("Cookie",cc.clone()),("Range","bytes=0-7".into())],&[]).await?;
+                    if response.status==206 {return Ok::<_,std::io::Error>(response);}
+                    assert_eq!(response.status,503);
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            }).await??;
+            assert_eq!(resumed.header("content-type"),Some("audio/wav"));
+            assert_eq!(&resumed.body[..4],b"RIFF");
+            assert_eq!(resumed.body.len(),8);
+            assert_eq!(http_request(address,"GET",&cdownload,&[("Cookie",cc.clone())],&[]).await?.status,503);
+            drop((bulk_a,bulk_b,play_b));
+            tokio::time::timeout(Duration::from_secs(10),async {
+                loop {
+                    let response=http_request(address,"HEAD",&cdownload,&[("Cookie",cc.clone())],&[]).await?;
+                    if response.status==200 {return Ok::<_,std::io::Error>(());}
+                    assert_eq!(response.status,503);
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            }).await??;
+            assert!(server.0.try_wait()?.is_none());
+            println!("PLAYBACK_CAPACITY_RESULT bulk=2 playback=2 third_blocked=true same_object_read=true disconnected_slot_reused=true verified_range_bytes=true server_alive=true");
             Ok(())
         }).await.unwrap()
     });
@@ -4877,11 +5178,14 @@ async fn file_properties_metadata_owner_revision_copy_and_visibility(app: Applic
 }
 
 async fn preview_fixture(app: &Application, bytes: &[u8]) -> laravel::Result<(User, String)> {
+    preview_fixture_account(app, bytes, 123456789).await
+}
+async fn preview_fixture_account(app: &Application, bytes: &[u8], account: i64) -> laravel::Result<(User, String)> {
     use app::config::SpoolStorage;
     let user = User::factory().create().await?;
     let owner = i64::try_from(user.id).unwrap();
     let session = registry::create(owner, ConnectionKind::Personal).await?;
-    db::query!("UPDATE telegram_sessions SET state='authorized',telegram_account_id=123456789,verified_home_dc=2,encrypted_snapshot='simulated-test-only' WHERE id={session}").update().await?;
+    db::query!("UPDATE telegram_sessions SET state='authorized',telegram_account_id={account},verified_home_dc=2,encrypted_snapshot='simulated-test-only' WHERE id={session}").update().await?;
     let created = app
         .post("/tus")
         .acting_as(&user)
@@ -4914,6 +5218,136 @@ async fn preview_fixture(app: &Application, bytes: &[u8]) -> laravel::Result<(Us
         .unwrap();
     Ok((user, file.to_string()))
 }
+
+#[laravel::test(app = isolated_tus_app)]
+async fn qos_playback_reserved_lane_accepts_native_ranges_under_bulk_and_interactive_saturation(
+    app: Application,
+) -> laravel::Result<()> {
+    use app::config::SpoolStorage;
+    use app::support::transfers::qos::ReadClass;
+    use laravel::http::Method;
+    let wav = b"RIFF\x24\x00\x00\x00WAVEfmt fixture audio";
+    let (a, af) = preview_fixture_account(&app, wav, 123456789).await?;
+    let (b, bf) = preview_fixture_account(&app, b"\x00\x00\x00\x18ftypisomfixture video", 123456790).await?;
+    let (c, cf) = preview_fixture_account(&app, wav, 123456791).await?;
+    let (d, df) = preview_fixture_account(&app, b"GIF89afixture", 123456792).await?;
+    let spool = app.config().section::<SpoolStorage>().open()?;
+    async fn object(file: &str) -> laravel::Result<i64> {
+        let id = file.parse::<i64>()?;
+        Ok(db::query!("SELECT object_id FROM files WHERE id={id}")
+            .scalar::<i64>()
+            .await?
+            .unwrap())
+    }
+    let ao = object(&af).await?;
+    let bo = object(&bf).await?;
+    let co = object(&cf).await?;
+    let au = i64::try_from(a.id)?;
+    let bu = i64::try_from(b.id)?;
+    let cu = i64::try_from(c.id)?;
+    let mut held = Vec::new();
+    for class in [ReadClass::Bulk, ReadClass::Interactive] {
+        held.push(spool.verified_source_for(au, ao, class).await?);
+        held.push(spool.verified_source_for(bu, bo, class).await?);
+        assert!(spool.verified_source_for(cu, co, class).await.is_err());
+    }
+    let path = format!("/files/{cf}/preview?version=1");
+    let download = format!("/files/{cf}/download?version=1");
+    app.get(&download).acting_as(&c).await.assert_status(503);
+    app.get(&download)
+        .acting_as(&c)
+        .header("range", "bytes=0-4")
+        .await
+        .assert_status(503);
+    app.get(format!("/files/{df}/preview"))
+        .acting_as(&d)
+        .await
+        .assert_status(503);
+    app.get(&path).await.assert_status(401);
+    app.get(&path).acting_as(&d).await.assert_not_found();
+    app.get(format!("/files/{cf}/preview?version=2"))
+        .acting_as(&c)
+        .await
+        .assert_status(409);
+    // Native open-ended range uses its own lane, not the small-range lane.
+    let response = app.get(&path).acting_as(&c).header("range", "bytes=0-").await;
+    response
+        .assert_status(206)
+        .assert_header("content-type", "audio/wav")
+        .assert_header("content-range", &format!("bytes 0-{}/{}", wav.len() - 1, wav.len()))
+        .assert_header("cache-control", "private, no-store");
+    assert_eq!(response.text().as_bytes(), wav);
+    app.request(Method::HEAD, &path)
+        .acting_as(&c)
+        .await
+        .assert_ok()
+        .assert_header("content-length", &wav.len().to_string());
+    app.get(&path)
+        .acting_as(&c)
+        .header("range", "bytes=-5")
+        .await
+        .assert_status(206);
+    app.get(&path).acting_as(&c).await.assert_ok();
+    // Attachment saturation must not block playback of the same immutable object.
+    app.get(format!("/files/{af}/preview"))
+        .acting_as(&a)
+        .header("range", "bytes=0-")
+        .await
+        .assert_status(206);
+    app.get(format!("/files/{bf}/preview"))
+        .acting_as(&b)
+        .header("range", "bytes=0-")
+        .await
+        .assert_status(206)
+        .assert_header("content-type", "video/mp4");
+    let first = spool.verified_source_for(au, ao, ReadClass::Playback).await?;
+    let second = spool.verified_source_for(bu, bo, ReadClass::Playback).await?;
+    assert_eq!(first.read_next(0, wav.len() as u64).await?, wav);
+    app.get(&path)
+        .acting_as(&c)
+        .header("range", "bytes=0-")
+        .await
+        .assert_status(503);
+    drop(first);
+    app.get(&path)
+        .acting_as(&c)
+        .header("range", "bytes=0-")
+        .await
+        .assert_status(206);
+    assert!(spool.verified_source_for(bu, bo, ReadClass::Playback).await.is_err());
+    // Existing verified readers keep the stable object inode locked against
+    // exclusive cleanup until the last reader drops.
+    let transfer = durable::UploadId::from_db(bo)?;
+    spool.request_verified_retirement(bu, transfer).await?;
+    assert_eq!(spool.retire_spools().await?.deferred, 1);
+    drop(second);
+    // A failed cleanup intentionally keeps its short lease until expiry.
+    db::query!("UPDATE upload_transfers SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE id={bo}")
+        .update()
+        .await?;
+    assert_eq!(spool.retire_spools().await?.deferred, 1);
+    drop(held);
+    db::query!("UPDATE upload_transfers SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE id={bo}")
+        .update()
+        .await?;
+    assert_eq!(spool.retire_spools().await?.cleaned, 1);
+    app.get(format!("/files/{bf}/preview"))
+        .acting_as(&b)
+        .await
+        .assert_status(503);
+    app.get(&path)
+        .acting_as(&c)
+        .header("range", "bytes=0-1,4-5")
+        .await
+        .assert_status(416);
+    app.get(&path)
+        .acting_as(&c)
+        .header("range", "bytes=9999-")
+        .await
+        .assert_status(416);
+    Ok(())
+}
+
 #[laravel::test(app = isolated_tus_app)]
 async fn preview_text_is_inert_json_and_rejects_spoofed_mime(app: Application) -> laravel::Result<()> {
     use serde_json::json;
@@ -7255,6 +7689,9 @@ async fn proxy_failure_before_dispatch_recovers_on_authorized_route_without_repl
     let failed_client = assigned_client(proxy_registry::assigned(owner, session).await?.route)?;
     let failed = pipeline::tick(&spool, &failed_client, owner, b.transfer, "failed-proxy", nz(1)).await?;
     assert_eq!(failed.outcome, TickOutcome::RetryScheduled);
+    assert_eq!(failed.sample.proxy_failures, 1);
+    assert_eq!(failed.sample.retryable_failures, 1);
+    assert_eq!(failed.sample.acknowledged_bytes, 0);
     assert_eq!(failed.progress.confirmed.get(), PART as u64);
     assert_eq!(broken.count(), 1);
     assert_eq!(sim.sends(), 1);
@@ -7353,6 +7790,9 @@ async fn proxy_failure_after_dispatch_keeps_ack_and_blocks_unsafe_replay(_app: A
     assert_eq!(progress.progress.confirmed.get(), PART as u64);
     let result = pipeline::tick(&spool, &first, owner, b.transfer, "proxy-lost-reply", nz(1)).await?;
     assert_eq!(result.outcome, TickOutcome::ReviewRequired);
+    assert_eq!(result.sample.proxy_failures, 1);
+    assert_eq!(result.sample.retryable_failures, 0);
+    assert_eq!(result.sample.acknowledged_bytes, 0);
     assert_eq!(result.progress.confirmed.get(), PART as u64);
     assert_eq!(result.progress.generation, progress.progress.generation);
     assert_eq!(sim.sends(), 2);
@@ -9227,6 +9667,172 @@ async fn database_failure_cache_cursor_keeps_synced_tail_without_network_retry_b
 
 #[path = "support/redis_app.rs"]
 mod redis_app;
+
+#[laravel::test(app = isolated_tus_app)]
+async fn playback_feedback_default_off_does_not_advertise_or_accept(app: Application) -> laravel::Result<()> {
+    use laravel::http::Method;
+    use serde_json::json;
+    let (user, id) = preview_fixture(&app, b"RIFF\x24\x00\x00\x00WAVEfmt ").await?;
+    let response = app
+        .request(Method::HEAD, format!("/files/{id}/preview"))
+        .acting_as(&user)
+        .await;
+    response.assert_ok().assert_header("content-type", "audio/wav");
+    assert!(response.header("x-roxi-music-aware").is_none());
+    app.post(format!("/files/{id}/playback-feedback?version=1"))
+        .acting_as(&user)
+        .json(json!({"buffer_ms":0,"wait_ms":500}))
+        .await
+        .assert_not_found();
+    Ok(())
+}
+
+#[laravel::test(app = redis_app::playback_app)]
+#[ignore = "requires installed redis-server/Valkey; private Unix socket only"]
+async fn playback_feedback_non_audio_is_rejected_and_reports_are_rate_limited(app: Application) -> laravel::Result<()> {
+    use app::support::transfers::playback::{self, Pressure};
+    use laravel::http::Method;
+    use serde_json::json;
+    let (user, id) = preview_fixture(&app, b"\x89PNG\r\n\x1a\n\x00fixture").await?;
+    let owner = i64::try_from(user.id)?;
+    let response = app
+        .request(Method::HEAD, format!("/files/{id}/preview"))
+        .acting_as(&user)
+        .await;
+    response.assert_ok().assert_header("content-type", "image/png");
+    assert!(response.header("x-roxi-music-aware").is_none());
+    let path = format!("/files/{id}/playback-feedback?version=1");
+    let sample = json!({"buffer_ms":0,"wait_ms":500});
+    for _ in 0..60 {
+        app.post(&path).acting_as(&user).json(&sample).await.assert_status(415);
+    }
+    app.post(&path).acting_as(&user).json(&sample).await.assert_status(429);
+    assert_eq!(playback::read(owner).await, Pressure::Idle);
+    Ok(())
+}
+
+#[laravel::test(app = redis_app::playback_app)]
+#[ignore = "requires installed redis-server/Valkey; private Unix socket only"]
+async fn playback_feedback_authorized_redis_pressure_caps_actual_adaptive_batches_and_expires(
+    app: Application,
+) -> laravel::Result<()> {
+    use app::support::catalog::{self, Edit};
+    use app::support::transfers::{
+        durable::pipeline::adaptive::{AdaptiveWindow, read_inputs},
+        playback::{self, Pressure},
+    };
+    use laravel::http::Method;
+    use serde_json::json;
+    let (user, file) = preview_fixture(&app, b"RIFF\x24\x00\x00\x00WAVEfmt ").await?;
+    let owner = i64::try_from(user.id)?;
+    let other = User::factory().create().await?;
+    let other_owner = i64::try_from(other.id)?;
+    let path = format!("/files/{file}/playback-feedback?version=1");
+    let sample = json!({"buffer_ms":0,"wait_ms":500});
+    app.request(Method::HEAD, format!("/files/{file}/preview?version=1"))
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_header("x-roxi-music-aware", "1");
+    app.post(&path).json(&sample).await.assert_status(401);
+    app.post(&path).acting_as(&other).json(&sample).await.assert_not_found();
+    app.post(format!("/files/{file}/playback-feedback?version=2"))
+        .acting_as(&user)
+        .json(&sample)
+        .await
+        .assert_status(409);
+    app.post(&path)
+        .acting_as(&user)
+        .json(json!({"buffer_ms":60001,"wait_ms":0}))
+        .await
+        .assert_status(422);
+    app.post(&path)
+        .acting_as(&user)
+        .json(json!({"buffer_ms":-1,"wait_ms":0}))
+        .await
+        .assert_status(422);
+    assert_eq!(playback::read(owner).await, Pressure::Idle);
+    let session = db::query!("SELECT id FROM telegram_sessions WHERE user_id={owner}")
+        .scalar::<i64>()
+        .await?
+        .unwrap();
+    let spool = app.config().section::<app::config::SpoolStorage>().open()?;
+    let (public, _) = spool
+        .reserve_tus(
+            owner,
+            FileSize::new((8 * PART) as u64)?,
+            nz(PART as u32),
+            nz(4000),
+            nz(8),
+            TusReservationOptions {
+                metadata: String::new(),
+                ttl_seconds: 3600,
+            },
+        )
+        .await?;
+    let binding = provider::bind(owner, durable::tus_info(owner, &public).await?.id, session).await?;
+    for offset in (0..8 * PART).step_by(PART) {
+        append(&spool, binding, offset, offset + PART).await?;
+    }
+    let sim = Simulator::start(binding, Duration::ZERO, Fault::None).await?;
+    let mut adaptive = AdaptiveWindow::new(nz(8));
+    let healthy = json!({"buffer_ms":6000,"wait_ms":0});
+    app.post(&path)
+        .acting_as(&user)
+        .json(&healthy)
+        .await
+        .assert_no_content();
+    assert_eq!(playback::read(owner).await, Pressure::Active);
+    let width = adaptive.prepare(read_inputs(binding, false).await?);
+    assert_eq!(width.get(), 2);
+    let first = pipeline::tick(&spool, &sim, owner, binding.transfer, "playback-active", width).await?;
+    assert_eq!(first.sample.dispatched, 2);
+    assert_eq!(first.sample.acknowledged, 2);
+    adaptive.observe(first.outcome, first.sample);
+    app.post(&path).acting_as(&user).json(&sample).await.assert_no_content();
+    // Healthy tab must not erase the other tab's risk hint.
+    app.post(&path)
+        .acting_as(&user)
+        .json(&healthy)
+        .await
+        .assert_no_content();
+    assert_eq!(playback::read(owner).await, Pressure::AtRisk);
+    assert_eq!(playback::read(other_owner).await, Pressure::Idle);
+    let width = adaptive.prepare(read_inputs(binding, false).await?);
+    assert_eq!(width.get(), 1);
+    let second = pipeline::tick(&spool, &sim, owner, binding.transfer, "playback-risk", width).await?;
+    assert_eq!(second.sample.dispatched, 1);
+    assert_eq!(second.sample.acknowledged, 1);
+    adaptive.observe(second.outcome, second.sample);
+    assert_eq!(second.progress.confirmed.get(), (3 * PART) as u64);
+    assert_eq!(first.progress.generation, second.progress.generation);
+    // Expire only the isolated fixture keys; do not sleep 15s or touch production.
+    let conn = laravel::redis::connection("cache")?;
+    for suffix in ["active", "pressure"] {
+        let key = format!("roxifile:playback:v1:{{{owner}}}:{suffix}");
+        let ttl: i64 = conn.command("TTL").arg(&key).await?;
+        assert!((1..=15).contains(&ttl));
+        let _: i64 = conn.command("EXPIRE").arg(&key).arg(0).await?;
+    }
+    assert_eq!(playback::read(owner).await, Pressure::Idle);
+    assert_eq!(adaptive.prepare(read_inputs(binding, false).await?).get(), 1);
+    // Revoked file access can't refresh pressure.
+    catalog::edit_file(&user, file.parse()?, Edit::Trash).await?;
+    app.post(&path).acting_as(&user).json(&sample).await.assert_not_found();
+    assert_eq!(playback::read(owner).await, Pressure::Idle);
+    // Redis outage is bounded and not a durable transfer error.
+    let fixture = app.config().section::<redis_app::PrivateRedis>();
+    fixture.stop()?;
+    assert_eq!(read_inputs(binding, false).await?.playback, Pressure::Idle);
+    assert_eq!(
+        forward(&spool, &sim, binding, adaptive.width().get()).await?,
+        TickOutcome::ReadyToPublish
+    );
+    assert_eq!(sim.sends(), 8);
+    publication::publish_and_verify(&spool, &sim, binding).await?;
+    assert_eq!(sim.publishes(), 1);
+    Ok(())
+}
 
 #[laravel::test(app = redis_app::create)]
 #[ignore = "requires installed redis-server/Valkey; private Unix socket only"]

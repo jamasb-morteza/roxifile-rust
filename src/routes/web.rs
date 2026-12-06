@@ -49,6 +49,9 @@ pub fn routes(route: &mut Router) {
     route.on(&[Method::GET, Method::HEAD], "/files/{id}/preview", download::preview);
     route.get("/files/{id}/preview-text", download::preview_text);
     route
+        .post("/files/{id}/playback-feedback", download::playback_feedback)
+        .middleware(LimitBody::bytes(512));
+    route
         .on(
             &[Method::GET, Method::POST],
             "/files/{id}/download-status",

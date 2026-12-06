@@ -38,6 +38,14 @@ pub struct TusProtocol {
     #[env("ROXIFILE_UPLOAD_DC_PARALLEL_PARTS", default = 8)]
     pub dc_parallel_parts: u32,
 
+    /// Advisory host memory headroom for opt-in adaptive upload width.
+    #[env("ROXIFILE_ADAPTIVE_MEMORY_FLOOR_MIB", default = 256)]
+    pub adaptive_memory_floor_mib: u32,
+
+    /// Experimental, owner-scoped audio playback feedback (opt-in).
+    #[env("ROXIFILE_MUSIC_AWARE_ADAPTIVE", default = false)]
+    pub music_aware_adaptive: bool,
+
     #[env("ROXIFILE_TUS_UPLOAD_TTL_SECONDS", default = 86400)]
     pub upload_ttl_seconds: u32,
 
@@ -61,6 +69,7 @@ impl TusProtocol {
             || !(1..=128).contains(&self.account_parallel_parts)
             || !(1..=128).contains(&self.connection_parallel_parts)
             || !(1..=128).contains(&self.dc_parallel_parts)
+            || !(16..=1048576).contains(&self.adaptive_memory_floor_mib)
             || !(60..=604800).contains(&self.upload_ttl_seconds)
             || self.max_metadata_bytes == 0
             || self.max_metadata_bytes > 65536

@@ -77,24 +77,58 @@ selecting the optimal width for all networks.
 
 ## Adaptive mode
 
-The foreground account worker supports optional --adaptive; --width remains
-the upper bound (default 4, maximum 8). Start at min(2, cap), observe only
-full successfully acknowledged batches at the current width, establish a
-latency baseline, increase by one after three subsequent healthy progress
-batches, and halve after two consecutive latency samples exceeding twice the
-baseline. Reset the baseline on width change. An isolated spike, partial
-batch, idle tick or completed transfer does not trigger growth. A retry or
-uncertain result lowers the controller width, but the existing worker stops
-and retains the durable retry/review state; it does not silently restart.
-Controller history is process-local and not persisted. No speed probing is
-required and the default fixed-width behavior remains unchanged.
+Both the foreground account worker and supervisor support optional `--adaptive`.
+The configured `--width` remains the upper bound (default 4, maximum 8); fixed
+mode is unchanged and `--width 1` is the sequential fallback.
 
-Existing per-transfer window, lease, immutable generation, durable claim and
-ACK rules remain in force. There is no global multi-account resource scheduler,
-continuous refill of RPC slots within a batch,
-production proxy health integration or music QoS yet. Productive ticks already
-skip the 500 ms polling delay. Big-file source verification now avoids
-unneeded MD5 while retaining the complete SHA-256 and per-part digest checks.
+The controller measures exact durably acknowledged bytes per forwarding tick
+wall time, not the contiguous cursor delta, and observes maximum part latency.
+Full healthy progress batches establish an EWMA baseline, then probe +1 after
+three further healthy batches. A higher width must improve goodput by at least
+5% or it is reverted with a cooldown. Two sustained latency (>2x baseline) or
+goodput (<50% baseline) drops halve width. Final tails, idle and partial batches
+do not promote growth. Repeated permit contention reduces the target. FloodWait,
+proxy failures, review and cancellation fall to sequential; retryable failure
+density controls the other reductions. The worker still honors durable retry
+deadlines, stops on retry/review, and does not silently restart remote work.
+
+An owner-scoped advisory snapshot bounds requested width by persisted transfer
+geometry, committed backlog, global/account/connection/DC configured caps,
+competing ready upload (two parts), and recent current-revision assigned proxy
+observations. The latest relevant observations from at most 32 samples within
+five minutes can conservatively reduce width; DC2 and MTProto observations
+apply only to DC2. Actual forwarding rechecks all durable and kernel permit
+gates. Proxy change resets the profile; fresh retry history starts at one.
+
+`ROXIFILE_ADAPTIVE_MEMORY_FLOOR_MIB=256` sets advisory memory headroom.
+Linux MemAvailable and readable cgroup v2 ancestor limits bound it; a two MiB
+per-part headroom heuristic limits requested width, unknown or low memory
+falls back to one. This is not a hard memory reservation or an RSS guarantee.
+No active external speed probe is required. Controller history is process-local
+and reset on transfer/generation or route changes, not a persisted learned
+optimum. Playback feedback is experimental and default off. Set
+`ROXIFILE_MUSIC_AWARE_ADAPTIVE=true` consistently in the HTTP and worker
+environment and use `--adaptive` to enable it. Verified native audio preview
+reports bounded buffered time and wait duration while playing, with four-second
+heartbeats and at most one report per two seconds. Authenticated owner-scoped
+Redis cache hints expire after 15 seconds (at most two keys per owner, no track
+history). Healthy playback caps requested width at two; less than 1.5 seconds
+of playable buffer or a wait of 250 ms or longer caps it at one. No learning
+upward during playback; resume conservatively after hints expire. Read failures
+time out within 250 ms and use ordinary adaptive behavior. Fixed mode and
+durable admission are unchanged. Existing HTTP Range QoS is separate.
+The feature currently applies to verified audio preview, not the future
+dedicated music player, and is not a guaranteed stall-prevention mechanism.
+
+2026-12-06: playback policy and authorized HTTP/Redis integration, actual
+Chromium native WAV playback with synthetic server, and simulator batch
+width 2/1/expiry and outage recovery validated; 169 backend tests, 40 frontend
+tests and one browser suite passed. Live simultaneous upload/playback A/B and
+real production latency measurements remain required.
+
+2026-12-06: eleven deterministic policy tests, three adaptive simulator tests
+and selected broader regressions (196 distinct passing) validated the local
+candidate. No real Telegram or production performance claims.
 
 ## Simulator-first regression policy — 2026-12-04
 

@@ -74,6 +74,8 @@ impl BulkPacer {
 pub enum ReadClass {
     Bulk,
     Interactive,
+    /// Authorized signature-verified inline audio/video requests only.
+    Playback,
 }
 
 const INTERACTIVE_RANGE_MAX: u64 = 2 * 1024 * 1024;
@@ -113,7 +115,7 @@ pub fn read_class(range: Option<&str>, if_range: bool) -> ReadClass {
 
 #[derive(Default)]
 struct AdmissionState {
-    counts: [usize; 2],
+    counts: [usize; 3],
     owners: HashMap<(i64, usize), usize>,
 }
 
@@ -133,6 +135,7 @@ impl ReadAdmission {
         let lane = match class {
             ReadClass::Bulk => 0,
             ReadClass::Interactive => 1,
+            ReadClass::Playback => 2,
         };
         let mut state = self.0.lock().ok()?;
         if state.counts[lane] >= 2 || state.owners.contains_key(&(owner, lane)) {
@@ -212,6 +215,30 @@ mod tests {
         assert!(admission.try_acquire(3, ReadClass::Bulk).is_some());
         drop((b, c, d));
         assert!(admission.try_acquire(1, ReadClass::Interactive).is_some());
+    }
+
+    #[test]
+    fn playback_is_independent_of_bulk_and_interactive_and_releases_on_drop() {
+        let admission = ReadAdmission::default();
+        let mut held = Vec::new();
+        for class in [ReadClass::Bulk, ReadClass::Interactive] {
+            for owner in [1, 2] {
+                held.push(admission.try_acquire(owner, class).unwrap());
+            }
+            assert!(admission.try_acquire(3, class).is_none());
+        }
+        let first = admission.try_acquire(1, ReadClass::Playback).unwrap();
+        assert!(admission.try_acquire(1, ReadClass::Playback).is_none());
+        let second = admission.try_acquire(3, ReadClass::Playback).unwrap();
+        assert!(admission.try_acquire(4, ReadClass::Playback).is_none());
+        drop(first);
+        let replacement = admission.try_acquire(4, ReadClass::Playback).unwrap();
+        assert!(admission.try_acquire(1, ReadClass::Playback).is_none());
+        drop((second, replacement));
+        assert!(admission.try_acquire(1, ReadClass::Playback).is_some());
+        assert!(admission.try_acquire(4, ReadClass::Bulk).is_none());
+        assert!(admission.try_acquire(4, ReadClass::Interactive).is_none());
+        drop(held);
     }
 
     #[test]

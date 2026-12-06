@@ -27,6 +27,7 @@ run_case() (
 )
 # Each case has a distinct persisted spool budget and private cluster.
 case "${1:-}" in
+    --playback-capacity) run_case local_http_playback_capacity_survives_bulk_saturation_and_client_disconnect ;;
     --dc-concurrency) export ROXI_CRASH_GLOBAL_PARTS=2 ROXI_CRASH_ACCOUNT_PARTS=8 ROXI_CRASH_CONNECTION_PARTS=8 ROXI_CRASH_DC_PARTS=1; run_case local_dc_concurrency_isolates_centers_and_recovers_after_sigkill ;;
     --connection-concurrency) export ROXI_CRASH_GLOBAL_PARTS=2 ROXI_CRASH_ACCOUNT_PARTS=8 ROXI_CRASH_CONNECTION_PARTS=1; run_case local_connection_concurrency_isolates_connections_and_recovers_after_sigkill ;;
     --account-concurrency) export ROXI_CRASH_GLOBAL_PARTS=2 ROXI_CRASH_ACCOUNT_PARTS=1; run_case local_account_concurrency_isolates_accounts_and_recovers_after_sigkill ;;
@@ -41,5 +42,5 @@ case "${1:-}" in
     "") run_case local_committed_worker_and_database_crash
         run_case local_http_patch_server_crash_recovers_upload_offset
         run_case local_publication_receipt_worker_crash_never_republishes ;;
-    *) echo "Usage: $0 [--overlap|--protected-resume|--disconnect|--application-restart|--database-outage|--cancelled-upload|--ack-outage|--global-concurrency|--account-concurrency|--connection-concurrency|--dc-concurrency]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [--overlap|--protected-resume|--disconnect|--application-restart|--database-outage|--cancelled-upload|--ack-outage|--global-concurrency|--account-concurrency|--connection-concurrency|--dc-concurrency|--playback-capacity]" >&2; exit 2 ;;
 esac

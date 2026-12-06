@@ -38,7 +38,7 @@ const png = Buffer.from(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jC1sAAAAASUVORK5CYII=',
     'base64',
 );
-const wave = Buffer.alloc(44 + 8000);
+const wave = Buffer.alloc(44 + 8000 * 8);
 wave.write('RIFF', 0);
 wave.writeUInt32LE(wave.length - 8, 4);
 wave.write('WAVEfmt ', 8);
@@ -50,7 +50,7 @@ wave.writeUInt32LE(8000, 28);
 wave.writeUInt16LE(1, 32);
 wave.writeUInt16LE(8, 34);
 wave.write('data', 36);
-wave.writeUInt32LE(8000, 40);
+wave.writeUInt32LE(8000 * 8, 40);
 wave.fill(128, 44);
 const unsafeText = '<script>window.previewExecuted=true;</script>\n<html>plain text</html>';
 function pdfFixture() {
@@ -134,6 +134,8 @@ for (const [id, p] of previews)
         current_version: 1,
     });
 const requests = [];
+const playbackReports = [];
+let musicAware = false;
 const metadataById = new Map();
 function properties(id) {
     const f = files.find((f) => f.id === id);
@@ -225,6 +227,16 @@ const server = createServer(async (req, res) => {
             res.end(req.method === 'HEAD' ? undefined : browserDownload);
             return;
         }
+        if (u.pathname === '/files/14/playback-feedback' && req.method === 'POST') {
+            assert.equal(req.headers['x-csrf-token'], 'fixture-token');
+            assert.equal(u.searchParams.get('version'), '1');
+            let body = '';
+            for await (const chunk of req) body += chunk;
+            playbackReports.push(JSON.parse(body));
+            res.writeHead(204);
+            res.end();
+            return;
+        }
         const previewMatch = u.pathname.match(
             /^\/files\/(12|13|14|15|16|17|18|19|20)\/(preview|preview-text|download-status|download)$/,
         );
@@ -259,6 +271,7 @@ const server = createServer(async (req, res) => {
                 'X-Content-Type-Options': 'nosniff',
                 'Content-Security-Policy': "sandbox; default-src 'none'; frame-ancestors 'self'",
                 'Cross-Origin-Resource-Policy': 'same-origin',
+                ...(musicAware && id === '14' ? { 'X-Roxi-Music-Aware': '1' } : {}),
             };
             const match = req.headers.range?.match(/^bytes=(\d+)-(\d*)$/);
             if (req.method === 'GET' && match) {
@@ -580,8 +593,8 @@ try {
         downloadPath,
         eventsEnabled: true,
     });
-    async function evaluate(expression) {
-        const r = await cdp('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+    async function evaluate(expression, userGesture = false) {
+        const r = await cdp('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true, userGesture });
         if (r.exceptionDetails) throw Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
         return r.result.value;
     }
@@ -906,7 +919,37 @@ try {
     await clickRow('file:14');
     await button('Preview');
     await wait('document.querySelector("dialog audio")?.readyState>=1');
+    await evaluate(
+        'document.querySelector("dialog audio").muted=true;document.querySelector("dialog audio").play()',
+        true,
+    );
+    await wait('document.querySelector("dialog audio")?.currentTime>0.15');
+    assert.equal(playbackReports.length, 0, 'disabled flag never reports');
     await button('Close', 'document.querySelector("dialog")');
+    musicAware = true;
+    await clickRow('file:14');
+    await button('Preview');
+    await wait('document.querySelector("dialog audio")?.readyState>=1');
+    assert.equal(playbackReports.length, 0, 'metadata preload is not playback');
+    await evaluate(
+        'document.querySelector("dialog audio").muted=true;document.querySelector("dialog audio").play()',
+        true,
+    );
+    await wait('document.querySelector("dialog audio")?.currentTime>0.15');
+    for (let i = 0; i < 40 && playbackReports.length === 0; i++) await new Promise((r) => setTimeout(r, 100));
+    assert.ok(playbackReports.length > 0, 'native audio play reports actual buffered time');
+    assert.deepEqual(Object.keys(playbackReports[0]).sort(), ['buffer_ms', 'wait_ms']);
+    for (const value of Object.values(playbackReports[0]))
+        assert.ok(Number.isInteger(value) && value >= 0 && value <= 60000);
+    await evaluate('document.querySelector("dialog audio").pause()');
+    const beforePause = playbackReports.length;
+    await new Promise((r) => setTimeout(r, 4200));
+    assert.equal(playbackReports.length, beforePause, 'paused audio sends no heartbeat');
+    await button('Close', 'document.querySelector("dialog")');
+    musicAware = false;
+    console.log(
+        'Playback feedback: disabled silence, real native audio play, bounded sample and paused heartbeat verified.',
+    );
     await clickRow('file:16');
     await button('Preview');
     await wait(

@@ -419,7 +419,7 @@ async fn run_forward_session(
                 log("Proxy change requested; draining the previous sender.".into());
                 runtime.reconnect_proxy(desired.clone()).await?;
                 active_route = Some(desired);
-                controller = AdaptiveWindow::new(width);
+                controller.route_changed();
                 recovery_due = std::time::Instant::now();
                 log("Proxy changed; account and home DC verified.".into());
                 // Recheck the file and shutdown before any new work, even
@@ -473,13 +473,23 @@ async fn run_forward_session(
                         matches!(outcome, CacheTick::Progress | CacheTick::Ready)
                     }
                     WorkClass::Upload => {
-                        let current = if adaptive { controller.width() } else { width };
+                        let current = if adaptive {
+                            let input = crate::support::transfers::durable::pipeline::adaptive::read_inputs(
+                                binding,
+                                assigned_proxy,
+                            )
+                            .await?;
+                            controller.prepare(input)
+                        } else {
+                            width
+                        };
                         pacer.charge(std::time::Instant::now(), u64::from(current.get()) * 512 * 1024);
                         let report = runtime.forward(spool, binding, current).await?;
                         if adaptive {
+                            let target = controller.width();
                             controller.observe(report.outcome, report.sample);
-                            if controller.width() != current {
-                                log(format!("Adaptive width: {} -> {}", current, controller.width()));
+                            if controller.width() != target {
+                                log(format!("Adaptive target width: {} -> {}", target, controller.width()));
                             }
                         }
                         log(format!(
