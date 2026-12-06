@@ -1,7 +1,7 @@
 //! Single-host durable, read-only remote cache fill. Stable spool flock plus
 //! PostgreSQL cursor/fence prevent two writers; fsync precedes cursor commit.
 use super::*;
-use crate::support::telegram::{
+use crate::domains::telegram::{
     provider::{self, ProviderError, UploadBinding},
     publication::{PublicationTransport, ReferenceRefresh, RemoteReadError, check_document, reference_failure},
 };
@@ -97,7 +97,7 @@ impl Spool {
             return Err(ProviderError::ScopeMismatch.into());
         }
         provider::check_scope(user, b.transfer, transport.scope()).await?;
-        match crate::support::telegram::rpc::ensure_ready(user, b.session_id).await {
+        match crate::domains::telegram::rpc::ensure_ready(user, b.session_id).await {
             Ok(()) => {}
             Err(error) if error.downcast_ref::<RemoteReadError>().is_some() => return Ok(CacheTick::Idle),
             Err(error) => return Err(error),
@@ -151,26 +151,26 @@ impl Spool {
                 ensure_capacity(self.root.clone(),self.min_free,0).await?;
                 // Refetch the exact document metadata every tick (fresh file reference).
                 if self.cache_removal_requested(user,object).await? {return Ok(CacheTick::Idle);}
-                let mut remote=crate::support::telegram::rpc::call(b,async {tokio::time::timeout(std::time::Duration::from_secs(30),transport.inspect(message)).await.map_err(|_|ProviderError::Unavailable)?}).await?;
+                let mut remote=crate::domains::telegram::rpc::call(b,async {tokio::time::timeout(std::time::Duration::from_secs(30),transport.inspect(message)).await.map_err(|_|ProviderError::Unavailable)?}).await?;
                 if remote.locator.key()!=locator {return Err(ProviderError::ScopeMismatch.into());}
                 check_document(&remote,b,message,FileSize::new(u64::try_from(total)?)?,random,None)?;
                 let mut refresh=ReferenceRefresh::new(b,&remote,random);
                 if self.cache_removal_requested(user,object).await? {return Ok(CacheTick::Idle);}
-                crate::support::telegram::rpc::ensure_ready(user,b.session_id).await?;
+                crate::domains::telegram::rpc::ensure_ready(user,b.session_id).await?;
                 let offsets=(0..width).map(|i|offset+i64::from(i)*CHUNK as i64).take_while(|start|*start<total);
                 let replies=futures_util::future::join_all(offsets.map(|start|{
                     let location=&remote.location;
                     async move{
-                        let bytes=crate::support::telegram::rpc::record_error(b,async {
+                        let bytes=crate::domains::telegram::rpc::record_error(b,async {
                             tokio::time::timeout(std::time::Duration::from_secs(30),transport.read_chunk(location,start)).await.map_err(|_|ProviderError::Unavailable)?
                         }.await).await;
                         (start,bytes)
                     }
                 })).await;
-                if replies.iter().any(|(_,r)|r.as_ref().err().is_some_and(|e|e.downcast_ref::<crate::support::telegram::rpc::ProviderEvidenceUnstored>().is_some())) {return Err(crate::support::telegram::rpc::ProviderEvidenceUnstored.into());}
-                if replies.iter().any(|(_,r)|r.as_ref().err().is_some_and(|e|e.downcast_ref::<crate::support::telegram::rpc::InvalidSession>().is_some())) {return Err(crate::support::telegram::rpc::InvalidSession.into());}
-                if replies.iter().any(|(_,r)|r.as_ref().err().is_some_and(|e|e.downcast_ref::<crate::support::telegram::rpc::AuthenticationRequired>().is_some())) {return Err(crate::support::telegram::rpc::AuthenticationRequired.into());}
-                if let Some(error)=replies.iter().find_map(|(_,r)|r.as_ref().err()?.downcast_ref::<crate::support::telegram::rpc::DcMigrationRequired>()) {return Err((*error).into());}
+                if replies.iter().any(|(_,r)|r.as_ref().err().is_some_and(|e|e.downcast_ref::<crate::domains::telegram::rpc::ProviderEvidenceUnstored>().is_some())) {return Err(crate::domains::telegram::rpc::ProviderEvidenceUnstored.into());}
+                if replies.iter().any(|(_,r)|r.as_ref().err().is_some_and(|e|e.downcast_ref::<crate::domains::telegram::rpc::InvalidSession>().is_some())) {return Err(crate::domains::telegram::rpc::InvalidSession.into());}
+                if replies.iter().any(|(_,r)|r.as_ref().err().is_some_and(|e|e.downcast_ref::<crate::domains::telegram::rpc::AuthenticationRequired>().is_some())) {return Err(crate::domains::telegram::rpc::AuthenticationRequired.into());}
+                if let Some(error)=replies.iter().find_map(|(_,r)|r.as_ref().err()?.downcast_ref::<crate::domains::telegram::rpc::DcMigrationRequired>()) {return Err((*error).into());}
                 // Account pacing applies to the whole batch, even when the
                 // longest wait belongs to a later offset or cancellation is pending.
                 if let Some(seconds)=replies.iter().filter_map(|(_,reply)| {
@@ -251,7 +251,7 @@ impl Spool {
             Ok(outcome) => Ok(outcome),
             Err(error) => {
                 if error
-                    .downcast_ref::<crate::support::telegram::rpc::ProviderEvidenceUnstored>()
+                    .downcast_ref::<crate::domains::telegram::rpc::ProviderEvidenceUnstored>()
                     .is_some()
                 {
                     return Err(error);
@@ -283,13 +283,13 @@ impl Spool {
                     ) as i64
                 });
                 let auth_failed = error
-                    .downcast_ref::<crate::support::telegram::rpc::AuthenticationRequired>()
+                    .downcast_ref::<crate::domains::telegram::rpc::AuthenticationRequired>()
                     .is_some()
                     || error
-                        .downcast_ref::<crate::support::telegram::rpc::InvalidSession>()
+                        .downcast_ref::<crate::domains::telegram::rpc::InvalidSession>()
                         .is_some()
                     || error
-                        .downcast_ref::<crate::support::telegram::rpc::DcMigrationRequired>()
+                        .downcast_ref::<crate::domains::telegram::rpc::DcMigrationRequired>()
                         .is_some();
                 let local_disk = disk_failure(&error);
                 let blocked = auth_failed || local_disk;
@@ -403,7 +403,7 @@ impl Spool {
                         if database_failure(&error){return Err(error);}
                         return Err(laravel::abort_with(409,"Storage connection unavailable."));
                     }
-                    if let Err(error)=crate::support::telegram::rpc::ensure_ready(user,b.session_id).await {
+                    if let Err(error)=crate::domains::telegram::rpc::ensure_ready(user,b.session_id).await {
                         if database_failure(&error){return Err(error);}
                         return Err(laravel::abort_with(409,"Storage connection is blocked."));
                     }

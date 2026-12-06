@@ -7,8 +7,7 @@ mod proxy_crash;
 mod simulator;
 
 use app::{
-    models::User,
-    support::{
+    domains::{
         telegram::{
             provider, publication,
             registry::{self, ConnectionKind},
@@ -22,6 +21,7 @@ use app::{
             },
         },
     },
+    models::User,
 };
 use laravel::{db, testing::prelude::*};
 use simulator::{Fault, LinkProfile, PART, Simulator};
@@ -124,7 +124,7 @@ async fn corrupted_verified_tus_source_is_quarantined_before_provider_rpc(_app: 
 async fn checksum_claim_rejects_wrong_or_missing_ingress_evidence_across_generations(
     _app: Application,
 ) -> laravel::Result<()> {
-    use app::support::transfers::{PartIndex, Sha256Digest};
+    use app::domains::transfers::{PartIndex, Sha256Digest};
     let (_root, spool, b) = fixture(2 * PART + 17, 3).await?;
     let id = b.transfer.get();
     let lease = durable::acquire(b.user_id, b.transfer, "checksum-claim", 60).await?;
@@ -422,7 +422,7 @@ async fn local_flood_wait_resumes_without_replaying_acked_parts(_app: Applicatio
 }
 #[laravel::test]
 async fn ledger_retry_evidence_is_exact_and_consumed_by_new_attempt(_app: Application) -> laravel::Result<()> {
-    use app::support::transfers::PartIndex;
+    use app::domains::transfers::PartIndex;
     let (_root, spool, b) = fixture(4 * PART, 4).await?;
     let sim = Simulator::start(b, Duration::ZERO, Fault::FloodOnce).await?;
     let report = pipeline::tick(&spool, &sim, b.user_id, b.transfer, "ledger-flood", nz(4)).await?;
@@ -696,7 +696,7 @@ async fn interrupted_telegram_truncated_publication_ack_reconciles_exactly_once(
 async fn interrupted_telegram_truncated_download_reply_preserves_only_verified_prefix(
     _app: Application,
 ) -> laravel::Result<()> {
-    use app::support::transfers::durable::spool::CacheTick;
+    use app::domains::transfers::durable::spool::CacheTick;
     let (root, spool, b) = fixture(3 * PART + 17, 4).await?;
     let sim = Simulator::start(b, Duration::ZERO, Fault::None).await?;
     assert_eq!(forward(&spool, &sim, b, 4).await?, TickOutcome::ReadyToPublish);
@@ -1004,7 +1004,7 @@ async fn local_corrupt_download_refuses_completion(_app: Application) -> laravel
 }
 #[laravel::test]
 async fn local_expired_parts_refuses_completion(_app: Application) -> laravel::Result<()> {
-    use app::support::telegram::rpc::MissingMultipartPart;
+    use app::domains::telegram::rpc::MissingMultipartPart;
     let (_root, spool, b) = fixture(2 * PART, 2).await?;
     let sim = Simulator::start(b, Duration::ZERO, Fault::ExpiredParts).await?;
     assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
@@ -1070,8 +1070,8 @@ async fn local_expired_parts_refuses_completion(_app: Application) -> laravel::R
 async fn local_adaptive_inputs_use_committed_backlog_owner_and_current_proxy_evidence(
     _app: Application,
 ) -> laravel::Result<()> {
-    use app::support::{
-        telegram::{proxy::ProxyRoute, proxy_registry},
+    use app::domains::{
+        networking::{proxy::ProxyRoute, proxy_registry},
         transfers::durable::pipeline::adaptive::{AdaptiveWindow, read_inputs},
     };
     let (_root, spool, b) = empty_fixture(3 * PART + 17, 4).await?;
@@ -1188,7 +1188,7 @@ async fn local_adaptive_inputs_use_committed_backlog_owner_and_current_proxy_evi
 async fn local_adaptive_flood_sample_counts_acked_bytes_not_contiguous_cursor(
     _app: Application,
 ) -> laravel::Result<()> {
-    use app::support::transfers::durable::pipeline::adaptive::{AdaptiveWindow, read_inputs};
+    use app::domains::transfers::durable::pipeline::adaptive::{AdaptiveWindow, read_inputs};
     let (_root, spool, b) = fixture(4 * PART, 4).await?;
     let sim = Simulator::start(b, Duration::ZERO, Fault::FloodOnce).await?;
     let report = pipeline::tick(&spool, &sim, b.user_id, b.transfer, "adaptive-flood", nz(4)).await?;
@@ -1230,7 +1230,7 @@ async fn local_adaptive_flood_sample_counts_acked_bytes_not_contiguous_cursor(
 
 #[laravel::test]
 async fn local_adaptive_pipeline_obeys_durable_window(_app: Application) -> laravel::Result<()> {
-    use app::support::transfers::durable::pipeline::adaptive::{AdaptiveWindow, read_inputs};
+    use app::domains::transfers::durable::pipeline::adaptive::{AdaptiveWindow, read_inputs};
     let (_root, spool, b) = fixture(8 * 1024 * 1024, 4).await?;
     let sim = Simulator::start(b, Duration::from_millis(20), Fault::None).await?;
     let mut controller = AdaptiveWindow::new(nz(8));
@@ -1623,8 +1623,8 @@ async fn expired_clean_checkpoint_is_rediscovered_without_resending_acks(_app: A
     assert!(
         durable::claim(
             &abandoned,
-            app::support::transfers::PartIndex::new(2),
-            app::support::transfers::Sha256Digest::from_bytes([0; 32])
+            app::domains::transfers::PartIndex::new(2),
+            app::domains::transfers::Sha256Digest::from_bytes([0; 32])
         )
         .await
         .is_err()
@@ -1639,7 +1639,7 @@ async fn expired_clean_checkpoint_is_rediscovered_without_resending_acks(_app: A
 
 #[laravel::test]
 async fn expired_claim_is_quarantined_and_never_automatically_replayed(_app: Application) -> laravel::Result<()> {
-    use app::support::transfers::PartIndex;
+    use app::domains::transfers::PartIndex;
     use durable::recovery::RecoveryOutcome;
     let (_root, spool, b) = fixture(2 * PART, 2).await?;
     let lease = durable::acquire(b.user_id, b.transfer, "crashed-worker", 60).await?;
@@ -1821,7 +1821,7 @@ async fn expired_verification_late_read_cannot_overwrite_successor_completion(
 async fn cache_abandoned_read_releases_guard_and_resumes_only_committed_prefix(
     _app: Application,
 ) -> laravel::Result<()> {
-    use app::support::transfers::durable::spool::{CacheAction, CacheTick};
+    use app::domains::transfers::durable::spool::{CacheAction, CacheTick};
     let (root, spool, b) = fixture(2 * PART + 17, 2).await?;
     let sim = Simulator::start(b, Duration::ZERO, Fault::None).await?;
     assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
@@ -2574,7 +2574,7 @@ fn local_http_application_restart_preserves_ingress_and_provider_ack() {
             let local_proxy_listener=tokio::net::TcpListener::bind("127.0.0.1:0").await?;
             #[cfg(feature="grammers-client")]
             let original_snapshot={
-                use app::support::telegram::{session::PostgresSession,proxy::ProxyRoute,proxy_registry};
+                use app::domains::{telegram::{session::PostgresSession}, networking::{proxy::ProxyRoute, proxy_registry}};
                 use grammers_client::session::Session;
                 let initial=PostgresSession::open(owner,session).await?;
                 initial.set_home_dc_id(2).await?;
@@ -3288,7 +3288,7 @@ fn scoped_capacity_crash(connection: bool) {
             gate.release.notify_one();
             tokio::time::timeout(Duration::from_secs(3),async {while first.sends()==0 {tokio::time::sleep(Duration::from_millis(10)).await;}}).await?;
             // Provider-imposed wait still takes precedence over available permits.
-            app::support::telegram::flood::record(b.user_id,b.session_id,60).await?;
+            app::domains::telegram::flood::record(b.user_id,b.session_id,60).await?;
             assert!(pipeline::tick(&spool,&same,b.user_id,b.transfer,"flood-block",nz(8)).await.is_err());
             assert_eq!(same.sends(),0);
             let other_report=pipeline::tick(&spool,&other,c.user_id,c.transfer,"other-during-flood",nz(8)).await?;
@@ -3435,8 +3435,8 @@ fn local_http_playback_capacity_survives_bulk_saturation_and_client_disconnect()
                     durable::release_ingress(&lease).await?;
                 }
                 let sim=Simulator::start(binding,Duration::ZERO,Fault::None).await?;
-                assert_eq!(forward(&spool,&sim,binding,4).await?,TickOutcome::ReadyToPublish);
-                publication::publish_and_verify(&spool,&sim,binding).await?;
+                assert_eq!(forward(spool,&sim,binding,4).await?,TickOutcome::ReadyToPublish);
+                publication::publish_and_verify(spool,&sim,binding).await?;
                 let file=db::query!("SELECT id FROM files WHERE user_id={owner}").scalar::<i64>().await?.unwrap();
                 Ok((user,file.to_string()))
             }
@@ -3662,7 +3662,7 @@ fn local_committed_worker_and_database_crash() {
             let id=b.transfer.get();
             let sid=b.session_id;
             db::query!("UPDATE upload_transfers SET retry_count=3 WHERE id={id}").update().await?;
-            app::support::telegram::flood::record(b.user_id,sid,180).await?;
+            app::domains::telegram::flood::record(b.user_id,sid,180).await?;
             let deadline=db::query!("SELECT flood_until::text FROM telegram_sessions WHERE id={sid}").scalar::<String>().await?;
             expire_worker(b).await?;
             assert_eq!(spool.recover_expired_transfers().await?,vec![(b.transfer,durable::recovery::RecoveryOutcome::Resumable)]);
@@ -3690,7 +3690,7 @@ fn local_committed_worker_and_database_crash() {
 #[test]
 #[ignore = "only run through scripts/qa-crash-local.sh --worker-ownership"]
 fn guarded_worker_child() {
-    use app::support::telegram::runtime::Runtime;
+    use app::domains::telegram::runtime::Runtime;
     let root = crash_cluster_root();
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -3770,10 +3770,9 @@ async fn restart_private_database(root: &std::path::Path) -> laravel::Result<()>
                     .await
             })
             .await
+                && start != old
             {
-                if start != old {
-                    break;
-                }
+                break;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
@@ -3785,7 +3784,7 @@ async fn restart_private_database(root: &std::path::Path) -> laravel::Result<()>
 
 #[cfg(feature = "grammers-client")]
 fn guarded_worker_recovery(restart_database: bool) {
-    use app::support::telegram::{runtime::Runtime, session::PostgresSession};
+    use app::domains::telegram::{runtime::Runtime, session::PostgresSession};
     use grammers_client::session::Session;
     use std::os::unix::process::ExitStatusExt;
     let root = crash_cluster_root();
@@ -3990,9 +3989,12 @@ fn restart_maintenance_child() {
 #[test]
 #[ignore = "subprocess fixture for full application restart"]
 fn restart_discovery_worker_child() {
-    use app::support::{
-        telegram::{orchestration, proxy_registry, runtime::Runtime},
+    use app::domains::{
         transfers::qos::{DispatchOrder, WorkClass},
+        {
+            networking::proxy_registry,
+            telegram::{orchestration, runtime::Runtime},
+        },
     };
     let root = crash_cluster_root();
     tokio::runtime::Builder::new_current_thread()
@@ -4602,7 +4604,7 @@ async fn folder_upload_copy_metadata_and_range_download(app: Application) -> lar
     app.get(&preview).acting_as(&user).await.assert_status(503);
     app.assert_database_count("download_cache", 0).await;
     app.get(&path).acting_as(&user).await.assert_status(503);
-    use app::support::transfers::durable::spool::CacheTick;
+    use app::domains::transfers::durable::spool::CacheTick;
     let status_path = format!("/files/{copy_id}/download-status");
     app.get(&status_path)
         .acting_as(&user)
@@ -4736,7 +4738,7 @@ impl publication::PublicationTransport for InterruptRead<'_> {
 
 #[laravel::test]
 async fn remote_cache_resume_and_uncommitted_tail(_app: Application) -> laravel::Result<()> {
-    use app::support::transfers::durable::spool::CacheTick;
+    use app::domains::transfers::durable::spool::CacheTick;
     let (root, spool, b) = fixture(2 * PART + 17, 2).await?;
     let sim = Simulator::start(b, Duration::from_millis(5), Fault::None).await?;
     assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
@@ -4813,7 +4815,7 @@ async fn remote_cache_resume_and_uncommitted_tail(_app: Application) -> laravel:
 
 #[laravel::test]
 async fn remote_cache_corrupt_part_never_becomes_ready(_app: Application) -> laravel::Result<()> {
-    use app::support::transfers::durable::spool::CacheTick;
+    use app::domains::transfers::durable::spool::CacheTick;
     let (_root, spool, b) = fixture(2 * PART + 17, 2).await?;
     let sim = Simulator::start(b, Duration::from_millis(5), Fault::None).await?;
     assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
@@ -4886,7 +4888,7 @@ async fn cache_and_upload_share_the_same_reserved_budget(_app: Application) -> l
 
 #[laravel::test]
 async fn cache_pause_resume_parallel_and_lru(_app: Application) -> laravel::Result<()> {
-    use app::support::transfers::durable::spool::{CacheAction, CacheTick};
+    use app::domains::transfers::durable::spool::{CacheAction, CacheTick};
     let (root, spool, b) = fixture(4 * PART + 17, 4).await?;
     let sim = Simulator::start(b, Duration::from_millis(5), Fault::None).await?;
     assert_eq!(forward(&spool, &sim, b, 4).await?, TickOutcome::ReadyToPublish);
@@ -4992,7 +4994,7 @@ impl publication::PublicationTransport for ReadConcurrency<'_> {
 
 #[laravel::test]
 async fn parallel_cache_retry_commits_only_contiguous_prefix(_app: Application) -> laravel::Result<()> {
-    use app::support::transfers::durable::spool::{CacheAction, CacheTick};
+    use app::domains::transfers::durable::spool::{CacheAction, CacheTick};
     let (_root, spool, b) = fixture(3 * PART + 17, 4).await?;
     let sim = Simulator::start(b, Duration::from_millis(5), Fault::None).await?;
     assert_eq!(forward(&spool, &sim, b, 4).await?, TickOutcome::ReadyToPublish);
@@ -5057,7 +5059,7 @@ impl publication::PublicationTransport for CancelDuringRead<'_> {
         publication::PublicationTransport::inspect(self.inner, id).await
     }
     async fn read_chunk(&self, id: &i32, offset: i64) -> laravel::Result<Vec<u8>> {
-        use app::support::transfers::durable::spool::CacheAction;
+        use app::domains::transfers::durable::spool::CacheAction;
         let b = self.binding;
         if offset == PART as i64 {
             assert_eq!(
@@ -5069,7 +5071,7 @@ impl publication::PublicationTransport for CancelDuringRead<'_> {
             );
             assert_eq!(self.spool.reconcile_download_cache_removals().await?, 0);
             if self.fail {
-                return Err(app::support::telegram::provider::ProviderError::Unavailable.into());
+                return Err(app::domains::telegram::provider::ProviderError::Unavailable.into());
             }
         }
         publication::PublicationTransport::read_chunk(self.inner, id, offset).await
@@ -5078,7 +5080,7 @@ impl publication::PublicationTransport for CancelDuringRead<'_> {
 
 #[laravel::test]
 async fn active_cache_cancel_and_removal_recovery(_app: Application) -> laravel::Result<()> {
-    use app::support::transfers::durable::spool::{CacheAction, CacheTick};
+    use app::domains::transfers::durable::spool::{CacheAction, CacheTick};
     let (root, spool, b) = fixture(3 * PART + 17, 4).await?;
     let sim = Simulator::start(b, Duration::from_millis(5), Fault::None).await?;
     assert_eq!(forward(&spool, &sim, b, 4).await?, TickOutcome::ReadyToPublish);
@@ -5179,7 +5181,7 @@ impl publication::PublicationTransport for RateLimitedRead<'_> {
 
 #[laravel::test]
 async fn cache_flood_wait_preserves_longest_deadline_and_retry_budget(_app: Application) -> laravel::Result<()> {
-    use app::support::transfers::durable::spool::{CacheAction, CacheTick};
+    use app::domains::transfers::durable::spool::{CacheAction, CacheTick};
     let (_root, spool, b) = fixture(3 * PART + 17, 4).await?;
     let sim = Simulator::start(b, Duration::from_millis(5), Fault::None).await?;
     assert_eq!(forward(&spool, &sim, b, 4).await?, TickOutcome::ReadyToPublish);
@@ -5233,7 +5235,7 @@ async fn cache_flood_wait_preserves_longest_deadline_and_retry_budget(_app: Appl
 async fn qos_fair_account_dispatch_and_reserved_http_range(app: Application) -> laravel::Result<()> {
     use app::{
         config::SpoolStorage,
-        support::transfers::qos::{DispatchOrder, WorkClass},
+        domains::transfers::qos::{DispatchOrder, WorkClass},
     };
     let user = User::factory().create().await?;
     let owner = i64::try_from(user.id).unwrap();
@@ -5320,7 +5322,7 @@ async fn qos_fair_account_dispatch_and_reserved_http_range(app: Application) -> 
     assert_eq!((class, binding), (WorkClass::Download, a));
     assert_eq!(
         spool.fill_cache(&sim_a, a).await?,
-        app::support::transfers::durable::spool::CacheTick::Progress
+        app::domains::transfers::durable::spool::CacheTick::Progress
     );
     order.dispatched(slot);
     let (slot, class, binding) = provider::next_scheduled(owner, session, 2, &order, true, true, true)
@@ -5340,7 +5342,7 @@ async fn qos_fair_account_dispatch_and_reserved_http_range(app: Application) -> 
     assert_eq!((class, binding), (WorkClass::Download, a));
     assert_eq!(
         spool.fill_cache(&sim_a, a).await?,
-        app::support::transfers::durable::spool::CacheTick::Ready
+        app::domains::transfers::durable::spool::CacheTick::Ready
     );
     order.dispatched(slot);
     let (slot, class, binding) = provider::next_scheduled(owner, session, 2, &order, true, true, true)
@@ -5460,7 +5462,7 @@ fn replace_proxy_fixture(path: &std::path::Path, address: std::net::SocketAddr) 
 }
 
 async fn switch_proxy_fixture(fault: Fault) -> laravel::Result<()> {
-    use app::support::telegram::proxy::ProxyFile;
+    use app::domains::networking::proxy::ProxyFile;
     use simulator::SimulatorClient;
     let (_root, spool, b) = fixture(4 * PART, 2).await?;
     let sim = Simulator::start(b, Duration::from_millis(5), fault).await?;
@@ -5472,7 +5474,7 @@ async fn switch_proxy_fixture(fault: Fault) -> laravel::Result<()> {
     replace_proxy_fixture(&path, old.address)?;
     let control = ProxyFile::open(&path)?;
     let first = control.read()?;
-    let client = |r: &app::support::telegram::proxy::ProxyRoute| {
+    let client = |r: &app::domains::networking::proxy::ProxyRoute| {
         SimulatorClient::new(r.as_str().strip_prefix("socks5://").unwrap().parse().unwrap(), b)
     };
     let first_client = client(&first)?;
@@ -5578,11 +5580,11 @@ async fn retirement_requires_verified_success_and_waits_for_active_reader(_app: 
     assert_eq!(spool.request_cache(b.user_id, id).await?.state, "queued");
     assert_eq!(
         spool.fill_cache(&sim, b).await?,
-        app::support::transfers::durable::spool::CacheTick::Progress
+        app::domains::transfers::durable::spool::CacheTick::Progress
     );
     assert_eq!(
         spool.fill_cache(&sim, b).await?,
-        app::support::transfers::durable::spool::CacheTick::Ready
+        app::domains::transfers::durable::spool::CacheTick::Ready
     );
     assert_eq!(
         spool.verified_source(b.user_id, id).await?.read_next(0, 5).await?,
@@ -5596,7 +5598,7 @@ async fn retirement_requires_verified_success_and_waits_for_active_reader(_app: 
 async fn bulk_mixed_catalog_operations_copy_verified_objects_without_republishing(
     app: Application,
 ) -> laravel::Result<()> {
-    use app::support::catalog::{Edit, copy_file, create_directory, edit_file};
+    use app::domains::catalog::{Edit, copy_file, create_directory, edit_file};
     use serde_json::json;
     let (_root, spool, b) = fixture(PART + 17, 2).await?;
     let sim = Simulator::start(b, Duration::from_millis(5), Fault::None).await?;
@@ -5691,7 +5693,7 @@ async fn bulk_mixed_catalog_operations_copy_verified_objects_without_republishin
 async fn permanent_catalog_purge_preserves_shared_object_and_fences_last_reference(
     app: Application,
 ) -> laravel::Result<()> {
-    use app::support::catalog::{Edit, copy_file, create_directory, edit_directory, edit_file};
+    use app::domains::catalog::{Edit, copy_file, create_directory, edit_directory, edit_file};
     use serde_json::json;
     let (_root, spool, b) = fixture(PART + 17, 2).await?;
     let owner = b.user_id;
@@ -5795,7 +5797,7 @@ async fn permanent_catalog_purge_preserves_shared_object_and_fences_last_referen
 }
 
 async fn prepare_deletion(spool: &Spool, sim: &Simulator, b: provider::UploadBinding) -> laravel::Result<()> {
-    use app::support::catalog::{self, BulkItem, Edit, ItemKind};
+    use app::domains::catalog::{self, BulkItem, Edit, ItemKind};
     assert_eq!(forward(spool, sim, b, 2).await?, TickOutcome::ReadyToPublish);
     publication::publish_and_verify(spool, sim, b).await?;
     let owner = b.user_id;
@@ -5822,7 +5824,7 @@ async fn prepare_deletion(spool: &Spool, sim: &Simulator, b: provider::UploadBin
 
 #[laravel::test]
 async fn provider_deletion_verified_then_reclaims_retained_spool(app: Application) -> laravel::Result<()> {
-    use app::support::telegram::deletion::{self, Mode};
+    use app::domains::telegram::deletion::{self, Mode};
     let (_root, spool, b) = fixture(PART + 17, 2).await?;
     let sim = Simulator::start(b, Duration::from_millis(5), Fault::None).await?;
     prepare_deletion(&spool, &sim, b).await?;
@@ -5831,7 +5833,7 @@ async fn provider_deletion_verified_then_reclaims_retained_spool(app: Applicatio
     assert!(deletion::settle(&spool, &sim, b, Mode::Reconcile).await.is_err());
     assert_eq!(sim.deletes(), 0);
     let session = b.session_id;
-    app::support::telegram::flood::record(b.user_id, session, 120).await?;
+    app::domains::telegram::flood::record(b.user_id, session, 120).await?;
     let inspections = sim.inspect_calls();
     let error = deletion::settle(&spool, &sim, b, Mode::Dispatch).await.unwrap_err();
     assert!(matches!(
@@ -5852,7 +5854,7 @@ async fn provider_deletion_verified_then_reclaims_retained_spool(app: Applicatio
         .await?;
     deletion::settle(&spool, &sim, b, Mode::Dispatch).await?;
     assert_eq!(sim.deletes(), 1);
-    assert_eq!(deletion::record_reclaimed().await?, 0);
+    assert_eq!(app::domains::storage::actions::deletion::record_reclaimed().await?, 0);
     assert_eq!(
         db::query!("SELECT state FROM storage_object_deletion_requests WHERE object_id={object}")
             .scalar::<String>()
@@ -5865,8 +5867,8 @@ async fn provider_deletion_verified_then_reclaims_retained_spool(app: Applicatio
         "cleanup_pending"
     );
     assert_eq!(spool.retire_spools().await?.cleaned, 1);
-    assert_eq!(deletion::record_reclaimed().await?, 1);
-    assert_eq!(deletion::record_reclaimed().await?, 0);
+    assert_eq!(app::domains::storage::actions::deletion::record_reclaimed().await?, 1);
+    assert_eq!(app::domains::storage::actions::deletion::record_reclaimed().await?, 0);
     assert_eq!(
         durable::read_finalization(b.user_id, b.transfer).await?.spool_state,
         "cleaned"
@@ -5880,7 +5882,7 @@ async fn provider_deletion_verified_then_reclaims_retained_spool(app: Applicatio
 
 #[laravel::test]
 async fn provider_deletion_lost_ack_never_replays_and_reconciles_absence(_app: Application) -> laravel::Result<()> {
-    use app::support::telegram::deletion::{self, Mode};
+    use app::domains::telegram::deletion::{self, Mode};
     let (_root, spool, b) = fixture(PART + 17, 2).await?;
     let sim = Simulator::start(b, Duration::from_millis(5), Fault::LostDeleteAck).await?;
     prepare_deletion(&spool, &sim, b).await?;
@@ -5918,7 +5920,7 @@ async fn provider_deletion_lost_ack_never_replays_and_reconciles_absence(_app: A
 }
 
 async fn failed_absence(fault: Fault) -> laravel::Result<()> {
-    use app::support::telegram::deletion::{self, Mode};
+    use app::domains::telegram::deletion::{self, Mode};
     let (_root, spool, b) = fixture(PART + 17, 2).await?;
     let sim = Simulator::start(b, Duration::from_millis(5), fault).await?;
     prepare_deletion(&spool, &sim, b).await?;
@@ -5939,7 +5941,7 @@ async fn failed_absence(fault: Fault) -> laravel::Result<()> {
         durable::read_finalization(b.user_id, b.transfer).await?.spool_state,
         "retained"
     );
-    assert_eq!(deletion::record_reclaimed().await?, 0);
+    assert_eq!(app::domains::storage::actions::deletion::record_reclaimed().await?, 0);
     Ok(())
 }
 
@@ -5954,7 +5956,7 @@ async fn provider_deletion_absence_rpc_error_keeps_source(_app: Application) -> 
 
 #[laravel::test]
 async fn provider_deletion_waits_for_reader_and_reclaims_verified_cache(_app: Application) -> laravel::Result<()> {
-    use app::support::{
+    use app::domains::{
         catalog::{self, BulkItem, Edit, ItemKind},
         telegram::deletion::{self, Mode},
         transfers::durable::spool::CacheTick,
@@ -5994,9 +5996,9 @@ async fn provider_deletion_waits_for_reader_and_reclaims_verified_cache(_app: Ap
     drop(source);
     deletion::settle(&spool, &sim, b, Mode::Dispatch).await?;
     assert_eq!(sim.deletes(), 1);
-    assert_eq!(deletion::record_reclaimed().await?, 0);
+    assert_eq!(app::domains::storage::actions::deletion::record_reclaimed().await?, 0);
     assert_eq!(spool.reconcile_download_cache_removals().await?, 1);
-    assert_eq!(deletion::record_reclaimed().await?, 1);
+    assert_eq!(app::domains::storage::actions::deletion::record_reclaimed().await?, 1);
     assert_eq!(
         db::query!("SELECT count(*) FROM download_cache WHERE object_id={object}")
             .scalar::<i64>()
@@ -6010,7 +6012,7 @@ async fn provider_deletion_waits_for_reader_and_reclaims_verified_cache(_app: Ap
 async fn provider_deletion_refuses_changed_document_and_wrong_account_binding(
     _app: Application,
 ) -> laravel::Result<()> {
-    use app::support::telegram::deletion::{self, Mode};
+    use app::domains::telegram::deletion::{self, Mode};
     let (_root, spool, b) = fixture(PART + 17, 2).await?;
     let sim = Simulator::start(b, Duration::from_millis(5), Fault::None).await?;
     prepare_deletion(&spool, &sim, b).await?;
@@ -6030,7 +6032,7 @@ async fn provider_deletion_refuses_changed_document_and_wrong_account_binding(
 
 #[laravel::test]
 async fn file_properties_metadata_owner_revision_copy_and_visibility(app: Application) -> laravel::Result<()> {
-    use app::support::catalog::{self, Edit};
+    use app::domains::catalog::{self, Edit};
     use serde_json::json;
     let (_root, spool, b) = fixture(PART + 17, 2).await?;
     let sim = Simulator::start(b, Duration::from_millis(5), Fault::None).await?;
@@ -6179,7 +6181,7 @@ async fn qos_playback_reserved_lane_accepts_native_ranges_under_bulk_and_interac
     app: Application,
 ) -> laravel::Result<()> {
     use app::config::SpoolStorage;
-    use app::support::transfers::qos::ReadClass;
+    use app::domains::transfers::qos::ReadClass;
     use laravel::http::Method;
     let wav = b"RIFF\x24\x00\x00\x00WAVEfmt fixture audio";
     let (a, af) = preview_fixture_account(&app, wav, 123456789).await?;
@@ -6366,7 +6368,7 @@ async fn preview_text_size_limit_is_enforced_before_read(app: Application) -> la
 
 #[laravel::test]
 async fn stream_a_catalog_identity_favorites_and_quota_integrity(app: Application) -> laravel::Result<()> {
-    use app::support::catalog::{self, Edit};
+    use app::domains::catalog::{self, Edit};
     use serde_json::json;
     let (_root, spool, b) = fixture(PART + 17, 2).await?;
     let sim = Simulator::start(b, Duration::from_millis(5), Fault::None).await?;
@@ -6555,7 +6557,7 @@ async fn stream_a_catalog_identity_favorites_and_quota_integrity(app: Applicatio
 #[test]
 #[ignore = "requires disposable private PostgreSQL cluster; run scripts/qa-catalog-concurrency-local.sh under repository lock"]
 fn local_catalog_concurrent_metadata_and_hierarchy() {
-    use app::support::catalog::{self, Edit};
+    use app::domains::catalog::{self, Edit};
     let root = crash_cluster_root();
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -6619,9 +6621,12 @@ fn local_catalog_concurrent_metadata_and_hierarchy() {
 
 #[laravel::test]
 async fn catalog_storage_audit_tracks_references_and_verified_retirement(_app: Application) -> laravel::Result<()> {
-    use app::support::{
-        catalog::{self, BulkItem, Edit, ItemKind, reconciliation::audit},
+    use app::domains::{
         telegram::deletion::{self, Mode},
+        {
+            catalog::{self, BulkItem, Edit, ItemKind},
+            storage::reconciliation::audit,
+        },
     };
     let (_root, spool, b) = fixture(PART + 17, 2).await?;
     let sim = Simulator::start(b, Duration::from_millis(5), Fault::None).await?;
@@ -6663,7 +6668,7 @@ async fn catalog_storage_audit_tracks_references_and_verified_retirement(_app: A
     deletion::settle(&spool, &sim, b, Mode::Dispatch).await?;
     assert!(audit(owner, 0).await?.entries[0].findings.is_empty());
     assert_eq!(spool.retire_spools().await?.cleaned, 1);
-    assert_eq!(deletion::record_reclaimed().await?, 1);
+    assert_eq!(app::domains::storage::actions::deletion::record_reclaimed().await?, 1);
     let reclaimed = audit(owner, 0).await?;
     assert_eq!(reclaimed.entries[0].deletion_state.as_deref(), Some("reclaimed"));
     assert_eq!(reclaimed.entries[0].spool_reserved_bytes, 0);
@@ -6674,7 +6679,7 @@ async fn catalog_storage_audit_tracks_references_and_verified_retirement(_app: A
 
 #[laravel::test]
 async fn catalog_storage_audit_reports_orphan_and_mismatch_without_repair(_app: Application) -> laravel::Result<()> {
-    use app::support::catalog::reconciliation::audit;
+    use app::domains::storage::reconciliation::audit;
     let (_root, spool, b) = fixture(PART + 17, 2).await?;
     let sim = Simulator::start(b, Duration::from_millis(5), Fault::None).await?;
     assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
@@ -6705,7 +6710,7 @@ async fn catalog_storage_audit_reports_orphan_and_mismatch_without_repair(_app: 
 
 #[laravel::test]
 async fn catalog_storage_audit_pages_are_bounded_and_owner_scoped(_app: Application) -> laravel::Result<()> {
-    use app::support::catalog::reconciliation::audit;
+    use app::domains::storage::reconciliation::audit;
     let user = User::factory().create().await?;
     let owner = user.id as i64;
     let other = User::factory().create().await?.id as i64;
@@ -6736,7 +6741,7 @@ async fn catalog_storage_audit_pages_are_bounded_and_owner_scoped(_app: Applicat
 
 #[laravel::test]
 async fn remote_storage_audit_checks_metadata_hash_and_explicit_absence(_app: Application) -> laravel::Result<()> {
-    use app::support::telegram::remote_audit::{Outcome, audit};
+    use app::domains::telegram::remote_audit::{Outcome, audit};
     let (_root, spool, b) = fixture(PART + 17, 2).await?;
     let sim = Simulator::start(b, Duration::from_millis(5), Fault::None).await?;
     assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
@@ -6747,7 +6752,7 @@ async fn remote_storage_audit_checks_metadata_hash_and_explicit_absence(_app: Ap
         .scalar::<String>()
         .await?;
     let session = b.session_id;
-    app::support::telegram::flood::record(owner, session, 120).await?;
+    app::domains::telegram::flood::record(owner, session, 120).await?;
     let inspections = sim.inspect_calls();
     let reads = sim.read_offsets();
     assert!(matches!(audit(&sim,b,true).await?,Outcome::RateLimited(seconds) if seconds>0 && seconds<=120));
@@ -6787,7 +6792,7 @@ async fn remote_storage_audit_checks_metadata_hash_and_explicit_absence(_app: Ap
 
 #[laravel::test]
 async fn remote_storage_audit_never_infers_absence_or_reads_purged_objects(_app: Application) -> laravel::Result<()> {
-    use app::support::{
+    use app::domains::{
         catalog::{self, BulkItem, Edit, ItemKind},
         telegram::remote_audit::{Outcome, audit},
     };
@@ -6819,7 +6824,7 @@ async fn remote_storage_audit_never_infers_absence_or_reads_purged_objects(_app:
 
 #[laravel::test]
 async fn local_storage_integrity_partial_tail_missing_and_busy(_app: Application) -> laravel::Result<()> {
-    use app::support::transfers::durable::spool::{Finding, LocalAudit};
+    use app::domains::transfers::durable::spool::{Finding, LocalAudit};
     let (root, spool, b) = empty_fixture(2 * PART + 17, 2).await?;
     let id = b.transfer.get();
     let owner = b.user_id;
@@ -6873,7 +6878,7 @@ async fn local_storage_integrity_partial_tail_missing_and_busy(_app: Application
 async fn local_storage_integrity_checks_verified_spool_and_cache_without_mutation(
     _app: Application,
 ) -> laravel::Result<()> {
-    use app::support::transfers::durable::spool::{CacheTick, Finding, LocalAudit};
+    use app::domains::transfers::durable::spool::{CacheTick, Finding, LocalAudit};
     use std::os::unix::fs::FileExt;
     let (root, spool, b) = fixture(PART + 17, 2).await?;
     let sim = Simulator::start(b, Duration::from_millis(5), Fault::None).await?;
@@ -6942,7 +6947,7 @@ async fn local_storage_integrity_checks_verified_spool_and_cache_without_mutatio
 async fn local_storage_integrity_rejects_unsafe_paths_and_reports_budget_excess(
     _app: Application,
 ) -> laravel::Result<()> {
-    use app::support::transfers::durable::spool::{Finding, LocalAudit};
+    use app::domains::transfers::durable::spool::{Finding, LocalAudit};
     let (root, spool, b) = fixture(PART + 17, 2).await?;
     let id = b.transfer.get();
     let owner = b.user_id;
@@ -6977,7 +6982,7 @@ async fn local_storage_integrity_rejects_unsafe_paths_and_reports_budget_excess(
 
 #[laravel::test]
 async fn audit_history_deduplicates_and_requires_current_acknowledgement(_app: Application) -> laravel::Result<()> {
-    use app::support::catalog::audit_history as history;
+    use app::domains::storage::audit_history as history;
     let (_root, spool, b) = fixture(PART + 17, 2).await?;
     let sim = Simulator::start(b, Duration::from_millis(5), Fault::None).await?;
     assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
@@ -7043,7 +7048,7 @@ async fn audit_history_deduplicates_and_requires_current_acknowledgement(_app: A
 
 #[laravel::test]
 async fn audit_history_never_clears_hash_incident_on_length_only_or_busy(_app: Application) -> laravel::Result<()> {
-    use app::support::catalog::audit_history as history;
+    use app::domains::storage::audit_history as history;
     use std::os::unix::fs::FileExt;
     let (root, spool, b) = fixture(PART + 17, 2).await?;
     let sim = Simulator::start(b, Duration::from_millis(5), Fault::None).await?;
@@ -7080,8 +7085,8 @@ async fn audit_history_never_clears_hash_incident_on_length_only_or_busy(_app: A
 async fn audit_history_remote_results_and_superseded_completion_are_conservative(
     _app: Application,
 ) -> laravel::Result<()> {
-    use app::support::{
-        catalog::audit_history as history,
+    use app::domains::{
+        storage::audit_history as history,
         telegram::remote_audit::{self, Outcome},
     };
     let (_root, spool, b) = fixture(PART + 17, 2).await?;
@@ -7124,7 +7129,7 @@ async fn audit_history_remote_results_and_superseded_completion_are_conservative
 
 #[laravel::test]
 async fn audit_history_recovers_interrupted_runs_and_bounds_history_pages(_app: Application) -> laravel::Result<()> {
-    use app::support::catalog::audit_history as history;
+    use app::domains::storage::audit_history as history;
     let (_root, _spool, b) = empty_fixture(PART + 17, 2).await?;
     let owner = b.user_id;
     let id = b.transfer.get();
@@ -7146,7 +7151,7 @@ async fn audit_history_recovers_interrupted_runs_and_bounds_history_pages(_app: 
 async fn file_version_history_preserves_objects_purge_fences_and_stale_streams(
     _app: Application,
 ) -> laravel::Result<()> {
-    use app::support::catalog::{self, BulkItem, Edit, ItemKind, versions};
+    use app::domains::catalog::{self, BulkItem, Edit, ItemKind, versions};
     use serde_json::json;
     let (_root, spool, b) = fixture(PART + 17, 2).await?;
     let sim = Simulator::start(b, Duration::from_millis(5), Fault::None).await?;
@@ -7252,11 +7257,11 @@ async fn file_version_history_preserves_objects_purge_fences_and_stale_streams(
             .is_err()
     );
     assert_eq!(spool.audit_budget(owner).await?.owner_reserved_bytes, reserved_before);
-    let local = catalog::reconciliation::audit_one(owner, old).await?;
+    let local = app::domains::storage::reconciliation::audit_one(owner, old).await?;
     assert!(local.referenced && local.findings.is_empty());
     assert_eq!(
-        app::support::telegram::remote_audit::audit(&sim, b, false).await?,
-        app::support::telegram::remote_audit::Outcome::MetadataMatches
+        app::domains::telegram::remote_audit::audit(&sim, b, false).await?,
+        app::domains::telegram::remote_audit::Outcome::MetadataMatches
     );
     let copy = catalog::copy_file(&user, target, None, None).await?;
     let copied = versions::history(&user, copy).await?;
@@ -7328,7 +7333,7 @@ async fn file_version_history_preserves_objects_purge_fences_and_stale_streams(
 async fn file_recovery_reconstructs_missing_spool_and_ready_cache_without_new_reservations(
     _app: Application,
 ) -> laravel::Result<()> {
-    use app::support::transfers::durable::spool::{CacheTick, Finding, LocalAudit, RecoveryTarget};
+    use app::domains::transfers::durable::spool::{CacheTick, Finding, LocalAudit, RecoveryTarget};
     let (root, spool, b) = fixture(PART + 17, 2).await?;
     let sim = Simulator::start(b, Duration::from_millis(5), Fault::None).await?;
     assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
@@ -7346,7 +7351,7 @@ async fn file_recovery_reconstructs_missing_spool_and_ready_cache_without_new_re
         .await?;
     std::fs::remove_file(&data)?;
     let session = b.session_id;
-    app::support::telegram::flood::record(owner, session, 120).await?;
+    app::domains::telegram::flood::record(owner, session, 120).await?;
     let inspections = sim.inspect_calls();
     let reads = sim.read_offsets();
     let error = spool
@@ -7409,7 +7414,7 @@ async fn file_recovery_reconstructs_missing_spool_and_ready_cache_without_new_re
 async fn file_recovery_refuses_corrupt_remote_existing_file_busy_and_purged_object(
     _app: Application,
 ) -> laravel::Result<()> {
-    use app::support::{
+    use app::domains::{
         catalog::{self, BulkItem, Edit, ItemKind},
         transfers::durable::spool::RecoveryTarget,
     };
@@ -7503,7 +7508,7 @@ async fn file_recovery_refuses_corrupt_remote_existing_file_busy_and_purged_obje
 async fn corrupted_source_repair_preserves_quarantine_and_reconciles_exchange_layouts(
     _app: Application,
 ) -> laravel::Result<()> {
-    use app::support::transfers::durable::spool::{CacheTick, RecoveryTarget};
+    use app::domains::transfers::durable::spool::{CacheTick, RecoveryTarget};
     let (root, spool, b) = fixture(PART + 17, 2).await?;
     let sim = Simulator::start(b, Duration::from_millis(5), Fault::None).await?;
     assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
@@ -7593,7 +7598,7 @@ async fn corrupted_source_repair_preserves_quarantine_and_reconciles_exchange_la
 
 #[laravel::test]
 async fn corrupted_source_repair_retains_failed_attempt_and_enforces_quota(_app: Application) -> laravel::Result<()> {
-    use app::support::transfers::durable::spool::RecoveryTarget;
+    use app::domains::transfers::durable::spool::RecoveryTarget;
     let (root, spool, b) = fixture(PART + 17, 2).await?;
     let sim = Simulator::start(b, Duration::from_millis(5), Fault::None).await?;
     assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
@@ -7662,7 +7667,7 @@ async fn corrupted_source_repair_retains_failed_attempt_and_enforces_quota(_app:
 
 #[laravel::test]
 async fn quarantine_release_enforces_retention_evidence_and_reservation(_app: Application) -> laravel::Result<()> {
-    use app::support::transfers::durable::spool::{CacheTick, RecoveryTarget};
+    use app::domains::transfers::durable::spool::{CacheTick, RecoveryTarget};
     let (root, spool, b) = fixture(PART + 17, 2).await?;
     let sim = Simulator::start(b, Duration::from_millis(5), Fault::None).await?;
     assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
@@ -7778,7 +7783,7 @@ async fn quarantine_release_enforces_retention_evidence_and_reservation(_app: Ap
 async fn abandoned_repair_settlement_preserves_source_and_frees_only_unused_reservation(
     _app: Application,
 ) -> laravel::Result<()> {
-    use app::support::transfers::durable::spool::{RecoveryTarget, RepairSettlement};
+    use app::domains::transfers::durable::spool::{RecoveryTarget, RepairSettlement};
     let (root, spool, b) = fixture(PART + 17, 2).await?;
     let sim = Simulator::start(b, Duration::from_millis(5), Fault::None).await?;
     assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
@@ -7860,7 +7865,7 @@ async fn abandoned_repair_settlement_preserves_source_and_frees_only_unused_rese
 async fn abandoned_repair_settlement_finishes_verified_stage_without_provider(
     _app: Application,
 ) -> laravel::Result<()> {
-    use app::support::transfers::durable::spool::{RecoveryTarget, RepairSettlement};
+    use app::domains::transfers::durable::spool::{RecoveryTarget, RepairSettlement};
     let (root, spool, b) = fixture(PART + 17, 2).await?;
     let sim = Simulator::start(b, Duration::from_millis(5), Fault::None).await?;
     assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
@@ -7929,9 +7934,9 @@ async fn abandoned_repair_settlement_finishes_verified_stage_without_provider(
 
 #[laravel::test]
 async fn repair_generations_release_then_repair_preserves_history_and_fences_old_commands(
-    _app: Application,
+    app: Application,
 ) -> laravel::Result<()> {
-    use app::support::transfers::durable::spool::{RecoveryTarget, RepairSettlement};
+    use app::domains::transfers::durable::spool::{RecoveryTarget, RepairSettlement};
     let (root, spool, b) = fixture(PART + 17, 2).await?;
     let sim = Simulator::start(b, Duration::from_millis(5), Fault::None).await?;
     assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
@@ -7977,6 +7982,24 @@ async fn repair_generations_release_then_repair_preserves_history_and_fences_old
             .await?,
         Some(2)
     );
+    app.command(&format!("spool:repair-status {owner} {id}"))
+        .await
+        .assert_successful()
+        .assert_output_contains("generation=2 target=data")
+        .assert_output_contains("generation=1 target=data state=released");
+    app.command(&format!("spool:repair-status {owner} {id} --before 2"))
+        .await
+        .assert_successful()
+        .assert_output_contains("generation=1 target=data state=released")
+        .assert_output_missing("generation=2");
+    app.command(&format!("spool:repair-status {} {id}", owner + 1))
+        .await
+        .assert_successful()
+        .assert_output_missing("generation=");
+    app.command(&format!("spool:repair-status {owner} {id} --cache"))
+        .await
+        .assert_successful()
+        .assert_output_missing("generation=");
     spool.release_quarantine(owner, id, RecoveryTarget::Spool, 1).await?;
     assert_eq!(
         spool.settle_repair(owner, id, RecoveryTarget::Spool, 1, true).await?,
@@ -8030,7 +8053,7 @@ async fn repair_generations_release_then_repair_preserves_history_and_fences_old
 async fn repair_generations_abandon_then_retry_keeps_old_receipt_and_new_reservation(
     _app: Application,
 ) -> laravel::Result<()> {
-    use app::support::transfers::durable::spool::{RecoveryTarget, RepairSettlement};
+    use app::domains::transfers::durable::spool::{RecoveryTarget, RepairSettlement};
     let (root, spool, b) = fixture(PART + 17, 2).await?;
     let sim = Simulator::start(b, Duration::from_millis(5), Fault::None).await?;
     assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
@@ -8105,8 +8128,11 @@ async fn repair_generations_abandon_then_retry_keeps_old_receipt_and_new_reserva
 async fn supervisor_discovery_drives_local_tcp_pipeline_to_verified_completion(
     _app: Application,
 ) -> laravel::Result<()> {
-    use app::support::telegram::{orchestration, proxy::ProxyRoute, proxy_registry};
-    use app::support::transfers::qos::{DispatchOrder, WorkClass};
+    use app::domains::transfers::qos::{DispatchOrder, WorkClass};
+    use app::domains::{
+        networking::{proxy::ProxyRoute, proxy_registry},
+        telegram::orchestration,
+    };
 
     let (_root, spool, b) = empty_fixture(PART + 19, 2).await?;
     let route = ProxyRoute::parse("socks5://127.0.0.1:2080")?;
@@ -8157,7 +8183,7 @@ fn database_workflow_app() -> Application {
 
 #[laravel::test(app = database_workflow_app)]
 async fn native_copy_workflow_replays_without_duplicate_catalog_entries(app: Application) -> laravel::Result<()> {
-    use app::{support::catalog::copy_workflow, workflows::CopyCatalogFile};
+    use app::{domains::catalog::copy_workflow, workflows::CopyCatalogFile};
     let (_root, spool, b) = fixture(64, 1).await?;
     let sim = Simulator::start(b, Duration::ZERO, Fault::None).await?;
     assert_eq!(forward(&spool, &sim, b, 1).await?, TickOutcome::ReadyToPublish);
@@ -8224,7 +8250,7 @@ async fn native_copy_workflow_replays_without_duplicate_catalog_entries(app: App
 
 #[laravel::test(app = database_workflow_app)]
 async fn verified_storage_cutover_preserves_source_and_rejects_mismatches(app: Application) -> laravel::Result<()> {
-    use app::{support::catalog::migration, workflows::VerifiedStorageCutover};
+    use app::{domains::storage::migration, workflows::VerifiedStorageCutover};
     let (_root, spool, source) = fixture(64, 1).await?;
     let source_sim = Simulator::start(source, Duration::ZERO, Fault::None).await?;
     assert_eq!(
@@ -8280,7 +8306,7 @@ async fn verified_storage_cutover_preserves_source_and_rejects_mismatches(app: A
             .await
             .is_err()
     );
-    let alias = app::support::catalog::copy_file(&user, file_id, None, Some("alias")).await?;
+    let alias = app::domains::catalog::copy_file(&user, file_id, None, Some("alias")).await?;
     assert!(
         migration::cutover(&user, request_id, file_id, 1, alias, 1)
             .await
@@ -8656,11 +8682,11 @@ async fn interrupted_telegram_partial_upload_request_is_not_proof_of_safe_retry(
 
 #[laravel::test]
 async fn proxy_switch_drains_publication_and_cache_before_next_socks_route(_app: Application) -> laravel::Result<()> {
-    use app::support::telegram::{
+    use app::domains::networking::{
         proxy::{ProxyFile, ProxyRoute},
         proxy_registry,
     };
-    use app::support::transfers::durable::spool::CacheTick;
+    use app::domains::transfers::durable::spool::CacheTick;
     use simulator::SimulatorClient;
     let (root, spool, b) = fixture(3 * PART + 17, 4).await?;
     let sim = Simulator::start(b, Duration::ZERO, Fault::None).await?;
@@ -8786,7 +8812,7 @@ async fn proxy_switch_drains_publication_and_cache_before_next_socks_route(_app:
 async fn proxy_failure_before_dispatch_recovers_on_authorized_route_without_replaying_ack(
     _app: Application,
 ) -> laravel::Result<()> {
-    use app::support::telegram::{proxy::ProxyRoute, proxy_registry};
+    use app::domains::networking::{proxy::ProxyRoute, proxy_registry};
     use sha2::{Digest, Sha256};
     use simulator::SimulatorClient;
     let (_root, spool, b) = fixture(2 * PART + 17, 2).await?;
@@ -8896,7 +8922,7 @@ async fn proxy_failure_before_dispatch_recovers_on_authorized_route_without_repl
 
 #[laravel::test]
 async fn proxy_failure_after_dispatch_keeps_ack_and_blocks_unsafe_replay(_app: Application) -> laravel::Result<()> {
-    use app::support::telegram::{proxy::ProxyRoute, proxy_registry};
+    use app::domains::networking::{proxy::ProxyRoute, proxy_registry};
     use simulator::SimulatorClient;
     let (_root, spool, b) = fixture(3 * PART, 1).await?;
     let sim = Simulator::start(b, Duration::ZERO, Fault::None).await?;
@@ -9048,7 +9074,7 @@ async fn temporary_verification_reads_retry_same_message_and_offset(_app: Applic
 
 #[laravel::test]
 async fn temporary_verification_exhaustion_retains_receipt_without_resend(_app: Application) -> laravel::Result<()> {
-    use app::support::telegram::rpc::TemporaryRpcFailure;
+    use app::domains::telegram::rpc::TemporaryRpcFailure;
     let (_root, spool, b) = fixture(PART + 17, 2).await?;
     let sim = Simulator::start(b, Duration::ZERO, Fault::TemporaryVerificationAlways).await?;
     assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
@@ -9072,7 +9098,7 @@ async fn temporary_verification_exhaustion_retains_receipt_without_resend(_app: 
 
 #[laravel::test]
 async fn temporary_publication_response_never_replays_send_media(_app: Application) -> laravel::Result<()> {
-    use app::support::telegram::rpc::TemporaryRpcFailure;
+    use app::domains::telegram::rpc::TemporaryRpcFailure;
     let (_root, spool, b) = fixture(PART + 17, 2).await?;
     let sim = Simulator::start(b, Duration::ZERO, Fault::TemporaryPublicationReply).await?;
     assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
@@ -9105,7 +9131,7 @@ async fn temporary_publication_response_never_replays_send_media(_app: Applicati
 
 #[laravel::test]
 async fn flood_mixed_with_uncertain_ack_retains_long_session_deadline(_app: Application) -> laravel::Result<()> {
-    use app::support::telegram::flood;
+    use app::domains::telegram::flood;
     let (_root, spool, b) = fixture(3 * PART, 3).await?;
     let sim = Simulator::start(b, Duration::from_millis(5), Fault::FloodMixedLong).await?;
     let report = pipeline::tick(&spool, &sim, b.user_id, b.transfer, "flood-mixed", nz(3)).await?;
@@ -9156,7 +9182,7 @@ async fn flood_mixed_with_uncertain_ack_retains_long_session_deadline(_app: Appl
 async fn flood_publication_reply_preserves_intent_and_blocks_reconciliation_until_due(
     _app: Application,
 ) -> laravel::Result<()> {
-    use app::support::telegram::publication::RemoteReadError;
+    use app::domains::telegram::publication::RemoteReadError;
     let (_root, spool, b) = fixture(PART + 17, 2).await?;
     let sim = Simulator::start(b, Duration::ZERO, Fault::FloodPublicationReply).await?;
     assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
@@ -9232,7 +9258,7 @@ async fn flood_verification_reply_preserves_receipt_without_read_retry(_app: App
 async fn authentication_part_failure_preserves_acks_and_blocks_other_requests(
     _app: Application,
 ) -> laravel::Result<()> {
-    use app::support::telegram::rpc::AuthenticationRequired;
+    use app::domains::telegram::rpc::AuthenticationRequired;
     let (_root, spool, b) = fixture(3 * PART, 1).await?;
     let sim = Simulator::start(b, Duration::ZERO, Fault::AuthenticationPart).await?;
     let first = pipeline::tick(&spool, &sim, b.user_id, b.transfer, "auth-first", nz(1)).await?;
@@ -9296,7 +9322,7 @@ async fn authentication_part_failure_preserves_acks_and_blocks_other_requests(
 async fn authentication_publication_failure_keeps_unknown_intent_without_replay(
     _app: Application,
 ) -> laravel::Result<()> {
-    use app::support::telegram::rpc::AuthenticationRequired;
+    use app::domains::telegram::rpc::AuthenticationRequired;
     let (_root, spool, b) = fixture(PART + 17, 2).await?;
     let sim = Simulator::start(b, Duration::ZERO, Fault::AuthenticationPublication).await?;
     assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
@@ -9333,7 +9359,7 @@ async fn authentication_publication_failure_keeps_unknown_intent_without_replay(
 async fn authentication_verification_failure_keeps_receipt_without_read_retry(
     _app: Application,
 ) -> laravel::Result<()> {
-    use app::support::telegram::rpc::AuthenticationRequired;
+    use app::domains::telegram::rpc::AuthenticationRequired;
     let (_root, spool, b) = fixture(PART + 17, 2).await?;
     let sim = Simulator::start(b, Duration::ZERO, Fault::AuthenticationVerification).await?;
     assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
@@ -9374,7 +9400,7 @@ impl publication::PublicationTransport for AuthenticationRead<'_> {
     }
     async fn read_chunk(&self, id: &i32, offset: i64) -> laravel::Result<Vec<u8>> {
         if offset == PART as i64 {
-            return Err(app::support::telegram::rpc::AuthenticationRequired.into());
+            return Err(app::domains::telegram::rpc::AuthenticationRequired.into());
         }
         if offset == 2 * PART as i64 {
             return Err(publication::RemoteReadError::RateLimited(180).into());
@@ -9385,11 +9411,11 @@ impl publication::PublicationTransport for AuthenticationRead<'_> {
 
 #[laravel::test]
 async fn authentication_cache_failure_pauses_without_spending_retry_budget(_app: Application) -> laravel::Result<()> {
-    use app::support::telegram::{
+    use app::domains::telegram::{
         remote_audit::{Outcome, audit},
         rpc::AuthenticationRequired,
     };
-    use app::support::transfers::durable::spool::CacheTick;
+    use app::domains::transfers::durable::spool::CacheTick;
     let (_root, spool, b) = fixture(2 * PART + 17, 2).await?;
     let sim = Simulator::start(b, Duration::ZERO, Fault::None).await?;
     assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
@@ -9457,7 +9483,7 @@ async fn authentication_cache_failure_pauses_without_spending_retry_budget(_app:
 async fn invalid_session_part_failure_preserves_acks_and_blocks_other_requests(
     _app: Application,
 ) -> laravel::Result<()> {
-    use app::support::telegram::rpc::InvalidSession;
+    use app::domains::telegram::rpc::InvalidSession;
     let (_root, spool, b) = fixture(3 * PART, 1).await?;
     let sim = Simulator::start(b, Duration::ZERO, Fault::InvalidSessionPart).await?;
     let lease = registry::acquire(b.user_id, b.session_id).await?;
@@ -9538,7 +9564,7 @@ async fn invalid_session_part_failure_preserves_acks_and_blocks_other_requests(
 async fn invalid_session_publication_failure_keeps_unknown_intent_without_replay(
     _app: Application,
 ) -> laravel::Result<()> {
-    use app::support::telegram::rpc::InvalidSession;
+    use app::domains::telegram::rpc::InvalidSession;
     let (_root, spool, b) = fixture(PART + 17, 2).await?;
     let sim = Simulator::start(b, Duration::ZERO, Fault::InvalidSessionPublication).await?;
     assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
@@ -9579,7 +9605,7 @@ async fn invalid_session_publication_failure_keeps_unknown_intent_without_replay
 async fn invalid_session_verification_failure_keeps_receipt_without_read_retry(
     _app: Application,
 ) -> laravel::Result<()> {
-    use app::support::telegram::rpc::InvalidSession;
+    use app::domains::telegram::rpc::InvalidSession;
     let (_root, spool, b) = fixture(PART + 17, 2).await?;
     let sim = Simulator::start(b, Duration::ZERO, Fault::InvalidSessionVerification).await?;
     assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
@@ -9624,7 +9650,7 @@ impl publication::PublicationTransport for InvalidSessionRead<'_> {
     }
     async fn read_chunk(&self, id: &i32, offset: i64) -> laravel::Result<Vec<u8>> {
         if offset == PART as i64 {
-            return Err(app::support::telegram::rpc::InvalidSession.into());
+            return Err(app::domains::telegram::rpc::InvalidSession.into());
         }
         if offset == 2 * PART as i64 {
             return Err(publication::RemoteReadError::RateLimited(180).into());
@@ -9635,11 +9661,11 @@ impl publication::PublicationTransport for InvalidSessionRead<'_> {
 
 #[laravel::test]
 async fn invalid_session_cache_failure_pauses_without_spending_retry_budget(_app: Application) -> laravel::Result<()> {
-    use app::support::telegram::{
+    use app::domains::telegram::{
         remote_audit::{Outcome, audit},
         rpc::InvalidSession,
     };
-    use app::support::transfers::durable::spool::CacheTick;
+    use app::domains::transfers::durable::spool::CacheTick;
     let (_root, spool, b) = fixture(2 * PART + 17, 2).await?;
     let sim = Simulator::start(b, Duration::ZERO, Fault::None).await?;
     assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
@@ -9725,7 +9751,7 @@ async fn file_reference_expiry_verification_refreshes_only_failed_offset(_app: A
 async fn file_reference_expiry_cache_keeps_prefix_and_successful_parallel_reply(
     _app: Application,
 ) -> laravel::Result<()> {
-    use app::support::transfers::durable::spool::CacheTick;
+    use app::domains::transfers::durable::spool::CacheTick;
     use simulator::ReferenceFault;
     let (_root, spool, b) = fixture(2 * PART + 17, 3).await?;
     let sim = Simulator::start(b, Duration::ZERO, Fault::None).await?;
@@ -9763,7 +9789,7 @@ async fn file_reference_expiry_cache_keeps_prefix_and_successful_parallel_reply(
 
 #[laravel::test]
 async fn file_reference_expiry_cache_exhaustion_stops_without_losing_prefix(_app: Application) -> laravel::Result<()> {
-    use app::support::transfers::durable::spool::CacheTick;
+    use app::domains::transfers::durable::spool::CacheTick;
     use simulator::ReferenceFault;
     let (_root, spool, b) = fixture(2 * PART + 17, 3).await?;
     let sim = Simulator::start(b, Duration::ZERO, Fault::None).await?;
@@ -9810,7 +9836,7 @@ async fn file_reference_expiry_cache_exhaustion_stops_without_losing_prefix(_app
 async fn file_reference_refresh_rejects_replaced_document_and_invalid_identifier(
     _app: Application,
 ) -> laravel::Result<()> {
-    use app::support::telegram::remote_audit::{self, Outcome};
+    use app::domains::telegram::remote_audit::{self, Outcome};
     use simulator::ReferenceFault;
     let (root, spool, b) = fixture(PART + 17, 2).await?;
     let sim = Simulator::start(b, Duration::ZERO, Fault::None).await?;
@@ -9834,7 +9860,7 @@ async fn file_reference_refresh_rejects_replaced_document_and_invalid_identifier
     std::fs::remove_file(&path)?;
     let reads = sim.read_offsets().len();
     let err = spool
-        .recover_missing_source(&sim, b, app::support::transfers::durable::spool::RecoveryTarget::Spool)
+        .recover_missing_source(&sim, b, app::domains::transfers::durable::spool::RecoveryTarget::Spool)
         .await
         .unwrap_err();
     assert!(matches!(
@@ -9853,8 +9879,8 @@ async fn file_reference_refresh_rejects_replaced_document_and_invalid_identifier
 
 #[laravel::test]
 async fn file_reference_refresh_audit_and_source_recovery_keep_hash_cursor(_app: Application) -> laravel::Result<()> {
-    use app::support::telegram::remote_audit::{self, Outcome};
-    use app::support::transfers::durable::spool::RecoveryTarget;
+    use app::domains::telegram::remote_audit::{self, Outcome};
+    use app::domains::transfers::durable::spool::RecoveryTarget;
     use simulator::ReferenceFault;
     let (root, spool, b) = fixture(PART + 17, 2).await?;
     let sim = Simulator::start(b, Duration::ZERO, Fault::None).await?;
@@ -9896,7 +9922,7 @@ async fn file_reference_refresh_audit_and_source_recovery_keep_hash_cursor(_app:
 async fn file_reference_refresh_flood_wait_stops_new_reads_and_preserves_cache_cursor(
     _app: Application,
 ) -> laravel::Result<()> {
-    use app::support::transfers::durable::spool::CacheTick;
+    use app::domains::transfers::durable::spool::CacheTick;
     use simulator::ReferenceFault;
     let (_root, spool, b) = fixture(PART + 17, 2).await?;
     let sim = Simulator::start(b, Duration::ZERO, Fault::None).await?;
@@ -9935,7 +9961,7 @@ async fn file_reference_refresh_flood_wait_stops_new_reads_and_preserves_cache_c
 
 #[laravel::test]
 async fn dc_migration_part_failure_preserves_binding_and_acknowledgements(_app: Application) -> laravel::Result<()> {
-    use app::support::telegram::rpc::DcMigrationRequired;
+    use app::domains::telegram::rpc::DcMigrationRequired;
     let (_root, spool, b) = fixture(3 * PART, 1).await?;
     let sim = Simulator::start(b, Duration::ZERO, Fault::DcMigrationPart).await?;
     let lease = registry::acquire(b.user_id, b.session_id).await?;
@@ -10019,7 +10045,7 @@ async fn dc_migration_part_failure_preserves_binding_and_acknowledgements(_app: 
 
 #[laravel::test]
 async fn dc_migration_publication_preserves_unknown_intent(_app: Application) -> laravel::Result<()> {
-    use app::support::telegram::rpc::DcMigrationRequired;
+    use app::domains::telegram::rpc::DcMigrationRequired;
     let (_root, spool, b) = fixture(PART + 17, 2).await?;
     let sim = Simulator::start(b, Duration::ZERO, Fault::DcMigrationPublication).await?;
     assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
@@ -10058,7 +10084,7 @@ async fn dc_migration_publication_preserves_unknown_intent(_app: Application) ->
 
 #[laravel::test]
 async fn dc_migration_verification_keeps_receipt_without_read_retry(_app: Application) -> laravel::Result<()> {
-    use app::support::telegram::rpc::DcMigrationRequired;
+    use app::domains::telegram::rpc::DcMigrationRequired;
     let (_root, spool, b) = fixture(PART + 17, 2).await?;
     let sim = Simulator::start(b, Duration::ZERO, Fault::DcMigrationVerification).await?;
     assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
@@ -10103,7 +10129,7 @@ impl publication::PublicationTransport for DcMigrationRead<'_> {
     }
     async fn read_chunk(&self, id: &i32, offset: i64) -> laravel::Result<Vec<u8>> {
         if offset == PART as i64 {
-            return Err(app::support::telegram::rpc::DcMigrationRequired { target: Some(4) }.into());
+            return Err(app::domains::telegram::rpc::DcMigrationRequired { target: Some(4) }.into());
         }
         if offset == 2 * PART as i64 {
             return Err(publication::RemoteReadError::RateLimited(180).into());
@@ -10114,11 +10140,11 @@ impl publication::PublicationTransport for DcMigrationRead<'_> {
 
 #[laravel::test]
 async fn dc_migration_cache_preserves_prefix_and_flood_wait(_app: Application) -> laravel::Result<()> {
-    use app::support::telegram::{
+    use app::domains::telegram::{
         remote_audit::{Outcome, audit},
         rpc::DcMigrationRequired,
     };
-    use app::support::transfers::durable::spool::CacheTick;
+    use app::domains::transfers::durable::spool::CacheTick;
     let (_root, spool, b) = fixture(2 * PART + 17, 2).await?;
     let sim = Simulator::start(b, Duration::ZERO, Fault::None).await?;
     assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
@@ -10326,7 +10352,7 @@ async fn multipart_expiry_mixed_lost_ack_retains_old_generation_for_review(_app:
 
 #[laravel::test]
 async fn multipart_expiry_unrelated_pending_claim_blocks_generation_rotation(_app: Application) -> laravel::Result<()> {
-    use app::support::transfers::PartIndex;
+    use app::domains::transfers::PartIndex;
     let (_root, spool, b) = fixture(4 * PART, 4).await?;
     let id = b.transfer.get();
     let sim = Simulator::start(b, Duration::ZERO, Fault::MissingUploadPart).await?;
@@ -10429,7 +10455,7 @@ async fn multipart_expiry_incomplete_ingress_does_not_replace_generation(_app: A
 
 #[laravel::test]
 async fn disk_missing_spool_pauses_worker_without_new_claim_or_dispatch(_app: Application) -> laravel::Result<()> {
-    use app::support::transfers::durable::spool::SpoolError;
+    use app::domains::transfers::durable::spool::SpoolError;
     let (root, spool, b) = fixture(3 * PART, 2).await?;
     let sim = Simulator::start(b, Duration::ZERO, Fault::None).await?;
     let first = pipeline::tick(&spool, &sim, b.user_id, b.transfer, "disk-first", nz(1)).await?;
@@ -10472,7 +10498,7 @@ async fn disk_missing_spool_pauses_worker_without_new_claim_or_dispatch(_app: Ap
 
 #[laravel::test]
 async fn disk_missing_prepublication_source_blocks_publish_and_retains_acks(_app: Application) -> laravel::Result<()> {
-    use app::support::transfers::durable::spool::SpoolError;
+    use app::domains::transfers::durable::spool::SpoolError;
     let (root, spool, b) = fixture(PART + 17, 2).await?;
     let sim = Simulator::start(b, Duration::ZERO, Fault::None).await?;
     assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
@@ -10519,7 +10545,7 @@ async fn disk_missing_prepublication_source_blocks_publish_and_retains_acks(_app
 
 #[laravel::test]
 async fn disk_cache_capacity_failure_pauses_and_resumes_verified_prefix(_app: Application) -> laravel::Result<()> {
-    use app::support::transfers::durable::spool::{CacheAction, CacheTick, SpoolError};
+    use app::domains::transfers::durable::spool::{CacheAction, CacheTick, SpoolError};
     let (root, spool, b) = fixture(2 * PART + 17, 2).await?;
     let sim = Simulator::start(b, Duration::ZERO, Fault::None).await?;
     assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
@@ -10616,7 +10642,7 @@ async fn database_failure_ack_checkpoint_retry_does_not_repeat_rpc(_app: Applica
 async fn database_failure_ack_rollback_drains_batch_and_quarantines_missing_checkpoint(
     _app: Application,
 ) -> laravel::Result<()> {
-    use app::support::transfers::durable::recovery::RecoveryOutcome;
+    use app::domains::transfers::durable::recovery::RecoveryOutcome;
     let (_root, spool, b) = fixture(3 * PART, 3).await?;
     let sim = Simulator::start(b, Duration::ZERO, Fault::None).await?;
     pipeline::tick(&spool, &sim, b.user_id, b.transfer, "db-first", nz(1)).await?;
@@ -10667,7 +10693,7 @@ async fn database_failure_ack_rollback_drains_batch_and_quarantines_missing_chec
 
 #[laravel::test]
 async fn database_failure_before_dispatch_rolls_back_batch_without_rpc(_app: Application) -> laravel::Result<()> {
-    use app::support::transfers::durable::recovery::RecoveryOutcome;
+    use app::domains::transfers::durable::recovery::RecoveryOutcome;
     use std::sync::atomic::Ordering;
     let (_root, spool, b) = fixture(2 * PART, 2).await?;
     let sim = Simulator::start(b, Duration::ZERO, Fault::None).await?;
@@ -10759,7 +10785,7 @@ async fn database_failure_single_receipt_write_is_recovered_without_second_publi
 async fn database_failure_cache_cursor_keeps_synced_tail_without_network_retry_budget(
     _app: Application,
 ) -> laravel::Result<()> {
-    use app::support::transfers::durable::spool::CacheTick;
+    use app::domains::transfers::durable::spool::CacheTick;
     use std::sync::atomic::Ordering;
     let (root, spool, b) = fixture(2 * PART + 17, 2).await?;
     let sim = Simulator::start(b, Duration::ZERO, Fault::None).await?;
@@ -10834,7 +10860,7 @@ async fn playback_feedback_default_off_does_not_advertise_or_accept(app: Applica
 #[laravel::test(app = redis_app::playback_app)]
 #[ignore = "requires installed redis-server/Valkey; private Unix socket only"]
 async fn playback_feedback_non_audio_is_rejected_and_reports_are_rate_limited(app: Application) -> laravel::Result<()> {
-    use app::support::transfers::playback::{self, Pressure};
+    use app::domains::transfers::playback::{self, Pressure};
     use laravel::http::Method;
     use serde_json::json;
     let (user, id) = preview_fixture(&app, b"\x89PNG\r\n\x1a\n\x00fixture").await?;
@@ -10860,8 +10886,8 @@ async fn playback_feedback_non_audio_is_rejected_and_reports_are_rate_limited(ap
 async fn playback_feedback_authorized_redis_pressure_caps_actual_adaptive_batches_and_expires(
     app: Application,
 ) -> laravel::Result<()> {
-    use app::support::catalog::{self, Edit};
-    use app::support::transfers::{
+    use app::domains::catalog::{self, Edit};
+    use app::domains::transfers::{
         durable::pipeline::adaptive::{AdaptiveWindow, read_inputs},
         playback::{self, Pressure},
     };
@@ -10983,8 +11009,8 @@ async fn playback_feedback_authorized_redis_pressure_caps_actual_adaptive_batche
 async fn redis_failure_during_transfer_preserves_acks_session_flood_and_publication(
     _app: Application,
 ) -> laravel::Result<()> {
-    use app::support::telegram::flood;
-    use app::support::transfers::durable::spool::CacheTick;
+    use app::domains::telegram::flood;
+    use app::domains::transfers::durable::spool::CacheTick;
     use laravel::{cache, time::ToSpan};
     let (_root, spool, b) = fixture(3 * PART + 17, 2).await?;
     let sim = Simulator::start(b, Duration::ZERO, Fault::None).await?;
@@ -11077,8 +11103,8 @@ async fn redis_failure_during_transfer_preserves_acks_session_flood_and_publicat
 async fn redis_restart_during_flood_wait_and_admitted_retry_preserves_exact_ledger(
     app: Application,
 ) -> laravel::Result<()> {
-    use app::support::transfers::durable::pipeline::adaptive::{AdaptiveWindow, read_inputs};
-    use app::support::transfers::playback::{self, Pressure};
+    use app::domains::transfers::durable::pipeline::adaptive::{AdaptiveWindow, read_inputs};
+    use app::domains::transfers::playback::{self, Pressure};
     use laravel::{cache, time::ToSpan};
     use sha2::{Digest, Sha256};
     let (_root, spool, b) = fixture(4 * PART, 4).await?;
@@ -11239,13 +11265,13 @@ impl publication::PublicationTransport for BudgetTemporaryRead<'_> {
         publication::PublicationTransport::inspect(self.inner, id).await
     }
     async fn read_chunk(&self, _: &i32, _: i64) -> laravel::Result<Vec<u8>> {
-        Err(app::support::telegram::rpc::TemporaryRpcFailure.into())
+        Err(app::domains::telegram::rpc::TemporaryRpcFailure.into())
     }
 }
 
 #[laravel::test]
 async fn retry_budget_cache_survives_successful_progress_and_pause_resume(_app: Application) -> laravel::Result<()> {
-    use app::support::transfers::durable::spool::{CacheAction, CacheTick};
+    use app::domains::transfers::durable::spool::{CacheAction, CacheTick};
     let (_root, spool, b) = fixture(5 * PART + 17, 4).await?;
     let sim = Simulator::start(b, Duration::ZERO, Fault::None).await?;
     assert_eq!(forward(&spool, &sim, b, 4).await?, TickOutcome::ReadyToPublish);
@@ -11322,7 +11348,7 @@ async fn retry_budget_cache_survives_successful_progress_and_pause_resume(_app: 
 async fn retry_budget_cache_reference_failure_does_not_consume_transient_budget(
     _app: Application,
 ) -> laravel::Result<()> {
-    use app::support::transfers::durable::spool::CacheTick;
+    use app::domains::transfers::durable::spool::CacheTick;
     use simulator::ReferenceFault;
     let (_root, spool, b) = fixture(2 * PART + 17, 2).await?;
     let sim = Simulator::start(b, Duration::ZERO, Fault::None).await?;
@@ -11366,8 +11392,11 @@ async fn retry_budget_cache_reference_failure_does_not_consume_transient_budget(
 async fn flood_scheduler_cache_retry_is_local_but_provider_wait_blocks_all_session_lanes(
     _app: Application,
 ) -> laravel::Result<()> {
-    use app::support::telegram::{orchestration, proxy::ProxyRoute, proxy_registry};
-    use app::support::transfers::{durable::spool::CacheTick, qos::DispatchOrder};
+    use app::domains::transfers::{durable::spool::CacheTick, qos::DispatchOrder};
+    use app::domains::{
+        networking::{proxy::ProxyRoute, proxy_registry},
+        telegram::orchestration,
+    };
 
     async fn queued(spool: &Spool, user: i64, session: i64) -> laravel::Result<provider::UploadBinding> {
         let size = PART + 17;
@@ -11491,7 +11520,7 @@ async fn flood_scheduler_cache_retry_is_local_but_provider_wait_blocks_all_sessi
     db::query!("UPDATE download_cache SET retry_at=clock_timestamp()-interval '1 second' WHERE object_id={id}")
         .update()
         .await?;
-    app::support::telegram::flood::record(owner, session, 1).await?;
+    app::domains::telegram::flood::record(owner, session, 1).await?;
     assert_eq!(
         db::query!("SELECT flood_until::text FROM telegram_sessions WHERE id={session}")
             .scalar::<String>()
@@ -11516,7 +11545,7 @@ async fn flood_scheduler_cache_retry_is_local_but_provider_wait_blocks_all_sessi
 
 #[laravel::test]
 async fn retry_countdown_status_reports_owner_scoped_object_and_session_waits(app: Application) -> laravel::Result<()> {
-    use app::support::transfers::durable::spool::CacheTick;
+    use app::domains::transfers::durable::spool::CacheTick;
     let (_root, spool, b) = fixture(2 * PART + 17, 2).await?;
     let sim = Simulator::start(b, Duration::ZERO, Fault::None).await?;
     assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
@@ -11550,7 +11579,7 @@ async fn retry_countdown_status_reports_owner_scoped_object_and_session_waits(ap
     let id = transfer.get();
     db::query!("UPDATE upload_transfers SET state='retry_waiting',retry_class='temporary_provider',retry_at=clock_timestamp()+interval '10.5 seconds' WHERE id={id}").update().await?;
     db::query!("UPDATE download_cache SET state='retry_waiting',retry_at=clock_timestamp()+interval '40.5 seconds' WHERE object_id={object}").update().await?;
-    app::support::telegram::flood::record(owner, session, 180).await?;
+    app::domains::telegram::flood::record(owner, session, 180).await?;
     let response = app.get("/transfers/status").acting_as(&user).await;
     response.assert_ok();
     assert_eq!(response.header("cache-control"), Some("private, no-store"));
@@ -11617,7 +11646,10 @@ async fn manual_retry_safe_exhaustion_preserves_ledger_and_rejects_stale_request
 ) -> laravel::Result<()> {
     use app::{
         config::SpoolStorage,
-        support::telegram::{flood, proxy::ProxyRoute, proxy_registry},
+        domains::{
+            networking::{proxy::ProxyRoute, proxy_registry},
+            telegram::flood,
+        },
     };
     use std::io::{Seek, SeekFrom, Write};
     let user = User::factory().create().await?;
@@ -11685,12 +11717,12 @@ async fn manual_retry_safe_exhaustion_preserves_ledger_and_rejects_stale_request
     app.post(&path).acting_as(&other).json(&body).await.assert_not_found();
     app.post(&path)
         .acting_as(&user)
-        .json(&serde_json::json!({"fence":"01"}))
+        .json(serde_json::json!({"fence":"01"}))
         .await
         .assert_status(422);
     app.post(&path)
         .acting_as(&user)
-        .json(&serde_json::json!({"fence":(fence-1).to_string()}))
+        .json(serde_json::json!({"fence":(fence-1).to_string()}))
         .await
         .assert_status(409);
     flood::record(owner, session, 180).await?;
@@ -11702,7 +11734,7 @@ async fn manual_retry_safe_exhaustion_preserves_ledger_and_rejects_stale_request
     let session_lease = registry::acquire(owner, session).await?;
     app.post(&path).acting_as(&user).json(&body).await.assert_status(409);
     registry::release(&session_lease).await?;
-    app::support::telegram::rpc::record_authentication(owner, session).await?;
+    app::domains::telegram::rpc::record_authentication(owner, session).await?;
     app.post(&path).acting_as(&user).json(&body).await.assert_status(409);
     db::query!("UPDATE telegram_sessions SET authentication_required_at=NULL WHERE id={session}")
         .update()
@@ -11782,7 +11814,7 @@ async fn manual_retry_refuses_uncertain_claim_even_with_exhausted_budget(_app: A
 
 #[laravel::test]
 async fn manual_retry_cache_resume_cannot_clear_session_flood_or_budget(_app: Application) -> laravel::Result<()> {
-    use app::support::transfers::durable::spool::{CacheAction, CacheTick};
+    use app::domains::transfers::durable::spool::{CacheAction, CacheTick};
     let (_root, spool, b) = fixture(2 * PART + 17, 2).await?;
     let sim = Simulator::start(b, Duration::ZERO, Fault::None).await?;
     assert_eq!(forward(&spool, &sim, b, 2).await?, TickOutcome::ReadyToPublish);
@@ -11794,7 +11826,7 @@ async fn manual_retry_cache_resume_cannot_clear_session_flood_or_budget(_app: Ap
     spool.request_cache(b.user_id, id).await?;
     assert_eq!(spool.fill_cache(&sim, b).await?, CacheTick::Progress);
     spool.control_cache(b.user_id, id, CacheAction::Pause).await?;
-    app::support::telegram::flood::record(b.user_id, b.session_id, 180).await?;
+    app::domains::telegram::flood::record(b.user_id, b.session_id, 180).await?;
     assert!(spool.control_cache(b.user_id, id, CacheAction::Resume).await.is_err());
     assert_eq!(spool.cache_status(b.user_id, id).await?.state, "paused");
     let session = b.session_id;
@@ -11822,7 +11854,7 @@ async fn manual_retry_cache_resume_cannot_clear_session_flood_or_budget(_app: Ap
 async fn durable_recovery_offline_maintenance_preserves_flood_budget_owner_and_unknown_claim(
     _app: Application,
 ) -> laravel::Result<()> {
-    use app::support::transfers::PartIndex;
+    use app::domains::transfers::PartIndex;
     use durable::recovery::RecoveryOutcome;
     let (_root, spool, b) = fixture(3 * PART, 1).await?;
     let sim = Simulator::start(b, Duration::ZERO, Fault::None).await?;
@@ -11844,7 +11876,7 @@ async fn durable_recovery_offline_maintenance_preserves_flood_budget_owner_and_u
     db::query!("UPDATE upload_transfers SET retry_count=5,retry_class='network' WHERE id={id}")
         .update()
         .await?;
-    app::support::telegram::flood::record(b.user_id, sid, 180).await?;
+    app::domains::telegram::flood::record(b.user_id, sid, 180).await?;
     let deadline = db::query!("SELECT flood_until::text FROM telegram_sessions WHERE id={sid}")
         .scalar::<String>()
         .await?;
@@ -11890,7 +11922,7 @@ async fn durable_recovery_offline_maintenance_keeps_unknown_publication_for_revi
     let before = durable::read_finalization(b.user_id, b.transfer).await?;
     expire_worker(b).await?;
     let sid = b.session_id;
-    app::support::telegram::rpc::record_authentication(b.user_id, sid).await?;
+    app::domains::telegram::rpc::record_authentication(b.user_id, sid).await?;
     assert_eq!(
         spool.recover_expired_transfers().await?,
         vec![(b.transfer, RecoveryOutcome::PublicationReview)]
@@ -12083,7 +12115,7 @@ fn local_publication_receipt_worker_crash_never_republishes() {
             assert_eq!(spool.audit_budget(owner).await?.owner_reserved_bytes,"0");
             assert_eq!(spool.retire_spools().await?.cleaned,0);
             spool.request_cache(owner,id).await?;
-            use app::support::transfers::durable::spool::CacheTick;
+            use app::domains::transfers::durable::spool::CacheTick;
             assert_eq!(spool.fill_cache_parallel(&sim,b,3).await?,CacheTick::Ready);
             assert_eq!(std::fs::read(dir.path().join(format!("{source_key}.cache")))?,payload(0,total));
             assert_eq!(spool.audit_budget(owner).await?.owner_reserved_bytes,total.to_string());
@@ -12131,7 +12163,7 @@ async fn durable_recovery_maintenance_processes_bounded_batches_without_telegram
     let live = *ids.last().unwrap();
     db::query!("UPDATE upload_transfers SET lease_expires_at=clock_timestamp()-interval '1 second',ingress_lease_expires_at=clock_timestamp()-interval '1 second' WHERE user_id={owner} AND id<>{live}").update().await?;
     let held = registry::acquire(owner, session).await?;
-    app::support::telegram::rpc::record_authentication(owner, session).await?;
+    app::domains::telegram::rpc::record_authentication(owner, session).await?;
     app.job(TransferMaintenance {}).await.assert_succeeded();
     assert_eq!(
         db::query!("SELECT count(*) FROM upload_transfers WHERE user_id={owner} AND lease_owner IS NOT NULL")
@@ -12177,8 +12209,11 @@ async fn durable_recovery_maintenance_processes_bounded_batches_without_telegram
 #[test]
 #[ignore = "requires disposable PostgreSQL cluster; use scripts/qa-crash-local.sh --overlap"]
 fn local_http_socket_ingress_overlaps_forwarding_and_enforces_backlog_from_binding() {
-    use app::support::telegram::{orchestration, proxy::ProxyRoute, proxy_registry};
-    use app::support::transfers::durable::spool::MAX_FORWARD_BACKLOG;
+    use app::domains::transfers::durable::spool::MAX_FORWARD_BACKLOG;
+    use app::domains::{
+        networking::{proxy::ProxyRoute, proxy_registry},
+        telegram::orchestration,
+    };
     use sha2::{Digest, Sha256};
     let root = crash_cluster_root();
     let rt = tokio::runtime::Builder::new_current_thread()
@@ -12425,7 +12460,7 @@ fn local_protected_http_restart_resumes_only_identical_ciphertext() {
 
 #[laravel::test]
 async fn global_trash_verified_files_mixed_restore_and_purge_are_owner_scoped(app: Application) -> laravel::Result<()> {
-    use app::support::catalog::{self, Edit};
+    use app::domains::catalog::{self, Edit};
     use serde_json::json;
     let (_root, spool, b) = fixture(PART + 17, 2).await?;
     let sim = Simulator::start(b, Duration::from_millis(5), Fault::None).await?;
@@ -12525,7 +12560,10 @@ async fn global_trash_verified_files_mixed_restore_and_purge_are_owner_scoped(ap
 /// content digest must not confer catalog, storage or destination authority.
 #[laravel::test(app = isolated_tus_app)]
 async fn sharing_boundary_never_combines_foreign_sources_or_destinations(app: Application) -> laravel::Result<()> {
-    use app::support::catalog::{self, Edit, copy_workflow, migration};
+    use app::domains::{
+        catalog::{self, Edit, copy_workflow},
+        storage::migration,
+    };
     use serde_json::json;
     let spool = app.config().section::<app::config::SpoolStorage>().open()?;
     let alice = User::factory().create().await?;
@@ -12834,8 +12872,11 @@ async fn sharing_boundary_never_combines_foreign_sources_or_destinations(app: Ap
 async fn storage_quota_tracks_unique_objects_versions_and_verified_reclamation(
     app: Application,
 ) -> laravel::Result<()> {
-    use app::support::catalog::{self, BulkItem, Edit, ItemKind, quota, versions};
-    use app::support::telegram::deletion::{self, Mode};
+    use app::domains::telegram::deletion::{self, Mode};
+    use app::domains::{
+        catalog::{self, BulkItem, Edit, ItemKind, versions},
+        storage::quota,
+    };
     let (root, spool, a) = fixture(64, 1).await?;
     let owner = a.user_id;
     let user = User::find_or_fail(u64::try_from(owner)?).await?;
@@ -12920,7 +12961,7 @@ async fn storage_quota_tracks_unique_objects_versions_and_verified_reclamation(
     spool.request_cache(owner, oa).await?;
     assert_eq!(
         spool.fill_cache_parallel(&sim, a, 1).await?,
-        app::support::transfers::durable::spool::CacheTick::Ready
+        app::domains::transfers::durable::spool::CacheTick::Ready
     );
     assert_eq!(spool.audit_budget(owner).await?.owner_reserved_bytes, "128");
     assert_eq!(quota::usage(&user).await?.charged_bytes, "128");
@@ -12932,16 +12973,16 @@ async fn storage_quota_tracks_unique_objects_versions_and_verified_reclamation(
     assert_eq!(usage.logical_file_bytes, "0");
     assert_eq!(usage.remaining_bytes, "0");
     deletion::settle(&spool, &sim, a, Mode::Dispatch).await?;
-    assert_eq!(deletion::record_reclaimed().await?, 0);
+    assert_eq!(app::domains::storage::actions::deletion::record_reclaimed().await?, 0);
     assert_eq!(quota::usage(&user).await?.charged_bytes, "128");
     assert_eq!(spool.reconcile_download_cache_removals().await?, 1);
-    assert_eq!(deletion::record_reclaimed().await?, 1);
+    assert_eq!(app::domains::storage::actions::deletion::record_reclaimed().await?, 1);
     assert_eq!(quota::usage(&user).await?.charged_bytes, "64");
     deletion::settle(&spool, &sim_b, b, Mode::Dispatch).await?;
     assert_eq!(quota::usage(&user).await?.charged_bytes, "64");
     assert_eq!(spool.retire_spools().await?.cleaned, 1);
-    assert_eq!(deletion::record_reclaimed().await?, 1);
-    assert_eq!(deletion::record_reclaimed().await?, 0);
+    assert_eq!(app::domains::storage::actions::deletion::record_reclaimed().await?, 1);
+    assert_eq!(app::domains::storage::actions::deletion::record_reclaimed().await?, 0);
     app.get("/files/quota")
         .acting_as(&user)
         .await
@@ -12964,7 +13005,7 @@ async fn storage_quota_tracks_unique_objects_versions_and_verified_reclamation(
 #[test]
 #[ignore = "requires disposable private PostgreSQL cluster; scripts/qa-crash-local.sh --storage-quota"]
 fn local_storage_quota_concurrent_binding_admission() {
-    use app::support::catalog::quota::{self, QuotaExceeded};
+    use app::domains::storage::quota::{self, QuotaExceeded};
     let root = crash_cluster_root();
     tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
         let app=crash_app(&root);

@@ -1,6 +1,6 @@
 use app::{
+    domains::telegram::registry::{self, ConnectionKind},
     models::{User, UserPolicy},
-    support::telegram::registry::{self, ConnectionKind},
 };
 use laravel::auth::{ResetPasswordEmail, VerificationEmail};
 use laravel::{db, mail, testing::prelude::*};
@@ -579,6 +579,11 @@ async fn account_settings_lists_only_owned_telegram_connections_without_secrets(
         .update()
         .await?;
 
+    let authorized_text = authorized.to_string();
+    let account_id_text = account_id.to_string();
+    let pending_text = pending.to_string();
+    let foreign_account_id_text = foreign_account_id.to_string();
+
     app.get("/account")
         .acting_as(&user)
         .await
@@ -588,26 +593,26 @@ async fn account_settings_lists_only_owned_telegram_connections_without_secrets(
         .satisfies("telegram_connections", |connections: Vec<Value>| {
             connections.len() == 2
                 && connections.iter().any(|connection| {
-                    connection["id"] == authorized.to_string()
+                    connection["id"] == authorized_text.as_str()
                         && connection["kind"] == "bot"
                         && connection["state"] == "authorized"
-                        && connection["account_id"] == account_id.to_string()
+                        && connection["account_id"] == account_id_text.as_str()
                         && connection["home_dc"] == 4
                         && connection["in_use"] == false
                 })
                 && connections
                     .iter()
-                    .any(|connection| connection["id"] == pending.to_string() && connection["state"] == "pending")
+                    .any(|connection| connection["id"] == pending_text.as_str() && connection["state"] == "pending")
                 && connections.iter().all(|connection| {
                     connection.get("encrypted_snapshot").is_none()
                         && connection.get("owner_token").is_none()
-                        && connection["account_id"] != foreign_account_id.to_string()
+                        && connection["account_id"] != foreign_account_id_text.as_str()
                 })
         });
     // A quarantined sender is still owned until joined shutdown; show the
     // invalid-session status without exposing the retained ciphertext.
     let lease = registry::acquire(owner, authorized).await?;
-    app::support::telegram::rpc::record_invalid_session(owner, authorized).await?;
+    app::domains::telegram::rpc::record_invalid_session(owner, authorized).await?;
     app.get("/account")
         .acting_as(&user)
         .await
@@ -617,7 +622,7 @@ async fn account_settings_lists_only_owned_telegram_connections_without_secrets(
         .satisfies("telegram_connections", |connections: Vec<Value>| {
             connections.len() == 2
                 && connections.iter().any(|c| {
-                    c["id"] == authorized.to_string()
+                    c["id"] == authorized_text.as_str()
                         && c["state"] == "invalid_session"
                         && c["in_use"] == true
                         && c.get("encrypted_snapshot").is_none()
@@ -634,7 +639,7 @@ async fn account_settings_lists_only_owned_telegram_connections_without_secrets(
         .satisfies("telegram_connections", |connections: Vec<Value>| {
             connections.len() == 2
                 && connections.iter().any(|c| {
-                    c["id"] == authorized.to_string()
+                    c["id"] == authorized_text.as_str()
                         && c["state"] == "invalidated"
                         && c["in_use"] == false
                         && c["home_dc"].is_null()

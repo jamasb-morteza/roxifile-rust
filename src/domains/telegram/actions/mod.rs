@@ -3,5 +3,7 @@ pub mod deletion;
 pub mod orchestration;
 pub mod provider;
 pub mod publication;
+#[cfg(feature = "grammers-client")]
+pub(crate) mod qa;
 pub mod registry;
 pub mod remote_audit;

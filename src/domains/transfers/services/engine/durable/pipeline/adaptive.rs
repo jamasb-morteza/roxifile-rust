@@ -290,7 +290,7 @@ fn available_memory() -> Option<u64> {
 }
 
 pub async fn read_inputs(
-    binding: crate::support::telegram::provider::UploadBinding,
+    binding: crate::domains::telegram::provider::UploadBinding,
     assigned_proxy: bool,
 ) -> laravel::Result<AdaptiveInputs> {
     use laravel::db;

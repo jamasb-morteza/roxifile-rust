@@ -61,11 +61,11 @@ impl PrivateRedis {
     }
 
     pub fn stop(&self) -> std::io::Result<()> {
-        if let Some(mut child) = self.child.lock().unwrap().take() {
-            if child.try_wait()?.is_none() {
-                child.kill()?;
-                child.wait()?;
-            }
+        if let Some(mut child) = self.child.lock().unwrap().take()
+            && child.try_wait()?.is_none()
+        {
+            child.kill()?;
+            child.wait()?;
         }
         let socket = self.socket();
         if socket.exists() {

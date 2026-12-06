@@ -1,6 +1,6 @@
 //! Durable work discovery for the single-host transfer supervisor.
 use super::provider;
-use crate::support::transfers::qos::DispatchOrder;
+use crate::domains::transfers::qos::DispatchOrder;
 use laravel::db;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

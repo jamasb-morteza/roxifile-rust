@@ -3,7 +3,7 @@ use super::{
     provider::{self, ProviderError, UploadBinding},
     rpc::TemporaryRpcFailure,
 };
-use crate::support::transfers::{
+use crate::domains::transfers::{
     FileSize, Sha256Digest,
     durable::{
         self, DestinationEvidence,
@@ -379,7 +379,7 @@ async fn verify_message(
     let started = std::time::Instant::now();
     let mut hash = Sha256::new();
     let mut offset = 0_u64;
-    let mut content = crate::support::catalog::ContentType::Unknown;
+    let mut content = crate::domains::catalog::ContentType::Unknown;
     let mut refreshes = 0;
     while offset < size.get() {
         durable::renew(lease, 300).await?;
@@ -412,7 +412,7 @@ async fn verify_message(
             return Err(ProviderError::ScopeMismatch.into());
         }
         if offset == 0 {
-            content = crate::support::catalog::ContentType::detect(&bytes);
+            content = crate::domains::catalog::ContentType::detect(&bytes);
         }
         hash.update(&bytes);
         offset += bytes.len() as u64;
@@ -845,7 +845,7 @@ pub(crate) mod telegram {
 
         #[test]
         fn multipart_missing_part_is_only_a_publication_adapter_error() {
-            use crate::support::telegram::rpc::MissingMultipartPart;
+            use crate::domains::telegram::rpc::MissingMultipartPart;
             let rpc = || {
                 InvocationError::Rpc(grammers_client::sender::RpcError {
                     code: 400,
@@ -872,8 +872,8 @@ pub(crate) mod telegram {
             });
             let error = read_error(error);
             assert_eq!(
-                error.downcast_ref::<crate::support::telegram::rpc::DcMigrationRequired>(),
-                Some(&crate::support::telegram::rpc::DcMigrationRequired { target: Some(4) })
+                error.downcast_ref::<crate::domains::telegram::rpc::DcMigrationRequired>(),
+                Some(&crate::domains::telegram::rpc::DcMigrationRequired { target: Some(4) })
             );
             assert!(!reference_failure(&error));
             assert!(error.downcast_ref::<TemporaryRpcFailure>().is_none());

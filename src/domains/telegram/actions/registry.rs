@@ -174,7 +174,7 @@ pub async fn acquire(user_id: i64, id: i64) -> laravel::Result<SessionLease> {
 pub(crate) async fn acquire_guarded(
     user_id: i64,
     id: i64,
-    guard: &crate::support::transfers::durable::spool::SessionProcessGuard,
+    guard: &crate::domains::transfers::durable::spool::SessionProcessGuard,
 ) -> laravel::Result<SessionLease> {
     acquire_inner(user_id, id, Some(guard.identity.as_str())).await
 }
@@ -195,7 +195,7 @@ async fn acquire_inner(user_id: i64, id: i64, guard_identity: Option<&str>) -> l
 /// Require the original kernel lock, exact persisted identity and observed fence.
 #[cfg(feature = "grammers-client")]
 pub async fn recover_stale_local(
-    spool: &crate::support::transfers::durable::spool::Spool,
+    spool: &crate::domains::transfers::durable::spool::Spool,
     user: i64,
     id: i64,
     expected_fence: i64,

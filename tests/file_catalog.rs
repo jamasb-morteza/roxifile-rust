@@ -195,7 +195,7 @@ async fn directory_owner_boundaries_and_cursor(app: Application) -> laravel::Res
 
 #[laravel::test]
 async fn depth_limit_rejects_growth_and_deep_subtree_move(_app: Application) -> laravel::Result<()> {
-    use app::support::catalog::{Edit, create_directory, edit_directory};
+    use app::domains::catalog::{Edit, create_directory, edit_directory};
     let user = User::factory().create().await?;
     let root = create_directory(&user, None, "Root").await?;
     let mut parent = root;

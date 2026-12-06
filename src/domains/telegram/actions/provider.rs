@@ -1,5 +1,5 @@
 //! Telegram-specific routing metadata, kept out of the generic transfer aggregate.
-use crate::support::transfers::durable::UploadId;
+use crate::domains::transfers::durable::UploadId;
 use laravel::db;
 use thiserror::Error;
 
@@ -136,12 +136,12 @@ pub async fn next_scheduled(
     user_id: i64,
     session_id: i64,
     dc_id: i32,
-    order: &crate::support::transfers::qos::DispatchOrder,
+    order: &crate::domains::transfers::qos::DispatchOrder,
     download: bool,
     publish: bool,
     bulk_ready: bool,
-) -> laravel::Result<Option<(usize, crate::support::transfers::qos::WorkClass, UploadBinding)>> {
-    use crate::support::transfers::qos::WorkClass;
+) -> laravel::Result<Option<(usize, crate::domains::transfers::qos::WorkClass, UploadBinding)>> {
+    use crate::domains::transfers::qos::WorkClass;
     let mut checked = [false; 3];
     for (slot, class) in order.candidates() {
         if std::mem::replace(&mut checked[class as usize], true) {
@@ -210,8 +210,8 @@ pub async fn recover_expired_work(
     user_id: i64,
     session_id: i64,
     dc_id: i32,
-) -> laravel::Result<Vec<(UploadId, crate::support::transfers::durable::recovery::RecoveryOutcome)>> {
-    use crate::support::transfers::durable::recovery;
+) -> laravel::Result<Vec<(UploadId, crate::domains::transfers::durable::recovery::RecoveryOutcome)>> {
+    use crate::domains::transfers::durable::recovery;
     let rows = db::query!(
         "SELECT t.id FROM upload_transfers t
         JOIN telegram_upload_bindings b ON b.transfer_id=t.id AND b.user_id=t.user_id

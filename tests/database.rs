@@ -126,7 +126,7 @@ async fn postgres_trigram_extension_is_migrated_and_usable(_app: Application) ->
 async fn postgres_bigint_byte_contract_roundtrips_and_rejects_invalid_offsets(
     _app: Application,
 ) -> laravel::Result<()> {
-    use app::support::transfers::{ByteOffset, FileSize};
+    use app::domains::transfers::{ByteOffset, FileSize};
     db::query!("CREATE TEMP TABLE byte_contract_test (total BIGINT NOT NULL CHECK (total >= 0), ingress BIGINT NOT NULL CHECK (ingress >= 0 AND ingress <= total), confirmed BIGINT NOT NULL CHECK (confirmed >= 0 AND confirmed <= ingress)) ON COMMIT DROP").statement().await?;
     let total = FileSize::MAX.to_db();
     let ingress = ByteOffset::new(9_007_199_254_740_993).unwrap().to_db();

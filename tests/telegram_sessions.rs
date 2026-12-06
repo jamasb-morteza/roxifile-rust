@@ -1,6 +1,6 @@
 use app::{
+    domains::telegram::registry::{self, ConnectionKind, SessionState},
     models::User,
-    support::telegram::registry::{self, ConnectionKind, SessionState},
 };
 use laravel::{db, testing::prelude::*};
 
@@ -41,7 +41,7 @@ async fn session_registry_is_owner_scoped_and_exclusive(_app: Application) -> la
 #[cfg(feature = "grammers-client")]
 mod postgres_backend {
     use super::*;
-    use app::support::telegram::session::PostgresSession;
+    use app::domains::telegram::session::PostgresSession;
     use grammers_client::session::{
         Session,
         types::{PeerId, PeerInfo, UpdateState},
@@ -133,7 +133,7 @@ mod tus_app;
 #[cfg(feature = "grammers-client")]
 #[laravel::test(app = tus_app::isolated_tus_app)]
 async fn runtime_start_and_shutdown_reserve_then_release_without_network(_app: Application) -> laravel::Result<()> {
-    use app::support::telegram::runtime::Runtime;
+    use app::domains::telegram::runtime::Runtime;
     let owner = user().await?;
     let id = registry::create(owner, ConnectionKind::Personal).await?;
     assert!(Runtime::start(owner, id, 1, None, false).await.is_err());
@@ -151,7 +151,7 @@ async fn runtime_start_and_shutdown_reserve_then_release_without_network(_app: A
 
 #[laravel::test]
 async fn session_heartbeat_is_fenced_and_stale_is_not_an_expiring_lease(_app: Application) -> laravel::Result<()> {
-    use app::support::telegram::registry::OwnershipHealth;
+    use app::domains::telegram::registry::OwnershipHealth;
     let owner = user().await?;
     let id = registry::create(owner, ConnectionKind::Personal).await?;
     let first = registry::acquire(owner, id).await?;
@@ -197,5 +197,18 @@ async fn session_heartbeat_is_fenced_and_stale_is_not_an_expiring_lease(_app: Ap
     assert!(registry::heartbeat(&next).await.is_err());
     assert!(registry::acquire(owner, id).await.is_err());
     registry::release(&next).await?;
+    Ok(())
+}
+
+#[cfg(feature = "grammers-client")]
+#[laravel::test]
+async fn live_qa_prepare_refuses_testing_environment(app: Application) -> laravel::Result<()> {
+    app.command("telegram:qa-prepare --confirm").await.assert_failed();
+    assert_eq!(
+        laravel::db::query!("SELECT count(*) FROM users WHERE email LIKE 'telegram-qa-%@example.invalid'")
+            .scalar::<i64>()
+            .await?,
+        Some(0)
+    );
     Ok(())
 }

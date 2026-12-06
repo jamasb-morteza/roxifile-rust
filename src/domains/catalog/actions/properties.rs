@@ -111,20 +111,6 @@ async fn read_locked(user: &User, id: i64) -> laravel::Result<Properties> {
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::parse_tags;
-
-    #[test]
-    fn tag_projection_preserves_order_and_legacy_values() {
-        assert_eq!(parse_tags(None), Vec::<String>::new());
-        assert_eq!(parse_tags(Some("")), Vec::<String>::new());
-        assert_eq!(
-            parse_tags(Some("notes, فارسی,, notes ")),
-            vec!["notes".to_owned(), "فارسی".to_owned(), "notes".to_owned()]
-        );
-    }
-}
 pub async fn properties(user: &User, id: i64) -> laravel::Result<Properties> {
     let owner = owner(user)?;
     db::transaction(async |_| {
@@ -218,4 +204,19 @@ pub async fn bulk_metadata(
         }
         Ok(items.len())
     }).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_tags;
+
+    #[test]
+    fn tag_projection_preserves_order_and_legacy_values() {
+        assert_eq!(parse_tags(None), Vec::<String>::new());
+        assert_eq!(parse_tags(Some("")), Vec::<String>::new());
+        assert_eq!(
+            parse_tags(Some("notes, فارسی,, notes ")),
+            vec!["notes".to_owned(), "فارسی".to_owned(), "notes".to_owned()]
+        );
+    }
 }

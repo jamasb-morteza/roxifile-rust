@@ -475,7 +475,7 @@ pub async fn claim(lease: &UploadLease, part: PartIndex, digest: Sha256Digest) -
             return Err(DurableError::ClaimConflict.into());
         }
 
-        let telegram=crate::support::telegram::provider::read(lease.user_id,lease.id).await?.is_some();
+        let telegram=crate::domains::telegram::provider::read(lease.user_id,lease.id).await?.is_some();
         let result=db::query!("INSERT INTO upload_transfer_parts (transfer_id,generation,part_index,start_byte,end_byte,digest,attempt,claim_fence) VALUES ({id},{generation},{index},{start},{end},{bytes},1,{fence}) ON CONFLICT (transfer_id,generation,part_index) DO UPDATE SET attempt=upload_transfer_parts.attempt+1,claim_fence=EXCLUDED.claim_fence,retry_evidence=NULL WHERE upload_transfer_parts.acknowledged_at IS NULL AND (NOT {telegram} OR upload_transfer_parts.retry_evidence IS NOT NULL) AND upload_transfer_parts.digest=EXCLUDED.digest AND upload_transfer_parts.start_byte=EXCLUDED.start_byte AND upload_transfer_parts.end_byte=EXCLUDED.end_byte RETURNING attempt")
             .insert_returning().await?.ok_or(DurableError::ClaimConflict)?;
         let attempt=result.try_get::<i64>("attempt")?;
@@ -771,7 +771,7 @@ pub async fn schedule_retry(
     }
     db::transaction(async |_| {
         let row=locked(lease).await?;
-        if crate::support::telegram::provider::read(lease.user_id,lease.id).await?.is_some() && has_unknown_claim(lease.id.0,lease.generation.get() as i64).await? {
+        if crate::domains::telegram::provider::read(lease.user_id,lease.id).await?.is_some() && has_unknown_claim(lease.id.0,lease.generation.get() as i64).await? {
             return Err(DurableError::ClaimConflict.into());
         }
         let previous=u32::try_from(row.try_get::<i32>("retry_count")?).map_err(|_|DurableError::CorruptCheckpoint)?;
@@ -781,9 +781,9 @@ pub async fn schedule_retry(
             jittered_delay_ms(RetryLane::Upload,lease.id.0,previous,delay_seconds as u32,UPLOAD_BACKOFF_CAP_SECONDS) as i64
         };
         if class == RetryClass::RateLimited
-            && let Some(b) = crate::support::telegram::provider::read(lease.user_id, lease.id).await?
+            && let Some(b) = crate::domains::telegram::provider::read(lease.user_id, lease.id).await?
         {
-            crate::support::telegram::flood::record(b.user_id,b.session_id,delay_seconds as u32).await?;
+            crate::domains::telegram::flood::record(b.user_id,b.session_id,delay_seconds as u32).await?;
         }
         let id=lease.id.0;
         let user=lease.user_id;
@@ -812,7 +812,7 @@ pub async fn schedule_retry(
 
 /// The Telegram handle is canonical and tied to the immutable provider binding.
 async fn validate_provider_handle(lease: &UploadLease, handle: &str) -> laravel::Result<()> {
-    let binding = crate::support::telegram::provider::read(lease.user_id, lease.id).await?;
+    let binding = crate::domains::telegram::provider::read(lease.user_id, lease.id).await?;
     if let Some(binding) = binding {
         let (scope, raw) = handle.rsplit_once(':').ok_or(DurableError::ClaimConflict)?;
         let value = raw.parse::<i64>().map_err(|_| DurableError::InvalidConfiguration)?;
@@ -913,7 +913,7 @@ async fn restart_generation_inner(
         let recorded=db::query!("SELECT provider_upload_id FROM upload_provider_generations WHERE transfer_id={id} AND generation={generation}").scalar::<String>().await?;
         if recorded.as_deref()!=Some(current.as_str()) {return Err(DurableError::CorruptCheckpoint.into());}
         let fence=lease.fence;
-        let binding=crate::support::telegram::provider::read(lease.user_id,lease.id).await?;
+        let binding=crate::domains::telegram::provider::read(lease.user_id,lease.id).await?;
         match (binding,expired) {
             (None,None)=>{},
             (Some(b),Some((missing_index,claims)))=>{
@@ -921,8 +921,8 @@ async fn restart_generation_inner(
                 if generation!=1 || p.ingress!=p.total || claims.is_empty() || claims.len()>pipeline::MAX_BATCH {
                     return Err(DurableError::ClaimConflict.into());
                 }
-                crate::support::telegram::provider::check_scope(lease.user_id,lease.id,&b.scope()).await?;
-                crate::support::telegram::rpc::ensure_ready(lease.user_id,b.session_id).await?;
+                crate::domains::telegram::provider::check_scope(lease.user_id,lease.id,&b.scope()).await?;
+                crate::domains::telegram::rpc::ensure_ready(lease.user_id,b.session_id).await?;
                 // All unresolved rows must be the exact claims which returned
                 // explicit missing-part errors in this drained batch.
                 let pending=db::query!("SELECT part_index,attempt,claim_fence,digest FROM upload_transfer_parts WHERE transfer_id={id} AND generation={generation} AND acknowledged_at IS NULL ORDER BY part_index LIMIT 9").select().await?;

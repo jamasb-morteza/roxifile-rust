@@ -780,11 +780,12 @@ try {
     }
     const row = (key) => 'document.querySelector(' + JSON.stringify('tr[data-entry="' + key + '"]') + ')';
     const clickRow = (key, opts = {}) =>
-        evaluate(
-            row(key) +
-                '.cells[1].dispatchEvent(new MouseEvent("click",' +
+        wait(
+            '(()=>{const row=' +
+                row(key) +
+                ';if(!row?.cells[1])return false;row.cells[1].dispatchEvent(new MouseEvent("click",' +
                 JSON.stringify({ bubbles: true, ...opts }) +
-                '))',
+                '));return true;})()',
         );
     const count = () => evaluate('document.querySelectorAll("tr[aria-selected=true]").length');
     const button = (text, scope = 'document') =>

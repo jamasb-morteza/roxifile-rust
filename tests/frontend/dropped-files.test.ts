@@ -26,7 +26,9 @@ function directoryEntry(name: string, ...batches: MockEntry[][]): MockEntry {
         name,
         isFile: false,
         isDirectory: true,
-        createReader: () => ({ readEntries: (success: (entries: MockEntry[]) => void) => success(queued.shift() ?? []) }),
+        createReader: () => ({
+            readEntries: (success: (entries: MockEntry[]) => void) => success(queued.shift() ?? []),
+        }),
     };
 }
 
@@ -34,7 +36,10 @@ void test('dropped folders preserve nested relative paths and ignore empty folde
     const nested = directoryEntry('album', [fileEntry('song.mp3')], []);
     const root = directoryEntry('Music', [nested, directoryEntry('empty', [])], []);
     const result = await readDroppedFiles([{ getAsFile: () => null, webkitGetAsEntry: () => root }]);
-    assert.deepEqual(result.map(({ file, folders }) => [file.name, folders]), [['song.mp3', ['Music', 'album']]]);
+    assert.deepEqual(
+        result.map(({ file, folders }) => [file.name, folders]),
+        [['song.mp3', ['Music', 'album']]],
+    );
 });
 
 void test('dropped folder traversal enforces path depth and file count before enqueue', async () => {
@@ -65,7 +70,10 @@ void test('dropped empty directory trees have a bounded traversal budget', async
 void test('flat dropped files work when directory-entry APIs are unavailable', async () => {
     const file = new File(['x'], 'plain.txt');
     const result = await readDroppedFiles([{ getAsFile: () => file }]);
-    assert.deepEqual(result.map(({ file: value, folders }) => [value.name, folders]), [['plain.txt', []]]);
+    assert.deepEqual(
+        result.map(({ file: value, folders }) => [value.name, folders]),
+        [['plain.txt', []]],
+    );
 });
 
 void test('unreadable dropped folders fail with a folder-picker fallback', async () => {

@@ -1,4 +1,5 @@
 //! Local operator commands; secret inputs never appear in CLI arguments.
+use crate::domains::telegram::actions::qa;
 use crate::domains::telegram::{
     registry::{self, ConnectionKind, SessionError},
     runtime::{AuthOutcome, Runtime},
@@ -244,7 +245,10 @@ pub async fn forward(
     spool_config: laravel::config::Section<crate::config::SpoolStorage>,
     console: &mut Console,
 ) -> laravel::Result<()> {
-    use crate::domains::telegram::{proxy::ProxyFile, proxy_registry, registry::SessionState};
+    use crate::domains::{
+        networking::{proxy::ProxyFile, proxy_registry},
+        telegram::registry::SessionState,
+    };
     use std::num::NonZeroU32;
     if confirmation_required(assume_yes) {
         require_terminal()?;
@@ -398,7 +402,7 @@ pub async fn verify_publication(
     #[arg(long)] direct: bool,
     console: &mut Console,
 ) -> laravel::Result<()> {
-    use crate::support::{
+    use crate::domains::{
         telegram::provider,
         transfers::durable::{self, UploadId},
     };
@@ -445,7 +449,7 @@ pub async fn audit_storage(
     #[arg(long)] direct: bool,
     console: &mut Console,
 ) -> laravel::Result<()> {
-    use crate::support::{telegram::provider, transfers::durable::UploadId};
+    use crate::domains::{telegram::provider, transfers::durable::UploadId};
     require_terminal()?;
     let binding = provider::read(user_id, UploadId::from_db(object_id)?)
         .await?
@@ -469,7 +473,7 @@ pub async fn audit_storage(
             return Err(SessionError::Identity.into());
         }
         if record {
-            crate::support::catalog::audit_history::record_remote(
+            crate::domains::storage::audit_history::record_remote(
                 user_id,
                 object_id,
                 full,
@@ -502,7 +506,7 @@ pub async fn recover_source(
     config: laravel::config::Section<crate::config::SpoolStorage>,
     console: &mut Console,
 ) -> laravel::Result<()> {
-    use crate::support::{
+    use crate::domains::{
         telegram::provider,
         transfers::durable::{UploadId, spool::RecoveryTarget},
     };
@@ -551,20 +555,16 @@ pub async fn settle_deletion(
     spool_config: laravel::config::Section<crate::config::SpoolStorage>,
     console: &mut Console,
 ) -> laravel::Result<()> {
-    use crate::support::{
+    use crate::domains::{
         telegram::{deletion::Mode, provider},
         transfers::durable::UploadId,
     };
-    use laravel::db;
     require_terminal()?;
     let binding = provider::read(user_id, UploadId::from_db(object_id)?)
         .await?
         .filter(|b| b.session_id == session_id)
         .ok_or(SessionError::Identity)?;
-    let expected = if reconcile { "needs_review" } else { "pending" };
-    if db::query!("SELECT EXISTS(SELECT 1 FROM storage_object_deletion_requests WHERE object_id={object_id} AND user_id={user_id} AND state={expected} AND (lease_expires_at IS NULL OR lease_expires_at<=clock_timestamp()))").scalar::<bool>().await?!=Some(true){
-        return Err(SessionError::Unavailable.into());
-    }
+    crate::domains::storage::actions::deletion::check_settlement_available(user_id, object_id, reconcile).await?;
     let prompt = if reconcile {
         "Check absence of the previously dispatched message? No deletion will be sent."
     } else {
@@ -598,56 +598,17 @@ pub async fn settle_deletion(
 /// Prepare an isolated local application user and pending personal QA session.
 #[command("telegram:qa-prepare")]
 pub async fn qa_prepare(#[arg(long)] confirm: bool, console: &mut Console) -> laravel::Result<()> {
-    use crate::models::User;
-    use laravel::{db, model::create};
-    require_qa_database().await?;
+    qa::require_qa_database().await?;
     if !confirm {
         return Err(laravel::abort_with(
             400,
             "Explicit --confirm required for local QA setup.",
         ));
     }
-    let (user_id, session_id) = db::transaction(async |_| {
-        let nonce = db::query!("SELECT gen_random_uuid()::text")
-            .scalar::<String>()
-            .await?
-            .ok_or(SessionError::Unavailable)?;
-        let password = db::query!("SELECT gen_random_uuid()::text || gen_random_uuid()::text")
-            .scalar::<String>()
-            .await?
-            .ok_or(SessionError::Unavailable)?;
-        let email = format!("telegram-qa-{nonce}@example.invalid");
-        let user = create!(User {
-            name: "Telegram live QA",
-            email: &email,
-            password: &password
-        })
-        .await?;
-        let user_id = i64::try_from(user.id).map_err(|_| SessionError::Unavailable)?;
-        let session_id = registry::create(user_id, ConnectionKind::Personal).await?;
-        Ok::<_, laravel::Error>((user_id, session_id))
-    })
-    .await?;
+    let (user_id, session_id) = qa::create_fixture_user().await?;
     console.success(format!(
         "Local QA user {user_id}, pending Telegram session {session_id}. No Telegram connection made."
     ));
-    Ok(())
-}
-
-async fn require_qa_database() -> laravel::Result<()> {
-    use laravel::db;
-    if !laravel::config().app.env.is_local() {
-        return Err(laravel::abort_with(403, "Live QA commands require APP_ENV=local."));
-    }
-    let valid = db::query!("SELECT current_database()='roxi_storage' AND current_user='roxifile_rust'")
-        .scalar::<bool>()
-        .await?;
-    if valid != Some(true) {
-        return Err(laravel::abort_with(
-            403,
-            "Live QA requires the dedicated local database and role.",
-        ));
-    }
     Ok(())
 }
 
@@ -664,7 +625,7 @@ pub async fn qa_live(
     console: &mut Console,
 ) -> laravel::Result<()> {
     require_terminal()?;
-    validate_live_qa(user_id, session_id, &tus_config).await?;
+    qa::validate_live_qa(user_id, session_id, &tus_config).await?;
     let spool = spool_config.open()?;
     if !console.confirm("Use a dedicated Telegram QA account? This will publish one synthetic 1 MiB + 17 byte document to its Saved Messages and download-verify it. Nothing will be deleted.").default(false).await? {return Ok(());}
     let proxy = proxy_prompt(console, direct).await?;
@@ -678,43 +639,6 @@ pub async fn qa_live(
     result
 }
 
-async fn validate_live_qa(
-    user_id: i64,
-    session_id: i64,
-    tus_config: &crate::config::TusProtocol,
-) -> laravel::Result<()> {
-    use laravel::db;
-    require_qa_database().await?;
-    let qa_user=db::query!("SELECT EXISTS(SELECT 1 FROM users WHERE id={user_id} AND name='Telegram live QA' AND email LIKE 'telegram-qa-%@example.invalid')").scalar::<bool>().await?;
-    let info = registry::info(user_id, session_id).await?;
-    let used = db::query!("SELECT EXISTS(SELECT 1 FROM upload_transfers WHERE user_id={user_id})")
-        .scalar::<bool>()
-        .await?;
-    if qa_user != Some(true)
-        || used != Some(false)
-        || info.kind != ConnectionKind::Personal
-        || info.owned
-        || info.state == registry::SessionState::Invalidated
-    {
-        return Err(laravel::abort_with(
-            403,
-            "Use an unused local QA user and its dedicated personal session; inspect prior attempts instead of replaying them.",
-        ));
-    }
-    tus_config.validate()?;
-    if tus_config.part_size_bytes != 524288
-        || tus_config.max_file_bytes < 1048593
-        || tus_config.provider_part_limit < 3
-        || tus_config.parallel_parts < 2
-    {
-        return Err(laravel::abort_with(
-            400,
-            "QA fixture requires 512 KiB parts, at least three provider parts and a two-part window.",
-        ));
-    }
-    Ok(())
-}
-
 /// Run the bounded QA fixture with an already authorized configured Roxi session.
 #[command("telegram:roxi-qa-live")]
 pub async fn roxi_qa_live(
@@ -726,7 +650,7 @@ pub async fn roxi_qa_live(
     tus_config: laravel::config::Section<crate::config::TusProtocol>,
     console: &mut Console,
 ) -> laravel::Result<()> {
-    validate_live_qa(user_id, session_id, &tus_config).await?;
+    qa::validate_live_qa(user_id, session_id, &tus_config).await?;
     if !confirm || registry::info(user_id, session_id).await?.state != registry::SessionState::Authorized {
         return Err(laravel::abort_with(
             403,
@@ -753,14 +677,10 @@ async fn run_live_fixture(
     session_id: i64,
     console: &mut Console,
 ) -> laravel::Result<()> {
-    use crate::support::{
-        telegram::provider,
-        transfers::{
-            ByteCount, FileSize,
-            durable::{self, pipeline::TickOutcome, spool::TusReservationOptions},
-        },
+    use crate::domains::transfers::{
+        ByteCount,
+        durable::{self, pipeline::TickOutcome},
     };
-    use laravel::db;
     use sha2::{Digest, Sha256};
     use std::{num::NonZeroU32, time::Instant};
     const PART: usize = 524288;
@@ -771,24 +691,7 @@ async fn run_live_fixture(
     let expected = Sha256::digest(&data);
     let expected_hex: String = expected.iter().map(|b| format!("{b:02x}")).collect();
     let nz = |n| NonZeroU32::new(n).expect("positive fixture limit");
-    let binding = db::transaction(async |_| {
-        let (public_id, _) = spool
-            .reserve_tus(
-                user_id,
-                FileSize::new(SIZE as u64)?,
-                nz(PART as u32),
-                nz(3),
-                nz(2),
-                TusReservationOptions {
-                    metadata: String::new(),
-                    ttl_seconds: 3600,
-                },
-            )
-            .await?;
-        let id = durable::tus_info(user_id, &public_id).await?.id;
-        provider::bind(user_id, id, session_id).await
-    })
-    .await?;
+    let binding = qa::reserve_fixture(spool, user_id, session_id, SIZE, nz(PART as u32), nz(3), nz(2)).await?;
     let id = binding.transfer;
     console.info(format!(
         "QA transfer {} created; DC {}; expected SHA-256 {}",
@@ -832,13 +735,7 @@ async fn run_live_fixture(
         }
     }
     let locator = runtime.publish(spool, binding).await?;
-    let key = id.get();
-    let row=db::query!("SELECT state,verified_bytes,verified_digest,spool_state FROM upload_transfers WHERE id={key} AND user_id={user_id}").select_one().await?.ok_or(SessionError::Unavailable)?;
-    if row.try_get::<String>("state")? != "completed"
-        || row.try_get::<Option<i64>>("verified_bytes")? != Some(SIZE as i64)
-        || row.try_get::<Option<Vec<u8>>>("verified_digest")?.as_deref() != Some(expected.as_slice())
-        || row.try_get::<String>("spool_state")? != "retained"
-    {
+    if !qa::verified_fixture(user_id, id, SIZE, expected.as_slice()).await? {
         return Err(laravel::abort_with(
             409,
             "QA final evidence mismatch; inspect durable transfer.",
@@ -857,7 +754,7 @@ pub async fn roxi_auth(
     login: laravel::config::Section<crate::config::TelegramLogin>,
     console: &mut Console,
 ) -> laravel::Result<()> {
-    require_qa_database().await?;
+    qa::require_qa_database().await?;
     require_terminal()?;
     if !confirm {
         return Err(laravel::abort_with(400, "Explicit --confirm required."));
@@ -920,9 +817,8 @@ pub async fn roxi_bench(
     tus_config: laravel::config::Section<crate::config::TusProtocol>,
     console: &mut Console,
 ) -> laravel::Result<()> {
-    use laravel::db;
-    require_qa_database().await?;
-    let qa=db::query!("SELECT EXISTS(SELECT 1 FROM users WHERE id={user_id} AND name='Telegram live QA' AND email LIKE 'telegram-qa-%@example.invalid') AND NOT EXISTS(SELECT 1 FROM upload_transfers WHERE user_id={user_id} AND state<>'completed')").scalar::<bool>().await?;
+    qa::require_qa_database().await?;
+    let qa = qa::benchmark_user_eligible(user_id).await?;
     let info = registry::info(user_id, session_id).await?;
     tus_config.validate()?;
     if !confirm
@@ -995,35 +891,11 @@ async fn bench_trial(
     overlap: bool,
     console: &mut Console,
 ) -> laravel::Result<()> {
-    use crate::support::{
-        telegram::provider,
-        transfers::{
-            FileSize,
-            durable::{self, pipeline::TickOutcome, spool::TusReservationOptions},
-        },
-    };
-    use laravel::db;
+    use crate::domains::transfers::durable::pipeline::TickOutcome;
     use std::{num::NonZeroU32, time::Instant};
     let nz = |n| NonZeroU32::new(n).expect("positive benchmark limit");
     let started = Instant::now();
-    let binding = db::transaction(async |_| {
-        let (public_id, _) = spool
-            .reserve_tus(
-                user_id,
-                FileSize::new(data.len() as u64)?,
-                nz(524288),
-                nz(4),
-                nz(width),
-                TusReservationOptions {
-                    metadata: String::new(),
-                    ttl_seconds: 3600,
-                },
-            )
-            .await?;
-        let id = durable::tus_info(user_id, &public_id).await?.id;
-        provider::bind(user_id, id, session_id).await
-    })
-    .await?;
+    let binding = qa::reserve_fixture(spool, user_id, session_id, data.len(), nz(524288), nz(4), nz(width)).await?;
     let id = binding.transfer;
     let ingress_started = Instant::now();
     let forward_started;
@@ -1084,12 +956,7 @@ async fn bench_trial(
     let locator = runtime.publish(spool, binding).await?;
     let publish_verify_seconds = publish_started.elapsed().as_secs_f64();
     let key = id.get();
-    let row=db::query!("SELECT state,verified_bytes,verified_digest,spool_state FROM upload_transfers WHERE id={key} AND user_id={user_id}").select_one().await?.ok_or(SessionError::Unavailable)?;
-    if row.try_get::<String>("state")? != "completed"
-        || row.try_get::<Option<i64>>("verified_bytes")? != Some(data.len() as i64)
-        || row.try_get::<Option<Vec<u8>>>("verified_digest")?.as_deref() != Some(expected)
-        || row.try_get::<String>("spool_state")? != "retained"
-    {
+    if !qa::verified_fixture(user_id, id, data.len(), expected).await? {
         return Err(SessionError::Identity.into());
     }
     console.line(format!("BENCH_RESULT {}",serde_json::json!({"mode":if overlap {"overlap"} else {"staged"},"trial":trial,"width":width,"transfer_id":key,"message_id":locator.message_id,"bytes":data.len(),"dc":binding.dc_id,"ingress_seconds":ingress_seconds,"upload_seconds":upload_seconds,"upload_mib_s":data.len() as f64/1048576.0/upload_seconds,"publish_verify_seconds":publish_verify_seconds,"total_seconds":started.elapsed().as_secs_f64(),"sha256_verified":true})));

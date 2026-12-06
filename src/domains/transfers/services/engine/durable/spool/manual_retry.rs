@@ -30,14 +30,14 @@ impl Spool {
         let key: String = row.try_get("spool_key")?;
         let provider_id: String = row.try_get("provider_upload_id")?;
         let guard = self.guard(&key).await?;
-        let binding = crate::support::telegram::provider::read(user, UploadId::from_db(id)?)
+        let binding = crate::domains::telegram::provider::read(user, UploadId::from_db(id)?)
             .await?
             .ok_or(DurableError::NotOwned)?;
         let session = binding.session_id;
         let account = binding.account_id;
         let dc = binding.dc_id;
-        crate::support::telegram::provider::check_scope(user, binding.transfer, &binding.scope()).await?;
-        crate::support::telegram::rpc::ensure_ready(user, session).await?;
+        crate::domains::telegram::provider::check_scope(user, binding.transfer, &binding.scope()).await?;
+        crate::domains::telegram::rpc::ensure_ready(user, session).await?;
         let source=db::query!("SELECT part_index,start_byte,end_byte,digest FROM upload_source_part_digests WHERE transfer_id={id} ORDER BY part_index LIMIT 4001").select().await?;
         if source.len() != plan.part_count() as usize || source.len() > 4000 {
             return Err(SpoolError::Corrupt.into());

@@ -1,5 +1,5 @@
+use app::domains::transfers::{ByteCount, FileSize, PartIndex, Sha256Digest, durable::*};
 use app::models::User;
-use app::support::transfers::{ByteCount, FileSize, PartIndex, Sha256Digest, durable::*};
 use laravel::db;
 use laravel::testing::prelude::*;
 use std::num::NonZeroU32;

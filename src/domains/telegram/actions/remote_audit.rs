@@ -5,7 +5,7 @@ use super::{
     provider::{self, ProviderError, UploadBinding},
     publication::{MessageLocator, ReferenceRefresh, RemoteReadError, check_document, reference_failure},
 };
-use crate::support::transfers::{FileSize, Sha256Digest};
+use crate::domains::transfers::{FileSize, Sha256Digest};
 use laravel::db;
 use sha2::{Digest, Sha256};
 use std::time::Duration;
@@ -131,7 +131,7 @@ pub async fn audit(transport: &impl DeletionTransport, b: UploadBinding, full: b
         Ok(Ok(outcome)) => outcome,
         Ok(Err(error))
             if error.downcast_ref::<super::rpc::ProviderEvidenceUnstored>().is_some()
-                || crate::support::transfers::durable::database_failure(&error) =>
+                || crate::domains::transfers::durable::database_failure(&error) =>
         {
             return Err(error);
         }

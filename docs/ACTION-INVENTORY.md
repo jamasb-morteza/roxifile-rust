@@ -159,7 +159,7 @@ Baseline source: `src/http/handlers/transfer_*.rs; support/transfers; jobs`.
 | `process_download_transfer` | Relocated existing fill_cache/fill_cache_parallel and runtime dispatch to transfers engine/worker |
 | `schedule_transfer_retry` | Relocated durable::schedule_retry unchanged |
 | `recover_expired_transfers` | Relocated durable/recovery.rs and worker periodic recovery; existing fences retained |
-| `run_transfer_maintenance` | Existing fenced job body and persisted entry point retained; maintenance action extraction scheduled REF-09 |
+| `run_transfer_maintenance` | Extracted transfers/actions/maintenance.rs; registered transfers/jobs/maintenance.rs explicitly pins app::jobs::TransferMaintenance, dispatch fallback and fence preserved |
 
 ## Recovery — transfers — ROXI-REF-08
 
@@ -176,9 +176,9 @@ Baseline source: `src/support/transfers/durable/{finalization,recovery,spool}.rs
 | `release_quarantined_source` | Relocated Spool::release_quarantine; private subprocess fixture selector updated |
 | `settle_source_repair` | Relocated Spool::settle_repair |
 | `retire_verified_spools` | Relocated request_verified_retirement/retire_spools; existing verified retirement checks |
-| `audit_spool_integrity` | Relocated audit_budget/audit_local; storage audit entry-point ownership remains REF-09 |
+| `audit_spool_integrity` | Relocated audit_budget/audit_local; storage audit history and operator entry points now owned by storage |
 | `audit_orphaned_spools` | Relocated Spool::audit_orphans |
-| `reconcile_download_cache` | Relocated reconcile_download_cache_removals and prune_download_cache; maintenance adapter review REF-09 |
+| `reconcile_download_cache` | Relocated reconcile_download_cache_removals and prune_download_cache; maintenance action owned by transfers |
 
 ## Telegram — telegram — ROXI-REF-05
 
@@ -195,8 +195,8 @@ Baseline source: `src/console/telegram.rs; src/support/telegram/{runtime,registr
 | `authenticate_telegram_bot` | Existing Runtime::sign_in_bot relocated; identity proof retained |
 | `logout_telegram_session` | Existing Runtime::logout relocated; native joined shutdown retained |
 | `switch_telegram_proxy` | Existing Runtime::reconnect_proxy relocated; route policy owned by networking |
-| `audit_telegram_storage` | Existing remote_audit and Runtime audit operations relocated; storage coordination remains REF-09 |
-| `settle_telegram_deletion` | Existing deletion and Runtime settlement relocated; CLI preflight and storage ownership review REF-09 |
+| `audit_telegram_storage` | Existing remote_audit and Runtime audit operations relocated; storage audit recording owned by storage |
+| `settle_telegram_deletion` | Existing deletion and Runtime settlement relocated; storage-owned read-only settlement preflight and reclamation receipt; provider RPC remains Telegram-owned |
 
 ## Proxies — networking — ROXI-REF-05
 
@@ -223,14 +223,17 @@ Baseline source: `src/console/catalog.rs; src/support/catalog; src/workflows/mod
 
 | Candidate use case (Rust function name) | Refactor status |
 | --- | --- |
-| `audit_storage` | Pending |
-| `record_storage_audit` | Pending |
-| `get_storage_audit_history` | Pending |
-| `list_storage_incidents` | Pending |
-| `acknowledge_storage_incident` | Pending |
-| `execute_verified_storage_cutover` | Pending |
-| `copy_catalog_file_once` | Pending |
-| `prune_download_cache` | Pending |
+| `audit_storage` | Relocated storage/actions/reconciliation.rs audit/audit_one; bounded read-only catalog evidence |
+| `record_storage_audit` | Relocated storage/actions/audit_history.rs record_catalog/record_local/record_remote; capture/finish unchanged |
+| `get_storage_audit_history` | Relocated history with typed storage/dto/audit.rs HistoryRow and owner/cursor bounds |
+| `list_storage_incidents` | Relocated incidents with typed Incident and bounded cursor |
+| `acknowledge_storage_incident` | Relocated acknowledge; existing last-run comparison and transfer lock preserved |
+| `execute_verified_storage_cutover` | Relocated storage/actions/migration.rs cutover and storage/workflows/verified_cutover.rs; atomic same-owner distinct destination evidence, immutable versions and stable receipts retained |
+| `copy_catalog_file_once` | Existing catalog copy_once and catalog/workflows/copy_catalog_file.rs; stable workflow name, step and receipt unchanged |
+| `prune_download_cache` | Existing transfer-engine Spool::prune_download_cache called by transfers/actions/maintenance.rs |
+| `get_repair_status` | Extracted storage/actions/repair.rs and dto/repair.rs; owner, target and generation cursor preserved |
+| `record_reclaimed_storage_object` | Relocated storage/actions/deletion.rs record_reclaimed, legacy Telegram alias retained |
+| `check_provider_deletion_settlement` | Extracted existing CLI preflight to storage/actions/deletion.rs; actual claim and RPC remain provider-owned |
 
 ## Future features
 
@@ -248,3 +251,6 @@ ROXI-REF-01.02 moved ten previously extracted operations and their HTTP adapters
 - No new public cross-entry-point authorization contract is introduced by this initial slice. Native request-scoped auth capabilities remain explicit dependencies. Subsequent CLI/job callers must have their own trusted actor and authorization.
 
 ROXI-REF-03: catalog now owns existing cohesive operations and models, listing actions and typed DTOs; storage owns quota/admission. Compatibility reexports retain existing support/catalog/model paths. Metadata/version modules were relocated unchanged, not marked REF-04 complete; storage reconciliation/audit/cutover and atomic cross-domain publication boundaries are retained pending REF-09. See ROADMAP for 19/19 targeted PostgreSQL and simulator tests.
+
+
+REF-10 canonical ownership review: retired `src/support` and obsolete cross-domain aliases after migrating source and integration-test consumers. Native model/job/workflow export facades are intentional. Existing QA fixture SQL, reservation and verification are grouped in `telegram/actions/qa.rs`; operator confirmation, bounded fixture orchestration and logging remain at CLI. Adapter SQL is forbidden by the architecture guard except the readiness dependency probe. See ARCHITECTURE.md for reviewed reciprocal transaction boundaries.

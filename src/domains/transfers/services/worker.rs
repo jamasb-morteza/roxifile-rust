@@ -9,9 +9,9 @@ pub(crate) struct ForwardRun<'a> {
     pub(crate) api_id: i32,
     pub(crate) direct: bool,
     pub(crate) assigned_proxy: bool,
-    pub(crate) active_route: Option<crate::domains::telegram::proxy::ProxyRoute>,
+    pub(crate) active_route: Option<crate::domains::networking::proxy::ProxyRoute>,
     pub(crate) proxy: Option<String>,
-    pub(crate) control: Option<&'a crate::domains::telegram::proxy::ProxyFile>,
+    pub(crate) control: Option<&'a crate::domains::networking::proxy::ProxyFile>,
     pub(crate) width: std::num::NonZeroU32,
     pub(crate) adaptive: bool,
     pub(crate) once: bool,
@@ -29,13 +29,16 @@ pub(crate) async fn run_forward_session(
     shutdown: &laravel::console::Shutdown,
     mut log: impl FnMut(String),
 ) -> laravel::Result<()> {
-    use crate::domains::telegram::{provider, proxy::ProxyFile, proxy_registry};
     use crate::domains::transfers::{
         durable::{
             pipeline::{TickOutcome, adaptive::AdaptiveWindow},
             spool::CacheTick,
         },
         qos::{BulkPacer, DispatchOrder, WorkClass},
+    };
+    use crate::domains::{
+        networking::{proxy::ProxyFile, proxy_registry},
+        telegram::provider,
     };
     use std::time::Duration;
     let ForwardRun {
@@ -270,7 +273,7 @@ pub(crate) async fn supervise_transfers(
     adaptive: bool,
     mut log: impl FnMut(&'static str),
 ) -> laravel::Result<()> {
-    use crate::domains::telegram::{orchestration, proxy_registry};
+    use crate::domains::{networking::proxy_registry, telegram::orchestration};
     use futures_util::{StreamExt, stream::FuturesUnordered};
     use std::{
         collections::{HashMap, HashSet},

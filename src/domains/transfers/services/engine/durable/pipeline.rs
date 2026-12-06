@@ -123,7 +123,7 @@ struct Batch {
 async fn batch(lease: &UploadLease, limit: usize, scope: &str) -> laravel::Result<Batch> {
     db::transaction(async |_| {
         let row=locked(lease).await?;
-        crate::support::telegram::provider::check_scope(lease.user_id,lease.id,scope).await?;
+        crate::domains::telegram::provider::check_scope(lease.user_id,lease.id,scope).await?;
         let p=progress(&row)?;
         let (plan,cursor,width)=geometry(&row,p)?;
         let id=lease.id.0;
@@ -266,10 +266,10 @@ async fn forward_batch(
     width: NonZeroU32,
 ) -> laravel::Result<TickReport> {
     let limit = (width.get() as usize).min(MAX_BATCH);
-    crate::support::telegram::provider::check_scope(user_id, id, transport.scope()).await?;
-    let binding = crate::support::telegram::provider::read(user_id, id).await?;
+    crate::domains::telegram::provider::check_scope(user_id, id, transport.scope()).await?;
+    let binding = crate::domains::telegram::provider::read(user_id, id).await?;
     if let Some(b) = binding {
-        crate::support::telegram::rpc::ensure_ready(user_id, b.session_id).await?;
+        crate::domains::telegram::rpc::ensure_ready(user_id, b.session_id).await?;
     }
     let config = laravel::config().section::<crate::config::TusProtocol>().clone();
     // Narrowest scope first: a saturated connection never holds account
@@ -349,9 +349,9 @@ async fn forward_batch(
     let lease = acquire(user_id, id, owner, LEASE_SECONDS).await?;
     // A fresh unbound transfer may have been bound while admission was in
     // progress. Never dispatch under a stale account snapshot.
-    if crate::support::telegram::provider::read(user_id, id).await? != binding {
+    if crate::domains::telegram::provider::read(user_id, id).await? != binding {
         release(&lease, false).await?;
-        return Err(crate::support::telegram::provider::ProviderError::ScopeMismatch.into());
+        return Err(crate::domains::telegram::provider::ProviderError::ScopeMismatch.into());
     }
     let snapshot = match batch(&lease, limit, transport.scope()).await {
         Ok(snapshot) => snapshot,
@@ -456,9 +456,9 @@ async fn forward_batch(
         });
     }
     if let Some(b) = binding {
-        crate::support::telegram::rpc::ensure_ready(user_id, b.session_id).await?;
+        crate::domains::telegram::rpc::ensure_ready(user_id, b.session_id).await?;
     }
-    crate::support::telegram::provider::check_scope(user_id, id, transport.scope()).await?;
+    crate::domains::telegram::provider::check_scope(user_id, id, transport.scope()).await?;
     // Admission and cancellation serialize on the transfer row. A failed
     // admission cannot leave a prefix of committed claims for a never-sent batch.
     let admission = db::transaction(async |_| {
@@ -562,10 +562,10 @@ async fn forward_batch(
                 if let SendError::DcMigration(target) = error {
                     dc_migration = true;
                     if let Some(b) = binding
-                        && let Err(error) = crate::support::telegram::rpc::record_dc_migration(
+                        && let Err(error) = crate::domains::telegram::rpc::record_dc_migration(
                             user_id,
                             b.session_id,
-                            crate::support::telegram::rpc::DcMigrationRequired { target },
+                            crate::domains::telegram::rpc::DcMigrationRequired { target },
                         )
                         .await
                     {
@@ -577,7 +577,7 @@ async fn forward_batch(
                     invalid_session = true;
                     if let Some(b) = binding
                         && let Err(error) =
-                            crate::support::telegram::rpc::record_invalid_session(user_id, b.session_id).await
+                            crate::domains::telegram::rpc::record_invalid_session(user_id, b.session_id).await
                     {
                         provider_evidence_failed = true;
                         db_failure = Some(error);
@@ -587,14 +587,14 @@ async fn forward_batch(
                     auth_failed = true;
                     if let Some(b) = binding
                         && let Err(error) =
-                            crate::support::telegram::rpc::record_authentication(user_id, b.session_id).await
+                            crate::domains::telegram::rpc::record_authentication(user_id, b.session_id).await
                     {
                         provider_evidence_failed = true;
                         db_failure = Some(error);
                     }
                 }
                 if let (Some(b), SendError::RateLimited(seconds)) = (binding, error)
-                    && let Err(error) = crate::support::telegram::flood::record(user_id, b.session_id, seconds).await
+                    && let Err(error) = crate::domains::telegram::flood::record(user_id, b.session_id, seconds).await
                 {
                     provider_evidence_failed = true;
                     db_failure = Some(error);
@@ -629,7 +629,7 @@ async fn forward_batch(
         }
     }
     if provider_evidence_failed {
-        return Err(crate::support::telegram::rpc::ProviderEvidenceUnstored.into());
+        return Err(crate::domains::telegram::rpc::ProviderEvidenceUnstored.into());
     }
     if let Some(error) = db_failure {
         // A possibly committed ACK cannot be treated as a negative ACK.
@@ -657,8 +657,8 @@ async fn forward_batch(
         && progress.ingress == progress.total
         && let Some(b) = binding
     {
-        crate::support::telegram::rpc::ensure_ready(user_id, b.session_id).await?;
-        crate::support::telegram::provider::check_scope(user_id, id, transport.scope()).await?;
+        crate::domains::telegram::rpc::ensure_ready(user_id, b.session_id).await?;
+        crate::domains::telegram::provider::check_scope(user_id, id, transport.scope()).await?;
         let fresh = db::query!("SELECT ('x'||substr(replace(gen_random_uuid()::text,'-',''),1,16))::bit(64)::bigint")
             .scalar::<i64>()
             .await?
@@ -788,7 +788,7 @@ pub mod telegram {
         pub(crate) fn from_verified(
             client: &'a Client,
             ownership_failed: &'a AtomicBool,
-            binding: crate::support::telegram::provider::UploadBinding,
+            binding: crate::domains::telegram::provider::UploadBinding,
             proxied: bool,
         ) -> Self {
             Self {
@@ -844,30 +844,30 @@ pub mod telegram {
             match result {
                 Ok(true) => Ok(()),
                 Ok(false) => Err(SendError::Rejected),
-                Err(InvocationError::Rpc(error)) if crate::support::telegram::rpc::flood_seconds(&error).is_some() => {
+                Err(InvocationError::Rpc(error)) if crate::domains::telegram::rpc::flood_seconds(&error).is_some() => {
                     Err(SendError::RateLimited(
-                        crate::support::telegram::rpc::flood_seconds(&error).unwrap(),
+                        crate::domains::telegram::rpc::flood_seconds(&error).unwrap(),
                     ))
                 }
-                Err(InvocationError::Rpc(error)) if crate::support::telegram::rpc::is_temporary(&error) => {
+                Err(InvocationError::Rpc(error)) if crate::domains::telegram::rpc::is_temporary(&error) => {
                     Err(SendError::Temporary)
                 }
-                Err(InvocationError::Rpc(error)) if crate::support::telegram::rpc::is_authentication(&error) => {
+                Err(InvocationError::Rpc(error)) if crate::domains::telegram::rpc::is_authentication(&error) => {
                     Err(SendError::AuthenticationRequired)
                 }
-                Err(InvocationError::Rpc(error)) if crate::support::telegram::rpc::is_invalid_session(&error) => {
+                Err(InvocationError::Rpc(error)) if crate::domains::telegram::rpc::is_invalid_session(&error) => {
                     Err(SendError::InvalidSession)
                 }
-                Err(InvocationError::Rpc(error)) if crate::support::telegram::rpc::dc_migration(&error).is_some() => {
+                Err(InvocationError::Rpc(error)) if crate::domains::telegram::rpc::dc_migration(&error).is_some() => {
                     Err(SendError::DcMigration(
-                        crate::support::telegram::rpc::dc_migration(&error).unwrap().target,
+                        crate::domains::telegram::rpc::dc_migration(&error).unwrap().target,
                     ))
                 }
                 Err(InvocationError::Rpc(error))
-                    if crate::support::telegram::rpc::missing_multipart_part(&error, part.part_count).is_some() =>
+                    if crate::domains::telegram::rpc::missing_multipart_part(&error, part.part_count).is_some() =>
                 {
                     Err(SendError::MissingMultipartPart(
-                        crate::support::telegram::rpc::missing_multipart_part(&error, part.part_count)
+                        crate::domains::telegram::rpc::missing_multipart_part(&error, part.part_count)
                             .unwrap()
                             .index,
                     ))
@@ -875,7 +875,7 @@ pub mod telegram {
                 Err(InvocationError::Rpc(_)) => Err(SendError::Rejected),
                 // Grammers exposes I/O errors from both connection setup and
                 // the response path; the error alone is not proof of no send.
-                Err(error) if self.proxied && crate::support::telegram::proxy::before_dispatch(&error) => {
+                Err(error) if self.proxied && crate::domains::networking::proxy::before_dispatch(&error) => {
                     Err(SendError::ProxyBeforeDispatch)
                 }
                 Err(InvocationError::Io(_) | InvocationError::Dropped(_)) if self.proxied => {

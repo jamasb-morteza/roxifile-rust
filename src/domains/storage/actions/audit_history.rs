@@ -1,7 +1,7 @@
 //! Optional durable audit receipts and deduplicated review cases. These records
 //! are never used as authority for deletion, publication or quota release.
 use super::reconciliation::{self, AuditEntry};
-use crate::support::{
+use crate::domains::{
     telegram::remote_audit::Outcome,
     transfers::durable::spool::{Finding, LocalAudit, Spool},
 };
@@ -247,26 +247,8 @@ pub async fn record_remote(
     capture(user, transfer, Source::Remote, full, observe, remote_checks).await
 }
 
-#[derive(Debug)]
-pub struct HistoryRow {
-    pub id: i64,
-    pub source: String,
-    pub state: String,
-    pub full_hash: bool,
-    pub started: String,
-    pub finished: Option<String>,
-    pub evidence: Option<String>,
-}
-#[derive(Debug)]
-pub struct Incident {
-    pub id: i64,
-    pub check_kind: String,
-    pub code: String,
-    pub state: String,
-    pub occurrences: i64,
-    pub last_run_id: i64,
-    pub resolved_run_id: Option<i64>,
-}
+pub use crate::domains::storage::dto::audit::{HistoryRow, Incident};
+
 pub async fn history(user: i64, transfer: i64, before: Option<i64>) -> laravel::Result<Vec<HistoryRow>> {
     if user <= 0 || transfer <= 0 || before.is_some_and(|v| v <= 0) {
         return Err(laravel::abort_with(422, "Invalid history cursor."));

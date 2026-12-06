@@ -1,11 +1,11 @@
-use app::models::User;
-use app::support::transfers::{
+use app::domains::transfers::{
     ByteCount, FileSize, PartIndex,
     durable::{
         self,
         spool::{MAX_CHUNK, Spool, TusReservationOptions},
     },
 };
+use app::models::User;
 use laravel::{db, testing::prelude::*};
 use sha2::{Digest, Sha256};
 use std::{io::Write, num::NonZeroU32, os::unix::fs::PermissionsExt, path::Path};
@@ -270,7 +270,7 @@ async fn tus_ingress_uses_an_independent_fence_and_shares_the_worker_spool_safel
 
 mod pipeline_tests {
     use super::*;
-    use app::support::transfers::durable::pipeline::{PartTransport, PartUpload, SendError, TickOutcome, tick};
+    use app::domains::transfers::durable::pipeline::{PartTransport, PartUpload, SendError, TickOutcome, tick};
     use std::{
         sync::{
             Mutex,
@@ -477,7 +477,7 @@ mod pipeline_tests {
 
     #[laravel::test]
     async fn forwarding_backpressure_preserves_offset(_app: Application) -> laravel::Result<()> {
-        use app::support::transfers::durable::spool::MAX_FORWARD_BACKLOG;
+        use app::domains::transfers::durable::spool::MAX_FORWARD_BACKLOG;
         let dir = root();
         let size = MAX_FORWARD_BACKLOG + MAX_CHUNK as u64;
         let s = spool(dir.path(), size, size);

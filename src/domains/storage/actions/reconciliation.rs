@@ -1,28 +1,11 @@
 //! Read-only, bounded inspection of catalog/provider evidence.
 //! A database discrepancy is never a license to delete or republish bytes.
-use crate::support::telegram::publication::MessageLocator;
+use crate::domains::telegram::publication::MessageLocator;
 use laravel::db;
 
 const PAGE: usize = 100;
 
-#[derive(Debug, PartialEq, Eq)]
-pub struct AuditEntry {
-    pub transfer_id: i64,
-    pub transfer_state: String,
-    pub object_present: bool,
-    pub referenced: bool,
-    pub deletion_state: Option<String>,
-    pub connection_available: bool,
-    pub spool_reserved_bytes: i64,
-    pub cache_reserved_bytes: i64,
-    pub findings: Vec<&'static str>,
-}
-
-#[derive(Debug)]
-pub struct AuditPage {
-    pub entries: Vec<AuditEntry>,
-    pub next_after: Option<i64>,
-}
+pub use crate::domains::storage::dto::audit::{AuditEntry, AuditPage};
 
 /// One PostgreSQL statement gives a coherent evidence snapshot per page.
 /// No locks, remote calls, filesystem reads, or mutations. All references,

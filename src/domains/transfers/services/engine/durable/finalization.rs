@@ -122,13 +122,13 @@ pub async fn begin_publication(
         // Acquire the transfer row first, following the binding/ACK lock order.
         db::query!("SELECT id FROM upload_transfers WHERE id={id} AND user_id={user} FOR UPDATE").select_one().await?.ok_or(DurableError::NotOwned)?;
         check_destination(id,user,destination).await?;
-        if let Some(binding)=crate::support::telegram::provider::read(user,lease.id).await? {
+        if let Some(binding)=crate::domains::telegram::provider::read(user,lease.id).await? {
             let raw=key.strip_prefix("telegram:publication:").ok_or(DurableError::InvalidConfiguration)?;
             let random=raw.parse::<i64>().map_err(|_| DurableError::InvalidConfiguration)?;
             if random==0 || raw!=random.to_string() {return Err(DurableError::InvalidConfiguration.into());}
             let handle=db::query!("SELECT provider_upload_id FROM upload_transfers WHERE id={id}").scalar::<String>().await?.ok_or(DurableError::CorruptCheckpoint)?;
             validate_provider_handle(lease,&handle).await?;
-            crate::support::telegram::rpc::ensure_ready(user,binding.session_id).await?;
+            crate::domains::telegram::rpc::ensure_ready(user,binding.session_id).await?;
         }
         // Recheck the exact ACK geometry and original ingress receipts under
         // the transfer lock; the source scan alone is not the admission gate.
@@ -242,13 +242,13 @@ pub struct DestinationEvidence<'a> {
 /// Accept only evidence matching the exact durable publication intent.
 /// The transport adapter must independently verify the remote bytes first.
 pub async fn commit_verification(lease: &UploadLease, evidence: DestinationEvidence<'_>) -> laravel::Result<()> {
-    commit_verification_with_content(lease, evidence, crate::support::catalog::ContentType::Unknown).await
+    commit_verification_with_content(lease, evidence, crate::domains::catalog::ContentType::Unknown).await
 }
 
 pub(crate) async fn commit_verification_with_content(
     lease: &UploadLease,
     evidence: DestinationEvidence<'_>,
-    content: crate::support::catalog::ContentType,
+    content: crate::domains::catalog::ContentType,
 ) -> laravel::Result<()> {
     let id = lease.id.0;
     let user = lease.user_id;
@@ -267,7 +267,7 @@ pub(crate) async fn commit_verification_with_content(
     AND (NOT EXISTS(SELECT 1 FROM telegram_upload_bindings b WHERE b.transfer_id={id})
         OR (telegram_message_id IS NOT NULL AND split_part(file_identifier,':',4)=telegram_message_id::text))").update().await?;
     ensure_one(changed)?;
-        crate::support::catalog::materialize_verified(user,id,content).await
+        crate::domains::catalog::materialize_verified(user,id,content).await
     }).await
 }
 

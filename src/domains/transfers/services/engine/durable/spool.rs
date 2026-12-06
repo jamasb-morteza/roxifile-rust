@@ -1435,7 +1435,7 @@ mod disk_tests {
     }
 
     use super::pipeline::{self, PartTransport, PartUpload, SendError, TickOutcome};
-    use crate::support::telegram::{
+    use crate::domains::telegram::{
         provider::{self, UploadBinding},
         publication::{self, MessageLocator, PublicationTransport, PublishRequest, RemoteDocument},
         registry::{self, ConnectionKind},

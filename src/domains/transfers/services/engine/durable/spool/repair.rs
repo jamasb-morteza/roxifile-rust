@@ -1,7 +1,7 @@
 //! Journaled no-loss repair of a damaged local source. The quarantine name
 //! holds the verified stage before exchange and the original afterward.
 use super::*;
-use crate::support::telegram::{provider::UploadBinding, remote_audit::Evidence};
+use crate::domains::telegram::{provider::UploadBinding, remote_audit::Evidence};
 use std::os::fd::AsRawFd;
 
 const LIMIT: u64 = 64 * 1024 * 1024;

@@ -16,6 +16,10 @@ jobs:
     rust:
         name: Rust
         runs-on: ubuntu-latest
+        strategy:
+            fail-fast: false
+            matrix:
+                features: ['', '--features grammers-client']
         services:
             postgres:
                 image: postgres:18-alpine
@@ -53,10 +57,10 @@ jobs:
                   cache-on-failure: true
 
             - name: Lint
-              run: cargo clippy --all-targets -- -D warnings
+              run: cargo clippy --locked --all-targets ${{ matrix.features }} -- -D warnings
 
             - name: Test
-              run: cargo test
+              run: cargo test --locked ${{ matrix.features }} -- --test-threads=1
 
     frontend:
         name: Frontend
@@ -77,6 +81,9 @@ jobs:
 
             - name: Lint and format
               run: npm run check
+
+            - name: Frontend unit tests
+              run: npm run test:frontend
 
             - name: Build assets
               run: npm run build

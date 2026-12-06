@@ -1,7 +1,7 @@
 //! Explicit missing-source recovery. Existing bytes are never overwritten.
 //! No receipt, reservation, publication or deletion state is rewritten.
 use super::*;
-use crate::support::telegram::{
+use crate::domains::telegram::{
     provider::{self, ProviderError, UploadBinding},
     publication::{PublicationTransport, ReferenceRefresh, check_document},
     remote_audit,
@@ -101,7 +101,7 @@ impl Spool {
         if transport.scope() != b.scope() || provider::read(b.user_id, b.transfer).await? != Some(b) {
             return Err(ProviderError::ScopeMismatch.into());
         }
-        crate::support::telegram::rpc::ensure_ready(b.user_id, b.session_id).await?;
+        crate::domains::telegram::rpc::ensure_ready(b.user_id, b.session_id).await?;
         if !self.retirement_root_matches().await? {
             return Err(SpoolError::Quota.into());
         }
@@ -163,7 +163,7 @@ impl Spool {
             if repair.is_some() {
                 ensure_capacity(self.root.clone(), self.min_free, 0).await?;
             }
-            let mut remote = crate::support::telegram::rpc::call(b, async {
+            let mut remote = crate::domains::telegram::rpc::call(b, async {
                 tokio::time::timeout(RPC, transport.inspect(expected.locator.message_id)).await?
             })
             .await?;
@@ -190,7 +190,7 @@ impl Spool {
                 let mut offset = 0;
                 let mut hash = Sha256::new();
                 while offset < size {
-                    let reply = crate::support::telegram::rpc::call(b, async {
+                    let reply = crate::domains::telegram::rpc::call(b, async {
                         tokio::time::timeout(RPC, transport.read_chunk(&remote.location, offset as i64)).await?
                     })
                     .await;
@@ -258,7 +258,7 @@ impl Spool {
                     Ok(())
                 })
                 .await??;
-                let last = crate::support::telegram::rpc::call(b, async {
+                let last = crate::domains::telegram::rpc::call(b, async {
                     tokio::time::timeout(RPC, transport.inspect(expected.locator.message_id)).await?
                 })
                 .await?;
@@ -279,7 +279,7 @@ impl Spool {
             // Do not hold database locks during network I/O. Lock the owner,
             // object, transfer and existing cache row for the final install.
             db::transaction(async |_| {
-                crate::support::catalog::lock_owner(owner).await?;
+                crate::domains::catalog::lock_owner(owner).await?;
                 db::query!("SELECT id FROM storage_objects WHERE id={id} AND user_id={owner} FOR UPDATE")
                     .select_one()
                     .await?

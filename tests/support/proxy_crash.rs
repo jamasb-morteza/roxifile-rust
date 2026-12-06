@@ -1,8 +1,8 @@
 // Real subprocesses and committed private PostgreSQL rows; no external probes.
 use super::{crash_app, crash_cluster_root, verify_crash_cluster};
 use app::{
+    domains::networking::{proxy::ProxyRoute, proxy_probe as probe, proxy_registry as registry},
     models::User,
-    support::telegram::{proxy::ProxyRoute, proxy_probe as probe, proxy_registry as registry},
 };
 use laravel::{db, testing::prelude::*};
 use std::{os::unix::process::ExitStatusExt, time::Duration};

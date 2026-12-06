@@ -1,6 +1,6 @@
 //! Test-only loopback RPC simulator. Not a Telegram wire-protocol implementation.
 //! No credentials, real accounts, external sockets or production code paths.
-use app::support::{
+use app::domains::{
     telegram::{
         provider::UploadBinding,
         publication::{MessageLocator, PublicationTransport, PublishRequest, RemoteDocument},
@@ -913,7 +913,7 @@ impl PublicationTransport for SimulatorClient {
         match self.call(Request::Preflight, &[]).await? {
             (Reply::Ok, _) => Ok(()),
             (Reply::Flood(seconds), _) => {
-                Err(app::support::telegram::publication::RemoteReadError::RateLimited(seconds).into())
+                Err(app::domains::telegram::publication::RemoteReadError::RateLimited(seconds).into())
             }
             _ => Err(io::Error::other("simulator destination unavailable").into()),
         }
@@ -936,18 +936,18 @@ impl PublicationTransport for SimulatorClient {
             .await?
         {
             (Reply::Published(id), _) => Ok(id),
-            (Reply::MissingPart(index), _) => Err(app::support::telegram::rpc::MissingMultipartPart { index }.into()),
+            (Reply::MissingPart(index), _) => Err(app::domains::telegram::rpc::MissingMultipartPart { index }.into()),
             (Reply::Flood(seconds), _) => {
-                Err(app::support::telegram::publication::RemoteReadError::RateLimited(seconds).into())
+                Err(app::domains::telegram::publication::RemoteReadError::RateLimited(seconds).into())
             }
-            (Reply::Authentication, _) => Err(app::support::telegram::rpc::AuthenticationRequired.into()),
-            (Reply::InvalidSession, _) => Err(app::support::telegram::rpc::InvalidSession.into()),
+            (Reply::Authentication, _) => Err(app::domains::telegram::rpc::AuthenticationRequired.into()),
+            (Reply::InvalidSession, _) => Err(app::domains::telegram::rpc::InvalidSession.into()),
             (Reply::DcMigration(dc), _) => {
-                Err(app::support::telegram::rpc::DcMigrationRequired { target: Some(dc) }.into())
+                Err(app::domains::telegram::rpc::DcMigrationRequired { target: Some(dc) }.into())
             }
-            (Reply::Temporary, _) => Err(app::support::telegram::rpc::TemporaryRpcFailure.into()),
-            (Reply::ReferenceExpired, _) => Err(app::support::telegram::publication::FileReferenceExpired.into()),
-            (Reply::InvalidReference, _) => Err(app::support::telegram::publication::InvalidFileReference.into()),
+            (Reply::Temporary, _) => Err(app::domains::telegram::rpc::TemporaryRpcFailure.into()),
+            (Reply::ReferenceExpired, _) => Err(app::domains::telegram::publication::FileReferenceExpired.into()),
+            (Reply::InvalidReference, _) => Err(app::domains::telegram::publication::InvalidFileReference.into()),
             _ => Err(io::Error::other("simulator refused publication").into()),
         }
     }
@@ -975,16 +975,16 @@ impl PublicationTransport for SimulatorClient {
                 location: message,
             }),
             (Reply::Flood(seconds), _) => {
-                Err(app::support::telegram::publication::RemoteReadError::RateLimited(seconds).into())
+                Err(app::domains::telegram::publication::RemoteReadError::RateLimited(seconds).into())
             }
-            (Reply::Authentication, _) => Err(app::support::telegram::rpc::AuthenticationRequired.into()),
-            (Reply::InvalidSession, _) => Err(app::support::telegram::rpc::InvalidSession.into()),
+            (Reply::Authentication, _) => Err(app::domains::telegram::rpc::AuthenticationRequired.into()),
+            (Reply::InvalidSession, _) => Err(app::domains::telegram::rpc::InvalidSession.into()),
             (Reply::DcMigration(dc), _) => {
-                Err(app::support::telegram::rpc::DcMigrationRequired { target: Some(dc) }.into())
+                Err(app::domains::telegram::rpc::DcMigrationRequired { target: Some(dc) }.into())
             }
-            (Reply::Temporary, _) => Err(app::support::telegram::rpc::TemporaryRpcFailure.into()),
-            (Reply::ReferenceExpired, _) => Err(app::support::telegram::publication::FileReferenceExpired.into()),
-            (Reply::InvalidReference, _) => Err(app::support::telegram::publication::InvalidFileReference.into()),
+            (Reply::Temporary, _) => Err(app::domains::telegram::rpc::TemporaryRpcFailure.into()),
+            (Reply::ReferenceExpired, _) => Err(app::domains::telegram::publication::FileReferenceExpired.into()),
+            (Reply::InvalidReference, _) => Err(app::domains::telegram::publication::InvalidFileReference.into()),
             _ => Err(io::Error::other("simulator message missing").into()),
         }
     }
@@ -1001,22 +1001,22 @@ impl PublicationTransport for SimulatorClient {
         {
             (Reply::Bytes, data) => Ok(data),
             (Reply::Flood(seconds), _) => {
-                Err(app::support::telegram::publication::RemoteReadError::RateLimited(seconds).into())
+                Err(app::domains::telegram::publication::RemoteReadError::RateLimited(seconds).into())
             }
-            (Reply::Authentication, _) => Err(app::support::telegram::rpc::AuthenticationRequired.into()),
-            (Reply::InvalidSession, _) => Err(app::support::telegram::rpc::InvalidSession.into()),
+            (Reply::Authentication, _) => Err(app::domains::telegram::rpc::AuthenticationRequired.into()),
+            (Reply::InvalidSession, _) => Err(app::domains::telegram::rpc::InvalidSession.into()),
             (Reply::DcMigration(dc), _) => {
-                Err(app::support::telegram::rpc::DcMigrationRequired { target: Some(dc) }.into())
+                Err(app::domains::telegram::rpc::DcMigrationRequired { target: Some(dc) }.into())
             }
-            (Reply::Temporary, _) => Err(app::support::telegram::rpc::TemporaryRpcFailure.into()),
-            (Reply::ReferenceExpired, _) => Err(app::support::telegram::publication::FileReferenceExpired.into()),
-            (Reply::InvalidReference, _) => Err(app::support::telegram::publication::InvalidFileReference.into()),
+            (Reply::Temporary, _) => Err(app::domains::telegram::rpc::TemporaryRpcFailure.into()),
+            (Reply::ReferenceExpired, _) => Err(app::domains::telegram::publication::FileReferenceExpired.into()),
+            (Reply::InvalidReference, _) => Err(app::domains::telegram::publication::InvalidFileReference.into()),
             _ => Err(io::Error::other("simulator range missing").into()),
         }
     }
 }
 
-impl app::support::telegram::deletion::DeletionTransport for Simulator {
+impl app::domains::telegram::deletion::DeletionTransport for Simulator {
     async fn delete_message(&self, id: i32) -> laravel::Result<()> {
         match self.call(Request::Delete { message: id }, &[]).await? {
             (Reply::Ok, _) => Ok(()),

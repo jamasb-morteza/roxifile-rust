@@ -193,7 +193,7 @@ impl Runtime {
             if error.downcast_ref::<super::rpc::ProviderEvidenceUnstored>().is_some() {
                 self.evidence_unstored.store(true, Ordering::Release);
                 self.ownership_failed.store(true, Ordering::Release);
-            } else if crate::support::transfers::durable::database_failure(error) {
+            } else if crate::domains::transfers::durable::database_failure(error) {
                 self.ownership_failed.store(true, Ordering::Release);
             }
         }
@@ -496,12 +496,12 @@ impl Runtime {
     /// Borrow the verified runtime so no transport can outlive sender ownership.
     pub async fn forward(
         &mut self,
-        spool: &crate::support::transfers::durable::spool::Spool,
+        spool: &crate::domains::transfers::durable::spool::Spool,
         binding: super::provider::UploadBinding,
         width: std::num::NonZeroU32,
-    ) -> laravel::Result<crate::support::transfers::durable::pipeline::TickReport> {
+    ) -> laravel::Result<crate::domains::transfers::durable::pipeline::TickReport> {
         self.check_ownership().await?;
-        use crate::support::transfers::durable::pipeline::{self, telegram::TelegramParts};
+        use crate::domains::transfers::durable::pipeline::{self, telegram::TelegramParts};
         if !matches!(self.challenge, Challenge::Verified(account) if account==binding.account_id)
             || self.session.lease().id() != binding.session_id
             || self.session.lease().user_id() != binding.user_id
@@ -524,7 +524,7 @@ impl Runtime {
 
     pub async fn publish(
         &mut self,
-        spool: &crate::support::transfers::durable::spool::Spool,
+        spool: &crate::domains::transfers::durable::spool::Spool,
         binding: super::provider::UploadBinding,
     ) -> laravel::Result<super::publication::MessageLocator> {
         self.check_ownership().await?;
@@ -581,9 +581,9 @@ impl Runtime {
 
     pub async fn recover_missing_source(
         &mut self,
-        spool: &crate::support::transfers::durable::spool::Spool,
+        spool: &crate::domains::transfers::durable::spool::Spool,
         binding: super::provider::UploadBinding,
-        kind: crate::support::transfers::durable::spool::RecoveryTarget,
+        kind: crate::domains::transfers::durable::spool::RecoveryTarget,
         corrupt: bool,
     ) -> laravel::Result<()> {
         self.check_ownership().await?;
@@ -606,7 +606,7 @@ impl Runtime {
 
     pub async fn settle_deletion(
         &mut self,
-        spool: &crate::support::transfers::durable::spool::Spool,
+        spool: &crate::domains::transfers::durable::spool::Spool,
         binding: super::provider::UploadBinding,
         mode: super::deletion::Mode,
     ) -> laravel::Result<()> {
@@ -626,10 +626,10 @@ impl Runtime {
 
     pub async fn download_cache(
         &mut self,
-        spool: &crate::support::transfers::durable::spool::Spool,
+        spool: &crate::domains::transfers::durable::spool::Spool,
         binding: super::provider::UploadBinding,
         width: u32,
-    ) -> laravel::Result<crate::support::transfers::durable::spool::CacheTick> {
+    ) -> laravel::Result<crate::domains::transfers::durable::spool::CacheTick> {
         self.check_ownership().await?;
         if !matches!(self.challenge,Challenge::Verified(account) if account==binding.account_id)
             || self.session.lease().id() != binding.session_id
@@ -1545,11 +1545,11 @@ mod tests {
 
     #[laravel::test(app = runtime_test_app)]
     async fn proxy_forward_socks_rejection_is_safe_before_part_dispatch() -> laravel::Result<()> {
-        use crate::models::User;
-        use crate::support::transfers::{
+        use crate::domains::transfers::{
             ByteCount, FileSize,
             durable::{self, pipeline::TickOutcome, spool::TusReservationOptions},
         };
+        use crate::models::User;
         use grammers_client::session::Session;
         use laravel::db;
         use std::num::NonZeroU32;

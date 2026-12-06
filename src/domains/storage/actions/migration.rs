@@ -1,6 +1,6 @@
 //! Verified cutover only: an independently uploaded destination must already
 //! exist. Never rewrite a provider binding, move credentials or delete source bytes.
-use super::{copy_workflow::validate_request, file, lock_owner, owner, require_visible};
+use crate::domains::catalog::{copy_workflow::validate_request, file, lock_owner, owner, require_visible};
 use crate::models::User;
 use laravel::db;
 

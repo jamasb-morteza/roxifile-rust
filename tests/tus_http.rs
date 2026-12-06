@@ -2,7 +2,7 @@
 mod tus_app;
 use tus_app::isolated_tus_app;
 
-use app::{config::SpoolStorage, models::User, support::transfers::durable};
+use app::{config::SpoolStorage, domains::transfers::durable, models::User};
 use laravel::{db, http::Method, testing::prelude::*};
 use sha2::Digest;
 
@@ -258,7 +258,7 @@ async fn completed_ingress_survives_expiration_and_empty_patch(app: Application)
     let lease = durable::acquire(owner, info.id, "expiry-test-worker", 60).await?;
     let spool = app.config().section::<SpoolStorage>().open()?;
     let (data, _) = spool
-        .read_part(&lease, app::support::transfers::PartIndex::new(0))
+        .read_part(&lease, app::domains::transfers::PartIndex::new(0))
         .await?;
     assert_eq!(data, b"abcd");
     durable::request_cancellation(owner, info.id).await?;
@@ -610,6 +610,10 @@ async fn malformed_checksum_and_encoded_body_are_rejected_without_progress(app: 
 async fn queued_transfer_maintenance_is_locked_replay_safe_and_emits_metrics(app: Application) -> laravel::Result<()> {
     use app::{events::TransferMaintenanceCompleted, jobs::TransferMaintenance};
     use laravel::event;
+    use laravel::queue::Job;
+
+    assert_eq!(TransferMaintenance::NAME, "app::jobs::TransferMaintenance");
+    assert_eq!(TransferMaintenance::options().queue, Some("roxifile-maintenance"));
 
     let user = User::factory().create().await?;
     let owner = i64::try_from(user.id)?;
@@ -880,7 +884,7 @@ async fn protected_session(user: &User, account: i64) -> laravel::Result<i64> {
     protected_session_mode(
         user,
         account,
-        app::support::telegram::registry::ProtectedUploadMode::ContentsAndMetadata,
+        app::domains::telegram::registry::ProtectedUploadMode::ContentsAndMetadata,
     )
     .await
 }
@@ -888,10 +892,10 @@ async fn protected_session(user: &User, account: i64) -> laravel::Result<i64> {
 async fn protected_session_mode(
     user: &User,
     account: i64,
-    mode: app::support::telegram::registry::ProtectedUploadMode,
+    mode: app::domains::telegram::registry::ProtectedUploadMode,
 ) -> laravel::Result<i64> {
     let owner = i64::try_from(user.id)?;
-    let session = app::support::telegram::registry::create_protected(owner, mode).await?;
+    let session = app::domains::telegram::registry::create_protected(owner, mode).await?;
     db::query!("UPDATE telegram_sessions SET state='authorized',telegram_account_id={account},verified_home_dc=2,encrypted_snapshot='protected-test-only' WHERE id={session}").update().await?;
     Ok(session)
 }
@@ -918,7 +922,10 @@ async fn protected_registration_is_disabled_by_default(app: Application) -> lara
 async fn protected_registration_records_exact_descriptor_but_blocks_ingress_and_forwarding(
     app: Application,
 ) -> laravel::Result<()> {
-    use app::support::telegram::{orchestration, provider, proxy::ProxyRoute, proxy_registry};
+    use app::domains::{
+        networking::{proxy::ProxyRoute, proxy_registry},
+        telegram::{orchestration, provider},
+    };
     let user = User::factory().create().await?;
     let owner = i64::try_from(user.id)?;
     let other = User::factory().create().await?;
@@ -1198,7 +1205,7 @@ async fn protected_registration_reserves_full_ciphertext_quota_and_rolls_back_fa
     let session = protected_session_mode(
         &user,
         19904,
-        app::support::telegram::registry::ProtectedUploadMode::Contents,
+        app::domains::telegram::registry::ProtectedUploadMode::Contents,
     )
     .await?;
     let mut body = protected_descriptor(session, 40 * 1024 * 1024);
@@ -1355,7 +1362,10 @@ async fn protected_header_reopen_fails_closed_on_committed_corruption_and_missin
     app: Application,
 ) -> laravel::Result<()> {
     use ::base64::{Engine as _, engine::general_purpose::STANDARD};
-    use app::support::telegram::{orchestration, provider, proxy::ProxyRoute, proxy_registry};
+    use app::domains::{
+        networking::{proxy::ProxyRoute, proxy_registry},
+        telegram::{orchestration, provider},
+    };
     let user = User::factory().create().await?;
     let owner = i64::try_from(user.id)?;
     let session = protected_session(&user, 19906).await?;
@@ -1459,7 +1469,10 @@ async fn protected_size_exact_ciphertext_geometry_and_local_completion_never_dis
     app: Application,
 ) -> laravel::Result<()> {
     use ::base64::{Engine as _, engine::general_purpose::STANDARD};
-    use app::support::telegram::{orchestration, provider, proxy::ProxyRoute, proxy_registry};
+    use app::domains::{
+        networking::{proxy::ProxyRoute, proxy_registry},
+        telegram::{orchestration, provider},
+    };
     let user = User::factory().create().await?;
     let owner = i64::try_from(user.id)?;
     let session = protected_session(&user, 19907).await?;
@@ -2261,7 +2274,7 @@ async fn protected_resume_legacy_partial_without_evidence_requires_new_registrat
 
 #[laravel::test(app = tus_app::protected_header_app)]
 async fn protected_metadata_policy_prevents_plaintext_and_envelope_downgrades(app: Application) -> laravel::Result<()> {
-    use app::support::telegram::registry::{self, ConnectionKind, ProtectedUploadMode};
+    use app::domains::telegram::registry::{self, ConnectionKind, ProtectedUploadMode};
     let user = User::factory().create().await?;
     let owner = i64::try_from(user.id)?;
     let opaque = protected_session(&user, 19914).await?;
@@ -2324,13 +2337,10 @@ async fn protected_metadata_policy_prevents_plaintext_and_envelope_downgrades(ap
     visible["plaintext_mime"] = "text/plain".into();
     let registered = registration(visible).await;
     registered.assert_created();
-    app.get(&format!(
-        "{}/protected-metadata",
-        registered.header("location").unwrap()
-    ))
-    .acting_as(&user)
-    .await
-    .assert_not_found();
+    app.get(format!("{}/protected-metadata", registered.header("location").unwrap()))
+        .acting_as(&user)
+        .await
+        .assert_not_found();
     plain(ordinary).await.assert_created();
     let status = app.get("/transfers/status").acting_as(&user).await;
     status.assert_ok();
@@ -2383,7 +2393,7 @@ async fn protected_metadata_is_opaque_immutable_and_readable_only_by_owner(app: 
         .acting_as(&user)
         .await
         .assert_not_found();
-    app.get(&format!("{metadata_path}?include=key"))
+    app.get(format!("{metadata_path}?include=key"))
         .acting_as(&user)
         .await
         .assert_status(400);
@@ -2482,7 +2492,7 @@ async fn protected_metadata_legacy_unconfigured_rows_are_not_promoted_or_disclos
     app: Application,
 ) -> laravel::Result<()> {
     use ::base64::{Engine as _, engine::general_purpose::STANDARD};
-    use app::support::telegram::registry::{self, ConnectionKind};
+    use app::domains::telegram::registry::{self, ConnectionKind};
     let user = User::factory().create().await?;
     let owner = i64::try_from(user.id)?;
     let session = registry::create(owner, ConnectionKind::Personal).await?;
@@ -2511,7 +2521,7 @@ async fn protected_metadata_legacy_unconfigured_rows_are_not_promoted_or_disclos
         .header("tus-resumable", "1.0.0")
         .await
         .assert_status(409);
-    app.get(&format!("{location}/protected-metadata"))
+    app.get(format!("{location}/protected-metadata"))
         .acting_as(&user)
         .await
         .assert_not_found();
@@ -2740,7 +2750,7 @@ async fn protected_spool_retirement_defers_unsafe_file_and_releases_quota_only_a
 #[laravel::test(app = tus_app::protected_header_app)]
 async fn protected_catalog_boundary_rejects_staging_as_ordinary_objects(app: Application) -> laravel::Result<()> {
     use ::base64::{Engine as _, engine::general_purpose::STANDARD};
-    use app::support::telegram::registry::ProtectedUploadMode;
+    use app::domains::telegram::registry::ProtectedUploadMode;
     use serde_json::json;
     let user = User::factory().create().await?;
     let other = User::factory().create().await?;
@@ -2970,7 +2980,7 @@ async fn ordinary_catalog_reference_blocks_late_protected_registration(app: Appl
 async fn durable_storage_quota_rejects_growth_and_releases_only_settled_reservations(
     app: Application,
 ) -> laravel::Result<()> {
-    use app::support::telegram::registry::{self, ConnectionKind};
+    use app::domains::telegram::registry::{self, ConnectionKind};
     let user = User::factory().create().await?;
     let owner = i64::try_from(user.id)?;
     let other = User::factory().create().await?;

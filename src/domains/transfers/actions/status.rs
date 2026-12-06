@@ -85,7 +85,7 @@ pub(in crate::domains::transfers) async fn get_transfer_status(user: &User) -> l
             } else {
                 catalog::display_name(id, &metadata)
             },
-            protected: protected,
+            protected,
             metadata_protected: row.try_get::<bool>("metadata_protected")?,
             fingerprint: if protected { None } else { fingerprint(&metadata) },
             client_id: if protected { None } else { client_id(&metadata) },

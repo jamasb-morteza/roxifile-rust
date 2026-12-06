@@ -1,6 +1,9 @@
 use app::{
+    domains::{
+        networking::{proxy::ProxyRoute, proxy_probe as probe, proxy_registry as registry},
+        telegram::registry as sessions,
+    },
     models::User,
-    support::telegram::{proxy::ProxyRoute, proxy_probe as probe, proxy_registry as registry, registry as sessions},
 };
 use laravel::{db, testing::prelude::*};
 use tokio::{

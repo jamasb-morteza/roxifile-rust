@@ -20,5 +20,5 @@ async fn transfer_maintenance(
     queue: laravel::config::Section<crate::config::MaintenanceQueue>,
     config: laravel::config::Section<crate::config::SpoolStorage>,
 ) -> laravel::Result<()> {
-    crate::jobs::dispatch_maintenance(&config, queue.enabled).await
+    crate::domains::transfers::jobs::maintenance::dispatch_maintenance(&config, queue.enabled).await
 }

@@ -4,8 +4,7 @@ use tus_app::isolated_tus_app;
 
 use app::{
     config::SpoolStorage,
-    models::User,
-    support::{
+    domains::{
         telegram::{
             provider,
             registry::{self, ConnectionKind},
@@ -18,6 +17,7 @@ use app::{
             },
         },
     },
+    models::User,
 };
 use laravel::{db, testing::prelude::*};
 use std::num::NonZeroU32;
@@ -256,7 +256,7 @@ async fn account_scheduler_honors_flood_wait_and_blocks_uncertain_dispatch(app: 
 
 mod publication_tests {
     use super::*;
-    use app::support::{
+    use app::domains::{
         telegram::publication::{self, MessageLocator, PublicationTransport, PublishRequest, RemoteDocument},
         transfers::{
             FileSize,
@@ -345,7 +345,7 @@ mod publication_tests {
                 }
                 Fault::PreflightFlood => return Err(publication::RemoteReadError::RateLimited(180).into()),
                 Fault::PreflightAuthentication => {
-                    return Err(app::support::telegram::rpc::AuthenticationRequired.into());
+                    return Err(app::domains::telegram::rpc::AuthenticationRequired.into());
                 }
                 _ => {}
             }
@@ -1095,7 +1095,10 @@ mod publication_tests {
 
 #[laravel::test(app = isolated_tus_app)]
 async fn supervisor_discovers_only_routed_ready_unowned_sessions(app: Application) -> laravel::Result<()> {
-    use app::support::telegram::{orchestration, proxy::ProxyRoute, proxy_registry};
+    use app::domains::{
+        networking::{proxy::ProxyRoute, proxy_registry},
+        telegram::orchestration,
+    };
     let user = User::factory().create().await?;
     let owner = i64::try_from(user.id).unwrap();
     let session = fixture(&user, ConnectionKind::Personal, 98101).await?;
@@ -1147,7 +1150,10 @@ async fn supervisor_discovers_only_routed_ready_unowned_sessions(app: Applicatio
 async fn flood_scheduler_skips_future_waits_across_keyset_page_and_rechecks_candidates(
     app: Application,
 ) -> laravel::Result<()> {
-    use app::support::telegram::{flood, orchestration, proxy::ProxyRoute, proxy_registry};
+    use app::domains::{
+        networking::{proxy::ProxyRoute, proxy_registry},
+        telegram::{flood, orchestration},
+    };
     let user = User::factory().create().await?;
     let owner = i64::try_from(user.id)?;
     let other = User::factory().create().await?;

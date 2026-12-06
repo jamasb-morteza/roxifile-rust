@@ -1,7 +1,7 @@
 // Browser -> real HTTP server -> private PostgreSQL -> loopback Telegram fixture.
 use super::*;
-use app::support::telegram::deletion::{self, Mode};
-use app::support::transfers::durable::spool::CacheTick;
+use app::domains::telegram::deletion::{self, Mode};
+use app::domains::transfers::durable::spool::CacheTick;
 use sha2::{Digest, Sha256};
 use std::path::Path;
 use tokio::process::Command;
@@ -160,7 +160,7 @@ fn local_authenticated_file_manager_browser() {
             deletion::settle(&spool,&sim,b,Mode::Dispatch).await?;
             assert_eq!(sim.deletes(),1);
             assert_eq!(spool.reconcile_download_cache_removals().await?,1);
-            assert_eq!(deletion::record_reclaimed().await?,1);
+            assert_eq!(app::domains::storage::actions::deletion::record_reclaimed().await?,1);
             assert_eq!(spool.audit_budget(owner).await?.owner_reserved_bytes,"0");
             assert_eq!(db::query!("SELECT state FROM storage_object_deletion_requests WHERE object_id={key}").scalar::<String>().await?.as_deref(),Some("reclaimed"));
             server.stop()?;

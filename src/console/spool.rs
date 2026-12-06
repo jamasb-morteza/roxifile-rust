@@ -50,7 +50,7 @@ async fn audit_integrity(
 ) -> laravel::Result<()> {
     let spool = config.open()?;
     let result = if record {
-        crate::support::catalog::audit_history::record_local(&spool, user_id, transfer_id, full).await?
+        crate::domains::storage::audit_history::record_local(&spool, user_id, transfer_id, full).await?
     } else {
         spool.audit_local(user_id, transfer_id, full).await?
     };
@@ -70,31 +70,21 @@ async fn repair_status(
     #[arg(long)] before: Option<i32>,
     console: &mut Console,
 ) -> laravel::Result<()> {
-    let target = if cache { "cache" } else { "data" };
-    let rows = laravel::db::query!(
-        "SELECT generation,target,CASE WHEN abandoned_at IS NOT NULL THEN 'abandoned' WHEN released_at IS NOT NULL THEN 'released' WHEN release_requested_at IS NOT NULL THEN 'release_pending' ELSE state END AS state,damaged_bytes,CASE WHEN released_at IS NULL AND abandoned_at IS NULL THEN reserved_bytes ELSE 0 END AS reserved_bytes,started_at::text AS started,completed_at::text AS completed
-        FROM source_repairs WHERE user_id={user_id} AND object_id={object_id} AND target={target} AND (CAST({before} AS integer) IS NULL OR generation<{before}) ORDER BY generation DESC LIMIT 50"
-    )
-    .select()
-    .await?;
+    let rows = crate::domains::storage::actions::repair::repair_status(user_id, object_id, cache, before).await?;
     for row in &rows {
         console.line(format!(
             "generation={} target={} state={} damaged_bytes={} reserved_bytes={} started={} completed={}",
-            row.try_get::<i32>("generation")?,
-            row.try_get::<String>("target")?,
-            row.try_get::<String>("state")?,
-            row.try_get::<i64>("damaged_bytes")?,
-            row.try_get::<i64>("reserved_bytes")?,
-            row.try_get::<String>("started")?,
-            row.try_get::<Option<String>>("completed")?
-                .unwrap_or_else(|| "pending".into())
+            row.generation,
+            row.target,
+            row.state,
+            row.damaged_bytes,
+            row.reserved_bytes,
+            row.started,
+            row.completed.as_deref().unwrap_or("pending")
         ));
     }
     if rows.len() == 50 {
-        console.line(format!(
-            "Next page: --before {}",
-            rows.last().unwrap().try_get::<i32>("generation")?
-        ));
+        console.line(format!("Next page: --before {}", rows.last().unwrap().generation));
     }
     Ok(())
 }

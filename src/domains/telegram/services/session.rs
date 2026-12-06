@@ -34,7 +34,7 @@ impl Default for Snapshot {
 
 pub struct PostgresSession {
     lease: SessionLease,
-    _process_guard: Option<crate::support::transfers::durable::spool::SessionProcessGuard>,
+    _process_guard: Option<crate::domains::transfers::durable::spool::SessionProcessGuard>,
     context: Context,
     data: RwLock<Snapshot>,
     writes: Mutex<()>,
@@ -49,7 +49,7 @@ impl PostgresSession {
     pub(crate) async fn open_guarded(
         user_id: i64,
         id: i64,
-        spool: &crate::support::transfers::durable::spool::Spool,
+        spool: &crate::domains::transfers::durable::spool::Spool,
     ) -> laravel::Result<Self> {
         spool.retirement_root_matches().await?;
         let guard = spool.lock_session(user_id, id, true)?;
@@ -59,7 +59,7 @@ impl PostgresSession {
     async fn open_inner(
         user_id: i64,
         id: i64,
-        guard: Option<crate::support::transfers::durable::spool::SessionProcessGuard>,
+        guard: Option<crate::domains::transfers::durable::spool::SessionProcessGuard>,
     ) -> laravel::Result<Self> {
         let context = Context::current().ok_or(SessionError::Unavailable)?;
         let lease = if let Some(guard) = &guard {
