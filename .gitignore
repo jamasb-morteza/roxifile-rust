@@ -1,5 +1,6 @@
 # Rust
 /target
+/dist
 
 # Node and Vite
 /node_modules
@@ -22,6 +23,7 @@
 
 # Android build artifacts
 /clients/android-agent/.gradle/
+/clients/android-agent/.kotlin/
 /clients/android-agent/build/
 /clients/android-agent/local.properties
 /clients/android-agent/app/build/

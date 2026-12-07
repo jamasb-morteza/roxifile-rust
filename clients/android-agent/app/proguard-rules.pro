@@ -1,0 +1,5 @@
+-keep class com.sun.jna.** { *; }
+-keep class * implements com.sun.jna.** { *; }
+-keep class com.roxifile.mesh.NativeMeshBridge { *; }
+-keep interface com.roxifile.mesh.NativeMeshBridge$** { *; }
+-dontwarn com.sun.jna.**
