@@ -1,0 +1,105 @@
+name: Release Agents (Linux, Windows, Android)
+
+on:
+    workflow_dispatch:
+    push:
+        tags:
+            - 'v*'
+
+permissions:
+    contents: read
+
+concurrency:
+    group: ${{ github.workflow }}-${{ github.ref }}
+    cancel-in-progress: true
+
+env:
+    CARGO_TERM_COLOR: always
+    CARGO_INCREMENTAL: 0
+    CARGO_BUILD_BUILD_DIR: '{workspace-root}/target'
+
+jobs:
+    linux-agent:
+        name: Linux Agent (x86_64)
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v7
+            - uses: dtolnay/rust-toolchain@stable
+            - uses: Swatinem/rust-cache@v2
+            - name: Build roxifile-mesh-agent
+              run: cargo build --locked --release -p roxifile-mesh-agent
+            - name: Package Linux agent tarball
+              run: |
+                  mkdir -p dist/roxifile-mesh-agent-linux-x86_64
+                  cp target/release/roxifile-mesh-agent dist/roxifile-mesh-agent-linux-x86_64/
+                  cp deploy/systemd/roxifile-mesh-agent.service dist/roxifile-mesh-agent-linux-x86_64/
+                  tar -C dist -czf roxifile-mesh-agent-linux-x86_64.tar.gz roxifile-mesh-agent-linux-x86_64
+                  sha256sum roxifile-mesh-agent-linux-x86_64.tar.gz > roxifile-mesh-agent-linux-x86_64.tar.gz.sha256
+            - uses: actions/upload-artifact@v4
+              with:
+                  name: roxifile-mesh-agent-linux-x86_64
+                  path: |
+                      roxifile-mesh-agent-linux-x86_64.tar.gz
+                      roxifile-mesh-agent-linux-x86_64.tar.gz.sha256
+
+    windows-agent:
+        name: Windows Agent (x86_64)
+        runs-on: windows-latest
+        steps:
+            - uses: actions/checkout@v7
+            - uses: dtolnay/rust-toolchain@stable
+            - uses: Swatinem/rust-cache@v2
+            - name: Build roxifile-mesh-agent.exe
+              run: cargo build --locked --release -p roxifile-mesh-agent
+            - name: Package Windows agent zip
+              shell: pwsh
+              run: |
+                  New-Item -ItemType Directory -Force -Path dist/roxifile-mesh-agent-windows-x86_64 | Out-Null
+                  Copy-Item target/release/roxifile-mesh-agent.exe dist/roxifile-mesh-agent-windows-x86_64/
+                  Copy-Item packaging/windows/install-service.ps1 dist/roxifile-mesh-agent-windows-x86_64/
+                  Compress-Archive -Path dist/roxifile-mesh-agent-windows-x86_64/* -DestinationPath roxifile-mesh-agent-windows-x86_64.zip -Force
+                  (Get-FileHash roxifile-mesh-agent-windows-x86_64.zip -Algorithm SHA256).Hash.ToLower() + "  roxifile-mesh-agent-windows-x86_64.zip" | Out-File -Encoding ascii roxifile-mesh-agent-windows-x86_64.zip.sha256
+            - uses: actions/upload-artifact@v4
+              with:
+                  name: roxifile-mesh-agent-windows-x86_64
+                  path: |
+                      roxifile-mesh-agent-windows-x86_64.zip
+                      roxifile-mesh-agent-windows-x86_64.zip.sha256
+
+    android-agent:
+        name: Android Agent APK (arm64-v8a & armeabi-v7a)
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v7
+            - uses: dtolnay/rust-toolchain@stable
+              with:
+                  targets: aarch64-linux-android,armv7-linux-androideabi
+            - uses: Swatinem/rust-cache@v2
+            - uses: actions/setup-java@v4
+              with:
+                  distribution: temurin
+                  java-version: '17'
+            - uses: android-actions/setup-android@v3
+            - name: Install Android NDK and cargo-ndk
+              run: |
+                  sdkmanager "ndk;27.2.12479018" "platforms;android-35" "build-tools;35.0.0"
+                  cargo install cargo-ndk --locked
+            - name: Build Rust cdylib & Android APK
+              env:
+                  ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.2.12479018
+              run: |
+                  mkdir -p clients/android-agent/app/src/main/jniLibs
+                  cargo ndk \
+                    -t arm64-v8a \
+                    -t armeabi-v7a \
+                    -o clients/android-agent/app/src/main/jniLibs \
+                    build --manifest-path Cargo.toml -p roxifile-mesh-android --release
+                  cd clients/android-agent
+                  gradle assembleDebug
+                  sha256sum app/build/outputs/apk/debug/*.apk > app-debug.apk.sha256
+            - uses: actions/upload-artifact@v4
+              with:
+                  name: roxifile-android-agent-apk
+                  path: |
+                      clients/android-agent/app/build/outputs/apk/debug/*.apk
+                      clients/android-agent/app-debug.apk.sha256
