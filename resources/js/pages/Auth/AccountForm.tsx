@@ -4,7 +4,7 @@ import { Label } from '@/components/ui/label';
 import { clearOfflineOwner } from '../../lib/offline-pins';
 import { useEffect } from 'react';
 import { AccountStatus, useAccountText } from '@/components/account/AccountFields';
-import SocialAuthSection from '@/components/account/SocialAuthSection';
+import SocialAuthSection, { TelegramRecoveryPanel } from '@/components/account/SocialAuthSection';
 import { useLocale } from '../../lib/ui-preferences';
 import PublicHeader from '@/components/account/PublicHeader';
 import { Head, Form, Link, usePage } from '@inertiajs/react';
@@ -235,6 +235,7 @@ export default function AccountForm({
                                     telegramCodeEnabled={telegram_code_enabled}
                                 />
                             )}
+                            {mode === 'forgot' && telegram_code_enabled && <TelegramRecoveryPanel />}
                             <nav className="flex flex-wrap justify-center gap-2 text-sm text-muted-foreground [&_a]:font-medium [&_a]:text-foreground [&_a]:underline [&_a]:underline-offset-4 [&_button]:underline">
                                 {mode !== 'login' && mode !== 'verify' && (
                                     <Link href="/login">{t('Sign in', 'ورود')}</Link>

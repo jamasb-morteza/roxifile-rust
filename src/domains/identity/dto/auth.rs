@@ -40,3 +40,22 @@ pub(crate) struct TelegramCodeVerifyDto {
     pub identifier: String,
     pub code: String,
 }
+
+pub(crate) struct TelegramLinkCodeRequestDto {
+    pub recipient: String,
+}
+
+pub(crate) struct TelegramLinkCodeVerifyDto {
+    pub recipient: String,
+    pub code: String,
+}
+
+pub(crate) struct TelegramRecoveryRequestDto {
+    pub identifier: String,
+}
+
+pub(crate) struct TelegramRecoveryResetDto {
+    pub identifier: String,
+    pub code: String,
+    pub password: Password,
+}

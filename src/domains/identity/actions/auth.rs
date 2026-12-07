@@ -1,19 +1,20 @@
 use super::super::dto::auth::{
     LoginDto, RegisterUserDto, ResetPasswordDto, SendPasswordResetLinkDto, TelegramCodeRequestDto,
-    TelegramCodeVerifyDto, TelegramWidgetAuthDto,
+    TelegramCodeVerifyDto, TelegramLinkCodeRequestDto, TelegramLinkCodeVerifyDto, TelegramRecoveryRequestDto,
+    TelegramRecoveryResetDto, TelegramWidgetAuthDto,
 };
 use super::super::services::{google_one_tap, telegram_auth};
 use crate::config::TelegramAuth;
 use crate::models::User;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use laravel::auth::{
-    Auth, EmailVerification, Passwords,
+    Auth, EmailVerification, Passwords, RememberToken,
     social::{self, Provider},
 };
 use laravel::config::mail::MailerConfig;
 use laravel::config::social::Social;
 use laravel::db;
-use laravel::model::create;
+use laravel::model::{create, update};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub(crate) async fn login(auth: Auth<User>, dto: LoginDto) -> laravel::Result<()> {
@@ -254,9 +255,9 @@ pub(crate) async fn link_telegram_identity(actor: &User, dto: TelegramWidgetAuth
             return Ok(());
         }
 
-        if let Some(existing_tg_id) =
+        if let Some(Some(existing_tg_id)) =
             db::query!("SELECT telegram_user_id FROM account_telegram_identities WHERE user_id = {actor_id}")
-                .scalar::<i64>()
+                .scalar::<Option<i64>>()
                 .await?
             && existing_tg_id != tg_id
         {
@@ -268,7 +269,14 @@ pub(crate) async fn link_telegram_identity(actor: &User, dto: TelegramWidgetAuth
 
         db::query!(
             "INSERT INTO account_telegram_identities (telegram_user_id, user_id, username, first_name, last_name, photo_url)
-             VALUES ({tg_id}, {actor_id}, {profile.username}, {profile.first_name}, {profile.last_name}, {profile.photo_url})"
+             VALUES ({tg_id}, {actor_id}, {profile.username}, {profile.first_name}, {profile.last_name}, {profile.photo_url})
+             ON CONFLICT (user_id) DO UPDATE
+             SET telegram_user_id = EXCLUDED.telegram_user_id,
+                 username = COALESCE(EXCLUDED.username, account_telegram_identities.username),
+                 first_name = EXCLUDED.first_name,
+                 last_name = EXCLUDED.last_name,
+                 photo_url = EXCLUDED.photo_url,
+                 updated_at = clock_timestamp()"
         )
         .insert()
         .await?;
@@ -277,6 +285,122 @@ pub(crate) async fn link_telegram_identity(actor: &User, dto: TelegramWidgetAuth
     .await?;
 
     tracing::info!(user_id = actor.id, event = "telegram_linked", "Account security event");
+    Ok(())
+}
+
+pub(crate) async fn request_telegram_link_code(actor: &User, dto: TelegramLinkCodeRequestDto) -> laravel::Result<()> {
+    if !super::system_messaging::is_telegram_code_delivery_ready().await? {
+        return Err(laravel::abort_with(503, "Telegram code delivery is not configured."));
+    }
+    let actor_id = i64::try_from(actor.id)?;
+    let (tg_id, username) = parse_telegram_recipient(&dto.recipient)?;
+
+    if let Some(id) = tg_id
+        && let Some(owner) =
+            db::query!("SELECT user_id FROM account_telegram_identities WHERE telegram_user_id = {id} LIMIT 1")
+                .scalar::<i64>()
+                .await?
+        && owner != actor_id
+    {
+        return Err(laravel::abort_with(
+            409,
+            "Telegram account is already linked to another user.",
+        ));
+    }
+    if let Some(ref handle) = username {
+        let lower = handle.to_ascii_lowercase();
+        if let Some(owner) =
+            db::query!("SELECT user_id FROM account_telegram_identities WHERE lower(username) = {lower} LIMIT 1")
+                .scalar::<i64>()
+                .await?
+            && owner != actor_id
+        {
+            return Err(laravel::abort_with(
+                409,
+                "Telegram username is already linked to another user.",
+            ));
+        }
+    }
+
+    issue_telegram_code(
+        actor_id,
+        tg_id,
+        username.as_deref(),
+        "link",
+        "link_otp",
+        "RoxiFile Telegram link verification code",
+    )
+    .await
+}
+
+pub(crate) async fn verify_telegram_link_code(actor: &User, dto: TelegramLinkCodeVerifyDto) -> laravel::Result<()> {
+    let actor_id = i64::try_from(actor.id)?;
+    let (tg_id, username) = parse_telegram_recipient(&dto.recipient)?;
+
+    let verified = consume_telegram_code(actor_id, "link", &dto.code, Some((tg_id, username.as_deref()))).await?;
+    if !verified {
+        return Err(laravel::abort_with(403, "Invalid or expired Telegram code."));
+    }
+
+    let first_name: String = {
+        let trimmed = actor.name.trim();
+        if !trimmed.is_empty() {
+            trimmed.chars().take(255).collect()
+        } else if let Some(ref handle) = username {
+            handle.chars().take(255).collect()
+        } else {
+            tg_id.map(|id| id.to_string()).unwrap_or_else(|| "Telegram".to_owned())
+        }
+    };
+
+    db::transaction(async |_| {
+        if let Some(id) = tg_id
+            && let Some(owner) =
+                db::query!("SELECT user_id FROM account_telegram_identities WHERE telegram_user_id = {id} LIMIT 1")
+                    .scalar::<i64>()
+                    .await?
+            && owner != actor_id
+        {
+            return Err(laravel::abort_with(
+                409,
+                "Telegram account is already linked to another user.",
+            ));
+        }
+        if let Some(ref handle) = username {
+            let lower = handle.to_ascii_lowercase();
+            if let Some(owner) =
+                db::query!("SELECT user_id FROM account_telegram_identities WHERE lower(username) = {lower} LIMIT 1")
+                    .scalar::<i64>()
+                    .await?
+                && owner != actor_id
+            {
+                return Err(laravel::abort_with(
+                    409,
+                    "Telegram username is already linked to another user.",
+                ));
+            }
+        }
+
+        db::query!(
+            "INSERT INTO account_telegram_identities (user_id, telegram_user_id, username, first_name)
+             VALUES ({actor_id}, {tg_id}, {username}, {first_name})
+             ON CONFLICT (user_id) DO UPDATE
+             SET telegram_user_id = COALESCE(EXCLUDED.telegram_user_id, account_telegram_identities.telegram_user_id),
+                 username = COALESCE(EXCLUDED.username, account_telegram_identities.username),
+                 first_name = EXCLUDED.first_name,
+                 updated_at = clock_timestamp()"
+        )
+        .insert()
+        .await?;
+        Ok(())
+    })
+    .await?;
+
+    tracing::info!(
+        user_id = actor.id,
+        event = "telegram_linked_otp",
+        "Account security event"
+    );
     Ok(())
 }
 
@@ -291,24 +415,113 @@ pub(crate) async fn request_telegram_login_code(dto: TelegramCodeRequestDto) -> 
         return Ok(());
     }
 
+    issue_telegram_code(
+        user_id,
+        telegram_user_id,
+        username.as_deref(),
+        "login",
+        "login_otp",
+        "RoxiFile verification code",
+    )
+    .await
+}
+
+pub(crate) async fn verify_telegram_login_code(auth: Auth<User>, dto: TelegramCodeVerifyDto) -> laravel::Result<()> {
+    let Some((user_id, _, _)) = resolve_telegram_identity(&dto.identifier).await? else {
+        return Err(laravel::abort_with(403, "Invalid or expired Telegram code."));
+    };
+    if !consume_telegram_code(user_id, "login", &dto.code, None).await? {
+        return Err(laravel::abort_with(403, "Invalid or expired Telegram code."));
+    }
+
+    ensure_not_suspended(user_id).await?;
+    let user = User::find_or_fail(u64::try_from(user_id)?).await?;
+    auth.login(&user).await?;
+    tracing::info!(
+        user_id = user.id,
+        event = "telegram_code_login",
+        "Account security event"
+    );
+    Ok(())
+}
+
+pub(crate) async fn request_telegram_recovery_code(dto: TelegramRecoveryRequestDto) -> laravel::Result<()> {
+    if !super::system_messaging::is_telegram_code_delivery_ready().await? {
+        return Err(laravel::abort_with(503, "Telegram code delivery is not configured."));
+    }
+    let Some((user_id, telegram_user_id, username)) = resolve_telegram_identity(&dto.identifier).await? else {
+        return Ok(());
+    };
+    if is_suspended(user_id).await? {
+        return Ok(());
+    }
+
+    issue_telegram_code(
+        user_id,
+        telegram_user_id,
+        username.as_deref(),
+        "recovery",
+        "recovery_otp",
+        "RoxiFile password recovery code",
+    )
+    .await
+}
+
+pub(crate) async fn reset_password_with_telegram_code(dto: TelegramRecoveryResetDto) -> laravel::Result<()> {
+    let Some((user_id, _, _)) = resolve_telegram_identity(&dto.identifier).await? else {
+        return Err(laravel::abort_with(403, "Invalid or expired Telegram code."));
+    };
+    if !consume_telegram_code(user_id, "recovery", &dto.code, None).await? {
+        return Err(laravel::abort_with(403, "Invalid or expired Telegram code."));
+    }
+
+    ensure_not_suspended(user_id).await?;
+    let mut user = User::find_or_fail(u64::try_from(user_id)?).await?;
+    update!(user {
+        password: &dto.password,
+        remember_token: None::<RememberToken>
+    })
+    .await?;
+    db::query!("DELETE FROM sessions WHERE user_id = {user_id}")
+        .delete()
+        .await?;
+    tracing::info!(
+        user_id = user.id,
+        event = "telegram_password_reset",
+        "Account security event"
+    );
+    Ok(())
+}
+
+async fn issue_telegram_code(
+    user_id: i64,
+    telegram_user_id: Option<i64>,
+    target_username: Option<&str>,
+    purpose: &str,
+    system_purpose: &str,
+    message_prefix: &str,
+) -> laravel::Result<()> {
     let code = random_six_digit_code()?;
     let code_hash = telegram_auth::sha256_hex(&code);
+    let clean_username = target_username
+        .map(|u| u.trim().trim_start_matches('@'))
+        .filter(|u| !u.is_empty())
+        .map(|u| u.chars().take(64).collect::<String>());
 
     db::transaction(async |_| {
         db::query!(
             "UPDATE account_telegram_login_codes
              SET consumed_at = clock_timestamp()
              WHERE user_id = {user_id}
-               AND telegram_user_id = {telegram_user_id}
-               AND purpose = 'login'
+               AND purpose = {purpose}
                AND consumed_at IS NULL"
         )
         .statement()
         .await?;
 
         db::query!(
-            "INSERT INTO account_telegram_login_codes (user_id, telegram_user_id, purpose, code_hash, expires_at)
-             VALUES ({user_id}, {telegram_user_id}, 'login', {code_hash}, clock_timestamp() + interval '300 seconds')"
+            "INSERT INTO account_telegram_login_codes (user_id, telegram_user_id, target_username, purpose, code_hash, expires_at)
+             VALUES ({user_id}, {telegram_user_id}, {clean_username}, {purpose}, {code_hash}, clock_timestamp() + interval '300 seconds')"
         )
         .insert()
         .await?;
@@ -316,35 +529,36 @@ pub(crate) async fn request_telegram_login_code(dto: TelegramCodeRequestDto) -> 
     })
     .await?;
 
-    let message = format!("RoxiFile verification code: {code}\nValid for 5 minutes.");
+    let message = format!("{message_prefix}: {code}\nValid for 5 minutes.");
     super::system_messaging::dispatch_system_message(
         Some(user_id),
-        Some(telegram_user_id),
-        username.as_deref(),
-        "login_otp",
+        telegram_user_id,
+        clean_username.as_deref(),
+        system_purpose,
         &message,
     )
     .await?;
     Ok(())
 }
 
-pub(crate) async fn verify_telegram_login_code(auth: Auth<User>, dto: TelegramCodeVerifyDto) -> laravel::Result<()> {
-    let submitted_code = dto.code.trim();
+async fn consume_telegram_code(
+    user_id: i64,
+    purpose: &str,
+    raw_code: &str,
+    expected_target: Option<(Option<i64>, Option<&str>)>,
+) -> laravel::Result<bool> {
+    let submitted_code = raw_code.trim();
     if submitted_code.is_empty() || submitted_code.len() > 16 {
-        return Err(laravel::abort_with(403, "Invalid or expired Telegram code."));
+        return Ok(false);
     }
-    let Some((user_id, telegram_user_id, _)) = resolve_telegram_identity(&dto.identifier).await? else {
-        return Err(laravel::abort_with(403, "Invalid or expired Telegram code."));
-    };
     let submitted_hash = telegram_auth::sha256_hex(submitted_code);
 
-    let verified = db::transaction(async |_| {
+    db::transaction(async |_| {
         let Some(row) = db::query!(
-            "SELECT id, code_hash
+            "SELECT id, code_hash, telegram_user_id, target_username
              FROM account_telegram_login_codes
              WHERE user_id = {user_id}
-               AND telegram_user_id = {telegram_user_id}
-               AND purpose = 'login'
+               AND purpose = {purpose}
                AND consumed_at IS NULL
                AND expires_at > clock_timestamp()
                AND attempts < 5
@@ -358,6 +572,20 @@ pub(crate) async fn verify_telegram_login_code(auth: Auth<User>, dto: TelegramCo
         .next() else {
             return Ok(false);
         };
+
+        if let Some((expected_id, expected_username)) = expected_target {
+            let row_id: Option<i64> = row.try_get("telegram_user_id")?;
+            let row_username: Option<String> = row.try_get("target_username")?;
+            let id_matches = expected_id.is_none_or(|id| row_id == Some(id));
+            let username_matches = expected_username.is_none_or(|handle| {
+                row_username
+                    .as_deref()
+                    .is_some_and(|stored| stored.eq_ignore_ascii_case(handle))
+            });
+            if !id_matches || !username_matches {
+                return Ok(false);
+            }
+        }
 
         let code_id: i64 = row.try_get("id")?;
         let stored_hash: String = row.try_get("code_hash")?;
@@ -377,21 +605,31 @@ pub(crate) async fn verify_telegram_login_code(auth: Auth<User>, dto: TelegramCo
         .await?;
         Ok(true)
     })
-    .await?;
+    .await
+}
 
-    if !verified {
-        return Err(laravel::abort_with(403, "Invalid or expired Telegram code."));
+fn parse_telegram_recipient(raw: &str) -> laravel::Result<(Option<i64>, Option<String>)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 64 {
+        return Err(laravel::abort_with(
+            422,
+            "Enter a valid Telegram @username or numeric Telegram ID.",
+        ));
     }
-
-    ensure_not_suspended(user_id).await?;
-    let user = User::find_or_fail(u64::try_from(user_id)?).await?;
-    auth.login(&user).await?;
-    tracing::info!(
-        user_id = user.id,
-        event = "telegram_code_login",
-        "Account security event"
-    );
-    Ok(())
+    if let Ok(tg_id) = trimmed.parse::<i64>() {
+        if tg_id <= 0 {
+            return Err(laravel::abort_with(422, "Telegram ID must be positive."));
+        }
+        return Ok((Some(tg_id), None));
+    }
+    let handle = trimmed.trim_start_matches('@');
+    if handle.len() < 3 || handle.len() > 32 || !handle.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return Err(laravel::abort_with(
+            422,
+            "Enter a valid Telegram @username (letters, numbers, underscore) or numeric ID.",
+        ));
+    }
+    Ok((None, Some(handle.to_owned())))
 }
 
 struct NormalizedTelegramProfile {
@@ -455,7 +693,7 @@ fn verify_widget_dto(dto: &TelegramWidgetAuthDto, bot_token: &str) -> laravel::R
     )
 }
 
-async fn resolve_telegram_identity(identifier: &str) -> laravel::Result<Option<(i64, i64, Option<String>)>> {
+async fn resolve_telegram_identity(identifier: &str) -> laravel::Result<Option<(i64, Option<i64>, Option<String>)>> {
     let trimmed = identifier.trim();
     if trimmed.is_empty() || trimmed.len() > 255 {
         return Ok(None);
@@ -506,7 +744,7 @@ async fn resolve_telegram_identity(identifier: &str) -> laravel::Result<Option<(
     match row {
         Some(row) => Ok(Some((
             row.try_get::<i64>("user_id")?,
-            row.try_get::<i64>("telegram_user_id")?,
+            row.try_get::<Option<i64>>("telegram_user_id")?,
             row.try_get::<Option<String>>("username")?,
         ))),
         None => Ok(None),

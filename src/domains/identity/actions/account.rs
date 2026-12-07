@@ -41,7 +41,7 @@ pub(crate) async fn get_account_details(dto: GetAccountDetailsDto<'_>) -> larave
     .next()
     .map(|row| {
         Ok::<_, laravel::Error>(TelegramIdentitySummary {
-            telegram_user_id: row.try_get::<i64>("telegram_user_id")?.to_string(),
+            telegram_user_id: row.try_get::<Option<i64>>("telegram_user_id")?.map(|id| id.to_string()),
             username: row.try_get("username")?,
             first_name: row.try_get("first_name")?,
         })

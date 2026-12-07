@@ -1,5 +1,5 @@
 import { DeviceKeysSection } from '@/components/account/DeviceKeysSection';
-import { TelegramLoginWidget } from '@/components/account/SocialAuthSection';
+import { TelegramLoginWidget, TelegramOtpLinkForm } from '@/components/account/SocialAuthSection';
 import { StorageUsage, AdvancedSettings } from '@/components/account/StorageSettings';
 import { SlidersHorizontal, Database, Fingerprint } from 'lucide-react';
 import { Button, buttonVariants } from '@/components/ui/button';
@@ -26,7 +26,7 @@ interface TelegramConnection {
     in_use: boolean;
 }
 interface TelegramIdentity {
-    telegram_user_id: string;
+    telegram_user_id: string | null;
     username: string | null;
     first_name: string;
 }
@@ -39,6 +39,7 @@ interface Props {
     telegram_connections: TelegramConnection[];
     telegram_identity?: TelegramIdentity | null;
     telegram_bot_username?: string | null;
+    telegram_code_enabled?: boolean;
     owner_id?: string;
 }
 type Section =
@@ -60,6 +61,7 @@ export default function AccountSettings({
     telegram_connections,
     telegram_identity,
     telegram_bot_username,
+    telegram_code_enabled,
     owner_id,
 }: Props) {
     const {
@@ -223,25 +225,32 @@ export default function AccountSettings({
                                                         @{telegram_identity.username}
                                                     </span>
                                                 )}
-                                                <span dir="ltr" className="text-xs text-muted-foreground">
-                                                    #{telegram_identity.telegram_user_id}
-                                                </span>
+                                                {telegram_identity.telegram_user_id && (
+                                                    <span dir="ltr" className="text-xs text-muted-foreground">
+                                                        #{telegram_identity.telegram_user_id}
+                                                    </span>
+                                                )}
                                                 <Badge variant="secondary">{t('Linked', 'متصل')}</Badge>
                                             </div>
-                                        ) : telegram_bot_username ? (
-                                            <div className="space-y-2">
+                                        ) : telegram_bot_username || telegram_code_enabled ? (
+                                            <div className="space-y-3">
                                                 <p className="text-xs text-muted-foreground">
                                                     {t(
-                                                        'Link your Telegram account to sign in with the Telegram widget or bot verification code.',
-                                                        'حساب تلگرام خود را متصل کنید تا با ویجت یا کد ربات تلگرام وارد شوید.',
+                                                        'Link your Telegram account using the widget or a direct OTP verification code.',
+                                                        'حساب تلگرام خود را با ویجت تلگرام یا کد تأیید مستقیم OTP متصل کنید.',
                                                     )}
                                                 </p>
-                                                <TelegramLoginWidget
-                                                    botUsername={telegram_bot_username}
-                                                    endpoint="/account/telegram/link"
-                                                    size="medium"
-                                                    onPendingChange={setPending}
-                                                />
+                                                {telegram_bot_username && (
+                                                    <TelegramLoginWidget
+                                                        botUsername={telegram_bot_username}
+                                                        endpoint="/account/telegram/link"
+                                                        size="medium"
+                                                        onPendingChange={setPending}
+                                                    />
+                                                )}
+                                                {telegram_code_enabled && (
+                                                    <TelegramOtpLinkForm onPendingChange={setPending} />
+                                                )}
                                             </div>
                                         ) : (
                                             <p className="text-xs text-muted-foreground">

@@ -39,6 +39,20 @@ pub fn routes(route: &mut Router) {
             .middleware(Throttle::per_minute(5).bucket("telegram-code-verify"))
             .middleware(LimitBody::bytes(1024));
         route
+            .post(
+                "/auth/telegram/recovery/request",
+                super::telegram::request_recovery_code,
+            )
+            .middleware(Throttle::per_minute(5).bucket("telegram-recovery-request"))
+            .middleware(LimitBody::bytes(1024));
+        route
+            .post(
+                "/auth/telegram/recovery/reset",
+                super::telegram::reset_recovery_password,
+            )
+            .middleware(Throttle::per_minute(5).bucket("telegram-recovery-reset"))
+            .middleware(LimitBody::bytes(2048));
+        route
             .post("/login", login)
             .middleware(Throttle::per_minute(5).bucket("account-login"))
             .middleware(LimitBody::bytes(8192));
@@ -109,6 +123,17 @@ pub fn routes(route: &mut Router) {
             .post("/account/telegram/link", super::telegram::link)
             .middleware(Throttle::per_minute(5).bucket("telegram-link"))
             .middleware(LimitBody::bytes(4096));
+        route
+            .post(
+                "/account/telegram/link-code/request",
+                super::telegram::request_link_code,
+            )
+            .middleware(Throttle::per_minute(5).bucket("telegram-link-code-request"))
+            .middleware(LimitBody::bytes(1024));
+        route
+            .post("/account/telegram/link-code/verify", super::telegram::verify_link_code)
+            .middleware(Throttle::per_minute(5).bucket("telegram-link-code-verify"))
+            .middleware(LimitBody::bytes(1024));
         route
             .post("/account/confirm-password", confirm_password)
             .middleware(Throttle::per_minute(5).bucket("account-confirm"))
@@ -258,7 +283,13 @@ pub async fn logout(auth: Auth<User>, inertia: Inertia) -> laravel::Result<Redir
 }
 
 pub async fn forgot_page() -> Page {
-    inertia::render("Auth/AccountForm", props! { "mode" => "forgot" })
+    let telegram_code_enabled = super::super::super::actions::system_messaging::is_telegram_code_delivery_ready()
+        .await
+        .unwrap_or(false);
+    inertia::render(
+        "Auth/AccountForm",
+        props! { "mode" => "forgot", "telegram_code_enabled" => telegram_code_enabled },
+    )
 }
 
 pub async fn forgot(passwords: Passwords<User>, Valid(form): Valid<Recovery>) -> laravel::Result<Redirect> {
@@ -325,6 +356,9 @@ pub async fn account_page(user: Authenticated<User>, session: Session) -> larave
         current_session_id: session.id(),
     })
     .await?;
+    let telegram_code_enabled = super::super::super::actions::system_messaging::is_telegram_code_delivery_ready()
+        .await
+        .unwrap_or(false);
     Ok(inertia::render(
         "Auth/AccountSettings",
         props! {
@@ -336,6 +370,7 @@ pub async fn account_page(user: Authenticated<User>, session: Session) -> larave
             "telegram_connections" => details.telegram_connections,
             "telegram_identity" => details.telegram_identity,
             "telegram_bot_username" => super::telegram::bot_username(),
+            "telegram_code_enabled" => telegram_code_enabled,
             "owner_id" => user.id.to_string(),
         },
     ))

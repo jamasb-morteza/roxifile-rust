@@ -400,3 +400,287 @@ export default function SocialAuthSection({
         </div>
     );
 }
+
+export function TelegramOtpLinkForm({ onPendingChange }: { onPendingChange?: (pending: boolean) => void }) {
+    const t = useAccountText();
+    const idPrefix = useId();
+    const [recipient, setRecipient] = useState('');
+    const [code, setCode] = useState('');
+    const [step, setStep] = useState<'request' | 'verify'>('request');
+    const [busy, setBusy] = useState(false);
+    const [errors, setErrors] = useState<Record<string, string>>({});
+
+    function submitRequest(event: React.FormEvent) {
+        event.preventDefault();
+        setErrors({});
+        router.post(
+            '/account/telegram/link-code/request',
+            { recipient },
+            {
+                preserveScroll: true,
+                onStart: () => {
+                    setBusy(true);
+                    onPendingChange?.(true);
+                },
+                onFinish: () => {
+                    setBusy(false);
+                    onPendingChange?.(false);
+                },
+                onSuccess: () => setStep('verify'),
+                onError: (errs) => setErrors(errs),
+            },
+        );
+    }
+
+    function submitVerify(event: React.FormEvent) {
+        event.preventDefault();
+        setErrors({});
+        router.post(
+            '/account/telegram/link-code/verify',
+            { recipient, code },
+            {
+                preserveScroll: true,
+                onStart: () => {
+                    setBusy(true);
+                    onPendingChange?.(true);
+                },
+                onFinish: () => {
+                    setBusy(false);
+                    onPendingChange?.(false);
+                },
+                onError: (errs) => setErrors(errs),
+            },
+        );
+    }
+
+    return step === 'request' ? (
+        <form onSubmit={submitRequest} className="max-w-sm space-y-2.5">
+            <div className="space-y-1.5">
+                <Label htmlFor={`${idPrefix}-link-recipient`} className="text-xs">
+                    {t('Telegram @username or numeric ID', 'نام کاربری @تلگرام یا شناسه عددی')}
+                </Label>
+                <Input
+                    id={`${idPrefix}-link-recipient`}
+                    dir="ltr"
+                    className="h-9"
+                    value={recipient}
+                    onChange={(event) => setRecipient(event.target.value)}
+                    placeholder="@username"
+                    required
+                    maxLength={64}
+                />
+            </div>
+            {errors.recipient && (
+                <p role="alert" className="text-xs text-danger-text">
+                    {errors.recipient}
+                </p>
+            )}
+            <Button type="submit" variant="outline" size="sm" disabled={busy}>
+                {t('Send link verification code', 'ارسال کد تأیید اتصال')}
+            </Button>
+        </form>
+    ) : (
+        <form onSubmit={submitVerify} className="max-w-sm space-y-2.5">
+            <p className="text-xs text-muted-foreground">
+                {t('Enter the 6-digit code sent to:', 'کد ۶ رقمی ارسال‌شده به این حساب را وارد کنید:')}{' '}
+                <bdi>{recipient}</bdi>
+            </p>
+            <div className="space-y-1.5">
+                <Label htmlFor={`${idPrefix}-link-code`} className="text-xs">
+                    {t('6-digit Telegram code', 'کد ۶ رقمی تلگرام')}
+                </Label>
+                <Input
+                    id={`${idPrefix}-link-code`}
+                    dir="ltr"
+                    inputMode="numeric"
+                    className="h-9"
+                    value={code}
+                    onChange={(event) => setCode(event.target.value)}
+                    placeholder="123456"
+                    required
+                    maxLength={16}
+                />
+            </div>
+            {Object.entries(errors).map(([key, msg]) => (
+                <p key={key} role="alert" className="text-xs text-danger-text">
+                    {msg}
+                </p>
+            ))}
+            <div className="flex gap-2">
+                <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => {
+                        setCode('');
+                        setStep('request');
+                    }}
+                >
+                    {t('Back', 'بازگشت')}
+                </Button>
+                <Button type="submit" size="sm" disabled={busy}>
+                    {t('Verify & link Telegram', 'تأیید و اتصال تلگرام')}
+                </Button>
+            </div>
+        </form>
+    );
+}
+
+export function TelegramRecoveryPanel() {
+    const t = useAccountText();
+    const idPrefix = useId();
+    const [open, setOpen] = useState(false);
+    const [step, setStep] = useState<'request' | 'reset'>('request');
+    const [identifier, setIdentifier] = useState('');
+    const [code, setCode] = useState('');
+    const [password, setPassword] = useState('');
+    const [passwordConfirmation, setPasswordConfirmation] = useState('');
+    const [busy, setBusy] = useState(false);
+    const [errors, setErrors] = useState<Record<string, string>>({});
+
+    function submitRequest(event: React.FormEvent) {
+        event.preventDefault();
+        setErrors({});
+        router.post(
+            '/auth/telegram/recovery/request',
+            { identifier },
+            {
+                preserveScroll: true,
+                onStart: () => setBusy(true),
+                onFinish: () => setBusy(false),
+                onSuccess: () => setStep('reset'),
+                onError: (errs) => setErrors(errs),
+            },
+        );
+    }
+
+    function submitReset(event: React.FormEvent) {
+        event.preventDefault();
+        setErrors({});
+        router.post(
+            '/auth/telegram/recovery/reset',
+            { identifier, code, password, password_confirmation: passwordConfirmation },
+            {
+                preserveScroll: true,
+                onStart: () => setBusy(true),
+                onFinish: () => setBusy(false),
+                onError: (errs) => setErrors(errs),
+            },
+        );
+    }
+
+    return (
+        <div className="space-y-3 border-t border-border/60 pt-3">
+            <button
+                type="button"
+                onClick={() => setOpen((prev) => !prev)}
+                className="block w-full text-center text-xs text-muted-foreground underline underline-offset-4 hover:text-foreground"
+            >
+                {open
+                    ? t('Hide Telegram password recovery', 'بستن بازیابی رمز با تلگرام')
+                    : t('Reset password with Telegram code', 'بازنشانی رمز عبور با کد تلگرام')}
+            </button>
+            {open &&
+                (step === 'request' ? (
+                    <form onSubmit={submitRequest} className="space-y-2.5">
+                        <div className="space-y-1.5">
+                            <Label htmlFor={`${idPrefix}-rec-id`} className="text-xs">
+                                {t(
+                                    'Telegram @username, numeric ID, or linked email',
+                                    'نام کاربری @تلگرام، شناسه عددی یا ایمیل متصل',
+                                )}
+                            </Label>
+                            <Input
+                                id={`${idPrefix}-rec-id`}
+                                dir="ltr"
+                                className="h-10"
+                                value={identifier}
+                                onChange={(event) => setIdentifier(event.target.value)}
+                                placeholder="@username"
+                                required
+                                maxLength={255}
+                            />
+                        </div>
+                        {errors.identifier && (
+                            <p role="alert" className="text-xs text-danger-text">
+                                {errors.identifier}
+                            </p>
+                        )}
+                        <Button type="submit" variant="secondary" disabled={busy} className="h-9 w-full">
+                            {t('Send recovery code via Telegram', 'ارسال کد بازیابی به تلگرام')}
+                        </Button>
+                    </form>
+                ) : (
+                    <form onSubmit={submitReset} className="space-y-2.5">
+                        <div className="space-y-1.5">
+                            <Label htmlFor={`${idPrefix}-rec-code`} className="text-xs">
+                                {t('6-digit Telegram code', 'کد ۶ رقمی تلگرام')}
+                            </Label>
+                            <Input
+                                id={`${idPrefix}-rec-code`}
+                                dir="ltr"
+                                inputMode="numeric"
+                                className="h-10"
+                                value={code}
+                                onChange={(event) => setCode(event.target.value)}
+                                placeholder="123456"
+                                required
+                                maxLength={16}
+                            />
+                        </div>
+                        <div className="space-y-1.5">
+                            <Label htmlFor={`${idPrefix}-rec-pw`} className="text-xs">
+                                {t('New password', 'رمز عبور جدید')}
+                            </Label>
+                            <Input
+                                id={`${idPrefix}-rec-pw`}
+                                type="password"
+                                className="h-10"
+                                value={password}
+                                onChange={(event) => setPassword(event.target.value)}
+                                required
+                                autoComplete="new-password"
+                            />
+                        </div>
+                        <div className="space-y-1.5">
+                            <Label htmlFor={`${idPrefix}-rec-pw2`} className="text-xs">
+                                {t('Confirm password', 'تکرار رمز عبور')}
+                            </Label>
+                            <Input
+                                id={`${idPrefix}-rec-pw2`}
+                                type="password"
+                                className="h-10"
+                                value={passwordConfirmation}
+                                onChange={(event) => setPasswordConfirmation(event.target.value)}
+                                required
+                                autoComplete="new-password"
+                            />
+                        </div>
+                        {Object.entries(errors).map(([key, msg]) => (
+                            <p key={key} role="alert" className="text-xs text-danger-text">
+                                {msg}
+                            </p>
+                        ))}
+                        <div className="flex gap-2">
+                            <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                disabled={busy}
+                                onClick={() => {
+                                    setCode('');
+                                    setStep('request');
+                                }}
+                            >
+                                {t('Back', 'بازگشت')}
+                            </Button>
+                            <Button type="submit" disabled={busy} className="h-9 flex-1">
+                                {t('Reset password', 'بازنشانی رمز عبور')}
+                            </Button>
+                        </div>
+                    </form>
+                ))}
+        </div>
+    );
+}

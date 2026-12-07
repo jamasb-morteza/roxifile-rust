@@ -20,7 +20,7 @@ pub(crate) struct AccountDetails {
 
 #[derive(Serialize)]
 pub(crate) struct TelegramIdentitySummary {
-    pub(crate) telegram_user_id: String,
+    pub(crate) telegram_user_id: Option<String>,
     pub(crate) username: Option<String>,
     pub(crate) first_name: String,
 }

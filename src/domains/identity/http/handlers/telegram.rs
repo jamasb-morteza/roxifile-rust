@@ -1,9 +1,13 @@
 //! Telegram Login Widget HMAC verification and Telegram Bot OTP code sign-in.
 use super::super::super::actions::auth as auth_actions;
-use super::super::super::dto::auth::{TelegramCodeRequestDto, TelegramCodeVerifyDto, TelegramWidgetAuthDto};
+use super::super::super::dto::auth::{
+    TelegramCodeRequestDto, TelegramCodeVerifyDto, TelegramLinkCodeRequestDto, TelegramLinkCodeVerifyDto,
+    TelegramRecoveryRequestDto, TelegramRecoveryResetDto, TelegramWidgetAuthDto,
+};
 use crate::config::TelegramAuth;
 use crate::models::User;
 use laravel::auth::Auth;
+use laravel::hash::Password;
 use laravel::prelude::*;
 
 #[laravel::input]
@@ -58,6 +62,40 @@ pub struct TelegramCodeVerifyInput {
     identifier: String,
     #[validate(required, max_length(16))]
     code: String,
+}
+
+#[laravel::input]
+#[validate(authenticated)]
+pub struct TelegramLinkCodeRequestInput {
+    #[validate(required, max_length(64))]
+    recipient: String,
+}
+
+#[laravel::input]
+#[validate(authenticated)]
+pub struct TelegramLinkCodeVerifyInput {
+    #[validate(required, max_length(64))]
+    recipient: String,
+    #[validate(required, max_length(16))]
+    code: String,
+}
+
+#[laravel::input]
+#[validate(anyone)]
+pub struct TelegramRecoveryRequestInput {
+    #[validate(required, max_length(255))]
+    identifier: String,
+}
+
+#[laravel::input]
+#[validate(anyone)]
+pub struct TelegramRecoveryResetInput {
+    #[validate(required, max_length(255))]
+    identifier: String,
+    #[validate(required, max_length(16))]
+    code: String,
+    #[validate(required, password, confirmed)]
+    password: Password,
 }
 
 pub fn bot_username() -> Option<String> {
@@ -127,4 +165,54 @@ pub async fn verify_code(auth: Auth<User>, Valid(form): Valid<TelegramCodeVerify
     )
     .await?;
     Ok(Redirect::to("/files"))
+}
+
+pub async fn request_link_code(
+    user: Authenticated<User>,
+    Valid(form): Valid<TelegramLinkCodeRequestInput>,
+) -> laravel::Result<Redirect> {
+    auth_actions::request_telegram_link_code(
+        &user,
+        TelegramLinkCodeRequestDto {
+            recipient: form.recipient,
+        },
+    )
+    .await?;
+    Ok(Redirect::back().with("status", "Telegram verification code sent."))
+}
+
+pub async fn verify_link_code(
+    user: Authenticated<User>,
+    Valid(form): Valid<TelegramLinkCodeVerifyInput>,
+) -> laravel::Result<Redirect> {
+    auth_actions::verify_telegram_link_code(
+        &user,
+        TelegramLinkCodeVerifyDto {
+            recipient: form.recipient,
+            code: form.code,
+        },
+    )
+    .await?;
+    Ok(Redirect::back().with("status", "Telegram account linked."))
+}
+
+pub async fn request_recovery_code(Valid(form): Valid<TelegramRecoveryRequestInput>) -> laravel::Result<Redirect> {
+    auth_actions::request_telegram_recovery_code(TelegramRecoveryRequestDto {
+        identifier: form.identifier,
+    })
+    .await?;
+    Ok(Redirect::back().with(
+        "status",
+        "If a linked Telegram account matches, a recovery code has been sent.",
+    ))
+}
+
+pub async fn reset_recovery_password(Valid(form): Valid<TelegramRecoveryResetInput>) -> laravel::Result<Redirect> {
+    auth_actions::reset_password_with_telegram_code(TelegramRecoveryResetDto {
+        identifier: form.identifier,
+        code: form.code,
+        password: form.password,
+    })
+    .await?;
+    Ok(Redirect::to("/login").with("status", "Your password has been reset."))
 }

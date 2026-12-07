@@ -262,3 +262,150 @@ async fn admin_can_configure_administration_telegram_account_and_send_otp_withou
 
     Ok(())
 }
+
+#[laravel::test(app = admin_messaging_app_without_bot)]
+async fn botless_telegram_link_otp_and_password_recovery_work_end_to_end(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let user = User::factory().create().await?;
+    let stranger = User::factory().create().await?;
+
+    let admin_id = i64::try_from(admin.id)?;
+    let user_id = i64::try_from(user.id)?;
+
+    db::query!("INSERT INTO account_administrators(user_id) VALUES ({admin_id})")
+        .insert()
+        .await?;
+    let admin_sid = db::query!(
+        "INSERT INTO telegram_sessions (user_id, kind, state, telegram_account_id, encrypted_snapshot)
+         VALUES ({admin_id}, 'personal', 'authorized', 900222333, 'test-snapshot-admin-2')
+         RETURNING id"
+    )
+    .scalar::<i64>()
+    .await?
+    .unwrap();
+
+    app.patch("/admin/telegram-messaging")
+        .acting_as(&admin)
+        .json(json!({
+            "transport": "admin_account",
+            "admin_telegram_session_id": admin_sid.to_string(),
+            "password": "password",
+        }))
+        .await
+        .assert_ok();
+
+    // User without a linked Telegram account sees OTP linking available in /account.
+    app.get("/account")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("telegram_code_enabled", true)
+        .equals("telegram_identity", serde_json::Value::Null);
+
+    // Request link verification code for @botless_handle (no numeric Telegram ID needed).
+    app.post("/account/telegram/link-code/request")
+        .acting_as(&user)
+        .json(json!({ "recipient": "@Botless_Handle" }))
+        .await
+        .assert_redirect();
+
+    let mut sent_messages = Vec::new();
+    let (sent, failed) = system_messaging::drain_admin_messages_with(10, |msg| {
+        sent_messages.push((msg.recipient_username.clone(), msg.body.clone()));
+        async { Ok(()) }
+    })
+    .await?;
+    assert_eq!((sent, failed), (1, 0));
+    assert_eq!(sent_messages[0].0.as_deref(), Some("Botless_Handle"));
+
+    let link_code = extract_six_digit_code(&sent_messages[0].1);
+
+    // Verify link code -> binds username directly to user.
+    app.post("/account/telegram/link-code/verify")
+        .acting_as(&user)
+        .json(json!({ "recipient": "@Botless_Handle", "code": link_code }))
+        .await
+        .assert_redirect();
+
+    app.assert_database_has(
+        "account_telegram_identities",
+        json!({ "user_id": user_id, "username": "Botless_Handle" }),
+    )
+    .await;
+
+    // Another user cannot request linking the same @username -> 409.
+    app.post("/account/telegram/link-code/request")
+        .acting_as(&stranger)
+        .json(json!({ "recipient": "@botless_handle" }))
+        .await
+        .assert_status(409);
+
+    // /account reflects the linked Telegram username even when telegram_user_id is null.
+    app.get("/account")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("telegram_identity.telegram_user_id", serde_json::Value::Null)
+        .equals("telegram_identity.username", "Botless_Handle");
+
+    // Password recovery page exposes telegram_code_enabled = true.
+    app.get("/forgot-password")
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("mode", "forgot")
+        .equals("telegram_code_enabled", true);
+
+    // Request password recovery code via Telegram.
+    app.post("/auth/telegram/recovery/request")
+        .json(json!({ "identifier": "@botless_handle" }))
+        .await
+        .assert_redirect();
+
+    sent_messages.clear();
+    let (sent_rec, failed_rec) = system_messaging::drain_admin_messages_with(10, |msg| {
+        sent_messages.push((msg.recipient_username.clone(), msg.body.clone()));
+        async { Ok(()) }
+    })
+    .await?;
+    assert_eq!((sent_rec, failed_rec), (1, 0));
+    let recovery_code = extract_six_digit_code(&sent_messages[0].1);
+
+    // Reset password using Telegram recovery code.
+    app.post("/auth/telegram/recovery/reset")
+        .json(json!({
+            "identifier": "@botless_handle",
+            "code": recovery_code,
+            "password": "new-strong-password-123",
+            "password_confirmation": "new-strong-password-123",
+        }))
+        .await
+        .assert_redirect_to("/login");
+
+    // Replay of recovery code is rejected -> 403.
+    app.post("/auth/telegram/recovery/reset")
+        .json(json!({
+            "identifier": "@botless_handle",
+            "code": recovery_code,
+            "password": "another-password-123",
+            "password_confirmation": "another-password-123",
+        }))
+        .await
+        .assert_status(403);
+
+    // Old password no longer works; new password authenticates cleanly.
+    app.post("/login")
+        .json(json!({ "email": user.email, "password": "password" }))
+        .await
+        .assert_status(422)
+        .assert_guest();
+    app.post("/login")
+        .json(json!({ "email": user.email, "password": "new-strong-password-123" }))
+        .await
+        .assert_redirect_to("/files")
+        .assert_authenticated_as(&user);
+
+    Ok(())
+}
