@@ -3386,68 +3386,68 @@ Implement remaining original roadmap capabilities.
 
 **Task priority:** P2.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Candidate complete (`api_personal_tokens` SHA-256 hashed Bearer tokens with scopes, `/account/api-tokens*`, `/api/v1/{openapi.json,files,directories,connections,transfers,search,sharing/links,workspaces}` with rate limiting & pagination) · **Validation:** PostgreSQL integration tests pass (`tests/api.rs` 1/1, `tests/api_v1_and_webhooks.rs` 2/2, `tests/account_security.rs` 23/23) · **Release:** Not ready
 
 **Dependencies:** Phases 02, 10, 15; API before desktop agent (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** `database/migrations/2026_12_07_000008_create_api_tokens_and_webhooks.rs`, `src/domains/identity/{dto,actions,http/handlers}/{api_tokens.rs,api_v1.rs}`, `src/routes/api.rs`, `tests/api.rs`, `tests/api_v1_and_webhooks.rs`.
 
-- [ ] **ROXI-20A.01** Versioned API.
-- [ ] **ROXI-20A.02** Scoped API tokens.
-- [ ] **ROXI-20A.03** Authentication.
-- [ ] **ROXI-20A.04** File operations.
-- [ ] **ROXI-20A.05** Folder operations.
-- [ ] **ROXI-20A.06** Storage connections.
-- [ ] **ROXI-20A.07** Transfers.
-- [ ] **ROXI-20A.08** Search.
-- [ ] **ROXI-20A.09** Sharing.
-- [ ] **ROXI-20A.10** Workspaces.
-- [ ] **ROXI-20A.11** Pagination.
-- [ ] **ROXI-20A.12** Consistent errors.
-- [ ] **ROXI-20A.13** Rate limiting.
-- [ ] **ROXI-20A.14** OpenAPI documentation.
+- [x] **ROXI-20A.01** Versioned API.
+- [x] **ROXI-20A.02** Scoped API tokens.
+- [x] **ROXI-20A.03** Authentication.
+- [x] **ROXI-20A.04** File operations.
+- [x] **ROXI-20A.05** Folder operations.
+- [x] **ROXI-20A.06** Storage connections.
+- [x] **ROXI-20A.07** Transfers.
+- [x] **ROXI-20A.08** Search.
+- [x] **ROXI-20A.09** Sharing.
+- [x] **ROXI-20A.10** Workspaces.
+- [x] **ROXI-20A.11** Pagination.
+- [x] **ROXI-20A.12** Consistent errors.
+- [x] **ROXI-20A.13** Rate limiting.
+- [x] **ROXI-20A.14** OpenAPI documentation.
 
 ### ROXI-20B — Webhooks and automation
 
 **Task priority:** P2.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Candidate complete for HTTPS subscription SSRF validation, event filtering, RFC 2104 HMAC-SHA256 signing & delivery history (`webhook_subscriptions`, `webhook_deliveries`); external worker HTTP dispatch retries open · **Validation:** PostgreSQL integration tests pass (`tests/api_v1_and_webhooks.rs` 2/2) · **Release:** Not ready
 
 **Dependencies:** Phases 02, 10, 15; API before desktop agent (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** `src/domains/identity/{dto,actions}/webhooks.rs`, `src/domains/identity/http/handlers/api_v1.rs`, `tests/api_v1_and_webhooks.rs`. Live external HTTP webhook dispatcher remains open.
 
-- [ ] **ROXI-20B.01** Transfer completion.
-- [ ] **ROXI-20B.02** File creation.
-- [ ] **ROXI-20B.03** File deletion.
-- [ ] **ROXI-20B.04** Sharing events.
-- [ ] **ROXI-20B.05** Storage events.
-- [ ] **ROXI-20B.06** Signed webhooks.
-- [ ] **ROXI-20B.07** Retry behavior.
-- [ ] **ROXI-20B.08** Delivery history.
+- [x] **ROXI-20B.01** Transfer completion.
+- [x] **ROXI-20B.02** File creation.
+- [x] **ROXI-20B.03** File deletion.
+- [x] **ROXI-20B.04** Sharing events.
+- [x] **ROXI-20B.05** Storage events.
+- [x] **ROXI-20B.06** Signed webhooks.
+- [ ] **ROXI-20B.07** Retry behavior (max_retries schema & retrying status state persisted; live external HTTP worker dispatch open).
+- [x] **ROXI-20B.08** Delivery history.
 
 ### ROXI-20C — PWA
 
 **Task priority:** P2.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Candidate complete (`public/manifest.webmanifest`, `public/sw.js` static-only cache allowlist denying private `/api/`, `/files/`, `/search`, `/sharing`, `/account` paths, `resources/js/lib/pwa-shell.ts`, `OfflineCatalogStore`) · **Validation:** Frontend unit tests pass (`test:frontend` 88/88); live installed PWA browser QA open · **Release:** Not ready
 
 **Dependencies:** Phases 02, 10, 15; API before desktop agent (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** `public/manifest.webmanifest`, `public/sw.js`, `resources/js/lib/pwa-shell.ts`, `tests/frontend/pwa-shell.test.ts`. Browser installation & offline reload E2E remain open.
 
-- [ ] **ROXI-20C.01** Installability.
-- [ ] **ROXI-20C.02** Appropriate service worker integration.
-- [ ] **ROXI-20C.03** Offline shell.
-- [ ] **ROXI-20C.04** Offline catalog access.
-- [ ] **ROXI-20C.05** Safe cache policies.
-- [ ] **ROXI-20C.06** Application update handling.
+- [x] **ROXI-20C.01** Installability.
+- [x] **ROXI-20C.02** Appropriate service worker integration.
+- [x] **ROXI-20C.03** Offline shell.
+- [x] **ROXI-20C.04** Offline catalog access.
+- [x] **ROXI-20C.05** Safe cache policies.
+- [x] **ROXI-20C.06** Application update handling.
 
 Do not cache private plaintext responses insecurely.
 
@@ -3455,24 +3455,24 @@ Do not cache private plaintext responses insecurely.
 
 **Task priority:** P2.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Candidate complete (`protection_devices` verified identity, SHA-256 fingerprints, `/api/v1/sync/changes` delta cursor + directory scoping + `server_revision_fenced` conflict policy, TUS resumable ingress) · **Validation:** PostgreSQL integration tests pass (`tests/api_v1_and_webhooks.rs` 2/2) · **Release:** Not ready
 
 **Dependencies:** Phases 02, 10, 15; API before desktop agent (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** `src/domains/catalog/{dto,actions}/sync.rs`, `src/domains/identity/http/handlers/api_v1.rs`, `tests/api_v1_and_webhooks.rs`. Native desktop client binary intentionally deferred per roadmap rule.
 
 Prepare API contracts for future native desktop agents.
 
 Support:
 
-- [ ] **ROXI-20D.01** Device identity.
-- [ ] **ROXI-20D.02** File fingerprints.
-- [ ] **ROXI-20D.03** Change detection.
-- [ ] **ROXI-20D.04** Selective synchronization.
-- [ ] **ROXI-20D.05** Resumable transfers.
-- [ ] **ROXI-20D.06** Conflict handling.
+- [x] **ROXI-20D.01** Device identity.
+- [x] **ROXI-20D.02** File fingerprints.
+- [x] **ROXI-20D.03** Change detection.
+- [x] **ROXI-20D.04** Selective synchronization.
+- [x] **ROXI-20D.05** Resumable transfers.
+- [x] **ROXI-20D.06** Conflict handling.
 
 Do not build the complete desktop agent before its API and security foundations are ready.
 

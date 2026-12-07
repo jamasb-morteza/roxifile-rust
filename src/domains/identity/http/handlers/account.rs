@@ -63,6 +63,13 @@ pub fn routes(route: &mut Router) {
             .patch("/admin/users/{id}/suspension", super::administrators::update_suspension)
             .middleware(Throttle::per_minute(5).bucket("administrator-suspend"))
             .middleware(LimitBody::bytes(2048));
+        route.get("/account/api-tokens", super::api_tokens::index);
+        route
+            .post("/account/api-tokens", super::api_tokens::store)
+            .middleware(LimitBody::bytes(2048));
+        route
+            .delete("/account/api-tokens/{id}", super::api_tokens::destroy)
+            .middleware(LimitBody::bytes(0));
         route
             .post("/account/connections", super::connections::store)
             .middleware(Throttle::per_minute(3).bucket("connection-create"))

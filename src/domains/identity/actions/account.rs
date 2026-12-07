@@ -30,7 +30,19 @@ pub(crate) async fn get_account_details(dto: GetAccountDetailsDto<'_>) -> larave
     } else {
         Vec::new()
     };
-    let telegram_connections = db::query!("SELECT id,kind,CASE WHEN invalid_session_at IS NOT NULL AND state<>'invalidated' THEN 'invalid_session' ELSE state END AS state,telegram_account_id,verified_home_dc,owner_token IS NOT NULL AS in_use FROM telegram_sessions WHERE user_id={owner} ORDER BY id DESC LIMIT 50")
+    let telegram_connections = list_connections_for_user(dto.actor).await?;
+    Ok(AccountDetails {
+        session_inventory_supported: inventory_supported,
+        sessions,
+        telegram_connections,
+    })
+}
+
+pub(crate) async fn list_connections_for_user(
+    actor: &crate::models::User,
+) -> laravel::Result<Vec<TelegramConnectionSummary>> {
+    let owner = i64::try_from(actor.id)?;
+    db::query!("SELECT id,kind,CASE WHEN invalid_session_at IS NOT NULL AND state<>'invalidated' THEN 'invalid_session' ELSE state END AS state,telegram_account_id,verified_home_dc,owner_token IS NOT NULL AS in_use FROM telegram_sessions WHERE user_id={owner} ORDER BY id DESC LIMIT 50")
         .select()
         .await?
         .into_iter()
@@ -44,12 +56,7 @@ pub(crate) async fn get_account_details(dto: GetAccountDetailsDto<'_>) -> larave
                 in_use: row.try_get("in_use")?,
             })
         })
-        .collect::<laravel::Result<Vec<_>>>()?;
-    Ok(AccountDetails {
-        session_inventory_supported: inventory_supported,
-        sessions,
-        telegram_connections,
-    })
+        .collect::<laravel::Result<Vec<_>>>()
 }
 
 pub(crate) async fn update_profile(dto: UpdateProfileDto<'_>) -> laravel::Result<()> {

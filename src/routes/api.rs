@@ -1,12 +1,43 @@
+use laravel::http::middleware::{LimitBody, Throttle};
 use laravel::prelude::*;
 use serde_json::json;
 
+use crate::domains::identity::http::handlers::api_v1;
 use crate::http::handlers::readiness;
 
 pub fn routes(route: &mut Router) {
     route.get("/version", async || Json(json!({ "laravel": laravel::VERSION })));
 
     route.get("/ready", readiness::show);
+
+    route.get("/v1/openapi.json", api_v1::openapi);
+
+    route
+        .middleware(Throttle::per_minute(60).bucket("api-v1"))
+        .group(|route| {
+            route.get("/v1/files", api_v1::files);
+            route.get("/v1/directories", api_v1::directories);
+            route
+                .post("/v1/directories", api_v1::create_directory)
+                .middleware(LimitBody::bytes(2048));
+            route.get("/v1/connections", api_v1::connections);
+            route.get("/v1/transfers", api_v1::transfers);
+            route.get("/v1/search", api_v1::search);
+            route.get("/v1/sharing/links", api_v1::sharing_links);
+            route.get("/v1/workspaces", api_v1::workspaces);
+            route.get("/v1/sync/changes", api_v1::sync_changes);
+            route.get("/v1/webhooks", api_v1::list_webhooks);
+            route
+                .post("/v1/webhooks", api_v1::create_webhook)
+                .middleware(LimitBody::bytes(4096));
+            route
+                .post("/v1/webhooks/{id}/test", api_v1::test_webhook)
+                .middleware(LimitBody::bytes(4096));
+            route.get("/v1/webhooks/{id}/deliveries", api_v1::list_deliveries);
+            route
+                .delete("/v1/webhooks/{id}", api_v1::delete_webhook)
+                .middleware(LimitBody::bytes(0));
+        });
 
     route.fallback(async || laravel::abort(404));
 }

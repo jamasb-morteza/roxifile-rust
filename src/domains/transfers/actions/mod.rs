@@ -4,4 +4,4 @@ pub(super) mod download;
 pub(super) mod history;
 pub(crate) mod maintenance;
 pub(super) mod retry;
-pub(super) mod status;
+pub(crate) mod status;

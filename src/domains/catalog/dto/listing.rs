@@ -61,6 +61,17 @@ pub(crate) struct Listing {
     pub(in crate::domains::catalog) collection: Option<Collection>,
     pub(in crate::domains::catalog) global_trash: bool,
 }
+impl Listing {
+    pub(crate) fn for_api(before: Option<i64>, directory: Option<i64>, trash: bool) -> Self {
+        Self {
+            before: before.filter(|v| *v > 0).unwrap_or(i64::MAX),
+            directory: directory.filter(|v| *v > 0),
+            trash,
+            collection: None,
+            global_trash: false,
+        }
+    }
+}
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::domains::catalog) enum Collection {
     Favorites,

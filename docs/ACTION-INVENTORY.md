@@ -39,6 +39,16 @@ Baseline source: `src/http/handlers/account.rs; recent_password.rs`.
 | `set_user_suspension` | Implemented in `identity/actions/administrators.rs`; password-confirmed admin suspension/unsuspension with durable audit log & login block |
 | `list_audit_logs` | Implemented in `identity/actions/administrators.rs`; verified-admin bounded query over `account_security_audit_logs` |
 | `admin_dashboard_overview` | Implemented in `identity/actions/administrators.rs`; verified-admin aggregated operational & security telemetry without secret exposure |
+| `create_api_token` | Implemented in `identity/actions/api_tokens.rs`; generates `rxk_*` Bearer token stored as SHA-256 hash with allowlisted scopes |
+| `list_api_tokens` | Implemented in `identity/actions/api_tokens.rs`; owner-scoped token summaries without secret hashes |
+| `revoke_api_token` | Implemented in `identity/actions/api_tokens.rs`; owner-scoped immediate Bearer token revocation |
+| `authenticate_bearer_token` | Implemented in `identity/actions/api_tokens.rs`; validates SHA-256 hash, expiration, revocation, user suspension, and required scope |
+| `create_webhook` | Implemented in `identity/actions/webhooks.rs`; HTTPS-only SSRF-guarded webhook subscription with `whsec_*` signing secret |
+| `list_webhooks` | Implemented in `identity/actions/webhooks.rs`; owner-scoped subscriptions without secrets |
+| `enqueue_delivery` | Implemented in `identity/actions/webhooks.rs`; RFC 2104 HMAC-SHA256 signed payload queue & delivery history |
+| `list_deliveries` | Implemented in `identity/actions/webhooks.rs`; owner-scoped delivery history log |
+| `delete_webhook` | Implemented in `identity/actions/webhooks.rs`; owner-scoped subscription deletion |
+| `delta_changes` | Implemented in `catalog/actions/sync.rs`; desktop sync cursor across files/directories with `server_revision_fenced` conflict policy |
 
 ## Files — catalog (quota: storage, offline owner: identity) — ROXI-REF-03
 

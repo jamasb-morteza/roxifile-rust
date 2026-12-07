@@ -1,2 +1,4 @@
 mod listing;
-pub(in crate::domains::catalog) use listing::*;
+pub mod sync;
+pub(crate) use listing::*;
+pub use sync::{SyncChangeEntry, SyncChangesPage};

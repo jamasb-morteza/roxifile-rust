@@ -4,6 +4,7 @@ mod entries;
 mod listing;
 mod properties;
 mod purge;
+pub mod sync;
 pub mod versions;
 
 use crate::models::User;

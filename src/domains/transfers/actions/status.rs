@@ -31,7 +31,7 @@ fn client_id(metadata: &str) -> Option<String> {
     .then_some(value)
 }
 
-pub(in crate::domains::transfers) async fn get_transfer_status(user: &User) -> laravel::Result<TransferStatus> {
+pub(crate) async fn get_transfer_status(user: &User) -> laravel::Result<TransferStatus> {
     let owner = catalog::owner(user)?;
     let sessions = db::query!("SELECT id FROM telegram_sessions WHERE user_id={owner} AND kind='personal' AND state='authorized' AND invalid_session_at IS NULL AND authentication_required_at IS NULL AND dc_migration_required_at IS NULL AND verified_home_dc IS NOT NULL AND protected_upload_mode IS NULL ORDER BY id LIMIT 100").select().await?;
     let connections = sessions
