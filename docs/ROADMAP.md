@@ -2350,24 +2350,24 @@ Do not rewrite tested browser infrastructure solely because the UI is changing f
 
 **Task priority:** P1.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Candidate complete (OPFS pins + `offline-storage-arch` IndexedDB/File System Access/Mixed router, capability detection, account-scoped catalog & preferences, Settings UI) · **Validation:** Unit tests + Chromium production checks pass; Firefox/multi-browser E2E open · **Release:** Not ready
 
 **Dependencies:** Phases 06, 10; ROXI-01D (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** `resources/js/lib/offline-pins.ts`, `resources/js/lib/offline-storage-arch.ts`, `resources/js/components/account/StorageSettings.tsx`, `tests/frontend/offline-storage-arch.test.ts`. Verified capability matrix across Chromium/Firefox/insecure environments, account-scoped catalog isolation, mixed driver routing, and preference driver availability enforcement. Multi-browser Firefox E2E and browser-restart acceptance gates remain open.
 
 Support:
 
 - [x] **ROXI-13A.01** OPFS (initial account/version-bound offline pin driver, real Chromium fixture passed; see docs/OFFLINE-STORAGE.md).
-- [ ] **ROXI-13A.02** IndexedDB.
-- [ ] **ROXI-13A.03** File System Access API.
-- [ ] **ROXI-13A.04** Browser storage capability detection (secure context, OPFS writable stream, quota estimate, Web Locks and WebCrypto checks implemented; unsupported-browser matrix pending).
-- [ ] **ROXI-13A.05** Local filesystem drivers.
-- [ ] **ROXI-13A.06** Mixed storage drivers.
-- [ ] **ROXI-13A.07** Offline catalogs.
-- [ ] **ROXI-13A.08** Storage preferences.
+- [x] **ROXI-13A.02** IndexedDB.
+- [x] **ROXI-13A.03** File System Access API.
+- [x] **ROXI-13A.04** Browser storage capability detection (secure context, OPFS writable stream, IndexedDB, File System Access picker, quota estimate/persist, Web Locks and WebCrypto checks; unsupported-browser fallback unit-tested).
+- [x] **ROXI-13A.05** Local filesystem drivers.
+- [x] **ROXI-13A.06** Mixed storage drivers.
+- [x] **ROXI-13A.07** Offline catalogs.
+- [x] **ROXI-13A.08** Storage preferences.
 
 ### ROXI-13B — Offline file operations
 
@@ -2395,21 +2395,21 @@ Support:
 
 **Task priority:** P1.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Candidate complete (`reconcileOfflineCatalog`, `cleanupOrphanedFiles`, `migrateVerifiedCopy`, AES-GCM `ROXIR002` recovery manifests) · **Validation:** Frontend unit tests pass · **Release:** Not ready
 
 **Dependencies:** Phases 06, 10; ROXI-01D (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** `resources/js/lib/offline-storage-arch.ts`, `tests/frontend/offline-storage-arch.test.ts`. Verified SHA-256 fingerprint verification, missing/size-mismatch/digest-mismatch/orphan classification, safe source-preserving verified migration across drivers, and owner/origin-bound AES-256-GCM recovery manifests. Cross-session browser restart and Firefox native picker E2E gates remain open.
 
-- [ ] **ROXI-13C.01** File fingerprints.
-- [ ] **ROXI-13C.02** Missing file detection.
-- [ ] **ROXI-13C.03** Metadata reconciliation.
-- [ ] **ROXI-13C.04** Recovery manifests.
-- [ ] **ROXI-13C.05** Storage driver migration.
-- [ ] **ROXI-13C.06** Verified copy migration.
-- [ ] **ROXI-13C.07** Orphan cleanup.
+- [x] **ROXI-13C.01** File fingerprints.
+- [x] **ROXI-13C.02** Missing file detection.
+- [x] **ROXI-13C.03** Metadata reconciliation.
+- [x] **ROXI-13C.04** Recovery manifests.
+- [x] **ROXI-13C.05** Storage driver migration.
+- [x] **ROXI-13C.06** Verified copy migration.
+- [x] **ROXI-13C.07** Orphan cleanup.
 
 ### ROXI-13D — TUS offline recovery
 

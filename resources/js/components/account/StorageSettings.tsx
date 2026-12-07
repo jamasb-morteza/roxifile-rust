@@ -7,6 +7,11 @@ import { RefreshCw, HardDrive } from 'lucide-react';
 import { useAccountText } from './AccountFields';
 import { json } from '../../lib/catalog-ui';
 import { parseStorageUsage, quotaPercent, storageSize } from '../../lib/storage-usage';
+import {
+    detectBrowserStorageCapabilities,
+    type BrowserStorageCapabilities,
+    type OfflineDriverId,
+} from '../../lib/offline-storage-arch';
 import { OWNER_BUDGET, PIN_MAX_BYTES, supported } from '../../lib/offline-pins';
 import { setLocale, setTheme, useLocale, useTheme, type Theme } from '../../lib/ui-preferences';
 
@@ -165,17 +170,47 @@ export function StorageUsage() {
     );
 }
 
+const BROWSER_PREFS_KEY = 'roxifile.offline-prefs.browser.v1';
+
 export function AdvancedSettings() {
     const t = useAccountText();
     const locale = useLocale();
     const theme = useTheme();
     const [offline, setOffline] = useState<boolean | null>(null);
+    const [capabilities, setCapabilities] = useState<BrowserStorageCapabilities | null>(null);
+    const [preferredDriver, setPreferredDriver] = useState<OfflineDriverId>('opfs');
+    const [logoutRetention, setLogoutRetention] = useState<'keep' | 'clear'>('keep');
     const [estimate, setEstimate] = useState<{ usage: number; quota: number } | null>(null);
     const [loading, setLoading] = useState(true);
     const [revision, setRevision] = useState(0);
     useEffect(() => {
         let cancelled = false;
+        const caps = detectBrowserStorageCapabilities();
+        setCapabilities(caps);
         setOffline(supported());
+        try {
+            const raw = localStorage.getItem(BROWSER_PREFS_KEY);
+            if (raw) {
+                const parsed = JSON.parse(raw) as {
+                    preferredDriver?: OfflineDriverId;
+                    logoutRetention?: 'keep' | 'clear';
+                };
+                if (
+                    parsed.preferredDriver === 'opfs' ||
+                    parsed.preferredDriver === 'indexeddb' ||
+                    parsed.preferredDriver === 'local'
+                ) {
+                    setPreferredDriver(parsed.preferredDriver);
+                }
+                if (parsed.logoutRetention === 'keep' || parsed.logoutRetention === 'clear') {
+                    setLogoutRetention(parsed.logoutRetention);
+                }
+            } else if (caps.recommendedDriver) {
+                setPreferredDriver(caps.recommendedDriver);
+            }
+        } catch {
+            /* localStorage unavailable */
+        }
         setEstimate(null);
         setLoading(true);
         void (async () => {
@@ -201,6 +236,18 @@ export function AdvancedSettings() {
             cancelled = true;
         };
     }, [revision]);
+    function persistOfflinePreference(nextDriver: OfflineDriverId, nextRetention: 'keep' | 'clear') {
+        setPreferredDriver(nextDriver);
+        setLogoutRetention(nextRetention);
+        try {
+            localStorage.setItem(
+                BROWSER_PREFS_KEY,
+                JSON.stringify({ preferredDriver: nextDriver, logoutRetention: nextRetention }),
+            );
+        } catch {
+            /* localStorage unavailable */
+        }
+    }
     const field =
         'h-9 w-full rounded-md border border-input bg-background px-2 text-sm focus-visible:outline-2 focus-visible:outline-ring';
     return (
@@ -269,6 +316,74 @@ export function AdvancedSettings() {
                         </dd>
                     </div>
                 </dl>
+                {capabilities && (
+                    <div className="space-y-3 rounded-md border p-3 text-sm">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-medium">
+                                {t('Storage capabilities & preferences', 'قابلیت‌ها و تنظیمات فضای آفلاین')}
+                            </span>
+                            <div className="flex flex-wrap gap-1">
+                                {(
+                                    [
+                                        ['OPFS', capabilities.opfs],
+                                        ['IndexedDB', capabilities.indexedDb],
+                                        [t('Local folder', 'پوشه محلی'), capabilities.fileSystemAccess],
+                                        ['WebCrypto', capabilities.webCrypto],
+                                        ['Web Locks', capabilities.webLocks],
+                                    ] as const
+                                ).map(([label, ok]) => (
+                                    <Badge key={label} variant={ok ? 'secondary' : 'outline'}>
+                                        {label}
+                                    </Badge>
+                                ))}
+                            </div>
+                        </div>
+                        <div className="grid gap-3 sm:grid-cols-2">
+                            <label className="space-y-1 text-xs">
+                                <span className="font-medium text-muted-foreground">
+                                    {t('Preferred offline driver', 'درایور ترجیحی آفلاین')}
+                                </span>
+                                <select
+                                    className={field}
+                                    aria-label={t('Preferred offline driver', 'درایور ترجیحی آفلاین')}
+                                    value={preferredDriver}
+                                    onChange={(e) =>
+                                        persistOfflinePreference(e.target.value as OfflineDriverId, logoutRetention)
+                                    }
+                                >
+                                    <option value="opfs" disabled={!capabilities.opfs}>
+                                        OPFS
+                                    </option>
+                                    <option value="indexeddb" disabled={!capabilities.indexedDb}>
+                                        IndexedDB
+                                    </option>
+                                    <option value="local" disabled={!capabilities.fileSystemAccess}>
+                                        {t('Local folder (File System Access)', 'پوشه محلی')}
+                                    </option>
+                                </select>
+                            </label>
+                            <label className="space-y-1 text-xs">
+                                <span className="font-medium text-muted-foreground">
+                                    {t('Sign-out retention', 'نگهداری پس از خروج')}
+                                </span>
+                                <select
+                                    className={field}
+                                    aria-label={t('Sign-out retention', 'نگهداری پس از خروج')}
+                                    value={logoutRetention}
+                                    onChange={(e) =>
+                                        persistOfflinePreference(
+                                            preferredDriver,
+                                            e.target.value === 'clear' ? 'clear' : 'keep',
+                                        )
+                                    }
+                                >
+                                    <option value="keep">{t('Keep local copies', 'نگهداری نسخه‌های محلی')}</option>
+                                    <option value="clear">{t('Clear on sign-out', 'پاک‌سازی هنگام خروج')}</option>
+                                </select>
+                            </label>
+                        </div>
+                    </div>
+                )}
                 <p className="text-xs text-muted-foreground">
                     {t(
                         'Manage individual offline copies from the file actions menu.',
