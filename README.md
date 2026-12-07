@@ -20,7 +20,7 @@ RoxiFile is a self-hosted personal cloud drive and music platform, initially pow
 | Sharing | Revocable links, workspaces, public upload requests, independent library copies, recipient-specific encrypted grants |
 | Music & media | Telegram music discovery, streaming and seeking, playlists, collaboration, visualizer, offline playback and listening statistics |
 | Administration | User, storage, proxy, worker and transfer monitoring, structured logs, health and resource budgets |
-| Future platform | REST API, webhooks, PWA, desktop sync, multi-storage, private device mesh, AI organization and product extraction |
+| Future platform | REST API, webhooks, PWA, desktop sync, multi-storage, RoxiFile Storage Mesh (remote device drives and mobile storage, Rust agents, Iroh/QUIC evaluation and relay fallback), AI organization and product extraction |
 
 ## Architecture and stack
 

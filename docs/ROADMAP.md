@@ -489,7 +489,7 @@ Implement full parity with the original identity system.
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** Native registration/login/logout/reset/verification, account settings and password confirmation implemented; 17 isolated PostgreSQL tests passed, including native Google subject binding, verified-email and collision rejection. Remember-me tests verify the 400-day encrypted cookie, persistence beyond session expiry and opt-out. Database-session inventory is owner-scoped and hides session IDs and payloads; password-confirmed sign-out of other devices removes their database sessions and rejects stale remembered cookies while retaining the current session. Session inventory is unavailable for non-default session stores, and one-device revocation is not offered because remember cookies use a per-user token. Live OAuth and explicit linking, MFA, passkeys, suspension, mail delivery and browser acceptance remain open. See [Stream B](parallel/STREAM-B.md).
+**Evidence / limitations / commits:** Native registration/login/logout/reset/verification, account settings, password confirmation, Google OAuth (`social::Provider::GOOGLE`), Google One Tap ID token verification (`POST /auth/google/one-tap`, `e1c5d22`), Telegram Login Widget HMAC verification (`POST /auth/telegram/callback`), selectable Administration Telegram Account direct MTProto OTP/system messaging (`cdb0cd8`), and bot-less Telegram OTP account linking & password recovery (`587ae65`) implemented; verified by `tests/account_security.rs` (23/23), `tests/social_auth.rs` (5/5), and `tests/telegram_system_messaging.rs` (2/2) against local JWKS/Bot HTTP mocks and Postgres session isolation. Live Google OAuth E2E, Passkeys (`ROXI-02A.13`), TOTP 2FA (`ROXI-02A.14`), live mail delivery, and external security audit remain open. See [Stream B](parallel/STREAM-B.md).
 
 - [x] **ROXI-02A.01** Registration.
 - [x] **ROXI-02A.02** Login.
@@ -927,7 +927,7 @@ Keep Telegram-specific message identifiers, file references, DC information, and
 
 ### ROXI-04D — Local and S3 storage
 
-**Task priority:** P0.
+**Task priority:** P2 (re-prioritized 2026-12-07: RoxiFile Storage Mesh and the low-power native Android Rust agent take P1 priority ahead of S3-compatible object storage).
 
 **Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
 
@@ -3445,13 +3445,13 @@ Implement remaining original roadmap capabilities.
 
 **Task priority:** P2.
 
-**Implementation:** Candidate complete for HTTPS subscription SSRF validation, event filtering, RFC 2104 HMAC-SHA256 signing & delivery history (`webhook_subscriptions`, `webhook_deliveries`); external worker HTTP dispatch retries open · **Validation:** PostgreSQL integration tests pass (`tests/api_v1_and_webhooks.rs` 2/2) · **Release:** Not ready
+**Implementation:** Local candidate complete (`3e4aa4a`): HTTPS subscription SSRF/DNS-rebinding validation, redirect prohibition, RFC 2104 HMAC-SHA256 signing over preserved `payload_raw` bytes, `claim_due_deliveries` locking, exponential backoff retry worker (`record_delivery_result`), `webhooks:dispatch` CLI command, and `every_minute()` scheduler task; live remote endpoint soak remains open · **Validation:** PostgreSQL integration tests pass (`tests/api_v1_and_webhooks.rs` 3/3, including wire TCP HTTP signature/retry/failure verification) · **Release:** Not ready
 
 **Dependencies:** Phases 02, 10, 15; API before desktop agent (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** `src/domains/identity/{dto,actions}/webhooks.rs`, `src/domains/identity/http/handlers/api_v1.rs`, `tests/api_v1_and_webhooks.rs`. Live external HTTP webhook dispatcher remains open.
+**Evidence / limitations / commits:** `3e4aa4a` (`database/migrations/2026_12_07_000012_add_webhook_payload_raw.rs`, `src/domains/identity/{dto,actions}/webhooks.rs`, `src/console/webhooks.rs`, `src/console/mod.rs`, `tests/api_v1_and_webhooks.rs`). Live remote HTTPS endpoint soak remains open.
 
 - [x] **ROXI-20B.01** Transfer completion.
 - [x] **ROXI-20B.02** File creation.
@@ -3459,7 +3459,7 @@ Implement remaining original roadmap capabilities.
 - [x] **ROXI-20B.04** Sharing events.
 - [x] **ROXI-20B.05** Storage events.
 - [x] **ROXI-20B.06** Signed webhooks.
-- [ ] **ROXI-20B.07** Retry behavior (max_retries schema & retrying status state persisted; live external HTTP worker dispatch open).
+- [x] **ROXI-20B.07** Retry behavior (`webhooks:dispatch`, `every_minute()` schedule, `15 * 2^(attempts-1)` exponential backoff & terminal `failed` verified in `tests/api_v1_and_webhooks.rs`).
 - [x] **ROXI-20B.08** Delivery history.
 
 ### ROXI-20C — PWA
@@ -3540,27 +3540,49 @@ Preserve the original future roadmap.
 
 ### ROXI-21B — RoxiFile Mesh
 
-**Task priority:** P2/P3.
+**Task priority:** P1 (elevated 2026-12-07 ahead of S3-compatible storage `ROXI-04D`: Telegram is treated as one storage provider alongside paired Linux, Windows, macOS, NAS, and low-power Android devices).
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Partial (Control Plane `mesh_pairing_tokens` / `mesh_devices` / `mesh_shared_roots`, short-lived single-use pairing `POST /api/v1/mesh/pair`, Bearer agent heartbeat & manifest, key rotation, immediate revocation, confined root grants, unified provider descriptors `Telegram + Mesh`, and production `/storage-network` UI landed in `c995b25`; Linux & Android Rust agents and `Iroh` QUIC data transport next) · **Validation:** `tests/storage_mesh.rs` (1/1), `bash scripts/check-domain-layout.sh`, `cargo clippy --all-targets -- -D warnings`, frontend `vp check` (154 files), `tsc --noEmit`, 89/89 frontend unit tests & Vite build passed; live `Iroh` P2P and native agent tests open · **Release:** Not ready
 
 **Dependencies:** Phases 04, 20; Telegram stabilization; mesh requires device security (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** `c995b25` (`database/migrations/2026_12_07_000013_create_storage_mesh_tables.rs`, `src/domains/storage/{dto,actions,http/handlers}/mesh.rs`, `src/routes/{web,api}.rs`, `resources/js/pages/StorageNetwork/Index.tsx`, `tests/storage_mesh.rs`). Linux & low-power Android Rust agents, live `Iroh`/QUIC P2P transfer, relay fallback, and HTTP Range browser gateway remain open.
 
-Investigate future private device-to-device storage access.
+Owner-approved feature expansion (2026-12-07): **RoxiFile Storage Mesh** — expose explicitly shared local disks, external drives and mobile storage as remote storage providers in the unified file manager. Access is on demand, without mandatory full synchronization. Devices must be reachable and their agents available; offline content is available only through verified cache or replicas.
 
-Possible technologies:
+Use a separate native Rust agent, with Laravel Rust/PostgreSQL as the control plane (pairing, permissions, presence, metadata and transfer coordination). Prefer direct encrypted device-to-device data paths; use a self-hostable relay or HTTPS/WSS fallback when direct UDP connectivity fails. Browser access uses an authorized HTTP Range streaming gateway. Evaluate Iroh over QUIC/Tokio as the preferred candidate, not an already validated dependency. Preserve Telegram and other storage providers through provider capability contracts; no mandatory central file storage.
 
-- [ ] **ROXI-21B.01** QUIC.
+Existing foundation checklist:
+
+- [ ] **ROXI-21B.01** QUIC transport; evaluate Iroh and Tokio in a two-Linux-device proof of concept.
 - [ ] **ROXI-21B.02** Peer discovery.
 - [ ] **ROXI-21B.03** NAT traversal.
-- [ ] **ROXI-21B.04** Relay fallback.
+- [ ] **ROXI-21B.04** Self-hostable relay fallback and authenticated HTTPS/WSS fallback evaluation for UDP-blocked networks.
 - [ ] **ROXI-21B.05** Device authentication.
 - [ ] **ROXI-21B.06** Encrypted transport.
-- [ ] **ROXI-21B.07** Direct filesystem access.
+- [ ] **ROXI-21B.07** Direct filesystem access confined to explicitly shared roots.
+- [x] **ROXI-21B.08** Device registry, QR/short-lived pairing, heartbeats, online/offline and last-seen status, key rotation and immediate revocation (`c995b25` Control Plane, agent API & `tests/storage_mesh.rs`; QR UI & agent-side secure key storage remain open with native agents).
+- [ ] **ROXI-21B.09** Linux Rust agent first (unprivileged systemd service); register internal/external drives, removable volumes, NAS and approved directories; track mount identity and capacity.
+- [ ] **ROXI-21B.10** Remote-device storage provider with paginated list/stat, ranged read, resumable write, rename/move/delete, health, capacity, and explicit capability discovery.
+- [x] **ROXI-21B.11** Storage Network UI: device tiles, storage capacity, shared roots, separate read/write/delete grants, connection type (LAN/direct/relay), stale metadata and actionable offline errors; responsive RTL (`c995b25` `/storage-network` UI & AppShell navigation landed; live offline/stale transfer warnings polish with agent integration).
+- [ ] **ROXI-21B.12** Device-to-device and cross-provider transfers (including Telegram): avoid central data relay where possible, durable checkpoints, integrity verification, cancellation, retry, QoS, bandwidth limits and dual-progress reporting.
+- [ ] **ROXI-21B.13** Authorized browser file access and HTTP Range media streaming; bounded buffering, backpressure and playback priority.
+- [ ] **ROXI-21B.14** Offline transfer queue, reconnect/resume, idempotency, source-version fencing, disconnected drive and changed-file handling; distinguish cached metadata from available content.
+- [ ] **ROXI-21B.15** Windows and macOS native agents; evaluate tray/desktop UI, service lifecycle and secure updates. ARM64/NAS deployment after Linux baseline.
+- [ ] **ROXI-21B.16** P1 Low-power native Android Rust storage agent (ahead of `ROXI-04D` S3): shared Rust core (`roxifile-mesh-core` + `Iroh`/QUIC + confined SAF/root access) bridged via UniFFI/JNI with a lightweight native Kotlin/Android shell. Must enforce strict battery and device-load budgets: zero busy-polling, Android Doze-friendly sleep when idle, on-demand wakeup and Foreground Service strictly scoped to active transfers, unmetered Wi-Fi & battery/charging floors, and bounded concurrency/RAM so the phone stays cool and battery drain stays negligible. Secondary iOS evaluation later without promising continuous iOS background availability.
+- [ ] **ROXI-21B.17** Distributed permission-aware metadata indexing/search and optional mobile photo backup.
+- [ ] **ROXI-21B.18** Optional storage pooling, placement policies, verified replicas and failover; no claim of offline availability without a verified accessible copy.
+- [ ] **ROXI-21B.19** Security boundary: device-scoped least-privilege grants, authenticated encrypted transport, replay protection, root confinement, symlink/path traversal and mount-swap defense, revocation, audit, quotas and rate limits. No arbitrary shell execution or whole-disk access by default.
+- [ ] **ROXI-21B.20** Evaluate shared pairing/transport/heartbeat/relay crates with Roxi Remote Commander; keep storage authorization independent from remote command execution and preserve domain-first folder-first Action/DTO/Handler boundaries.
+- [ ] **ROXI-21B.21** Acceptance: isolated Linux-to-Linux direct and relayed transfers, blocked UDP, NAT/CGNAT, interruption/resume, concurrent ranged playback, checksum mismatch, revocation, cross-account denial, malicious paths, unplugged volume and offline UI; measure throughput, memory, relay overhead and QoS. Platform-specific tests required before each agent release.
+
+Revised delivery & priority order (2026-12-07):
+- **Wave 1 (P1 — Storage Mesh Core & Agents):** Shared `roxifile-mesh-core` crate, `Iroh`/QUIC two-Linux-device PoC, Linux Rust agent (`ROXI-21B.01–.10`), browser HTTP Range streaming & Telegram ↔ Mesh transfers (`ROXI-21B.12–.13`), and the low-power native Android Rust storage agent (`ROXI-21B.16`).
+- **Wave 2 (P1 — Account Security & Core UX):** Encrypted Vault UI (`ROXI-14B/14C`), TOTP 2FA & Passkeys (`ROXI-02A.13/.14`), Web Telegram browser auth (`ROXI-03B`), and Admin worker/spool panels (`ROXI-19`).
+- **Wave 3 (Release Validation Gates):** Live MTProto & two-device `Iroh`/NAT/relay soak, PHP-vs-Rust benchmarks (`ROXI-25`), staging/backup-restore drill (`ROXI-26`), and external security audit (`ROXI-23`).
+- **Wave 4 (P2/P3 — Optional & Future):** S3-compatible object storage (`ROXI-04D`), legacy DB ETL (`ROXI-22B–D`), AI organization (`ROXI-21C`), and product extraction (`ROXI-21D`).
 
 Do not implement a custom networking protocol without security review.
 
