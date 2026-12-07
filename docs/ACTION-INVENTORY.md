@@ -145,6 +145,28 @@ Source: `src/domains/protection/actions/devices.rs`, `src/domains/protection/dto
 | `trust_recipient_device` | Implemented in `protection/actions/devices.rs`; rejects self-trust, unverified devices, and fingerprint mismatches |
 | `revoke_trusted_recipient` | Implemented in `protection/actions/devices.rs`; owner-locked trusted recipient revocation |
 
+## Sharing, File Requests & Encrypted Grants — sharing — ROXI-15A / 15C / 15D / 15E
+
+Source: `src/domains/sharing/actions/{links.rs,requests.rs,encrypted_grants.rs}`, `src/domains/sharing/dto/*`, `src/domains/sharing/http/handlers/*`.
+
+| Use case (Rust function name) | Domain status |
+| --- | --- |
+| `create_share_link` | Implemented in `sharing/actions/links.rs`; owner verification, bcrypt password hash, verified recipient check, SHA-256 token hash |
+| `list_outgoing_shares` | Implemented in `sharing/actions/links.rs`; owner-scoped outgoing shares |
+| `list_incoming_shares` | Implemented in `sharing/actions/links.rs`; recipient-scoped active shares |
+| `revoke_share_link` | Implemented in `sharing/actions/links.rs`; owner-locked immediate revocation |
+| `access_share_link` | Implemented in `sharing/actions/links.rs`; audience/password/expiry checks and atomic `max_downloads` enforcement under row lock |
+| `save_shared_file_to_library` | Implemented in `sharing/actions/links.rs`; ordered owner locks, source/destination validation, `storage::quota::admit`, excludes encrypted sources |
+| `create_file_request` | Implemented in `sharing/actions/requests.rs`; optional destination check, password hash, byte quota, submission cap |
+| `list_file_requests` | Implemented in `sharing/actions/requests.rs`; owner-scoped request summaries |
+| `revoke_file_request` | Implemented in `sharing/actions/requests.rs`; owner-locked request revocation |
+| `list_request_submissions` | Implemented in `sharing/actions/requests.rs`; owner-scoped submission log |
+| `submit_to_file_request` | Implemented in `sharing/actions/requests.rs`; locked atomic quota + submission count accounting and hashed private receipt |
+| `create_encrypted_grant` | Implemented in `sharing/actions/encrypted_grants.rs`; pins verified active recipient device + trusted fingerprint, validates RSA-OAEP-256 envelope |
+| `list_encrypted_grants` | Implemented in `sharing/actions/encrypted_grants.rs`; outgoing and active-device incoming encrypted grants |
+| `consume_encrypted_grant` | Implemented in `sharing/actions/encrypted_grants.rs`; single-use replay-nonce check and atomic nonce rotation |
+| `revoke_encrypted_grant` | Implemented in `sharing/actions/encrypted_grants.rs`; owner-locked immediate encrypted grant revocation |
+
 ## TUS & Protected Uploads — transfers — ROXI-REF-06
 
 Baseline source: `src/http/handlers/tus.rs; protected_upload.rs; durable/spool.rs`.

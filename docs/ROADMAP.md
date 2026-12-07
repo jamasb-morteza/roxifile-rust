@@ -2629,26 +2629,26 @@ Use native Laravel policies and domain-specific authorization services.
 
 **Task priority:** P1.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Domain & API complete (`src/domains/sharing/actions/links.rs` + `2026_12_07_000003_create_sharing_grants.rs`) · **Validation:** `sharing_grants` Rust integration + ROXI-UX-11 Chromium panel pass · **Release:** Not ready
 
 **Dependencies:** Phases 02, 10, 14 for encrypted grants (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** `database/migrations/2026_12_07_000003_create_sharing_grants.rs`, `src/domains/sharing/{dto,actions,http/handlers}/links.rs`, `src/routes/web.rs`, `tests/sharing_grants.rs`. Verified public/private/verified-recipient links, bcrypt password enforcement, expiration, revocation, outgoing/incoming lists, and atomic `max_downloads` enforcement under row lock.
 
 Support:
 
-- [ ] **ROXI-15A.01** Public links.
-- [ ] **ROXI-15A.02** Private links.
-- [ ] **ROXI-15A.03** Password protection.
-- [ ] **ROXI-15A.04** Expiration.
-- [ ] **ROXI-15A.05** Download limits.
-- [ ] **ROXI-15A.06** Revocation.
-- [ ] **ROXI-15A.07** Verified-account recipients.
-- [ ] **ROXI-15A.08** Share management.
-- [ ] **ROXI-15A.09** Shared by me.
-- [ ] **ROXI-15A.10** Shared with me.
+- [x] **ROXI-15A.01** Public links.
+- [x] **ROXI-15A.02** Private links.
+- [x] **ROXI-15A.03** Password protection.
+- [x] **ROXI-15A.04** Expiration.
+- [x] **ROXI-15A.05** Download limits.
+- [x] **ROXI-15A.06** Revocation.
+- [x] **ROXI-15A.07** Verified-account recipients.
+- [x] **ROXI-15A.08** Share management.
+- [x] **ROXI-15A.09** Shared by me.
+- [x] **ROXI-15A.10** Shared with me.
 
 Usage-limited grants must be enforced atomically.
 
@@ -2683,58 +2683,58 @@ Support:
 
 **Task priority:** P1.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Domain & API complete (`src/domains/sharing/actions/requests.rs`) · **Validation:** `sharing_grants` Rust integration + ROXI-UX-11 panel pass · **Release:** Not ready
 
 **Dependencies:** Phases 02, 10, 14 for encrypted grants (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** `database/migrations/2026_12_07_000003_create_sharing_grants.rs`, `src/domains/sharing/{dto,actions,http/handlers}/requests.rs`, `tests/sharing_grants.rs`.
 
 Support public upload-only requests with:
 
-- [ ] **ROXI-15C.01** Expiration.
-- [ ] **ROXI-15C.02** Password protection.
-- [ ] **ROXI-15C.03** Upload quotas.
-- [ ] **ROXI-15C.04** Submission limits.
-- [ ] **ROXI-15C.05** Scoped authorization.
-- [ ] **ROXI-15C.06** Private receipts.
-- [ ] **ROXI-15C.07** Submission tracking.
+- [x] **ROXI-15C.01** Expiration.
+- [x] **ROXI-15C.02** Password protection.
+- [x] **ROXI-15C.03** Upload quotas.
+- [x] **ROXI-15C.04** Submission limits.
+- [x] **ROXI-15C.05** Scoped authorization.
+- [x] **ROXI-15C.06** Private receipts.
+- [x] **ROXI-15C.07** Submission tracking.
 
 ### ROXI-15D — Save to personal library
 
 **Task priority:** P1.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Domain & API complete (`save_shared_file_to_library`) · **Validation:** `sharing_grants` Rust integration pass · **Release:** Not ready
 
 **Dependencies:** Phases 02, 10, 14 for encrypted grants (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** `src/domains/sharing/actions/links.rs` (`save_shared_file_to_library`), `tests/sharing_grants.rs`. Locks source/recipient owners in order, validates source file & recipient destination folder, enforces `storage::quota::admit`, preserves SHA-256 digest separation, and blocks encrypted sources.
 
 Allow authorized users to save independent copies of shared files.
 
 Preserve:
 
-- [ ] **ROXI-15D.01** Source authorization.
-- [ ] **ROXI-15D.02** Destination authorization.
-- [ ] **ROXI-15D.03** Ownership separation.
-- [ ] **ROXI-15D.04** Copy integrity.
-- [ ] **ROXI-15D.05** Quota accounting.
-- [ ] **ROXI-15D.06** Encryption restrictions.
+- [x] **ROXI-15D.01** Source authorization.
+- [x] **ROXI-15D.02** Destination authorization.
+- [x] **ROXI-15D.03** Ownership separation.
+- [x] **ROXI-15D.04** Copy integrity.
+- [x] **ROXI-15D.05** Quota accounting.
+- [x] **ROXI-15D.06** Encryption restrictions.
 
 ### ROXI-15E — Encrypted sharing
 
 **Task priority:** P1.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Domain & API complete (`src/domains/sharing/actions/encrypted_grants.rs` + WebCrypto `wrapSharedFileKey` / `unwrapAndDecryptSharedFile`) · **Validation:** `sharing_grants` + `roxif001-crypto.test.ts` pass · **Release:** Audit pending
 
 **Dependencies:** Phases 02, 10, 14 for encrypted grants (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** `src/domains/sharing/{dto,actions,http/handlers}/encrypted_grants.rs`, `tests/sharing_grants.rs`, `resources/js/lib/roxif001-crypto.ts`. Pins verified recipient devices and trusted fingerprints, validates RSA-OAEP-256 wrapped key envelopes without server key exposure, enforces expiry/revocation, and rotates single-use replay nonces.
 
 Preserve and reimplement the original encrypted sharing candidate and remaining roadmap.
 
@@ -2742,14 +2742,14 @@ Support only reviewed recipient-specific key grants.
 
 Maintain:
 
-- [ ] **ROXI-15E.01** Device identity.
-- [ ] **ROXI-15E.02** Recipient trust.
-- [ ] **ROXI-15E.03** Key envelopes.
-- [ ] **ROXI-15E.04** Explicit file grants.
-- [ ] **ROXI-15E.05** Grant revocation.
-- [ ] **ROXI-15E.06** Grant expiration.
-- [ ] **ROXI-15E.07** Replay protection.
-- [ ] **ROXI-15E.08** Scoped ciphertext access.
+- [x] **ROXI-15E.01** Device identity.
+- [x] **ROXI-15E.02** Recipient trust.
+- [x] **ROXI-15E.03** Key envelopes.
+- [x] **ROXI-15E.04** Explicit file grants.
+- [x] **ROXI-15E.05** Grant revocation.
+- [x] **ROXI-15E.06** Grant expiration.
+- [x] **ROXI-15E.07** Replay protection.
+- [x] **ROXI-15E.08** Scoped ciphertext access.
 
 Do not expose connection master keys.
 
