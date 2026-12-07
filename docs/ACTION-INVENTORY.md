@@ -130,6 +130,21 @@ Source: `src/domains/discovery/actions/tags.rs`, `src/domains/discovery/dto/tags
 | `unassign_tags` | Implemented in `discovery/actions/tags.rs`; bulk removal across owned `file` and `folder` targets |
 | `cleanup_duplicate_tags` | Implemented in `discovery/actions/tags.rs`; owner-locked case/trim normalization and duplicate consolidation |
 
+## Device Identity & Trust — protection — ROXI-14E
+
+Source: `src/domains/protection/actions/devices.rs`, `src/domains/protection/dto/devices.rs`, `src/domains/protection/http/handlers/devices.rs`.
+
+| Use case (Rust function name) | Domain status |
+| --- | --- |
+| `list_devices` | Implemented in `protection/actions/devices.rs`; owner-scoped sharing device inventory |
+| `register_device` | Implemented in `protection/actions/devices.rs`; `catalog::lock_owner`, canonical SPKI SHA-256 fingerprint verification, random challenge nonce |
+| `verify_device_proof` | Implemented in `protection/actions/devices.rs`; unexpired challenge check, constant-time proof-of-possession verification, promotes to `active` |
+| `rotate_device` | Implemented in `protection/actions/devices.rs`; atomic active-to-rotated transition linking `rotated_from_device_id` |
+| `revoke_device` | Implemented in `protection/actions/devices.rs`; owner-locked device revocation cascading to active `protection_trusted_recipients` |
+| `list_trusted_recipients` | Implemented in `protection/actions/devices.rs`; active trusted recipients joined against verified `active` recipient devices |
+| `trust_recipient_device` | Implemented in `protection/actions/devices.rs`; rejects self-trust, unverified devices, and fingerprint mismatches |
+| `revoke_trusted_recipient` | Implemented in `protection/actions/devices.rs`; owner-locked trusted recipient revocation |
+
 ## TUS & Protected Uploads — transfers — ROXI-REF-06
 
 Baseline source: `src/http/handlers/tus.rs; protected_upload.rs; durable/spool.rs`.

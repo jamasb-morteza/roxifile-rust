@@ -2485,41 +2485,39 @@ This phase must preserve the original application's cryptographic compatibility 
 
 **Task priority:** P0 security / P1 feature delivery.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Complete (`docs/ENCRYPTION.md` audit specification aligned with `../roxifile` WebCrypto & Rust DB constraints) · **Validation:** Verified against Rust & WebCrypto suites · **Release:** Audit review pending
 
 **Dependencies:** Phases 02, 06, 13; audit existing crypto first (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
-
-Inspect the complete existing encryption implementation.
+**Evidence / limitations / commits:** `docs/ENCRYPTION.md` documents `ROXIF001` 64-byte header, AES-256-GCM per-chunk AAD, PBKDF2-HMAC-SHA256 600k + HKDF vault keys, `MetadataEnvelope` v1, RSA-OAEP-256 3072-bit device keys, recovery kits, and server-side boundaries.
 
 Document:
 
-- [ ] **ROXI-14A.01** ROXIF001 format.
-- [ ] **ROXI-14A.02** Header structure.
-- [ ] **ROXI-14A.03** Chunk authentication.
-- [ ] **ROXI-14A.04** AES-GCM usage.
-- [ ] **ROXI-14A.05** Key derivation.
-- [ ] **ROXI-14A.06** HKDF usage.
-- [ ] **ROXI-14A.07** Ciphertext layout.
-- [ ] **ROXI-14A.08** Metadata protection.
-- [ ] **ROXI-14A.09** Device key storage.
-- [ ] **ROXI-14A.10** Recovery behavior.
-- [ ] **ROXI-14A.11** Existing cryptographic test vectors.
+- [x] **ROXI-14A.01** ROXIF001 format.
+- [x] **ROXI-14A.02** Header structure.
+- [x] **ROXI-14A.03** Chunk authentication.
+- [x] **ROXI-14A.04** AES-GCM usage.
+- [x] **ROXI-14A.05** Key derivation.
+- [x] **ROXI-14A.06** HKDF usage.
+- [x] **ROXI-14A.07** Ciphertext layout.
+- [x] **ROXI-14A.08** Metadata protection.
+- [x] **ROXI-14A.09** Device key storage.
+- [x] **ROXI-14A.10** Recovery behavior.
+- [x] **ROXI-14A.11** Existing cryptographic test vectors.
 
 ### ROXI-14B — Encryption compatibility
 
 **Task priority:** P0 security / P1 feature delivery.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Local WebCrypto candidate complete (`resources/js/lib/roxif001-crypto.ts`) · **Validation:** Frontend WebCrypto tests pass · **Release:** Not ready
 
 **Dependencies:** Phases 02, 06, 13; audit existing crypto first (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** `resources/js/lib/roxif001-crypto.ts`, `tests/frontend/roxif001-crypto.test.ts`. Verified wire-compatible 64B header, 1 MiB chunked AES-GCM, 600k PBKDF2 vault unlock/recovery kits, and RSA-OAEP-3072 key wrapping. Browser UI wiring for vault unlock/upload remains open.
 
 Preserve the existing encrypted file format unless a reviewed migration is explicitly justified.
 
@@ -2531,40 +2529,40 @@ Reuse tested framework-independent Web Crypto modules.
 
 **Task priority:** P0 security / P1 feature delivery.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Complete locally (`not_managed`, `ROXIF001` contents, and `ROXIF001` contents + `MetadataEnvelope` v1) · **Validation:** Unit + schema tests pass · **Release:** Not ready
 
 **Dependencies:** Phases 02, 06, 13; audit existing crypto first (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** `resources/js/lib/roxif001-crypto.ts`, `tests/frontend/roxif001-crypto.test.ts`, and existing `upload_transfers` constraints.
 
 Preserve original supported modes, including:
 
-- [ ] **ROXI-14C.01** Unencrypted files.
-- [ ] **ROXI-14C.02** Encrypted file contents.
-- [ ] **ROXI-14C.03** Encrypted contents and metadata.
+- [x] **ROXI-14C.01** Unencrypted files.
+- [x] **ROXI-14C.02** Encrypted file contents.
+- [x] **ROXI-14C.03** Encrypted contents and metadata.
 
 ### ROXI-14D — Server-side boundaries
 
 **Task priority:** P0 security / P1 feature delivery.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Enforced in PostgreSQL schema, `search.sql`, and `protection` domain · **Validation:** Rust + frontend unit tests pass · **Release:** Audit pending
 
 **Dependencies:** Phases 02, 06, 13; audit existing crypto first (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** `src/domains/discovery/queries/search.sql`, `tests/protected_metadata_discovery.rs`, `src/domains/protection/`, `tests/protection_devices.rs`. Rejects private keys/PEM markers, forbids server plaintext key receipt/persistence/indexing, and fails closed (`422`) on silent downgrade attempts.
 
 The Rust backend must not:
 
-- [ ] **ROXI-14D.01** Receive plaintext user master keys.
-- [ ] **ROXI-14D.02** Persist plaintext file keys.
-- [ ] **ROXI-14D.03** Decrypt protected file contents for convenience.
-- [ ] **ROXI-14D.04** Index protected metadata without authorization.
-- [ ] **ROXI-14D.05** Log cryptographic secrets.
-- [ ] **ROXI-14D.06** Silently downgrade encrypted uploads.
+- [x] **ROXI-14D.01** Receive plaintext user master keys.
+- [x] **ROXI-14D.02** Persist plaintext file keys.
+- [x] **ROXI-14D.03** Decrypt protected file contents for convenience.
+- [x] **ROXI-14D.04** Index protected metadata without authorization.
+- [x] **ROXI-14D.05** Log cryptographic secrets.
+- [x] **ROXI-14D.06** Silently downgrade encrypted uploads.
 
 Use native Laravel encryption for server-managed secrets.
 
@@ -2574,46 +2572,46 @@ Keep server-managed encryption separate from user-owned end-to-end encryption.
 
 **Task priority:** P0 security / P1 feature delivery.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Domain & API complete (`src/domains/protection/` + `protection_devices` / `protection_trusted_recipients` migration + WebCrypto RSA-OAEP-3072 keys) · **Validation:** Rust integration + frontend WebCrypto tests pass · **Release:** Not ready
 
 **Dependencies:** Phases 02, 06, 13; audit existing crypto first (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** `database/migrations/2026_12_07_000002_create_protection_devices.rs`, `src/domains/protection/`, `src/routes/web.rs`, `tests/protection_devices.rs`, `resources/js/lib/roxif001-crypto.ts`. Verified registration, SPKI SHA-256 fingerprint match, proof-of-possession challenge, trusted recipient pinning, rotation, and cascade revocation; device settings UI remains open.
 
 Preserve and validate:
 
-- [ ] **ROXI-14E.01** Sharing device registration.
-- [ ] **ROXI-14E.02** Device fingerprints.
-- [ ] **ROXI-14E.03** Non-extractable browser keys.
-- [ ] **ROXI-14E.04** Proof of possession.
-- [ ] **ROXI-14E.05** Trusted recipients.
-- [ ] **ROXI-14E.06** Key rotation.
-- [ ] **ROXI-14E.07** Device revocation.
-- [ ] **ROXI-14E.08** Local private key lifecycle.
+- [x] **ROXI-14E.01** Sharing device registration.
+- [x] **ROXI-14E.02** Device fingerprints.
+- [x] **ROXI-14E.03** Non-extractable browser keys.
+- [x] **ROXI-14E.04** Proof of possession.
+- [x] **ROXI-14E.05** Trusted recipients.
+- [x] **ROXI-14E.06** Key rotation.
+- [x] **ROXI-14E.07** Device revocation.
+- [x] **ROXI-14E.08** Local private key lifecycle.
 
 ### ROXI-14F — Security validation
 
 **Task priority:** P0 security / P1 feature delivery.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Local unit & backend security tests complete (`9/11`; browser restart & live interrupted encrypted transfer open) · **Validation:** Rust + WebCrypto tests pass · **Release:** Not ready
 
 **Dependencies:** Phases 02, 06, 13; audit existing crypto first (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** `tests/frontend/roxif001-crypto.test.ts`, `tests/protection_devices.rs`, `tests/protected_metadata_discovery.rs`. Browser restart persistence (`ROXI-14F.10`) and live interrupted encrypted transfer E2E (`ROXI-14F.11`) remain open.
 
-- [ ] **ROXI-14F.01** Existing test vectors.
-- [ ] **ROXI-14F.02** Cross-implementation compatibility.
-- [ ] **ROXI-14F.03** Corrupted ciphertext.
-- [ ] **ROXI-14F.04** Modified headers.
-- [ ] **ROXI-14F.05** Invalid tags.
-- [ ] **ROXI-14F.06** Truncated chunks.
-- [ ] **ROXI-14F.07** Wrong keys.
-- [ ] **ROXI-14F.08** Wrong recipients.
-- [ ] **ROXI-14F.09** Cross-account isolation.
+- [x] **ROXI-14F.01** Existing test vectors.
+- [x] **ROXI-14F.02** Cross-implementation compatibility.
+- [x] **ROXI-14F.03** Corrupted ciphertext.
+- [x] **ROXI-14F.04** Modified headers.
+- [x] **ROXI-14F.05** Invalid tags.
+- [x] **ROXI-14F.06** Truncated chunks.
+- [x] **ROXI-14F.07** Wrong keys.
+- [x] **ROXI-14F.08** Wrong recipients.
+- [x] **ROXI-14F.09** Cross-account isolation.
 - [ ] **ROXI-14F.10** Browser restart.
 - [ ] **ROXI-14F.11** Interrupted encrypted transfer.
 
