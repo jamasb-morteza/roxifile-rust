@@ -57,6 +57,9 @@ async fn admin_overview_audit_logs_and_suspension_enforce_verified_admin_and_rec
     assert!(overview.json()["spool_path"].as_str().is_some());
     assert!(overview.json()["mesh_devices_online"].as_i64().is_some());
     assert!(overview.json()["redis_configured"].as_bool().is_some());
+    assert!(overview.json()["host_load_1m"].as_f64().is_some());
+    assert!(overview.json()["host_mem_total_bytes"].as_i64().is_some());
+    assert!(overview.json()["host_mem_available_bytes"].as_i64().is_some());
 
     // Suspension requires verified admin + password and forbids self / peer admin suspension.
     app.patch(format!("/admin/users/{}/suspension", ordinary.id))

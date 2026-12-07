@@ -79,6 +79,9 @@ export type AdminOverview = {
     spool_disk_free_bytes: number | string | null;
     mesh_devices_online: number;
     mesh_transfers_active: number;
+    host_load_1m: number | null;
+    host_mem_total_bytes: number | string | null;
+    host_mem_available_bytes: number | string | null;
     recent_security_events: SecurityAuditEntry[];
 };
 
@@ -437,6 +440,20 @@ export default function Dashboard({
                             <MetricRow
                                 label={t('Redis latency', 'تاخیر ردیس')}
                                 value={`${overview.redis_latency_ms} ms`}
+                                ltr
+                            />
+                        )}
+                        {overview.host_load_1m !== null && (
+                            <MetricRow
+                                label={t('Host CPU load (1m)', 'بار پردازنده (۱د)')}
+                                value={overview.host_load_1m.toFixed(2)}
+                                ltr
+                            />
+                        )}
+                        {overview.host_mem_total_bytes !== null && overview.host_mem_available_bytes !== null && (
+                            <MetricRow
+                                label={t('Host RAM free', 'حافظه آزاد میزبان')}
+                                value={`${formatStorageBytes(overview.host_mem_available_bytes)} / ${formatStorageBytes(overview.host_mem_total_bytes)}`}
                                 ltr
                             />
                         )}

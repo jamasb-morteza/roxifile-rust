@@ -171,6 +171,7 @@ pub struct StorageNetworkOverview {
     pub active_pairings: Vec<MeshPairingTokenSummary>,
     pub transfers: Vec<MeshTransferSummary>,
     pub clipboard_items: Vec<MeshClipboardItemSummary>,
+    pub s3_connections: Vec<super::s3::S3ConnectionSummary>,
 }
 
 #[derive(Clone, Copy, Debug)]

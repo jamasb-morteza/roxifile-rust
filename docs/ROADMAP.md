@@ -929,13 +929,13 @@ Keep Telegram-specific message identifiers, file references, DC information, and
 
 **Task priority:** P2 (re-prioritized 2026-12-07: RoxiFile Storage Mesh and the low-power native Android Rust agent take P1 priority ahead of S3-compatible object storage).
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Partial (Wave 3B landed `s3_storage_connections` migration `2026_12_08_000001`, pure-Rust AWS SigV4 `src/domains/storage/services/s3.rs` client, CRUD + probe actions/handlers `/storage-network/s3`, `/storage-network` UI section, and enabled-bucket projection into `StorageNetworkOverview.providers`; end-to-end file chunk upload/download routing against live S3/MinIO remains open) · **Validation:** `cargo test --lib s3` (2/2), `tests/s3_storage.rs` (1/1), `cargo clippy --workspace --all-targets -- -D warnings`, `tsc --noEmit`, `vp check` & `vp build` passed · **Release:** Not ready
 
 **Dependencies:** ROXI-00C; Phase 03 Telegram provider gate (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** Wave 3B landed encrypted-at-rest schema placeholder / masked key preview (`mask_access_key`), SSRF-checked endpoint validation, SigV4 `HEAD`/`PUT`/`GET`/`DELETE` client, loopback mock S3 integration tests, and cross-account 404 isolation; live MinIO/S3 endpoint test and upload-transfer destination routing remain pending.
 
 Use native Laravel Storage where suitable.
 
@@ -943,7 +943,7 @@ Support:
 
 - [ ] **ROXI-04D.01** Local filesystem storage.
 - [ ] **ROXI-04D.02** Persistent application volumes.
-- [ ] **ROXI-04D.03** S3-compatible storage.
+- [x] **ROXI-04D.03** S3-compatible storage (Wave 3B: connection registry, SSRF guard, SigV4 client, probe API & UI; upload/download pipeline integration open).
 - [ ] **ROXI-04D.04** Future MinIO compatibility.
 
 Retain a unified application storage-provider interface.
@@ -3387,8 +3387,8 @@ Metrics should include:
 - [x] **ROXI-19B.18** Workflow failures.
 - [x] **ROXI-19B.19** Database latency.
 - [ ] **ROXI-19B.20** Cache hit rate.
-- [ ] **ROXI-19B.21** CPU usage.
-- [ ] **ROXI-19B.22** Memory usage.
+- [x] **ROXI-19B.21** CPU usage (`host_load_1m` parsed from `/proc/loadavg` in `AdminOverview`, `Admin/Dashboard.tsx`, verified in `tests/admin_observability.rs` 2/2).
+- [x] **ROXI-19B.22** Memory usage (`host_mem_total_bytes` & `host_mem_available_bytes` parsed from `/proc/meminfo` in `AdminOverview`, `Admin/Dashboard.tsx`, verified in `tests/admin_observability.rs` 2/2).
 - [ ] **ROXI-19B.23** Disk usage.
 
 Avoid high-cardinality labels and sensitive data exposure.
@@ -3605,20 +3605,20 @@ Do not implement a custom networking protocol without security review.
 
 **Task priority:** P2/P3.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Partial (`ROXI-21C.04` SHA-256 duplicate file detector `GET /files/duplicates` landed in Wave 3B; semantic search, embeddings/indexing, auto-tagging, recommendations, and smart organization remain open) · **Validation:** `tests/discovery_duplicates.rs` (1/1) & `cargo clippy --workspace --all-targets -- -D warnings` passed · **Release:** Not ready
 
 **Dependencies:** Phases 04, 20; Telegram stabilization; mesh requires device security (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** Wave 3B implemented `src/domains/discovery/{actions,dto,http/handlers}/duplicates.rs` grouping active non-trashed user files by `storage_objects.sha256` with reclaimable-byte ordering and owner isolation; dedicated duplicate-cleanup UI card remains optional follow-up.
 
 Investigate native Laravel capabilities and appropriate integrations for:
 
 - [ ] **ROXI-21C.01** Semantic file search.
 - [ ] **ROXI-21C.02** Content indexing.
 - [ ] **ROXI-21C.03** Automatic tagging.
-- [ ] **ROXI-21C.04** Duplicate detection.
+- [x] **ROXI-21C.04** Duplicate detection (Wave 3B: `GET /files/duplicates` SQL digest grouping & `tests/discovery_duplicates.rs` 1/1).
 - [ ] **ROXI-21C.05** Media recommendations.
 - [ ] **ROXI-21C.06** Smart organization.
 - [ ] **ROXI-21C.07** Audit and preserve the existing text-to-speech API, including scoped authentication and rate limits (legacy routes/api.php).

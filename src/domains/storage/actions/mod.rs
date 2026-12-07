@@ -5,3 +5,4 @@ pub mod migration;
 pub mod quota;
 pub mod reconciliation;
 pub(crate) mod repair;
+pub(crate) mod s3;

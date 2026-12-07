@@ -533,6 +533,25 @@ pub(crate) async fn list_storage_network(user: &User) -> laravel::Result<Storage
 
     let transfers = list_mesh_transfers_for_owner(owner).await?;
     let clipboard_items = list_clipboard_for(owner, None).await?;
+    let s3_connections = super::s3::list_s3_for_owner(owner).await?;
+    for s3 in s3_connections.iter().filter(|c| c.enabled) {
+        providers.push(StorageProviderDescriptor {
+            id: format!("s3:{}", s3.id),
+            provider_kind: "s3_compatible".to_owned(),
+            name: format!("{} ({})", s3.label, s3.bucket),
+            platform: "s3".to_owned(),
+            online: s3.last_probe_ok.unwrap_or(false),
+            connection_type: "https_wss".to_owned(),
+            can_read: true,
+            can_write: true,
+            can_delete: true,
+            supports_range_read: true,
+            supports_resumable_write: true,
+            supports_direct_p2p: false,
+            total_bytes: None,
+            free_bytes: None,
+        });
+    }
 
     Ok(StorageNetworkOverview {
         providers,
@@ -540,6 +559,7 @@ pub(crate) async fn list_storage_network(user: &User) -> laravel::Result<Storage
         active_pairings,
         transfers,
         clipboard_items,
+        s3_connections,
     })
 }
 

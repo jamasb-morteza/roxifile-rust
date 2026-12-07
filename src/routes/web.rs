@@ -12,6 +12,10 @@ pub fn routes(route: &mut Router) {
     crate::domains::identity::http::handlers::account::routes(route);
     route.get("/", welcome::show);
     route.get("/files", files::page);
+    route.get(
+        "/files/duplicates",
+        crate::domains::discovery::http::handlers::duplicates::index,
+    );
     route.get("/storage-network", crate::domains::storage::http::handlers::mesh::page);
     route.get(
         "/storage-network/overview",
@@ -71,6 +75,28 @@ pub fn routes(route: &mut Router) {
         .delete(
             "/storage-network/clipboard/{id}",
             crate::domains::storage::http::handlers::mesh::delete_clipboard,
+        )
+        .middleware(LimitBody::bytes(0));
+    route.get(
+        "/storage-network/s3",
+        crate::domains::storage::http::handlers::s3::index,
+    );
+    route
+        .post(
+            "/storage-network/s3",
+            crate::domains::storage::http::handlers::s3::store,
+        )
+        .middleware(LimitBody::bytes(4096));
+    route
+        .post(
+            "/storage-network/s3/{id}/probe",
+            crate::domains::storage::http::handlers::s3::probe,
+        )
+        .middleware(LimitBody::bytes(0));
+    route
+        .delete(
+            "/storage-network/s3/{id}",
+            crate::domains::storage::http::handlers::s3::destroy,
         )
         .middleware(LimitBody::bytes(0));
     route.get(

@@ -111,12 +111,27 @@ export type MeshClipboardItemSummary = {
     created_at_unix: string;
 };
 
+export type S3ConnectionSummary = {
+    id: string;
+    label: string;
+    endpoint_url: string;
+    region: string;
+    bucket: string;
+    key_prefix: string;
+    access_key_id_masked: string;
+    path_style: boolean;
+    enabled: boolean;
+    last_probe_ok: boolean | null;
+    last_probe_at_unix: string | null;
+};
+
 export type StorageNetworkOverview = {
     providers: StorageProviderDescriptor[];
     devices: MeshDeviceSummary[];
     active_pairings: MeshPairingTokenSummary[];
     transfers: MeshTransferSummary[];
     clipboard_items: MeshClipboardItemSummary[];
+    s3_connections: S3ConnectionSummary[];
 };
 
 function formatBytesText(raw: string | null): string {
@@ -171,6 +186,13 @@ export default function StorageNetworkIndex({ network }: { network: StorageNetwo
     const [clipboardBody, setClipboardBody] = useState('');
     const [clipboardTarget, setClipboardTarget] = useState('');
     const [clipboardTtl, setClipboardTtl] = useState('900');
+    const [s3Label, setS3Label] = useState('');
+    const [s3Endpoint, setS3Endpoint] = useState('');
+    const [s3Region, setS3Region] = useState('us-east-1');
+    const [s3Bucket, setS3Bucket] = useState('');
+    const [s3Prefix, setS3Prefix] = useState('');
+    const [s3AccessKey, setS3AccessKey] = useState('');
+    const [s3SecretKey, setS3SecretKey] = useState('');
     const [webrtcStates, setWebrtcStates] = useState<Record<string, WebRtcConnectionState>>({});
     const webrtcSessions = useRef<Record<string, MeshWebRtcSession>>({});
 
@@ -183,6 +205,7 @@ export default function StorageNetworkIndex({ network }: { network: StorageNetwo
             android: ['Android', 'اندروید'],
             ios: ['iOS', 'آیفون / آیپد'],
             nas: ['NAS / Server', 'سرور / NAS'],
+            s3: ['S3 Object', 'ذخیره‌ساز S3'],
         };
         return labels[kind] ? t(...labels[kind]) : kind;
     }
@@ -454,6 +477,61 @@ export default function StorageNetworkIndex({ network }: { network: StorageNetwo
         setBusyKey(`clipboard-del-${itemId}`);
         try {
             await mutate(`/storage-network/clipboard/${itemId}`, 'DELETE', {});
+            router.reload({ only: ['network'] });
+        } catch (error) {
+            setActionError(errorLabel(error, locale));
+        } finally {
+            setBusyKey(null);
+        }
+    }
+
+    async function handleCreateS3(event: React.FormEvent) {
+        event.preventDefault();
+        setActionError(null);
+        setBusyKey('s3-create');
+        try {
+            await mutate('/storage-network/s3', 'POST', {
+                label: s3Label,
+                endpoint_url: s3Endpoint,
+                region: s3Region,
+                bucket: s3Bucket,
+                key_prefix: s3Prefix,
+                access_key_id: s3AccessKey,
+                secret_access_key: s3SecretKey,
+                path_style: true,
+            });
+            setS3Label('');
+            setS3Endpoint('');
+            setS3Bucket('');
+            setS3Prefix('');
+            setS3AccessKey('');
+            setS3SecretKey('');
+            router.reload({ only: ['network'] });
+        } catch (error) {
+            setActionError(errorLabel(error, locale));
+        } finally {
+            setBusyKey(null);
+        }
+    }
+
+    async function handleProbeS3(id: string) {
+        setActionError(null);
+        setBusyKey(`s3-probe-${id}`);
+        try {
+            await mutate(`/storage-network/s3/${id}/probe`, 'POST', {});
+            router.reload({ only: ['network'] });
+        } catch (error) {
+            setActionError(errorLabel(error, locale));
+        } finally {
+            setBusyKey(null);
+        }
+    }
+
+    async function handleDeleteS3(id: string) {
+        setActionError(null);
+        setBusyKey(`s3-del-${id}`);
+        try {
+            await mutate(`/storage-network/s3/${id}`, 'DELETE', {});
             router.reload({ only: ['network'] });
         } catch (error) {
             setActionError(errorLabel(error, locale));
@@ -1257,6 +1335,144 @@ export default function StorageNetworkIndex({ network }: { network: StorageNetwo
                                             disabled={busyKey === `clipboard-del-${item.id}`}
                                             onClick={() => handleDeleteClipboard(item.id)}
                                             aria-label={t('Delete snippet', 'حذف متن')}
+                                        >
+                                            <Trash2 className="size-3.5" aria-hidden="true" />
+                                        </Button>
+                                    </div>
+                                </li>
+                            ))}
+                        </ul>
+                    )}
+                </section>
+
+                <section
+                    aria-label={t('S3-compatible object storage', 'ذخیره‌سازی S3-Compatible')}
+                    className="space-y-3 rounded-lg border border-border/75 bg-card p-4"
+                >
+                    <div className="space-y-1">
+                        <h2 className="text-sm font-semibold">
+                            {t(
+                                'S3-Compatible Object Storage (MinIO / R2 / AWS)',
+                                'فضای ذخیره‌سازی S3-Compatible (MinIO / R2 / آروان)',
+                            )}
+                        </h2>
+                        <p className="text-xs text-muted-foreground">
+                            {t(
+                                'Connect S3-compatible buckets with AWS SigV4 authentication alongside your Storage Mesh.',
+                                'باکت‌های سازگار با S3 و امضای AWS SigV4 را کنار شبکه Storage Mesh متصل و بررسی کنید.',
+                            )}
+                        </p>
+                    </div>
+                    <form onSubmit={handleCreateS3} className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                        <Input
+                            aria-label={t('S3 connection label', 'نام اتصال S3')}
+                            value={s3Label}
+                            onChange={(e) => setS3Label(e.target.value)}
+                            placeholder={t('Archive Bucket', 'مثلاً بکاپ MinIO')}
+                            required
+                        />
+                        <Input
+                            aria-label={t('S3 endpoint URL', 'آدرس Endpoint')}
+                            dir="ltr"
+                            value={s3Endpoint}
+                            onChange={(e) => setS3Endpoint(e.target.value)}
+                            placeholder="https://s3.example.com"
+                            required
+                        />
+                        <Input
+                            aria-label={t('Bucket name', 'نام Bucket')}
+                            dir="ltr"
+                            value={s3Bucket}
+                            onChange={(e) => setS3Bucket(e.target.value)}
+                            placeholder="roxifile-archive"
+                            required
+                        />
+                        <Input
+                            aria-label={t('Region', 'منطقه (Region)')}
+                            dir="ltr"
+                            value={s3Region}
+                            onChange={(e) => setS3Region(e.target.value)}
+                            placeholder="us-east-1"
+                            required
+                        />
+                        <Input
+                            aria-label={t('Key prefix (optional)', 'پیشوند مسیر (اختیاری)')}
+                            dir="ltr"
+                            value={s3Prefix}
+                            onChange={(e) => setS3Prefix(e.target.value)}
+                            placeholder="vault/prefix"
+                        />
+                        <Input
+                            aria-label={t('Access Key ID', 'Access Key ID')}
+                            dir="ltr"
+                            value={s3AccessKey}
+                            onChange={(e) => setS3AccessKey(e.target.value)}
+                            placeholder="AKIA..."
+                            required
+                        />
+                        <Input
+                            aria-label={t('Secret Access Key', 'Secret Access Key')}
+                            type="password"
+                            dir="ltr"
+                            value={s3SecretKey}
+                            onChange={(e) => setS3SecretKey(e.target.value)}
+                            placeholder="Secret key"
+                            required
+                        />
+                        <Button type="submit" size="sm" disabled={busyKey === 's3-create'}>
+                            <Plus className="size-3.5" aria-hidden="true" />
+                            {t('Add S3 bucket', 'افزودن باکت S3')}
+                        </Button>
+                    </form>
+
+                    {network.s3_connections.length > 0 && (
+                        <ul className="divide-y rounded-md border border-border/60">
+                            {network.s3_connections.map((conn) => (
+                                <li
+                                    key={conn.id}
+                                    className="flex flex-wrap items-center justify-between gap-2 p-2.5 text-xs"
+                                >
+                                    <div className="min-w-0 space-y-0.5">
+                                        <div className="flex flex-wrap items-center gap-1.5">
+                                            <span className="font-medium">{conn.label}</span>
+                                            <Badge
+                                                variant={
+                                                    conn.last_probe_ok === true
+                                                        ? 'secondary'
+                                                        : conn.last_probe_ok === false
+                                                          ? 'destructive'
+                                                          : 'outline'
+                                                }
+                                            >
+                                                {conn.last_probe_ok === true
+                                                    ? t('Reachable', 'متصل')
+                                                    : conn.last_probe_ok === false
+                                                      ? t('Probe failed', 'خطای اتصال')
+                                                      : t('Not probed', 'بررسی‌نشده')}
+                                            </Badge>
+                                        </div>
+                                        <p dir="ltr" className="break-all font-mono text-muted-foreground">
+                                            {conn.endpoint_url}/{conn.bucket} ({conn.region}) ·{' '}
+                                            {conn.access_key_id_masked}
+                                        </p>
+                                    </div>
+                                    <div className="flex items-center gap-1.5">
+                                        <Button
+                                            type="button"
+                                            size="sm"
+                                            variant="outline"
+                                            disabled={busyKey === `s3-probe-${conn.id}`}
+                                            onClick={() => handleProbeS3(conn.id)}
+                                        >
+                                            {t('Probe', 'تست اتصال')}
+                                        </Button>
+                                        <Button
+                                            type="button"
+                                            size="sm"
+                                            variant="ghost"
+                                            disabled={busyKey === `s3-del-${conn.id}`}
+                                            onClick={() => handleDeleteS3(conn.id)}
+                                            aria-label={t('Delete S3 connection', 'حذف باکت S3')}
                                         >
                                             <Trash2 className="size-3.5" aria-hidden="true" />
                                         </Button>

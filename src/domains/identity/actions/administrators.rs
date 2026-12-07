@@ -195,6 +195,9 @@ pub(in crate::domains::identity) struct AdminOverview {
     spool_disk_free_bytes: Option<i64>,
     mesh_devices_online: i64,
     mesh_transfers_active: i64,
+    host_load_1m: Option<f64>,
+    host_mem_total_bytes: Option<i64>,
+    host_mem_available_bytes: Option<i64>,
     recent_security_events: Vec<SecurityAuditEntry>,
 }
 
@@ -245,6 +248,44 @@ async fn probe_spool_disk(path: &str) -> (Option<i64>, Option<i64>) {
     })
     .await
     .unwrap_or((None, None))
+}
+
+fn parse_proc_loadavg(contents: &str) -> Option<f64> {
+    contents.split_whitespace().next()?.parse::<f64>().ok()
+}
+
+fn parse_proc_meminfo(contents: &str) -> (Option<i64>, Option<i64>) {
+    let mut total_kb: Option<i64> = None;
+    let mut avail_kb: Option<i64> = None;
+    for line in contents.lines() {
+        if let Some(rest) = line.strip_prefix("MemTotal:") {
+            total_kb = rest.split_whitespace().next().and_then(|v| v.parse::<i64>().ok());
+        } else if let Some(rest) = line.strip_prefix("MemAvailable:") {
+            avail_kb = rest.split_whitespace().next().and_then(|v| v.parse::<i64>().ok());
+        }
+        if total_kb.is_some() && avail_kb.is_some() {
+            break;
+        }
+    }
+    (
+        total_kb.and_then(|kb| kb.checked_mul(1024)),
+        avail_kb.and_then(|kb| kb.checked_mul(1024)),
+    )
+}
+
+async fn probe_host_telemetry() -> (Option<f64>, Option<i64>, Option<i64>) {
+    tokio::task::spawn_blocking(|| {
+        let load_1m = std::fs::read_to_string("/proc/loadavg")
+            .ok()
+            .and_then(|s| parse_proc_loadavg(&s));
+        let (mem_total, mem_avail) = std::fs::read_to_string("/proc/meminfo")
+            .ok()
+            .map(|s| parse_proc_meminfo(&s))
+            .unwrap_or((None, None));
+        (load_1m, mem_total, mem_avail)
+    })
+    .await
+    .unwrap_or((None, None, None))
 }
 
 pub(in crate::domains::identity) async fn record_audit_event(
@@ -506,10 +547,12 @@ pub(in crate::domains::identity) async fn admin_dashboard_overview(actor: &User)
     let (
         (redis_configured, redis_ok, redis_latency_ms),
         (spool_disk_total_bytes, spool_disk_free_bytes),
+        (host_load_1m, host_mem_total_bytes, host_mem_available_bytes),
         recent_security_events,
     ) = tokio::join!(
         probe_redis_health(),
         probe_spool_disk(&spool_path),
+        probe_host_telemetry(),
         list_audit_logs(actor, 20)
     );
     let recent_security_events = recent_security_events?;
@@ -555,6 +598,9 @@ pub(in crate::domains::identity) async fn admin_dashboard_overview(actor: &User)
         spool_disk_free_bytes,
         mesh_devices_online: row.try_get("mesh_devices_online")?,
         mesh_transfers_active: row.try_get("mesh_transfers_active")?,
+        host_load_1m,
+        host_mem_total_bytes,
+        host_mem_available_bytes,
         recent_security_events,
     })
 }
