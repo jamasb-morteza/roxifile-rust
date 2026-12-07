@@ -5,7 +5,7 @@ use crate::config::{
     GoogleOneTapConfig, MaintenanceQueue, SpoolStorage, StorageQuota, TelegramAuth, TelegramLogin,
     TelegramSystemMessaging, TusProtocol,
 };
-use crate::http::middleware::{HandleInertiaRequests, example_middleware};
+use crate::http::middleware::{HandleInertiaRequests, example_middleware, request_correlation_id};
 use crate::models::User;
 use crate::routes;
 
@@ -46,10 +46,15 @@ pub fn configure() -> ApplicationBuilder {
             errors.respond(crate::domains::identity::http::handlers::account::preserve_protocol_unauthorized);
         })
         .with_middleware(|middleware, _| {
-            middleware.web(|web| {
-                web.append(inertia::middleware(HandleInertiaRequests))
-                    .append(example_middleware);
-            });
+            middleware
+                .web(|web| {
+                    web.append(request_correlation_id)
+                        .append(inertia::middleware(HandleInertiaRequests))
+                        .append(example_middleware);
+                })
+                .api(|api| {
+                    api.append(request_correlation_id);
+                });
         })
 }
 

@@ -1,9 +1,10 @@
 use crate::domains::identity;
 use crate::domains::storage::dto::mesh::{
-    AgentPendingTransfer, AuthenticatedMeshDevice, CompletedMeshPairing, CreateMeshSignalDto, CreateMeshTransferDto,
-    CreateSharedRootDto, CreatedMeshPairing, DeviceHeartbeatDto, MeshDeviceSummary, MeshPairingTokenSummary,
-    MeshSharedRootSummary, MeshSignalSummary, MeshStreamTarget, MeshTransferSummary, RotatedMeshDeviceToken,
-    StorageNetworkOverview, StorageProviderDescriptor, UpdateMeshTransferProgressDto, parse_lan_addrs_json, sha256_hex,
+    AgentPendingTransfer, AuthenticatedMeshDevice, CompletedMeshPairing, CreateMeshClipboardDto, CreateMeshSignalDto,
+    CreateMeshTransferDto, CreateSharedRootDto, CreatedMeshPairing, DeviceHeartbeatDto, MeshClipboardItemSummary,
+    MeshDeviceSummary, MeshPairingTokenSummary, MeshSharedRootSummary, MeshSignalSummary, MeshStreamTarget,
+    MeshTransferSummary, RotatedMeshDeviceToken, StorageNetworkOverview, StorageProviderDescriptor,
+    UpdateMeshTransferProgressDto, parse_lan_addrs_json, sha256_hex, validate_clipboard_body, validate_clipboard_kind,
     validate_confined_relative_path, validate_confined_transfer_path, validate_connection_type, validate_label,
     validate_lan_addrs, validate_optional_sha256, validate_platform, validate_root_kind, validate_signal_kind,
     validate_transfer_status, validate_transport_mode,
@@ -531,12 +532,14 @@ pub(crate) async fn list_storage_network(user: &User) -> laravel::Result<Storage
     }
 
     let transfers = list_mesh_transfers_for_owner(owner).await?;
+    let clipboard_items = list_clipboard_for(owner, None).await?;
 
     Ok(StorageNetworkOverview {
         providers,
         devices,
         active_pairings,
         transfers,
+        clipboard_items,
     })
 }
 
@@ -1057,4 +1060,121 @@ pub(crate) async fn resolve_mesh_stream_target(
         lan_addrs,
         iroh_node_id,
     })
+}
+
+async fn list_clipboard_for(
+    owner_id: i64,
+    agent_device_id: Option<i64>,
+) -> laravel::Result<Vec<MeshClipboardItemSummary>> {
+    let rows = db::query!(
+        "SELECT c.id, c.source_device_id, sd.name AS source_device_name, c.target_device_id,
+                c.content_kind, c.body,
+                floor(extract(epoch FROM c.expires_at))::bigint AS expires_at_unix,
+                floor(extract(epoch FROM c.created_at))::bigint AS created_at_unix
+         FROM mesh_clipboard_items c
+         LEFT JOIN mesh_devices sd ON sd.id = c.source_device_id
+         WHERE c.user_id = {owner_id}
+           AND c.expires_at > clock_timestamp()
+           AND ({agent_device_id}::bigint IS NULL OR c.target_device_id IS NULL OR c.target_device_id = {agent_device_id}::bigint)
+         ORDER BY c.id DESC
+         LIMIT 20"
+    )
+    .select()
+    .await?;
+
+    let mut out = Vec::with_capacity(rows.len());
+    for row in &rows {
+        out.push(MeshClipboardItemSummary {
+            id: row.try_get::<i64>("id")?.to_string(),
+            source_device_id: row.try_get::<Option<i64>>("source_device_id")?.map(|v| v.to_string()),
+            source_device_name: row.try_get("source_device_name")?,
+            target_device_id: row.try_get::<Option<i64>>("target_device_id")?.map(|v| v.to_string()),
+            content_kind: row.try_get("content_kind")?,
+            body: row.try_get("body")?,
+            expires_at_unix: row.try_get::<i64>("expires_at_unix")?.to_string(),
+            created_at_unix: row.try_get::<i64>("created_at_unix")?.to_string(),
+        });
+    }
+    Ok(out)
+}
+
+async fn create_clipboard_internal(
+    owner_id: i64,
+    source_device_id: Option<i64>,
+    dto: CreateMeshClipboardDto,
+) -> laravel::Result<MeshClipboardItemSummary> {
+    let content_kind = validate_clipboard_kind(&dto.content_kind)?;
+    let body = validate_clipboard_body(&dto.body)?;
+    let ttl_secs = dto.ttl_seconds.unwrap_or(900).clamp(60, 86400);
+
+    if let Some(target_id) = dto.target_device_id {
+        if target_id <= 0 {
+            return Err(laravel::abort_with(422, "Invalid target device identifier."));
+        }
+        let target_ok = db::query!(
+            "SELECT EXISTS(SELECT 1 FROM mesh_devices WHERE id = {target_id} AND user_id = {owner_id} AND revoked_at IS NULL)"
+        )
+        .scalar::<bool>()
+        .await?
+            == Some(true);
+        if !target_ok {
+            return Err(laravel::abort_with(404, "Target mesh device unavailable."));
+        }
+    }
+
+    let inserted_id = db::query!(
+        "INSERT INTO mesh_clipboard_items (user_id, source_device_id, target_device_id, content_kind, body, expires_at)
+         VALUES ({owner_id}, {source_device_id}, {dto.target_device_id}, {content_kind}, {body},
+                 clock_timestamp() + make_interval(secs => {ttl_secs}::double precision))
+         RETURNING id"
+    )
+    .scalar::<i64>()
+    .await?
+    .ok_or_else(|| laravel::abort_with(500, "Failed to save clipboard item."))?;
+
+    let items = list_clipboard_for(owner_id, None).await?;
+    items
+        .into_iter()
+        .find(|item| item.id == inserted_id.to_string())
+        .ok_or_else(|| laravel::abort_with(500, "Clipboard item missing after insert."))
+}
+
+pub(crate) async fn list_web_clipboard_items(user: &User) -> laravel::Result<Vec<MeshClipboardItemSummary>> {
+    let owner = identity::owner(user)?;
+    list_clipboard_for(owner, None).await
+}
+
+pub(crate) async fn create_web_clipboard_item(
+    user: &User,
+    dto: CreateMeshClipboardDto,
+) -> laravel::Result<MeshClipboardItemSummary> {
+    let owner = identity::owner(user)?;
+    create_clipboard_internal(owner, None, dto).await
+}
+
+pub(crate) async fn delete_web_clipboard_item(user: &User, item_id: i64) -> laravel::Result<()> {
+    let owner = identity::owner(user)?;
+    if item_id <= 0 {
+        return Err(laravel::abort_with(422, "Invalid identifier."));
+    }
+    let deleted = db::query!("DELETE FROM mesh_clipboard_items WHERE id = {item_id} AND user_id = {owner}")
+        .delete()
+        .await?;
+    if deleted == 0 {
+        return Err(laravel::abort_with(404, "Clipboard item not found."));
+    }
+    Ok(())
+}
+
+pub(crate) async fn list_agent_clipboard_items(
+    device: AuthenticatedMeshDevice,
+) -> laravel::Result<Vec<MeshClipboardItemSummary>> {
+    list_clipboard_for(device.user_id, Some(device.device_id)).await
+}
+
+pub(crate) async fn create_agent_clipboard_item(
+    device: AuthenticatedMeshDevice,
+    dto: CreateMeshClipboardDto,
+) -> laravel::Result<MeshClipboardItemSummary> {
+    create_clipboard_internal(device.user_id, Some(device.device_id), dto).await
 }

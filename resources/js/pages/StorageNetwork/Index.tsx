@@ -1,6 +1,7 @@
 import { Head, router } from '@inertiajs/react';
 import {
     ArrowRightLeft,
+    Clipboard,
     Copy,
     HardDrive,
     KeyRound,
@@ -99,11 +100,23 @@ export type MeshTransferSummary = {
     completed_at_unix: string | null;
 };
 
+export type MeshClipboardItemSummary = {
+    id: string;
+    source_device_id: string | null;
+    source_device_name: string | null;
+    target_device_id: string | null;
+    content_kind: string;
+    body: string;
+    expires_at_unix: string;
+    created_at_unix: string;
+};
+
 export type StorageNetworkOverview = {
     providers: StorageProviderDescriptor[];
     devices: MeshDeviceSummary[];
     active_pairings: MeshPairingTokenSummary[];
     transfers: MeshTransferSummary[];
+    clipboard_items: MeshClipboardItemSummary[];
 };
 
 function formatBytesText(raw: string | null): string {
@@ -155,6 +168,9 @@ export default function StorageNetworkIndex({ network }: { network: StorageNetwo
     );
     const [dstPath, setDstPath] = useState('');
     const [transportMode, setTransportMode] = useState('lan_direct');
+    const [clipboardBody, setClipboardBody] = useState('');
+    const [clipboardTarget, setClipboardTarget] = useState('');
+    const [clipboardTtl, setClipboardTtl] = useState('900');
     const [webrtcStates, setWebrtcStates] = useState<Record<string, WebRtcConnectionState>>({});
     const webrtcSessions = useRef<Record<string, MeshWebRtcSession>>({});
 
@@ -408,6 +424,41 @@ export default function StorageNetworkIndex({ network }: { network: StorageNetwo
             });
         } catch (error) {
             setActionError(errorLabel(error, locale));
+        }
+    }
+
+    async function handleCreateClipboard(event: React.FormEvent) {
+        event.preventDefault();
+        setActionError(null);
+        setBusyKey('clipboard-send');
+        try {
+            const trimmed = clipboardBody.trim();
+            const isLink = trimmed.startsWith('https://') || trimmed.startsWith('http://');
+            await mutate('/storage-network/clipboard', 'POST', {
+                target_device_id: clipboardTarget ? Number(clipboardTarget) : null,
+                content_kind: isLink ? 'link' : 'text',
+                body: clipboardBody,
+                ttl_seconds: Number(clipboardTtl),
+            });
+            setClipboardBody('');
+            router.reload({ only: ['network'] });
+        } catch (error) {
+            setActionError(errorLabel(error, locale));
+        } finally {
+            setBusyKey(null);
+        }
+    }
+
+    async function handleDeleteClipboard(itemId: string) {
+        setActionError(null);
+        setBusyKey(`clipboard-del-${itemId}`);
+        try {
+            await mutate(`/storage-network/clipboard/${itemId}`, 'DELETE', {});
+            router.reload({ only: ['network'] });
+        } catch (error) {
+            setActionError(errorLabel(error, locale));
+        } finally {
+            setBusyKey(null);
         }
     }
 
@@ -1086,6 +1137,120 @@ export default function StorageNetworkIndex({ network }: { network: StorageNetwo
                                     </li>
                                 );
                             })}
+                        </ul>
+                    )}
+                </section>
+
+                <section
+                    aria-label={t('Cross-device clipboard', 'کلیپ‌بورد اشتراکی بین دستگاه‌ها')}
+                    className="space-y-3 rounded-lg border border-border/75 bg-card p-4"
+                >
+                    <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                            <Clipboard className="size-4 text-muted-foreground" aria-hidden="true" />
+                            <h2 className="text-sm font-semibold">
+                                {t(
+                                    'Send from Clipboard (opt-in, auto-expiring)',
+                                    'کلیپ‌بورد اشتراکی (ارسال دستی و موقت)',
+                                )}
+                            </h2>
+                        </div>
+                        <p className="text-xs text-muted-foreground">
+                            {t(
+                                'Explicitly share snippets or URLs across your paired devices with short TTLs. No background clipboard scraping.',
+                                'متن یا لینک‌ها را به‌صورت کاملاً اختیاری و با زمان انقضای کوتاه بین دستگاه‌های خود ارسال کنید (بدون خواندن خودکار کلیپ‌بورد در پس‌زمینه).',
+                            )}
+                        </p>
+                    </div>
+
+                    <form onSubmit={handleCreateClipboard} className="space-y-3">
+                        <textarea
+                            aria-label={t('Clipboard snippet or URL', 'متن یا لینک برای ارسال')}
+                            value={clipboardBody}
+                            onChange={(e) => setClipboardBody(e.target.value)}
+                            placeholder={t(
+                                'Paste text or URL to send to another device…',
+                                'متن یا لینک را برای ارسال به دستگاه دیگر اینجا قرار دهید…',
+                            )}
+                            rows={2}
+                            maxLength={65536}
+                            required
+                            className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm shadow-xs"
+                        />
+                        <div className="flex flex-wrap items-end justify-between gap-2">
+                            <div className="flex flex-wrap gap-2">
+                                <select
+                                    aria-label={t('Target device', 'دستگاه مقصد')}
+                                    value={clipboardTarget}
+                                    onChange={(e) => setClipboardTarget(e.target.value)}
+                                    className="flex h-9 rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs"
+                                >
+                                    <option value="">{t('All paired devices', 'همه دستگاه‌های متصل')}</option>
+                                    {activeDevices.map((d) => (
+                                        <option key={d.id} value={d.id}>
+                                            {d.name} ({platformLabel(d.platform)})
+                                        </option>
+                                    ))}
+                                </select>
+                                <select
+                                    aria-label={t('Expiration', 'زمان انقضا')}
+                                    value={clipboardTtl}
+                                    onChange={(e) => setClipboardTtl(e.target.value)}
+                                    className="flex h-9 rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs"
+                                >
+                                    <option value="900">{t('Expires in 15m', 'انقضا: ۱۵ دقیقه')}</option>
+                                    <option value="3600">{t('Expires in 1h', 'انقضا: ۱ ساعت')}</option>
+                                    <option value="86400">{t('Expires in 24h', 'انقضا: ۲۴ ساعت')}</option>
+                                </select>
+                            </div>
+                            <Button type="submit" size="sm" disabled={busyKey === 'clipboard-send'}>
+                                <Clipboard className="size-3.5" aria-hidden="true" />
+                                {t('Send snippet', 'ارسال به کلیپ‌بورد شبکه')}
+                            </Button>
+                        </div>
+                    </form>
+
+                    {network.clipboard_items.length > 0 && (
+                        <ul className="divide-y rounded-md border border-border/60">
+                            {network.clipboard_items.map((item) => (
+                                <li
+                                    key={item.id}
+                                    className="flex flex-wrap items-start justify-between gap-2 p-2.5 text-xs"
+                                >
+                                    <div className="min-w-0 flex-1 space-y-1">
+                                        <div className="flex flex-wrap items-center gap-1.5">
+                                            <Badge variant="outline">{item.content_kind}</Badge>
+                                            <span className="text-muted-foreground">
+                                                {item.source_device_name ?? t('Web browser', 'مرورگر وب')}
+                                            </span>
+                                        </div>
+                                        <p dir="auto" className="break-words font-mono text-xs">
+                                            {item.body}
+                                        </p>
+                                    </div>
+                                    <div className="flex items-center gap-1">
+                                        <Button
+                                            type="button"
+                                            size="sm"
+                                            variant="ghost"
+                                            onClick={() => copyText(item.body)}
+                                            aria-label={t('Copy snippet', 'کپی متن')}
+                                        >
+                                            <Copy className="size-3.5" aria-hidden="true" />
+                                        </Button>
+                                        <Button
+                                            type="button"
+                                            size="sm"
+                                            variant="ghost"
+                                            disabled={busyKey === `clipboard-del-${item.id}`}
+                                            onClick={() => handleDeleteClipboard(item.id)}
+                                            aria-label={t('Delete snippet', 'حذف متن')}
+                                        >
+                                            <Trash2 className="size-3.5" aria-hidden="true" />
+                                        </Button>
+                                    </div>
+                                </li>
+                            ))}
                         </ul>
                     )}
                 </section>

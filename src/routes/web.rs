@@ -58,6 +58,22 @@ pub fn routes(route: &mut Router) {
         crate::domains::storage::http::handlers::mesh::stream_root_file,
     );
     route.get(
+        "/storage-network/clipboard",
+        crate::domains::storage::http::handlers::mesh::list_clipboard,
+    );
+    route
+        .post(
+            "/storage-network/clipboard",
+            crate::domains::storage::http::handlers::mesh::create_clipboard,
+        )
+        .middleware(LimitBody::bytes(70000));
+    route
+        .delete(
+            "/storage-network/clipboard/{id}",
+            crate::domains::storage::http::handlers::mesh::delete_clipboard,
+        )
+        .middleware(LimitBody::bytes(0));
+    route.get(
         "/storage-network/transfers",
         crate::domains::storage::http::handlers::mesh::list_transfers,
     );

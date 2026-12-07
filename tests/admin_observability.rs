@@ -31,8 +31,23 @@ async fn admin_overview_audit_logs_and_suspension_enforce_verified_admin_and_rec
         .assert_status(403);
 
     // Verified admin reads overview metrics without secret fields.
-    let overview = app.get("/admin/overview").acting_as(&admin).await;
+    let overview = app
+        .get("/admin/overview")
+        .acting_as(&admin)
+        .header("x-request-id", "req-trace-123")
+        .await;
     overview.assert_ok();
+    assert_eq!(overview.header("x-request-id"), Some("req-trace-123"));
+
+    let unsafe_id_resp = app
+        .get("/admin/overview")
+        .acting_as(&admin)
+        .header("x-request-id", "bad id with spaces")
+        .await;
+    unsafe_id_resp.assert_ok();
+    let generated = unsafe_id_resp.header("x-request-id").expect("x-request-id header");
+    assert_ne!(generated, "bad id with spaces");
+    assert!(!generated.is_empty());
     assert_eq!(overview.json()["database_ok"].as_bool(), Some(true));
     assert_eq!(overview.json()["users_total"].as_i64(), Some(4));
     assert_eq!(overview.json()["users_administrators"].as_i64(), Some(3));

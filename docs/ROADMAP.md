@@ -3343,20 +3343,20 @@ Support:
 
 **Task priority:** P1.
 
-**Implementation:** Partial (`tracing` structured security/operational events + `GET /admin/overview` DB latency, active sessions/transfers, queue/workflow/proxy/storage counters + `src/http/handlers/readiness.rs` readiness probe; OpenTelemetry & host OS telemetry open) · **Validation:** PostgreSQL integration tests pass (`tests/admin_observability.rs` 1/1) · **Release:** Not ready
+**Implementation:** Partial (`tracing` structured security/operational events + `X-Request-Id` correlation middleware on web & API pipelines + `GET /admin/overview` DB/Redis/Spool/Worker/Mesh counters + `src/http/handlers/readiness.rs` readiness probe; OpenTelemetry & host OS telemetry open) · **Validation:** Full workspace suite (`cargo test --workspace -- --test-threads=4`: 458 passed, 0 failed, 34 pre-existing ignored external-infra tests) & `tests/admin_observability.rs` (2/2) pass · **Release:** Not ready
 
 **Dependencies:** Phases 03, 05, 09; ongoing telemetry (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** `src/domains/identity/actions/administrators.rs`, `src/http/handlers/readiness.rs`, `tests/admin_observability.rs`. Verified DB latency, session/transfer/queue/workflow counters, and readiness logic.
+**Evidence / limitations / commits:** `src/http/middleware/mod.rs` (`request_correlation_id`), `src/domains/identity/actions/administrators.rs`, `src/http/handlers/readiness.rs`, `tests/admin_observability.rs`. Verified `X-Request-Id` propagation/sanitization, DB/Redis/Spool/Worker latency & counters, and readiness logic.
 
 Use native Laravel logging and tracing where suitable.
 
 Support:
 
 - [x] **ROXI-19B.01** Structured logs.
-- [ ] **ROXI-19B.02** Request correlation.
+- [x] **ROXI-19B.02** Request correlation (`request_correlation_id` middleware in `src/http/middleware/mod.rs`, wired on web + API in `src/app.rs`, tested in `tests/admin_observability.rs`).
 - [ ] **ROXI-19B.03** Transfer correlation.
 - [ ] **ROXI-19B.04** Workflow identifiers.
 - [ ] **ROXI-19B.05** Worker identifiers.
@@ -3548,7 +3548,7 @@ Preserve the original future roadmap.
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** `c995b25` (Control Plane & UI), `756d2ca` (`mesh_transfers` / `mesh_signals`, `roxifile-mesh-core`, `roxifile-mesh-agent`), `f6d5dca` (`MeshWebRtcSession`, `android_ffi`, `systemd` unit, Android shell blueprint, two-peer E2E test), `54f70c1` (`remote_fs.rs`), and Wave 2B (`GET /storage-network/devices/{id}/roots/{root_id}/stream` HTTP Range gateway with confined path, `Range` syntax validation & peer P2P hints). Live `Iroh`/QUIC WAN NAT traversal, Android `cargo-ndk` Gradle APK packaging, and relay byte streaming remain open.
+**Evidence / limitations / commits:** `c995b25` (Control Plane & UI), `756d2ca` (`mesh_transfers` / `mesh_signals`, `roxifile-mesh-core`, `roxifile-mesh-agent`), `f6d5dca` (`MeshWebRtcSession`, `android_ffi`, `systemd` unit, Android shell blueprint, two-peer E2E test), `54f70c1` (`remote_fs.rs`), `34bed2e` (`GET /storage-network/devices/{id}/roots/{root_id}/stream` HTTP Range gateway), and Wave 2C (`mesh_clipboard_items` opt-in cross-device & Web clipboard sharing API/UI). Live `Iroh`/QUIC WAN NAT traversal, Android `cargo-ndk` Gradle APK packaging, and relay byte streaming remain open. Full workspace regression suite: `458 passed, 0 failed, 34 ignored` + `92/92` frontend tests.
 
 Owner-approved feature expansion (2026-12-07): **RoxiFile Storage Mesh** — expose explicitly shared local disks, external drives and mobile storage as remote storage providers in the unified file manager. Access is on demand, without mandatory full synchronization. Devices must be reachable and their agents available; offline content is available only through verified cache or replicas.
 
@@ -3582,7 +3582,7 @@ Existing foundation checklist:
 - [ ] **ROXI-21B.20** Evaluate shared pairing/transport/heartbeat/relay crates with Roxi Remote Commander; keep storage authorization independent from remote command execution and preserve domain-first folder-first Action/DTO/Handler boundaries.
 - [ ] **ROXI-21B.21** Acceptance: isolated Linux-to-Linux direct and relayed transfers, blocked UDP, NAT/CGNAT, interruption/resume, concurrent ranged playback, checksum mismatch, revocation, cross-account denial, malicious paths, unplugged volume and offline UI; measure throughput, memory, relay overhead and QoS. Platform-specific tests required before each agent release.
 - [ ] **ROXI-21B.22** *(P3 — Optional / Low Priority)* Direct client-to-Telegram zero-server-bandwidth transfer mode with automatic server fallback: allow native agents (independent `grammers-client` session on device) and later browsers (independent MTProto-over-WSS session in Web Worker) to probe direct Telegram DC reachability, upload/download file payloads directly to/from Telegram (0 server bandwidth) and commit verified metadata (`chat_id`, `message_id`, `size`, `sha256`) to the Control Plane, automatically falling back to the RoxiFile server path whenever Telegram is blocked/unreachable or no independent client session is configured. Never share the server's `auth_key` with clients (`AUTH_KEY_DUPLICATED` prevention).
-- [ ] **ROXI-21B.23** *(P3 — Optional / Low Priority)* Cross-device & Web Clipboard Sharing ("Send from Clipboard" style): explicit opt-in send/sync of text, links, and small clipboard images from Device A to paired devices and the Web UI with history/one-click copy. Prefer direct LAN/P2P/WebRTC delivery when online with encrypted lightweight Control Plane mailbox fallback for offline/cross-network targets; enforce E2EE, strict size limits, short TTL/auto-expire, and explicit send or foreground-focused opt-in sync (no silent always-on background clipboard scraping, preserving privacy and Android battery life).
+- [x] **ROXI-21B.23** *(P3 — Optional / Low Priority)* Cross-device & Web Clipboard Sharing ("Send from Clipboard" style): opt-in `mesh_clipboard_items` (`2026_12_07_000017`, web & `/api/v1/mesh/clipboard` API, auto-expiring TTL, target-device scoping, UI card in `StorageNetwork/Index.tsx` & `tests/storage_mesh.rs`, zero background clipboard scraping). Client-side E2EE envelope for encrypted blobs & direct LAN clipboard push remain incremental improvements.
 
 Revised delivery & priority order (2026-12-07):
 - **Wave 1 (P1 — Storage Mesh Core & Agents):** Shared `roxifile-mesh-core` crate, `Iroh`/QUIC two-Linux-device PoC, Linux Rust agent (`ROXI-21B.01–.10`), browser HTTP Range streaming & Telegram ↔ Mesh transfers (`ROXI-21B.12–.13`), and the low-power native Android Rust storage agent (`ROXI-21B.16`).

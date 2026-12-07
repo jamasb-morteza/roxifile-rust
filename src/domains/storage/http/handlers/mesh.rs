@@ -1,7 +1,7 @@
 use super::super::super::actions::mesh as actions;
 use super::super::super::dto::mesh::{
-    CreateMeshSignalDto, CreateMeshTransferDto, CreateSharedRootDto, DeviceHeartbeatDto, MeshRootCapacityReport,
-    UpdateMeshTransferProgressDto, parse_http_byte_range,
+    CreateMeshClipboardDto, CreateMeshSignalDto, CreateMeshTransferDto, CreateSharedRootDto, DeviceHeartbeatDto,
+    MeshRootCapacityReport, UpdateMeshTransferProgressDto, parse_http_byte_range,
 };
 use crate::models::User;
 use laravel::inertia::{self, Page, props};
@@ -363,6 +363,17 @@ pub async fn agent_poll_signals(request: Request) -> laravel::Result<Response> {
     json_response(serde_json::json!({ "data": signals }), StatusCode::OK)
 }
 
+#[laravel::input]
+#[validate(anyone)]
+pub struct CreateMeshClipboardInput {
+    target_device_id: Option<i64>,
+    #[validate(required, max_length(24))]
+    content_kind: String,
+    #[validate(required, max_length(65536))]
+    body: String,
+    ttl_seconds: Option<i64>,
+}
+
 #[laravel::query]
 pub struct MeshStreamQuery {
     path: Option<String>,
@@ -396,4 +407,53 @@ pub async fn stream_root_file(
         }),
         StatusCode::SERVICE_UNAVAILABLE,
     )
+}
+
+pub async fn list_clipboard(user: Authenticated<User>) -> laravel::Result<Response> {
+    let items = actions::list_web_clipboard_items(&user).await?;
+    json_response(serde_json::json!({ "data": items }), StatusCode::OK)
+}
+
+pub async fn create_clipboard(
+    user: Authenticated<User>,
+    Valid(form): Valid<CreateMeshClipboardInput>,
+) -> laravel::Result<Response> {
+    let item = actions::create_web_clipboard_item(
+        &user,
+        CreateMeshClipboardDto {
+            target_device_id: form.target_device_id,
+            content_kind: form.content_kind,
+            body: form.body,
+            ttl_seconds: form.ttl_seconds,
+        },
+    )
+    .await?;
+    json_response(serde_json::json!({ "data": item }), StatusCode::CREATED)
+}
+
+pub async fn delete_clipboard(user: Authenticated<User>, Params(id): Params<String>) -> laravel::Result<Response> {
+    let item_id = parse_id(&id)?;
+    actions::delete_web_clipboard_item(&user, item_id).await?;
+    json_response(serde_json::json!({ "deleted": true }), StatusCode::OK)
+}
+
+pub async fn agent_list_clipboard(request: Request) -> laravel::Result<Response> {
+    let device = actions::authenticate_mesh_device(request.header("authorization")).await?;
+    let items = actions::list_agent_clipboard_items(device).await?;
+    json_response(serde_json::json!({ "data": items }), StatusCode::OK)
+}
+
+pub async fn agent_create_clipboard(form: ValidRequest<CreateMeshClipboardInput>) -> laravel::Result<Response> {
+    let device = actions::authenticate_mesh_device(form.request().header("authorization")).await?;
+    let item = actions::create_agent_clipboard_item(
+        device,
+        CreateMeshClipboardDto {
+            target_device_id: form.target_device_id,
+            content_kind: form.content_kind.clone(),
+            body: form.body.clone(),
+            ttl_seconds: form.ttl_seconds,
+        },
+    )
+    .await?;
+    json_response(serde_json::json!({ "data": item }), StatusCode::CREATED)
 }

@@ -17,6 +17,7 @@ pub const ALLOWED_CONNECTION_TYPES: [&str; 5] = ["offline", "lan", "direct", "re
 pub const ALLOWED_TRANSPORT_MODES: [&str; 4] = ["lan_direct", "iroh_p2p", "webrtc", "relay"];
 pub const ALLOWED_TRANSFER_STATUSES: [&str; 5] = ["pending", "in_progress", "completed", "failed", "cancelled"];
 pub const ALLOWED_SIGNAL_KINDS: [&str; 5] = ["webrtc_offer", "webrtc_answer", "webrtc_ice", "iroh_addr", "lan_hint"];
+pub const ALLOWED_CLIPBOARD_KINDS: [&str; 3] = ["text", "link", "encrypted_blob"];
 
 #[derive(Clone, Debug, Serialize)]
 pub struct StorageProviderDescriptor {
@@ -152,11 +153,24 @@ pub struct MeshSignalSummary {
 }
 
 #[derive(Clone, Debug, Serialize)]
+pub struct MeshClipboardItemSummary {
+    pub id: String,
+    pub source_device_id: Option<String>,
+    pub source_device_name: Option<String>,
+    pub target_device_id: Option<String>,
+    pub content_kind: String,
+    pub body: String,
+    pub expires_at_unix: String,
+    pub created_at_unix: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
 pub struct StorageNetworkOverview {
     pub providers: Vec<StorageProviderDescriptor>,
     pub devices: Vec<MeshDeviceSummary>,
     pub active_pairings: Vec<MeshPairingTokenSummary>,
     pub transfers: Vec<MeshTransferSummary>,
+    pub clipboard_items: Vec<MeshClipboardItemSummary>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -227,6 +241,13 @@ pub struct CreateMeshSignalDto {
     pub transfer_id: Option<i64>,
     pub signal_kind: String,
     pub payload: serde_json::Value,
+}
+
+pub struct CreateMeshClipboardDto {
+    pub target_device_id: Option<i64>,
+    pub content_kind: String,
+    pub body: String,
+    pub ttl_seconds: Option<i64>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -412,4 +433,22 @@ pub fn validate_optional_sha256(raw: Option<&str>) -> laravel::Result<Option<Str
         return Err(laravel::abort_with(422, "Invalid SHA-256 digest."));
     }
     Ok(Some(lower))
+}
+
+pub fn validate_clipboard_kind(raw: &str) -> laravel::Result<String> {
+    let normalized = raw.trim().to_ascii_lowercase();
+    if !ALLOWED_CLIPBOARD_KINDS.contains(&normalized.as_str()) {
+        return Err(laravel::abort_with(422, "Unsupported clipboard content kind."));
+    }
+    Ok(normalized)
+}
+
+pub fn validate_clipboard_body(raw: &str) -> laravel::Result<String> {
+    if raw.trim().is_empty() || raw.chars().count() > 65536 || raw.contains('\0') {
+        return Err(laravel::abort_with(
+            422,
+            "Clipboard payload must be between 1 and 65,536 characters.",
+        ));
+    }
+    Ok(raw.to_owned())
 }

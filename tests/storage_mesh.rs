@@ -489,5 +489,61 @@ async fn storage_mesh_direct_transfers_and_webrtc_signaling_work(app: Applicatio
         Some("192.168.10.10:41820")
     );
 
+    // Cross-device & Web Clipboard Sharing (`ROXI-21B.23`):
+    // Web sends a link targeted to Phone -> Phone sees it, Laptop does not.
+    let clip_sent = app
+        .post("/storage-network/clipboard")
+        .acting_as(&owner)
+        .json(json!({
+            "target_device_id": phone_id,
+            "content_kind": "link",
+            "body": "https://example.org/mesh-doc",
+            "ttl_seconds": 900
+        }))
+        .await;
+    clip_sent.assert_created();
+    let clip_id = clip_sent.json()["data"]["id"].as_str().unwrap().to_owned();
+
+    let phone_clips = app
+        .get("/api/v1/mesh/clipboard")
+        .header("authorization", format!("Bearer {phone_token}"))
+        .await;
+    phone_clips.assert_ok();
+    assert_eq!(
+        phone_clips.json()["data"][0]["body"].as_str(),
+        Some("https://example.org/mesh-doc")
+    );
+
+    let laptop_clips = app
+        .get("/api/v1/mesh/clipboard")
+        .header("authorization", format!("Bearer {laptop_token}"))
+        .await;
+    laptop_clips.assert_ok();
+    assert_eq!(laptop_clips.json()["data"].as_array().unwrap().len(), 0);
+
+    // Agent posts a broadcast snippet visible to Web UI, while stranger cannot delete owner's item.
+    app.post("/api/v1/mesh/clipboard")
+        .header("authorization", format!("Bearer {laptop_token}"))
+        .json(json!({
+            "content_kind": "text",
+            "body": "rsync --info=progress2",
+        }))
+        .await
+        .assert_created();
+
+    let web_clips = app.get("/storage-network/clipboard").acting_as(&owner).await;
+    web_clips.assert_ok();
+    assert_eq!(web_clips.json()["data"].as_array().unwrap().len(), 2);
+
+    app.delete(format!("/storage-network/clipboard/{clip_id}"))
+        .acting_as(&stranger)
+        .await
+        .assert_not_found();
+
+    app.delete(format!("/storage-network/clipboard/{clip_id}"))
+        .acting_as(&owner)
+        .await
+        .assert_ok();
+
     Ok(())
 }

@@ -54,6 +54,10 @@ pub fn routes(route: &mut Router) {
             route
                 .post("/v1/mesh/signals", mesh_api::agent_send_signal)
                 .middleware(LimitBody::bytes(18432));
+            route.get("/v1/mesh/clipboard", mesh_api::agent_list_clipboard);
+            route
+                .post("/v1/mesh/clipboard", mesh_api::agent_create_clipboard)
+                .middleware(LimitBody::bytes(70000));
         });
 
     route.fallback(async || laravel::abort(404));
