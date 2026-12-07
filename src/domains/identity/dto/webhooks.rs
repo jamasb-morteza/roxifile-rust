@@ -39,6 +39,46 @@ pub struct WebhookDeliverySummary {
     pub last_http_status: Option<i16>,
 }
 
+#[derive(Clone, Debug)]
+pub struct ClaimedWebhookDelivery {
+    pub id: i64,
+    pub subscription_id: i64,
+    pub target_url: String,
+    pub event_type: String,
+    pub payload_json: String,
+    pub signature: String,
+    pub timestamp_unix: i64,
+    pub attempts: i16,
+    pub max_retries: i16,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct WebhookDispatchReport {
+    pub delivered: usize,
+    pub retrying: usize,
+    pub failed: usize,
+}
+
+pub fn is_forbidden_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+        }
+        IpAddr::V6(v6) => {
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || v6.is_unique_local()
+                || v6.is_unicast_link_local()
+        }
+    }
+}
+
 pub fn validate_webhook_name(raw: &str) -> laravel::Result<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.chars().count() > 100 || trimmed.chars().any(char::is_control) {
@@ -64,30 +104,13 @@ pub fn validate_webhook_url(raw: &str) -> laravel::Result<String> {
         return Err(laravel::abort_with(422, "Webhook host cannot target local addresses."));
     }
     let trimmed_brackets = host.trim_start_matches('[').trim_end_matches(']');
-    if let Ok(ip) = trimmed_brackets.parse::<IpAddr>() {
-        let forbidden = match ip {
-            IpAddr::V4(v4) => {
-                v4.is_loopback()
-                    || v4.is_private()
-                    || v4.is_link_local()
-                    || v4.is_unspecified()
-                    || v4.is_broadcast()
-                    || v4.is_multicast()
-            }
-            IpAddr::V6(v6) => {
-                v6.is_loopback()
-                    || v6.is_unspecified()
-                    || v6.is_multicast()
-                    || v6.is_unique_local()
-                    || v6.is_unicast_link_local()
-            }
-        };
-        if forbidden {
-            return Err(laravel::abort_with(
-                422,
-                "Webhook host cannot target private or link-local IP addresses.",
-            ));
-        }
+    if let Ok(ip) = trimmed_brackets.parse::<IpAddr>()
+        && is_forbidden_ip(ip)
+    {
+        return Err(laravel::abort_with(
+            422,
+            "Webhook host cannot target private or link-local IP addresses.",
+        ));
     }
     Ok(parsed.to_string())
 }

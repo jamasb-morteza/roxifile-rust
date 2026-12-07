@@ -233,3 +233,214 @@ async fn webhooks_block_ssrf_sign_hmac_payloads_and_record_delivery_history(app:
 
     Ok(())
 }
+
+#[laravel::test]
+async fn webhook_worker_dispatches_signed_http_retries_and_fails_terminally(app: Application) -> laravel::Result<()> {
+    use app::domains::identity::webhooks::{self, ClaimedWebhookDelivery, WebhookDispatchReport};
+    use std::collections::HashMap;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::{Arc, Mutex};
+
+    let user = User::factory().create().await?;
+    let created = app
+        .post("/account/api-tokens")
+        .acting_as(&user)
+        .json(json!({ "name": "Worker Token", "scopes": ["webhooks:write"] }))
+        .await;
+    created.assert_created();
+    let bearer = format!("Bearer {}", created.json()["plain_text_token"].as_str().unwrap());
+
+    let hook = app
+        .post("/api/v1/webhooks")
+        .header("authorization", &bearer)
+        .json(json!({
+            "name": "Delivery Worker Hook",
+            "target_url": "https://hooks.example.org/worker-test",
+            "events": ["file.created", "transfer.completed"],
+            "max_retries": 1
+        }))
+        .await;
+    hook.assert_created();
+    let hook_id = hook.json()["subscription"]["id"].as_str().unwrap().to_owned();
+    let signing_secret = hook.json()["signing_secret"].as_str().unwrap().to_owned();
+
+    // Enqueue two deliveries: #1 will succeed over real local HTTP, #2 will fail then exhaust retries.
+    let d1 = app
+        .post(format!("/api/v1/webhooks/{hook_id}/test"))
+        .header("authorization", &bearer)
+        .json(json!({ "event_type": "file.created", "payload": { "file_id": "101" } }))
+        .await;
+    d1.assert_status(202);
+    let d1_id: i64 = d1.json()["id"].as_str().unwrap().parse().unwrap();
+
+    // Start local HTTP receiver to verify exact headers and HMAC signature on the wire.
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock webhook receiver");
+    let receiver_addr = listener.local_addr().unwrap();
+    type CapturedRequest = (HashMap<String, String>, String);
+    let captured: Arc<Mutex<Vec<CapturedRequest>>> = Arc::new(Mutex::new(Vec::new()));
+    let captured_bg = Arc::clone(&captured);
+    std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 4096];
+            let mut header_end = None;
+            let mut content_length = 0usize;
+            loop {
+                match stream.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        buf.extend_from_slice(&chunk[..n]);
+                        if header_end.is_none()
+                            && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                        {
+                            header_end = Some(pos + 4);
+                            for line in String::from_utf8_lossy(&buf[..pos]).lines().skip(1) {
+                                if let Some((k, v)) = line.split_once(':')
+                                    && k.trim().eq_ignore_ascii_case("content-length")
+                                {
+                                    content_length = v.trim().parse().unwrap_or(0);
+                                }
+                            }
+                        }
+                        if let Some(end) = header_end
+                            && buf.len() >= end + content_length
+                        {
+                            break;
+                        }
+                    }
+                }
+            }
+            if let Some(end) = header_end {
+                let mut headers = HashMap::new();
+                for line in String::from_utf8_lossy(&buf[..end]).lines().skip(1) {
+                    if let Some((k, v)) = line.split_once(':') {
+                        headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_owned());
+                    }
+                }
+                let body = String::from_utf8_lossy(&buf[end..end + content_length]).to_string();
+                captured_bg.lock().unwrap().push((headers, body));
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+                let _ = stream.flush();
+            }
+        }
+    });
+
+    let receiver_url = format!("http://{receiver_addr}/hook");
+    let report = webhooks::dispatch_due_deliveries_with(10, |delivery| {
+        let headers = webhooks::webhook_request_headers(delivery);
+        let url = receiver_url.clone();
+        let body = delivery.payload_json.clone();
+        async move {
+            let client = reqwest::Client::builder().no_proxy().build().map_err(|_| None)?;
+            let mut req = client.post(url).body(body);
+            for (k, v) in headers {
+                req = req.header(k, v);
+            }
+            match req.send().await {
+                Ok(res) if res.status().is_success() => Ok(res.status().as_u16()),
+                Ok(res) => Err(Some(res.status().as_u16())),
+                Err(_) => Err(None),
+            }
+        }
+    })
+    .await?;
+
+    assert_eq!(
+        report,
+        WebhookDispatchReport {
+            delivered: 1,
+            retrying: 0,
+            failed: 0,
+        }
+    );
+
+    {
+        let received = captured.lock().unwrap();
+        assert_eq!(received.len(), 1);
+        let (ref hdrs, ref body) = received[0];
+        assert_eq!(hdrs.get("x-roxifile-event").map(String::as_str), Some("file.created"));
+        assert_eq!(
+            hdrs.get("x-roxifile-delivery").map(String::as_str),
+            Some(d1_id.to_string().as_str())
+        );
+        let ts = hdrs.get("x-roxifile-timestamp").unwrap();
+        let expected_sig = format!(
+            "sha256={}",
+            test_hmac_sha256_hex(&signing_secret, &format!("{ts}.{body}"))
+        );
+        assert_eq!(hdrs.get("x-roxifile-signature"), Some(&expected_sig));
+    }
+
+    app.assert_database_has(
+        "webhook_deliveries",
+        json!({ "id": d1_id, "status": "delivered", "last_http_status": 200 }),
+    )
+    .await;
+
+    // Live deliver_http refuses local/SSRF targets cleanly without panicking.
+    let ssrf_probe = ClaimedWebhookDelivery {
+        id: d1_id,
+        subscription_id: hook_id.parse().unwrap(),
+        target_url: "https://127.0.0.1/blocked".to_owned(),
+        event_type: "file.created".to_owned(),
+        payload_json: "{}".to_owned(),
+        signature: "0".repeat(64),
+        timestamp_unix: 1,
+        attempts: 1,
+        max_retries: 1,
+    };
+    assert_eq!(webhooks::deliver_http(&ssrf_probe).await, Err(None));
+
+    // Enqueue delivery #2 and test retry -> backoff -> terminal failure when max_retries = 1 is exhausted.
+    let d2 = app
+        .post(format!("/api/v1/webhooks/{hook_id}/test"))
+        .header("authorization", &bearer)
+        .json(json!({ "event_type": "transfer.completed", "payload": { "transfer_id": "99" } }))
+        .await;
+    d2.assert_status(202);
+    let d2_id: i64 = d2.json()["id"].as_str().unwrap().parse().unwrap();
+
+    // Attempt 1 fails with 503 -> transitions to 'retrying' (attempts=2) with next_retry_at set.
+    let r1 = webhooks::dispatch_due_deliveries_with(10, |_| async { Err(Some(503)) }).await?;
+    assert_eq!(
+        r1,
+        WebhookDispatchReport {
+            delivered: 0,
+            retrying: 1,
+            failed: 0,
+        }
+    );
+    app.assert_database_has(
+        "webhook_deliveries",
+        json!({ "id": d2_id, "status": "retrying", "attempts": 2, "last_http_status": 503 }),
+    )
+    .await;
+
+    // Before backoff elapses, claiming returns 0 deliveries.
+    let premature = webhooks::dispatch_due_deliveries_with(10, |_| async { Ok(200) }).await?;
+    assert_eq!(premature, WebhookDispatchReport::default());
+
+    // Fast-forward due window in DB; Attempt 2 fails with 500 -> attempts (2) > max_retries (1) => 'failed'.
+    db::query!(
+        "UPDATE webhook_deliveries SET next_retry_at = clock_timestamp() - interval '1 second' WHERE id = {d2_id}"
+    )
+    .update()
+    .await?;
+    let r2 = webhooks::dispatch_due_deliveries_with(10, |_| async { Err(Some(500)) }).await?;
+    assert_eq!(
+        r2,
+        WebhookDispatchReport {
+            delivered: 0,
+            retrying: 0,
+            failed: 1,
+        }
+    );
+    app.assert_database_has(
+        "webhook_deliveries",
+        json!({ "id": d2_id, "status": "failed", "attempts": 2, "last_http_status": 500 }),
+    )
+    .await;
+
+    Ok(())
+}

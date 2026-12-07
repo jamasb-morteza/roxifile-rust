@@ -2,6 +2,7 @@ mod catalog;
 mod inspire;
 mod proxy;
 mod spool;
+mod webhooks;
 
 use laravel::schedule::{self, Schedule};
 
@@ -11,6 +12,12 @@ fn schedule(schedule: &mut Schedule) {
     schedule
         .call(crate::domains::networking::proxy_probe::scheduled)
         .every_minute();
+    schedule.call(webhooks_dispatch).every_minute();
+}
+
+async fn webhooks_dispatch() -> laravel::Result<()> {
+    crate::domains::identity::webhooks::dispatch_due_deliveries(25).await?;
+    Ok(())
 }
 
 #[cfg(feature = "grammers-client")]
