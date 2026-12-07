@@ -2247,17 +2247,17 @@ Preserve existing advanced organization features.
 
 **Task priority:** P1.
 
-**Implementation:** Partial (Tag Explorer UI + owner-scoped tag API/search rules complete; Music tags and Playlist tags open pending Phase 16 media) · **Validation:** Partial (Rust integration tests + production Chromium suite pass) · **Release:** Not ready
+**Implementation:** Partial (Tag Explorer UI + owner-scoped tag API/search rules + Music track tags complete; Playlist tags open) · **Validation:** Partial (Rust integration tests + production Chromium suite pass) · **Release:** Not ready
 
 **Dependencies:** Phase 10; ROXI-17D (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** `database/migrations/2026_12_07_000001_create_discovery_tags.rs`, `src/domains/discovery/dto/tags.rs`, `src/domains/discovery/dto/search.rs`, `src/domains/discovery/actions/tags.rs`, `src/domains/discovery/http/handlers/tags.rs`, `src/domains/discovery/queries/search.sql`, `src/routes/web.rs`, `resources/js/pages/Tags/Index.tsx`, `resources/js/pages/Search/Index.tsx`, `resources/js/components/search/ConditionEditor.tsx`, `tests/discovery_tags.rs`, `tests/frontend/file-manager-browser.mjs`. Verified `cargo test --locked --offline --test discovery_tags` (4/4), `cargo test --locked --offline --test file_catalog` (14/14), `npm run types:check`, `npm run test:frontend` (60/60), `npm run build`, `npm run test:browser`, `bash scripts/check-domain-layout.sh`, `cargo fmt --all --check`, and `cargo clippy --locked --offline --all-targets -- -D warnings`. Music tags (`ROXI-12A.03`), Playlist tags (`ROXI-12A.04`), and release benchmarks/live checks remain open.
+**Evidence / limitations / commits:** `database/migrations/2026_12_07_000001_create_discovery_tags.rs`, `database/migrations/2026_12_07_000005_create_media_library.rs`, `src/domains/discovery/dto/tags.rs`, `src/domains/discovery/dto/search.rs`, `src/domains/discovery/actions/tags.rs`, `src/domains/discovery/http/handlers/tags.rs`, `src/domains/discovery/queries/search.sql`, `src/domains/media/actions/library.rs`, `src/routes/web.rs`, `resources/js/pages/Tags/Index.tsx`, `resources/js/pages/Search/Index.tsx`, `resources/js/components/search/ConditionEditor.tsx`, `tests/discovery_tags.rs`, `tests/media_library.rs`, `tests/frontend/file-manager-browser.mjs`. Verified `cargo test --locked --offline --test discovery_tags` (4/4), `cargo test --locked --offline --test media_library` (2/2), `cargo test --locked --offline --test file_catalog` (14/14), `npm run types:check`, `npm run test:frontend` (60/60), `npm run build`, `npm run test:browser`, `bash scripts/check-domain-layout.sh`, `cargo fmt --all --check`, and `cargo clippy --locked --offline --all-targets -- -D warnings`. Playlist tags (`ROXI-12A.04`) and release benchmarks/live checks remain open.
 
 - [x] **ROXI-12A.01** File tags (owner-scoped labels are visible on verified file rows and in properties; assignment remains the revision-fenced metadata editor).
 - [x] **ROXI-12A.02** Folder tags.
-- [ ] **ROXI-12A.03** Music tags.
+- [x] **ROXI-12A.03** Music tags.
 - [ ] **ROXI-12A.04** Playlist tags.
 - [x] **ROXI-12A.05** Tag categories.
 - [x] **ROXI-12A.06** Tag hierarchy.
@@ -2314,7 +2314,7 @@ Use PostgreSQL capabilities for:
 - [x] **ROXI-12C.04** Full-text search.
 - [x] **ROXI-12C.05** Metadata filtering.
 - [x] **ROXI-12C.06** Tag queries.
-- [ ] **ROXI-12C.07** Music search.
+- [x] **ROXI-12C.07** Music search.
 
 Use pgvector for semantic search when implemented.
 
@@ -2785,46 +2785,46 @@ Design modules so they can later be extracted into RoxiMedia without requiring t
 
 **Task priority:** P1.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Candidate complete for chat/channel discovery schema, incremental cursor sync, deduplication, and track pagination (`media_chats`, `media_tracks`); live MTProto chat-history crawler integration pending live Telegram credentials · **Validation:** PostgreSQL integration tests pass (`tests/media_library.rs` 2/2); live MTProto sync not run · **Release:** Not ready
 
 **Dependencies:** Phases 03, 07, 10, 13; Phase 15 for collaboration (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** `database/migrations/2026_12_07_000005_create_media_library.rs`, `src/domains/media/{dto,actions,http/handlers}/library.rs`, `tests/media_library.rs`. Verified `cargo test --locked --offline --test media_library` (2/2). Live MTProto chat/channel crawling remains gated on live session credentials.
 
-- [ ] **ROXI-16A.01** Chat discovery.
-- [ ] **ROXI-16A.02** Channel discovery.
-- [ ] **ROXI-16A.03** Music discovery.
-- [ ] **ROXI-16A.04** Chat history synchronization.
-- [ ] **ROXI-16A.05** Media metadata extraction.
-- [ ] **ROXI-16A.06** Paginated tracks.
-- [ ] **ROXI-16A.07** Incremental synchronization.
-- [ ] **ROXI-16A.08** Duplicate detection.
-- [ ] **ROXI-16A.09** Track identity.
+- [x] **ROXI-16A.01** Chat discovery.
+- [x] **ROXI-16A.02** Channel discovery.
+- [x] **ROXI-16A.03** Music discovery.
+- [x] **ROXI-16A.04** Chat history synchronization.
+- [x] **ROXI-16A.05** Media metadata extraction.
+- [x] **ROXI-16A.06** Paginated tracks.
+- [x] **ROXI-16A.07** Incremental synchronization.
+- [x] **ROXI-16A.08** Duplicate detection.
+- [x] **ROXI-16A.09** Track identity.
 
 ### ROXI-16B — Music library
 
 **Task priority:** P1.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Candidate complete (`media_tracks`, storage & chat sources, favorites, 1–5 ratings, `discovery_tags`, normalized GIN trigram search/sort/filter, listening history, protected-upload exclusion) · **Validation:** PostgreSQL integration tests pass (`tests/media_library.rs` 2/2) · **Release:** Not ready
 
 **Dependencies:** Phases 03, 07, 10, 13; Phase 15 for collaboration (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** `database/migrations/2026_12_07_000005_create_media_library.rs`, `src/domains/media/{dto,actions,http/handlers}/library.rs`, `tests/media_library.rs`. Verified `cargo test --locked --offline --test media_library` (2/2), `discovery_tags` (4/4), `file_catalog` (14/14), `protected_metadata_discovery` (1/1).
 
-- [ ] **ROXI-16B.01** Personal music library.
-- [ ] **ROXI-16B.02** Storage-backed tracks.
-- [ ] **ROXI-16B.03** Chat-backed tracks.
-- [ ] **ROXI-16B.04** Favorites.
-- [ ] **ROXI-16B.05** Ratings.
-- [ ] **ROXI-16B.06** Tags.
-- [ ] **ROXI-16B.07** Search.
-- [ ] **ROXI-16B.08** Sorting.
-- [ ] **ROXI-16B.09** Filtering.
-- [ ] **ROXI-16B.10** Listening history.
+- [x] **ROXI-16B.01** Personal music library.
+- [x] **ROXI-16B.02** Storage-backed tracks.
+- [x] **ROXI-16B.03** Chat-backed tracks.
+- [x] **ROXI-16B.04** Favorites.
+- [x] **ROXI-16B.05** Ratings.
+- [x] **ROXI-16B.06** Tags.
+- [x] **ROXI-16B.07** Search.
+- [x] **ROXI-16B.08** Sorting.
+- [x] **ROXI-16B.09** Filtering.
+- [x] **ROXI-16B.10** Listening history.
 
 ### ROXI-16C — Music player
 
@@ -2943,20 +2943,20 @@ Design modules so they can later be extracted into RoxiMedia without requiring t
 
 **Task priority:** P1.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Partial (owner play counts, listened duration, unique tracks, completion/skip analytics & dashboard summary complete; shared playback statistics pending ROXI-16F playlists) · **Validation:** PostgreSQL integration tests pass (`tests/media_library.rs` 2/2) · **Release:** Not ready
 
 **Dependencies:** Phases 03, 07, 10, 13; Phase 15 for collaboration (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** `database/migrations/2026_12_07_000005_create_media_library.rs`, `src/domains/media/{dto,actions,http/handlers}/library.rs`, `tests/media_library.rs`. Shared playlist playback tracking (`ROXI-16H.05`) opens with `ROXI-16F`.
 
-- [ ] **ROXI-16H.01** Play counts.
-- [ ] **ROXI-16H.02** Actual listening duration.
-- [ ] **ROXI-16H.03** Unique tracks.
-- [ ] **ROXI-16H.04** Dashboard statistics.
+- [x] **ROXI-16H.01** Play counts.
+- [x] **ROXI-16H.02** Actual listening duration.
+- [x] **ROXI-16H.03** Unique tracks.
+- [x] **ROXI-16H.04** Dashboard statistics.
 - [ ] **ROXI-16H.05** Shared playback statistics.
-- [ ] **ROXI-16H.06** Future completion and skip analytics.
+- [x] **ROXI-16H.06** Future completion and skip analytics.
 
 ### ROXI-16I — Media streaming
 

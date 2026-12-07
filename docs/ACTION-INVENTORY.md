@@ -179,6 +179,23 @@ Source: `src/domains/sharing/actions/{links.rs,requests.rs,encrypted_grants.rs}`
 | `post_comment` | Implemented in `sharing/actions/workspaces.rs`; member comment creation and activity logging |
 | `mark_workspace_read` | Implemented in `sharing/actions/workspaces.rs`; updates `last_read_activity_id` to clear unread indicators |
 
+## Media Library & Listening Statistics — media — ROXI-16A / 16B / 16H
+
+Source: `src/domains/media/actions/library.rs`, `src/domains/media/dto/library.rs`, `src/domains/media/http/handlers/library.rs`.
+
+| Use case (Rust function name) | Domain status |
+| --- | --- |
+| `list_chats` | Implemented in `media/actions/library.rs`; owner-scoped Telegram chat/channel music sources |
+| `upsert_chat` | Implemented in `media/actions/library.rs`; owner-locked chat/channel upsert with external cursor |
+| `sync_chat_tracks` | Implemented in `media/actions/library.rs`; incremental message cursor, fingerprint/track identity deduplication |
+| `register_storage_track` | Implemented in `media/actions/library.rs`; owner-verified storage audio registration; fails closed on encrypted/protected uploads |
+| `list_tracks` | Implemented in `media/actions/library.rs`; paginated normalized trigram search, alias-aware `discovery_tags` filter, sort modes |
+| `update_track_preferences` | Implemented in `media/actions/library.rs`; favorite flag and 1–5 star ratings |
+| `assign_track_tags` | Implemented in `media/actions/library.rs`; owner-verified `discovery_tag_assignments` (`target_kind = 'track'`) |
+| `unassign_track_tags` | Implemented in `media/actions/library.rs`; owner-scoped track tag removal |
+| `record_playback` | Implemented in `media/actions/library.rs`; appends listening events and updates play count, duration, completion/skip analytics |
+| `listening_stats` | Implemented in `media/actions/library.rs`; aggregates total/unique/shared/completed/skipped metrics, top tracks, recent events |
+
 ## TUS & Protected Uploads — transfers — ROXI-REF-06
 
 Baseline source: `src/http/handlers/tus.rs; protected_upload.rs; durable/spool.rs`.
