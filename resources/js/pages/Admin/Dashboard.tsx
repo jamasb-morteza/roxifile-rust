@@ -65,8 +65,20 @@ export type AdminOverview = {
     proxies_recent_probe_failures: number;
     jobs_pending: number;
     jobs_failed: number;
+    worker_reserved_jobs: number;
+    worker_oldest_pending_age_secs: number | null;
     workflows_active: number;
     workflows_failed: number;
+    redis_configured: boolean;
+    redis_ok: boolean;
+    redis_latency_ms: number | null;
+    spool_path: string;
+    spool_reserved_bytes: number | string;
+    spool_active_reservations: number;
+    spool_disk_total_bytes: number | string | null;
+    spool_disk_free_bytes: number | string | null;
+    mesh_devices_online: number;
+    mesh_transfers_active: number;
     recent_security_events: SecurityAuditEntry[];
 };
 
@@ -396,7 +408,38 @@ export default function Dashboard({
                                 </Badge>
                             </dd>
                         </div>
-                        <MetricRow label={t('Latency', 'تاخیر')} value={`${overview.database_latency_ms} ms`} ltr />
+                        <MetricRow
+                            label={t('DB latency', 'تاخیر دیتابیس')}
+                            value={`${overview.database_latency_ms} ms`}
+                            ltr
+                        />
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                            <dt className="text-muted-foreground">Redis</dt>
+                            <dd>
+                                <Badge
+                                    variant={
+                                        !overview.redis_configured
+                                            ? 'outline'
+                                            : overview.redis_ok
+                                              ? 'secondary'
+                                              : 'destructive'
+                                    }
+                                >
+                                    {!overview.redis_configured
+                                        ? t('Not configured', 'پیکربندی‌نشده')
+                                        : overview.redis_ok
+                                          ? t('Healthy', 'سالم')
+                                          : t('Unreachable', 'ناموفق')}
+                                </Badge>
+                            </dd>
+                        </div>
+                        {overview.redis_latency_ms !== null && (
+                            <MetricRow
+                                label={t('Redis latency', 'تاخیر ردیس')}
+                                value={`${overview.redis_latency_ms} ms`}
+                                ltr
+                            />
+                        )}
                     </MetricCard>
 
                     <MetricCard title={t('Users', 'کاربران')}>
@@ -452,13 +495,55 @@ export default function Dashboard({
                         />
                     </MetricCard>
 
-                    <MetricCard title={t('Jobs & workflows', 'صف و گردش‌کارها')}>
+                    <MetricCard title={t('Jobs & workers', 'صف، ورکرها و گردش‌کار')}>
                         <MetricRow label={t('Pending jobs', 'کارهای در صف')} value={overview.jobs_pending} />
+                        <MetricRow
+                            label={t('Reserved by workers', 'در حال اجرا توسط ورکر')}
+                            value={overview.worker_reserved_jobs}
+                        />
+                        <MetricRow
+                            label={t('Oldest queued age', 'سن قدیمی‌ترین کار')}
+                            value={
+                                overview.worker_oldest_pending_age_secs !== null
+                                    ? `${overview.worker_oldest_pending_age_secs} s`
+                                    : '—'
+                            }
+                            ltr
+                        />
                         <MetricRow label={t('Failed jobs', 'کارهای ناموفق')} value={overview.jobs_failed} />
                         <MetricRow label={t('Active workflows', 'گردش‌کارهای فعال')} value={overview.workflows_active} />
                         <MetricRow
                             label={t('Failed workflows', 'گردش‌کارهای ناموفق')}
                             value={overview.workflows_failed}
+                        />
+                    </MetricCard>
+
+                    <MetricCard title={t('Spool & Storage Mesh', 'اسپول دیسک و شبکه Mesh')}>
+                        <MetricRow
+                            label={t('Active reservations', 'رزروهای فعال اسپول')}
+                            value={overview.spool_active_reservations}
+                        />
+                        <MetricRow
+                            label={t('Reserved bytes', 'حجم رزروشده اسپول')}
+                            value={formatStorageBytes(overview.spool_reserved_bytes)}
+                            ltr
+                        />
+                        <MetricRow
+                            label={t('Spool disk free', 'فضای آزاد دیسک اسپول')}
+                            value={
+                                overview.spool_disk_free_bytes !== null
+                                    ? formatStorageBytes(overview.spool_disk_free_bytes)
+                                    : '—'
+                            }
+                            ltr
+                        />
+                        <MetricRow
+                            label={t('Mesh devices online', 'دستگاه‌های آنلاین Mesh')}
+                            value={overview.mesh_devices_online}
+                        />
+                        <MetricRow
+                            label={t('Mesh P2P transfers', 'انتقال‌های فعال P2P')}
+                            value={overview.mesh_transfers_active}
                         />
                     </MetricCard>
                 </div>

@@ -1,7 +1,9 @@
 use crate::models::User;
 use laravel::{db, hash::Password, model::create, validation::Validate};
 use serde::Serialize;
-use std::time::Instant;
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
 
 #[derive(Validate)]
 struct AdministratorInput {
@@ -179,9 +181,70 @@ pub(in crate::domains::identity) struct AdminOverview {
     proxies_recent_probe_failures: i64,
     jobs_pending: i64,
     jobs_failed: i64,
+    worker_reserved_jobs: i64,
+    worker_oldest_pending_age_secs: Option<i64>,
     workflows_active: i64,
     workflows_failed: i64,
+    redis_configured: bool,
+    redis_ok: bool,
+    redis_latency_ms: Option<u64>,
+    spool_path: String,
+    spool_reserved_bytes: i64,
+    spool_active_reservations: i64,
+    spool_disk_total_bytes: Option<i64>,
+    spool_disk_free_bytes: Option<i64>,
+    mesh_devices_online: i64,
+    mesh_transfers_active: i64,
     recent_security_events: Vec<SecurityAuditEntry>,
+}
+
+async fn probe_redis_health() -> (bool, bool, Option<u64>) {
+    let raw = std::env::var("REDIS_URL").unwrap_or_default();
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return (false, false, None);
+    }
+    let Ok(parsed) = url::Url::parse(trimmed) else {
+        return (true, false, None);
+    };
+    let Some(host) = parsed.host_str() else {
+        return (true, false, None);
+    };
+    let port = parsed.port().unwrap_or(6379);
+    let addr = format!("{host}:{port}");
+    let start = Instant::now();
+    let probe = tokio::time::timeout(Duration::from_millis(500), async move {
+        let mut stream = TcpStream::connect(&addr).await?;
+        stream.write_all(b"PING\r\n").await?;
+        let mut buf = [0u8; 32];
+        let n = stream.read(&mut buf).await?;
+        Ok::<bool, std::io::Error>(buf[..n].starts_with(b"+PONG"))
+    })
+    .await;
+    match probe {
+        Ok(Ok(true)) => {
+            let ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
+            (true, true, Some(ms))
+        }
+        _ => (true, false, None),
+    }
+}
+
+async fn probe_spool_disk(path: &str) -> (Option<i64>, Option<i64>) {
+    let owned = path.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let Ok(file) = std::fs::File::open(&owned) else {
+            return (None, None);
+        };
+        let Ok(stat) = rustix::fs::fstatvfs(&file) else {
+            return (None, None);
+        };
+        let total = i64::try_from(stat.f_blocks.saturating_mul(stat.f_frsize)).ok();
+        let free = i64::try_from(stat.f_bavail.saturating_mul(stat.f_frsize)).ok();
+        (total, free)
+    })
+    .await
+    .unwrap_or((None, None))
 }
 
 pub(in crate::domains::identity) async fn record_audit_event(
@@ -426,14 +489,30 @@ pub(in crate::domains::identity) async fn admin_dashboard_overview(actor: &User)
             (SELECT count(*)::bigint FROM telegram_proxy_probes WHERE outcome IN ('failed','timeout','auth_rejected') AND finished_at >= clock_timestamp() - interval '24 hours') AS proxies_recent_probe_failures,
             (SELECT count(*)::bigint FROM jobs) AS jobs_pending,
             (SELECT count(*)::bigint FROM failed_jobs) AS jobs_failed,
+            (SELECT count(*)::bigint FROM jobs WHERE reserved_at IS NOT NULL) AS worker_reserved_jobs,
+            (SELECT GREATEST(0, floor(extract(epoch FROM (clock_timestamp() - min(created_at)))))::bigint FROM jobs WHERE reserved_at IS NULL) AS worker_oldest_pending_age_secs,
             (SELECT count(*)::bigint FROM workflow_runs WHERE status NOT IN ('completed','failed','cancelled')) AS workflows_active,
-            (SELECT count(*)::bigint FROM workflow_runs WHERE status = 'failed') AS workflows_failed"
+            (SELECT count(*)::bigint FROM workflow_runs WHERE status = 'failed') AS workflows_failed,
+            (SELECT COALESCE(sum(total_bytes), 0)::bigint FROM upload_transfers WHERE spool_key IS NOT NULL AND spool_state <> 'cleaned') AS spool_reserved_bytes,
+            (SELECT count(*)::bigint FROM upload_transfers WHERE spool_key IS NOT NULL AND spool_state <> 'cleaned') AS spool_active_reservations,
+            (SELECT count(*)::bigint FROM mesh_devices WHERE revoked_at IS NULL AND last_seen_at IS NOT NULL AND last_seen_at >= clock_timestamp() - interval '120 seconds' AND connection_type <> 'offline') AS mesh_devices_online,
+            (SELECT count(*)::bigint FROM mesh_transfers WHERE status IN ('pending', 'in_progress')) AS mesh_transfers_active"
     )
     .select_one()
     .await?
     .ok_or_else(|| laravel::abort_with(500, "Admin metrics unavailable."))?;
 
-    let recent_security_events = list_audit_logs(actor, 20).await?;
+    let spool_path = laravel::config().section::<crate::config::SpoolStorage>().path.clone();
+    let (
+        (redis_configured, redis_ok, redis_latency_ms),
+        (spool_disk_total_bytes, spool_disk_free_bytes),
+        recent_security_events,
+    ) = tokio::join!(
+        probe_redis_health(),
+        probe_spool_disk(&spool_path),
+        list_audit_logs(actor, 20)
+    );
+    let recent_security_events = recent_security_events?;
 
     Ok(AdminOverview {
         database_ok,
@@ -462,8 +541,20 @@ pub(in crate::domains::identity) async fn admin_dashboard_overview(actor: &User)
         proxies_recent_probe_failures: row.try_get("proxies_recent_probe_failures")?,
         jobs_pending: row.try_get("jobs_pending")?,
         jobs_failed: row.try_get("jobs_failed")?,
+        worker_reserved_jobs: row.try_get("worker_reserved_jobs")?,
+        worker_oldest_pending_age_secs: row.try_get("worker_oldest_pending_age_secs")?,
         workflows_active: row.try_get("workflows_active")?,
         workflows_failed: row.try_get("workflows_failed")?,
+        redis_configured,
+        redis_ok,
+        redis_latency_ms,
+        spool_path,
+        spool_reserved_bytes: row.try_get("spool_reserved_bytes")?,
+        spool_active_reservations: row.try_get("spool_active_reservations")?,
+        spool_disk_total_bytes,
+        spool_disk_free_bytes,
+        mesh_devices_online: row.try_get("mesh_devices_online")?,
+        mesh_transfers_active: row.try_get("mesh_transfers_active")?,
         recent_security_events,
     })
 }

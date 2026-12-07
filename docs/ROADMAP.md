@@ -489,7 +489,7 @@ Implement full parity with the original identity system.
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** Native registration/login/logout/reset/verification, account settings, password confirmation, Google OAuth (`social::Provider::GOOGLE`), Google One Tap ID token verification (`POST /auth/google/one-tap`, `e1c5d22`), Telegram Login Widget HMAC verification (`POST /auth/telegram/callback`), selectable Administration Telegram Account direct MTProto OTP/system messaging (`cdb0cd8`), and bot-less Telegram OTP account linking & password recovery (`587ae65`) implemented; verified by `tests/account_security.rs` (23/23), `tests/social_auth.rs` (5/5), and `tests/telegram_system_messaging.rs` (2/2) against local JWKS/Bot HTTP mocks and Postgres session isolation. Live Google OAuth E2E, Passkeys (`ROXI-02A.13`), TOTP 2FA (`ROXI-02A.14`), live mail delivery, and external security audit remain open. See [Stream B](parallel/STREAM-B.md).
+**Evidence / limitations / commits:** Native registration/login/logout/reset/verification, account settings, password confirmation, Google OAuth (`social::Provider::GOOGLE`), Google One Tap ID token verification (`POST /auth/google/one-tap`, `e1c5d22`), Telegram Login Widget HMAC verification (`POST /auth/telegram/callback`), selectable Administration Telegram Account direct MTProto OTP/system messaging (`cdb0cd8`), bot-less Telegram OTP account linking & password recovery (`587ae65`), and TOTP two-factor authentication + single-use recovery codes (`account_totp_factors`, `/account/two-factor/*`, `TwoFactorSection.tsx`) implemented; verified by `tests/account_security.rs` (23/23), `tests/social_auth.rs` (5/5), `tests/telegram_system_messaging.rs` (2/2), and `tests/totp_two_factor.rs` (1/1) against local JWKS/Bot HTTP mocks and Postgres session isolation. Live Google OAuth E2E, Passkeys (`ROXI-02A.13`), login-flow TOTP challenge step-up, live mail delivery, and external security audit remain open. See [Stream B](parallel/STREAM-B.md).
 
 - [x] **ROXI-02A.01** Registration.
 - [x] **ROXI-02A.02** Login.
@@ -504,7 +504,7 @@ Implement full parity with the original identity system.
 - [ ] **ROXI-02A.11** Account settings.
 - [x] **ROXI-02A.12** Account suspension where applicable (`users.suspended_at`, `PATCH /admin/users/{id}/suspension`, login enforcement tested in `tests/admin_observability.rs`).
 - [ ] **ROXI-02A.13** Passkey registration, authentication, management and step-up; audit Fortify/WebAuthn compatibility (legacy LEG-0307).
-- [ ] **ROXI-02A.14** Two-factor authentication, recovery codes and account settings (legacy LEG-0307).
+- [x] **ROXI-02A.14** Two-factor authentication, recovery codes and account settings (RFC 6238 TOTP `HMAC-SHA1`, replay step tracking, 8 single-use SHA-256 recovery codes, `TwoFactorSection.tsx` & `tests/totp_two_factor.rs` 1/1; interactive login challenge step-up remains open).
 
 ### ROXI-02B — Authorization
 
@@ -3315,7 +3315,7 @@ Implement a comprehensive administrative dashboard.
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** `database/migrations/2026_12_07_000007_create_admin_audit_and_suspension.rs`, `src/domains/identity/actions/{administrators.rs,auth.rs}`, `src/domains/identity/http/handlers/{administrators.rs,account.rs}`, `tests/admin_observability.rs`, `tests/account_security.rs`. Verified `admin_observability` (1/1) & `account_security` (23/23). Live Redis/Reverb/Worker/Spool UI monitoring panels & web role/deletion remain open.
+**Evidence / limitations / commits:** `database/migrations/2026_12_07_000007_create_admin_audit_and_suspension.rs`, `src/domains/identity/actions/{administrators.rs,auth.rs}`, `src/domains/identity/http/handlers/{administrators.rs,account.rs}`, `resources/js/pages/Admin/Dashboard.tsx`, `tests/admin_observability.rs`, `tests/account_security.rs`. Verified `admin_observability` (2/2) & `account_security` (23/23), including worker backlog, Redis TCP `PING` probe, Spool `fstatvfs` utilization, and Mesh fleet counts. Live Reverb connectivity UI & web role/deletion remain open.
 
 Support:
 
@@ -3323,14 +3323,14 @@ Support:
 - [x] **ROXI-19A.02** Storage connections.
 - [x] **ROXI-19A.03** Telegram session status.
 - [x] **ROXI-19A.04** Active transfers.
-- [ ] **ROXI-19A.05** Worker status.
+- [x] **ROXI-19A.05** Worker status (reserved job count & oldest queued job age in `/admin/overview` and `Admin/Dashboard.tsx`).
 - [x] **ROXI-19A.06** Queue status.
 - [x] **ROXI-19A.07** Workflow status.
 - [x] **ROXI-19A.08** Proxy monitoring.
 - [x] **ROXI-19A.09** Database health.
-- [ ] **ROXI-19A.10** Redis health.
+- [x] **ROXI-19A.10** Redis health (500ms TCP `PING`/`+PONG` health & latency probe against `REDIS_URL` in `/admin/overview` and `Admin/Dashboard.tsx`).
 - [ ] **ROXI-19A.11** Reverb connectivity.
-- [ ] **ROXI-19A.12** Spool utilization.
+- [x] **ROXI-19A.12** Spool utilization (reserved bytes, active reservations & `fstatvfs` free/total disk probe in `/admin/overview` and `Admin/Dashboard.tsx`).
 - [x] **ROXI-19A.13** Storage quotas.
 - [x] **ROXI-19A.14** Transfer failures.
 - [x] **ROXI-19A.15** Recent security events.
@@ -3548,7 +3548,7 @@ Preserve the original future roadmap.
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** `c995b25` (Control Plane & UI), `756d2ca` (`mesh_transfers` / `mesh_signals`, `roxifile-mesh-core`, `roxifile-mesh-agent`), and Wave 1B commit on `main` (`resources/js/lib/mesh-webrtc.ts`, `tests/frontend/mesh-webrtc.test.ts`, `crates/roxifile-mesh-core/src/android_ffi.rs`, `crates/roxifile-mesh-core/tests/two_peer_zero_server_bandwidth.rs`, `deploy/systemd/roxifile-mesh-agent.service`, `clients/android-agent/`). Live `Iroh`/QUIC WAN NAT traversal, Android `cargo-ndk` Gradle APK packaging, relay fallback, and HTTP Range browser gateway remain open.
+**Evidence / limitations / commits:** `c995b25` (Control Plane & UI), `756d2ca` (`mesh_transfers` / `mesh_signals`, `roxifile-mesh-core`, `roxifile-mesh-agent`), `f6d5dca` (`MeshWebRtcSession`, `android_ffi`, `systemd` unit, Android shell blueprint, two-peer E2E test), and Wave 2A (`crates/roxifile-mesh-core/src/remote_fs.rs` grant-enforced ListDir/Stat/ReadRange/DeleteFile RPC). Live `Iroh`/QUIC WAN NAT traversal, Android `cargo-ndk` Gradle APK packaging, relay fallback, and HTTP Range browser gateway remain open.
 
 Owner-approved feature expansion (2026-12-07): **RoxiFile Storage Mesh** — expose explicitly shared local disks, external drives and mobile storage as remote storage providers in the unified file manager. Access is on demand, without mandatory full synchronization. Devices must be reachable and their agents available; offline content is available only through verified cache or replicas.
 
@@ -3582,12 +3582,13 @@ Existing foundation checklist:
 - [ ] **ROXI-21B.20** Evaluate shared pairing/transport/heartbeat/relay crates with Roxi Remote Commander; keep storage authorization independent from remote command execution and preserve domain-first folder-first Action/DTO/Handler boundaries.
 - [ ] **ROXI-21B.21** Acceptance: isolated Linux-to-Linux direct and relayed transfers, blocked UDP, NAT/CGNAT, interruption/resume, concurrent ranged playback, checksum mismatch, revocation, cross-account denial, malicious paths, unplugged volume and offline UI; measure throughput, memory, relay overhead and QoS. Platform-specific tests required before each agent release.
 - [ ] **ROXI-21B.22** *(P3 — Optional / Low Priority)* Direct client-to-Telegram zero-server-bandwidth transfer mode with automatic server fallback: allow native agents (independent `grammers-client` session on device) and later browsers (independent MTProto-over-WSS session in Web Worker) to probe direct Telegram DC reachability, upload/download file payloads directly to/from Telegram (0 server bandwidth) and commit verified metadata (`chat_id`, `message_id`, `size`, `sha256`) to the Control Plane, automatically falling back to the RoxiFile server path whenever Telegram is blocked/unreachable or no independent client session is configured. Never share the server's `auth_key` with clients (`AUTH_KEY_DUPLICATED` prevention).
+- [ ] **ROXI-21B.23** *(P3 — Optional / Low Priority)* Cross-device & Web Clipboard Sharing ("Send from Clipboard" style): explicit opt-in send/sync of text, links, and small clipboard images from Device A to paired devices and the Web UI with history/one-click copy. Prefer direct LAN/P2P/WebRTC delivery when online with encrypted lightweight Control Plane mailbox fallback for offline/cross-network targets; enforce E2EE, strict size limits, short TTL/auto-expire, and explicit send or foreground-focused opt-in sync (no silent always-on background clipboard scraping, preserving privacy and Android battery life).
 
 Revised delivery & priority order (2026-12-07):
 - **Wave 1 (P1 — Storage Mesh Core & Agents):** Shared `roxifile-mesh-core` crate, `Iroh`/QUIC two-Linux-device PoC, Linux Rust agent (`ROXI-21B.01–.10`), browser HTTP Range streaming & Telegram ↔ Mesh transfers (`ROXI-21B.12–.13`), and the low-power native Android Rust storage agent (`ROXI-21B.16`).
 - **Wave 2 (P1 — Account Security & Core UX):** Encrypted Vault UI (`ROXI-14B/14C`), TOTP 2FA & Passkeys (`ROXI-02A.13/.14`), Web Telegram browser auth (`ROXI-03B`), and Admin worker/spool panels (`ROXI-19`).
 - **Wave 3 (Release Validation Gates):** Live MTProto & two-device `Iroh`/NAT/relay soak, PHP-vs-Rust benchmarks (`ROXI-25`), staging/backup-restore drill (`ROXI-26`), and external security audit (`ROXI-23`).
-- **Wave 4 (P2/P3 — Optional & Future):** S3-compatible object storage (`ROXI-04D`), legacy DB ETL (`ROXI-22B–D`), AI organization (`ROXI-21C`), product extraction (`ROXI-21D`), and optional direct client-to-Telegram zero-server-bandwidth mode with automatic server fallback (`ROXI-21B.22`).
+- **Wave 4 (P2/P3 — Optional & Future):** S3-compatible object storage (`ROXI-04D`), legacy DB ETL (`ROXI-22B–D`), AI organization (`ROXI-21C`), product extraction (`ROXI-21D`), optional direct client-to-Telegram zero-server-bandwidth mode (`ROXI-21B.22`), and cross-device/web E2EE clipboard sharing (`ROXI-21B.23`).
 
 Do not implement a custom networking protocol without security review.
 

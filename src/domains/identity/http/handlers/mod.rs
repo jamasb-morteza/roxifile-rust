@@ -5,3 +5,4 @@ pub mod api_v1;
 pub(crate) mod connections;
 mod google;
 mod telegram;
+pub(super) mod totp;

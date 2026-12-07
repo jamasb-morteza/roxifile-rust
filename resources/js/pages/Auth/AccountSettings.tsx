@@ -1,6 +1,7 @@
 import { DeviceKeysSection } from '@/components/account/DeviceKeysSection';
 import { TelegramLoginWidget, TelegramOtpLinkForm } from '@/components/account/SocialAuthSection';
 import { StorageUsage, AdvancedSettings } from '@/components/account/StorageSettings';
+import { TwoFactorSection } from '@/components/account/TwoFactorSection';
 import { SlidersHorizontal, Database, Fingerprint } from 'lucide-react';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -45,6 +46,7 @@ interface Props {
 type Section =
     | 'profile'
     | 'password'
+    | 'two_factor'
     | 'confirmation'
     | 'sessions'
     | 'device_keys'
@@ -90,6 +92,15 @@ export default function AccountSettings({
             description: t(
                 'Change your password and protect your account.',
                 'رمز عبور را تغییر دهید و از حساب خود محافظت کنید.',
+            ),
+        },
+        {
+            id: 'two_factor',
+            title: t('Two-factor auth', 'تایید دومرحله‌ای'),
+            icon: ShieldCheck,
+            description: t(
+                'Authenticator app (TOTP) and single-use recovery codes.',
+                'برنامه Authenticator و کدهای بازیابی یک‌بارمصرف.',
             ),
         },
         {
@@ -326,6 +337,7 @@ export default function AccountSettings({
                                     )}
                                 </Form>
                             )}
+                            {section === 'two_factor' && <TwoFactorSection onPendingChange={setPending} />}
                             {section === 'confirmation' && (
                                 <Form action="/account/confirm-password" method="post" resetOnSuccess {...lifecycle}>
                                     {({ errors, processing }) => (

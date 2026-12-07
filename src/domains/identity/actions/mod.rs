@@ -6,4 +6,5 @@ pub(super) mod connections;
 pub(crate) mod owner;
 pub(crate) mod security;
 pub mod system_messaging;
+pub(super) mod totp;
 pub mod webhooks;

@@ -4,6 +4,7 @@ pub mod confined_fs;
 pub mod lan_discovery;
 pub mod power;
 pub mod protocol;
+pub mod remote_fs;
 
 use thiserror::Error;
 

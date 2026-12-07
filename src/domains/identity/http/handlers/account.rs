@@ -115,6 +115,23 @@ pub fn routes(route: &mut Router) {
         route
             .delete("/account/api-tokens/{id}", super::api_tokens::destroy)
             .middleware(LimitBody::bytes(0));
+        route.get("/account/two-factor", super::totp::status);
+        route
+            .post("/account/two-factor/setup", super::totp::setup)
+            .middleware(Throttle::per_minute(5).bucket("totp-setup"))
+            .middleware(LimitBody::bytes(2048));
+        route
+            .post("/account/two-factor/confirm", super::totp::confirm)
+            .middleware(Throttle::per_minute(5).bucket("totp-confirm"))
+            .middleware(LimitBody::bytes(1024));
+        route
+            .post("/account/two-factor/verify", super::totp::verify)
+            .middleware(Throttle::per_minute(10).bucket("totp-verify"))
+            .middleware(LimitBody::bytes(1024));
+        route
+            .delete("/account/two-factor", super::totp::disable)
+            .middleware(Throttle::per_minute(5).bucket("totp-disable"))
+            .middleware(LimitBody::bytes(2048));
         route
             .post("/account/connections", super::connections::store)
             .middleware(Throttle::per_minute(3).bucket("connection-create"))
