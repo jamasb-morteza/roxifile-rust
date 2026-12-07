@@ -1,0 +1,26 @@
+[Unit]
+Description=RoxiFile Storage Mesh Unprivileged Agent (Zero-Server-Bandwidth P2P / LAN)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=roxifile-mesh
+Group=roxifile-mesh
+ExecStart=/usr/local/bin/roxifile-mesh-agent serve --config /etc/roxifile-mesh/agent.json --root 1=/srv/roxifile-shared --listen 0.0.0.0:41820 --power desktop
+Restart=on-failure
+RestartSec=5s
+
+# Hardened sandbox & tight resource bounds
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadOnlyPaths=/
+ReadWritePaths=/srv/roxifile-shared /etc/roxifile-mesh
+MemoryMax=128M
+CPUQuota=50%
+LimitNOFILE=4096
+
+[Install]
+WantedBy=multi-user.target

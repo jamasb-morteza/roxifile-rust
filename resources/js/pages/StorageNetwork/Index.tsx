@@ -6,18 +6,20 @@ import {
     KeyRound,
     Laptop,
     Plus,
+    Radio,
     RefreshCw,
     ShieldAlert,
     Trash2,
     XCircle,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useAccountText } from '@/components/account/AccountFields';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { errorLabel, mutate } from '@/lib/catalog-ui';
+import { errorLabel, json, mutate } from '@/lib/catalog-ui';
+import { type MeshSignalEnvelope, MeshWebRtcSession, type WebRtcConnectionState } from '@/lib/mesh-webrtc';
 import { storageSize } from '@/lib/storage-usage';
 import { useLocale } from '@/lib/ui-preferences';
 
@@ -153,6 +155,8 @@ export default function StorageNetworkIndex({ network }: { network: StorageNetwo
     );
     const [dstPath, setDstPath] = useState('');
     const [transportMode, setTransportMode] = useState('lan_direct');
+    const [webrtcStates, setWebrtcStates] = useState<Record<string, WebRtcConnectionState>>({});
+    const webrtcSessions = useRef<Record<string, MeshWebRtcSession>>({});
 
     function platformLabel(kind: string): string {
         const labels: Record<string, [string, string]> = {
@@ -375,6 +379,35 @@ export default function StorageNetworkIndex({ network }: { network: StorageNetwo
             setActionError(errorLabel(error, locale));
         } finally {
             setBusyKey(null);
+        }
+    }
+
+    async function handleToggleWebRtc(deviceId: string) {
+        const current = webrtcStates[deviceId];
+        if (current === 'connected' || current === 'signaling') {
+            webrtcSessions.current[deviceId]?.close();
+            delete webrtcSessions.current[deviceId];
+            setWebrtcStates((prev) => ({ ...prev, [deviceId]: 'closed' }));
+            return;
+        }
+        setActionError(null);
+        const session = new MeshWebRtcSession();
+        webrtcSessions.current[deviceId] = session;
+        try {
+            await session.connectToDevice(deviceId, {
+                onStateChange: (state) => {
+                    setWebrtcStates((prev) => ({ ...prev, [deviceId]: state }));
+                },
+                sendSignal: async (req) => {
+                    await mutate('/storage-network/signals', 'POST', req);
+                },
+                pollSignals: async () => {
+                    const res = await json<{ data: MeshSignalEnvelope[] }>('/storage-network/signals');
+                    return res.data;
+                },
+            });
+        } catch (error) {
+            setActionError(errorLabel(error, locale));
         }
     }
 
@@ -606,6 +639,19 @@ export default function StorageNetworkIndex({ network }: { network: StorageNetwo
                                                 <Badge variant="outline">
                                                     {connectionLabel(device.connection_type)}
                                                 </Badge>
+                                                {webrtcStates[device.id] && webrtcStates[device.id] !== 'idle' && (
+                                                    <Badge
+                                                        variant={
+                                                            webrtcStates[device.id] === 'connected'
+                                                                ? 'secondary'
+                                                                : webrtcStates[device.id] === 'failed'
+                                                                  ? 'destructive'
+                                                                  : 'outline'
+                                                        }
+                                                    >
+                                                        WebRTC: {webrtcStates[device.id]}
+                                                    </Badge>
+                                                )}
                                             </div>
                                             {device.iroh_node_id && (
                                                 <p
@@ -627,6 +673,20 @@ export default function StorageNetworkIndex({ network }: { network: StorageNetwo
 
                                         {!device.revoked && (
                                             <div className="flex flex-wrap items-center gap-2">
+                                                {device.online && (
+                                                    <Button
+                                                        type="button"
+                                                        variant="outline"
+                                                        size="sm"
+                                                        onClick={() => handleToggleWebRtc(device.id)}
+                                                    >
+                                                        <Radio className="size-3.5" aria-hidden="true" />
+                                                        {webrtcStates[device.id] === 'connected' ||
+                                                        webrtcStates[device.id] === 'signaling'
+                                                            ? t('Close WebRTC', 'قطع WebRTC')
+                                                            : t('WebRTC P2P', 'اتصال مستقیم WebRTC')}
+                                                    </Button>
+                                                )}
                                                 <Button
                                                     type="button"
                                                     variant="outline"

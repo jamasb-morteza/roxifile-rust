@@ -1,3 +1,4 @@
+pub mod android_ffi;
 pub mod client;
 pub mod confined_fs;
 pub mod lan_discovery;

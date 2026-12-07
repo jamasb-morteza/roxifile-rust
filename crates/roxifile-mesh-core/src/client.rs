@@ -94,6 +94,24 @@ pub struct TransferProgressUpdate {
     pub error_message: Option<String>,
 }
 
+#[derive(Clone, Debug, Deserialize)]
+pub struct SignalMessage {
+    pub id: String,
+    pub from_device_id: Option<String>,
+    pub to_device_id: Option<String>,
+    pub transfer_id: Option<String>,
+    pub signal_kind: String,
+    pub payload: serde_json::Value,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct SendSignalRequest {
+    pub to_device_id: Option<i64>,
+    pub transfer_id: Option<i64>,
+    pub signal_kind: String,
+    pub payload: serde_json::Value,
+}
+
 #[derive(Clone)]
 pub struct MeshControlClient {
     base_url: String,
@@ -102,6 +120,7 @@ pub struct MeshControlClient {
 
 impl MeshControlClient {
     pub fn new(base_url: impl AsRef<str>) -> MeshResult<Self> {
+        let _ = rustls::crypto::ring::default_provider().install_default();
         let base_url = base_url.as_ref().trim_end_matches('/').to_owned();
         let is_loopback = Url::parse(&base_url)
             .ok()
@@ -186,6 +205,53 @@ impl MeshControlClient {
             });
         }
         Ok(())
+    }
+
+    pub async fn manifest(&self, bearer: &str) -> MeshResult<DeviceSummary> {
+        #[derive(Deserialize)]
+        struct Wrap {
+            device: DeviceSummary,
+        }
+        let resp = self
+            .http
+            .get(format!("{}/api/v1/mesh/manifest", self.base_url))
+            .bearer_auth(bearer)
+            .send()
+            .await?;
+        let wrap: Wrap = decode_json(resp).await?;
+        Ok(wrap.device)
+    }
+
+    pub async fn send_signal(&self, bearer: &str, req: &SendSignalRequest) -> MeshResult<SignalMessage> {
+        #[derive(Deserialize)]
+        struct Wrap {
+            data: SignalMessage,
+        }
+        let resp = self
+            .http
+            .post(format!("{}/api/v1/mesh/signals", self.base_url))
+            .bearer_auth(bearer)
+            .header("content-type", "application/json")
+            .body(serde_json::to_vec(req)?)
+            .send()
+            .await?;
+        let wrap: Wrap = decode_json(resp).await?;
+        Ok(wrap.data)
+    }
+
+    pub async fn poll_signals(&self, bearer: &str) -> MeshResult<Vec<SignalMessage>> {
+        #[derive(Deserialize)]
+        struct Wrap {
+            data: Vec<SignalMessage>,
+        }
+        let resp = self
+            .http
+            .get(format!("{}/api/v1/mesh/signals", self.base_url))
+            .bearer_auth(bearer)
+            .send()
+            .await?;
+        let wrap: Wrap = decode_json(resp).await?;
+        Ok(wrap.data)
     }
 }
 

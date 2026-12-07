@@ -4121,6 +4121,7 @@ dependencies = [
  "base64 0.22.1",
  "reqwest",
  "ring",
+ "rustls",
  "serde",
  "serde_json",
  "sha2",
