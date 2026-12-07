@@ -1,3 +1,7 @@
+[workspace]
+members = [".", "crates/roxifile-mesh-core", "crates/roxifile-mesh-agent"]
+resolver = "3"
+
 [package]
 name = "roxifile-rust"
 version = "0.1.0"

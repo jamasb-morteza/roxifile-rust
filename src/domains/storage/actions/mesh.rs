@@ -1,9 +1,12 @@
 use crate::domains::identity;
 use crate::domains::storage::dto::mesh::{
-    AuthenticatedMeshDevice, CompletedMeshPairing, CreateSharedRootDto, CreatedMeshPairing, DeviceHeartbeatDto,
-    MeshDeviceSummary, MeshPairingTokenSummary, MeshSharedRootSummary, RotatedMeshDeviceToken, StorageNetworkOverview,
-    StorageProviderDescriptor, sha256_hex, validate_confined_relative_path, validate_connection_type, validate_label,
-    validate_platform, validate_root_kind,
+    AgentPendingTransfer, AuthenticatedMeshDevice, CompletedMeshPairing, CreateMeshSignalDto, CreateMeshTransferDto,
+    CreateSharedRootDto, CreatedMeshPairing, DeviceHeartbeatDto, MeshDeviceSummary, MeshPairingTokenSummary,
+    MeshSharedRootSummary, MeshSignalSummary, MeshTransferSummary, RotatedMeshDeviceToken, StorageNetworkOverview,
+    StorageProviderDescriptor, UpdateMeshTransferProgressDto, parse_lan_addrs_json, sha256_hex,
+    validate_confined_relative_path, validate_confined_transfer_path, validate_connection_type, validate_label,
+    validate_lan_addrs, validate_optional_sha256, validate_platform, validate_root_kind, validate_signal_kind,
+    validate_transfer_status, validate_transport_mode,
 };
 use crate::domains::storage::quota;
 use crate::models::User;
@@ -11,6 +14,8 @@ use laravel::db;
 
 const PAIRING_TTL_SECONDS: i64 = 600;
 const DEVICE_ONLINE_THRESHOLD_SECONDS: i64 = 120;
+const TRANSFER_TICKET_TTL_SECONDS: i64 = 1800;
+const SIGNAL_TTL_SECONDS: i64 = 180;
 
 fn random_prefixed_hex(prefix: &str, byte_len: usize) -> laravel::Result<String> {
     let mut bytes = vec![0u8; byte_len];
@@ -49,7 +54,7 @@ fn map_root(row: &laravel::db::AnyRow) -> laravel::Result<MeshSharedRootSummary>
 
 async fn load_device_summary(device_id: i64, user_id: i64) -> laravel::Result<MeshDeviceSummary> {
     let row = db::query!(
-        "SELECT id, name, platform, agent_version, iroh_node_id, relay_url, connection_type,
+        "SELECT id, name, platform, agent_version, iroh_node_id, relay_url, lan_addrs::text AS lan_addrs_json, connection_type,
                 revoked_at IS NOT NULL AS revoked,
                 floor(extract(epoch FROM last_seen_at))::bigint AS last_seen_unix,
                 (revoked_at IS NULL
@@ -75,6 +80,7 @@ async fn load_device_summary(device_id: i64, user_id: i64) -> laravel::Result<Me
     .await?;
 
     let roots = root_rows.iter().map(map_root).collect::<laravel::Result<Vec<_>>>()?;
+    let lan_addrs_json: String = row.try_get("lan_addrs_json")?;
     Ok(MeshDeviceSummary {
         id: row.try_get::<i64>("id")?.to_string(),
         name: row.try_get("name")?,
@@ -82,6 +88,7 @@ async fn load_device_summary(device_id: i64, user_id: i64) -> laravel::Result<Me
         agent_version: row.try_get("agent_version")?,
         iroh_node_id: row.try_get("iroh_node_id")?,
         relay_url: row.try_get("relay_url")?,
+        lan_addrs: parse_lan_addrs_json(&lan_addrs_json),
         connection_type: row.try_get("connection_type")?,
         online: row.try_get("online")?,
         revoked: row.try_get("revoked")?,
@@ -240,6 +247,8 @@ pub(crate) async fn record_heartbeat(
     let clean_version = clean_opt(dto.agent_version.as_deref(), 32);
     let clean_iroh = clean_opt(dto.iroh_node_id.as_deref(), 128);
     let clean_relay = clean_opt(dto.relay_url.as_deref(), 255);
+    let lan_addrs = validate_lan_addrs(&dto.lan_addrs)?;
+    let lan_addrs_json = serde_json::to_string(&lan_addrs)?;
 
     db::transaction(async |_| {
         let updated = db::query!(
@@ -248,6 +257,7 @@ pub(crate) async fn record_heartbeat(
                  agent_version = COALESCE({clean_version}, agent_version),
                  iroh_node_id = COALESCE({clean_iroh}, iroh_node_id),
                  relay_url = COALESCE({clean_relay}, relay_url),
+                 lan_addrs = {lan_addrs_json}::jsonb,
                  last_seen_at = clock_timestamp(),
                  updated_at = clock_timestamp()
              WHERE id = {device.device_id} AND user_id = {device.user_id} AND revoked_at IS NULL"
@@ -513,16 +523,487 @@ pub(crate) async fn list_storage_network(user: &User) -> laravel::Result<Storage
                 can_delete: root.allow_delete,
                 supports_range_read: root.allow_read,
                 supports_resumable_write: root.allow_write,
-                supports_direct_p2p: dev.iroh_node_id.is_some(),
+                supports_direct_p2p: dev.iroh_node_id.is_some() || !dev.lan_addrs.is_empty(),
                 total_bytes: root.total_bytes.clone(),
                 free_bytes: root.free_bytes.clone(),
             });
         }
     }
 
+    let transfers = list_mesh_transfers_for_owner(owner).await?;
+
     Ok(StorageNetworkOverview {
         providers,
         devices,
         active_pairings,
+        transfers,
     })
+}
+
+fn map_transfer_summary(row: &laravel::db::AnyRow) -> laravel::Result<MeshTransferSummary> {
+    Ok(MeshTransferSummary {
+        id: row.try_get::<i64>("id")?.to_string(),
+        source_device_id: row.try_get::<i64>("source_device_id")?.to_string(),
+        source_device_name: row.try_get("source_device_name")?,
+        source_root_id: row.try_get::<i64>("source_root_id")?.to_string(),
+        source_path: row.try_get("source_path")?,
+        dest_device_id: row.try_get::<i64>("dest_device_id")?.to_string(),
+        dest_device_name: row.try_get("dest_device_name")?,
+        dest_root_id: row.try_get::<i64>("dest_root_id")?.to_string(),
+        dest_path: row.try_get("dest_path")?,
+        size_bytes: row.try_get::<Option<i64>>("size_bytes")?.map(|v| v.to_string()),
+        transferred_bytes: row.try_get::<i64>("transferred_bytes")?.to_string(),
+        expected_sha256: row
+            .try_get::<Option<String>>("expected_sha256")?
+            .map(|s| s.trim().to_owned()),
+        verified_sha256: row
+            .try_get::<Option<String>>("verified_sha256")?
+            .map(|s| s.trim().to_owned()),
+        transport_mode: row.try_get("transport_mode")?,
+        status: row.try_get("status")?,
+        error_message: row.try_get("error_message")?,
+        expires_at_unix: row.try_get::<i64>("expires_at_unix")?.to_string(),
+        created_at_unix: row.try_get::<i64>("created_at_unix")?.to_string(),
+        completed_at_unix: row
+            .try_get::<Option<i64>>("completed_at_unix")?
+            .map(|ts| ts.to_string()),
+    })
+}
+
+async fn load_transfer_summary(transfer_id: i64, owner_id: i64) -> laravel::Result<MeshTransferSummary> {
+    let row = db::query!(
+        "SELECT t.id, t.source_device_id, sd.name AS source_device_name, t.source_root_id, t.source_path,
+                t.dest_device_id, dd.name AS dest_device_name, t.dest_root_id, t.dest_path,
+                t.size_bytes, t.transferred_bytes, t.expected_sha256, t.verified_sha256,
+                t.transport_mode, t.status, t.error_message,
+                floor(extract(epoch FROM t.expires_at))::bigint AS expires_at_unix,
+                floor(extract(epoch FROM t.created_at))::bigint AS created_at_unix,
+                floor(extract(epoch FROM t.completed_at))::bigint AS completed_at_unix
+         FROM mesh_transfers t
+         JOIN mesh_devices sd ON sd.id = t.source_device_id
+         JOIN mesh_devices dd ON dd.id = t.dest_device_id
+         WHERE t.id = {transfer_id} AND t.user_id = {owner_id}
+         LIMIT 1"
+    )
+    .select_one()
+    .await?
+    .ok_or_else(|| laravel::abort_with(404, "Mesh transfer not found."))?;
+    map_transfer_summary(&row)
+}
+
+async fn list_mesh_transfers_for_owner(owner_id: i64) -> laravel::Result<Vec<MeshTransferSummary>> {
+    let rows = db::query!(
+        "SELECT t.id, t.source_device_id, sd.name AS source_device_name, t.source_root_id, t.source_path,
+                t.dest_device_id, dd.name AS dest_device_name, t.dest_root_id, t.dest_path,
+                t.size_bytes, t.transferred_bytes, t.expected_sha256, t.verified_sha256,
+                t.transport_mode, t.status, t.error_message,
+                floor(extract(epoch FROM t.expires_at))::bigint AS expires_at_unix,
+                floor(extract(epoch FROM t.created_at))::bigint AS created_at_unix,
+                floor(extract(epoch FROM t.completed_at))::bigint AS completed_at_unix
+         FROM mesh_transfers t
+         JOIN mesh_devices sd ON sd.id = t.source_device_id
+         JOIN mesh_devices dd ON dd.id = t.dest_device_id
+         WHERE t.user_id = {owner_id}
+         ORDER BY t.created_at DESC, t.id DESC
+         LIMIT 30"
+    )
+    .select()
+    .await?;
+
+    rows.iter().map(map_transfer_summary).collect()
+}
+
+pub(crate) async fn list_mesh_transfers(user: &User) -> laravel::Result<Vec<MeshTransferSummary>> {
+    let owner = identity::owner(user)?;
+    list_mesh_transfers_for_owner(owner).await
+}
+
+pub(crate) async fn create_mesh_transfer(
+    user: &User,
+    dto: CreateMeshTransferDto,
+) -> laravel::Result<MeshTransferSummary> {
+    let owner = identity::owner(user)?;
+    if dto.source_device_id <= 0 || dto.source_root_id <= 0 || dto.dest_device_id <= 0 || dto.dest_root_id <= 0 {
+        return Err(laravel::abort_with(422, "Invalid device or root identifier."));
+    }
+    if dto.source_device_id == dto.dest_device_id && dto.source_root_id == dto.dest_root_id {
+        let s = validate_confined_transfer_path(&dto.source_path)?;
+        let d = validate_confined_transfer_path(&dto.dest_path)?;
+        if s == d {
+            return Err(laravel::abort_with(
+                422,
+                "Source and destination path cannot be identical on the same root.",
+            ));
+        }
+    }
+
+    let source_path = validate_confined_transfer_path(&dto.source_path)?;
+    let dest_path = validate_confined_transfer_path(&dto.dest_path)?;
+    let size_bytes = match dto.size_bytes {
+        Some(v) if v < 0 => return Err(laravel::abort_with(422, "Invalid transfer size.")),
+        other => other,
+    };
+    let expected_sha256 = validate_optional_sha256(dto.expected_sha256.as_deref())?;
+    let transport_mode = match dto.transport_mode.as_deref() {
+        Some(mode) => validate_transport_mode(mode)?,
+        None => "lan_direct".to_owned(),
+    };
+
+    let src_row = db::query!(
+        "SELECT r.allow_read
+         FROM mesh_shared_roots r
+         JOIN mesh_devices d ON d.id = r.device_id
+         WHERE r.id = {dto.source_root_id}
+           AND r.device_id = {dto.source_device_id}
+           AND r.user_id = {owner}
+           AND d.user_id = {owner}
+           AND d.revoked_at IS NULL
+         LIMIT 1"
+    )
+    .select_one()
+    .await?
+    .ok_or_else(|| laravel::abort_with(404, "Source device or shared root unavailable."))?;
+
+    if !src_row.try_get::<bool>("allow_read")? {
+        return Err(laravel::abort_with(
+            403,
+            "Source shared root does not grant read access.",
+        ));
+    }
+
+    let dst_row = db::query!(
+        "SELECT r.allow_write
+         FROM mesh_shared_roots r
+         JOIN mesh_devices d ON d.id = r.device_id
+         WHERE r.id = {dto.dest_root_id}
+           AND r.device_id = {dto.dest_device_id}
+           AND r.user_id = {owner}
+           AND d.user_id = {owner}
+           AND d.revoked_at IS NULL
+         LIMIT 1"
+    )
+    .select_one()
+    .await?
+    .ok_or_else(|| laravel::abort_with(404, "Destination device or shared root unavailable."))?;
+
+    if !dst_row.try_get::<bool>("allow_write")? {
+        return Err(laravel::abort_with(
+            403,
+            "Destination shared root does not grant write access.",
+        ));
+    }
+
+    let ticket_secret = random_prefixed_hex("rxt_", 24)?;
+    let ticket_hash = sha256_hex(&ticket_secret);
+
+    let transfer_id = db::query!(
+        "INSERT INTO mesh_transfers
+         (user_id, source_device_id, source_root_id, source_path, dest_device_id, dest_root_id, dest_path,
+          size_bytes, expected_sha256, ticket_secret, ticket_hash, transport_mode, status, expires_at)
+         VALUES ({owner}, {dto.source_device_id}, {dto.source_root_id}, {source_path},
+                 {dto.dest_device_id}, {dto.dest_root_id}, {dest_path},
+                 {size_bytes}, {expected_sha256}, {ticket_secret}, {ticket_hash}, {transport_mode},
+                 'pending', clock_timestamp() + make_interval(secs => {TRANSFER_TICKET_TTL_SECONDS}::double precision))
+         RETURNING id"
+    )
+    .scalar::<i64>()
+    .await?
+    .ok_or_else(|| laravel::abort_with(500, "Failed to create mesh transfer."))?;
+
+    load_transfer_summary(transfer_id, owner).await
+}
+
+pub(crate) async fn cancel_mesh_transfer(user: &User, transfer_id: i64) -> laravel::Result<MeshTransferSummary> {
+    let owner = identity::owner(user)?;
+    if transfer_id <= 0 {
+        return Err(laravel::abort_with(422, "Invalid transfer identifier."));
+    }
+    let updated = db::query!(
+        "UPDATE mesh_transfers
+         SET status = 'cancelled',
+             ticket_secret = NULL,
+             completed_at = clock_timestamp(),
+             updated_at = clock_timestamp()
+         WHERE id = {transfer_id}
+           AND user_id = {owner}
+           AND status IN ('pending', 'in_progress')"
+    )
+    .update()
+    .await?;
+
+    if updated == 0 {
+        return Err(laravel::abort_with(404, "Active mesh transfer not found."));
+    }
+    load_transfer_summary(transfer_id, owner).await
+}
+
+pub(crate) async fn list_agent_pending_transfers(
+    device: AuthenticatedMeshDevice,
+) -> laravel::Result<Vec<AgentPendingTransfer>> {
+    let dev_id = device.device_id;
+    let owner_id = device.user_id;
+    let rows = db::query!(
+        "SELECT t.id, t.source_device_id, t.source_root_id, t.source_path,
+                t.dest_device_id, t.dest_root_id, t.dest_path,
+                t.size_bytes, t.transferred_bytes, t.expected_sha256,
+                t.transport_mode, t.status, t.ticket_secret,
+                floor(extract(epoch FROM t.expires_at))::bigint AS expires_at_unix,
+                sd.lan_addrs::text AS source_lan_addrs, sd.iroh_node_id AS source_iroh_node_id,
+                dd.lan_addrs::text AS dest_lan_addrs, dd.iroh_node_id AS dest_iroh_node_id
+         FROM mesh_transfers t
+         JOIN mesh_devices sd ON sd.id = t.source_device_id
+         JOIN mesh_devices dd ON dd.id = t.dest_device_id
+         WHERE t.user_id = {owner_id}
+           AND t.status IN ('pending', 'in_progress')
+           AND t.expires_at > clock_timestamp()
+           AND t.ticket_secret IS NOT NULL
+           AND sd.revoked_at IS NULL
+           AND dd.revoked_at IS NULL
+           AND (t.source_device_id = {dev_id} OR t.dest_device_id = {dev_id})
+         ORDER BY t.created_at ASC, t.id ASC
+         LIMIT 20"
+    )
+    .select()
+    .await?;
+
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        let src_dev: i64 = row.try_get("source_device_id")?;
+        let dst_dev: i64 = row.try_get("dest_device_id")?;
+        let is_source = src_dev == dev_id;
+        let peer_device_id = if is_source { dst_dev } else { src_dev };
+        let peer_lan_json: String = if is_source {
+            row.try_get("dest_lan_addrs")?
+        } else {
+            row.try_get("source_lan_addrs")?
+        };
+        let peer_iroh: Option<String> = if is_source {
+            row.try_get("dest_iroh_node_id")?
+        } else {
+            row.try_get("source_iroh_node_id")?
+        };
+        let ticket: Option<String> = row.try_get("ticket_secret")?;
+        let Some(transfer_ticket) = ticket else {
+            continue;
+        };
+
+        out.push(AgentPendingTransfer {
+            id: row.try_get::<i64>("id")?.to_string(),
+            role: if is_source { "source" } else { "dest" }.to_owned(),
+            source_device_id: src_dev.to_string(),
+            source_root_id: row.try_get::<i64>("source_root_id")?.to_string(),
+            source_path: row.try_get("source_path")?,
+            dest_device_id: dst_dev.to_string(),
+            dest_root_id: row.try_get::<i64>("dest_root_id")?.to_string(),
+            dest_path: row.try_get("dest_path")?,
+            peer_device_id: peer_device_id.to_string(),
+            peer_lan_addrs: parse_lan_addrs_json(&peer_lan_json),
+            peer_iroh_node_id: peer_iroh,
+            size_bytes: row.try_get::<Option<i64>>("size_bytes")?.map(|v| v.to_string()),
+            transferred_bytes: row.try_get::<i64>("transferred_bytes")?.to_string(),
+            expected_sha256: row
+                .try_get::<Option<String>>("expected_sha256")?
+                .map(|s| s.trim().to_owned()),
+            transport_mode: row.try_get("transport_mode")?,
+            status: row.try_get("status")?,
+            transfer_ticket,
+            expires_at_unix: row.try_get::<i64>("expires_at_unix")?.to_string(),
+        });
+    }
+    Ok(out)
+}
+
+pub(crate) async fn update_agent_transfer_progress(
+    device: AuthenticatedMeshDevice,
+    transfer_id: i64,
+    dto: UpdateMeshTransferProgressDto,
+) -> laravel::Result<MeshTransferSummary> {
+    if transfer_id <= 0 {
+        return Err(laravel::abort_with(422, "Invalid transfer identifier."));
+    }
+    let next_status = validate_transfer_status(&dto.status)?;
+    if dto.transferred_bytes < 0 {
+        return Err(laravel::abort_with(422, "Transferred byte count cannot be negative."));
+    }
+    let size_bytes = match dto.size_bytes {
+        Some(v) if v < 0 => return Err(laravel::abort_with(422, "Invalid file size.")),
+        other => other,
+    };
+    let next_mode = match dto.transport_mode.as_deref() {
+        Some(m) => Some(validate_transport_mode(m)?),
+        None => None,
+    };
+    let verified_sha256 = validate_optional_sha256(dto.verified_sha256.as_deref())?;
+    let error_message = clean_opt(dto.error_message.as_deref(), 500);
+    let is_terminal = matches!(next_status.as_str(), "completed" | "failed" | "cancelled");
+
+    let dev_id = device.device_id;
+    let owner_id = device.user_id;
+
+    let updated = if is_terminal {
+        db::query!(
+            "UPDATE mesh_transfers
+             SET status = {next_status},
+                 transport_mode = COALESCE({next_mode}, transport_mode),
+                 transferred_bytes = GREATEST(transferred_bytes, {dto.transferred_bytes}),
+                 size_bytes = COALESCE({size_bytes}, size_bytes),
+                 verified_sha256 = COALESCE({verified_sha256}, verified_sha256),
+                 error_message = COALESCE({error_message}, error_message),
+                 ticket_secret = NULL,
+                 completed_at = COALESCE(completed_at, clock_timestamp()),
+                 updated_at = clock_timestamp()
+             WHERE id = {transfer_id}
+               AND user_id = {owner_id}
+               AND status IN ('pending', 'in_progress')
+               AND (source_device_id = {dev_id} OR dest_device_id = {dev_id})"
+        )
+        .update()
+        .await?
+    } else {
+        db::query!(
+            "UPDATE mesh_transfers
+             SET status = {next_status},
+                 transport_mode = COALESCE({next_mode}, transport_mode),
+                 transferred_bytes = GREATEST(transferred_bytes, {dto.transferred_bytes}),
+                 size_bytes = COALESCE({size_bytes}, size_bytes),
+                 verified_sha256 = COALESCE({verified_sha256}, verified_sha256),
+                 error_message = COALESCE({error_message}, error_message),
+                 updated_at = clock_timestamp()
+             WHERE id = {transfer_id}
+               AND user_id = {owner_id}
+               AND status IN ('pending', 'in_progress')
+               AND (source_device_id = {dev_id} OR dest_device_id = {dev_id})"
+        )
+        .update()
+        .await?
+    };
+
+    if updated == 0 {
+        return Err(laravel::abort_with(
+            404,
+            "Active mesh transfer unavailable for this device.",
+        ));
+    }
+
+    load_transfer_summary(transfer_id, owner_id).await
+}
+
+fn map_signal_summary(row: &laravel::db::AnyRow) -> laravel::Result<MeshSignalSummary> {
+    let payload_text: String = row.try_get("payload_text")?;
+    let payload = serde_json::from_str(&payload_text).unwrap_or(serde_json::Value::Null);
+    Ok(MeshSignalSummary {
+        id: row.try_get::<i64>("id")?.to_string(),
+        from_device_id: row.try_get::<Option<i64>>("from_device_id")?.map(|v| v.to_string()),
+        to_device_id: row.try_get::<Option<i64>>("to_device_id")?.map(|v| v.to_string()),
+        transfer_id: row.try_get::<Option<i64>>("transfer_id")?.map(|v| v.to_string()),
+        signal_kind: row.try_get("signal_kind")?,
+        payload,
+        expires_at_unix: row.try_get::<i64>("expires_at_unix")?.to_string(),
+        created_at_unix: row.try_get::<i64>("created_at_unix")?.to_string(),
+    })
+}
+
+async fn insert_mesh_signal_internal(
+    owner_id: i64,
+    from_device_id: Option<i64>,
+    dto: CreateMeshSignalDto,
+) -> laravel::Result<MeshSignalSummary> {
+    let signal_kind = validate_signal_kind(&dto.signal_kind)?;
+    if let Some(target_id) = dto.to_device_id {
+        if target_id <= 0 {
+            return Err(laravel::abort_with(422, "Invalid target device identifier."));
+        }
+        let target_ok = db::query!(
+            "SELECT EXISTS(SELECT 1 FROM mesh_devices WHERE id = {target_id} AND user_id = {owner_id} AND revoked_at IS NULL)"
+        )
+        .scalar::<bool>()
+        .await?
+            == Some(true);
+        if !target_ok {
+            return Err(laravel::abort_with(404, "Target mesh device unavailable."));
+        }
+    }
+    if let Some(tid) = dto.transfer_id {
+        if tid <= 0 {
+            return Err(laravel::abort_with(422, "Invalid transfer identifier."));
+        }
+        let transfer_ok =
+            db::query!("SELECT EXISTS(SELECT 1 FROM mesh_transfers WHERE id = {tid} AND user_id = {owner_id})")
+                .scalar::<bool>()
+                .await?
+                == Some(true);
+        if !transfer_ok {
+            return Err(laravel::abort_with(404, "Mesh transfer not found."));
+        }
+    }
+
+    let payload_json = serde_json::to_string(&dto.payload)?;
+    if payload_json.len() > 16384 {
+        return Err(laravel::abort_with(422, "Signal payload exceeds 16 KiB limit."));
+    }
+
+    let row = db::query!(
+        "INSERT INTO mesh_signals
+         (user_id, from_device_id, to_device_id, transfer_id, signal_kind, payload, expires_at)
+         VALUES ({owner_id}, {from_device_id}, {dto.to_device_id}, {dto.transfer_id}, {signal_kind},
+                 {payload_json}::jsonb, clock_timestamp() + make_interval(secs => {SIGNAL_TTL_SECONDS}::double precision))
+         RETURNING id, from_device_id, to_device_id, transfer_id, signal_kind, payload::text AS payload_text,
+                   floor(extract(epoch FROM expires_at))::bigint AS expires_at_unix,
+                   floor(extract(epoch FROM created_at))::bigint AS created_at_unix"
+    )
+    .insert_returning()
+    .await?
+    .ok_or_else(|| laravel::abort_with(500, "Failed to persist mesh signal."))?;
+
+    map_signal_summary(&row)
+}
+
+pub(crate) async fn create_web_signal(user: &User, dto: CreateMeshSignalDto) -> laravel::Result<MeshSignalSummary> {
+    let owner = identity::owner(user)?;
+    insert_mesh_signal_internal(owner, None, dto).await
+}
+
+pub(crate) async fn create_agent_signal(
+    device: AuthenticatedMeshDevice,
+    dto: CreateMeshSignalDto,
+) -> laravel::Result<MeshSignalSummary> {
+    insert_mesh_signal_internal(device.user_id, Some(device.device_id), dto).await
+}
+
+async fn poll_signals_for(owner_id: i64, target_device_id: Option<i64>) -> laravel::Result<Vec<MeshSignalSummary>> {
+    db::transaction(async |_| {
+        let rows = db::query!(
+            "SELECT id, from_device_id, to_device_id, transfer_id, signal_kind, payload::text AS payload_text,
+                    floor(extract(epoch FROM expires_at))::bigint AS expires_at_unix,
+                    floor(extract(epoch FROM created_at))::bigint AS created_at_unix
+             FROM mesh_signals
+             WHERE user_id = {owner_id}
+               AND to_device_id IS NOT DISTINCT FROM {target_device_id}
+               AND consumed_at IS NULL
+               AND expires_at > clock_timestamp()
+             ORDER BY id ASC
+             LIMIT 32
+             FOR UPDATE"
+        )
+        .select()
+        .await?;
+
+        for row in &rows {
+            let sid: i64 = row.try_get("id")?;
+            db::query!("UPDATE mesh_signals SET consumed_at = clock_timestamp() WHERE id = {sid}")
+                .update()
+                .await?;
+        }
+        rows.iter().map(map_signal_summary).collect()
+    })
+    .await
+}
+
+pub(crate) async fn poll_web_signals(user: &User) -> laravel::Result<Vec<MeshSignalSummary>> {
+    let owner = identity::owner(user)?;
+    poll_signals_for(owner, None).await
+}
+
+pub(crate) async fn poll_agent_signals(device: AuthenticatedMeshDevice) -> laravel::Result<Vec<MeshSignalSummary>> {
+    poll_signals_for(device.user_id, Some(device.device_id)).await
 }

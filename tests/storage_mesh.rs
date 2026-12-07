@@ -98,14 +98,15 @@ async fn storage_mesh_pairing_roots_iroh_heartbeat_rotation_and_revocation_work(
     created_root.assert_created();
     let root_id: i64 = created_root.json()["data"]["id"].as_str().unwrap().parse().unwrap();
 
-    // Agent sends heartbeat reporting direct Iroh connection and root capacity.
+    // Agent sends heartbeat reporting direct Iroh connection, LAN endpoints, and root capacity.
     let hb = app
         .post("/api/v1/mesh/heartbeat")
         .header("authorization", format!("Bearer {auth_token}"))
         .json(json!({
-            "connection_type": "direct",
+            "connection_type": "lan",
             "agent_version": "0.1.1",
             "iroh_node_id": "iroh_node_demo_abc123",
+            "lan_addrs": ["192.168.1.42:41820"],
             "roots": [{
                 "root_id": root_id,
                 "total_bytes": 2000000000_i64,
@@ -116,11 +117,22 @@ async fn storage_mesh_pairing_roots_iroh_heartbeat_rotation_and_revocation_work(
         .await;
     hb.assert_ok();
     assert_eq!(hb.json()["device"]["online"].as_bool(), Some(true));
-    assert_eq!(hb.json()["device"]["connection_type"].as_str(), Some("direct"));
+    assert_eq!(hb.json()["device"]["connection_type"].as_str(), Some("lan"));
+    assert_eq!(hb.json()["device"]["lan_addrs"][0].as_str(), Some("192.168.1.42:41820"));
     assert_eq!(
         hb.json()["device"]["roots"][0]["free_bytes"].as_str(),
         Some("1250000000")
     );
+
+    // Invalid LAN socket address is rejected -> 422.
+    app.post("/api/v1/mesh/heartbeat")
+        .header("authorization", format!("Bearer {auth_token}"))
+        .json(json!({
+            "connection_type": "lan",
+            "lan_addrs": ["not-a-socket-addr"]
+        }))
+        .await
+        .assert_status(422);
 
     // Owner enables write permission on the shared root.
     let grant_res = app
@@ -188,6 +200,255 @@ async fn storage_mesh_pairing_roots_iroh_heartbeat_rotation_and_revocation_work(
         .header("authorization", format!("Bearer {new_token}"))
         .await
         .assert_status(401);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn storage_mesh_direct_transfers_and_webrtc_signaling_work(app: Application) -> laravel::Result<()> {
+    let owner = User::factory().create().await?;
+    let stranger = User::factory().create().await?;
+
+    // Pair two devices belonging to `owner`: Laptop (source) and Android Phone (dest).
+    let laptop_code = app
+        .post("/storage-network/pairings")
+        .acting_as(&owner)
+        .json(json!({ "label": "Work Laptop", "platform": "linux" }))
+        .await
+        .json()["pairing_code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let laptop_pair = app
+        .post("/api/v1/mesh/pair")
+        .json(json!({ "pairing_code": laptop_code, "device_name": "ThinkPad Linux" }))
+        .await;
+    laptop_pair.assert_created();
+    let laptop_id: i64 = laptop_pair.json()["device"]["id"].as_str().unwrap().parse().unwrap();
+    let laptop_token = laptop_pair.json()["auth_token"].as_str().unwrap().to_owned();
+
+    let phone_code = app
+        .post("/storage-network/pairings")
+        .acting_as(&owner)
+        .json(json!({ "label": "Pixel Phone", "platform": "android" }))
+        .await
+        .json()["pairing_code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let phone_pair = app
+        .post("/api/v1/mesh/pair")
+        .json(json!({ "pairing_code": phone_code, "device_name": "Pixel 9" }))
+        .await;
+    phone_pair.assert_created();
+    let phone_id: i64 = phone_pair.json()["device"]["id"].as_str().unwrap().parse().unwrap();
+    let phone_token = phone_pair.json()["auth_token"].as_str().unwrap().to_owned();
+
+    // Both devices advertise local LAN endpoints (0 server bandwidth data plane).
+    app.post("/api/v1/mesh/heartbeat")
+        .header("authorization", format!("Bearer {laptop_token}"))
+        .json(json!({ "connection_type": "lan", "lan_addrs": ["192.168.10.10:41820"] }))
+        .await
+        .assert_ok();
+    app.post("/api/v1/mesh/heartbeat")
+        .header("authorization", format!("Bearer {phone_token}"))
+        .json(json!({ "connection_type": "lan", "lan_addrs": ["192.168.10.25:41821"] }))
+        .await
+        .assert_ok();
+
+    let laptop_root: i64 = app
+        .post(format!("/storage-network/devices/{laptop_id}/roots"))
+        .acting_as(&owner)
+        .json(json!({
+            "label": "Laptop Projects",
+            "root_kind": "directory",
+            "relative_label_path": "projects",
+            "allow_read": true,
+            "allow_write": false,
+            "allow_delete": false,
+        }))
+        .await
+        .json()["data"]["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    // Destination initially lacks write permission -> transfer must be denied (403).
+    let phone_ro_root: i64 = app
+        .post(format!("/storage-network/devices/{phone_id}/roots"))
+        .acting_as(&owner)
+        .json(json!({
+            "label": "Phone Inbox",
+            "root_kind": "mobile_storage",
+            "relative_label_path": "Download/RoxiFile",
+            "allow_read": true,
+            "allow_write": false,
+            "allow_delete": false,
+        }))
+        .await
+        .json()["data"]["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    app.post("/storage-network/transfers")
+        .acting_as(&owner)
+        .json(json!({
+            "source_device_id": laptop_id,
+            "source_root_id": laptop_root,
+            "source_path": "clips/demo.mp4",
+            "dest_device_id": phone_id,
+            "dest_root_id": phone_ro_root,
+            "dest_path": "incoming/demo.mp4",
+        }))
+        .await
+        .assert_status(403);
+
+    // Enable write grant on Phone Inbox and create transfer.
+    app.patch(format!("/storage-network/devices/{phone_id}/roots/{phone_ro_root}"))
+        .acting_as(&owner)
+        .json(json!({ "allow_read": true, "allow_write": true, "allow_delete": false }))
+        .await
+        .assert_ok();
+
+    // Traversal in transfer path is rejected -> 422.
+    app.post("/storage-network/transfers")
+        .acting_as(&owner)
+        .json(json!({
+            "source_device_id": laptop_id,
+            "source_root_id": laptop_root,
+            "source_path": "../secret.key",
+            "dest_device_id": phone_id,
+            "dest_root_id": phone_ro_root,
+            "dest_path": "incoming/secret.key",
+        }))
+        .await
+        .assert_status(422);
+
+    let created = app
+        .post("/storage-network/transfers")
+        .acting_as(&owner)
+        .json(json!({
+            "source_device_id": laptop_id,
+            "source_root_id": laptop_root,
+            "source_path": "clips/demo.mp4",
+            "dest_device_id": phone_id,
+            "dest_root_id": phone_ro_root,
+            "dest_path": "incoming/demo.mp4",
+            "size_bytes": 1048576_i64,
+            "transport_mode": "lan_direct"
+        }))
+        .await;
+    created.assert_created();
+    let transfer_id = created.json()["data"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(created.json()["data"]["status"].as_str(), Some("pending"));
+
+    // Cross-account stranger cannot list or cancel owner's transfer.
+    app.post(format!("/storage-network/transfers/{transfer_id}/cancel"))
+        .acting_as(&stranger)
+        .await
+        .assert_not_found();
+
+    // Both Laptop (source) and Phone (dest) see the transfer + peer LAN IP + shared ticket.
+    let laptop_pending = app
+        .get("/api/v1/mesh/transfers/pending")
+        .header("authorization", format!("Bearer {laptop_token}"))
+        .await;
+    laptop_pending.assert_ok();
+    assert_eq!(laptop_pending.json()["data"][0]["role"].as_str(), Some("source"));
+    assert_eq!(
+        laptop_pending.json()["data"][0]["peer_lan_addrs"][0].as_str(),
+        Some("192.168.10.25:41821")
+    );
+    let laptop_ticket = laptop_pending.json()["data"][0]["transfer_ticket"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let phone_pending = app
+        .get("/api/v1/mesh/transfers/pending")
+        .header("authorization", format!("Bearer {phone_token}"))
+        .await;
+    phone_pending.assert_ok();
+    assert_eq!(phone_pending.json()["data"][0]["role"].as_str(), Some("dest"));
+    assert_eq!(
+        phone_pending.json()["data"][0]["transfer_ticket"].as_str(),
+        Some(laptop_ticket.as_str())
+    );
+
+    // WebRTC/Iroh Control Plane signaling: Browser -> Phone, consumed once, then Phone -> Browser.
+    let offer = app
+        .post("/storage-network/signals")
+        .acting_as(&owner)
+        .json(json!({
+            "to_device_id": phone_id,
+            "transfer_id": transfer_id.parse::<i64>().unwrap(),
+            "signal_kind": "webrtc_offer",
+            "payload": { "sdp": "v=0...", "type": "offer" }
+        }))
+        .await;
+    offer.assert_created();
+
+    let phone_inbox = app
+        .get("/api/v1/mesh/signals")
+        .header("authorization", format!("Bearer {phone_token}"))
+        .await;
+    phone_inbox.assert_ok();
+    assert_eq!(phone_inbox.json()["data"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        phone_inbox.json()["data"][0]["signal_kind"].as_str(),
+        Some("webrtc_offer")
+    );
+    // One-time delivery: polling again yields empty inbox.
+    let phone_inbox_second = app
+        .get("/api/v1/mesh/signals")
+        .header("authorization", format!("Bearer {phone_token}"))
+        .await;
+    phone_inbox_second.assert_ok();
+    assert_eq!(phone_inbox_second.json()["data"].as_array().unwrap().len(), 0);
+
+    app.post("/api/v1/mesh/signals")
+        .header("authorization", format!("Bearer {phone_token}"))
+        .json(json!({
+            "transfer_id": transfer_id.parse::<i64>().unwrap(),
+            "signal_kind": "webrtc_answer",
+            "payload": { "sdp": "v=0...", "type": "answer" }
+        }))
+        .await
+        .assert_created();
+
+    let web_inbox = app.get("/storage-network/signals").acting_as(&owner).await;
+    web_inbox.assert_ok();
+    assert_eq!(
+        web_inbox.json()["data"][0]["signal_kind"].as_str(),
+        Some("webrtc_answer")
+    );
+
+    // Agent reports verified LAN completion -> clears pending list and records SHA-256.
+    let fake_sha = "a".repeat(64);
+    let done = app
+        .post(format!("/api/v1/mesh/transfers/{transfer_id}/progress"))
+        .header("authorization", format!("Bearer {laptop_token}"))
+        .json(json!({
+            "status": "completed",
+            "transport_mode": "lan_direct",
+            "transferred_bytes": 1048576_i64,
+            "size_bytes": 1048576_i64,
+            "verified_sha256": fake_sha,
+        }))
+        .await;
+    done.assert_ok();
+    assert_eq!(done.json()["data"]["status"].as_str(), Some("completed"));
+    assert_eq!(done.json()["data"]["verified_sha256"].as_str(), Some(fake_sha.as_str()));
+
+    let after_done = app
+        .get("/api/v1/mesh/transfers/pending")
+        .header("authorization", format!("Bearer {phone_token}"))
+        .await;
+    after_done.assert_ok();
+    assert_eq!(after_done.json()["data"].as_array().unwrap().len(), 0);
 
     Ok(())
 }

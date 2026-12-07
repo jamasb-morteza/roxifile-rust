@@ -53,6 +53,32 @@ pub fn routes(route: &mut Router) {
             crate::domains::storage::http::handlers::mesh::delete_root,
         )
         .middleware(LimitBody::bytes(0));
+    route.get(
+        "/storage-network/transfers",
+        crate::domains::storage::http::handlers::mesh::list_transfers,
+    );
+    route
+        .post(
+            "/storage-network/transfers",
+            crate::domains::storage::http::handlers::mesh::create_transfer,
+        )
+        .middleware(LimitBody::bytes(4096));
+    route
+        .post(
+            "/storage-network/transfers/{id}/cancel",
+            crate::domains::storage::http::handlers::mesh::cancel_transfer,
+        )
+        .middleware(LimitBody::bytes(0));
+    route.get(
+        "/storage-network/signals",
+        crate::domains::storage::http::handlers::mesh::poll_web_signals,
+    );
+    route
+        .post(
+            "/storage-network/signals",
+            crate::domains::storage::http::handlers::mesh::send_web_signal,
+        )
+        .middleware(LimitBody::bytes(18432));
     route.get("/search", crate::domains::discovery::http::handlers::search::page);
     route.get(
         "/search/results",

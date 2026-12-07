@@ -1,5 +1,16 @@
 import { Head, router } from '@inertiajs/react';
-import { Copy, HardDrive, KeyRound, Laptop, Plus, RefreshCw, ShieldAlert, Trash2 } from 'lucide-react';
+import {
+    ArrowRightLeft,
+    Copy,
+    HardDrive,
+    KeyRound,
+    Laptop,
+    Plus,
+    RefreshCw,
+    ShieldAlert,
+    Trash2,
+    XCircle,
+} from 'lucide-react';
 import { useState } from 'react';
 import { useAccountText } from '@/components/account/AccountFields';
 import { Badge } from '@/components/ui/badge';
@@ -49,6 +60,7 @@ export type MeshDeviceSummary = {
     agent_version: string | null;
     iroh_node_id: string | null;
     relay_url: string | null;
+    lan_addrs: string[];
     connection_type: string;
     online: boolean;
     revoked: boolean;
@@ -63,10 +75,33 @@ export type MeshPairingTokenSummary = {
     expires_at_unix: string;
 };
 
+export type MeshTransferSummary = {
+    id: string;
+    source_device_id: string;
+    source_device_name: string;
+    source_root_id: string;
+    source_path: string;
+    dest_device_id: string;
+    dest_device_name: string;
+    dest_root_id: string;
+    dest_path: string;
+    size_bytes: string | null;
+    transferred_bytes: string;
+    expected_sha256: string | null;
+    verified_sha256: string | null;
+    transport_mode: string;
+    status: string;
+    error_message: string | null;
+    expires_at_unix: string;
+    created_at_unix: string;
+    completed_at_unix: string | null;
+};
+
 export type StorageNetworkOverview = {
     providers: StorageProviderDescriptor[];
     devices: MeshDeviceSummary[];
     active_pairings: MeshPairingTokenSummary[];
+    transfers: MeshTransferSummary[];
 };
 
 function formatBytesText(raw: string | null): string {
@@ -100,6 +135,24 @@ export default function StorageNetworkIndex({ network }: { network: StorageNetwo
     const [rootWrite, setRootWrite] = useState(true);
     const [rootDelete, setRootDelete] = useState(false);
     const [busyKey, setBusyKey] = useState<string | null>(null);
+
+    const activeDevices = network.devices.filter((d) => !d.revoked);
+    const readableRoots = activeDevices.flatMap((d) =>
+        d.roots.filter((r) => r.allow_read).map((r) => ({ device: d, root: r })),
+    );
+    const writableRoots = activeDevices.flatMap((d) =>
+        d.roots.filter((r) => r.allow_write).map((r) => ({ device: d, root: r })),
+    );
+
+    const [srcSelection, setSrcSelection] = useState(() =>
+        readableRoots[0] ? `${readableRoots[0].device.id}:${readableRoots[0].root.id}` : '',
+    );
+    const [srcPath, setSrcPath] = useState('');
+    const [dstSelection, setDstSelection] = useState(() =>
+        writableRoots[0] ? `${writableRoots[0].device.id}:${writableRoots[0].root.id}` : '',
+    );
+    const [dstPath, setDstPath] = useState('');
+    const [transportMode, setTransportMode] = useState('lan_direct');
 
     function platformLabel(kind: string): string {
         const labels: Record<string, [string, string]> = {
@@ -136,6 +189,27 @@ export default function StorageNetworkIndex({ network }: { network: StorageNetwo
             directory: ['Shared folder', 'پوشه اشتراکی'],
         };
         return labels[kind] ? t(...labels[kind]) : kind;
+    }
+
+    function transportModeLabel(mode: string): string {
+        const labels: Record<string, [string, string]> = {
+            lan_direct: ['LAN Direct (E2EE)', 'شبکه محلی مستقیم (E2EE)'],
+            iroh_p2p: ['Iroh QUIC P2P', 'مستقیم Iroh P2P'],
+            webrtc: ['WebRTC DataChannel', 'WebRTC DataChannel'],
+            relay: ['Relay Fallback', 'رله اضطراری'],
+        };
+        return labels[mode] ? t(...labels[mode]) : mode;
+    }
+
+    function transferStatusLabel(status: string): string {
+        const labels: Record<string, [string, string]> = {
+            pending: ['Pending peer', 'در انتظار دستگاه'],
+            in_progress: ['Transferring', 'در حال انتقال'],
+            completed: ['Verified & completed', 'تایید و تکمیل شد'],
+            failed: ['Failed', 'ناموفق'],
+            cancelled: ['Cancelled', 'لغو شد'],
+        };
+        return labels[status] ? t(...labels[status]) : status;
     }
 
     async function copyText(text: string) {
@@ -245,6 +319,57 @@ export default function StorageNetworkIndex({ network }: { network: StorageNetwo
         setBusyKey(`root-del-${root.id}`);
         try {
             await mutate(`/storage-network/devices/${root.device_id}/roots/${root.id}`, 'DELETE', {});
+            router.reload({ only: ['network'] });
+        } catch (error) {
+            setActionError(errorLabel(error, locale));
+        } finally {
+            setBusyKey(null);
+        }
+    }
+
+    const effectiveSrc = readableRoots.some((x) => `${x.device.id}:${x.root.id}` === srcSelection)
+        ? srcSelection
+        : readableRoots[0]
+          ? `${readableRoots[0].device.id}:${readableRoots[0].root.id}`
+          : '';
+    const effectiveDst = writableRoots.some((x) => `${x.device.id}:${x.root.id}` === dstSelection)
+        ? dstSelection
+        : writableRoots[0]
+          ? `${writableRoots[0].device.id}:${writableRoots[0].root.id}`
+          : '';
+
+    async function handleCreateTransfer(event: React.FormEvent) {
+        event.preventDefault();
+        if (!effectiveSrc || !effectiveDst) return;
+        const [sourceDeviceId, sourceRootId] = effectiveSrc.split(':').map(Number);
+        const [destDeviceId, destRootId] = effectiveDst.split(':').map(Number);
+        setActionError(null);
+        setBusyKey('transfer-create');
+        try {
+            await mutate('/storage-network/transfers', 'POST', {
+                source_device_id: sourceDeviceId,
+                source_root_id: sourceRootId,
+                source_path: srcPath,
+                dest_device_id: destDeviceId,
+                dest_root_id: destRootId,
+                dest_path: dstPath,
+                transport_mode: transportMode,
+            });
+            setSrcPath('');
+            setDstPath('');
+            router.reload({ only: ['network'] });
+        } catch (error) {
+            setActionError(errorLabel(error, locale));
+        } finally {
+            setBusyKey(null);
+        }
+    }
+
+    async function handleCancelTransfer(transferId: string) {
+        setActionError(null);
+        setBusyKey(`transfer-cancel-${transferId}`);
+        try {
+            await mutate(`/storage-network/transfers/${transferId}/cancel`, 'POST', {});
             router.reload({ only: ['network'] });
         } catch (error) {
             setActionError(errorLabel(error, locale));
@@ -490,6 +615,14 @@ export default function StorageNetworkIndex({ network }: { network: StorageNetwo
                                                     Iroh Node: {device.iroh_node_id}
                                                 </p>
                                             )}
+                                            {device.lan_addrs.length > 0 && (
+                                                <p
+                                                    dir="ltr"
+                                                    className="break-all font-mono text-xs text-muted-foreground"
+                                                >
+                                                    LAN: {device.lan_addrs.join(' · ')}
+                                                </p>
+                                            )}
                                         </div>
 
                                         {!device.revoked && (
@@ -724,6 +857,176 @@ export default function StorageNetworkIndex({ network }: { network: StorageNetwo
                                 </article>
                             ))}
                         </div>
+                    )}
+                </section>
+
+                <section
+                    aria-label={t('Direct P2P & LAN transfers', 'انتقال مستقیم P2P و شبکه محلی')}
+                    className="space-y-3 rounded-lg border border-border/75 bg-card p-4"
+                >
+                    <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                            <ArrowRightLeft className="size-4 text-muted-foreground" aria-hidden="true" />
+                            <h2 className="text-sm font-semibold">
+                                {t(
+                                    'Direct P2P / LAN transfer (0 server bandwidth)',
+                                    'انتقال مستقیم بین دستگاه‌ها (بدون مصرف پهنای باند سرور)',
+                                )}
+                            </h2>
+                        </div>
+                        <p className="text-xs text-muted-foreground">
+                            {t(
+                                'The server issues a signed one-time transfer ticket and signaling hint only; encrypted file bytes flow directly over LAN or Iroh QUIC P2P.',
+                                'سرور فقط بلیت امضاشده و اطلاعات هماهنگی را ارسال می‌کند؛ بایت‌های رمزنگاری‌شده فایل مستقیماً در شبکه محلی یا P2P بین دستگاه‌ها منتقل می‌شوند.',
+                            )}
+                        </p>
+                    </div>
+
+                    {readableRoots.length > 0 && writableRoots.length > 0 ? (
+                        <form onSubmit={handleCreateTransfer} className="grid gap-3 md:grid-cols-2">
+                            <div className="space-y-2 rounded-md border border-border/60 p-3">
+                                <Label htmlFor="mesh-xfer-src-root" className="text-xs">
+                                    {t('Source device & root', 'مبدا (دستگاه و مسیر خواندنی)')}
+                                </Label>
+                                <select
+                                    id="mesh-xfer-src-root"
+                                    value={effectiveSrc}
+                                    onChange={(e) => setSrcSelection(e.target.value)}
+                                    className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs"
+                                >
+                                    {readableRoots.map(({ device, root }) => (
+                                        <option key={`${device.id}:${root.id}`} value={`${device.id}:${root.id}`}>
+                                            {device.name} · {root.label} (/{root.relative_label_path})
+                                        </option>
+                                    ))}
+                                </select>
+                                <Input
+                                    aria-label={t('Source relative file path', 'مسیر فایل در مبدا')}
+                                    dir="ltr"
+                                    value={srcPath}
+                                    onChange={(e) => setSrcPath(e.target.value)}
+                                    placeholder="photos/vacation.jpg"
+                                    required
+                                    maxLength={512}
+                                />
+                            </div>
+
+                            <div className="space-y-2 rounded-md border border-border/60 p-3">
+                                <Label htmlFor="mesh-xfer-dst-root" className="text-xs">
+                                    {t('Destination device & root', 'مقصد (دستگاه و مسیر نوشتنی)')}
+                                </Label>
+                                <select
+                                    id="mesh-xfer-dst-root"
+                                    value={effectiveDst}
+                                    onChange={(e) => setDstSelection(e.target.value)}
+                                    className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs"
+                                >
+                                    {writableRoots.map(({ device, root }) => (
+                                        <option key={`${device.id}:${root.id}`} value={`${device.id}:${root.id}`}>
+                                            {device.name} · {root.label} (/{root.relative_label_path})
+                                        </option>
+                                    ))}
+                                </select>
+                                <Input
+                                    aria-label={t('Destination relative file path', 'مسیر مقصد')}
+                                    dir="ltr"
+                                    value={dstPath}
+                                    onChange={(e) => setDstPath(e.target.value)}
+                                    placeholder="backup/vacation.jpg"
+                                    required
+                                    maxLength={512}
+                                />
+                            </div>
+
+                            <div className="flex flex-wrap items-end justify-between gap-3 md:col-span-2">
+                                <div className="space-y-1">
+                                    <Label htmlFor="mesh-xfer-mode" className="text-xs">
+                                        {t('Preferred transport', 'مسیر انتقال ترجیحی')}
+                                    </Label>
+                                    <select
+                                        id="mesh-xfer-mode"
+                                        value={transportMode}
+                                        onChange={(e) => setTransportMode(e.target.value)}
+                                        className="flex h-9 rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs"
+                                    >
+                                        <option value="lan_direct">{transportModeLabel('lan_direct')}</option>
+                                        <option value="iroh_p2p">{transportModeLabel('iroh_p2p')}</option>
+                                        <option value="webrtc">{transportModeLabel('webrtc')}</option>
+                                        <option value="relay">{transportModeLabel('relay')}</option>
+                                    </select>
+                                </div>
+                                <Button type="submit" disabled={busyKey === 'transfer-create'}>
+                                    <ArrowRightLeft className="size-4" aria-hidden="true" />
+                                    {t('Start direct transfer', 'شروع انتقال مستقیم')}
+                                </Button>
+                            </div>
+                        </form>
+                    ) : (
+                        <p className="text-xs text-muted-foreground">
+                            {t(
+                                'Pair devices with at least one readable source root and one writable destination root to trigger direct transfers.',
+                                'برای شروع انتقال مستقیم، حداقل یک مسیر خواندنی در مبدا و یک مسیر نوشتنی در مقصد لازم است.',
+                            )}
+                        </p>
+                    )}
+
+                    {network.transfers.length > 0 && (
+                        <ul className="divide-y rounded-md border border-border/60">
+                            {network.transfers.map((xfer) => {
+                                const isActive = xfer.status === 'pending' || xfer.status === 'in_progress';
+                                return (
+                                    <li
+                                        key={xfer.id}
+                                        className="flex flex-wrap items-center justify-between gap-2 p-2.5 text-xs"
+                                    >
+                                        <div className="min-w-0 space-y-1">
+                                            <div className="flex flex-wrap items-center gap-1.5">
+                                                <span className="font-medium">
+                                                    {xfer.source_device_name} → {xfer.dest_device_name}
+                                                </span>
+                                                <Badge
+                                                    variant={
+                                                        xfer.status === 'completed'
+                                                            ? 'secondary'
+                                                            : xfer.status === 'failed'
+                                                              ? 'destructive'
+                                                              : 'outline'
+                                                    }
+                                                >
+                                                    {transferStatusLabel(xfer.status)}
+                                                </Badge>
+                                                <Badge variant="outline">
+                                                    {transportModeLabel(xfer.transport_mode)}
+                                                </Badge>
+                                            </div>
+                                            <p dir="ltr" className="break-all font-mono text-muted-foreground">
+                                                {xfer.source_path} → {xfer.dest_path} ·{' '}
+                                                {formatBytesText(xfer.transferred_bytes)}
+                                                {xfer.size_bytes ? ` / ${formatBytesText(xfer.size_bytes)}` : ''}
+                                                {xfer.verified_sha256
+                                                    ? ` · sha256:${xfer.verified_sha256.slice(0, 12)}`
+                                                    : ''}
+                                            </p>
+                                            {xfer.error_message && (
+                                                <p className="text-danger-text">{xfer.error_message}</p>
+                                            )}
+                                        </div>
+                                        {isActive && (
+                                            <Button
+                                                type="button"
+                                                variant="ghost"
+                                                size="sm"
+                                                disabled={busyKey === `transfer-cancel-${xfer.id}`}
+                                                onClick={() => handleCancelTransfer(xfer.id)}
+                                            >
+                                                <XCircle className="size-3.5" aria-hidden="true" />
+                                                {t('Cancel', 'لغو')}
+                                            </Button>
+                                        )}
+                                    </li>
+                                );
+                            })}
+                        </ul>
                     )}
                 </section>
             </div>

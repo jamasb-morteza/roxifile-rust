@@ -1,3 +1,5 @@
+use std::net::SocketAddr;
+
 use laravel::validation::Validate;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -12,6 +14,9 @@ pub const ALLOWED_ROOT_KINDS: [&str; 6] = [
     "directory",
 ];
 pub const ALLOWED_CONNECTION_TYPES: [&str; 5] = ["offline", "lan", "direct", "relay", "https_wss"];
+pub const ALLOWED_TRANSPORT_MODES: [&str; 4] = ["lan_direct", "iroh_p2p", "webrtc", "relay"];
+pub const ALLOWED_TRANSFER_STATUSES: [&str; 5] = ["pending", "in_progress", "completed", "failed", "cancelled"];
+pub const ALLOWED_SIGNAL_KINDS: [&str; 5] = ["webrtc_offer", "webrtc_answer", "webrtc_ice", "iroh_addr", "lan_hint"];
 
 #[derive(Clone, Debug, Serialize)]
 pub struct StorageProviderDescriptor {
@@ -69,6 +74,7 @@ pub struct MeshDeviceSummary {
     pub agent_version: Option<String>,
     pub iroh_node_id: Option<String>,
     pub relay_url: Option<String>,
+    pub lan_addrs: Vec<String>,
     pub connection_type: String,
     pub online: bool,
     pub revoked: bool,
@@ -89,10 +95,68 @@ pub struct RotatedMeshDeviceToken {
 }
 
 #[derive(Clone, Debug, Serialize)]
+pub struct MeshTransferSummary {
+    pub id: String,
+    pub source_device_id: String,
+    pub source_device_name: String,
+    pub source_root_id: String,
+    pub source_path: String,
+    pub dest_device_id: String,
+    pub dest_device_name: String,
+    pub dest_root_id: String,
+    pub dest_path: String,
+    pub size_bytes: Option<String>,
+    pub transferred_bytes: String,
+    pub expected_sha256: Option<String>,
+    pub verified_sha256: Option<String>,
+    pub transport_mode: String,
+    pub status: String,
+    pub error_message: Option<String>,
+    pub expires_at_unix: String,
+    pub created_at_unix: String,
+    pub completed_at_unix: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct AgentPendingTransfer {
+    pub id: String,
+    pub role: String,
+    pub source_device_id: String,
+    pub source_root_id: String,
+    pub source_path: String,
+    pub dest_device_id: String,
+    pub dest_root_id: String,
+    pub dest_path: String,
+    pub peer_device_id: String,
+    pub peer_lan_addrs: Vec<String>,
+    pub peer_iroh_node_id: Option<String>,
+    pub size_bytes: Option<String>,
+    pub transferred_bytes: String,
+    pub expected_sha256: Option<String>,
+    pub transport_mode: String,
+    pub status: String,
+    pub transfer_ticket: String,
+    pub expires_at_unix: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct MeshSignalSummary {
+    pub id: String,
+    pub from_device_id: Option<String>,
+    pub to_device_id: Option<String>,
+    pub transfer_id: Option<String>,
+    pub signal_kind: String,
+    pub payload: serde_json::Value,
+    pub expires_at_unix: String,
+    pub created_at_unix: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
 pub struct StorageNetworkOverview {
     pub providers: Vec<StorageProviderDescriptor>,
     pub devices: Vec<MeshDeviceSummary>,
     pub active_pairings: Vec<MeshPairingTokenSummary>,
+    pub transfers: Vec<MeshTransferSummary>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -123,6 +187,7 @@ pub struct DeviceHeartbeatDto {
     pub agent_version: Option<String>,
     pub iroh_node_id: Option<String>,
     pub relay_url: Option<String>,
+    pub lan_addrs: Vec<String>,
     pub roots: Vec<MeshRootCapacityReport>,
 }
 
@@ -134,6 +199,34 @@ pub struct CreateSharedRootDto {
     pub allow_read: bool,
     pub allow_write: bool,
     pub allow_delete: bool,
+}
+
+pub struct CreateMeshTransferDto {
+    pub source_device_id: i64,
+    pub source_root_id: i64,
+    pub source_path: String,
+    pub dest_device_id: i64,
+    pub dest_root_id: i64,
+    pub dest_path: String,
+    pub size_bytes: Option<i64>,
+    pub expected_sha256: Option<String>,
+    pub transport_mode: Option<String>,
+}
+
+pub struct UpdateMeshTransferProgressDto {
+    pub status: String,
+    pub transport_mode: Option<String>,
+    pub transferred_bytes: i64,
+    pub size_bytes: Option<i64>,
+    pub verified_sha256: Option<String>,
+    pub error_message: Option<String>,
+}
+
+pub struct CreateMeshSignalDto {
+    pub to_device_id: Option<i64>,
+    pub transfer_id: Option<i64>,
+    pub signal_kind: String,
+    pub payload: serde_json::Value,
 }
 
 pub fn sha256_hex(input: &str) -> String {
@@ -178,24 +271,15 @@ pub fn validate_connection_type(raw: &str) -> laravel::Result<String> {
     Ok(normalized)
 }
 
-/// Validates a strictly confined shared-root path: rejects empty strings, control/NUL characters,
-/// leading slashes, backslashes, Windows drive prefixes (e.g. `C:`), and `.` or `..` segments.
-pub fn validate_confined_relative_path(raw: &str) -> laravel::Result<String> {
+fn validate_confined_path_with_limit(raw: &str, max_chars: usize, subject: &str) -> laravel::Result<String> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.chars().count() > 255 || trimmed.chars().any(char::is_control) {
-        return Err(laravel::abort_with(422, "Invalid confined shared path."));
+    if trimmed.is_empty() || trimmed.chars().count() > max_chars || trimmed.chars().any(char::is_control) {
+        return Err(laravel::abort_with(422, format!("Invalid confined {subject}.")));
     }
     if trimmed.starts_with('/') || trimmed.contains('\\') || trimmed.contains(':') {
         return Err(laravel::abort_with(
             422,
-            "Shared root path must be relative without absolute prefixes or backslashes.",
-        ));
-    }
-    let bytes = trimmed.as_bytes();
-    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
-        return Err(laravel::abort_with(
-            422,
-            "Windows drive prefixes are not permitted in confined paths.",
+            format!("Confined {subject} must be relative without absolute prefixes or backslashes."),
         ));
     }
     let normalized_segments: Vec<&str> = trimmed.split('/').filter(|s| !s.is_empty()).collect();
@@ -206,8 +290,82 @@ pub fn validate_confined_relative_path(raw: &str) -> laravel::Result<String> {
     {
         return Err(laravel::abort_with(
             422,
-            "Shared root path cannot traverse parent directories.",
+            format!("Confined {subject} cannot traverse parent directories."),
         ));
     }
     Ok(normalized_segments.join("/"))
+}
+
+/// Validates a strictly confined shared-root path: rejects empty strings, control/NUL characters,
+/// leading slashes, backslashes, Windows drive prefixes (e.g. `C:`), and `.` or `..` segments.
+pub fn validate_confined_relative_path(raw: &str) -> laravel::Result<String> {
+    validate_confined_path_with_limit(raw, 255, "shared root path")
+}
+
+pub fn validate_confined_transfer_path(raw: &str) -> laravel::Result<String> {
+    validate_confined_path_with_limit(raw, 512, "transfer path")
+}
+
+pub fn validate_lan_addrs(addrs: &[String]) -> laravel::Result<Vec<String>> {
+    let mut normalized = Vec::with_capacity(addrs.len().min(8));
+    for raw in addrs.iter().take(8) {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let parsed = trimmed
+            .parse::<SocketAddr>()
+            .map_err(|_| laravel::abort_with(422, "Invalid LAN socket address in heartbeat."))?;
+        if parsed.port() == 0 {
+            return Err(laravel::abort_with(422, "LAN socket port must be non-zero."));
+        }
+        let s = parsed.to_string();
+        if !normalized.contains(&s) {
+            normalized.push(s);
+        }
+    }
+    Ok(normalized)
+}
+
+pub fn parse_lan_addrs_json(raw: &str) -> Vec<String> {
+    serde_json::from_str::<Vec<String>>(raw)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|s| s.parse::<SocketAddr>().is_ok())
+        .collect()
+}
+
+pub fn validate_transport_mode(raw: &str) -> laravel::Result<String> {
+    let normalized = raw.trim().to_ascii_lowercase();
+    if !ALLOWED_TRANSPORT_MODES.contains(&normalized.as_str()) {
+        return Err(laravel::abort_with(422, "Unsupported mesh transport mode."));
+    }
+    Ok(normalized)
+}
+
+pub fn validate_transfer_status(raw: &str) -> laravel::Result<String> {
+    let normalized = raw.trim().to_ascii_lowercase();
+    if !ALLOWED_TRANSFER_STATUSES.contains(&normalized.as_str()) {
+        return Err(laravel::abort_with(422, "Unsupported mesh transfer status."));
+    }
+    Ok(normalized)
+}
+
+pub fn validate_signal_kind(raw: &str) -> laravel::Result<String> {
+    let normalized = raw.trim().to_ascii_lowercase();
+    if !ALLOWED_SIGNAL_KINDS.contains(&normalized.as_str()) {
+        return Err(laravel::abort_with(422, "Unsupported mesh signal kind."));
+    }
+    Ok(normalized)
+}
+
+pub fn validate_optional_sha256(raw: Option<&str>) -> laravel::Result<Option<String>> {
+    let Some(val) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let lower = val.to_ascii_lowercase();
+    if lower.len() != 64 || !lower.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(laravel::abort_with(422, "Invalid SHA-256 digest."));
+    }
+    Ok(Some(lower))
 }

@@ -1,5 +1,8 @@
 use super::super::super::actions::mesh as actions;
-use super::super::super::dto::mesh::{CreateSharedRootDto, DeviceHeartbeatDto, MeshRootCapacityReport};
+use super::super::super::dto::mesh::{
+    CreateMeshSignalDto, CreateMeshTransferDto, CreateSharedRootDto, DeviceHeartbeatDto, MeshRootCapacityReport,
+    UpdateMeshTransferProgressDto,
+};
 use crate::models::User;
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
@@ -59,7 +62,53 @@ pub struct AgentHeartbeatInput {
     #[validate(max_length(255))]
     relay_url: Option<String>,
     #[serde(default)]
+    lan_addrs: Vec<String>,
+    #[serde(default)]
     roots: Vec<MeshRootCapacityReport>,
+}
+
+#[laravel::input]
+#[validate(authenticated)]
+pub struct CreateMeshTransferInput {
+    source_device_id: i64,
+    source_root_id: i64,
+    #[validate(required, max_length(512))]
+    source_path: String,
+    dest_device_id: i64,
+    dest_root_id: i64,
+    #[validate(required, max_length(512))]
+    dest_path: String,
+    size_bytes: Option<i64>,
+    #[validate(max_length(64))]
+    expected_sha256: Option<String>,
+    #[validate(max_length(24))]
+    transport_mode: Option<String>,
+}
+
+#[laravel::input]
+#[validate(anyone)]
+pub struct UpdateMeshTransferProgressInput {
+    #[validate(required, max_length(24))]
+    status: String,
+    #[validate(max_length(24))]
+    transport_mode: Option<String>,
+    #[serde(default)]
+    transferred_bytes: i64,
+    size_bytes: Option<i64>,
+    #[validate(max_length(64))]
+    verified_sha256: Option<String>,
+    #[validate(max_length(500))]
+    error_message: Option<String>,
+}
+
+#[laravel::input]
+#[validate(anyone)]
+pub struct CreateMeshSignalInput {
+    to_device_id: Option<i64>,
+    transfer_id: Option<i64>,
+    #[validate(required, max_length(24))]
+    signal_kind: String,
+    payload: serde_json::Value,
 }
 
 #[laravel::input]
@@ -196,6 +245,7 @@ pub async fn agent_heartbeat(form: ValidRequest<AgentHeartbeatInput>) -> laravel
             agent_version: form.agent_version.clone(),
             iroh_node_id: form.iroh_node_id.clone(),
             relay_url: form.relay_url.clone(),
+            lan_addrs: form.lan_addrs.clone(),
             roots: form.roots.clone(),
         },
     )
@@ -207,4 +257,108 @@ pub async fn agent_manifest(request: Request) -> laravel::Result<Response> {
     let device = actions::authenticate_mesh_device(request.header("authorization")).await?;
     let manifest = actions::get_device_manifest(device).await?;
     json_response(serde_json::json!({ "device": manifest }), StatusCode::OK)
+}
+
+pub async fn list_transfers(user: Authenticated<User>) -> laravel::Result<Response> {
+    let transfers = actions::list_mesh_transfers(&user).await?;
+    json_response(serde_json::json!({ "data": transfers }), StatusCode::OK)
+}
+
+pub async fn create_transfer(
+    user: Authenticated<User>,
+    Valid(form): Valid<CreateMeshTransferInput>,
+) -> laravel::Result<Response> {
+    let created = actions::create_mesh_transfer(
+        &user,
+        CreateMeshTransferDto {
+            source_device_id: form.source_device_id,
+            source_root_id: form.source_root_id,
+            source_path: form.source_path,
+            dest_device_id: form.dest_device_id,
+            dest_root_id: form.dest_root_id,
+            dest_path: form.dest_path,
+            size_bytes: form.size_bytes,
+            expected_sha256: form.expected_sha256,
+            transport_mode: form.transport_mode,
+        },
+    )
+    .await?;
+    json_response(serde_json::json!({ "data": created }), StatusCode::CREATED)
+}
+
+pub async fn cancel_transfer(user: Authenticated<User>, Params(id): Params<String>) -> laravel::Result<Response> {
+    let transfer_id = parse_id(&id)?;
+    let cancelled = actions::cancel_mesh_transfer(&user, transfer_id).await?;
+    json_response(serde_json::json!({ "data": cancelled }), StatusCode::OK)
+}
+
+pub async fn agent_pending_transfers(request: Request) -> laravel::Result<Response> {
+    let device = actions::authenticate_mesh_device(request.header("authorization")).await?;
+    let transfers = actions::list_agent_pending_transfers(device).await?;
+    json_response(serde_json::json!({ "data": transfers }), StatusCode::OK)
+}
+
+pub async fn agent_transfer_progress(
+    Params(id): Params<String>,
+    form: ValidRequest<UpdateMeshTransferProgressInput>,
+) -> laravel::Result<Response> {
+    let device = actions::authenticate_mesh_device(form.request().header("authorization")).await?;
+    let transfer_id = parse_id(&id)?;
+    let updated = actions::update_agent_transfer_progress(
+        device,
+        transfer_id,
+        UpdateMeshTransferProgressDto {
+            status: form.status.clone(),
+            transport_mode: form.transport_mode.clone(),
+            transferred_bytes: form.transferred_bytes,
+            size_bytes: form.size_bytes,
+            verified_sha256: form.verified_sha256.clone(),
+            error_message: form.error_message.clone(),
+        },
+    )
+    .await?;
+    json_response(serde_json::json!({ "data": updated }), StatusCode::OK)
+}
+
+pub async fn send_web_signal(
+    user: Authenticated<User>,
+    Valid(form): Valid<CreateMeshSignalInput>,
+) -> laravel::Result<Response> {
+    let signal = actions::create_web_signal(
+        &user,
+        CreateMeshSignalDto {
+            to_device_id: form.to_device_id,
+            transfer_id: form.transfer_id,
+            signal_kind: form.signal_kind,
+            payload: form.payload,
+        },
+    )
+    .await?;
+    json_response(serde_json::json!({ "data": signal }), StatusCode::CREATED)
+}
+
+pub async fn poll_web_signals(user: Authenticated<User>) -> laravel::Result<Response> {
+    let signals = actions::poll_web_signals(&user).await?;
+    json_response(serde_json::json!({ "data": signals }), StatusCode::OK)
+}
+
+pub async fn agent_send_signal(form: ValidRequest<CreateMeshSignalInput>) -> laravel::Result<Response> {
+    let device = actions::authenticate_mesh_device(form.request().header("authorization")).await?;
+    let signal = actions::create_agent_signal(
+        device,
+        CreateMeshSignalDto {
+            to_device_id: form.to_device_id,
+            transfer_id: form.transfer_id,
+            signal_kind: form.signal_kind.clone(),
+            payload: form.payload.clone(),
+        },
+    )
+    .await?;
+    json_response(serde_json::json!({ "data": signal }), StatusCode::CREATED)
+}
+
+pub async fn agent_poll_signals(request: Request) -> laravel::Result<Response> {
+    let device = actions::authenticate_mesh_device(request.header("authorization")).await?;
+    let signals = actions::poll_agent_signals(device).await?;
+    json_response(serde_json::json!({ "data": signals }), StatusCode::OK)
 }

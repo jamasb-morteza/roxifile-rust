@@ -46,6 +46,14 @@ pub fn routes(route: &mut Router) {
                 .post("/v1/mesh/heartbeat", mesh_api::agent_heartbeat)
                 .middleware(LimitBody::bytes(16384));
             route.get("/v1/mesh/manifest", mesh_api::agent_manifest);
+            route.get("/v1/mesh/transfers/pending", mesh_api::agent_pending_transfers);
+            route
+                .post("/v1/mesh/transfers/{id}/progress", mesh_api::agent_transfer_progress)
+                .middleware(LimitBody::bytes(4096));
+            route.get("/v1/mesh/signals", mesh_api::agent_poll_signals);
+            route
+                .post("/v1/mesh/signals", mesh_api::agent_send_signal)
+                .middleware(LimitBody::bytes(18432));
         });
 
     route.fallback(async || laravel::abort(404));
