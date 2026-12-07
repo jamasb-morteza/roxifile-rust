@@ -136,6 +136,10 @@ pub fn routes(route: &mut Router) {
         .middleware(LimitBody::bytes(0));
     route.get("/sharing", crate::domains::sharing::http::handlers::pages::index);
     route.get(
+        "/sharing/workspaces",
+        crate::domains::sharing::http::handlers::pages::workspaces,
+    );
+    route.get(
         "/sharing/links",
         crate::domains::sharing::http::handlers::links::index_outgoing,
     );

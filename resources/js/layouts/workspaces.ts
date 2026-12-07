@@ -21,7 +21,8 @@ export const workspaces: readonly Workspace[] = [
             component.startsWith('Files/') ||
             component.startsWith('Search/') ||
             component.startsWith('Tags/') ||
-            component.startsWith('Sharing/'),
+            component.startsWith('Sharing/') ||
+            component.startsWith('Workspaces/'),
     },
 ];
 

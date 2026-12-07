@@ -43,7 +43,7 @@ Only implemented authenticated capabilities are registered in the production wor
 | Music | fixture-only /music | Phase 16 API, authorization, sync, durable playlist/history, restore, offline and release integration pending |
 | Gallery | fixture-only /gallery | Authorized index/thumbnail, capture metadata, durable album/media lifecycle and release integration pending |
 | Sharing | GET /sharing, /sharing/links*, /sharing/incoming, /sharing/requests* | Production Inertia Sharing page under Files workspace for outgoing links, incoming shares, save-to-library and file requests |
-| Workspaces | fixture-only /workspaces | Phase 15 production workspace Inertia frontend wiring pending |
+| Workspaces | GET /sharing/workspaces, /workspaces* | Production Inertia Workspaces page under Files workspace for collaborative spaces, members, invitations, delegated files, comments and activity |
 
 ## Task flows and acceptance
 

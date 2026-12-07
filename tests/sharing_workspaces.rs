@@ -329,3 +329,23 @@ async fn encrypted_workspace_requires_verified_device_identity(app: Application)
 
     Ok(())
 }
+
+#[laravel::test]
+async fn workspaces_page_requires_auth_and_renders_inertia(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+
+    app.get("/sharing/workspaces").await.assert_status(401);
+    app.get("/sharing/workspaces")
+        .header("accept", "text/html")
+        .await
+        .assert_redirect_to("/login");
+
+    app.get("/sharing/workspaces")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Workspaces/Index");
+
+    Ok(())
+}

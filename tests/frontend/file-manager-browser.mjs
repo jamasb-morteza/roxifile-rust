@@ -202,9 +202,11 @@ const page = (u) => ({
                     ? 'Tags/Index'
                     : u.pathname === '/sharing'
                       ? 'Sharing/Index'
-                      : u.pathname === '/account'
-                        ? 'Auth/AccountSettings'
-                        : 'Files/Index',
+                      : u.pathname === '/sharing/workspaces'
+                        ? 'Workspaces/Index'
+                        : u.pathname === '/account'
+                          ? 'Auth/AccountSettings'
+                          : 'Files/Index',
     props:
         u.pathname === '/'
             ? { laravelVersion: 'fixture' }
@@ -336,6 +338,38 @@ let fileRequests = [
 ];
 let nextShareId = 302;
 let nextRequestId = 502;
+let workspaceList = [
+    {
+        id: '801',
+        name: 'Team Vault',
+        description: 'Shared engineering docs',
+        encrypted: false,
+        role: 'owner',
+        unread_count: 1,
+    },
+];
+let workspaceDetail = {
+    id: '801',
+    name: 'Team Vault',
+    description: 'Shared engineering docs',
+    encrypted: false,
+    actor_id: '7',
+    role: 'owner',
+    unread_count: 1,
+    members: [{ user_id: '7', name: 'Fixture', email: 'fixture@example.test', role: 'owner' }],
+    invitations: [],
+    items: [{ file_id: '7', added_by_user_id: '7', display_name: 'Notes.txt' }],
+    comments: [{ id: '901', file_id: '7', author_user_id: '7', body: 'Initial review', created_at_unix: '1765110000' }],
+    activity: [
+        {
+            id: '951',
+            actor_user_id: '7',
+            action: 'workspace_created',
+            summary: 'Workspace created',
+            created_at_unix: '1765110000',
+        },
+    ],
+};
 const server = createServer(async (req, res) => {
     const u = new URL(req.url, 'http://127.0.0.1');
     try {
@@ -360,6 +394,7 @@ const server = createServer(async (req, res) => {
                     '/search',
                     '/tags/explorer',
                     '/sharing',
+                    '/sharing/workspaces',
                     '/account',
                     '/admin',
                     '/admin/users',
@@ -755,6 +790,54 @@ const server = createServer(async (req, res) => {
                     },
                 ],
             });
+            return;
+        }
+        if (req.method === 'GET' && u.pathname === '/workspaces') {
+            send(res, 200, { data: workspaceList });
+            return;
+        }
+        if (req.method === 'POST' && u.pathname === '/workspaces') {
+            assert.equal(req.headers['x-csrf-token'], 'fixture-token');
+            let raw = '';
+            for await (const chunk of req) raw += chunk;
+            const body = raw ? JSON.parse(raw) : {};
+            const created = {
+                id: '802',
+                name: String(body.name ?? 'New Workspace'),
+                description: String(body.description ?? ''),
+                encrypted: Boolean(body.encrypted),
+                role: 'owner',
+                unread_count: 0,
+            };
+            workspaceList = [created, ...workspaceList];
+            send(res, 201, created);
+            return;
+        }
+        if (req.method === 'GET' && /^\/workspaces\/\d+$/.test(u.pathname)) {
+            send(res, 200, workspaceDetail);
+            return;
+        }
+        if (req.method === 'POST' && /^\/workspaces\/\d+\/comments$/.test(u.pathname)) {
+            assert.equal(req.headers['x-csrf-token'], 'fixture-token');
+            let raw = '';
+            for await (const chunk of req) raw += chunk;
+            const body = raw ? JSON.parse(raw) : {};
+            const c = {
+                id: '902',
+                file_id: body.file_id ? String(body.file_id) : null,
+                author_user_id: '7',
+                body: String(body.body ?? ''),
+                created_at_unix: '1765110600',
+            };
+            workspaceDetail = { ...workspaceDetail, comments: [c, ...workspaceDetail.comments] };
+            send(res, 201, c);
+            return;
+        }
+        if (req.method === 'POST' && /^\/workspaces\/\d+\/read$/.test(u.pathname)) {
+            assert.equal(req.headers['x-csrf-token'], 'fixture-token');
+            workspaceDetail = { ...workspaceDetail, unread_count: 0 };
+            workspaceList = workspaceList.map((w) => ({ ...w, unread_count: 0 }));
+            send(res, 200, { last_read_activity_id: '951' });
             return;
         }
         if (req.method === 'GET' && u.pathname === '/files/offline-owner') {
@@ -2410,6 +2493,21 @@ try {
     assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true);
     assert.deepEqual(runtimeErrors, []);
     console.log('PASS: production sharing page (links, incoming, file requests) and 390px RTL containment.');
+    await cdp('Page.navigate', { url: base + '/sharing/workspaces' });
+    await wait('location.pathname === "/sharing/workspaces" && document.body.innerText.includes("Team Vault")');
+    await button('باز کردن');
+    await wait('document.body.innerText.includes("Notes.txt")');
+    await evaluate(
+        `Array.from(document.querySelectorAll('main nav button')).find(b => b.textContent.includes('دیدگاه‌ها')).click()`,
+    );
+    await wait('document.body.innerText.includes("Initial review")');
+    await evaluate(
+        `Array.from(document.querySelectorAll('main nav button')).find(b => b.textContent.includes('فعالیت‌ها')).click()`,
+    );
+    await wait('document.body.innerText.includes("Workspace created")');
+    assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true);
+    assert.deepEqual(runtimeErrors, []);
+    console.log('PASS: production workspaces page (files, comments, activity) and 390px RTL containment.');
     await runProductionUXAudit({ cdp, evaluate, wait, base, temp, sleep });
     await runMenuUXAudit({ cdp, evaluate, wait, base, temp, sleep });
     await evaluate(`document.querySelector('aside button[aria-haspopup="menu"]').click()`);

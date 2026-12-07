@@ -173,6 +173,7 @@ export async function runProductionUXAudit({ cdp, evaluate, wait, base, temp, sl
         ['/files', 'files', '!!document.querySelector("[data-shell-content] table")'],
         ['/search', 'search', '!!document.querySelector("main input[type=search]")'],
         ['/sharing', 'sharing', '!!document.querySelector("main section")'],
+        ['/sharing/workspaces', 'workspaces', '!!document.querySelector("main section")'],
         ['/account', 'account', '!!document.querySelector("main form")'],
         ['/admin', 'admin-dashboard', '!!document.querySelector("main table")'],
         ['/admin/users', 'admin', '!!document.querySelector("main section")'],

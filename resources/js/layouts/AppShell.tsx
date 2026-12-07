@@ -13,6 +13,7 @@ import {
     Tag,
     Trash2,
     UserRound,
+    Users,
     X,
     type LucideIcon,
 } from 'lucide-react';
@@ -108,6 +109,12 @@ export default function AppShell({
             label: t('Sharing', 'اشتراک‌گذاری'),
             icon: Share2,
             active: page.component === 'Sharing/Index',
+        },
+        {
+            href: '/sharing/workspaces',
+            label: t('Workspaces', 'فضاهای کاری'),
+            icon: Users,
+            active: page.component === 'Workspaces/Index',
         },
         {
             href: '/files?trash=1&trash_scope=all',
