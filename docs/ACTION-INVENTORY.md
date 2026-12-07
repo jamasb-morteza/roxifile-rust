@@ -36,6 +36,9 @@ Baseline source: `src/http/handlers/account.rs; recent_password.rs`.
 | `list_user_sessions` | Included in get_account_details; review independent reuse |
 | `list_user_telegram_connections` | Included in get_account_details; review independent reuse |
 | `get_password_confirmation_status` | Reviewed; middleware owns check, protected adapter returns 204 |
+| `set_user_suspension` | Implemented in `identity/actions/administrators.rs`; password-confirmed admin suspension/unsuspension with durable audit log & login block |
+| `list_audit_logs` | Implemented in `identity/actions/administrators.rs`; verified-admin bounded query over `account_security_audit_logs` |
+| `admin_dashboard_overview` | Implemented in `identity/actions/administrators.rs`; verified-admin aggregated operational & security telemetry without secret exposure |
 
 ## Files — catalog (quota: storage, offline owner: identity) — ROXI-REF-03
 

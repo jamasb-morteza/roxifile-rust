@@ -11,6 +11,16 @@ use laravel::model::create;
 
 pub(crate) async fn login(auth: Auth<User>, dto: LoginDto) -> laravel::Result<()> {
     auth.attempt(&dto.email, &dto.password).remember(dto.remember).await?;
+    if let Some(user) = auth.user().await? {
+        let uid = i64::try_from(user.id)?;
+        let suspended = db::query!("SELECT suspended_at IS NOT NULL FROM users WHERE id = {uid}")
+            .scalar::<bool>()
+            .await?;
+        if suspended == Some(true) {
+            auth.logout().await?;
+            return Err(laravel::abort_with(403, "Account is suspended."));
+        }
+    }
     Ok(())
 }
 

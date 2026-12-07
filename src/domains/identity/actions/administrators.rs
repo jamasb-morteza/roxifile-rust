@@ -1,6 +1,7 @@
 use crate::models::User;
 use laravel::{db, hash::Password, model::create, validation::Validate};
 use serde::Serialize;
+use std::time::Instant;
 
 #[derive(Validate)]
 struct AdministratorInput {
@@ -68,6 +69,14 @@ pub(in crate::domains::identity) async fn create_administrator(
         db::query!("INSERT INTO account_administrators(user_id) VALUES ({owner})")
             .insert()
             .await?;
+        record_audit_event(
+            Some(owner),
+            Some(owner),
+            "local_administrator_created",
+            "Local administrator account created via CLI bootstrap",
+            serde_json::json!({ "source": "cli" }),
+        )
+        .await?;
         Ok::<_, laravel::Error>(user.id)
     })
     .await?;
@@ -97,6 +106,14 @@ pub(in crate::domains::identity) async fn promote_administrator(email: String, v
             db::query!("UPDATE users SET email_verified_at=clock_timestamp(),updated_at=clock_timestamp() WHERE id={owner} AND email_verified_at IS NULL").update().await?;
         }
         db::query!("INSERT INTO account_administrators(user_id) VALUES ({owner}) ON CONFLICT(user_id) DO NOTHING").insert().await?;
+        record_audit_event(
+            Some(owner),
+            Some(owner),
+            "local_administrator_promoted",
+            "Existing account promoted to administrator via CLI bootstrap",
+            serde_json::json!({ "manual_verification": verify }),
+        )
+        .await?;
         Ok::<_,laravel::Error>(u64::try_from(owner)?)
     }).await?;
     tracing::info!(
@@ -121,6 +138,67 @@ pub(in crate::domains::identity) struct ManagedUser {
     verified: bool,
     administrator: bool,
     current: bool,
+    suspended: bool,
+}
+
+#[derive(Serialize)]
+pub(in crate::domains::identity) struct SecurityAuditEntry {
+    id: String,
+    actor_user_id: Option<String>,
+    target_user_id: Option<String>,
+    event_type: String,
+    summary: String,
+    created_at_unix: String,
+}
+
+#[derive(Serialize)]
+pub(in crate::domains::identity) struct AdminOverview {
+    database_ok: bool,
+    database_latency_ms: u64,
+    users_total: i64,
+    users_verified: i64,
+    users_administrators: i64,
+    users_suspended: i64,
+    sessions_total: i64,
+    sessions_authorized: i64,
+    sessions_pending: i64,
+    sessions_invalidated: i64,
+    upload_queued: i64,
+    upload_active: i64,
+    upload_retry_waiting: i64,
+    upload_failed: i64,
+    upload_completed: i64,
+    download_queued: i64,
+    download_ready: i64,
+    download_failed: i64,
+    storage_verified_objects: i64,
+    storage_total_bytes: i64,
+    storage_active_files: i64,
+    proxies_total: i64,
+    proxies_enabled: i64,
+    proxies_recent_probe_failures: i64,
+    jobs_pending: i64,
+    jobs_failed: i64,
+    workflows_active: i64,
+    workflows_failed: i64,
+    recent_security_events: Vec<SecurityAuditEntry>,
+}
+
+pub(in crate::domains::identity) async fn record_audit_event(
+    actor_user_id: Option<i64>,
+    target_user_id: Option<i64>,
+    event_type: &str,
+    summary: &str,
+    metadata: serde_json::Value,
+) -> laravel::Result<()> {
+    let meta_json = metadata.to_string();
+    db::query!(
+        "INSERT INTO account_security_audit_logs (actor_user_id, target_user_id, event_type, summary, metadata)
+         VALUES ({actor_user_id}, {target_user_id}, {event_type}, {summary}, CAST({meta_json} AS jsonb))"
+    )
+    .insert()
+    .await?;
+    Ok(())
 }
 
 pub(in crate::domains::identity) async fn list_users(
@@ -131,7 +209,7 @@ pub(in crate::domains::identity) async fn list_users(
         return Err(laravel::abort(403));
     }
     let owner = i64::try_from(actor.id)?;
-    let rows=db::query!("SELECT u.id,u.name,u.email,u.email_verified_at IS NOT NULL AS verified,EXISTS(SELECT 1 FROM account_administrators a WHERE a.user_id=u.id) AS administrator FROM users u WHERE u.id>{after} AND EXISTS(SELECT 1 FROM account_administrators a JOIN users x ON x.id=a.user_id WHERE x.id={owner} AND x.email_verified_at IS NOT NULL) ORDER BY u.id LIMIT 51").select().await?;
+    let rows=db::query!("SELECT u.id,u.name,u.email,u.email_verified_at IS NOT NULL AS verified,u.suspended_at IS NOT NULL AS suspended,EXISTS(SELECT 1 FROM account_administrators a WHERE a.user_id=u.id) AS administrator FROM users u WHERE u.id>{after} AND EXISTS(SELECT 1 FROM account_administrators a JOIN users x ON x.id=a.user_id WHERE x.id={owner} AND x.email_verified_at IS NOT NULL) ORDER BY u.id LIMIT 51").select().await?;
     let mut users = Vec::new();
     for row in rows {
         let id = row.try_get::<i64>("id")?;
@@ -142,6 +220,7 @@ pub(in crate::domains::identity) async fn list_users(
             verified: row.try_get("verified")?,
             administrator: row.try_get("administrator")?,
             current: id == owner,
+            suspended: row.try_get("suspended")?,
         });
     }
     let next = if users.len() > 50 {
@@ -179,6 +258,14 @@ pub(in crate::domains::identity) async fn update_user(
         let _:i64=row.try_get("id")?;
         if db::query!("SELECT EXISTS(SELECT 1 FROM account_administrators WHERE user_id={target})").scalar::<bool>().await? == Some(true) {return Err(laravel::abort(403));}
         db::query!("UPDATE users SET name={name},email_verified_at=CASE WHEN {verify} THEN COALESCE(email_verified_at,clock_timestamp()) ELSE email_verified_at END,updated_at=clock_timestamp() WHERE id={target}").update().await?;
+        record_audit_event(
+            Some(owner),
+            Some(target),
+            "administrator_user_updated",
+            "Administrator updated ordinary account details",
+            serde_json::json!({ "manual_verification": verify }),
+        )
+        .await?;
         Ok::<_,laravel::Error>(())
     }).await?;
     tracing::info!(
@@ -189,4 +276,194 @@ pub(in crate::domains::identity) async fn update_user(
         "Account security event"
     );
     Ok(())
+}
+
+pub(in crate::domains::identity) async fn set_user_suspension(
+    actor: &User,
+    target: i64,
+    suspend: bool,
+    reason: Option<String>,
+    password: &Password,
+) -> laravel::Result<bool> {
+    let owner = i64::try_from(actor.id)?;
+    let normalized_reason = match reason.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        None => None,
+        Some(text) => {
+            if text.chars().count() > 255 || text.chars().any(char::is_control) {
+                return Err(laravel::abort_with(422, "Invalid suspension reason."));
+            }
+            Some(text.to_owned())
+        }
+    };
+    if target <= 0
+        || owner == target
+        || !is_administrator(actor).await?
+        || !laravel::hash::check(password, &actor.password).await
+    {
+        return Err(laravel::abort(403));
+    }
+    db::transaction(async |_| {
+        let row = db::query!(
+            "SELECT u.password FROM users u JOIN account_administrators a ON a.user_id = u.id
+             WHERE u.id = {owner} AND u.email_verified_at IS NOT NULL FOR SHARE OF u, a"
+        )
+        .select_one()
+        .await?
+        .ok_or_else(|| laravel::abort(403))?;
+        if row.try_get::<String>("password")? != actor.password.as_str() {
+            return Err(laravel::abort(403));
+        }
+        let target_row = db::query!("SELECT id FROM users WHERE id = {target} FOR UPDATE")
+            .select_one()
+            .await?
+            .ok_or_else(|| laravel::abort(404))?;
+        let _: i64 = target_row.try_get("id")?;
+        if db::query!("SELECT EXISTS(SELECT 1 FROM account_administrators WHERE user_id = {target})")
+            .scalar::<bool>()
+            .await?
+            == Some(true)
+        {
+            return Err(laravel::abort(403));
+        }
+        let stored_reason = if suspend { normalized_reason.as_deref() } else { None };
+        db::query!(
+            "UPDATE users
+             SET suspended_at = CASE WHEN {suspend} THEN clock_timestamp() ELSE NULL END,
+                 suspended_reason = {stored_reason},
+                 updated_at = clock_timestamp()
+             WHERE id = {target}"
+        )
+        .update()
+        .await?;
+        let event_type = if suspend {
+            "administrator_user_suspended"
+        } else {
+            "administrator_user_unsuspended"
+        };
+        let summary = if suspend {
+            "Administrator suspended account access"
+        } else {
+            "Administrator lifted account suspension"
+        };
+        record_audit_event(
+            Some(owner),
+            Some(target),
+            event_type,
+            summary,
+            serde_json::json!({ "suspended": suspend }),
+        )
+        .await?;
+        Ok::<_, laravel::Error>(())
+    })
+    .await?;
+    Ok(suspend)
+}
+
+pub(in crate::domains::identity) async fn list_audit_logs(
+    actor: &User,
+    limit: i64,
+) -> laravel::Result<Vec<SecurityAuditEntry>> {
+    if !is_administrator(actor).await? {
+        return Err(laravel::abort(403));
+    }
+    let clamped = limit.clamp(1, 100);
+    let rows = db::query!(
+        "SELECT id, actor_user_id, target_user_id, event_type, summary,
+            extract(epoch from created_at)::bigint::text AS created_at_unix
+         FROM account_security_audit_logs
+         ORDER BY id DESC
+         LIMIT {clamped}"
+    )
+    .select()
+    .await?;
+
+    let mut out = Vec::with_capacity(rows.len());
+    for r in &rows {
+        out.push(SecurityAuditEntry {
+            id: r.try_get::<i64>("id")?.to_string(),
+            actor_user_id: r.try_get::<Option<i64>>("actor_user_id")?.map(|v| v.to_string()),
+            target_user_id: r.try_get::<Option<i64>>("target_user_id")?.map(|v| v.to_string()),
+            event_type: r.try_get("event_type")?,
+            summary: r.try_get("summary")?,
+            created_at_unix: r.try_get("created_at_unix")?,
+        });
+    }
+    Ok(out)
+}
+
+pub(in crate::domains::identity) async fn admin_dashboard_overview(actor: &User) -> laravel::Result<AdminOverview> {
+    if !is_administrator(actor).await? {
+        return Err(laravel::abort(403));
+    }
+
+    let db_start = Instant::now();
+    let database_ok = db::query!("SELECT 1").select_one().await?.is_some();
+    let database_latency_ms = u64::try_from(db_start.elapsed().as_millis()).unwrap_or(u64::MAX);
+
+    let row = db::query!(
+        "SELECT
+            (SELECT count(*)::bigint FROM users) AS users_total,
+            (SELECT count(*)::bigint FROM users WHERE email_verified_at IS NOT NULL) AS users_verified,
+            (SELECT count(*)::bigint FROM account_administrators) AS users_administrators,
+            (SELECT count(*)::bigint FROM users WHERE suspended_at IS NOT NULL) AS users_suspended,
+            (SELECT count(*)::bigint FROM telegram_sessions) AS sessions_total,
+            (SELECT count(*)::bigint FROM telegram_sessions WHERE state = 'authorized') AS sessions_authorized,
+            (SELECT count(*)::bigint FROM telegram_sessions WHERE state = 'pending') AS sessions_pending,
+            (SELECT count(*)::bigint FROM telegram_sessions WHERE state = 'invalidated' OR invalid_session_at IS NOT NULL) AS sessions_invalidated,
+            (SELECT count(*)::bigint FROM upload_transfers WHERE state = 'queued') AS upload_queued,
+            (SELECT count(*)::bigint FROM upload_transfers WHERE state IN ('transferring','paused','ready_to_publish','publishing','verifying','needs_review','cancellation_requested')) AS upload_active,
+            (SELECT count(*)::bigint FROM upload_transfers WHERE state = 'retry_waiting') AS upload_retry_waiting,
+            (SELECT count(*)::bigint FROM upload_transfers WHERE state IN ('failed','cancelled')) AS upload_failed,
+            (SELECT count(*)::bigint FROM upload_transfers WHERE state = 'completed') AS upload_completed,
+            (SELECT count(*)::bigint FROM download_cache WHERE state IN ('queued','retry_waiting')) AS download_queued,
+            (SELECT count(*)::bigint FROM download_cache WHERE state = 'ready') AS download_ready,
+            (SELECT count(*)::bigint FROM download_cache WHERE state = 'failed') AS download_failed,
+            (SELECT count(*)::bigint FROM storage_objects) AS storage_verified_objects,
+            (SELECT COALESCE(sum(size_bytes), 0)::bigint FROM storage_objects) AS storage_total_bytes,
+            (SELECT count(*)::bigint FROM files WHERE deleted_at IS NULL) AS storage_active_files,
+            (SELECT count(*)::bigint FROM telegram_proxies) AS proxies_total,
+            (SELECT count(*)::bigint FROM telegram_proxies WHERE enabled) AS proxies_enabled,
+            (SELECT count(*)::bigint FROM telegram_proxy_probes WHERE outcome IN ('failed','timeout','auth_rejected') AND finished_at >= clock_timestamp() - interval '24 hours') AS proxies_recent_probe_failures,
+            (SELECT count(*)::bigint FROM jobs) AS jobs_pending,
+            (SELECT count(*)::bigint FROM failed_jobs) AS jobs_failed,
+            (SELECT count(*)::bigint FROM workflow_runs WHERE status NOT IN ('completed','failed','cancelled')) AS workflows_active,
+            (SELECT count(*)::bigint FROM workflow_runs WHERE status = 'failed') AS workflows_failed"
+    )
+    .select_one()
+    .await?
+    .ok_or_else(|| laravel::abort_with(500, "Admin metrics unavailable."))?;
+
+    let recent_security_events = list_audit_logs(actor, 20).await?;
+
+    Ok(AdminOverview {
+        database_ok,
+        database_latency_ms,
+        users_total: row.try_get("users_total")?,
+        users_verified: row.try_get("users_verified")?,
+        users_administrators: row.try_get("users_administrators")?,
+        users_suspended: row.try_get("users_suspended")?,
+        sessions_total: row.try_get("sessions_total")?,
+        sessions_authorized: row.try_get("sessions_authorized")?,
+        sessions_pending: row.try_get("sessions_pending")?,
+        sessions_invalidated: row.try_get("sessions_invalidated")?,
+        upload_queued: row.try_get("upload_queued")?,
+        upload_active: row.try_get("upload_active")?,
+        upload_retry_waiting: row.try_get("upload_retry_waiting")?,
+        upload_failed: row.try_get("upload_failed")?,
+        upload_completed: row.try_get("upload_completed")?,
+        download_queued: row.try_get("download_queued")?,
+        download_ready: row.try_get("download_ready")?,
+        download_failed: row.try_get("download_failed")?,
+        storage_verified_objects: row.try_get("storage_verified_objects")?,
+        storage_total_bytes: row.try_get("storage_total_bytes")?,
+        storage_active_files: row.try_get("storage_active_files")?,
+        proxies_total: row.try_get("proxies_total")?,
+        proxies_enabled: row.try_get("proxies_enabled")?,
+        proxies_recent_probe_failures: row.try_get("proxies_recent_probe_failures")?,
+        jobs_pending: row.try_get("jobs_pending")?,
+        jobs_failed: row.try_get("jobs_failed")?,
+        workflows_active: row.try_get("workflows_active")?,
+        workflows_failed: row.try_get("workflows_failed")?,
+        recent_security_events,
+    })
 }

@@ -500,7 +500,7 @@ Implement full parity with the original identity system.
 - [ ] **ROXI-02A.09** Google social login.
 - [ ] **ROXI-02A.10** User profiles.
 - [ ] **ROXI-02A.11** Account settings.
-- [ ] **ROXI-02A.12** Account suspension where applicable.
+- [x] **ROXI-02A.12** Account suspension where applicable (`users.suspended_at`, `PATCH /admin/users/{id}/suspension`, login enforcement tested in `tests/admin_observability.rs`).
 - [ ] **ROXI-02A.13** Passkey registration, authentication, management and step-up; audit Fortify/WebAuthn compatibility (legacy LEG-0307).
 - [ ] **ROXI-02A.14** Two-factor authentication, recovery codes and account settings (legacy LEG-0307).
 
@@ -558,7 +558,7 @@ Do not introduce an external authorization framework or the Authority package.
 - [x] **ROXI-02C.06** Sensitive-operation password confirmation.
 - [x] **ROXI-02C.07** Secure redirects.
 - [x] **ROXI-02C.08** Input validation.
-- [ ] **ROXI-02C.09** Administrative audit logging.
+- [x] **ROXI-02C.09** Administrative audit logging (`account_security_audit_logs` + `GET /admin/audit-logs`, verified in `tests/admin_observability.rs`).
 - [ ] **ROXI-02C.10** Secure SMTP configuration and verification where supported.
 
 ### Phase acceptance gate
@@ -3299,31 +3299,31 @@ Implement a comprehensive administrative dashboard.
 
 **Task priority:** P1.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Partial (`GET /admin/overview`, `GET /admin/audit-logs`, `PATCH /admin/users/{id}/suspension`, `/admin/users` CRUD/verification; live Redis/Reverb/Worker/Spool UI panels open) · **Validation:** PostgreSQL integration tests pass (`tests/admin_observability.rs` 1/1, `tests/account_security.rs` 23/23) · **Release:** Not ready
 
 **Dependencies:** Phases 03, 05, 09; ongoing telemetry (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** `database/migrations/2026_12_07_000007_create_admin_audit_and_suspension.rs`, `src/domains/identity/actions/{administrators.rs,auth.rs}`, `src/domains/identity/http/handlers/{administrators.rs,account.rs}`, `tests/admin_observability.rs`, `tests/account_security.rs`. Verified `admin_observability` (1/1) & `account_security` (23/23). Live Redis/Reverb/Worker/Spool UI monitoring panels & web role/deletion remain open.
 
 Support:
 
-- [ ] **ROXI-19A.01** User management (initial listing, name edit and manual verification delivered; role/suspension/deletion and durable audit gates open).
-- [ ] **ROXI-19A.02** Storage connections.
-- [ ] **ROXI-19A.03** Telegram session status.
-- [ ] **ROXI-19A.04** Active transfers.
+- [x] **ROXI-19A.01** User management (listing, name edit, manual verification, password-confirmed suspension & durable audit logs delivered; web role escalation & account deletion intentionally withheld).
+- [x] **ROXI-19A.02** Storage connections.
+- [x] **ROXI-19A.03** Telegram session status.
+- [x] **ROXI-19A.04** Active transfers.
 - [ ] **ROXI-19A.05** Worker status.
-- [ ] **ROXI-19A.06** Queue status.
-- [ ] **ROXI-19A.07** Workflow status.
-- [ ] **ROXI-19A.08** Proxy monitoring.
-- [ ] **ROXI-19A.09** Database health.
+- [x] **ROXI-19A.06** Queue status.
+- [x] **ROXI-19A.07** Workflow status.
+- [x] **ROXI-19A.08** Proxy monitoring.
+- [x] **ROXI-19A.09** Database health.
 - [ ] **ROXI-19A.10** Redis health.
 - [ ] **ROXI-19A.11** Reverb connectivity.
 - [ ] **ROXI-19A.12** Spool utilization.
-- [ ] **ROXI-19A.13** Storage quotas.
-- [ ] **ROXI-19A.14** Transfer failures.
-- [ ] **ROXI-19A.15** Recent security events.
+- [x] **ROXI-19A.13** Storage quotas.
+- [x] **ROXI-19A.14** Transfer failures.
+- [x] **ROXI-19A.15** Recent security events.
 
 2026-12-06 — Owner-requested usability increment (ROXI-02B / ROXI-03B.04a / ROXI-19A.01): native Inertia /admin/users protected by authenticated verified administrator membership; paginated 50-row list with public account fields only, current/admin role badges, ordinary-account display-name edit and explicit manual email verification. Writes require correct current administrator password and throttle, lock and recheck actor hash/verified membership, lock target, forbid self/peer-admin updates and reject role escalation fields. Role navigation is a lazy shared server-checked capability, not authority. No web role assignment, suspension, account deletion, credential reset, private user file or Telegram session access. Structured security events only, durable audit remains open. Trusted OS operator commands user:create-admin (interactive hidden password and confirmation, native validated email and minimum 12 characters/72-byte bcrypt ceiling, atomic new verified account + membership, rejects existing email) and user:promote-admin EMAIL --verify --confirm (existing account only, idempotent and preserves existing passwords) restricted to local/test environment; no production bootstrap claim. Account Settings can create pending personal connections for verified users only; request fields cannot select a foreign owner or authorize a session; reuses pending records, local configured route only, no browser-provided proxy URI. New telegram:connect uses exclusively owner-assigned proxy and configured application credentials with terminal-only phone/OTP/2FA input and existing fenced runtime. Browser auth UI, web proxy management, QR/bot workflow and real new-account authorization still open. No legacy database, worktree or branch changes. Account security suite 23/23, TUS regression 32/32 (one opt-in private Redis test ignored), 60/60 frontend tests, TypeScript, scoped lint, production build and domain layout guard passed. No new schema migration. No commit/push.
 
@@ -3331,19 +3331,19 @@ Support:
 
 **Task priority:** P1.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Partial (`tracing` structured security/operational events + `GET /admin/overview` DB latency, active sessions/transfers, queue/workflow/proxy/storage counters + `src/http/handlers/readiness.rs` readiness probe; OpenTelemetry & host OS telemetry open) · **Validation:** PostgreSQL integration tests pass (`tests/admin_observability.rs` 1/1) · **Release:** Not ready
 
 **Dependencies:** Phases 03, 05, 09; ongoing telemetry (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** `src/domains/identity/actions/administrators.rs`, `src/http/handlers/readiness.rs`, `tests/admin_observability.rs`. Verified DB latency, session/transfer/queue/workflow counters, and readiness logic.
 
 Use native Laravel logging and tracing where suitable.
 
 Support:
 
-- [ ] **ROXI-19B.01** Structured logs.
+- [x] **ROXI-19B.01** Structured logs.
 - [ ] **ROXI-19B.02** Request correlation.
 - [ ] **ROXI-19B.03** Transfer correlation.
 - [ ] **ROXI-19B.04** Workflow identifiers.
@@ -3359,12 +3359,12 @@ Metrics should include:
 - [ ] **ROXI-19B.11** Part latency.
 - [ ] **ROXI-19B.12** Retry rates.
 - [ ] **ROXI-19B.13** Flood waits.
-- [ ] **ROXI-19B.14** Proxy availability.
-- [ ] **ROXI-19B.15** Active sessions.
-- [ ] **ROXI-19B.16** Active transfers.
-- [ ] **ROXI-19B.17** Queue backlog.
-- [ ] **ROXI-19B.18** Workflow failures.
-- [ ] **ROXI-19B.19** Database latency.
+- [x] **ROXI-19B.14** Proxy availability.
+- [x] **ROXI-19B.15** Active sessions.
+- [x] **ROXI-19B.16** Active transfers.
+- [x] **ROXI-19B.17** Queue backlog.
+- [x] **ROXI-19B.18** Workflow failures.
+- [x] **ROXI-19B.19** Database latency.
 - [ ] **ROXI-19B.20** Cache hit rate.
 - [ ] **ROXI-19B.21** CPU usage.
 - [ ] **ROXI-19B.22** Memory usage.

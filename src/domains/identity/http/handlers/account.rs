@@ -53,10 +53,16 @@ pub fn routes(route: &mut Router) {
             .middleware(Throttle::per_minute(6).bucket("account-verify"));
         route.get("/account", account_page);
         route.get("/admin/users", super::administrators::index);
+        route.get("/admin/overview", super::administrators::overview);
+        route.get("/admin/audit-logs", super::administrators::audit_logs);
         route
             .patch("/admin/users/{id}", super::administrators::update)
             .middleware(Throttle::per_minute(5).bucket("administrator-update"))
             .middleware(LimitBody::bytes(8192));
+        route
+            .patch("/admin/users/{id}/suspension", super::administrators::update_suspension)
+            .middleware(Throttle::per_minute(5).bucket("administrator-suspend"))
+            .middleware(LimitBody::bytes(2048));
         route
             .post("/account/connections", super::connections::store)
             .middleware(Throttle::per_minute(3).bucket("connection-create"))
