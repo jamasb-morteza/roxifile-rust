@@ -337,3 +337,23 @@ async fn storage_tracks_reject_protected_files_support_tags_search_ratings_and_s
 
     Ok(())
 }
+
+#[laravel::test]
+async fn music_page_requires_auth_and_renders_inertia(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+
+    app.get("/music").await.assert_status(401);
+    app.get("/music")
+        .header("accept", "text/html")
+        .await
+        .assert_redirect_to("/login");
+
+    app.get("/music")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Music/Index");
+
+    Ok(())
+}

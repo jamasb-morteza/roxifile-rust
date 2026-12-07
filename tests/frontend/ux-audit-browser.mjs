@@ -174,6 +174,7 @@ export async function runProductionUXAudit({ cdp, evaluate, wait, base, temp, sl
         ['/search', 'search', '!!document.querySelector("main input[type=search]")'],
         ['/sharing', 'sharing', '!!document.querySelector("main section")'],
         ['/sharing/workspaces', 'workspaces', '!!document.querySelector("main section")'],
+        ['/music', 'music-prod', '!!document.querySelector("main section")'],
         ['/account', 'account', '!!document.querySelector("main form")'],
         ['/admin', 'admin-dashboard', '!!document.querySelector("main table")'],
         ['/admin/users', 'admin', '!!document.querySelector("main section")'],
@@ -253,10 +254,11 @@ export async function runProductionUXAudit({ cdp, evaluate, wait, base, temp, sl
     await cdp('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
     await cdp('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
     await wait('document.activeElement?.id==="shell-content"');
-    assert.equal(
-        await evaluate('document.querySelectorAll("header select").length'),
-        0,
-        'production only Files workspace',
+    assert.ok(
+        await evaluate(
+            'Array.from(document.querySelectorAll("header select option")).some(o=>o.value==="files") && Array.from(document.querySelectorAll("header select option")).some(o=>o.value==="music")',
+        ),
+        'production workspace switcher exposes Files and Music',
     );
     await writeFile(join(temp, 'ux-audit-production.json'), JSON.stringify(checks, null, 2));
     console.log(

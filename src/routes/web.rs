@@ -284,6 +284,7 @@ pub fn routes(route: &mut Router) {
             crate::domains::sharing::http::handlers::workspaces::mark_read,
         )
         .middleware(LimitBody::bytes(0));
+    route.get("/music", crate::domains::media::http::handlers::pages::music);
     route.get(
         "/media/chats",
         crate::domains::media::http::handlers::library::list_chats,

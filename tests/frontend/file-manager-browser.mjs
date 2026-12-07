@@ -204,9 +204,11 @@ const page = (u) => ({
                       ? 'Sharing/Index'
                       : u.pathname === '/sharing/workspaces'
                         ? 'Workspaces/Index'
-                        : u.pathname === '/account'
-                          ? 'Auth/AccountSettings'
-                          : 'Files/Index',
+                        : u.pathname === '/music'
+                          ? 'Music/Index'
+                          : u.pathname === '/account'
+                            ? 'Auth/AccountSettings'
+                            : 'Files/Index',
     props:
         u.pathname === '/'
             ? { laravelVersion: 'fixture' }
@@ -370,6 +372,54 @@ let workspaceDetail = {
         },
     ],
 };
+let mediaTracks = [
+    {
+        id: '1001',
+        owner_user_id: '7',
+        source_kind: 'storage',
+        file_id: '14',
+        media_chat_id: null,
+        external_message_id: null,
+        copied_from_track_id: null,
+        track_identity: 'storage:14',
+        title: 'Midnight Prelude',
+        artist: 'Roxi Ensemble',
+        album: 'Night Tapes',
+        genre: 'Ambient',
+        duration_seconds: 185,
+        size_bytes: 2048000,
+        mime_type: 'audio/mpeg',
+        cover_file_id: null,
+        favorite: false,
+        rating: 5,
+        play_count: 3,
+        total_listened_seconds: 410,
+        completed_count: 2,
+        skip_count: 0,
+        last_played_at_unix: '1765110000',
+        tags: [],
+    },
+];
+let mediaPlaylists = [
+    {
+        id: '1101',
+        owner_id: '7',
+        folder_id: null,
+        name: 'Focus Mix',
+        description: 'Late night focus',
+        kind: 'manual',
+        cover_file_id: null,
+        visibility: 'private',
+        collaborative: false,
+        allow_guest_playback: false,
+        allow_contributor_copy: false,
+        encrypted: false,
+        follower_count: 0,
+        like_count: 0,
+        track_count: 1,
+        tags: [],
+    },
+];
 const server = createServer(async (req, res) => {
     const u = new URL(req.url, 'http://127.0.0.1');
     try {
@@ -395,6 +445,7 @@ const server = createServer(async (req, res) => {
                     '/tags/explorer',
                     '/sharing',
                     '/sharing/workspaces',
+                    '/music',
                     '/account',
                     '/admin',
                     '/admin/users',
@@ -838,6 +889,54 @@ const server = createServer(async (req, res) => {
             workspaceDetail = { ...workspaceDetail, unread_count: 0 };
             workspaceList = workspaceList.map((w) => ({ ...w, unread_count: 0 }));
             send(res, 200, { last_read_activity_id: '951' });
+            return;
+        }
+        if (req.method === 'GET' && u.pathname === '/media/tracks') {
+            const favOnly = u.searchParams.get('favorite') === 'true';
+            const rows = favOnly ? mediaTracks.filter((t) => t.favorite) : mediaTracks;
+            send(res, 200, { data: rows, total: rows.length, page: 1, per_page: 50, has_more: false });
+            return;
+        }
+        if (req.method === 'PATCH' && /^\/media\/tracks\/\d+\/preferences$/.test(u.pathname)) {
+            assert.equal(req.headers['x-csrf-token'], 'fixture-token');
+            const id = u.pathname.split('/')[3];
+            let raw = '';
+            for await (const chunk of req) raw += chunk;
+            const body = raw ? JSON.parse(raw) : {};
+            mediaTracks = mediaTracks.map((t) => (t.id === id ? { ...t, favorite: Boolean(body.favorite) } : t));
+            send(
+                res,
+                200,
+                mediaTracks.find((t) => t.id === id),
+            );
+            return;
+        }
+        if (req.method === 'GET' && u.pathname === '/media/playlists') {
+            send(res, 200, { data: mediaPlaylists });
+            return;
+        }
+        if (req.method === 'GET' && /^\/media\/playlists\/\d+$/.test(u.pathname)) {
+            send(res, 200, {
+                playlist: mediaPlaylists[0],
+                role: 'owner',
+                followed_by_actor: false,
+                liked_by_actor: false,
+                tracks: mediaTracks,
+            });
+            return;
+        }
+        if (req.method === 'GET' && u.pathname === '/media/stats') {
+            send(res, 200, {
+                total_plays: 3,
+                total_listened_seconds: 410,
+                unique_tracks_played: 1,
+                shared_plays: 0,
+                shared_listened_seconds: 0,
+                completed_plays: 2,
+                skipped_plays: 0,
+                completion_rate_pct: 67,
+                top_tracks: mediaTracks,
+            });
             return;
         }
         if (req.method === 'GET' && u.pathname === '/files/offline-owner') {
@@ -2508,6 +2607,18 @@ try {
     assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true);
     assert.deepEqual(runtimeErrors, []);
     console.log('PASS: production workspaces page (files, comments, activity) and 390px RTL containment.');
+    await cdp('Page.navigate', { url: base + '/music' });
+    await wait('location.pathname === "/music" && document.body.innerText.includes("Midnight Prelude")');
+    assert.equal(await evaluate('!!document.querySelector("header select")'), true);
+    await evaluate(`document.querySelector('button[aria-label*="Midnight Prelude"][aria-pressed]').click()`);
+    await wait(`!!document.querySelector('button[aria-label*="Midnight Prelude"][aria-pressed="true"]')`);
+    await evaluate(
+        `Array.from(document.querySelectorAll('main nav button')).find(b => b.textContent.includes('لیست‌های پخش')).click()`,
+    );
+    await wait('document.body.innerText.includes("Focus Mix")');
+    assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true);
+    assert.deepEqual(runtimeErrors, []);
+    console.log('PASS: production Music workspace (library, favorites, playlists) and 390px RTL containment.');
     await runProductionUXAudit({ cdp, evaluate, wait, base, temp, sleep });
     await runMenuUXAudit({ cdp, evaluate, wait, base, temp, sleep });
     await evaluate(`document.querySelector('aside button[aria-haspopup="menu"]').click()`);

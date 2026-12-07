@@ -1,10 +1,13 @@
 import { Link, router, usePage } from '@inertiajs/react';
 import {
+    BarChart3,
     ChevronUp,
     Clock,
     Folder,
+    ListMusic,
     LogOut,
     Menu,
+    Music,
     Search,
     Settings,
     Share2,
@@ -131,7 +134,35 @@ export default function AppShell({
             active: page.component.startsWith('Admin/'),
         });
     }
-    const links = workspaceNavigation?.(workspace, page.url, locale) ?? fileLinks;
+    const musicView = new URLSearchParams(page.url.split('?')[1]).get('view');
+    const musicLinks: ShellLink[] = [
+        {
+            href: '/music',
+            label: t('Library', 'کتابخانه'),
+            icon: Music,
+            active: page.component === 'Music/Index' && !musicView,
+        },
+        {
+            href: '/music?view=favorites',
+            label: t('Favorites', 'علاقه‌مندی‌ها'),
+            icon: Star,
+            active: page.component === 'Music/Index' && musicView === 'favorites',
+        },
+        {
+            href: '/music?view=playlists',
+            label: t('Playlists', 'لیست‌های پخش'),
+            icon: ListMusic,
+            active: page.component === 'Music/Index' && musicView === 'playlists',
+        },
+        {
+            href: '/music?view=stats',
+            label: t('Listening stats', 'آمار پخش'),
+            icon: BarChart3,
+            active: page.component === 'Music/Index' && musicView === 'stats',
+        },
+    ];
+    const defaultLinks = workspace.id === 'music' ? musicLinks : fileLinks;
+    const links = workspaceNavigation?.(workspace, page.url, locale) ?? defaultLinks;
     useEffect(() => {
         const desktop = window.matchMedia('(min-width: 64rem)');
         const closeOnDesktop = () => {

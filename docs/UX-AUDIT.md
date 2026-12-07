@@ -40,7 +40,7 @@ Only implemented authenticated capabilities are registered in the production wor
 | Storage and advanced | GET /files/quota, account connection props, browser StorageManager.estimate | Quota uses server totals, advanced storage uses the browser estimate, and appearance/preferences use real local state |
 | Telegram setup and use | POST /account/connections; server CLI; transfer status and TUS | Account settings → Telegram connections creates a pending personal connection. The server operator authorizes it. Files → Upload → Storage connection lists eligible connections. |
 | Error | existing Error Inertia rendering contract | Localized heading, actual supplied status/message, valid home/files recovery links |
-| Music | fixture-only /music | Phase 16 API, authorization, sync, durable playlist/history, restore, offline and release integration pending |
+| Music | GET /music, /media/tracks*, /media/playlists*, /media/stats | Production Music workspace registered in AppShell for library, favorites, playlists, stats and audio streaming |
 | Gallery | fixture-only /gallery | Authorized index/thumbnail, capture metadata, durable album/media lifecycle and release integration pending |
 | Sharing | GET /sharing, /sharing/links*, /sharing/incoming, /sharing/requests* | Production Inertia Sharing page under Files workspace for outgoing links, incoming shares, save-to-library and file requests |
 | Workspaces | GET /sharing/workspaces, /workspaces* | Production Inertia Workspaces page under Files workspace for collaborative spaces, members, invitations, delegated files, comments and activity |
