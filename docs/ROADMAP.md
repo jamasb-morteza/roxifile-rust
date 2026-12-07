@@ -2656,28 +2656,28 @@ Usage-limited grants must be enforced atomically.
 
 **Task priority:** P1.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Domain & API complete (`src/domains/sharing/actions/workspaces.rs` + `2026_12_07_000004_create_sharing_workspaces.rs`) · **Validation:** `sharing_workspaces` Rust integration + ROXI-UX-11 panel pass · **Release:** Not ready
 
 **Dependencies:** Phases 02, 10, 14 for encrypted grants (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** `database/migrations/2026_12_07_000004_create_sharing_workspaces.rs`, `src/domains/sharing/{dto,actions,http/handlers}/workspaces.rs`, `src/routes/web.rs`, `tests/sharing_workspaces.rs`. Verified `viewer < downloader < uploader < editor < manager < owner` hierarchy, verified email invitations, delegated file attach/edit, comments, activity log, and per-member `last_read_activity_id` unread counts. Live Inertia routes wiring remains open.
 
 Preserve the original workspace model and role hierarchy.
 
 Support:
 
-- [ ] **ROXI-15B.01** Workspace members.
-- [ ] **ROXI-15B.02** Role assignments.
-- [ ] **ROXI-15B.03** Delegated uploads.
-- [ ] **ROXI-15B.04** File access.
-- [ ] **ROXI-15B.05** File editing.
-- [ ] **ROXI-15B.06** Member management.
-- [ ] **ROXI-15B.07** Comments.
-- [ ] **ROXI-15B.08** Activity history.
-- [ ] **ROXI-15B.09** Unread indicators.
-- [ ] **ROXI-15B.10** Workspace invitations.
+- [x] **ROXI-15B.01** Workspace members.
+- [x] **ROXI-15B.02** Role assignments.
+- [x] **ROXI-15B.03** Delegated uploads.
+- [x] **ROXI-15B.04** File access.
+- [x] **ROXI-15B.05** File editing.
+- [x] **ROXI-15B.06** Member management.
+- [x] **ROXI-15B.07** Comments.
+- [x] **ROXI-15B.08** Activity history.
+- [x] **ROXI-15B.09** Unread indicators.
+- [x] **ROXI-15B.10** Workspace invitations.
 
 ### ROXI-15C — File requests
 
@@ -2759,13 +2759,13 @@ Do not enable experimental encrypted sharing features before their security rele
 
 **Task priority:** P1.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Partial (encrypted workspaces gate verified active devices in `sharing_workspaces`; encrypted playlists await Phase 16 `media` domain) · **Validation:** `sharing_workspaces` Rust test passes · **Release:** Not ready
 
 **Dependencies:** Phases 02, 10, 14 for encrypted grants (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** `src/domains/sharing/actions/workspaces.rs` + `tests/sharing_workspaces.rs` (`encrypted_workspace_requires_verified_device_identity`). Encrypted playlists remain open for Phase 16.
 
 Preserve all existing architectural requirements and planned capabilities.
 

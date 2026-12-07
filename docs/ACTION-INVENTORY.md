@@ -166,6 +166,18 @@ Source: `src/domains/sharing/actions/{links.rs,requests.rs,encrypted_grants.rs}`
 | `list_encrypted_grants` | Implemented in `sharing/actions/encrypted_grants.rs`; outgoing and active-device incoming encrypted grants |
 | `consume_encrypted_grant` | Implemented in `sharing/actions/encrypted_grants.rs`; single-use replay-nonce check and atomic nonce rotation |
 | `revoke_encrypted_grant` | Implemented in `sharing/actions/encrypted_grants.rs`; owner-locked immediate encrypted grant revocation |
+| `create_workspace` | Implemented in `sharing/actions/workspaces.rs`; creates workspace + owner membership, enforces active verified device when `encrypted = true` |
+| `list_workspaces` | Implemented in `sharing/actions/workspaces.rs`; member-scoped summaries with unread activity counts |
+| `get_workspace` | Implemented in `sharing/actions/workspaces.rs`; membership-gated details (members, manager invitations, items, comments, activity log) |
+| `invite_member` | Implemented in `sharing/actions/workspaces.rs`; manager+ role-hierarchy check + hashed 7-day invitation token |
+| `accept_invitation` | Implemented in `sharing/actions/workspaces.rs`; verified account email match and pending state check |
+| `revoke_invitation` | Implemented in `sharing/actions/workspaces.rs`; manager+ pending invitation revocation |
+| `update_member_role` | Implemented in `sharing/actions/workspaces.rs`; `can_manage_member` + `can_assign_role` hierarchy check |
+| `remove_member` | Implemented in `sharing/actions/workspaces.rs`; manager/owner-bounded member removal |
+| `attach_workspace_file` | Implemented in `sharing/actions/workspaces.rs`; uploader+ ownership check and verified-device check for encrypted workspaces |
+| `edit_workspace_file` | Implemented in `sharing/actions/workspaces.rs`; editor+ display rename with activity entry |
+| `post_comment` | Implemented in `sharing/actions/workspaces.rs`; member comment creation and activity logging |
+| `mark_workspace_read` | Implemented in `sharing/actions/workspaces.rs`; updates `last_read_activity_id` to clear unread indicators |
 
 ## TUS & Protected Uploads — transfers — ROXI-REF-06
 
