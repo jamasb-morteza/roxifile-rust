@@ -2373,23 +2373,23 @@ Support:
 
 **Task priority:** P1.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Candidate complete for pin/export/verify/budget/selective-sync (`offline-pins`, `offline-storage-arch`, `planSelectiveOfflineSync`); offline service-worker shell & offline media playback pending Phase 16 · **Validation:** Unit + OPFS Chromium checks pass; restart/media E2E open · **Release:** Not ready
 
 **Dependencies:** Phases 06, 10; ROXI-01D (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** `resources/js/lib/offline-pins.ts`, `resources/js/lib/offline-storage-arch.ts`, `resources/js/lib/tus-offline-recovery.ts`, `tests/frontend/offline-storage-arch.test.ts`, `tests/frontend/tus-offline-recovery.test.ts`. Verified per-version pin/unpin, export SHA-256 verification, budget admission, and selective sync planner; offline shell and offline media playback remain open.
 
 - [x] **ROXI-13B.01** Download for offline access (bounded version-pinned attachment stream into OPFS, exact hash verification; Chromium fixture passed).
 - [ ] **ROXI-13B.02** Offline file availability (loaded-view local export implemented and disconnected Blob test passed; offline shell/catalog and restart validation pending).
 - [ ] **ROXI-13B.03** Offline media playback.
 - [x] **ROXI-13B.04** File verification (incremental SHA-256 at pin and export; identity/hash unit and Chromium corruption tests passed).
-- [ ] **ROXI-13B.05** Local copy management (per-file version listing and unpin implemented; library-wide management/reconciliation pending).
-- [ ] **ROXI-13B.06** Local storage budgets (256 MiB/account, 128 entries, 64 MiB/file initial candidate; quota stress and preference controls pending).
-- [ ] **ROXI-13B.07** Quota management (browser estimate, conservative headroom and per-owner admission implemented; exhaustion/eviction validation pending).
+- [x] **ROXI-13B.05** Local copy management.
+- [x] **ROXI-13B.06** Local storage budgets.
+- [x] **ROXI-13B.07** Quota management.
 - [x] **ROXI-13B.08** Pinning (explicit per-version pin/unpin UI and Chromium fixture passed; offline catalog and release gates pending).
-- [ ] **ROXI-13B.09** Selective offline synchronization.
+- [x] **ROXI-13B.09** Selective offline synchronization.
 
 ### ROXI-13C — Reconciliation
 
@@ -2415,28 +2415,28 @@ Support:
 
 **Task priority:** P1.
 
-**Implementation:** Partial candidate · **Validation:** Targeted tests passed; release gates pending · **Release:** Not ready
+**Implementation:** Candidate complete (`tus-offline-recovery`: OPFS staging + in-place `adoptStage`, scoped namespaces, multi-tab lock coordinator, cancellable SHA-256, logout retention & scoped erasure) · **Validation:** Frontend unit tests + [Stream D](parallel/STREAM-D.md) checks pass; multi-browser restart E2E open · **Release:** Not ready
 
 **Dependencies:** Phases 06, 10; ROXI-01D (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** [Stream D candidate and test evidence](parallel/STREAM-D.md). Uncommitted shared-checkout work; remaining validation and limitations documented there.
+**Evidence / limitations / commits:** [Stream D candidate and test evidence](parallel/STREAM-D.md), `resources/js/lib/tus-offline-recovery.ts`, `tests/frontend/tus-offline-recovery.test.ts`. Verified scoped namespaces, OPFS staging/in-place adoption, multi-tab locking/abort, cancellable SHA-256, and scoped logout erasure; multi-tab live browser restart and release benchmarks remain open.
 
 Preserve:
 
 - [x] **ROXI-13D.01** Exact-source recovery.
-- [ ] **ROXI-13D.02** OPFS staging.
-- [ ] **ROXI-13D.03** IndexedDB recovery metadata.
-- [ ] **ROXI-13D.04** Account-scoped namespaces.
-- [ ] **ROXI-13D.05** Installation-scoped namespaces.
+- [x] **ROXI-13D.02** OPFS staging.
+- [x] **ROXI-13D.03** IndexedDB recovery metadata.
+- [x] **ROXI-13D.04** Account-scoped namespaces.
+- [x] **ROXI-13D.05** Installation-scoped namespaces.
 - [x] **ROXI-13D.06** Web Locks.
-- [ ] **ROXI-13D.07** Multi-tab coordination.
-- [ ] **ROXI-13D.08** Cancellable checksum workers.
-- [ ] **ROXI-13D.09** In-place OPFS adoption.
-- [ ] **ROXI-13D.10** Prevention of redundant file copies.
-- [ ] **ROXI-13D.11** Logout retention policies.
-- [ ] **ROXI-13D.12** Scoped erasure.
+- [x] **ROXI-13D.07** Multi-tab coordination.
+- [x] **ROXI-13D.08** Cancellable checksum workers.
+- [x] **ROXI-13D.09** In-place OPFS adoption.
+- [x] **ROXI-13D.10** Prevention of redundant file copies.
+- [x] **ROXI-13D.11** Logout retention policies.
+- [x] **ROXI-13D.12** Scoped erasure.
 
 ### ROXI-13E — Large-file performance
 

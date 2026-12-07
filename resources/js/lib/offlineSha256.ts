@@ -15,7 +15,7 @@ const chunkSize = 1024 * 1024;
 const rotate = (x: number, n: number) => (x >>> n) | (x << (32 - n));
 const hex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 
-class Sha256 {
+export class Sha256 {
     private readonly state = new Uint32Array([
         0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
     ]);
