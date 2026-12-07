@@ -1,11 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+    MeshRemoteFsClient,
     MeshWebRtcSession,
     reassembleVerifiedDownload,
     type DataChannelLike,
     type MeshSignalEnvelope,
     type PeerConnectionLike,
+    type RemoteFsRequest,
     type WebRtcConnectionState,
 } from '../../resources/js/lib/mesh-webrtc.ts';
 
@@ -136,4 +138,97 @@ void test('MeshWebRtcSession fails closed on handshake timeout', async () => {
         /Timed out/,
     );
     assert.equal(session.state, 'failed');
+});
+
+void test('MeshRemoteFsClient speaks RemoteFsRequest/Response and fails closed on errors and timeouts', async () => {
+    const requests: RemoteFsRequest[] = [];
+    const channel: DataChannelLike = {
+        readyState: 'open',
+        binaryType: 'arraybuffer',
+        onopen: null,
+        onclose: null,
+        onerror: null,
+        onmessage: null,
+        send: (data) => {
+            const raw = typeof data === 'string' ? data : new TextDecoder().decode(data as ArrayBuffer);
+            const req = JSON.parse(raw) as RemoteFsRequest;
+            requests.push(req);
+            queueMicrotask(() => {
+                if (req.op === 'list_dir') {
+                    channel.onmessage?.({
+                        data: JSON.stringify({
+                            kind: 'entries',
+                            entries: [
+                                {
+                                    name: 'notes.txt',
+                                    relative_path: 'notes.txt',
+                                    is_dir: false,
+                                    size_bytes: 5,
+                                    modified_unix: 1700000000,
+                                },
+                            ],
+                        }),
+                    });
+                } else if (req.op === 'stat') {
+                    channel.onmessage?.({
+                        data: JSON.stringify({
+                            kind: 'stat',
+                            entry: {
+                                name: 'notes.txt',
+                                relative_path: 'notes.txt',
+                                is_dir: false,
+                                size_bytes: 5,
+                                modified_unix: 1700000000,
+                            },
+                        }),
+                    });
+                } else if (req.op === 'read_range') {
+                    channel.onmessage?.({
+                        data: JSON.stringify({
+                            kind: 'chunk',
+                            offset: req.offset,
+                            bytes: Array.from(new TextEncoder().encode('hello')),
+                        }),
+                    });
+                } else if (req.op === 'delete_file') {
+                    channel.onmessage?.({
+                        data: JSON.stringify({ error: 'delete access denied for shared root' }),
+                    });
+                }
+            });
+        },
+        close: () => {
+            channel.readyState = 'closed';
+        },
+    };
+
+    const client = new MeshRemoteFsClient(channel, 200);
+    const entries = await client.listDir(3, null);
+    assert.equal(entries.length, 1);
+    assert.equal(entries[0]?.name, 'notes.txt');
+
+    const meta = await client.stat(3, 'notes.txt');
+    assert.equal(meta.size_bytes, 5);
+
+    const bytes = await client.downloadFile(3, 'notes.txt', 5);
+    assert.equal(new TextDecoder().decode(bytes), 'hello');
+
+    await assert.rejects(() => client.deleteFile(3, 'notes.txt'), /delete access denied/);
+    assert.deepEqual(
+        requests.map((r) => r.op),
+        ['list_dir', 'stat', 'read_range', 'delete_file'],
+    );
+
+    const silentChannel: DataChannelLike = {
+        readyState: 'open',
+        binaryType: 'arraybuffer',
+        onopen: null,
+        onclose: null,
+        onerror: null,
+        onmessage: null,
+        send: () => {},
+        close: () => {},
+    };
+    const timeoutClient = new MeshRemoteFsClient(silentChannel, 25);
+    await assert.rejects(() => timeoutClient.listDir(3, null), /timed out/);
 });

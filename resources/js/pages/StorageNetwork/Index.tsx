@@ -3,6 +3,7 @@ import {
     ArrowRightLeft,
     Clipboard,
     Copy,
+    FolderOpen,
     HardDrive,
     KeyRound,
     Laptop,
@@ -15,6 +16,7 @@ import {
 } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { useAccountText } from '@/components/account/AccountFields';
+import { RemoteRootBrowser, type RemoteBrowseTarget } from '@/components/storage-network/RemoteRootBrowser';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -165,6 +167,7 @@ export default function StorageNetworkIndex({ network }: { network: StorageNetwo
     const [rootWrite, setRootWrite] = useState(true);
     const [rootDelete, setRootDelete] = useState(false);
     const [busyKey, setBusyKey] = useState<string | null>(null);
+    const [browseTarget, setBrowseTarget] = useState<RemoteBrowseTarget | null>(null);
 
     const activeDevices = network.devices.filter((d) => !d.revoked);
     const readableRoots = activeDevices.flatMap((d) =>
@@ -1016,6 +1019,31 @@ export default function StorageNetworkIndex({ network }: { network: StorageNetwo
                                                     </div>
                                                     {!device.revoked && (
                                                         <div className="flex flex-wrap items-center gap-1.5">
+                                                            {root.allow_read && (
+                                                                <Button
+                                                                    type="button"
+                                                                    size="sm"
+                                                                    variant="outline"
+                                                                    onClick={() =>
+                                                                        setBrowseTarget({
+                                                                            deviceId: device.id,
+                                                                            deviceName: device.name,
+                                                                            online: device.online,
+                                                                            rootId: root.id,
+                                                                            rootLabel: root.label,
+                                                                            available: root.available,
+                                                                            allowRead: root.allow_read,
+                                                                            allowDelete: root.allow_delete,
+                                                                        })
+                                                                    }
+                                                                >
+                                                                    <FolderOpen
+                                                                        className="size-3.5"
+                                                                        aria-hidden="true"
+                                                                    />
+                                                                    {t('Browse', 'مرور')}
+                                                                </Button>
+                                                            )}
                                                             <Button
                                                                 type="button"
                                                                 size="sm"
@@ -1060,6 +1088,18 @@ export default function StorageNetworkIndex({ network }: { network: StorageNetwo
                         </div>
                     )}
                 </section>
+
+                {browseTarget && (
+                    <RemoteRootBrowser
+                        target={browseTarget}
+                        existingSession={webrtcSessions.current[browseTarget.deviceId] ?? null}
+                        onSessionReady={(devId, session, state) => {
+                            webrtcSessions.current[devId] = session;
+                            setWebrtcStates((prev) => ({ ...prev, [devId]: state }));
+                        }}
+                        onClose={() => setBrowseTarget(null)}
+                    />
+                )}
 
                 <section
                     aria-label={t('Direct P2P & LAN transfers', 'انتقال مستقیم P2P و شبکه محلی')}

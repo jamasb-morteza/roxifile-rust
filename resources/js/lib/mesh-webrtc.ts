@@ -100,6 +100,10 @@ export class MeshWebRtcSession {
     private channel: DataChannelLike | null = null;
     private closed = false;
 
+    public getDataChannel(): DataChannelLike | null {
+        return this.channel && this.channel.readyState === 'open' ? this.channel : null;
+    }
+
     public close(): void {
         this.closed = true;
         this.state = 'closed';
@@ -220,5 +224,172 @@ export class MeshWebRtcSession {
             setState('failed');
             throw err;
         }
+    }
+}
+
+export type ConfinedFileEntry = {
+    name: string;
+    relative_path: string;
+    is_dir: boolean;
+    size_bytes: number;
+    modified_unix: number | null;
+};
+
+export type RemoteFsRequest =
+    | { op: 'list_dir'; root_id: number; rel_path: string | null }
+    | { op: 'stat'; root_id: number; rel_path: string }
+    | { op: 'read_range'; root_id: number; rel_path: string; offset: number; len: number }
+    | { op: 'delete_file'; root_id: number; rel_path: string };
+
+export type RemoteFsResponse =
+    | { kind: 'entries'; entries: ConfinedFileEntry[] }
+    | { kind: 'stat'; entry: ConfinedFileEntry }
+    | { kind: 'chunk'; offset: number; bytes: number[] }
+    | { kind: 'deleted'; rel_path: string };
+
+type PendingRemoteRequest = {
+    resolve: (res: RemoteFsResponse) => void;
+    reject: (err: Error) => void;
+    timer: ReturnType<typeof setTimeout>;
+};
+
+const REMOTE_FS_CHUNK_BYTES = 64 * 1024;
+
+/**
+ * Typed RPC client over an open WebRTC `DataChannelLike` speaking the exact JSON schema of
+ * `crates/roxifile-mesh-core/src/remote_fs.rs`. Requests are serialized FIFO so responses always
+ * match without leaking plaintext state through the Control Plane.
+ */
+export class MeshRemoteFsClient {
+    private queue: PendingRemoteRequest[] = [];
+    private inFlight: Promise<unknown> = Promise.resolve();
+    private readonly timeoutMs: number;
+    private readonly channel: DataChannelLike;
+
+    constructor(channel: DataChannelLike, timeoutMs = 15000) {
+        this.channel = channel;
+        this.timeoutMs = timeoutMs;
+        this.channel.onmessage = (event) => {
+            this.handleMessage(event.data);
+        };
+        this.channel.onclose = () => {
+            this.failAll(new Error('WebRTC DataChannel closed.'));
+        };
+        this.channel.onerror = () => {
+            this.failAll(new Error('WebRTC DataChannel error.'));
+        };
+    }
+
+    private failAll(err: Error): void {
+        while (this.queue.length > 0) {
+            const item = this.queue.shift();
+            if (!item) continue;
+            clearTimeout(item.timer);
+            item.reject(err);
+        }
+    }
+
+    private handleMessage(raw: unknown): void {
+        const pending = this.queue.shift();
+        if (!pending) return;
+        clearTimeout(pending.timer);
+        try {
+            const text =
+                typeof raw === 'string'
+                    ? raw
+                    : raw instanceof ArrayBuffer
+                      ? new TextDecoder().decode(raw)
+                      : ArrayBuffer.isView(raw)
+                        ? new TextDecoder().decode(raw)
+                        : '';
+            const parsed = JSON.parse(text) as Record<string, unknown>;
+            if (typeof parsed.error === 'string' && parsed.error.length > 0) {
+                pending.reject(new Error(parsed.error));
+                return;
+            }
+            const candidate = (parsed.response ?? parsed.result ?? parsed) as RemoteFsResponse;
+            if (!candidate || typeof candidate.kind !== 'string') {
+                pending.reject(new Error('Invalid remote filesystem response.'));
+                return;
+            }
+            pending.resolve(candidate);
+        } catch (err) {
+            pending.reject(err instanceof Error ? err : new Error('Failed to parse remote filesystem response.'));
+        }
+    }
+
+    public request(req: RemoteFsRequest): Promise<RemoteFsResponse> {
+        const run = this.inFlight.then(
+            () =>
+                new Promise<RemoteFsResponse>((resolve, reject) => {
+                    if (this.channel.readyState !== 'open') {
+                        reject(new Error('WebRTC DataChannel is not open.'));
+                        return;
+                    }
+                    const timer = setTimeout(() => {
+                        const idx = this.queue.findIndex((item) => item.timer === timer);
+                        if (idx >= 0) this.queue.splice(idx, 1);
+                        reject(new Error(`Remote filesystem request timed out (${req.op}).`));
+                    }, this.timeoutMs);
+                    this.queue.push({ resolve, reject, timer });
+                    try {
+                        this.channel.send(JSON.stringify(req));
+                    } catch (err) {
+                        const idx = this.queue.findIndex((item) => item.timer === timer);
+                        if (idx >= 0) this.queue.splice(idx, 1);
+                        clearTimeout(timer);
+                        reject(err instanceof Error ? err : new Error('Failed to send DataChannel frame.'));
+                    }
+                }),
+        );
+        this.inFlight = run.catch(() => undefined);
+        return run;
+    }
+
+    public async listDir(rootId: number, relPath: string | null): Promise<ConfinedFileEntry[]> {
+        const res = await this.request({ op: 'list_dir', root_id: rootId, rel_path: relPath || null });
+        if (res.kind !== 'entries') throw new Error(`Unexpected response kind: ${res.kind}`);
+        return res.entries;
+    }
+
+    public async stat(rootId: number, relPath: string): Promise<ConfinedFileEntry> {
+        const res = await this.request({ op: 'stat', root_id: rootId, rel_path: relPath });
+        if (res.kind !== 'stat') throw new Error(`Unexpected response kind: ${res.kind}`);
+        return res.entry;
+    }
+
+    public async readRange(rootId: number, relPath: string, offset: number, len: number): Promise<Uint8Array> {
+        const res = await this.request({ op: 'read_range', root_id: rootId, rel_path: relPath, offset, len });
+        if (res.kind !== 'chunk') throw new Error(`Unexpected response kind: ${res.kind}`);
+        return Uint8Array.from(res.bytes);
+    }
+
+    public async downloadFile(
+        rootId: number,
+        relPath: string,
+        totalBytes: number,
+        onProgress?: (loaded: number, total: number) => void,
+    ): Promise<Uint8Array> {
+        const chunks: Uint8Array[] = [];
+        let offset = 0;
+        if (totalBytes === 0) {
+            return new Uint8Array(0);
+        }
+        while (offset < totalBytes) {
+            const len = Math.min(REMOTE_FS_CHUNK_BYTES, totalBytes - offset);
+            const chunk = await this.readRange(rootId, relPath, offset, len);
+            chunks.push(chunk);
+            offset += chunk.byteLength;
+            onProgress?.(offset, totalBytes);
+            if (chunk.byteLength === 0) break;
+        }
+        const { bytes } = await reassembleVerifiedDownload(chunks);
+        return bytes;
+    }
+
+    public async deleteFile(rootId: number, relPath: string): Promise<string> {
+        const res = await this.request({ op: 'delete_file', root_id: rootId, rel_path: relPath });
+        if (res.kind !== 'deleted') throw new Error(`Unexpected response kind: ${res.kind}`);
+        return res.rel_path;
     }
 }
