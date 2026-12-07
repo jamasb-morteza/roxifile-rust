@@ -2247,13 +2247,13 @@ Preserve existing advanced organization features.
 
 **Task priority:** P1.
 
-**Implementation:** Partial (backend domain + search rules complete; Music tags, Playlist tags, and Tag Explorer UI open) · **Validation:** Partial (Rust integration tests pass) · **Release:** Not ready
+**Implementation:** Partial (Tag Explorer UI + owner-scoped tag API/search rules complete; Music tags and Playlist tags open pending Phase 16 media) · **Validation:** Partial (Rust integration tests + production Chromium suite pass) · **Release:** Not ready
 
 **Dependencies:** Phase 10; ROXI-17D (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** `database/migrations/2026_12_07_000001_create_discovery_tags.rs`, `src/domains/discovery/dto/tags.rs`, `src/domains/discovery/dto/search.rs`, `src/domains/discovery/actions/tags.rs`, `src/domains/discovery/http/handlers/tags.rs`, `src/domains/discovery/queries/search.sql`, `src/routes/web.rs`, `tests/discovery_tags.rs`. Verified `cargo test --locked --offline --test discovery_tags` (3/3), `cargo test --locked --offline --test file_catalog` (14/14), `bash scripts/check-domain-layout.sh`, `cargo fmt --all --check`, and scoped `cargo clippy --locked --offline --lib --bins --test discovery_tags --test file_catalog --test search_discovery -- -D warnings`. Music tags (`ROXI-12A.03`), Playlist tags (`ROXI-12A.04`), Tag Explorer UI (`ROXI-12A.11`), and release benchmarks/live checks remain open.
+**Evidence / limitations / commits:** `database/migrations/2026_12_07_000001_create_discovery_tags.rs`, `src/domains/discovery/dto/tags.rs`, `src/domains/discovery/dto/search.rs`, `src/domains/discovery/actions/tags.rs`, `src/domains/discovery/http/handlers/tags.rs`, `src/domains/discovery/queries/search.sql`, `src/routes/web.rs`, `resources/js/pages/Tags/Index.tsx`, `resources/js/pages/Search/Index.tsx`, `resources/js/components/search/ConditionEditor.tsx`, `tests/discovery_tags.rs`, `tests/frontend/file-manager-browser.mjs`. Verified `cargo test --locked --offline --test discovery_tags` (4/4), `cargo test --locked --offline --test file_catalog` (14/14), `npm run types:check`, `npm run test:frontend` (60/60), `npm run build`, `npm run test:browser`, `bash scripts/check-domain-layout.sh`, `cargo fmt --all --check`, and `cargo clippy --locked --offline --all-targets -- -D warnings`. Music tags (`ROXI-12A.03`), Playlist tags (`ROXI-12A.04`), and release benchmarks/live checks remain open.
 
 - [x] **ROXI-12A.01** File tags (owner-scoped labels are visible on verified file rows and in properties; assignment remains the revision-fenced metadata editor).
 - [x] **ROXI-12A.02** Folder tags.
@@ -2265,7 +2265,7 @@ Preserve existing advanced organization features.
 - [x] **ROXI-12A.08** Tag merging.
 - [x] **ROXI-12A.09** Bulk assignment.
 - [x] **ROXI-12A.10** Bulk removal.
-- [ ] **ROXI-12A.11** Tag Explorer.
+- [x] **ROXI-12A.11** Tag Explorer.
 - [x] **ROXI-12A.12** Duplicate cleanup.
 - [x] **ROXI-12A.13** AND/OR/NOT matching.
 
@@ -2273,17 +2273,17 @@ Preserve existing advanced organization features.
 
 **Task priority:** P1.
 
-**Implementation:** In progress (candidate) · **Validation:** Targeted private PostgreSQL / TypeScript passed; browser and release gates pending · **Release:** Not ready
+**Implementation:** Candidate complete (saved views, smart folders, nested AND/OR/NOT builder, metadata/tag/date/size/storage filters) · **Validation:** Targeted private PostgreSQL, TypeScript, and Chromium browser checks pass; live/release gates pending · **Release:** Not ready
 
 **Dependencies:** Phase 10; ROXI-17D (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** [Stream C evidence and contracts](parallel/STREAM-C.md). PostgreSQL-native owner-scoped candidate; isolated integration and query plans recorded. No shared DB migration or commit; tags, browser and release review pending.
+**Evidence / limitations / commits:** [Stream C evidence and contracts](parallel/STREAM-C.md), `resources/js/components/search/ConditionEditor.tsx`, `resources/js/pages/Search/Index.tsx`, `tests/discovery_tags.rs`, and `tests/frontend/file-manager-browser.mjs`. PostgreSQL-native owner-scoped queries plus `Condition::Tag` (`Has tag` / `Does not have tag`) and advanced tag filter controls verified locally; release review pending.
 
 - [x] **ROXI-12B.01** Saved conditions.
 - [x] **ROXI-12B.02** Dynamic folder contents.
-- [ ] **ROXI-12B.03** Advanced query builder.
+- [x] **ROXI-12B.03** Advanced query builder.
 - [x] **ROXI-12B.04** Reusable saved searches.
 - [x] **ROXI-12B.05** Nested conditions.
 - [x] **ROXI-12B.06** Metadata filters.

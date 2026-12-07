@@ -3,7 +3,15 @@ import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useLoadingIndicator } from '@/hooks/use-loading-indicator';
-import { Search as SearchIcon, SlidersHorizontal, Bookmark, FolderSearch, ChevronRight, RotateCcw } from 'lucide-react';
+import {
+    Search as SearchIcon,
+    SlidersHorizontal,
+    Bookmark,
+    FolderSearch,
+    ChevronRight,
+    RotateCcw,
+    Tag,
+} from 'lucide-react';
 import CatalogIcon from '../../components/file-manager/CatalogIcon';
 import { useNavigationGuard } from '../../layouts/navigation-guard';
 import { useLocale } from '../../lib/ui-preferences';
@@ -37,6 +45,9 @@ type Definition = {
     sort?: string;
     direction?: string;
     favorite?: boolean;
+    tags?: string[];
+    tag_mode?: 'all' | 'any';
+    exclude_tags?: string[];
     conditions?: Rule;
 };
 type Entry = {
@@ -58,9 +69,35 @@ const field =
     'h-8 w-full min-w-0 rounded-md border border-input bg-background px-2.5 py-1 text-[13px] focus-visible:outline-2 focus-visible:outline-ring';
 const emptyPage: Page<Entry> = { data: [], next_cursor: null };
 
+function parseTagList(raw: string): string[] | undefined {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const part of raw.split(/[,،]/)) {
+        const trimmed = part.trim();
+        if (!trimmed) continue;
+        const lower = trimmed.toLowerCase();
+        if (seen.has(lower)) continue;
+        seen.add(lower);
+        out.push(trimmed);
+        if (out.length >= 20) break;
+    }
+    return out.length > 0 ? out : undefined;
+}
+
+function initialTagQuery(): string | undefined {
+    if (typeof window === 'undefined') return undefined;
+    const raw = new URLSearchParams(window.location.search).get('tag')?.trim();
+    return raw ? raw : undefined;
+}
+
 export default function Search() {
     const locale = useLocale();
-    const [definition, setDefinition] = useState<Definition>(initial);
+    const [initialTag] = useState<string | undefined>(() => initialTagQuery());
+    const [definition, setDefinition] = useState<Definition>(() =>
+        initialTag ? { ...initial, tags: [initialTag], tag_mode: 'all' } : initial,
+    );
+    const [includeTagsText, setIncludeTagsText] = useState(() => initialTag ?? '');
+    const [excludeTagsText, setExcludeTagsText] = useState('');
     const [cursor, setCursor] = useState<string | null>(null);
     const [history, setHistory] = useState<(string | null)[]>([]);
     const [page, setPage] = useState<Page<Entry>>(emptyPage);
@@ -271,15 +308,21 @@ export default function Search() {
                     <div className="min-w-0 space-y-1">
                         <h1 className="page-title">{t('File discovery', 'جست‌وجوی فایل')}</h1>
                     </div>
-                    <Button
-                        variant={savedOpen ? 'secondary' : 'outline'}
-                        size="sm"
-                        aria-expanded={savedOpen}
-                        onClick={() => setSavedOpen((v) => !v)}
-                    >
-                        <Bookmark aria-hidden="true" />
-                        {t('Saved views', 'نماهای ذخیره‌شده')}
-                    </Button>
+                    <div className="flex flex-wrap items-center gap-2">
+                        <Link href="/tags/explorer" className={button}>
+                            <Tag aria-hidden="true" />
+                            {t('Manage tags', 'مدیریت برچسب‌ها')}
+                        </Link>
+                        <Button
+                            variant={savedOpen ? 'secondary' : 'outline'}
+                            size="sm"
+                            aria-expanded={savedOpen}
+                            onClick={() => setSavedOpen((v) => !v)}
+                        >
+                            <Bookmark aria-hidden="true" />
+                            {t('Saved views', 'نماهای ذخیره‌شده')}
+                        </Button>
+                    </div>
                 </header>
                 <div className="space-y-2.5">
                     <label className="block space-y-1.5">
@@ -422,6 +465,60 @@ export default function Search() {
                                     </label>
                                 </div>
                             </div>
+
+                            <div className="space-y-2 border-t border-border/50 pt-2.5">
+                                <p className="text-[11px] font-medium tracking-wide text-muted-foreground">
+                                    {t('Tags', 'برچسب‌ها')}
+                                </p>
+                                <div className="grid gap-2.5 sm:grid-cols-2 md:grid-cols-3">
+                                    <label className="block min-w-0 space-y-1 text-xs">
+                                        <span className="font-medium text-muted-foreground">
+                                            {t('Include tags', 'برچسب‌های شامل')}
+                                        </span>
+                                        <Input
+                                            className="h-8 text-[13px]"
+                                            aria-label={t('Include tags', 'برچسب‌های شامل')}
+                                            placeholder={t('tag1, tag2…', 'برچسب۱، برچسب۲…')}
+                                            value={includeTagsText}
+                                            onChange={(e) => {
+                                                const raw = e.target.value;
+                                                setIncludeTagsText(raw);
+                                                put('tags', parseTagList(raw));
+                                            }}
+                                        />
+                                    </label>
+                                    <label className="block min-w-0 space-y-1 text-xs">
+                                        <span className="font-medium text-muted-foreground">
+                                            {t('Tag match', 'تطبیق برچسب')}
+                                        </span>
+                                        <select
+                                            className={field}
+                                            aria-label={t('Tag match logic', 'منطق تطبیق برچسب')}
+                                            value={definition.tag_mode ?? 'all'}
+                                            onChange={(e) => put('tag_mode', e.target.value === 'any' ? 'any' : 'all')}
+                                        >
+                                            <option value="all">{t('All tags (AND)', 'همه برچسب‌ها (AND)')}</option>
+                                            <option value="any">{t('Any tag (OR)', 'هر برچسب (OR)')}</option>
+                                        </select>
+                                    </label>
+                                    <label className="block min-w-0 space-y-1 text-xs">
+                                        <span className="font-medium text-muted-foreground">
+                                            {t('Exclude tags', 'برچسب‌های مستثنا')}
+                                        </span>
+                                        <Input
+                                            className="h-8 text-[13px]"
+                                            aria-label={t('Exclude tags', 'برچسب‌های مستثنا')}
+                                            placeholder={t('archive, draft…', 'بایگانی، پیش‌نویس…')}
+                                            value={excludeTagsText}
+                                            onChange={(e) => {
+                                                const raw = e.target.value;
+                                                setExcludeTagsText(raw);
+                                                put('exclude_tags', parseTagList(raw));
+                                            }}
+                                        />
+                                    </label>
+                                </div>
+                            </div>
                         </div>
                     </details>
                     <ConditionEditor
@@ -435,10 +532,11 @@ export default function Search() {
                             {Object.entries(definition)
                                 .filter(
                                     ([key, value]) =>
-                                        !['version', 'q', 'sort', 'direction', 'mode'].includes(key) &&
+                                        !['version', 'q', 'sort', 'direction', 'mode', 'tag_mode'].includes(key) &&
                                         value !== undefined &&
                                         value !== false &&
-                                        value !== '',
+                                        value !== '' &&
+                                        (!Array.isArray(value) || value.length > 0),
                                 )
                                 .map(([key]) => {
                                     const labels: Record<string, [string, string]> = {
@@ -461,6 +559,8 @@ export default function Search() {
                                         metadata_key: ['Metadata key', 'کلید فراداده'],
                                         metadata_value: ['Metadata value', 'مقدار فراداده'],
                                         favorite: ['Favorites', 'علاقه‌مندی‌ها'],
+                                        tags: ['Tags', 'برچسب‌ها'],
+                                        exclude_tags: ['Excluded tags', 'برچسب‌های مستثنا'],
                                         conditions: ['Conditions', 'شرایط'],
                                     };
                                     return (
@@ -479,6 +579,8 @@ export default function Search() {
                             size="sm"
                             onClick={() => {
                                 change(initial);
+                                setIncludeTagsText('');
+                                setExcludeTagsText('');
                                 setConditionReset((v) => v + 1);
                                 setEditing(null);
                                 setName('');
@@ -594,6 +696,8 @@ export default function Search() {
                                         className="min-w-0 flex-1 justify-start whitespace-normal wrap-anywhere text-start"
                                         onClick={() => {
                                             change(item.definition);
+                                            setIncludeTagsText(item.definition.tags?.join(', ') ?? '');
+                                            setExcludeTagsText(item.definition.exclude_tags?.join(', ') ?? '');
                                             setConditionReset((v) => v + 1);
                                             setEditing(null);
                                             setName('');
@@ -618,6 +722,8 @@ export default function Search() {
                                         disabled={saving}
                                         onClick={() => {
                                             change(item.definition);
+                                            setIncludeTagsText(item.definition.tags?.join(', ') ?? '');
+                                            setExcludeTagsText(item.definition.exclude_tags?.join(', ') ?? '');
                                             setConditionReset((v) => v + 1);
                                             setEditing(item.id);
                                             setName(item.name);

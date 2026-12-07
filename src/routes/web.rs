@@ -44,6 +44,7 @@ pub fn routes(route: &mut Router) {
         )
         .middleware(LimitBody::bytes(0));
     route.get("/tags", crate::domains::discovery::http::handlers::tags::index);
+    route.get("/tags/explorer", crate::domains::discovery::http::handlers::tags::page);
     route
         .post("/tags", crate::domains::discovery::http::handlers::tags::store)
         .middleware(LimitBody::bytes(4096));

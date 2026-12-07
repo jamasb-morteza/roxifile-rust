@@ -156,6 +156,18 @@ let savedViews = [
 ];
 let nextSavedView = 91;
 const searchRequests = [];
+let nextTagId = 202;
+let tags = [
+    {
+        id: '201',
+        parent_id: null,
+        name: 'Projects',
+        category: 'Work',
+        color: 'blue',
+        aliases: ['proj'],
+        item_count: 2,
+    },
+];
 const result = (id, name, kind = 'file', directory_id = null) => ({
     id,
     kind,
@@ -186,9 +198,11 @@ const page = (u) => ({
                 ? 'Auth/AccountForm'
                 : u.pathname === '/search'
                   ? 'Search/Index'
-                  : u.pathname === '/account'
-                    ? 'Auth/AccountSettings'
-                    : 'Files/Index',
+                  : u.pathname === '/tags/explorer'
+                    ? 'Tags/Index'
+                    : u.pathname === '/account'
+                      ? 'Auth/AccountSettings'
+                      : 'Files/Index',
     props:
         u.pathname === '/'
             ? { laravelVersion: 'fixture' }
@@ -266,7 +280,9 @@ const server = createServer(async (req, res) => {
         }
         if (
             (authModes.has(u.pathname) ||
-                ['/', '/missing-page', '/files', '/search', '/account', '/admin/users'].includes(u.pathname)) &&
+                ['/', '/missing-page', '/files', '/search', '/tags/explorer', '/account', '/admin/users'].includes(
+                    u.pathname,
+                )) &&
             req.method === 'GET'
         ) {
             const responsePage =
@@ -366,6 +382,38 @@ const server = createServer(async (req, res) => {
         if (req.method === 'DELETE' && /^\/search\/saved\/\d+$/.test(u.pathname)) {
             assert.equal(req.headers['x-csrf-token'], 'fixture-token');
             savedViews = savedViews.filter((item) => item.id !== u.pathname.split('/').at(-1));
+            send(res, 200, { deleted: true });
+            return;
+        }
+        if (req.method === 'GET' && u.pathname === '/tags') {
+            send(res, 200, { data: tags });
+            return;
+        }
+        if (req.method === 'DELETE' && /^\/tags\/\d+\/aliases$/.test(u.pathname)) {
+            assert.equal(req.headers['x-csrf-token'], 'fixture-token');
+            let raw = '';
+            for await (const chunk of req) raw += chunk;
+            const body = raw ? JSON.parse(raw) : {};
+            const id = u.pathname.split('/')[2];
+            const tag = tags.find((t) => t.id === id);
+            if (!tag) {
+                send(res, 404, {});
+                return;
+            }
+            tag.aliases = tag.aliases.filter(
+                (a) =>
+                    a.toLowerCase() !==
+                    String(body.alias ?? '')
+                        .trim()
+                        .toLowerCase(),
+            );
+            send(res, 200, tag);
+            return;
+        }
+        if (req.method === 'DELETE' && /^\/tags\/\d+$/.test(u.pathname)) {
+            assert.equal(req.headers['x-csrf-token'], 'fixture-token');
+            const id = u.pathname.split('/').at(-1);
+            tags = tags.filter((t) => t.id !== id);
             send(res, 200, { deleted: true });
             return;
         }
@@ -574,10 +622,70 @@ const server = createServer(async (req, res) => {
             for await (const chunk of req) raw += chunk;
             assert.equal(req.headers['x-csrf-token'], 'fixture-token');
             const body = raw ? JSON.parse(raw) : null;
-            if (!u.pathname.startsWith('/search/saved')) requests.push({ path: u.pathname, body });
+            if (!u.pathname.startsWith('/search/saved') && !u.pathname.startsWith('/tags')) {
+                requests.push({ path: u.pathname, body });
+            }
             if (failNext) {
                 failNext = false;
                 send(res, 409, {});
+                return;
+            }
+            if (u.pathname === '/tags' && req.method === 'POST') {
+                const created = {
+                    id: String(nextTagId++),
+                    parent_id: body.parent_id ? String(body.parent_id) : null,
+                    name: String(body.name).trim(),
+                    category: body.category ? String(body.category).trim() : null,
+                    color: body.color ? String(body.color).trim() : null,
+                    aliases: [],
+                    item_count: 0,
+                };
+                tags = [...tags, created];
+                send(res, 201, created);
+                return;
+            }
+            if (u.pathname === '/tags/cleanup-duplicates' && req.method === 'POST') {
+                send(res, 200, { merged_tags: 0, reassigned_items: 0 });
+                return;
+            }
+            const tagAliasPost = u.pathname.match(/^\/tags\/(\d+)\/aliases$/);
+            if (tagAliasPost && req.method === 'POST') {
+                const tag = tags.find((t) => t.id === tagAliasPost[1]);
+                if (!tag) {
+                    send(res, 404, {});
+                    return;
+                }
+                const alias = String(body.alias ?? '').trim();
+                if (!tag.aliases.includes(alias)) tag.aliases = [...tag.aliases, alias];
+                send(res, 200, tag);
+                return;
+            }
+            const tagMergePost = u.pathname.match(/^\/tags\/(\d+)\/merge$/);
+            if (tagMergePost && req.method === 'POST') {
+                const source = tags.find((t) => t.id === tagMergePost[1]);
+                const target = tags.find((t) => t.id === String(body.target_id));
+                if (!source || !target) {
+                    send(res, 404, {});
+                    return;
+                }
+                target.aliases = Array.from(new Set([...target.aliases, source.name, ...source.aliases]));
+                target.item_count += source.item_count;
+                tags = tags.filter((t) => t.id !== source.id);
+                send(res, 200, target);
+                return;
+            }
+            const tagPatch = u.pathname.match(/^\/tags\/(\d+)$/);
+            if (tagPatch && req.method === 'PATCH') {
+                const tag = tags.find((t) => t.id === tagPatch[1]);
+                if (!tag) {
+                    send(res, 404, {});
+                    return;
+                }
+                if (body.name !== undefined) tag.name = String(body.name).trim();
+                if (body.category !== undefined) tag.category = body.category;
+                if (body.color !== undefined) tag.color = body.color;
+                if (body.parent_id !== undefined) tag.parent_id = body.parent_id ? String(body.parent_id) : null;
+                send(res, 200, tag);
                 return;
             }
             if (u.pathname === '/search/saved' || /^\/search\/saved\/\d+$/.test(u.pathname)) {
@@ -1036,6 +1144,44 @@ try {
     console.log(
         'PASS: Search debounced query, keyboard focus, cursor pagination, exact bigint link, advanced filters, AND/OR, saved smart-folder create/edit/cancel/delete, load/reset, empty/error/retry and RTL mobile.',
     );
+    await evaluate('document.querySelector(\'aside a[href="/tags/explorer"]\').click()');
+    await wait('location.pathname === "/tags/explorer" && document.body.innerText.includes("Projects")');
+    assert.equal(await evaluate('window.shellTransfer === document.querySelector("[data-transfer-slot] aside")'), true);
+    await button('New tag');
+    await wait('!!document.querySelector("main input[aria-label=\\"Tag name\\"]")');
+    await input('main input[aria-label="Tag name"]', 'Finance');
+    await button('Create tag');
+    await wait('document.body.innerText.includes("Finance")');
+    await evaluate(
+        'Array.from(document.querySelectorAll("main article")).find(a=>a.textContent.includes("Finance")).querySelector("button[aria-label]") ? Array.from(Array.from(document.querySelectorAll("main article")).find(a=>a.textContent.includes("Finance")).querySelectorAll("button")).find(b=>b.textContent.trim()==="Alias").click() : null',
+    );
+    await wait('!!document.querySelector("main input[aria-label=\\"Alias name\\"]")');
+    await input('main input[aria-label="Alias name"]', 'fin');
+    await button('Add alias');
+    await wait('document.body.innerText.includes("fin")');
+    await evaluate(
+        'Array.from(document.querySelectorAll("main article")).find(a=>a.textContent.includes("Finance")).querySelector("a").click()',
+    );
+    await wait('location.pathname === "/search" && location.search.includes("tag=Finance")');
+    await wait('document.body.innerText.includes("Results on this page: 2")');
+    assert.deepEqual(searchRequests.at(-1).spec.tags, ['Finance']);
+    await evaluate(
+        'Array.from(document.querySelectorAll("main summary")).find(s=>s.textContent.includes("AND/OR")).click()',
+    );
+    await evaluate(
+        '(()=>{const e=document.querySelector("main select[aria-label=Field]");e.value="tag:tag";e.dispatchEvent(new Event("change",{bubbles:true}));})()',
+    );
+    await wait('!!document.querySelector("main select[aria-label=\\"Tag match\\"]")');
+    await evaluate(
+        '(()=>{const e=document.querySelector("main select[aria-label=\\"Tag match\\"]");e.value="exclude";e.dispatchEvent(new Event("change",{bubbles:true}));})()',
+    );
+    await input('main input[aria-label="Tag value"]', 'draft');
+    await button('Apply conditions');
+    await wait(
+        'document.body.innerText.includes("Conditions are active.") && document.body.innerText.includes("Results on this page: 2")',
+    );
+    assert.deepEqual(searchRequests.at(-1).spec.conditions.rules[0], { op: 'tag', value: 'draft', negate: true });
+    console.log('PASS: Tag Explorer creation/aliases, search handoff and ConditionEditor tag NOT rule.');
     await evaluate(`document.querySelector('aside button[aria-label="Profile menu"]').click()`);
     await wait(
         `Array.from(document.querySelectorAll('[role="menuitem"]')).some(item=>item.textContent.trim()==='Sign out')`,

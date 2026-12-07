@@ -9,7 +9,8 @@ export type Rule =
     | { op: 'all' | 'any'; rules: Rule[] }
     | { op: 'text'; field: string; value: string; mode: 'exact' | 'prefix' | 'contains' }
     | { op: 'range'; field: string; min?: number; max?: number }
-    | { op: 'metadata'; key: string; value: string };
+    | { op: 'metadata'; key: string; value: string }
+    | { op: 'tag'; value: string; negate?: boolean };
 
 const blank = (): Rule => ({ op: 'text', field: 'name', value: '', mode: 'contains' });
 const root = (): Rule => ({ op: 'all', rules: [blank()] });
@@ -31,6 +32,8 @@ function valid(rule: Rule, depth = 1, count = { n: 0 }): boolean {
             return rule.value.trim().length > 0;
         case 'metadata':
             return rule.key.trim().length > 0 && rule.value.trim().length > 0;
+        case 'tag':
+            return rule.value.trim().length > 0;
         case 'range':
             return (
                 (rule.min != null || rule.max != null) &&
@@ -50,6 +53,7 @@ function countLeaves(rule: Rule): number {
 
 function fieldKey(rule: Exclude<Rule, { rules: Rule[] }>): string {
     if (rule.op === 'metadata') return 'metadata:custom';
+    if (rule.op === 'tag') return 'tag:tag';
     return `${rule.op}:${rule.field}`;
 }
 
@@ -189,6 +193,12 @@ export default function ConditionEditor({
                     key: leaf.op === 'metadata' ? leaf.key : '',
                     value: leaf.op === 'metadata' ? leaf.value : '',
                 });
+            } else if (kind === 'tag') {
+                update({
+                    op: 'tag',
+                    value: leaf.op === 'tag' ? leaf.value : '',
+                    negate: leaf.op === 'tag' ? leaf.negate : false,
+                });
             } else if (kind === 'range') {
                 update({
                     op: 'range',
@@ -231,6 +241,9 @@ export default function ConditionEditor({
                     </optgroup>
                     <optgroup label={t('Metadata', 'فراداده')}>
                         <option value="metadata:custom">{t('Custom metadata', 'فراداده دلخواه')}</option>
+                    </optgroup>
+                    <optgroup label={t('Tags', 'برچسب‌ها')}>
+                        <option value="tag:tag">{t('Tag', 'برچسب')}</option>
                     </optgroup>
                 </select>
 
@@ -277,6 +290,28 @@ export default function ConditionEditor({
                             aria-label={t('Metadata value', 'مقدار فراداده')}
                             placeholder={t('Value', 'مقدار')}
                             maxLength={256}
+                            value={leaf.value}
+                            onChange={(e) => update({ ...leaf, value: e.target.value })}
+                        />
+                    </>
+                )}
+
+                {leaf.op === 'tag' && (
+                    <>
+                        <select
+                            className={control + ' w-full sm:w-auto'}
+                            aria-label={t('Tag match', 'تطبیق برچسب')}
+                            value={leaf.negate ? 'exclude' : 'include'}
+                            onChange={(e) => update({ ...leaf, negate: e.target.value === 'exclude' })}
+                        >
+                            <option value="include">{t('Has tag', 'دارای برچسب')}</option>
+                            <option value="exclude">{t('Does not have tag', 'فاقد برچسب')}</option>
+                        </select>
+                        <Input
+                            className="h-8 min-w-0 flex-1 text-xs sm:min-w-36"
+                            aria-label={t('Tag value', 'مقدار برچسب')}
+                            placeholder={t('Tag name…', 'نام برچسب…')}
+                            maxLength={64}
                             value={leaf.value}
                             onChange={(e) => update({ ...leaf, value: e.target.value })}
                         />

@@ -9,6 +9,7 @@ import {
     Settings,
     ShieldCheck,
     Star,
+    Tag,
     Trash2,
     UserRound,
     X,
@@ -95,6 +96,12 @@ export default function AppShell({
             active: inFiles && page.props.collection === 'favorites',
         },
         { href: '/search', label: t('Search', 'جستجو'), icon: Search, active: page.component === 'Search/Index' },
+        {
+            href: '/tags/explorer',
+            label: t('Tags', 'برچسب‌ها'),
+            icon: Tag,
+            active: page.component === 'Tags/Index',
+        },
         {
             href: '/files?trash=1&trash_scope=all',
             label: t('Trash', 'سطل زباله'),

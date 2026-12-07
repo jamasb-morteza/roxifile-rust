@@ -57,7 +57,7 @@ export async function json<T>(path: string, init?: RequestInit): Promise<T> {
     if (response.status === 204) return undefined as T;
     return (await response.json()) as T;
 }
-export async function mutate<T>(path: string, method: 'POST' | 'PATCH', body?: unknown): Promise<T> {
+export async function mutate<T>(path: string, method: 'POST' | 'PATCH' | 'DELETE', body?: unknown): Promise<T> {
     const token = document.querySelector<HTMLMetaElement>('meta[name="csrf-token"]')?.content;
     if (!token) throw new RequestError(419);
     return json<T>(path, {

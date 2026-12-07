@@ -100,6 +100,10 @@ impl From<BulkTagPayload> for BulkTagInput {
     }
 }
 
+pub async fn page(_user: Authenticated<User>) -> laravel::inertia::Page {
+    laravel::inertia::render("Tags/Index", laravel::inertia::props! {})
+}
+
 pub async fn index(user: Authenticated<User>) -> laravel::Result<Response> {
     let data = actions::list_tags(&user).await?;
     json(serde_json::json!({ "data": data }), StatusCode::OK)

@@ -467,3 +467,23 @@ async fn bulk_assign_unassign_and_and_or_not_tag_search(app: Application) -> lar
 
     Ok(())
 }
+
+#[laravel::test]
+async fn tag_explorer_page_requires_auth_and_renders_inertia(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+
+    app.get("/tags/explorer").await.assert_status(401);
+    app.get("/tags/explorer")
+        .header("accept", "text/html")
+        .await
+        .assert_redirect_to("/login");
+
+    app.get("/tags/explorer")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Tags/Index");
+
+    Ok(())
+}
