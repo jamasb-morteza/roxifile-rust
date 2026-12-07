@@ -397,3 +397,9 @@ remain release gates. Strict feature-enabled library Clippy, default and
 feature compile checks, formatting and diff checks passed. The heartbeat/
 guard/recovery-receipt migration ran on local roxi_storage, batch 22. No
 real Telegram recovery, publication, service restart or deployment performed.
+
+## Concurrency telemetry live QA (2026-12-06)
+
+Added local-only bounded `telegram:roxi-bench USER_ID SESSION_ID --confirm --verify-cache`. Only a freshly published and checksum-verified synthetic 2 MiB fixture may have its source retired and cache rehydrated; previous files and Telegram messages are retained. The actual transfer 7 test authenticated on DC4, admitted four parts, then all four RPCs timed out after 30 seconds; PostgreSQL recorded paused/proxy, zero ACKs, four unresolved claims, retained bytes, and released leases. No new document publication or cache verification occurred. Do not retry unresolved claims or claim live round-trip success. See ROADMAP ROXI-11B.11 and local logs.
+
+Independent real read-only full remote audit of QA object 1 on the same configured route passed (PID 1133137, exit 0, 11.62 s, ContentMatches). This does not resolve transfer 7's ambiguous writes or establish live parallel cache rehydration.

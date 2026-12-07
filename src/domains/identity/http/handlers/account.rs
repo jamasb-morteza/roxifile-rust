@@ -52,6 +52,15 @@ pub fn routes(route: &mut Router) {
             .get("/verify-email/{id}/{hash}", verify)
             .middleware(Throttle::per_minute(6).bucket("account-verify"));
         route.get("/account", account_page);
+        route.get("/admin/users", super::administrators::index);
+        route
+            .patch("/admin/users/{id}", super::administrators::update)
+            .middleware(Throttle::per_minute(5).bucket("administrator-update"))
+            .middleware(LimitBody::bytes(8192));
+        route
+            .post("/account/connections", super::connections::store)
+            .middleware(Throttle::per_minute(3).bucket("connection-create"))
+            .middleware(LimitBody::bytes(1024));
         route
             .post("/account/confirm-password", confirm_password)
             .middleware(Throttle::per_minute(5).bucket("account-confirm"))
@@ -259,6 +268,7 @@ pub async fn account_page(user: Authenticated<User>, session: Session) -> larave
             "session_inventory_supported" => details.session_inventory_supported,
             "sessions" => details.sessions,
             "telegram_connections" => details.telegram_connections,
+            "owner_id" => user.id.to_string(),
         },
     ))
 }

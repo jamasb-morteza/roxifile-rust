@@ -500,6 +500,20 @@ impl Runtime {
         binding: super::provider::UploadBinding,
         width: std::num::NonZeroU32,
     ) -> laravel::Result<crate::domains::transfers::durable::pipeline::TickReport> {
+        self.forward_with_decision(
+            spool,
+            binding,
+            crate::domains::transfers::durable::pipeline::monitoring::Decision::fixed(width),
+        )
+        .await
+    }
+
+    pub async fn forward_with_decision(
+        &mut self,
+        spool: &crate::domains::transfers::durable::spool::Spool,
+        binding: super::provider::UploadBinding,
+        decision: crate::domains::transfers::durable::pipeline::monitoring::Decision,
+    ) -> laravel::Result<crate::domains::transfers::durable::pipeline::TickReport> {
         self.check_ownership().await?;
         use crate::domains::transfers::durable::pipeline::{self, telegram::TelegramParts};
         if !matches!(self.challenge, Challenge::Verified(account) if account==binding.account_id)
@@ -510,13 +524,13 @@ impl Runtime {
             return Err(SessionError::Identity.into());
         }
         let transport = TelegramParts::from_verified(&self.client, &self.ownership_failed, binding, self.proxied);
-        let result = pipeline::tick(
+        let result = pipeline::tick_with_decision(
             spool,
             &transport,
             binding.user_id,
             binding.transfer,
             "telegram-session-worker",
-            width,
+            decision,
         )
         .await;
         self.checked_result(result)

@@ -1,4 +1,4 @@
-import { runDesignUXAudit } from './ux-audit-browser.mjs';
+import { chooseLocale, chooseTheme, runDesignUXAudit } from './ux-audit-browser.mjs';
 // Isolated UI design fixture. Builds only under a temporary directory, never public/build.
 import assert from 'node:assert/strict';
 import { createGalleryMedia } from './gallery-media-fixture.mjs';
@@ -294,6 +294,7 @@ const button = (name, scope = 'document') =>
     JSON.stringify(name) +
     ')';
 async function click(name, scope = 'document') {
+    if (name === 'فارسی' || name === 'English') return chooseLocale({ evaluate, wait }, name === 'فارسی' ? 'fa' : 'en');
     const b = button(name, scope);
     await wait('Boolean(' + b + ') && !' + b + '.disabled');
     const clicked = await cdp('Runtime.evaluate', {
@@ -425,9 +426,7 @@ try {
         true,
     );
     await screenshot('music-rtl-mobile');
-    await evaluate(
-        '(()=>{const e=document.querySelector("header select[aria-label=ظاهر]");e.value="dark";e.dispatchEvent(new Event("change",{bubbles:true}));})()',
-    );
+    await chooseTheme({ evaluate, wait }, 'dark');
     await wait('document.documentElement.classList.contains("dark")');
     // Button text color is animated by the starter kit. Capture after the transition.
     await sleep(300);

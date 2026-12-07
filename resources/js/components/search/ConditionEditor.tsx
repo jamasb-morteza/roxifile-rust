@@ -1,5 +1,7 @@
-import { buttonVariants } from '@/components/ui/button';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { Layers, ListFilter, Plus, RotateCcw, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { type Locale } from '../../lib/catalog-ui';
 
@@ -11,9 +13,9 @@ export type Rule =
 
 const blank = (): Rule => ({ op: 'text', field: 'name', value: '', mode: 'contains' });
 const root = (): Rule => ({ op: 'all', rules: [blank()] });
-const button = buttonVariants({ variant: 'outline', size: 'sm' });
-const field =
-    'h-9 max-w-full min-w-0 rounded-md border border-input bg-background px-2 py-1 text-sm focus-visible:outline-2 focus-visible:outline-ring';
+const control =
+    'h-8 max-w-full min-w-0 rounded-md border border-input bg-background px-2 py-1 text-xs focus-visible:outline-2 focus-visible:outline-ring';
+
 function valid(rule: Rule, depth = 1, count = { n: 0 }): boolean {
     count.n++;
     if (depth > 4 || count.n > 32) return false;
@@ -38,6 +40,19 @@ function valid(rule: Rule, depth = 1, count = { n: 0 }): boolean {
             );
     }
 }
+
+function countLeaves(rule: Rule): number {
+    if (rule.op === 'all' || rule.op === 'any') {
+        return rule.rules.reduce((sum, child) => sum + countLeaves(child), 0);
+    }
+    return 1;
+}
+
+function fieldKey(rule: Exclude<Rule, { rules: Rule[] }>): string {
+    if (rule.op === 'metadata') return 'metadata:custom';
+    return `${rule.op}:${rule.field}`;
+}
+
 export default function ConditionEditor({
     value,
     onApply,
@@ -52,105 +67,177 @@ export default function ConditionEditor({
         setDraft(value ?? root());
     }, [value]);
     const t = (en: string, fa: string) => (locale === 'fa' ? fa : en);
+
     function editor(rule: Rule, update: (next: Rule) => void, depth: number) {
         if (rule.op === 'all' || rule.op === 'any') {
+            const connector = rule.op === 'all' ? t('AND', 'و') : t('OR', 'یا');
+            const nested = depth > 1;
             return (
-                <div className="min-w-0 space-y-2 rounded-md border bg-muted/20 p-2">
-                    <label className="flex flex-wrap items-center gap-2 text-sm">
-                        {t('Group matches', 'تطبیق گروه')}
-                        <select
-                            className={field}
-                            value={rule.op}
-                            onChange={(e) => update({ ...rule, op: e.target.value === 'all' ? 'all' : 'any' })}
-                        >
-                            <option value="all">{t('All (AND)', 'همه (AND)')}</option>
-                            <option value="any">{t('Any (OR)', 'یکی (OR)')}</option>
-                        </select>
-                    </label>
-                    {rule.rules.map((child, i) => (
-                        <div key={i} className="flex items-start gap-2">
-                            <div className="min-w-0 flex-1">
-                                {editor(
-                                    child,
-                                    (next) =>
-                                        update({ ...rule, rules: rule.rules.map((r, j) => (i === j ? next : r)) }),
-                                    depth + 1,
-                                )}
-                            </div>
-                            <button
-                                className={button}
-                                aria-label={t('Remove condition', 'حذف شرط')}
-                                onClick={() => update({ ...rule, rules: rule.rules.filter((_, j) => j !== i) })}
+                <div className={nested ? 'min-w-0 space-y-2 border-s-2 border-primary/25 ps-3' : 'min-w-0 space-y-2.5'}>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-xs font-medium text-muted-foreground">{t('Match', 'تطبیق')}</span>
+                            <div
+                                role="group"
+                                aria-label={t('Group match logic', 'منطق تطبیق گروه')}
+                                className="inline-flex items-center rounded-md border border-border/80 bg-muted/50 p-0.5"
                             >
-                                ×
-                            </button>
+                                {(
+                                    [
+                                        ['all', t('All (AND)', 'همه (AND)')],
+                                        ['any', t('Any (OR)', 'یکی (OR)')],
+                                    ] as const
+                                ).map(([op, label]) => {
+                                    const active = rule.op === op;
+                                    return (
+                                        <button
+                                            key={op}
+                                            type="button"
+                                            aria-pressed={active}
+                                            onClick={() => update({ ...rule, op })}
+                                            className={
+                                                'rounded px-2 py-0.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring ' +
+                                                (active
+                                                    ? 'bg-background text-foreground shadow-2xs'
+                                                    : 'text-muted-foreground hover:text-foreground')
+                                            }
+                                        >
+                                            {label}
+                                        </button>
+                                    );
+                                })}
+                            </div>
                         </div>
-                    ))}
-                    <div className="flex flex-wrap gap-2">
-                        <button
-                            className={button}
+                        <span className="text-[11px] tabular-nums text-muted-foreground">{rule.rules.length}/8</span>
+                    </div>
+
+                    <div className="space-y-1.5">
+                        {rule.rules.map((child, i) => (
+                            <div key={i} className="space-y-1.5">
+                                {i > 0 && (
+                                    <div className="flex items-center gap-2 px-1">
+                                        <span className="inline-flex items-center rounded bg-muted px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-muted-foreground uppercase">
+                                            {connector}
+                                        </span>
+                                        <span className="h-px flex-1 bg-border/60" aria-hidden="true" />
+                                    </div>
+                                )}
+                                <div className="flex items-start gap-1.5">
+                                    <div className="min-w-0 flex-1">
+                                        {editor(
+                                            child,
+                                            (next) =>
+                                                update({
+                                                    ...rule,
+                                                    rules: rule.rules.map((r, j) => (i === j ? next : r)),
+                                                }),
+                                            depth + 1,
+                                        )}
+                                    </div>
+                                    <Button
+                                        type="button"
+                                        variant="ghost"
+                                        size="icon"
+                                        className="mt-0.5 size-8 shrink-0 text-muted-foreground hover:text-foreground"
+                                        aria-label={t('Remove condition', 'حذف شرط')}
+                                        title={t('Remove condition', 'حذف شرط')}
+                                        onClick={() => update({ ...rule, rules: rule.rules.filter((_, j) => j !== i) })}
+                                    >
+                                        <X className="size-3.5" aria-hidden="true" />
+                                    </Button>
+                                </div>
+                            </div>
+                        ))}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                        <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="h-7 gap-1 px-2.5 text-xs"
                             disabled={depth >= 4 || rule.rules.length >= 8}
                             onClick={() => update({ ...rule, rules: [...rule.rules, blank()] })}
                         >
+                            <Plus className="size-3.5" aria-hidden="true" />
                             {t('Add condition', 'افزودن شرط')}
-                        </button>
-                        <button
-                            className={button}
-                            disabled={depth >= 3 || rule.rules.length >= 8}
-                            onClick={() => update({ ...rule, rules: [...rule.rules, root()] })}
-                        >
-                            {t('Add nested group', 'افزودن گروه تو‌در‌تو')}
-                        </button>
+                        </Button>
+                        {depth < 3 && (
+                            <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                className="h-7 gap-1 px-2.5 text-xs text-muted-foreground hover:text-foreground"
+                                disabled={rule.rules.length >= 8}
+                                onClick={() => update({ ...rule, rules: [...rule.rules, root()] })}
+                            >
+                                <Layers className="size-3.5" aria-hidden="true" />
+                                {t('Add group', 'افزودن گروه')}
+                            </Button>
+                        )}
                     </div>
                 </div>
             );
         }
+
         const leaf = rule as Exclude<Rule, { rules: Rule[] }>;
-        const choose = (op: string) =>
-            update(
-                op === 'metadata'
-                    ? { op: 'metadata', key: '', value: '' }
-                    : op === 'range'
-                      ? { op: 'range', field: 'size' }
-                      : blank(),
-            );
+        const chooseField = (nextKey: string) => {
+            const [kind, fieldName] = nextKey.split(':');
+            if (kind === 'metadata') {
+                update({
+                    op: 'metadata',
+                    key: leaf.op === 'metadata' ? leaf.key : '',
+                    value: leaf.op === 'metadata' ? leaf.value : '',
+                });
+            } else if (kind === 'range') {
+                update({
+                    op: 'range',
+                    field: fieldName,
+                    min: leaf.op === 'range' && leaf.field === fieldName ? leaf.min : undefined,
+                    max: leaf.op === 'range' && leaf.field === fieldName ? leaf.max : undefined,
+                });
+            } else {
+                update({
+                    op: 'text',
+                    field: fieldName,
+                    mode: leaf.op === 'text' ? leaf.mode : 'contains',
+                    value: leaf.op === 'text' ? leaf.value : '',
+                });
+            }
+        };
         const number = (raw: string) =>
             raw === '' ? undefined : Number.isSafeInteger(Number(raw)) ? Number(raw) : undefined;
+
         return (
-            <div className="flex flex-wrap gap-2">
+            <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-border/75 bg-card p-1.5">
                 <select
-                    className={field}
-                    aria-label={t('Condition type', 'نوع شرط')}
-                    value={leaf.op}
-                    onChange={(e) => choose(e.target.value)}
+                    className={control + ' w-full sm:w-auto'}
+                    aria-label={t('Field', 'فیلد')}
+                    value={fieldKey(leaf)}
+                    onChange={(e) => chooseField(e.target.value)}
                 >
-                    <option value="text">{t('Text', 'متن')}</option>
-                    <option value="range">{t('Range', 'بازه')}</option>
-                    <option value="metadata">{t('Metadata', 'فراداده')}</option>
+                    <optgroup label={t('Text', 'متن')}>
+                        <option value="text:name">{t('Name', 'نام')}</option>
+                        <option value="text:extension">{t('Extension', 'پسوند')}</option>
+                        <option value="text:description">{t('Description', 'توضیحات')}</option>
+                        <option value="text:mime">MIME</option>
+                        <option value="text:kind">{t('Entry type', 'نوع آیتم')}</option>
+                        <option value="text:provider">{t('Provider', 'ارائه‌دهنده')}</option>
+                    </optgroup>
+                    <optgroup label={t('Range', 'بازه')}>
+                        <option value="range:size">{t('Size (bytes)', 'حجم (بایت)')}</option>
+                        <option value="range:created">{t('Created (Unix s)', 'ایجاد (یونیکس)')}</option>
+                        <option value="range:updated">{t('Updated (Unix s)', 'ویرایش (یونیکس)')}</option>
+                    </optgroup>
+                    <optgroup label={t('Metadata', 'فراداده')}>
+                        <option value="metadata:custom">{t('Custom metadata', 'فراداده دلخواه')}</option>
+                    </optgroup>
                 </select>
+
                 {leaf.op === 'text' && (
                     <>
                         <select
-                            className={field}
-                            aria-label={t('Field', 'فیلد')}
-                            value={leaf.field}
-                            onChange={(e) => update({ ...leaf, field: e.target.value })}
-                        >
-                            {[
-                                ['name', t('Name', 'نام')],
-                                ['description', t('Description', 'توضیحات')],
-                                ['mime', 'MIME'],
-                                ['extension', t('Extension', 'پسوند')],
-                                ['kind', t('Entry type', 'نوع آیتم')],
-                                ['provider', t('Provider', 'ارائه‌دهنده')],
-                            ].map(([v, label]) => (
-                                <option key={v} value={v}>
-                                    {label}
-                                </option>
-                            ))}
-                        </select>
-                        <select
-                            className={field}
+                            className={control + ' w-full sm:w-auto'}
                             aria-label={t('Match mode', 'نوع تطبیق')}
                             value={leaf.mode}
                             onChange={(e) =>
@@ -162,26 +249,31 @@ export default function ConditionEditor({
                             <option value="prefix">{t('Prefix', 'پیشوند')}</option>
                         </select>
                         <Input
-                            className="max-w-full min-w-0 sm:w-auto"
+                            className="h-8 min-w-0 flex-1 text-xs sm:min-w-36"
                             aria-label={t('Value', 'مقدار')}
+                            placeholder={t('Value…', 'مقدار…')}
                             maxLength={256}
                             value={leaf.value}
                             onChange={(e) => update({ ...leaf, value: e.target.value })}
                         />
                     </>
                 )}
+
                 {leaf.op === 'metadata' && (
                     <>
                         <Input
-                            className="max-w-full min-w-0 sm:w-auto"
+                            className="h-8 min-w-0 flex-1 text-xs sm:max-w-36"
                             aria-label={t('Metadata key', 'کلید فراداده')}
                             placeholder={t('Key', 'کلید')}
                             maxLength={64}
                             value={leaf.key}
                             onChange={(e) => update({ ...leaf, key: e.target.value })}
                         />
+                        <span aria-hidden="true" className="text-xs text-muted-foreground">
+                            =
+                        </span>
                         <Input
-                            className="max-w-full min-w-0 sm:w-auto"
+                            className="h-8 min-w-0 flex-1 text-xs sm:min-w-32"
                             aria-label={t('Metadata value', 'مقدار فراداده')}
                             placeholder={t('Value', 'مقدار')}
                             maxLength={256}
@@ -190,20 +282,11 @@ export default function ConditionEditor({
                         />
                     </>
                 )}
+
                 {leaf.op === 'range' && (
-                    <>
-                        <select
-                            className={field}
-                            aria-label={t('Range field', 'فیلد بازه')}
-                            value={leaf.field}
-                            onChange={(e) => update({ ...leaf, field: e.target.value, min: undefined, max: undefined })}
-                        >
-                            <option value="size">{t('Bytes', 'بایت')}</option>
-                            <option value="created">{t('Created (Unix seconds)', 'ایجاد (ثانیه یونیکس)')}</option>
-                            <option value="updated">{t('Updated (Unix seconds)', 'ویرایش (ثانیه یونیکس)')}</option>
-                        </select>
+                    <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
                         <Input
-                            className="max-w-full min-w-0 sm:w-auto"
+                            className="h-8 min-w-0 flex-1 text-xs sm:min-w-24"
                             aria-label={t('Minimum', 'حداقل')}
                             placeholder={t('Min', 'حداقل')}
                             type="number"
@@ -212,8 +295,11 @@ export default function ConditionEditor({
                             value={String(leaf.min ?? '')}
                             onChange={(e) => update({ ...leaf, min: number(e.target.value) })}
                         />
+                        <span aria-hidden="true" className="text-xs text-muted-foreground">
+                            –
+                        </span>
                         <Input
-                            className="max-w-full min-w-0 sm:w-auto"
+                            className="h-8 min-w-0 flex-1 text-xs sm:min-w-24"
                             aria-label={t('Maximum', 'حداکثر')}
                             placeholder={t('Max', 'حداکثر')}
                             type="number"
@@ -222,39 +308,56 @@ export default function ConditionEditor({
                             value={String(leaf.max ?? '')}
                             onChange={(e) => update({ ...leaf, max: number(e.target.value) })}
                         />
-                    </>
+                    </div>
                 )}
             </div>
         );
     }
+
+    const activeCount = value ? countLeaves(value) : 0;
+
     return (
-        <details className="min-w-0 space-y-3 rounded-md border p-3">
-            <summary className="cursor-pointer text-sm font-medium">
-                {t('Advanced AND/OR conditions', 'شرایط پیشرفته AND/OR')}
+        <details className="min-w-0 rounded-lg border border-border/75 bg-card/60 px-3 py-2">
+            <summary className="flex cursor-pointer list-none items-center gap-2 text-sm font-medium">
+                <ListFilter className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                <span>{t('Advanced AND/OR conditions', 'شرایط پیشرفته AND/OR')}</span>
+                {activeCount > 0 && (
+                    <Badge variant="secondary" className="ms-auto tabular-nums text-[11px]">
+                        {activeCount}
+                    </Badge>
+                )}
             </summary>
-            <div className="pt-3">{editor(draft, setDraft, 1)}</div>
-            <div className="flex flex-wrap gap-2">
-                <button className={button} disabled={!valid(draft)} onClick={() => onApply(draft)}>
-                    {t('Apply conditions', 'اعمال شرایط')}
-                </button>
-                <button
-                    className={button}
-                    onClick={() => {
-                        setDraft(root());
-                        onApply(undefined);
-                    }}
-                >
-                    {t('Clear conditions', 'پاک کردن شرایط')}
-                </button>
-            </div>
-            {value && (
-                <p className="text-xs text-muted-foreground">
-                    {t(
-                        'Conditions are active. Apply again after editing.',
-                        'شرایط فعال است؛ پس از ویرایش دوباره اعمال کنید.',
+            <div className="mt-3 space-y-3 border-t border-border/60 pt-3">
+                {editor(draft, setDraft, 1)}
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                        <Button type="button" size="sm" disabled={!valid(draft)} onClick={() => onApply(draft)}>
+                            {t('Apply conditions', 'اعمال شرایط')}
+                        </Button>
+                        <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => {
+                                setDraft(root());
+                                onApply(undefined);
+                            }}
+                        >
+                            <RotateCcw className="size-3.5" aria-hidden="true" />
+                            {t('Clear conditions', 'پاک کردن شرایط')}
+                        </Button>
+                    </div>
+                    {value && (
+                        <p className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+                            <span className="size-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
+                            {t(
+                                'Conditions are active. Apply again after editing.',
+                                'شرایط فعال است؛ پس از ویرایش دوباره اعمال کنید.',
+                            )}
+                        </p>
                     )}
-                </p>
-            )}
+                </div>
+            </div>
         </details>
     );
 }

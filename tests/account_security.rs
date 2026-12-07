@@ -712,3 +712,146 @@ async fn offline_owner_identity_is_authenticated_and_uses_decimal_string(app: Ap
     app.get("/files/offline-owner").await.assert_status(401);
     Ok(())
 }
+
+#[laravel::test]
+async fn administrator_cli_bootstrap_and_promote(app: Application) -> laravel::Result<()> {
+    app.command("user:create-admin")
+        .expects_question("Name", "Test Administrator")
+        .expects_question("Email", "TEST-ADMIN@example.test")
+        .expects_password("Password (at least 12 characters)", PASSWORD)
+        .expects_password("Repeat password", PASSWORD)
+        .expects_confirmation("Create a verified administrator?", true)
+        .await
+        .assert_successful();
+    let admin = User::query()
+        .filter(User::email.eq("test-admin@example.test"))
+        .first_or_fail()
+        .await?;
+    assert!(admin.email_verified_at.is_some());
+    assert!(laravel::hash::check(PASSWORD, &admin.password).await);
+    let ordinary = User::factory().unverified().create().await?;
+    assert!(UserPolicy::administer(&admin, &ordinary).await?);
+    let command = format!("user:promote-admin {}", ordinary.email);
+    app.command(&command).await.assert_failed();
+    app.command(&format!("{command} --confirm")).await.assert_failed();
+    app.command(&format!("{command} --verify --confirm"))
+        .await
+        .assert_successful();
+    app.command(&format!("{command} --verify --confirm"))
+        .await
+        .assert_successful();
+    let promoted = User::find_or_fail(ordinary.id).await?;
+    assert!(promoted.email_verified_at.is_some());
+    assert!(UserPolicy::administer(&promoted, &admin).await?);
+    app.assert_database_count("account_administrators", 2).await;
+    Ok(())
+}
+
+#[laravel::test]
+async fn administrator_web_management_requires_membership_verification_and_password(
+    app: Application,
+) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let ordinary = User::factory().unverified().create().await?;
+    let other_admin = User::factory().create().await?;
+    let id = i64::try_from(admin.id)?;
+    let other_id = i64::try_from(other_admin.id)?;
+    db::query!("INSERT INTO account_administrators(user_id) VALUES ({id}),({other_id})")
+        .insert()
+        .await?;
+    app.get("/admin/users").acting_as(&ordinary).await.assert_status(403);
+    app.get("/admin/users")
+        .acting_as(&admin)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Admin/Users")
+        .satisfies("users", |rows: Vec<Value>| {
+            rows.len() == 3 && rows.iter().all(|r| r.get("password").is_none())
+        });
+    app.get("/account")
+        .acting_as(&admin)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("administrator", true);
+    app.get("/account")
+        .acting_as(&ordinary)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("administrator", false);
+    app.get("/files")
+        .acting_as(&admin)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("administrator", true);
+    let path = format!("/admin/users/{}", ordinary.id);
+    let update = json!({"name":"Manually verified","verify":true,"password":"password","administrator":true});
+    app.patch(&path)
+        .acting_as(&ordinary)
+        .json(update.clone())
+        .await
+        .assert_status(403);
+    app.patch(&path)
+        .acting_as(&admin)
+        .json(json!({"name":"wrong","verify":true,"password":"bad"}))
+        .await
+        .assert_status(403);
+    app.patch(format!("/admin/users/{}", admin.id))
+        .acting_as(&admin)
+        .json(update.clone())
+        .await
+        .assert_status(403);
+    app.patch(format!("/admin/users/{}", other_admin.id))
+        .acting_as(&admin)
+        .json(update.clone())
+        .await
+        .assert_status(403);
+    app.patch(&path).acting_as(&admin).json(update).await.assert_redirect();
+    let target = User::find_or_fail(ordinary.id).await?;
+    assert_eq!(target.name, "Manually verified");
+    assert!(target.email_verified_at.is_some());
+    app.assert_database_count("account_administrators", 2).await;
+    Ok(())
+}
+
+#[laravel::test]
+async fn verified_owner_can_create_one_pending_personal_connection(app: Application) -> laravel::Result<()> {
+    let owner = User::factory().create().await?;
+    let other = User::factory().create().await?;
+    let unverified = User::factory().unverified().create().await?;
+    app.post("/account/connections")
+        .acting_as(&unverified)
+        .json(json!({}))
+        .await
+        .assert_status(403);
+    app.post("/account/connections")
+        .acting_as(&owner)
+        .json(json!({"user_id":other.id,"state":"authorized","kind":"bot"}))
+        .await
+        .assert_redirect();
+    app.post("/account/connections")
+        .acting_as(&owner)
+        .json(json!({}))
+        .await
+        .assert_redirect();
+    app.assert_database_count("telegram_sessions", 1).await;
+    let owner_id = i64::try_from(owner.id)?;
+    assert_eq!(
+        db::query!(
+            "SELECT count(*) FROM telegram_sessions WHERE user_id={owner_id} AND kind='personal' AND state='pending'"
+        )
+        .scalar::<i64>()
+        .await?,
+        Some(1)
+    );
+    app.get("/account")
+        .acting_as(&other)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .satisfies("telegram_connections", |rows: Vec<Value>| rows.is_empty());
+    Ok(())
+}

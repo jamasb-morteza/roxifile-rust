@@ -158,18 +158,21 @@ pub(crate) async fn run_forward_session(
                         matches!(outcome, CacheTick::Progress | CacheTick::Ready)
                     }
                     WorkClass::Upload => {
-                        let current = if adaptive {
+                        let decision = if adaptive {
                             let input = crate::domains::transfers::durable::pipeline::adaptive::read_inputs(
                                 binding,
                                 assigned_proxy,
                             )
                             .await?;
-                            controller.prepare(input)
+                            controller.prepare_with_decision(input)
                         } else {
-                            width
+                            crate::domains::transfers::durable::pipeline::monitoring::Decision::fixed(width)
                         };
-                        pacer.charge(std::time::Instant::now(), u64::from(current.get()) * 512 * 1024);
-                        let report = runtime.forward(spool, binding, current).await?;
+                        pacer.charge(
+                            std::time::Instant::now(),
+                            u64::from(decision.requested.get()) * 512 * 1024,
+                        );
+                        let report = runtime.forward_with_decision(spool, binding, decision).await?;
                         if adaptive {
                             let target = controller.width();
                             controller.observe(report.outcome, report.sample);

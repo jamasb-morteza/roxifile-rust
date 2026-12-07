@@ -113,6 +113,23 @@ Baseline source: `src/http/handlers/search.rs; src/support/search.rs`.
 | `delete_saved_search` | Relocated: discovery::delete; owner filter retained |
 | `execute_saved_search` | Relocated: discovery::run_saved; stored definition and owner-bound cursor retained |
 
+## Tags — discovery — ROXI-12A
+
+Source: `src/domains/discovery/actions/tags.rs`, `src/domains/discovery/dto/tags.rs`, `src/domains/discovery/http/handlers/tags.rs`.
+
+| Use case (Rust function name) | Domain status |
+| --- | --- |
+| `list_tags` | Implemented in `discovery/actions/tags.rs`; owner-scoped tag summaries with categories, hierarchy parents, aliases, and assignment counts |
+| `create_tag` | Implemented in `discovery/actions/tags.rs`; `catalog::lock_owner`, validated `CreateTagInput`, max-depth-8 hierarchy checks, name/alias uniqueness |
+| `update_tag` | Implemented in `discovery/actions/tags.rs`; `catalog::lock_owner`, `UpdateTagInput`, recursive CTE cycle/max-depth checks, collision checks |
+| `delete_tag` | Implemented in `discovery/actions/tags.rs`; `catalog::lock_owner` and owner-scoped deletion |
+| `add_alias` | Implemented in `discovery/actions/tags.rs`; normalized alias validation and collision checks against tag names and aliases |
+| `remove_alias` | Implemented in `discovery/actions/tags.rs`; owner-scoped alias removal |
+| `merge_tag` | Implemented in `discovery/actions/tags.rs`; atomic `catalog::lock_owner` merge of assignments, aliases, child reparenting, and source-name alias retention |
+| `assign_tags` | Implemented in `discovery/actions/tags.rs`; bulk assignment across owned `file` and `folder` targets after owner visibility proof |
+| `unassign_tags` | Implemented in `discovery/actions/tags.rs`; bulk removal across owned `file` and `folder` targets |
+| `cleanup_duplicate_tags` | Implemented in `discovery/actions/tags.rs`; owner-locked case/trim normalization and duplicate consolidation |
+
 ## TUS & Protected Uploads — transfers — ROXI-REF-06
 
 Baseline source: `src/http/handlers/tus.rs; protected_upload.rs; durable/spool.rs`.
@@ -150,7 +167,7 @@ Baseline source: `src/http/handlers/transfer_*.rs; support/transfers; jobs`.
 
 | Candidate use case (Rust function name) | Refactor status |
 | --- | --- |
-| `get_active_transfers` | Extracted transfers/actions/status.rs get_transfer_status; typed UploadStatus/DownloadStatus/TransferStatus projections preserve existing limits |
+| `get_active_transfers` | Extracted transfers/actions/status.rs get_transfer_status; typed UploadStatus/DownloadStatus/TransferStatus projections preserve existing limits; ROXI-11B.11 adds owner-scoped fresh upload and download worker concurrency observations |
 | `get_transfer_history` | Extracted transfers/actions/history.rs get_transfer_history and typed history cursor/page DTOs |
 | `get_transfer_progress` | Existing owner-scoped durable progress and get_transfer_status projection; dual-progress and retry/claim evidence preserved |
 | `retry_transfer` | Extracted transfers/actions/retry.rs retry_transfer; existing manual_retry evidence and fence checks retained |
@@ -248,6 +265,7 @@ ROXI-REF-01.02 moved ten previously extracted operations and their HTTP adapters
 - `src/domains/identity/actions/auth.rs`: eight extracted native authentication operations. HTTP-only OAuth state/verified profile retrieval remains inside the Google authentication action; do not accept caller-asserted Google verification.
 - `src/domains/identity/actions/account.rs`: owner-scoped account details and profile update, including sanitized session/Telegram connection output.
 - `src/domains/identity/dto/{auth,account}.rs`: internal input/output types; native validated HTTP inputs remain with their adapter or security action as appropriate. ROXI-REF-02 extracts three sensitive operations into actions/security.rs with private-field inputs and native ValidRequest; existing native current-password validation is preserved. User model/factory/policy moved together to identity/models/user.rs with public models compatibility exports; 20/20 account_security tests passed.
+- identity/actions/administrators.rs owns trusted local CLI bootstrap, live verified administrator membership, bounded admin user listing and password-confirmed ordinary-user update/verification. identity/actions/connections.rs owns verified-owner pending personal connection admission and trusted local proxy assignment. Thin identity/console/administrators.rs and HTTP handlers; no adapter SQL.
 - No new public cross-entry-point authorization contract is introduced by this initial slice. Native request-scoped auth capabilities remain explicit dependencies. Subsequent CLI/job callers must have their own trusted actor and authorization.
 
 ROXI-REF-03: catalog now owns existing cohesive operations and models, listing actions and typed DTOs; storage owns quota/admission. Compatibility reexports retain existing support/catalog/model paths. Metadata/version modules were relocated unchanged, not marked REF-04 complete; storage reconciliation/audit/cutover and atomic cross-domain publication boundaries are retained pending REF-09. See ROADMAP for 19/19 targeted PostgreSQL and simulator tests.

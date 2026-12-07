@@ -26,5 +26,5 @@ export function workspaceFor(component: string) {
 }
 
 export function usesAppShell(component: string) {
-    return !!workspaceFor(component) || component === 'Auth/AccountSettings';
+    return !!workspaceFor(component) || component === 'Auth/AccountSettings' || component.startsWith('Admin/');
 }

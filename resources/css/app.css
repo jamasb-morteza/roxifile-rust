@@ -10,12 +10,29 @@
 @source not '../../storage';
 @source not '../../target';
 
+@font-face {
+    font-family: 'IRANYekan Web';
+    src: url('../fonts/iranyekan/iranyekanwebregular.woff2') format('woff2');
+    font-style: normal;
+    font-weight: 400;
+    font-display: swap;
+}
+
+@font-face {
+    font-family: 'IRANYekan Web';
+    src: url('../fonts/iranyekan/iranyekanwebbold.woff2') format('woff2');
+    font-style: normal;
+    font-weight: 700;
+    font-display: swap;
+}
+
 @custom-variant dark (&:is(.dark *));
 
 @theme {
     --font-sans:
-        'Instrument Sans', ui-sans-serif, system-ui, sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji',
+        'Instrument Sans', 'IRANYekan Web', ui-sans-serif, system-ui, sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji',
         'Segoe UI Symbol', 'Noto Color Emoji';
+    --font-sans-fa: 'IRANYekan Web', 'Instrument Sans', ui-sans-serif, system-ui, sans-serif;
     --font-serif: 'Instrument Serif', ui-serif, Georgia, serif;
 
     --radius-lg: var(--radius);
@@ -68,74 +85,94 @@
 }
 
 :root {
-    --background: oklch(1 0 0);
-    --foreground: oklch(0.145 0 0);
+    --background: oklch(0.996 0.001 260);
+    --foreground: oklch(0.145 0.008 260);
     --card: oklch(1 0 0);
-    --card-foreground: oklch(0.145 0 0);
+    --card-foreground: oklch(0.145 0.008 260);
     --popover: oklch(1 0 0);
-    --popover-foreground: oklch(0.145 0 0);
-    --primary: oklch(0.205 0 0);
-    --primary-foreground: oklch(0.985 0 0);
-    --secondary: oklch(0.97 0 0);
-    --secondary-foreground: oklch(0.205 0 0);
-    --muted: oklch(0.97 0 0);
-    --muted-foreground: oklch(0.556 0 0);
-    --accent: oklch(0.97 0 0);
-    --accent-foreground: oklch(0.205 0 0);
+    --popover-foreground: oklch(0.145 0.008 260);
+    --primary: oklch(0.195 0.012 260);
+    --primary-foreground: oklch(0.985 0.002 260);
+    --secondary: oklch(0.962 0.004 260);
+    --secondary-foreground: oklch(0.205 0.01 260);
+    --muted: oklch(0.962 0.004 260);
+    --muted-foreground: oklch(0.495 0.01 260);
+    --accent: oklch(0.955 0.006 260);
+    --accent-foreground: oklch(0.185 0.01 260);
     --destructive: oklch(0.577 0.245 27.325);
-    --destructive-foreground: oklch(0.48 0.19 27.325);
-    --border: oklch(0.922 0 0);
-    --input: oklch(0.65 0 0);
-    --ring: oklch(0.47 0 0);
+    --destructive-foreground: oklch(0.47 0.19 27.325);
+    --border: oklch(0.91 0.006 260);
+    --input: oklch(0.62 0.008 260);
+    --ring: oklch(0.45 0.015 260);
     --chart-1: oklch(0.646 0.222 41.116);
     --chart-2: oklch(0.6 0.118 184.704);
     --chart-3: oklch(0.398 0.07 227.392);
     --chart-4: oklch(0.828 0.189 84.429);
     --chart-5: oklch(0.769 0.188 70.08);
-    --radius: 0.625rem;
-    --sidebar: oklch(0.985 0 0);
-    --sidebar-foreground: oklch(0.145 0 0);
-    --sidebar-primary: oklch(0.205 0 0);
-    --sidebar-primary-foreground: oklch(0.985 0 0);
-    --sidebar-accent: oklch(0.97 0 0);
-    --sidebar-accent-foreground: oklch(0.205 0 0);
-    --sidebar-border: oklch(0.922 0 0);
-    --sidebar-ring: oklch(0.47 0 0);
+    --radius: 0.5rem;
+    --sidebar: oklch(0.976 0.004 260);
+    --sidebar-foreground: oklch(0.165 0.008 260);
+    --sidebar-primary: oklch(0.195 0.012 260);
+    --sidebar-primary-foreground: oklch(0.985 0.002 260);
+    --sidebar-accent: oklch(0.945 0.007 260);
+    --sidebar-accent-foreground: oklch(0.165 0.01 260);
+    --sidebar-border: oklch(0.905 0.006 260);
+    --sidebar-ring: oklch(0.45 0.015 260);
 }
 
 .dark {
-    --background: oklch(0.145 0 0);
-    --foreground: oklch(0.985 0 0);
-    --card: oklch(0.145 0 0);
-    --card-foreground: oklch(0.985 0 0);
-    --popover: oklch(0.145 0 0);
-    --popover-foreground: oklch(0.985 0 0);
-    --primary: oklch(0.985 0 0);
-    --primary-foreground: oklch(0.205 0 0);
-    --secondary: oklch(0.269 0 0);
-    --secondary-foreground: oklch(0.985 0 0);
-    --muted: oklch(0.269 0 0);
-    --muted-foreground: oklch(0.708 0 0);
-    --accent: oklch(0.269 0 0);
-    --accent-foreground: oklch(0.985 0 0);
+    --background: oklch(0.135 0.007 260);
+    --foreground: oklch(0.975 0.003 260);
+    --card: oklch(0.16 0.008 260);
+    --card-foreground: oklch(0.975 0.003 260);
+    --popover: oklch(0.165 0.008 260);
+    --popover-foreground: oklch(0.975 0.003 260);
+    --primary: oklch(0.965 0.004 260);
+    --primary-foreground: oklch(0.16 0.008 260);
+    --secondary: oklch(0.22 0.009 260);
+    --secondary-foreground: oklch(0.975 0.003 260);
+    --muted: oklch(0.21 0.008 260);
+    --muted-foreground: oklch(0.715 0.009 260);
+    --accent: oklch(0.23 0.01 260);
+    --accent-foreground: oklch(0.975 0.003 260);
     --destructive: oklch(0.396 0.141 25.723);
     --destructive-foreground: oklch(0.76 0.15 25.331);
-    --border: oklch(0.269 0 0);
-    --input: oklch(0.53 0 0);
-    --ring: oklch(0.76 0 0);
+    --border: oklch(0.245 0.009 260);
+    --input: oklch(0.54 0.01 260);
+    --ring: oklch(0.76 0.012 260);
     --chart-1: oklch(0.488 0.243 264.376);
     --chart-2: oklch(0.696 0.17 162.48);
     --chart-3: oklch(0.769 0.188 70.08);
     --chart-4: oklch(0.627 0.265 303.9);
     --chart-5: oklch(0.645 0.246 16.439);
-    --sidebar: oklch(0.205 0 0);
-    --sidebar-foreground: oklch(0.985 0 0);
-    --sidebar-primary: oklch(0.985 0 0);
-    --sidebar-primary-foreground: oklch(0.985 0 0);
-    --sidebar-accent: oklch(0.269 0 0);
-    --sidebar-accent-foreground: oklch(0.985 0 0);
-    --sidebar-border: oklch(0.269 0 0);
-    --sidebar-ring: oklch(0.76 0 0);
+    --sidebar: oklch(0.118 0.007 260);
+    --sidebar-foreground: oklch(0.955 0.004 260);
+    --sidebar-primary: oklch(0.965 0.004 260);
+    --sidebar-primary-foreground: oklch(0.16 0.008 260);
+    --sidebar-accent: oklch(0.205 0.01 260);
+    --sidebar-accent-foreground: oklch(0.98 0.003 260);
+    --sidebar-border: oklch(0.225 0.009 260);
+    --sidebar-ring: oklch(0.76 0.012 260);
+}
+
+@utility page-gutter {
+    @apply px-3 sm:px-5;
+}
+
+@utility workspace-frame {
+    @apply page-gutter mx-auto w-full max-w-screen-2xl;
+}
+
+@utility workspace-page {
+    @apply flex min-w-0 flex-col gap-3 py-3 sm:py-4;
+}
+
+@utility workspace-heading {
+    @apply flex flex-wrap items-center justify-between gap-2;
+}
+
+@utility page-title {
+    @apply text-lg font-semibold tracking-tight;
 }
 
 @layer base {
@@ -144,11 +181,246 @@
     }
 
     body {
-        @apply bg-background text-foreground;
+        @apply bg-background text-foreground antialiased selection:bg-foreground/12;
+    }
+
+    [data-shell-content],
+    [data-shell-breadcrumb],
+    aside {
+        scrollbar-width: thin;
+        scrollbar-color: var(--border) transparent;
+    }
+}
+
+/* Root locale also reaches portalled menus and dialogs. */
+:where(:root:lang(fa), [lang='fa']) {
+    --font-sans: var(--font-sans-fa);
+    font-family: var(--font-sans-fa);
+    font-synthesis: none;
+}
+
+:where([lang='en']) {
+    font-family: 'Instrument Sans', 'IRANYekan Web', ui-sans-serif, system-ui, sans-serif;
+}
+
+:where(h1, h2, h3):lang(fa) {
+    letter-spacing: normal;
+    line-height: 1.65;
+}
+
+:where(p, label, summary):lang(fa) {
+    line-height: 1.8;
+}
+
+progress {
+    appearance: none;
+    border: 0;
+    border-radius: 9999px;
+    background: var(--muted);
+}
+progress::-webkit-progress-bar {
+    background: var(--muted);
+    border-radius: 9999px;
+}
+progress::-webkit-progress-value {
+    background: var(--foreground);
+    border-radius: 9999px;
+}
+progress::-moz-progress-bar {
+    background: var(--foreground);
+    border-radius: 9999px;
+}
+
+/* The public entry has atmosphere while workspace surfaces stay quiet. */
+.welcome-page {
+    background: var(--background);
+}
+.welcome-orbit {
+    position: absolute;
+    width: min(80vw, 65rem);
+    aspect-ratio: 1;
+    border-radius: 50%;
+    filter: blur(80px);
+    opacity: 0.18;
+    will-change: transform;
+}
+.welcome-orbit-one {
+    inset-inline-end: -22%;
+    top: -28%;
+    background: radial-gradient(circle, oklch(0.68 0.08 235), transparent 64%);
+    animation: welcome-drift 22s ease-in-out infinite alternate;
+}
+.welcome-orbit-two {
+    inset-inline-start: -22%;
+    bottom: -52%;
+    background: radial-gradient(circle, oklch(0.72 0.06 185), transparent 64%);
+    animation: welcome-drift 28s ease-in-out -8s infinite alternate-reverse;
+}
+.dark .welcome-orbit {
+    opacity: 0.24;
+}
+.welcome-grid {
+    background-image: radial-gradient(var(--border) 0.85px, transparent 0.85px);
+    background-size: 24px 24px;
+    mask-image: radial-gradient(ellipse 80% 70% at 50% 30%, #0008, transparent 85%);
+}
+.welcome-intro {
+    animation: welcome-arrive 650ms ease-out both;
+}
+@keyframes welcome-drift {
+    from {
+        transform: translate3d(0, 0, 0) scale(1);
+    }
+    to {
+        transform: translate3d(8%, 12%, 0) scale(1.12);
+    }
+}
+@keyframes welcome-arrive {
+    from {
+        opacity: 0;
+        transform: translateY(12px);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+/* Motion follows interaction boundaries, so layout changes stay predictable. */
+:where(button, a, input, select, textarea, tr) {
+    transition-property: color, background-color, border-color, box-shadow, opacity;
+    transition-duration: 160ms;
+    transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+:where(body, [data-app-shell], header, aside, [data-shell-content]) {
+    transition:
+        background-color 200ms ease,
+        color 200ms ease,
+        border-color 200ms ease;
+}
+.page-enter {
+    animation: content-arrive 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.content-arrive {
+    animation: content-arrive 180ms ease-out both;
+}
+.menu-arrive {
+    transform-origin: top start;
+    animation: menu-arrive 150ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+details[open] > :not(summary) {
+    animation: content-arrive 180ms ease-out both;
+}
+.skeleton-surface {
+    background-color: var(--muted);
+    background-image: linear-gradient(
+        90deg,
+        transparent 0%,
+        color-mix(in oklab, var(--foreground) 6%, transparent) 50%,
+        transparent 100%
+    );
+    background-size: 200% 100%;
+    background-repeat: no-repeat;
+    animation:
+        skeleton-arrive 180ms ease-out both,
+        skeleton-shimmer 1.6s linear infinite;
+}
+.dark .skeleton-surface {
+    background-image: linear-gradient(
+        90deg,
+        transparent 0%,
+        color-mix(in oklab, var(--foreground) 8%, transparent) 50%,
+        transparent 100%
+    );
+}
+@keyframes content-arrive {
+    from {
+        opacity: 0;
+    }
+    to {
+        opacity: 1;
+    }
+}
+@keyframes skeleton-arrive {
+    from {
+        opacity: 0;
+    }
+    to {
+        opacity: 0.85;
+    }
+}
+@keyframes skeleton-shimmer {
+    from {
+        background-position: 200% 0;
+    }
+    to {
+        background-position: -200% 0;
+    }
+}
+.transfer-panel {
+    display: grid;
+    position: relative;
+    overflow: clip;
+    grid-template-rows: 0fr;
+    visibility: hidden;
+    transition:
+        grid-template-rows 220ms cubic-bezier(0.22, 1, 0.36, 1),
+        visibility 0s 220ms;
+}
+.transfer-panel[data-open='true'] {
+    grid-template-rows: 1fr;
+    visibility: visible;
+    transition:
+        grid-template-rows 220ms cubic-bezier(0.22, 1, 0.36, 1),
+        visibility 0s;
+}
+dialog[open] {
+    animation: modal-arrive 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+dialog[data-mobile-drawer][open],
+dialog[data-gallery-viewer][open] {
+    animation: backdrop-arrive 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+dialog::backdrop {
+    backdrop-filter: blur(2px);
+    animation: backdrop-arrive 200ms ease-out both;
+}
+@keyframes backdrop-arrive {
+    from {
+        opacity: 0;
+    }
+    to {
+        opacity: 1;
+    }
+}
+@keyframes modal-arrive {
+    from {
+        opacity: 0;
+        transform: translateY(6px) scale(0.98);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+    }
+}
+@keyframes menu-arrive {
+    from {
+        opacity: 0;
+        transform: scale(0.97);
+    }
+    to {
+        opacity: 1;
+        transform: scale(1);
     }
 }
 
 @media (prefers-reduced-motion: reduce) {
+    .welcome-orbit {
+        will-change: auto;
+    }
+    .skeleton-surface {
+        background-image: none;
+    }
     *,
     *::before,
     *::after {

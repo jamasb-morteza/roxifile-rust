@@ -1228,6 +1228,245 @@ async fn local_adaptive_flood_sample_counts_acked_bytes_not_contiguous_cursor(
     Ok(())
 }
 
+fn monitoring_off_app() -> Application {
+    app::testing::configure()
+        .with_envs([("ROXIFILE_TRANSFER_CONCURRENCY_MONITORING", "false")])
+        .create()
+}
+
+fn monitoring_on_app() -> Application {
+    app::testing::configure()
+        .with_envs([("ROXIFILE_TRANSFER_CONCURRENCY_MONITORING", "true")])
+        .create()
+}
+
+async fn benchmark_monitoring(enabled: bool) -> laravel::Result<()> {
+    assert_eq!(
+        laravel::config()
+            .section::<app::config::TusProtocol>()
+            .concurrency_monitoring,
+        enabled
+    );
+    let (_root, spool, b) = fixture(8 * 1024 * 1024, 4).await?;
+    let sim = Simulator::start(b, Duration::from_millis(25), Fault::None).await?;
+    let started = Instant::now();
+    let mut dispatched = 0;
+    let mut acknowledged = 0;
+    let mut batches = 0;
+    loop {
+        let report = pipeline::tick(&spool, &sim, b.user_id, b.transfer, "monitoring-bench", nz(4)).await?;
+        batches += 1;
+        dispatched += report.sample.dispatched;
+        acknowledged += report.sample.acknowledged_bytes;
+        if report.outcome == TickOutcome::ReadyToPublish {
+            break;
+        }
+        assert_eq!(report.outcome, TickOutcome::Progress);
+        assert!(batches < 10);
+    }
+    let elapsed = started.elapsed().as_secs_f64();
+    let id = b.transfer.get();
+    assert_eq!(
+        db::query!("SELECT concurrency_observation IS NOT NULL FROM upload_transfers WHERE id={id}")
+            .scalar::<bool>()
+            .await?,
+        Some(enabled)
+    );
+    assert_eq!(dispatched, 16);
+    assert_eq!(acknowledged, 8 * 1024 * 1024);
+    publication::publish_and_verify(&spool, &sim, b).await?;
+    println!(
+        "MONITOR_BENCH enabled={enabled} bytes={acknowledged} batches={batches} elapsed_ms={:.3} mib_s={:.5}",
+        elapsed * 1000.0,
+        8.0 / elapsed
+    );
+    // Compare the same observation switch in the read-only cache engine,
+    // with an identical published fixture and a fresh cache in each trial.
+    use app::domains::transfers::durable::spool::CacheTick;
+    let owner = b.user_id;
+    durable::request_spool_cleanup(owner, b.transfer).await?;
+    let cleanup = durable::acquire_cleanup(owner, b.transfer, "monitoring-bench-cleanup", 60).await?;
+    spool.cleanup(&cleanup).await?;
+    assert_eq!(spool.request_cache(owner, id).await?.state, "queued");
+    let cache_started = Instant::now();
+    let mut read_batches = 0;
+    loop {
+        let outcome = spool.fill_cache_parallel(&sim, b, 4).await?;
+        read_batches += 1;
+        if outcome == CacheTick::Ready {
+            break;
+        }
+        assert_eq!(outcome, CacheTick::Progress);
+        assert!(read_batches < 10);
+    }
+    let download_elapsed = cache_started.elapsed().as_secs_f64();
+    let row=db::query!("SELECT confirmed_bytes,concurrency_observation::text FROM download_cache WHERE object_id={id} AND user_id={owner} AND state='ready'").select_one().await?.expect("ready cache");
+    assert_eq!(row.try_get::<i64>("confirmed_bytes")?, 8 * 1024 * 1024);
+    let observation = row.try_get::<Option<String>>("concurrency_observation")?;
+    assert_eq!(observation.is_some(), enabled);
+    if let Some(value) = observation {
+        let parsed: app::domains::transfers::durable::spool::download_monitoring::DownloadObservation =
+            serde_json::from_str(&value)?;
+        assert_eq!(parsed.effective, 4);
+        assert_eq!(parsed.phase, "drained");
+        assert_eq!(parsed.committed_bytes, Some(2 * 1024 * 1024));
+    }
+    assert_eq!(read_batches, 4);
+    assert_eq!(spool.verified_source(owner, id).await?.size, 8 * 1024 * 1024);
+    println!(
+        "DOWNLOAD_MONITOR_BENCH enabled={enabled} bytes=8388608 batches={read_batches} elapsed_ms={:.3} mib_s={:.5}",
+        download_elapsed * 1000.0,
+        8.0 / download_elapsed
+    );
+    Ok(())
+}
+
+#[laravel::test(app = monitoring_on_app)]
+async fn concurrency_monitoring_benchmark_on(_app: Application) -> laravel::Result<()> {
+    benchmark_monitoring(true).await
+}
+
+#[laravel::test(app = monitoring_off_app)]
+async fn concurrency_monitoring_benchmark_off(_app: Application) -> laravel::Result<()> {
+    benchmark_monitoring(false).await
+}
+
+#[laravel::test(app = redis_app::playback_app)]
+#[ignore = "isolated Redis and loopback transport benchmark"]
+async fn music_concurrency_benchmark_controlled(_app: Application) -> laravel::Result<()> {
+    use app::domains::transfers::{
+        durable::pipeline::adaptive::{AdaptiveWindow, read_inputs},
+        playback::{self, Pressure},
+    };
+    let (_root, spool, b) = fixture(16 * 1024 * 1024, 3).await?;
+    let sim = Simulator::start(b, Duration::from_millis(50), Fault::None).await?;
+    let mut controller = AdaptiveWindow::new(nz(3));
+    let mut cursor = 0;
+    // Learn from actual ACKs, not synthesized controller samples.
+    while cursor < 8 * 1024 * 1024 {
+        let mut input = read_inputs(b, false).await?;
+        input.ready_parts = input
+            .ready_parts
+            .min(((8 * 1024 * 1024 - cursor) / (PART as u64)) as u32);
+        let decision = controller.prepare_with_decision(input);
+        let report =
+            pipeline::tick_with_decision(&spool, &sim, b.user_id, b.transfer, "music-bench-warmup", decision).await?;
+        assert_eq!(report.outcome, TickOutcome::Progress);
+        controller.observe(report.outcome, report.sample);
+        cursor = report.progress.confirmed.get();
+    }
+    for (label, pressure) in [
+        ("idle", Pressure::Idle),
+        ("active", Pressure::Active),
+        ("at_risk", Pressure::AtRisk),
+    ] {
+        playback::record(b.user_id, pressure).await?;
+        assert_eq!(playback::read(b.user_id).await, pressure);
+        let end = cursor + 2 * 1024 * 1024;
+        let started = Instant::now();
+        let mut bytes = 0;
+        let mut peak = 0;
+        let mut batches = 0;
+        while cursor < end {
+            let mut input = read_inputs(b, false).await?;
+            input.ready_parts = input.ready_parts.min(((end - cursor) / (PART as u64)) as u32);
+            let decision = controller.prepare_with_decision(input);
+            let report =
+                pipeline::tick_with_decision(&spool, &sim, b.user_id, b.transfer, "music-bench", decision).await?;
+            assert_eq!(report.outcome, TickOutcome::Progress);
+            peak = peak.max(report.sample.dispatched);
+            bytes += report.sample.acknowledged_bytes;
+            batches += 1;
+            cursor = report.progress.confirmed.get();
+            controller.observe(report.outcome, report.sample);
+        }
+        let elapsed = started.elapsed().as_secs_f64();
+        assert_eq!(bytes, 2 * 1024 * 1024);
+        if pressure == Pressure::Active {
+            assert!(peak <= 2);
+        }
+        if pressure == Pressure::AtRisk {
+            assert_eq!(peak, 1);
+        }
+        println!(
+            "MUSIC_BENCH pressure={label} bytes={bytes} peak={peak} batches={batches} elapsed_ms={:.3} mib_s={:.5}",
+            elapsed * 1000.0,
+            2.0 / elapsed
+        );
+    }
+    assert_eq!(forward(&spool, &sim, b, 3).await?, TickOutcome::ReadyToPublish);
+    publication::publish_and_verify(&spool, &sim, b).await?;
+    Ok(())
+}
+
+#[laravel::test]
+async fn effective_concurrency_reports_real_admission_and_expires(app: Application) -> laravel::Result<()> {
+    use app::domains::transfers::durable::pipeline::adaptive::{AdaptiveWindow, read_inputs};
+    let (_root, spool, b) = fixture(5 * PART, 2).await?;
+    let user = User::query()
+        .filter(User::id.eq(b.user_id as u64))
+        .first_or_fail()
+        .await?;
+    let other = User::factory().create().await?;
+    let sim = Simulator::start(b, Duration::ZERO, Fault::None).await?;
+    let id = b.transfer.get();
+    let mut adaptive = AdaptiveWindow::new(nz(8));
+    let decision = adaptive.prepare_with_decision(read_inputs(b, false).await?);
+    let first =
+        pipeline::tick_with_decision(&spool, &sim, b.user_id, b.transfer, "observed-adaptive", decision).await?;
+    assert_eq!(first.sample.dispatched, 2);
+    app.get("/transfers/status")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_json_path("uploads.0.configured_concurrency", 2)
+        .assert_json_path("uploads.0.active_part_claims", 0)
+        .assert_json_path("uploads.0.concurrency.effective", 2)
+        .assert_json_path("uploads.0.concurrency.adaptive_target", 2)
+        .assert_json_path("uploads.0.concurrency.worker_cap", 8)
+        .assert_json_path(
+            "uploads.0.concurrency.measured_batch.acknowledged_bytes",
+            (2 * PART) as u64,
+        )
+        .assert_json_path("uploads.0.concurrency.global.granted", 2)
+        .assert_json_path("uploads.0.concurrency.account.granted", 2)
+        .assert_json_path("uploads.0.concurrency.connection.granted", 2)
+        .assert_json_path("uploads.0.concurrency.dc.granted", 2);
+    app.get("/transfers/status")
+        .acting_as(&other)
+        .await
+        .assert_ok()
+        .assert_json_count_at("uploads", 0);
+    // A real fixed-width request is restricted by the durable transfer window.
+    let second = pipeline::tick(&spool, &sim, b.user_id, b.transfer, "observed-fixed", nz(4)).await?;
+    assert_eq!(second.sample.dispatched, 2);
+    app.get("/transfers/status")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_json_path("uploads.0.concurrency.requested", 4)
+        .assert_json_path("uploads.0.concurrency.effective", 2)
+        .assert_json_path("uploads.0.concurrency.adaptive_target", serde_json::Value::Null)
+        .assert_json_path("uploads.0.concurrency.reasons.0", "ready_parts_or_window");
+    db::query!(
+        "UPDATE upload_transfers SET concurrency_observed_at=clock_timestamp()-interval '61 seconds' WHERE id={id}"
+    )
+    .update()
+    .await?;
+    app.get("/transfers/status")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_json_path("uploads.0.concurrency", serde_json::Value::Null);
+    db::query!("UPDATE upload_transfers SET concurrency_observed_at=clock_timestamp(),concurrency_generation=generation-1 WHERE id={id}").update().await?;
+    app.get("/transfers/status")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_json_path("uploads.0.concurrency", serde_json::Value::Null);
+    Ok(())
+}
+
 #[laravel::test]
 async fn local_adaptive_pipeline_obeys_durable_window(_app: Application) -> laravel::Result<()> {
     use app::domains::transfers::durable::pipeline::adaptive::{AdaptiveWindow, read_inputs};
@@ -3184,6 +3423,11 @@ fn local_global_concurrency_bounds_distinct_workers_and_recovers_after_sigkill()
                         assert_eq!(waiting.sample.dispatched,0);
                         assert_eq!(waiting.progress,before);
                         let id=c.transfer.get();
+                        let observation=db::query!("SELECT concurrency_observation::text FROM upload_transfers WHERE id={id}").scalar::<String>().await?.unwrap();
+                        let observation:serde_json::Value=serde_json::from_str(&observation)?;
+                        assert_eq!(observation["effective"],0);
+                        assert_eq!(observation["global"]["granted"],0);
+                        assert_eq!(observation["reasons"][0],"global_capacity");
                         assert_eq!(db::query!("SELECT count(*) FROM upload_transfer_parts WHERE transfer_id={id}").scalar::<i64>().await?,Some(0));
                         assert_eq!(db::query!("SELECT lease_owner IS NULL AND provider_upload_id IS NULL AND retry_count=0 FROM upload_transfers WHERE id={id}").scalar::<bool>().await?,Some(true));
                         assert_eq!(third.sends(),0);
@@ -3275,6 +3519,12 @@ fn scoped_capacity_crash(connection: bool) {
             assert_eq!(waiting.progress,before);
             assert_eq!(waiting.sample.dispatched,0);
             let id=b.transfer.get();
+            let observation=db::query!("SELECT concurrency_observation::text FROM upload_transfers WHERE id={id}").scalar::<String>().await?.unwrap();
+            let observation:serde_json::Value=serde_json::from_str(&observation)?;
+            let scope=if connection {"connection"} else {"account"};
+            assert_eq!(observation["effective"],0);
+            assert_eq!(observation[scope]["granted"],0);
+            assert!(observation["reasons"].as_array().unwrap().iter().any(|r| r == &format!("{scope}_capacity")));
             assert_eq!(db::query!("SELECT count(*) FROM upload_transfer_parts WHERE transfer_id={id}").scalar::<i64>().await?,Some(0));
             assert_eq!(db::query!("SELECT lease_owner IS NULL AND provider_upload_id IS NULL AND retry_count=0 FROM upload_transfers WHERE id={id}").scalar::<bool>().await?,Some(true));
             let other_report=pipeline::tick(&spool,&other,c.user_id,c.transfer,"other-account",nz(8)).await?;
@@ -3354,6 +3604,12 @@ fn local_dc_concurrency_isolates_centers_and_recovers_after_sigkill() {
             assert_eq!(waiting.progress,before);
             assert_eq!(waiting.sample.dispatched,0);
             let id=b.transfer.get();
+            let observation=db::query!("SELECT concurrency_observation::text FROM upload_transfers WHERE id={id}").scalar::<String>().await?.unwrap();
+            let observation:serde_json::Value=serde_json::from_str(&observation)?;
+            let scope="dc";
+            assert_eq!(observation["effective"],0);
+            assert_eq!(observation[scope]["granted"],0);
+            assert!(observation["reasons"].as_array().unwrap().iter().any(|r| r == &format!("{scope}_capacity")));
             assert_eq!(db::query!("SELECT count(*) FROM upload_transfer_parts WHERE transfer_id={id}").scalar::<i64>().await?,Some(0));
             assert_eq!(db::query!("SELECT lease_owner IS NULL AND provider_upload_id IS NULL AND retry_count=0 FROM upload_transfers WHERE id={id}").scalar::<bool>().await?,Some(true));
             let other_report=pipeline::tick(&spool,&other,c.user_id,c.transfer,"other-dc",nz(8)).await?;
@@ -4887,7 +5143,7 @@ async fn cache_and_upload_share_the_same_reserved_budget(_app: Application) -> l
 }
 
 #[laravel::test]
-async fn cache_pause_resume_parallel_and_lru(_app: Application) -> laravel::Result<()> {
+async fn cache_pause_resume_parallel_and_lru(app: Application) -> laravel::Result<()> {
     use app::domains::transfers::durable::spool::{CacheAction, CacheTick};
     let (root, spool, b) = fixture(4 * PART + 17, 4).await?;
     let sim = Simulator::start(b, Duration::from_millis(5), Fault::None).await?;
@@ -4900,6 +5156,21 @@ async fn cache_pause_resume_parallel_and_lru(_app: Application) -> laravel::Resu
     spool.cleanup(&cleanup).await?;
     spool.request_cache(owner, id).await?;
     assert_eq!(spool.fill_cache(&sim, b).await?, CacheTick::Progress);
+    let user = User::query().filter(User::id.eq(owner as u64)).first_or_fail().await?;
+    let other = User::factory().create().await?;
+    app.get("/transfers/status")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_json_path("downloads.0.concurrency.configured", 1)
+        .assert_json_path("downloads.0.concurrency.effective", 1)
+        .assert_json_path("downloads.0.concurrency.phase", "drained")
+        .assert_json_path("downloads.0.concurrency.committed_bytes", PART as u64);
+    app.get("/transfers/status")
+        .acting_as(&other)
+        .await
+        .assert_ok()
+        .assert_json_count_at("downloads", 0);
     assert_eq!(
         spool.control_cache(owner, id, CacheAction::Pause).await?.state,
         "paused"
@@ -4923,6 +5194,23 @@ async fn cache_pause_resume_parallel_and_lru(_app: Application) -> laravel::Resu
     assert_eq!(spool.fill_cache_parallel(&transport, b, 4).await?, CacheTick::Ready);
     assert_eq!(transport.peak.load(std::sync::atomic::Ordering::SeqCst), 4);
     assert_eq!(sim.transmitted_bytes() - before, (3 * PART + 17) as u64);
+    app.get("/transfers/status")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_json_path("downloads.0.concurrency.configured", 4)
+        .assert_json_path("downloads.0.concurrency.effective", 4)
+        .assert_json_path("downloads.0.concurrency.committed_bytes", (3 * PART + 17) as u64);
+    db::query!(
+        "UPDATE download_cache SET concurrency_observed_at=clock_timestamp()-interval '61 seconds' WHERE object_id={id}"
+    )
+    .update()
+    .await?;
+    app.get("/transfers/status")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_json_path("downloads.0.concurrency", serde_json::Value::Null);
     let source = spool.verified_source(owner, id).await?;
     assert!(spool.control_cache(owner, id, CacheAction::Evict).await.is_err());
     db::query!("UPDATE download_cache SET last_access_at=clock_timestamp()-interval '25 hours' WHERE object_id={id}")
@@ -10953,9 +11241,21 @@ async fn playback_feedback_authorized_redis_pressure_caps_actual_adaptive_batche
         .await
         .assert_no_content();
     assert_eq!(playback::read(owner).await, Pressure::Active);
-    let width = adaptive.prepare(read_inputs(binding, false).await?);
-    assert_eq!(width.get(), 2);
-    let first = pipeline::tick(&spool, &sim, owner, binding.transfer, "playback-active", width).await?;
+    let decision = adaptive.prepare_with_decision(read_inputs(binding, false).await?);
+    assert_eq!(decision.requested.get(), 2);
+    let first =
+        pipeline::tick_with_decision(&spool, &sim, owner, binding.transfer, "playback-active", decision).await?;
+    app.get("/transfers/status")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_json_path("uploads.0.concurrency.music_pressure", "active")
+        .assert_json_path("uploads.0.concurrency.music_cap", 2)
+        .assert_json_path(
+            "uploads.0.concurrency.measured_batch.acknowledged_bytes",
+            (2 * PART) as u64,
+        )
+        .assert_json_path("uploads.0.concurrency.effective", 2);
     assert_eq!(first.sample.dispatched, 2);
     assert_eq!(first.sample.acknowledged, 2);
     adaptive.observe(first.outcome, first.sample);
@@ -10968,9 +11268,17 @@ async fn playback_feedback_authorized_redis_pressure_caps_actual_adaptive_batche
         .assert_no_content();
     assert_eq!(playback::read(owner).await, Pressure::AtRisk);
     assert_eq!(playback::read(other_owner).await, Pressure::Idle);
-    let width = adaptive.prepare(read_inputs(binding, false).await?);
-    assert_eq!(width.get(), 1);
-    let second = pipeline::tick(&spool, &sim, owner, binding.transfer, "playback-risk", width).await?;
+    let decision = adaptive.prepare_with_decision(read_inputs(binding, false).await?);
+    assert_eq!(decision.requested.get(), 1);
+    let second = pipeline::tick_with_decision(&spool, &sim, owner, binding.transfer, "playback-risk", decision).await?;
+    app.get("/transfers/status")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_json_path("uploads.0.concurrency.music_pressure", "at_risk")
+        .assert_json_path("uploads.0.concurrency.music_cap", 1)
+        .assert_json_path("uploads.0.concurrency.measured_batch.acknowledged_bytes", PART as u64)
+        .assert_json_path("uploads.0.concurrency.effective", 1);
     assert_eq!(second.sample.dispatched, 1);
     assert_eq!(second.sample.acknowledged, 1);
     adaptive.observe(second.outcome, second.sample);

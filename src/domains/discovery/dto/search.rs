@@ -50,6 +50,12 @@ pub struct Definition {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub favorite: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub tags: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tag_mode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exclude_tags: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub conditions: Option<Condition>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -74,6 +80,11 @@ pub enum Condition {
     Metadata {
         key: String,
         value: String,
+    },
+    Tag {
+        value: String,
+        #[serde(default)]
+        negate: bool,
     },
 }
 fn valid_text(s: &str, max: usize) -> bool {
@@ -103,6 +114,7 @@ impl Condition {
                     && (field == "size" || [*min, *max].into_iter().flatten().all(|v| v <= 253402300799))
             }
             Self::Metadata { key, value } => valid_text(key, 64) && valid_text(value, 256),
+            Self::Tag { value, .. } => valid_text(value, 64),
         }
     }
 }
@@ -132,6 +144,10 @@ impl Definition {
             (self.created_after, self.created_before),
             (self.updated_after, self.updated_before),
         ];
+        let tag_list_ok = |list: &Option<Vec<String>>| {
+            list.as_ref()
+                .is_none_or(|items| !items.is_empty() && items.len() <= 16 && items.iter().all(|v| valid_text(v, 64)))
+        };
         if self.version != Some(1)
             || !allowed(&self.mode, &["contains", "exact", "prefix", "fuzzy", "fulltext"])
             || !allowed(&self.kind, &["file", "directory"])
@@ -139,6 +155,9 @@ impl Definition {
             || !allowed(&self.direction, &["asc", "desc"])
             || !allowed(&self.provider, &["telegram"])
             || !allowed(&self.encryption, &["not_managed"])
+            || !allowed(&self.tag_mode, &["all", "any"])
+            || !tag_list_ok(&self.tags)
+            || !tag_list_ok(&self.exclude_tags)
             || !text_ok(&self.q, 256)
             || !text_ok(&self.mime, 127)
             || !text_ok(&self.extension, 255)

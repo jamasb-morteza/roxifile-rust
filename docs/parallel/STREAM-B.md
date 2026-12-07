@@ -50,3 +50,7 @@ Native Laravel Rust 0.1.6 Auth, Authenticated, Passwords, EmailVerification, val
 - Administrative audit persistence, scoped administration actions, workspace/playlist/share/grant authorization, row-level enforcement and invalid/revoked-grant tests are open.
 - No global verified-email middleware imposed on existing routes, to avoid breaking active development. Sensitive future routes must explicitly require it.
 - Complete integrated cross-resource testing, distributed rate-limit verification, production deployment and phase acceptance gates remain open.
+
+## Local operator and administrative usability (2026-12-06)
+
+Use `./target/debug/roxifile-rust user:create-admin` (hidden password/confirmation) or `./target/debug/roxifile-rust user:promote-admin EMAIL --verify --confirm` in local development. Verified administrator membership does not grant private file or Telegram account access. The real /admin/users page allows bounded listing, name edit and manual verification of ordinary users only with current administrator password and fresh locked membership/hash checks; no peer-admin/self mutation or web privilege assignment. Account Settings supports verified-owner pending personal connection creation and local trusted proxy assignment; `telegram:connect USER SESSION` completes existing real terminal-only auth. Browser OTP/2FA and durable administrative audit are pending. 23 account security and 32 TUS tests passed (one ignored optional Redis case), 60 frontend tests and build passed.

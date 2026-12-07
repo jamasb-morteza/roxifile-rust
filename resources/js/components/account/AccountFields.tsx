@@ -13,6 +13,9 @@ const statuses: Record<string, string> = {
         'اگر حسابی با این ایمیل وجود داشته باشد، پیوند بازیابی ارسال شده است.',
     'Your password has been reset.': 'رمز عبور بازنشانی شد.',
     'Verification link requested.': 'درخواست پیوند تأیید ثبت شد.',
+    'User updated.': 'کاربر به‌روزرسانی شد.',
+    'Pending Telegram connection created. Complete authorization from the local CLI.':
+        'اتصال در انتظار احراز هویت ایجاد شد. احراز هویت را با CLI محلی تکمیل کنید.',
     'Profile updated.': 'پروفایل به‌روزرسانی شد.',
     'Password updated.': 'رمز عبور به‌روزرسانی شد.',
     'Other sessions revoked.': 'نشست‌های دیگر لغو شدند.',

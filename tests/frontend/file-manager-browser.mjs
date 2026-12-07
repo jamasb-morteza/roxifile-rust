@@ -1,4 +1,10 @@
-import { runProductionUXAudit } from './ux-audit-browser.mjs';
+import {
+    chooseLocale,
+    chooseTheme,
+    inspectPersianFont,
+    runMenuUXAudit,
+    runProductionUXAudit,
+} from './ux-audit-browser.mjs';
 // Local Chromium smoke test using the real production-built Inertia page.
 // No application database, live sessions, Telegram or external network.
 import assert from 'node:assert/strict';
@@ -241,9 +247,13 @@ const send = (res, status, data, headers = {}) => {
     res.writeHead(status, { 'Content-Type': 'application/json', ...headers });
     res.end(JSON.stringify(data));
 };
+let logoutRequests = 0;
+let catalogLatency = 0;
 const server = createServer(async (req, res) => {
     const u = new URL(req.url, 'http://127.0.0.1');
     try {
+        if (req.method === 'GET' && ['/directories', '/files/verified'].includes(u.pathname) && catalogLatency)
+            await sleep(catalogLatency);
         if (u.pathname.startsWith('/build/')) {
             const path = resolve(root, u.pathname.slice(7));
             assert.ok(path.startsWith(root + '/'));
@@ -256,11 +266,32 @@ const server = createServer(async (req, res) => {
         }
         if (
             (authModes.has(u.pathname) ||
-                ['/', '/missing-page', '/files', '/search', '/account'].includes(u.pathname)) &&
+                ['/', '/missing-page', '/files', '/search', '/account', '/admin/users'].includes(u.pathname)) &&
             req.method === 'GET'
         ) {
+            const responsePage =
+                u.pathname === '/admin/users'
+                    ? {
+                          ...page(u),
+                          component: 'Admin/Users',
+                          props: {
+                              administrator: true,
+                              users: [
+                                  {
+                                      id: '18',
+                                      name: 'کاربر نمونه',
+                                      email: 'review@example.test',
+                                      verified: false,
+                                      administrator: false,
+                                      current: false,
+                                  },
+                              ],
+                              next: null,
+                          },
+                      }
+                    : page(u);
             if (req.headers['x-inertia']) {
-                send(res, 200, page(u), { 'X-Inertia': 'true', Vary: 'X-Inertia' });
+                send(res, 200, responsePage, { 'X-Inertia': 'true', Vary: 'X-Inertia' });
                 return;
             }
             res.writeHead(200, {
@@ -274,9 +305,15 @@ const server = createServer(async (req, res) => {
                     '<script type="module" src="/build/' +
                     app.file +
                     '"></script></head><body><script data-page="app" type="application/json">' +
-                    JSON.stringify(page(u)) +
+                    JSON.stringify(responsePage) +
                     '</script><div id="app"></div></body></html>',
             );
+            return;
+        }
+        if (req.method === 'POST' && u.pathname === '/logout') {
+            logoutRequests++;
+            res.writeHead(303, { Location: '/login' });
+            res.end();
             return;
         }
         if (req.method === 'GET' && u.pathname === '/files/quota') {
@@ -788,14 +825,24 @@ try {
                 '));return true;})()',
         );
     const count = () => evaluate('document.querySelectorAll("tr[aria-selected=true]").length');
-    const button = (text, scope = 'document') =>
-        evaluate(
+    const button = async (text, scope = 'document') => {
+        if (text === 'فارسی' || text === 'English')
+            return chooseLocale({ evaluate, wait }, text === 'فارسی' ? 'fa' : 'en');
+        const target =
             'Array.from(' +
-                scope +
-                '.querySelectorAll("button")).find(b=>b.textContent.trim()===' +
-                JSON.stringify(text) +
-                ').click()',
+            scope +
+            '.querySelectorAll("button")).find(b=>b.textContent.trim()===' +
+            JSON.stringify(text) +
+            ')';
+        if (await evaluate('!!(' + target + ')')) return evaluate(target + '.click()');
+        await evaluate(`document.querySelector('[aria-label="File tools"], [aria-label="ابزارهای فایل"]').click()`);
+        await wait(
+            `Array.from(document.querySelectorAll('[role="menuitem"]')).some(item => item.textContent.trim() === ${JSON.stringify(text)})`,
         );
+        await evaluate(
+            `Array.from(document.querySelectorAll('[role="menuitem"]')).find(item => item.textContent.trim() === ${JSON.stringify(text)}).click()`,
+        );
+    };
     const press = (key, opts = {}) =>
         evaluate(
             '(document.activeElement||document.body).dispatchEvent(new KeyboardEvent("keydown",' +
@@ -831,7 +878,12 @@ try {
     await wait('!document.querySelector("dialog")');
     catalogFailure = true;
     await button('Refresh');
-    await wait('document.body.innerText.includes("Unable to load entries.")');
+    await wait('document.querySelector("main [role=alert]")?.innerText.includes("503")');
+    assert.equal(
+        await evaluate(row('file:9007199254740993') + '!==null'),
+        true,
+        'refresh error preserves the current file rows',
+    );
     await button('Refresh');
     await wait(row('file:9007199254740993') + '!==null');
     const catalogDesktop = join(temp, 'catalog-desktop.png');
@@ -984,7 +1036,13 @@ try {
     console.log(
         'PASS: Search debounced query, keyboard focus, cursor pagination, exact bigint link, advanced filters, AND/OR, saved smart-folder create/edit/cancel/delete, load/reset, empty/error/retry and RTL mobile.',
     );
-    await evaluate('document.querySelector(\'aside a[href="/account"]\').click()');
+    await evaluate(`document.querySelector('aside button[aria-label="Profile menu"]').click()`);
+    await wait(
+        `Array.from(document.querySelectorAll('[role="menuitem"]')).some(item=>item.textContent.trim()==='Sign out')`,
+    );
+    await evaluate(
+        `Array.from(document.querySelectorAll('[role="menuitem"]')).find(item=>item.textContent.trim()==='Account settings').click()`,
+    );
     await wait('location.pathname === "/account" && document.body.innerText.includes("Account settings")');
     assert.equal(await evaluate('window.shellTransfer === document.querySelector("[data-transfer-slot] aside")'), true);
     assert.equal(await evaluate('document.querySelector("label[for=profile-name]").control.name'), 'name');
@@ -1066,11 +1124,17 @@ try {
         '(()=>{const e=Array.from(document.querySelectorAll("main select")).find(s=>s.querySelector("option[value=dark]"));e.value="dark";e.dispatchEvent(new Event("change",{bubbles:true}));})()',
     );
     await wait('document.documentElement.classList.contains("dark")');
-    assert.equal(await evaluate('document.querySelector("header select").value'), 'dark');
+    assert.equal(
+        await evaluate(`document.querySelector('header [data-preferences="theme"]').getAttribute('data-theme')`),
+        'dark',
+    );
     await evaluate(
         '(()=>{const e=Array.from(document.querySelectorAll("main select")).find(s=>s.querySelector("option[value=system]"));e.value="system";e.dispatchEvent(new Event("change",{bubbles:true}));})()',
     );
-    assert.equal(await evaluate('document.querySelector("header select").value'), 'system');
+    assert.equal(
+        await evaluate(`document.querySelector('header [data-preferences="theme"]').getAttribute('data-theme')`),
+        'system',
+    );
     await writeFile(
         join(temp, 'advanced-settings-desktop.png'),
         Buffer.from((await cdp('Page.captureScreenshot', { format: 'png' })).data, 'base64'),
@@ -1078,15 +1142,13 @@ try {
     console.log(
         'PASS: real quota contract display, exact aggregate bytes, malformed/error recovery, RTL mobile, offline capability/limits and shared theme preferences.',
     );
-    await button('Storage connections');
+    await button('Telegram connections');
     await wait('document.body.innerText.includes("Personal account")');
     assert.equal(await evaluate('document.querySelector("main details").open'), false);
     await evaluate('document.querySelector("main details summary").click()');
     await wait('document.querySelector("main details").open && document.body.innerText.includes("12345")');
     await button('فارسی');
-    await wait(
-        'document.querySelector("main").dir === "rtl" && document.body.innerText.includes("اتصال‌های ذخیره‌سازی")',
-    );
+    await wait('document.querySelector("main").dir === "rtl" && document.body.innerText.includes("اتصال‌های تلگرام")');
     await cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
     await wait('innerWidth === 390');
     assert.equal(
@@ -1116,19 +1178,13 @@ try {
         ),
         true,
     );
-    await evaluate(
-        '(()=>{const e=document.querySelector("header select");e.value="dark";e.dispatchEvent(new Event("change",{bubbles:true}));})()',
-    );
+    await chooseTheme({ evaluate, wait }, 'dark');
     await wait('document.documentElement.classList.contains("dark")');
     await cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] });
     assert.equal(await evaluate('document.documentElement.classList.contains("dark")'), true);
-    await evaluate(
-        '(()=>{const e=document.querySelector("header select");e.value="light";e.dispatchEvent(new Event("change",{bubbles:true}));})()',
-    );
+    await chooseTheme({ evaluate, wait }, 'light');
     await wait('!document.documentElement.classList.contains("dark")');
-    await evaluate(
-        '(()=>{const e=document.querySelector("header select");e.value="system";e.dispatchEvent(new Event("change",{bubbles:true}));})()',
-    );
+    await chooseTheme({ evaluate, wait }, 'system');
     assert.equal(await evaluate('localStorage.getItem("roxifile.theme")'), 'system');
     const desktopShell = await cdp('Page.captureScreenshot', { format: 'png' });
     await writeFile(join(temp, 'shell-desktop.png'), Buffer.from(desktopShell.data, 'base64'));
@@ -1166,6 +1222,79 @@ try {
         ),
         true,
     );
+    for (const width of [1280, 390, 320]) {
+        await cdp('Emulation.setDeviceMetricsOverride', { width, height: 844, deviceScaleFactor: 1, mobile: false });
+        await wait('innerWidth === ' + width);
+        const tableTop = await evaluate('document.querySelector("table").getBoundingClientRect().top');
+        await clickRow('file:7');
+        await wait('document.querySelectorAll("tr[aria-selected=true]").length===1');
+        assert.equal(
+            await evaluate('document.querySelector("table").getBoundingClientRect().top'),
+            tableTop,
+            'selection leaves file panel fixed at ' + width,
+        );
+        assert.equal(
+            await evaluate(
+                `(()=>{const toolbar=document.querySelector('[role="toolbar"]');return toolbar.scrollWidth<=toolbar.clientWidth;})()`,
+            ),
+            true,
+            'icon toolbar fits ' + width,
+        );
+        await evaluate(`document.querySelector('button[aria-label="Copy"]').focus()`);
+        await wait(
+            `Array.from(document.querySelectorAll('[role="tooltip"]')).some(tip=>tip.textContent.trim()==='Copy')`,
+        );
+        await button('Clear');
+        await wait('document.querySelectorAll("tr[aria-selected=true]").length===0');
+        assert.equal(
+            await evaluate('document.querySelector("table").getBoundingClientRect().top'),
+            tableTop,
+            'clearing leaves file panel fixed',
+        );
+    }
+    await cdp('Emulation.clearDeviceMetricsOverride');
+    const loadingProbe = await cdp('Page.addScriptToEvaluateOnNewDocument', {
+        source: `
+        window.__loadingReview = { first: 0, last: 0 };
+        new MutationObserver(() => {
+            const visible = !!document.querySelector('[data-slot="skeleton"]');
+            if (visible && !window.__loadingReview.first) window.__loadingReview.first = performance.now();
+            if (!visible && window.__loadingReview.first && !window.__loadingReview.last) window.__loadingReview.last = performance.now();
+        }).observe(document, { childList: true, subtree: true });
+    `,
+    });
+    catalogLatency = 30;
+    await cdp('Page.navigate', { url: base + '/files?directory=8' });
+    await wait(
+        'location.search === "?directory=8" && document.querySelector("table")?.getAttribute("aria-busy")==="false"',
+    );
+    assert.equal(await evaluate('window.__loadingReview.first'), 0, 'fast responses skip skeletons');
+    catalogLatency = 350;
+    await cdp('Page.reload');
+    await wait('!!document.querySelector("tbody [data-slot=skeleton]")');
+    assert.equal(
+        await evaluate('document.querySelectorAll("tbody tr[aria-hidden=true]").length'),
+        5,
+        'file-shaped skeleton rows',
+    );
+    await wait(
+        'window.__loadingReview.last > 0 && document.querySelector("table")?.getAttribute("aria-busy")==="false"',
+    );
+    assert.ok(
+        await evaluate('window.__loadingReview.last - window.__loadingReview.first >= 275'),
+        'slow placeholder has a minimum display time',
+    );
+    catalogLatency = 0;
+    await cdp('Page.removeScriptToEvaluateOnNewDocument', { identifier: loadingProbe.identifier });
+    await cdp('Page.navigate', { url: base + '/files' });
+    await wait(
+        'location.search === "" && ' +
+            row('file:7') +
+            '!==null && document.querySelector("table").getAttribute("aria-busy")==="false"',
+    );
+    console.log(
+        'PASS: fixed selection toolbar at 320/390/1280px, focus tooltip, delayed/minimum-duration file-shaped skeletons.',
+    );
     assert.equal(await count(), 0);
     await clickRow('directory:7');
     await clickRow('file:7', { ctrlKey: true });
@@ -1194,7 +1323,11 @@ try {
     await button('📁 Archive', 'document.querySelector("dialog")');
     await wait('document.querySelector("dialog").innerText.includes("No subfolders")');
     await button('Choose this folder', 'document.querySelector("dialog")');
-    await wait('!document.querySelector("dialog") && ' + row('directory:7') + '!==null');
+    await wait(
+        '!document.querySelector("dialog") && ' +
+            row('directory:7') +
+            '!==null && document.querySelector("table")?.getAttribute("aria-busy")==="false"',
+    );
     assert.deepEqual(requests.at(-1), {
         path: '/files/bulk',
         body: {
@@ -1218,7 +1351,11 @@ try {
         'Array.from(document.querySelectorAll("dialog button")).some(b=>b.textContent.trim()==="Choose this folder"&&!b.disabled)',
     );
     await button('Choose this folder', 'document.querySelector("dialog")');
-    await wait('!document.querySelector("dialog") && ' + row('file:7') + '!==null');
+    await wait(
+        '!document.querySelector("dialog") && ' +
+            row('file:7') +
+            '!==null && document.querySelector("table")?.getAttribute("aria-busy")==="false"',
+    );
     assert.deepEqual(requests.at(-1), { path: '/files/7/copy', body: { name: 'Named copy.txt', parent_id: '8' } });
     // Context menu and folder picker, preserving typed bigint string IDs.
     await evaluate(
@@ -1322,9 +1459,6 @@ try {
     await button('Close', 'document.querySelector("dialog")');
     // Actual OPFS pin/read/unpin in the isolated Chromium profile.
     await clickRow('file:13');
-    await wait(
-        'Array.from(document.querySelectorAll("button")).some(b=>b.textContent.trim()==="Offline copies"&&!b.disabled)',
-    );
     await button('Offline copies');
     const dialog = 'document.querySelector("dialog")';
     await wait(
@@ -1507,7 +1641,7 @@ try {
         }
         await button('Close', 'document.querySelector("dialog")');
     }
-    await button('☆', row('file:7'));
+    await button('Add favorite', row('file:7'));
     await wait(row('file:7') + '.querySelector(\'button[aria-label="Remove favorite"]\')!==null');
     await evaluate('document.querySelector("aside a[href=\\"/files?collection=favorites\\"]").click()');
     await wait(
@@ -1517,7 +1651,7 @@ try {
             row('file:13') +
             '===null',
     );
-    await button('★', row('file:7'));
+    await button('Remove favorite', row('file:7'));
     await wait(row('file:7') + '===null');
     await evaluate('document.querySelector("aside a[href=\\"/files?collection=recent\\"]").click()');
     await wait('location.search.includes("collection=recent") && ' + row('file:13') + '!==null');
@@ -1533,17 +1667,25 @@ try {
     await wait(
         'document.querySelectorAll("tr[aria-selected=true]").length===0 && ' +
             row('file:7') +
-            '!==null && Array.from(document.querySelectorAll("button")).some(b => b.textContent.trim() === "Matching content" && !b.disabled)',
+            `!==null && !!document.querySelector('button[aria-label="File tools"]:not(:disabled)')`,
     );
     assert.equal(
         await evaluate(
-            '!!document.querySelector(\'a[href="/search"]\') && !!document.querySelector(\'a[href="/account"]\')',
+            '!!document.querySelector(\'a[href="/search"]\') && !!document.querySelector(\'aside button[aria-haspopup="menu"]\')',
         ),
         true,
     );
-    await button('Matching content');
+    await evaluate(`document.querySelector('button[aria-label="File tools"]').click()`);
+    await wait(`!!document.querySelector('[role="menuitem"]')`);
+    await evaluate(
+        `Array.from(document.querySelectorAll('[role="menuitem"]')).find(item => item.textContent.trim() === 'Matching content').click()`,
+    );
     await wait('location.search.includes("collection=duplicates") && ' + row('file:7') + '!==null');
-    await button('Matching content');
+    await evaluate(`document.querySelector('button[aria-label="File tools"]').click()`);
+    await wait(`!!document.querySelector('[role="menuitem"]')`);
+    await evaluate(
+        `Array.from(document.querySelectorAll('[role="menuitem"]')).find(item => item.textContent.trim() === 'Matching content').click()`,
+    );
     await wait('location.search==="" && ' + row('directory:7') + '!==null');
     await clickRow('directory:7');
     await press('Enter');
@@ -1565,7 +1707,11 @@ try {
     await wait('document.querySelector("dialog")?.innerText.includes("Current version: 2 / 100")');
     await evaluate('window.confirm=()=>true');
     await button('Restore as new version', 'document.querySelector("dialog")');
-    await wait('!document.querySelector("dialog") && ' + row('file:7') + '!==null');
+    await wait(
+        '!document.querySelector("dialog") && ' +
+            row('file:7') +
+            '!==null && document.querySelector("table")?.getAttribute("aria-busy")==="false"',
+    );
     assert.equal(files.find((f) => f.id === '7').current_version, 3);
     await wait(
         row('file:7') +
@@ -1642,6 +1788,15 @@ try {
     assert.equal(await evaluate('document.documentElement.dir === "rtl"'), true);
     await evaluate('document.querySelector("header button[aria-haspopup=dialog]").click()');
     await wait('!!document.querySelector("dialog[open]")');
+    await evaluate(`document.querySelector('dialog button[aria-label="منوی پروفایل"]').click()`);
+    await wait(
+        `Array.from(document.querySelectorAll('dialog [role="menuitem"]')).some(item=>item.textContent.trim()==='خروج')`,
+    );
+    await inspectPersianFont({ cdp, evaluate }, 'dialog [role="menuitem"]');
+    await press('Escape');
+    await wait(
+        `!document.querySelector('dialog [role="menu"][data-open]') && !!document.querySelector('dialog[open]')`,
+    );
     assert.equal(
         await evaluate('document.querySelector("dialog[open]").getBoundingClientRect().right === innerWidth'),
         true,
@@ -1703,7 +1858,9 @@ try {
         'PASS: UI SDK login field/label/button, Google link, system theme switching, form field serialization and mobile containment.',
     );
     console.log('Synthetic auth screenshot: ' + authScreenshot);
-    await wait('document.querySelector("main").dir === "rtl" && document.querySelector("h1").textContent === "ورود"');
+    await wait(
+        'getComputedStyle(document.querySelector("main")).direction === "rtl" && document.querySelector("h1").textContent === "ورود"',
+    );
     for (const [path, expected, fields] of [
         ['/register', 'ایجاد حساب', ['name', 'email', 'password', 'password_confirmation']],
         ['/forgot-password', 'بازیابی حساب', ['email']],
@@ -1715,7 +1872,7 @@ try {
         await wait('document.querySelector("h1")?.textContent === ' + JSON.stringify(expected));
         assert.equal(
             await evaluate(
-                'document.querySelector("main").dir === "rtl" && document.documentElement.scrollWidth <= innerWidth',
+                'getComputedStyle(document.querySelector("main")).direction === "rtl" && document.documentElement.scrollWidth <= innerWidth',
             ),
             true,
         );
@@ -1738,6 +1895,16 @@ try {
         'PASS: all six auth modes, Persian RTL, recovery and verification form contracts, expired-link fallback.',
     );
     await runProductionUXAudit({ cdp, evaluate, wait, base, temp, sleep });
+    await runMenuUXAudit({ cdp, evaluate, wait, base, temp, sleep });
+    await evaluate(`document.querySelector('aside button[aria-haspopup="menu"]').click()`);
+    await wait(
+        `Array.from(document.querySelectorAll('[role="menuitem"]')).some(item=>item.textContent.trim()==='خروج')`,
+    );
+    await evaluate(
+        `Array.from(document.querySelectorAll('[role="menuitem"]')).find(item=>item.textContent.trim()==='خروج').click()`,
+    );
+    await wait('location.pathname === "/login" && !!document.querySelector("#auth-email")');
+    assert.equal(logoutRequests, 1, 'profile menu submits the sign-out POST');
     assert.deepEqual(runtimeErrors, []);
 } finally {
     ws?.close();

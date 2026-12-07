@@ -53,13 +53,39 @@ WITH RECURSIVE opts AS NOT MATERIALIZED (
         WHEN 'fuzzy' THEN roxi_search_normalize(d.name) OPERATOR(public.%) opts.q
         WHEN 'fulltext' THEN to_tsvector('simple',roxi_search_normalize(d.name)) @@ plainto_tsquery('simple',opts.q)
         ELSE roxi_search_normalize(d.name) LIKE '%'||opts.pattern||'%' ESCAPE '!' END))
+), entry_tags AS NOT MATERIALIZED (
+    SELECT a.target_kind AS kind, a.target_id AS id, t.normalized_name AS term
+    FROM discovery_tag_assignments a
+    JOIN discovery_tags t ON t.id = a.tag_id AND t.user_id = a.user_id
+    WHERE a.user_id = $2
+    UNION
+    SELECT a.target_kind AS kind, a.target_id AS id, al.normalized_alias AS term
+    FROM discovery_tag_assignments a
+    JOIN discovery_tag_aliases al ON al.tag_id = a.tag_id AND al.user_id = a.user_id
+    WHERE a.user_id = $2
+), tagged_entries AS NOT MATERIALIZED (
+    SELECT e.*,
+        CASE WHEN (opts.j->'tags' IS NOT NULL AND opts.j->'tags'<>'null'::jsonb)
+               OR (opts.j->'exclude_tags' IS NOT NULL AND opts.j->'exclude_tags'<>'null'::jsonb)
+               OR (opts.j->'conditions' IS NOT NULL AND opts.j->'conditions'<>'null'::jsonb)
+        THEN COALESCE((
+            SELECT jsonb_agg(DISTINCT term) FROM (
+                SELECT et.term FROM entry_tags et WHERE et.kind = e.kind AND et.id = e.id
+                UNION
+                SELECT roxi_search_normalize(btrim(raw_tag)) AS term
+                FROM regexp_split_to_table(COALESCE(e.custom_metadata->>'tags', ''), ',') AS raw_tag
+                WHERE e.kind = 'file' AND btrim(raw_tag) <> ''
+            ) terms WHERE term <> ''
+        ), '[]'::jsonb)
+        ELSE '[]'::jsonb END AS tags
+    FROM entries e CROSS JOIN opts
 ), matching AS (
     SELECT e.*,CASE WHEN opts.sort='name' THEN roxi_search_normalize(e.name) ELSE '' END COLLATE "C" AS sk_text,
         CASE opts.sort WHEN 'size' THEN coalesce(e.size_bytes,-1)
           WHEN 'created' THEN (extract(epoch FROM e.created_at)*1000000)::bigint
           WHEN 'updated' THEN (extract(epoch FROM e.updated_at)*1000000)::bigint
           WHEN 'id' THEN e.id ELSE 0 END AS sk_num,opts.asc_order
-    FROM entries e CROSS JOIN opts
+    FROM tagged_entries e CROSS JOIN opts
     WHERE e.trashed=(opts.j->>'trash')::boolean
         AND (e.directory_id IS NULL OR EXISTS(SELECT 1 FROM visible v WHERE v.id=e.directory_id AND (e.kind='file' OR v.depth<64)))
         AND (opts.scope IS NULL OR EXISTS(SELECT 1 FROM scoped s WHERE s.id=e.directory_id))
@@ -78,9 +104,13 @@ WITH RECURSIVE opts AS NOT MATERIALIZED (
         AND (opts.j->>'favorite' IS NULL OR e.favorite=CAST(opts.j->>'favorite' AS boolean))
         AND (opts.j->>'metadata_key' IS NULL OR e.custom_metadata @> jsonb_build_object(opts.j->>'metadata_key',opts.j->>'metadata_value'))
         AND (opts.j->>'description' IS NULL OR strpos(roxi_search_normalize(e.custom_metadata->>'description'),roxi_search_normalize(opts.j->>'description'))>0)
+        AND (opts.j->'tags' IS NULL OR opts.j->'tags'='null'::jsonb OR CASE coalesce(opts.j->>'tag_mode','all')
+            WHEN 'any' THEN EXISTS(SELECT 1 FROM jsonb_array_elements_text(opts.j->'tags') t WHERE e.tags ? roxi_search_normalize(t))
+            ELSE NOT EXISTS(SELECT 1 FROM jsonb_array_elements_text(opts.j->'tags') t WHERE NOT (e.tags ? roxi_search_normalize(t))) END)
+        AND (opts.j->'exclude_tags' IS NULL OR opts.j->'exclude_tags'='null'::jsonb OR NOT EXISTS(SELECT 1 FROM jsonb_array_elements_text(opts.j->'exclude_tags') t WHERE e.tags ? roxi_search_normalize(t)))
         AND (opts.j->'conditions' IS NULL OR opts.j->'conditions'='null'::jsonb OR roxi_search_rule(opts.j->'conditions',jsonb_build_object(
             'name',e.name,'original_name',e.original_name,'kind',e.kind,'mime',e.mime_type,
-            'description',e.custom_metadata->>'description','metadata',e.custom_metadata,
+            'description',e.custom_metadata->>'description','metadata',e.custom_metadata,'tags',e.tags,
             'provider',CASE WHEN e.kind='file' THEN 'telegram' END,
             'extension',CASE WHEN e.kind='file' AND e.name ~ '.+[.][^.]+$' THEN regexp_replace(e.name,'^.*[.]','') END,
             'size',e.size_bytes,'created',floor(extract(epoch FROM e.created_at))::bigint,

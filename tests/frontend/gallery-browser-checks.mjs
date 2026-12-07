@@ -1,3 +1,4 @@
+import { chooseTheme } from './ux-audit-browser.mjs';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -59,7 +60,7 @@ export async function runGalleryChecks({
     await wait('innerWidth>1024');
     await click('English');
     await wait('document.documentElement.dir==="ltr"');
-    await setSelect('Appearance', 'light', 'document.querySelector("header")');
+    await chooseTheme({ evaluate, wait }, 'light');
     await click('Close panel', player);
     await evaluate('document.querySelector("[data-transfer-slot] aside > button").click()');
     await setSelect('Workspace', 'gallery', 'document.querySelector("header")');
@@ -189,7 +190,7 @@ export async function runGalleryChecks({
     await cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
     await click('فارسی');
     await wait('document.documentElement.dir==="rtl" && innerWidth===390');
-    await setSelect('ظاهر', 'dark', 'document.querySelector("header")');
+    await chooseTheme({ evaluate, wait }, 'dark');
     await wait('document.documentElement.classList.contains("dark")');
     await sleep(250);
     assert.equal(await evaluate(fit), true);

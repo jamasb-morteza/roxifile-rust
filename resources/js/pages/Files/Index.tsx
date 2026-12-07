@@ -2,8 +2,39 @@ import { Button, buttonVariants } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
+import { IconButton } from '@/components/ui/icon-button';
+import { useLoadingIndicator } from '@/hooks/use-loading-indicator';
 import { Breadcrumb, BreadcrumbList, BreadcrumbItem } from '@/components/ui/breadcrumb';
-import { ArrowUp, FolderPlus, Upload, RefreshCw, FolderOpen, Trash2, Ellipsis } from 'lucide-react';
+import {
+    DropdownMenu,
+    DropdownMenuContent,
+    DropdownMenuItem,
+    DropdownMenuTrigger,
+    DropdownMenuSeparator,
+} from '@/components/ui/dropdown-menu';
+import {
+    ArrowUp,
+    ArrowLeft,
+    FolderPlus,
+    Upload,
+    RefreshCw,
+    FolderOpen,
+    Trash2,
+    Ellipsis,
+    Copy,
+    FolderInput,
+    Pencil,
+    RotateCcw,
+    X,
+    Eye,
+    Info,
+    History,
+    HardDriveDownload,
+    Tags,
+    Download,
+    Star,
+    type LucideIcon,
+} from 'lucide-react';
 import CatalogIcon from '../../components/file-manager/CatalogIcon';
 import { useNavigationGuard } from '../../layouts/navigation-guard';
 import { useLocale } from '../../lib/ui-preferences';
@@ -180,9 +211,9 @@ function Modal({
                 e.preventDefault();
                 if (!busy) onClose();
             }}
-            className="m-auto max-h-[85dvh] w-[min(94vw,36rem)] overflow-auto rounded-lg border bg-background p-5 text-foreground shadow-lg backdrop:bg-black/40"
+            className="m-auto max-h-[85dvh] w-[min(94vw,34rem)] overflow-auto rounded-xl border border-border/80 bg-background p-5 text-foreground shadow-xl backdrop:bg-black/45"
         >
-            <h2 className="mb-4 text-lg font-semibold">{title}</h2>
+            <h2 className="mb-3 text-base font-semibold tracking-tight">{title}</h2>
             {children}
         </dialog>
     );
@@ -280,13 +311,14 @@ function FileManager({
         ...folders.data.map((f) => ({ ...f, kind: 'directory' as const })),
         ...files.data.map((f) => ({ ...f, kind: 'file' as const })),
     ];
+    const showLoading = useLoadingIndicator(loading && !entries.length);
     const keys = entries.map(itemKey);
     const selection = selectedItems(entries, selected);
     const parent = crumbs.length > 1 ? crumbs[crumbs.length - 2].id : null;
     const allCount = Math.min(entries.length, MAX_SELECTION);
     const allChecked = allCount > 0 && keys.slice(0, MAX_SELECTION).every((k) => selected.has(k));
-    const unavailable = loading || busy;
-    useNavigationGuard(unavailable || !!action);
+    const unavailable = loading || busy || showLoading;
+    useNavigationGuard(busy || !!action);
     function filesUrl(before?: string) {
         const path = url('/files/verified', directory, trash, before, global_trash);
         return collection ? path + (path.includes('?') ? '&' : '?') + 'collection=' + collection : path;
@@ -308,9 +340,6 @@ function FileManager({
         setSelected(new Set());
         setAnchor(null);
         setDownloads({});
-        setFolders(empty());
-        setFiles(empty());
-        setCrumbs([]);
         void Promise.all([
             collection
                 ? Promise.resolve(empty<Folder>())
@@ -740,78 +769,61 @@ function FileManager({
             restore: t('Restore', 'بازیابی'),
             purge: t('Delete permanently', 'حذف دائمی'),
         })[kind];
-    function operationButtons(items: Entry[], compact = false) {
-        const cls = compact
-            ? 'block w-full rounded-md px-3 py-2 text-start text-sm hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50'
-            : button;
-        return (
-            <>
-                {!trash && items.length === 1 && items[0].kind === 'file' && (
-                    <button
-                        className={cls}
-                        disabled={unavailable}
-                        onClick={() => begin({ kind: 'preview', item: items[0] as FileEntry })}
-                    >
-                        {label('preview')}
-                    </button>
-                )}
-                {items.length === 1 && items[0].kind === 'file' && (
-                    <button
-                        className={cls}
-                        disabled={unavailable}
-                        onClick={() => begin({ kind: 'properties', item: items[0] })}
-                    >
-                        {label('properties')}
-                    </button>
-                )}
-                {items.length === 1 && items[0].kind === 'file' && (
-                    <button
-                        className={cls}
-                        disabled={unavailable}
-                        onClick={() => begin({ kind: 'versions', item: items[0] as FileEntry })}
-                    >
-                        {label('versions')}
-                    </button>
-                )}
-                {!trash && offlineReady && items.length === 1 && items[0].kind === 'file' && (
-                    <button
-                        className={cls}
-                        disabled={unavailable}
-                        onClick={() => begin({ kind: 'offline', item: items[0] as FileEntry })}
-                    >
-                        {label('offline')}
-                    </button>
-                )}
-                {!trash &&
-                    items.length > 1 &&
-                    items.every((i) => i.kind === 'file' && i.metadata_revision !== undefined) && (
-                        <button
-                            className={cls}
-                            disabled={unavailable}
-                            onClick={() => begin({ kind: 'bulk-metadata', items: items as FileEntry[] })}
-                        >
-                            {label('bulk-metadata')}
-                        </button>
-                    )}
-                {!trash && items.length === 1 && (
-                    <button
-                        className={cls}
-                        disabled={unavailable}
-                        onClick={() => begin({ kind: 'rename', item: items[0] })}
-                    >
-                        {label('rename')}
-                    </button>
-                )}
-                {(trash ? (['restore', 'purge'] as const) : (['move', 'copy', 'trash'] as const)).map((kind) => (
+    function operationButtons(items: Entry[], contextMenu = false) {
+        const single = items.length === 1 ? items[0] : null;
+        const icons: Record<Action['kind'], LucideIcon> = {
+            create: FolderPlus,
+            preview: Eye,
+            properties: Info,
+            versions: History,
+            offline: HardDriveDownload,
+            'bulk-metadata': Tags,
+            rename: Pencil,
+            move: FolderInput,
+            copy: Copy,
+            trash: Trash2,
+            restore: RotateCcw,
+            purge: Trash2,
+        };
+        function render(kind: Action['kind'], onSelect: () => void) {
+            const Icon = icons[kind];
+            if (contextMenu)
+                return (
                     <button
                         key={kind}
-                        className={cls + (kind === 'purge' ? ' text-danger-text' : '')}
+                        className="flex w-full items-center gap-2 rounded-md px-3 py-2 text-start text-sm hover:bg-accent disabled:opacity-50"
                         disabled={unavailable}
-                        onClick={() => bulk(kind, items)}
+                        onClick={onSelect}
                     >
+                        <Icon className="size-4 shrink-0" aria-hidden="true" />
                         {label(kind)}
                     </button>
-                ))}
+                );
+            return (
+                <DropdownMenuItem key={kind} disabled={unavailable} onSelect={onSelect}>
+                    <Icon aria-hidden="true" />
+                    {label(kind)}
+                </DropdownMenuItem>
+            );
+        }
+        return (
+            <>
+                {!trash && single?.kind === 'file' && render('preview', () => begin({ kind: 'preview', item: single }))}
+                {single?.kind === 'file' && render('properties', () => begin({ kind: 'properties', item: single }))}
+                {single?.kind === 'file' && render('versions', () => begin({ kind: 'versions', item: single }))}
+                {!trash &&
+                    offlineReady &&
+                    single?.kind === 'file' &&
+                    render('offline', () => begin({ kind: 'offline', item: single }))}
+                {!trash &&
+                    items.length > 1 &&
+                    items.every((item) => item.kind === 'file' && item.metadata_revision !== undefined) &&
+                    render('bulk-metadata', () => begin({ kind: 'bulk-metadata', items: items as FileEntry[] }))}
+                {contextMenu && !trash && single && render('rename', () => begin({ kind: 'rename', item: single }))}
+                {contextMenu &&
+                    (trash ? (['restore', 'purge'] as const) : (['move', 'copy', 'trash'] as const)).map((kind) =>
+                        render(kind, () => bulk(kind, items)),
+                    )}
             </>
         );
     }
@@ -848,151 +860,197 @@ function FileManager({
         })[state];
 
     return (
-        <main
-            ref={mainRef}
-            dir={locale === 'fa' ? 'rtl' : 'ltr'}
-            lang={locale}
-            className="min-h-full bg-background text-foreground"
-        >
+        <main ref={mainRef} dir={locale === 'fa' ? 'rtl' : 'ltr'} lang={locale} className="min-h-full">
             <Head title={t('Files — RoxiFile', 'فایل‌ها — RoxiFile')} />
-            <div className="mx-auto max-w-screen-2xl space-y-3 px-3 py-4 sm:px-6 sm:py-6">
-                <header className="flex flex-wrap items-center justify-between gap-3">
-                    <div>
-                        <h1 className="text-xl font-semibold tracking-tight">
-                            {collection === 'favorites'
-                                ? t('Favorites', 'علاقه‌مندی‌ها')
-                                : collection === 'recent'
-                                  ? t('Recent additions', 'فایل‌های اخیر')
-                                  : collection === 'duplicates'
-                                    ? t('Matching content', 'محتوای مشابه')
-                                    : trash
-                                      ? global_trash
-                                          ? t('Global trash', 'سطل زباله سراسری')
-                                          : t('Trash', 'سطل زباله')
-                                      : t('Files', 'فایل‌ها')}
-                        </h1>
-                    </div>
-                    <div className="flex flex-wrap gap-2">
-                        {trash && (
-                            <button
-                                className={button}
-                                disabled={unavailable || !!action}
-                                onClick={() => go(directory, false)}
-                            >
-                                {t('Active files', 'فایل‌های فعال')}
-                            </button>
-                        )}
-                        {!collection && !global_trash && (
-                            <button
-                                className={button}
-                                disabled={unavailable || !!action}
-                                onClick={() => {
-                                    if (!locked.current)
-                                        router.visit(
-                                            trash
-                                                ? url('/files', null, true, undefined, true)
-                                                : url('/files', directory, true),
-                                        );
-                                }}
-                            >
-                                {trash ? t('Global trash', 'سطل زباله سراسری') : t('Folder trash', 'سطل زباله پوشه')}
-                            </button>
-                        )}
-                        <button
-                            className={button}
-                            disabled={unavailable}
-                            aria-pressed={collection === 'duplicates'}
-                            onClick={() =>
-                                router.visit(collection === 'duplicates' ? '/files' : '/files?collection=duplicates')
+            <div className="workspace-frame workspace-page gap-2">
+                <header className="flex min-w-0 flex-col gap-1.5" data-file-header>
+                    <div className="flex h-8 min-w-0 items-center justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-2">
+                            <h1 className="page-title min-w-0 truncate">
+                                {collection === 'favorites'
+                                    ? t('Favorites', 'علاقه‌مندی‌ها')
+                                    : collection === 'recent'
+                                      ? t('Recent additions', 'فایل‌های اخیر')
+                                      : collection === 'duplicates'
+                                        ? t('Matching content', 'محتوای مشابه')
+                                        : trash
+                                          ? global_trash
+                                              ? t('Global trash', 'سطل زباله سراسری')
+                                              : t('Trash', 'سطل زباله')
+                                          : t('Files', 'فایل‌ها')}
+                            </h1>
+                            {!loading && entries.length > 0 && (
+                                <span className="hidden rounded-full border border-border/70 bg-muted/50 px-2 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground sm:inline-flex">
+                                    {entries.length}
+                                </span>
+                            )}
+                        </div>
+                        <div
+                            className={
+                                'flex h-7 w-32 shrink-0 items-center justify-end gap-1 ' +
+                                (!selection.length ? 'invisible' : '')
                             }
                         >
-                            {t('Matching content', 'محتوای مشابه')}
-                        </button>
+                            <span
+                                aria-live="polite"
+                                className="inline-flex h-6 items-center rounded-full border border-border/80 bg-muted/70 px-2 text-[11px] font-medium tabular-nums"
+                            >
+                                {selection.length} {t('selected', 'انتخاب شده')}
+                            </span>
+                            <IconButton
+                                label={t('Clear', 'لغو انتخاب')}
+                                icon={X}
+                                className="size-7"
+                                disabled={unavailable || !selection.length}
+                                onClick={clearSelection}
+                            />
+                        </div>
+                    </div>
+                    <div
+                        className="flex h-9 items-center gap-0.5 rounded-lg border border-border/70 bg-muted/25 px-1 sm:gap-1"
+                        role="toolbar"
+                        aria-label={t('File actions', 'عملیات فایل')}
+                    >
+                        {trash && (
+                            <IconButton
+                                label={t('Active files', 'فایل‌های فعال')}
+                                icon={ArrowLeft}
+                                disabled={unavailable || !!action}
+                                onClick={() => go(directory, false)}
+                            />
+                        )}
                         {!trash && !collection && (
                             <>
-                                <Button
-                                    type="button"
-                                    size="sm"
+                                <IconButton
+                                    label={t('Upload', 'بارگذاری')}
+                                    icon={Upload}
+                                    variant="default"
                                     disabled={unavailable || !!action}
                                     onClick={() => window.dispatchEvent(new Event('roxifile:open-upload'))}
-                                >
-                                    <Upload aria-hidden="true" />
-                                    {t('Upload', 'بارگذاری')}
-                                </Button>
-                                <Button
-                                    type="button"
-                                    size="sm"
-                                    variant="outline"
+                                />
+                                <IconButton
+                                    label={label('create')}
+                                    icon={FolderPlus}
                                     disabled={unavailable || !!action}
                                     onClick={() => begin({ kind: 'create' })}
-                                >
-                                    <FolderPlus aria-hidden="true" />
-                                    {label('create')}
-                                </Button>
+                                />
+                                <span aria-hidden="true" className="mx-0.5 h-4 w-px shrink-0 bg-border/80" />
                             </>
                         )}
-                        <Button type="button" variant="ghost" size="sm" disabled={busy || !!action} onClick={refresh}>
-                            <RefreshCw aria-hidden="true" />
-                            {t('Refresh', 'تازه‌سازی')}
-                        </Button>
-                    </div>
-                </header>
-                <Breadcrumb
-                    aria-label={t('Breadcrumbs', 'مسیر پوشه')}
-                    className="rounded-md border bg-card px-2 py-1.5"
-                >
-                    <BreadcrumbList>
-                        {directory && (
-                            <BreadcrumbItem>
-                                <Button variant="ghost" size="sm" disabled={unavailable} onClick={() => go(parent)}>
-                                    <ArrowUp aria-hidden="true" />
-                                    {t('Up', 'بالا')}
-                                </Button>
-                            </BreadcrumbItem>
+                        {!trash && (
+                            <>
+                                <IconButton
+                                    label={label('copy')}
+                                    icon={Copy}
+                                    disabled={unavailable || !selection.length}
+                                    onClick={() => bulk('copy')}
+                                />
+                                <IconButton
+                                    label={label('move')}
+                                    icon={FolderInput}
+                                    disabled={unavailable || !selection.length}
+                                    onClick={() => bulk('move')}
+                                />
+                                <IconButton
+                                    label={label('rename')}
+                                    icon={Pencil}
+                                    disabled={unavailable || selection.length !== 1}
+                                    onClick={() => begin({ kind: 'rename', item: selection[0] })}
+                                />
+                            </>
                         )}
-                        <BreadcrumbItem>
-                            {navLink(
-                                null,
-                                t('My files', 'فایل‌های من'),
-                                'root',
-                                !directory && !collection && !global_trash,
-                            )}
-                        </BreadcrumbItem>
-                        {crumbs.map((c) => (
-                            <BreadcrumbItem key={c.id}>
-                                <span aria-hidden="true" className="text-muted-foreground">
-                                    /
-                                </span>
-                                {navLink(c.id, c.name, c.id, c.id === directory)}
-                            </BreadcrumbItem>
-                        ))}
-                    </BreadcrumbList>
-                </Breadcrumb>
-                {collection && (
-                    <p className="text-xs text-muted-foreground">
-                        {collection === 'recent'
-                            ? t(
-                                  'Newest catalog entries across visible folders, including copies.',
-                                  'جدیدترین آیتم‌های فهرست در پوشه‌های قابل مشاهده، از جمله کپی‌ها.',
-                              )
-                            : collection === 'duplicates'
-                              ? t(
-                                    'Verified files with matching SHA-256 and size; includes logical copies. No content is merged or deleted.',
-                                    'فایل‌های تأییدشده با هش و حجم یکسان؛ شامل کپی‌ها. هیچ محتوایی ادغام یا حذف نمی‌شود.',
-                                )
-                              : t('Starred files across visible folders.', 'فایل‌های ستاره‌دار در پوشه‌های قابل مشاهده.')}
-                    </p>
-                )}
-                {trash && (
-                    <p className="text-xs text-muted-foreground">
-                        {global_trash
-                            ? t(
-                                  'Deleted entries across all active folders. Restore a deleted parent first to see its separately deleted children. Restoring returns entries to their original folder.',
-                                  'آیتم‌های حذف‌شده در همه پوشه‌های فعال. برای مشاهده فرزندان جداگانه حذف‌شده، ابتدا پوشه والد را بازیابی کنید. بازیابی به پوشه اصلی انجام می‌شود.',
-                              )
-                            : t('Trash for this folder.', 'سطل زباله این پوشه.')}
-                    </p>
-                )}
+                        <IconButton
+                            label={label(trash ? 'restore' : 'trash')}
+                            icon={trash ? RotateCcw : Trash2}
+                            disabled={unavailable || !selection.length}
+                            onClick={() => bulk(trash ? 'restore' : 'trash')}
+                        />
+                        {trash && (
+                            <IconButton
+                                label={label('purge')}
+                                icon={Trash2}
+                                className="text-danger-text"
+                                disabled={unavailable || !selection.length}
+                                onClick={() => bulk('purge')}
+                            />
+                        )}
+                        <IconButton
+                            label={t('Refresh', 'تازه‌سازی')}
+                            icon={RefreshCw}
+                            className="ms-auto"
+                            disabled={busy || !!action}
+                            onClick={refresh}
+                        />
+                        <DropdownMenu>
+                            <DropdownMenuTrigger
+                                render={<Button type="button" variant="ghost" size="icon" />}
+                                className="size-8 shrink-0"
+                                aria-label={t('File tools', 'ابزارهای فایل')}
+                                title={t('File tools', 'ابزارهای فایل')}
+                                disabled={unavailable || !!action}
+                            >
+                                <Ellipsis aria-hidden="true" />
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent align="end">
+                                {selection.length > 0 && (
+                                    <>
+                                        {operationButtons(selection)}
+                                        <DropdownMenuSeparator />
+                                    </>
+                                )}
+                                <DropdownMenuItem
+                                    onSelect={() => {
+                                        if (!locked.current)
+                                            router.visit(
+                                                collection === 'duplicates' ? '/files' : '/files?collection=duplicates',
+                                            );
+                                    }}
+                                >
+                                    <Copy aria-hidden="true" />
+                                    {t('Matching content', 'محتوای مشابه')}
+                                </DropdownMenuItem>
+                                {!collection && !global_trash && (
+                                    <DropdownMenuItem
+                                        onSelect={() => {
+                                            if (!locked.current)
+                                                router.visit(
+                                                    trash
+                                                        ? url('/files', null, true, undefined, true)
+                                                        : url('/files', directory, true),
+                                                );
+                                        }}
+                                    >
+                                        <Trash2 aria-hidden="true" />
+                                        {trash
+                                            ? t('Global trash', 'سطل زباله سراسری')
+                                            : t('Folder trash', 'سطل زباله پوشه')}
+                                    </DropdownMenuItem>
+                                )}
+                            </DropdownMenuContent>
+                        </DropdownMenu>
+                    </div>
+                    {directory && (
+                        <Breadcrumb aria-label={t('Breadcrumbs', 'مسیر پوشه')} className="basis-full">
+                            <BreadcrumbList>
+                                <BreadcrumbItem>
+                                    <Button variant="ghost" size="sm" disabled={unavailable} onClick={() => go(parent)}>
+                                        <ArrowUp aria-hidden="true" />
+                                        {t('Up', 'بالا')}
+                                    </Button>
+                                </BreadcrumbItem>
+                                <BreadcrumbItem>{navLink(null, t('My files', 'فایل‌های من'), 'root')}</BreadcrumbItem>
+                                {crumbs.map((c) => (
+                                    <BreadcrumbItem key={c.id}>
+                                        <span aria-hidden="true" className="text-muted-foreground">
+                                            /
+                                        </span>
+                                        {navLink(c.id, c.name, c.id, c.id === directory)}
+                                    </BreadcrumbItem>
+                                ))}
+                            </BreadcrumbList>
+                        </Breadcrumb>
+                    )}
+                </header>
                 {error && (
                     <p
                         role="alert"
@@ -1011,333 +1069,378 @@ function FileManager({
                         {notice}
                     </p>
                 )}
-                <section
-                    aria-label={t('Selection actions', 'عملیات انتخاب')}
-                    className="flex min-h-10 flex-wrap items-center gap-1.5 rounded-lg border bg-card p-2"
-                >
-                    <span aria-live="polite" className="me-2 text-sm font-medium tabular-nums">
-                        {selection.length} {t('selected', 'انتخاب شده')}
-                    </span>
-                    {selection.length ? (
-                        <>
-                            {operationButtons(selection)}
-                            <button className={button} onClick={clearSelection} disabled={unavailable}>
-                                {t('Clear', 'لغو انتخاب')}
-                            </button>
-                        </>
-                    ) : (
-                        <button className={button} disabled={unavailable || !entries.length} onClick={selectAll}>
-                            {t('Select loaded', 'انتخاب موارد بارگذاری‌شده')}
-                        </button>
-                    )}
-                    {entries.length > MAX_SELECTION && (
-                        <span className="text-xs text-muted-foreground">
-                            {t('Up to 100 per operation', 'حداکثر ۱۰۰ مورد در هر عملیات')}
-                        </span>
-                    )}
-                </section>
-                {loading ? (
-                    <div className="space-y-3 rounded-lg border p-4" aria-busy="true">
-                        <p role="status" className="text-sm text-muted-foreground">
-                            {t('Loading files…', 'در حال بارگذاری فایل‌ها…')}
-                        </p>
-                        {Array.from({ length: 5 }, (_, i) => (
-                            <Skeleton key={i} className="h-9 w-full" />
-                        ))}
-                    </div>
-                ) : (
-                    <div className="min-w-0 overflow-x-auto rounded-lg border bg-card">
-                        <table ref={listRef} className="w-full table-fixed text-start text-sm">
-                            <thead className="border-b bg-muted/40 text-muted-foreground">
+                {
+                    <div className="min-w-0 overflow-x-auto rounded-lg border border-border/80 bg-card shadow-2xs">
+                        <table
+                            ref={listRef}
+                            className="w-full table-fixed text-start text-sm"
+                            aria-busy={loading || showLoading}
+                        >
+                            <thead className="border-b border-border/75 bg-muted/35 text-xs font-medium text-muted-foreground">
                                 <tr>
-                                    <th scope="col" className="w-8 p-2 sm:w-10">
+                                    <th scope="col" className="w-9 px-2.5 py-2">
                                         <input
                                             ref={headerCheck}
                                             type="checkbox"
-                                            className="size-4 accent-primary"
+                                            className="size-3.5 rounded accent-primary"
                                             aria-label={t('Select loaded entries', 'انتخاب آیتم‌های بارگذاری‌شده')}
                                             checked={allChecked}
                                             disabled={unavailable || !entries.length}
                                             onChange={() => (allChecked ? clearSelection() : selectAll())}
                                         />
                                     </th>
-                                    <th scope="col" className="p-3 text-start">
+                                    <th scope="col" className="px-2.5 py-2 text-start font-medium">
                                         {t('Name', 'نام')}
                                     </th>
-                                    <th scope="col" className="hidden w-24 p-2 text-start xl:table-cell">
+                                    <th
+                                        scope="col"
+                                        className="hidden w-24 px-2.5 py-2 text-start font-medium xl:table-cell"
+                                    >
                                         {t('Size', 'حجم')}
                                     </th>
-                                    <th scope="col" className="hidden w-32 p-2 text-start xl:table-cell">
+                                    <th
+                                        scope="col"
+                                        className="hidden w-36 px-2.5 py-2 text-start font-medium xl:table-cell"
+                                    >
                                         {t('Type', 'نوع')}
                                     </th>
-                                    <th scope="col" className="w-[42%] p-2 text-end sm:w-[34%]">
+                                    <th scope="col" className="w-32 px-2.5 py-2 text-end font-medium sm:w-36">
                                         {t('Actions', 'عملیات')}
                                     </th>
                                 </tr>
                             </thead>
-                            <tbody className="divide-y">
-                                {entries.map((entry) => {
-                                    const key = itemKey(entry);
-                                    const checked = selected.has(key);
-                                    const status = entry.kind === 'file' ? downloads[entry.id] : undefined;
-                                    return (
-                                        <tr
-                                            key={key}
-                                            data-entry={key}
-                                            tabIndex={0}
-                                            aria-selected={checked}
-                                            className={
-                                                'cursor-default outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ' +
-                                                (checked ? 'bg-accent ' : 'hover:bg-muted/50 ') +
-                                                (entry.kind === 'directory' && dropTarget === entry.id
-                                                    ? 'ring-2 ring-inset ring-sky-500'
-                                                    : '')
-                                            }
-                                            onClick={(e) => {
-                                                if (!interactive(e.target)) {
-                                                    e.currentTarget.focus();
-                                                    choose(entry, e.ctrlKey || e.metaKey, e.shiftKey);
-                                                }
-                                            }}
-                                            onDoubleClick={(e) => {
-                                                if (!interactive(e.target) && !trash) {
-                                                    if (entry.kind === 'directory') go(entry.id, false);
-                                                    else begin({ kind: 'preview', item: entry });
-                                                }
-                                            }}
-                                            onContextMenu={(e) => openMenu(e, entry)}
-                                            onKeyDown={(e) => {
-                                                if (e.target === e.currentTarget && e.key === ' ') {
-                                                    e.preventDefault();
-                                                    choose(entry, true, e.shiftKey);
-                                                } else if (
-                                                    e.target === e.currentTarget &&
-                                                    (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10'))
-                                                ) {
-                                                    e.preventDefault();
-                                                    const rect = e.currentTarget.getBoundingClientRect();
-                                                    menuTrigger.current = e.currentTarget;
-                                                    const items = checked ? selection : [entry];
-                                                    if (!checked) {
-                                                        setSelected(new Set([key]));
-                                                        setAnchor(key);
-                                                    }
-                                                    if (!unavailable && !action)
-                                                        setMenu({
-                                                            items,
-                                                            x: Math.max(
-                                                                8,
-                                                                Math.min(rect.left, window.innerWidth - 216),
-                                                            ),
-                                                            y: Math.max(
-                                                                8,
-                                                                Math.min(rect.bottom, window.innerHeight - 250),
-                                                            ),
-                                                        });
-                                                }
-                                            }}
-                                            draggable={!trash && !collection && !unavailable}
-                                            onDragStart={(e) => startDrag(e, entry)}
-                                            onDragEnd={() => {
-                                                drag.current = [];
-                                                setDropTarget(null);
-                                            }}
-                                            {...(entry.kind === 'directory' ? dropProps(entry.id, entry.name) : {})}
-                                        >
-                                            <td className="p-2 align-top sm:align-middle">
-                                                <input
-                                                    type="checkbox"
-                                                    className="size-4 accent-primary"
-                                                    aria-label={t('Select ', 'انتخاب ') + entry.name}
-                                                    checked={checked}
-                                                    disabled={
-                                                        unavailable || (!checked && selection.length >= MAX_SELECTION)
-                                                    }
-                                                    onChange={() => choose(entry, true)}
-                                                />
-                                            </td>
-                                            <td className="min-w-0 p-2 align-top font-medium sm:align-middle">
-                                                <div className="flex items-start gap-2">
-                                                    <CatalogIcon
-                                                        kind={entry.kind}
-                                                        mime={entry.kind === 'file' ? entry.mime_type : null}
-                                                    />
-                                                    <div className="min-w-0 wrap-anywhere">
-                                                        {entry.kind === 'directory' && !trash ? (
-                                                            <Link
-                                                                className="hover:underline"
-                                                                href={url('/files', entry.id)}
-                                                                onClick={(e) => {
-                                                                    if (unavailable) e.preventDefault();
-                                                                }}
-                                                            >
-                                                                {entry.name}
-                                                            </Link>
-                                                        ) : (
-                                                            entry.name
-                                                        )}
-                                                        <span className="block text-xs font-normal text-muted-foreground">
-                                                            {entry.kind === 'directory'
-                                                                ? t('Folder', 'پوشه')
-                                                                : entry.original_name !== entry.name
-                                                                  ? entry.original_name
-                                                                  : entry.mime_type}
-                                                        </span>
-                                                        {entry.kind === 'file' && (
-                                                            <span
-                                                                className="block text-xs font-normal text-muted-foreground xl:hidden"
-                                                                dir="ltr"
-                                                            >
-                                                                {sizeLabel(entry.size_bytes)}
-                                                            </span>
-                                                        )}
-                                                        {global_trash && entry.original_location !== undefined && (
-                                                            <span className="block break-all text-xs font-normal text-muted-foreground">
-                                                                {t('Original location:', 'مسیر اصلی:')}{' '}
-                                                                <bdi>{entry.original_location}</bdi>
-                                                            </span>
-                                                        )}
-                                                        {entry.kind === 'file' && entry.tags.length > 0 && (
-                                                            <span
-                                                                className="mt-1 flex flex-wrap gap-1"
-                                                                aria-label={t('Tags', 'برچسب‌ها')}
-                                                            >
-                                                                {entry.tags.map((tag, index) => (
-                                                                    <Badge
-                                                                        key={index}
-                                                                        variant="secondary"
-                                                                        className="max-w-full whitespace-normal wrap-anywhere font-normal"
-                                                                    >
-                                                                        {tag}
-                                                                    </Badge>
-                                                                ))}
-                                                            </span>
-                                                        )}
+                            <tbody
+                                data-updating={loading && !showLoading}
+                                className="divide-y divide-border/60 transition-opacity duration-200 data-[updating=true]:opacity-60"
+                            >
+                                {showLoading &&
+                                    Array.from({ length: 5 }, (_, index) => {
+                                        const nameWidths = ['w-3/5', 'w-1/2', 'w-2/3', 'w-2/5', 'w-3/4'];
+                                        const subWidths = ['w-1/4', 'w-1/3', 'w-1/5', 'w-2/5', 'w-1/4'];
+                                        const sizeWidths = ['w-10', 'w-12', 'w-14', 'w-9', 'w-12'];
+                                        const typeWidths = ['w-14', 'w-20', 'w-16', 'w-24', 'w-14'];
+                                        return (
+                                            <tr
+                                                key={'loading-' + index}
+                                                aria-hidden="true"
+                                                className="h-11 border-b border-border/60 last:border-b-0"
+                                            >
+                                                <td className="px-2.5 py-1.5">
+                                                    <Skeleton className="size-3.5" />
+                                                </td>
+                                                <td className="px-2.5 py-1.5">
+                                                    <div className="flex items-center gap-2.5">
+                                                        <Skeleton className="size-7 shrink-0 rounded-md" />
+                                                        <div className="w-full space-y-1.5">
+                                                            <Skeleton className={'h-3 ' + nameWidths[index]} />
+                                                            <Skeleton className={'h-2 xl:hidden ' + subWidths[index]} />
+                                                        </div>
                                                     </div>
-                                                </div>
-                                            </td>
-                                            <td className="hidden p-2 text-start tabular-nums xl:table-cell" dir="ltr">
-                                                {entry.kind === 'file' ? sizeLabel(entry.size_bytes) : '—'}
-                                            </td>
-                                            <td className="hidden p-2 break-all xl:table-cell">
-                                                {entry.kind === 'file' ? entry.mime_type : t('Folder', 'پوشه')}
-                                            </td>
-                                            <td className="p-2 align-top sm:align-middle">
-                                                <div className="flex min-w-0 flex-wrap items-center justify-end gap-1 [&_button]:h-auto [&_button]:min-h-8 [&_button]:max-w-full [&_button]:whitespace-normal [&_button]:wrap-anywhere [&_a]:h-auto [&_a]:min-h-8 [&_a]:max-w-full [&_a]:whitespace-normal">
-                                                    {!trash && entry.kind === 'file' && (
+                                                </td>
+                                                <td className="hidden px-2.5 py-1.5 xl:table-cell">
+                                                    <Skeleton className={'h-3 ' + sizeWidths[index]} />
+                                                </td>
+                                                <td className="hidden px-2.5 py-1.5 xl:table-cell">
+                                                    <Skeleton className={'h-3 ' + typeWidths[index]} />
+                                                </td>
+                                                <td className="px-2 py-1.5">
+                                                    <Skeleton className="ms-auto size-7 rounded-md" />
+                                                </td>
+                                            </tr>
+                                        );
+                                    })}
+                                {!showLoading &&
+                                    entries.map((entry) => {
+                                        const key = itemKey(entry);
+                                        const checked = selected.has(key);
+                                        const status = entry.kind === 'file' ? downloads[entry.id] : undefined;
+                                        return (
+                                            <tr
+                                                key={key}
+                                                data-entry={key}
+                                                tabIndex={0}
+                                                aria-selected={checked}
+                                                className={
+                                                    'cursor-default outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ' +
+                                                    (checked
+                                                        ? 'bg-primary/[0.045] dark:bg-primary/[0.09] '
+                                                        : 'hover:bg-muted/45 ') +
+                                                    (entry.kind === 'directory' && dropTarget === entry.id
+                                                        ? 'ring-2 ring-inset ring-sky-500'
+                                                        : '')
+                                                }
+                                                onClick={(e) => {
+                                                    if (!interactive(e.target)) {
+                                                        e.currentTarget.focus();
+                                                        choose(entry, e.ctrlKey || e.metaKey, e.shiftKey);
+                                                    }
+                                                }}
+                                                onDoubleClick={(e) => {
+                                                    if (!interactive(e.target) && !trash) {
+                                                        if (entry.kind === 'directory') go(entry.id, false);
+                                                        else begin({ kind: 'preview', item: entry });
+                                                    }
+                                                }}
+                                                onContextMenu={(e) => openMenu(e, entry)}
+                                                onKeyDown={(e) => {
+                                                    if (e.target === e.currentTarget && e.key === ' ') {
+                                                        e.preventDefault();
+                                                        choose(entry, true, e.shiftKey);
+                                                    } else if (
+                                                        e.target === e.currentTarget &&
+                                                        (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10'))
+                                                    ) {
+                                                        e.preventDefault();
+                                                        const rect = e.currentTarget.getBoundingClientRect();
+                                                        menuTrigger.current = e.currentTarget;
+                                                        const items = checked ? selection : [entry];
+                                                        if (!checked) {
+                                                            setSelected(new Set([key]));
+                                                            setAnchor(key);
+                                                        }
+                                                        if (!unavailable && !action)
+                                                            setMenu({
+                                                                items,
+                                                                x: Math.max(
+                                                                    8,
+                                                                    Math.min(rect.left, window.innerWidth - 216),
+                                                                ),
+                                                                y: Math.max(
+                                                                    8,
+                                                                    Math.min(rect.bottom, window.innerHeight - 250),
+                                                                ),
+                                                            });
+                                                    }
+                                                }}
+                                                draggable={!trash && !collection && !unavailable}
+                                                onDragStart={(e) => startDrag(e, entry)}
+                                                onDragEnd={() => {
+                                                    drag.current = [];
+                                                    setDropTarget(null);
+                                                }}
+                                                {...(entry.kind === 'directory' ? dropProps(entry.id, entry.name) : {})}
+                                            >
+                                                <td className="px-2.5 py-1.5 align-middle">
+                                                    <input
+                                                        type="checkbox"
+                                                        className="size-3.5 rounded accent-primary"
+                                                        aria-label={t('Select ', 'انتخاب ') + entry.name}
+                                                        checked={checked}
+                                                        disabled={
+                                                            unavailable ||
+                                                            (!checked && selection.length >= MAX_SELECTION)
+                                                        }
+                                                        onChange={() => choose(entry, true)}
+                                                    />
+                                                </td>
+                                                <td className="min-w-0 px-2.5 py-1.5 align-middle font-medium">
+                                                    <div className="flex items-center gap-2.5">
+                                                        <CatalogIcon
+                                                            kind={entry.kind}
+                                                            mime={entry.kind === 'file' ? entry.mime_type : null}
+                                                        />
+                                                        <div className="min-w-0 wrap-anywhere">
+                                                            {entry.kind === 'directory' && !trash ? (
+                                                                <Link
+                                                                    className="text-[13px] font-medium hover:underline"
+                                                                    href={url('/files', entry.id)}
+                                                                    onClick={(e) => {
+                                                                        if (unavailable) e.preventDefault();
+                                                                    }}
+                                                                >
+                                                                    {entry.name}
+                                                                </Link>
+                                                            ) : (
+                                                                <span className="text-[13px] font-medium">
+                                                                    {entry.name}
+                                                                </span>
+                                                            )}
+                                                            {entry.kind === 'file' &&
+                                                            entry.original_name !== entry.name ? (
+                                                                <span className="block text-[11px] font-normal text-muted-foreground">
+                                                                    {entry.original_name}
+                                                                </span>
+                                                            ) : (
+                                                                <span className="block text-[11px] font-normal text-muted-foreground xl:hidden">
+                                                                    {entry.kind === 'directory'
+                                                                        ? t('Folder', 'پوشه')
+                                                                        : entry.mime_type}
+                                                                </span>
+                                                            )}
+                                                            {entry.kind === 'file' && (
+                                                                <span
+                                                                    className="block font-mono text-[11px] font-normal text-muted-foreground xl:hidden"
+                                                                    dir="ltr"
+                                                                >
+                                                                    {sizeLabel(entry.size_bytes)}
+                                                                </span>
+                                                            )}
+                                                            {global_trash && entry.original_location !== undefined && (
+                                                                <span className="block break-all text-[11px] font-normal text-muted-foreground">
+                                                                    {t('Original location:', 'مسیر اصلی:')}{' '}
+                                                                    <bdi>{entry.original_location}</bdi>
+                                                                </span>
+                                                            )}
+                                                            {entry.kind === 'file' && entry.tags.length > 0 && (
+                                                                <span
+                                                                    className="mt-1 flex flex-wrap gap-1"
+                                                                    aria-label={t('Tags', 'برچسب‌ها')}
+                                                                >
+                                                                    {entry.tags.map((tag, index) => (
+                                                                        <Badge
+                                                                            key={index}
+                                                                            variant="secondary"
+                                                                            className="max-w-full whitespace-normal wrap-anywhere px-1.5 py-0 text-[11px] font-normal"
+                                                                        >
+                                                                            {tag}
+                                                                        </Badge>
+                                                                    ))}
+                                                                </span>
+                                                            )}
+                                                        </div>
+                                                    </div>
+                                                </td>
+                                                <td
+                                                    className="hidden px-2.5 py-1.5 text-start font-mono text-xs tabular-nums text-muted-foreground xl:table-cell"
+                                                    dir="ltr"
+                                                >
+                                                    {entry.kind === 'file' ? sizeLabel(entry.size_bytes) : '—'}
+                                                </td>
+                                                <td className="hidden truncate px-2.5 py-1.5 text-xs text-muted-foreground xl:table-cell">
+                                                    {entry.kind === 'file' ? entry.mime_type : t('Folder', 'پوشه')}
+                                                </td>
+                                                <td className="px-2 py-1.5 align-middle">
+                                                    <div className="flex min-w-0 flex-wrap items-center justify-end gap-1 [&_button]:h-auto [&_button]:min-h-8 [&_button]:max-w-full [&_button]:whitespace-normal [&_button]:wrap-anywhere [&_a]:h-auto [&_a]:min-h-8 [&_a]:max-w-full [&_a]:whitespace-normal">
+                                                        {!trash && entry.kind === 'file' && (
+                                                            <IconButton
+                                                                icon={Star}
+                                                                className={entry.favorite ? '[&_svg]:fill-current' : ''}
+                                                                aria-pressed={!!entry.favorite}
+                                                                label={
+                                                                    entry.favorite
+                                                                        ? t('Remove favorite', 'حذف از علاقه‌مندی‌ها')
+                                                                        : t('Add favorite', 'افزودن به علاقه‌مندی‌ها')
+                                                                }
+                                                                disabled={unavailable}
+                                                                onClick={() => void toggleFavorite(entry)}
+                                                            />
+                                                        )}
+                                                        {!trash &&
+                                                            entry.kind === 'file' &&
+                                                            (status?.state === 'local' || status?.state === 'ready' ? (
+                                                                <a
+                                                                    className={buttonVariants({
+                                                                        variant: 'ghost',
+                                                                        size: 'icon',
+                                                                        className: 'relative size-8',
+                                                                    })}
+                                                                    aria-label={t('Download', 'دانلود')}
+                                                                    title={t('Download', 'دانلود')}
+                                                                    href={
+                                                                        '/files/' +
+                                                                        entry.id +
+                                                                        '/download' +
+                                                                        (entry.current_version === undefined
+                                                                            ? ''
+                                                                            : '?version=' + entry.current_version)
+                                                                    }
+                                                                    download={entry.name}
+                                                                >
+                                                                    <Download className="size-4" aria-hidden="true" />
+                                                                    <span className="sr-only">
+                                                                        {t('Download', 'دانلود')}
+                                                                    </span>
+                                                                </a>
+                                                            ) : (
+                                                                <IconButton
+                                                                    icon={Download}
+                                                                    label={t('Prepare download', 'آماده‌سازی دانلود')}
+                                                                    disabled={
+                                                                        unavailable || status?.state === 'removing'
+                                                                    }
+                                                                    onClick={() => void prepareDownload(entry.id)}
+                                                                />
+                                                            ))}
+                                                        {!trash && entry.kind === 'file' && status && (
+                                                            <>
+                                                                {status.state === 'queued' && (
+                                                                    <button
+                                                                        className={button}
+                                                                        disabled={unavailable}
+                                                                        onClick={() =>
+                                                                            void controlDownload(entry.id, 'pause')
+                                                                        }
+                                                                    >
+                                                                        {t('Pause', 'توقف')}
+                                                                    </button>
+                                                                )}
+                                                                {status.state === 'paused' && (
+                                                                    <button
+                                                                        className={button}
+                                                                        disabled={unavailable}
+                                                                        onClick={() =>
+                                                                            void controlDownload(entry.id, 'resume')
+                                                                        }
+                                                                    >
+                                                                        {t('Resume', 'ادامه')}
+                                                                    </button>
+                                                                )}
+                                                                {['queued', 'paused', 'failed'].includes(
+                                                                    status.state,
+                                                                ) && (
+                                                                    <button
+                                                                        className={button}
+                                                                        disabled={unavailable}
+                                                                        onClick={() =>
+                                                                            void controlDownload(entry.id, 'cancel')
+                                                                        }
+                                                                    >
+                                                                        {t('Cancel cache', 'لغو کش')}
+                                                                    </button>
+                                                                )}
+                                                                {status.state === 'ready' && (
+                                                                    <button
+                                                                        className={button}
+                                                                        disabled={unavailable}
+                                                                        onClick={() =>
+                                                                            void controlDownload(entry.id, 'evict')
+                                                                        }
+                                                                    >
+                                                                        {t('Evict cache', 'حذف کش')}
+                                                                    </button>
+                                                                )}
+                                                                <span
+                                                                    role="status"
+                                                                    className="self-center text-xs text-muted-foreground"
+                                                                >
+                                                                    {statusName(status.state)} ·{' '}
+                                                                    {sizeLabel(status.confirmed_bytes)} /{' '}
+                                                                    {sizeLabel(status.total_bytes)}
+                                                                </span>
+                                                            </>
+                                                        )}
                                                         <button
                                                             className={button}
-                                                            aria-pressed={!!entry.favorite}
-                                                            aria-label={
-                                                                entry.favorite
-                                                                    ? t('Remove favorite', 'حذف از علاقه‌مندی‌ها')
-                                                                    : t('Add favorite', 'افزودن به علاقه‌مندی‌ها')
-                                                            }
                                                             disabled={unavailable}
-                                                            onClick={() => void toggleFavorite(entry)}
+                                                            aria-label={t('Actions for ', 'عملیات ') + entry.name}
+                                                            aria-expanded={
+                                                                !!menu?.items.some((i) => itemKey(i) === key)
+                                                            }
+                                                            onClick={(e) => openMenu(e, entry, true)}
                                                         >
-                                                            {entry.favorite ? '★' : '☆'}
+                                                            <Ellipsis aria-hidden="true" className="size-4" />
                                                         </button>
-                                                    )}
-                                                    {!trash &&
-                                                        entry.kind === 'file' &&
-                                                        (status?.state === 'local' || status?.state === 'ready' ? (
-                                                            <a
-                                                                className={button}
-                                                                href={
-                                                                    '/files/' +
-                                                                    entry.id +
-                                                                    '/download' +
-                                                                    (entry.current_version === undefined
-                                                                        ? ''
-                                                                        : '?version=' + entry.current_version)
-                                                                }
-                                                                download={entry.name}
-                                                            >
-                                                                {t('Download', 'دانلود')}
-                                                            </a>
-                                                        ) : (
-                                                            <button
-                                                                className={button}
-                                                                disabled={unavailable || status?.state === 'removing'}
-                                                                onClick={() => void prepareDownload(entry.id)}
-                                                            >
-                                                                {t('Prepare download', 'آماده‌سازی دانلود')}
-                                                            </button>
-                                                        ))}
-                                                    {!trash && entry.kind === 'file' && status && (
-                                                        <>
-                                                            {status.state === 'queued' && (
-                                                                <button
-                                                                    className={button}
-                                                                    disabled={unavailable}
-                                                                    onClick={() =>
-                                                                        void controlDownload(entry.id, 'pause')
-                                                                    }
-                                                                >
-                                                                    {t('Pause', 'توقف')}
-                                                                </button>
-                                                            )}
-                                                            {status.state === 'paused' && (
-                                                                <button
-                                                                    className={button}
-                                                                    disabled={unavailable}
-                                                                    onClick={() =>
-                                                                        void controlDownload(entry.id, 'resume')
-                                                                    }
-                                                                >
-                                                                    {t('Resume', 'ادامه')}
-                                                                </button>
-                                                            )}
-                                                            {['queued', 'paused', 'failed'].includes(status.state) && (
-                                                                <button
-                                                                    className={button}
-                                                                    disabled={unavailable}
-                                                                    onClick={() =>
-                                                                        void controlDownload(entry.id, 'cancel')
-                                                                    }
-                                                                >
-                                                                    {t('Cancel cache', 'لغو کش')}
-                                                                </button>
-                                                            )}
-                                                            {status.state === 'ready' && (
-                                                                <button
-                                                                    className={button}
-                                                                    disabled={unavailable}
-                                                                    onClick={() =>
-                                                                        void controlDownload(entry.id, 'evict')
-                                                                    }
-                                                                >
-                                                                    {t('Evict cache', 'حذف کش')}
-                                                                </button>
-                                                            )}
-                                                            <span
-                                                                role="status"
-                                                                className="self-center text-xs text-muted-foreground"
-                                                            >
-                                                                {statusName(status.state)} ·{' '}
-                                                                {sizeLabel(status.confirmed_bytes)} /{' '}
-                                                                {sizeLabel(status.total_bytes)}
-                                                            </span>
-                                                        </>
-                                                    )}
-                                                    <button
-                                                        className={button}
-                                                        disabled={unavailable}
-                                                        aria-label={t('Actions for ', 'عملیات ') + entry.name}
-                                                        aria-expanded={!!menu?.items.some((i) => itemKey(i) === key)}
-                                                        onClick={(e) => openMenu(e, entry, true)}
-                                                    >
-                                                        <Ellipsis aria-hidden="true" className="size-4" />
-                                                    </button>
-                                                </div>
-                                            </td>
-                                        </tr>
-                                    );
-                                })}
-                                {!entries.length && (
+                                                    </div>
+                                                </td>
+                                            </tr>
+                                        );
+                                    })}
+                                {!loading && !showLoading && !entries.length && (
                                     <tr>
-                                        <td colSpan={5} className="px-4 py-12 text-center text-muted-foreground">
+                                        <td
+                                            colSpan={5}
+                                            className="content-arrive px-4 py-12 text-center text-muted-foreground"
+                                        >
                                             {trash ? (
                                                 <Trash2 className="mx-auto mb-3 size-8" aria-hidden="true" />
                                             ) : (
@@ -1378,7 +1481,7 @@ function FileManager({
                             </div>
                         )}
                     </div>
-                )}
+                }
                 {trash && <DeletionRequests locale={locale} revision={revision} />}
                 <details className="text-xs text-muted-foreground">
                     <summary className="cursor-pointer py-2">
@@ -1403,7 +1506,7 @@ function FileManager({
                     ref={menuRef}
                     role="group"
                     aria-label={t('Entry actions', 'عملیات آیتم')}
-                    className="fixed z-30 w-52 max-w-[calc(100vw-16px)] max-h-[min(80dvh,250px)] overflow-auto rounded-md border bg-popover text-popover-foreground p-1 shadow-md"
+                    className="menu-arrive fixed z-30 w-52 max-w-[calc(100vw-16px)] max-h-[min(80dvh,250px)] overflow-auto rounded-md border bg-popover text-popover-foreground p-1 shadow-md"
                     style={{ left: menu.x, top: menu.y }}
                 >
                     <p className="px-3 py-1 text-xs text-muted-foreground">

@@ -1828,7 +1828,7 @@ Display independently:
 - Retry countdown.
 - Active part count.
 - Configured concurrency.
-- Effective concurrency.
+- Effective concurrency from actual admitted worker batches, distinct from configured width, active claims and adaptive target; actual Global/Account/Connection/DC grants, reduction reasons, music pressure/cap and measured acknowledged-byte goodput, with explicit stale/unavailable states. Download cache reports real configured/effective read batch width, committed-byte goodput and fence/freshness; mark upload-specific controls not applicable. Controlled monitoring and music feedback benchmarks must report observed throughput and sample limitations; successful live round-trip is a separate gate.
 - Transfer state.
 - Verification state.
 
@@ -3303,3 +3303,5 @@ Browser-native technologies should provide efficient offline storage and end-to-
 The resulting application must preserve everything valuable in the original RoxiFile while becoming simpler, safer, more efficient, more maintainable, and more extensible.
 
 Build the application using the full power of Laravel Rust and Rust itself, not by recreating Laravel PHP in another language.
+
+Local usability priority: complete browser-owned Telegram authentication (bounded isolated auth worker, owner-bound challenge, TTL/rate limits, private secret input, assigned proxy, OTP/2FA and safe cancellation, no secrets in logs) after the owner-scoped pending connection and terminal-auth increment. Continue ROXI-19A.01 beyond initial user list/edit/verification with explicit scoped administrative policies and durable audit before enabling broader role, suspension or deletion operations.

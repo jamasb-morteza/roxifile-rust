@@ -1,5 +1,6 @@
 // Real built React/Inertia assets against a synthetic loopback TUS contract.
 import assert from 'node:assert/strict';
+import { chooseLocale, inspectPersianFont } from './ux-audit-browser.mjs';
 import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
@@ -165,6 +166,25 @@ const server = createServer(async (req, res) => {
                                   expired: false,
                                   configured_concurrency: 4,
                                   active_part_claims: 2,
+                                  concurrency: {
+                                      requested: 2,
+                                      worker_cap: 8,
+                                      effective: 2,
+                                      adaptive_target: 2,
+                                      reasons: ['music_playback'],
+                                      music_pressure: 'active',
+                                      music_cap: 2,
+                                      measured_batch: {
+                                          acknowledged_bytes: 1048576,
+                                          elapsed_ms: 1000,
+                                          bytes_per_second: 1048576,
+                                      },
+                                      global: { configured: 16, granted: 2 },
+                                      account: { configured: 8, granted: 2 },
+                                      connection: { configured: 8, granted: 2 },
+                                      dc: { configured: 8, granted: 2 },
+                                  },
+                                  concurrency_age_seconds: 1,
                                   retry_seconds: null,
                                   retry_remaining_ms: null,
                                   flood_remaining_ms: null,
@@ -370,6 +390,15 @@ const server = createServer(async (req, res) => {
                         object_id: '9007199254740995',
                         file_id: '7',
                         name: 'cached.bin',
+                        concurrency: {
+                            configured: 4,
+                            effective: 1,
+                            phase: 'drained',
+                            committed_bytes: 10,
+                            elapsed_ms: 100,
+                            bytes_per_second: 100,
+                        },
+                        concurrency_age_seconds: 1,
                         total_bytes: '10',
                         confirmed_bytes: '10',
                         state: 'ready',
@@ -537,6 +566,24 @@ async function evaluate(expression) {
     if (r.exceptionDetails) throw Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
     return r.result.value;
 }
+async function notificationPreference(enabled) {
+    await evaluate(`document.querySelector('button[aria-label="Transfer settings"]').click()`);
+    await wait(`!!document.querySelector('[role="menuitem"]')`);
+    const action = enabled ? 'Enable browser notifications' : 'Disable browser notifications';
+    const selector =
+        `Array.from(document.querySelectorAll('[role="menuitem"]')).find(item=>item.textContent.trim()===` +
+        JSON.stringify(action) +
+        ')';
+    if (await evaluate('!!(' + selector + ')')) await evaluate(selector + '.click()');
+    else
+        await cdp('Input.dispatchKeyEvent', {
+            type: 'keyDown',
+            key: 'Escape',
+            code: 'Escape',
+            windowsVirtualKeyCode: 27,
+        });
+    await wait(`!document.querySelector('[role="menuitem"]')`);
+}
 async function wait(expression, attempts = 100) {
     for (let i = 0; i < attempts; i++) {
         if (await evaluate(expression)) return;
@@ -598,6 +645,9 @@ try {
     const aside = 'document.querySelector(' + JSON.stringify('aside[aria-label="Transfer manager"]') + ')';
     await wait(aside + '!==null');
     await evaluate(aside + '.querySelector("button").click()');
+    await evaluate(
+        `Array.from(document.querySelectorAll('button')).find(b => b.getAttribute('aria-label') === 'New upload').click()`,
+    );
     await wait(aside + '.querySelector(' + JSON.stringify('select option[value="42"]') + ')!==null');
     await evaluate(
         '(()=>{const s=' +
@@ -675,24 +725,14 @@ try {
             '.querySelectorAll("article")).find(a=>a.innerText.includes("fixture.bin")).querySelector("details").open=true',
     );
     await wait(aside + '.innerText.includes("Active part claims: 2")');
+    await wait(aside + '.innerText.includes("Effective concurrency")');
+    assert.ok(await evaluate(aside + '.innerText.includes("Adaptive concurrency")'));
+    assert.ok(await evaluate(aside + '.innerText.includes("Measured batch speed")'));
+    assert.ok(await evaluate(aside + '.innerText.includes("Music playback")'));
+    assert.ok(await evaluate(aside + '.innerText.includes("Scope limits (granted / configured)")'));
+    assert.ok(await evaluate(aside + '.innerText.includes("2 / 16")'));
     assert.equal(await evaluate('window.__permissionRequests'), 0, 'notification permission waits for user consent');
-    assert.ok(
-        await evaluate(
-            'Array.from(' +
-                aside +
-                '.querySelectorAll("button")).some(b=>b.textContent.includes("Enable browser notifications"))',
-        ),
-        await evaluate(
-            aside +
-                '.innerText + "\\nNotification: " + ("Notification" in window) + ", owner: " + (window.__permissionRequests ?? "missing")',
-        ),
-    );
-    await evaluate(
-        'Array.from(' +
-            aside +
-            '.querySelectorAll("button")).find(b=>b.textContent.includes("Enable browser notifications")).click()',
-    );
-    await wait(aside + '.innerText.includes("Browser notifications enabled")');
+    await notificationPreference(true);
     assert.equal(await evaluate('window.__permissionRequests'), 1);
     await wait(aside + '.innerText.includes("Ingress ETA:") && ' + aside + '.innerText.includes("Forwarding ETA:")');
     const etaText = await evaluate(aside + '.innerText');
@@ -793,7 +833,7 @@ try {
     assert.ok(transferDetails.includes(upload.meta['roxifile-fingerprint']));
     assert.ok(transferDetails.includes('77'));
     await evaluate(
-        'Array.from(document.querySelectorAll("summary")).find(s=>s.textContent.includes("Completed transfer history")).click()',
+        'Array.from(document.querySelectorAll("button")).find(button=>button.getAttribute("aria-label")==="History").click()',
     );
     await wait(aside + '.innerText.includes("archive-older.bin")');
     await evaluate(
@@ -970,30 +1010,14 @@ try {
     assert.deepEqual(patches, [0, 1048576]);
     // The restarted profile may not have flushed the prior consent preference.
     // Grant consent explicitly before testing background notification delivery.
-    if (
-        await evaluate(
-            'Array.from(' +
-                aside +
-                '.querySelectorAll("button")).some(b=>b.textContent.includes("Enable browser notifications"))',
-        )
-    ) {
-        await evaluate(
-            'Array.from(' +
-                aside +
-                '.querySelectorAll("button")).find(b=>b.textContent.includes("Enable browser notifications")).click()',
-        );
-    }
-    await wait(
-        'Array.from(' +
-            aside +
-            '.querySelectorAll("button")).some(b=>b.textContent.includes("Disable browser notifications"))',
-    );
+    await notificationPreference(true);
     await evaluate('window.__docHidden=true');
     verified = true;
     await evaluate('window.dispatchEvent(new Event("roxifile:transfer-refresh"))');
     await wait(
         aside + '.innerText.includes("fixture.bin\\n100%") && ' + aside + '.innerText.includes("Verified complete")',
     );
+    await evaluate(aside + '.querySelector("[data-transfer-notices]").open=true');
     await wait(aside + '.innerText.includes("fixture.bin: Verified complete")');
     await wait('window.__notifications.length===1');
     assert.equal(await evaluate('window.__notifications[0].title'), 'Transfer complete');
@@ -1018,11 +1042,7 @@ try {
     await evaluate('window.dispatchEvent(new Event("roxifile:transfer-refresh"))');
     await sleep(250);
     assert.equal(await evaluate('window.__notifications.length'), 3, 'retry transition is deduplicated');
-    await evaluate(
-        'Array.from(' +
-            aside +
-            '.querySelectorAll("button")).find(b=>b.textContent.includes("Disable browser notifications")).click()',
-    );
+    await notificationPreference(false);
     await evaluate('window.__docHidden=false');
     disabledNotificationProbeState = 'failed';
     await evaluate('window.dispatchEvent(new Event("roxifile:transfer-refresh"))');
@@ -1035,6 +1055,9 @@ try {
     assert.ok(await evaluate(aside + '.innerText.includes("Cache verified; ready to download")'));
     const downloadRow =
         'Array.from(' + aside + '.querySelectorAll("article")).find(a=>a.innerText.includes("cached.bin"))';
+    await evaluate(downloadRow + '.querySelector("details").open=true');
+    await wait(downloadRow + '.innerText.includes("Remaining chunks")');
+    assert.ok(await evaluate(downloadRow + '.innerText.includes("Not applicable — read-only")'));
     assert.equal(await evaluate(downloadRow + '.querySelector("[data-dual-track]").children.length'), 1);
     assert.equal(await evaluate(downloadRow + '.querySelector("progress").value'), 100);
     assert.equal(await evaluate(downloadRow + '.querySelectorAll("progress").length'), 1);
@@ -1144,10 +1167,9 @@ try {
     );
     await evaluate(viewButton('All') + '.click()');
     await cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
-    await evaluate(
-        'Array.from(document.querySelectorAll("header button")).find(b=>b.textContent.trim()==="فارسی").click()',
-    );
+    await chooseLocale({ evaluate, wait }, 'fa');
     await wait('document.querySelector("aside[dir=rtl]")!==null');
+    await inspectPersianFont({ cdp, evaluate }, '[data-transfer-slot] aside');
     assert.ok(await evaluate('document.querySelector("aside[dir=rtl]").getBoundingClientRect().width <= innerWidth'));
     const mobileTransfer = join(tmpdir(), 'roxifile-transfer-ux07-rtl-mobile-' + process.pid + '.png');
     await writeFile(

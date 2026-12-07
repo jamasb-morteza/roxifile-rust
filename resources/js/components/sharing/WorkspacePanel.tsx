@@ -66,11 +66,11 @@ export default function WorkspacePanel({
         }
     }
     return (
-        <main data-workspace-panel className="mx-auto max-w-screen-lg space-y-4 p-3 sm:p-6">
+        <main data-workspace-panel className="workspace-frame workspace-page">
             {!workspace ? (
                 <>
                     <header>
-                        <h1 className="text-xl font-semibold">{t('Shared workspaces', 'فضاهای کاری مشترک')}</h1>
+                        <h1 className="page-title">{t('Shared workspaces', 'فضاهای کاری مشترک')}</h1>
                         <p className="text-sm text-muted-foreground">
                             {t('Access files and collaborate with your team.', 'دسترسی به فایل‌ها و همکاری با تیم.')}
                         </p>
@@ -105,9 +105,9 @@ export default function WorkspacePanel({
                 </>
             ) : (
                 <>
-                    <header className="flex flex-wrap items-center justify-between gap-2">
+                    <header className="workspace-heading">
                         <div className="min-w-0">
-                            <h1 className="text-xl font-semibold wrap-anywhere">{workspace.name}</h1>
+                            <h1 className="page-title wrap-anywhere">{workspace.name}</h1>
                             <p className="text-sm text-muted-foreground wrap-anywhere">{workspace.description}</p>
                         </div>
                         <Badge variant="outline">

@@ -129,10 +129,10 @@ export default function GalleryLibrary({
                   : t('Photos', 'تصاویر');
     const matchingAlbums = albums.filter((a) => a.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
     return (
-        <main className="mx-auto max-w-screen-xl space-y-4 p-3 sm:p-6" data-gallery-library>
-            <header className="flex flex-wrap items-center justify-between gap-3">
+        <main className="workspace-frame workspace-page" data-gallery-library>
+            <header className="workspace-heading">
                 <div className="min-w-0">
-                    <h1 className="text-xl font-semibold tracking-tight wrap-anywhere">{heading}</h1>
+                    <h1 className="page-title wrap-anywhere">{heading}</h1>
                     {status === 'ready' && (
                         <p className="text-sm text-muted-foreground">
                             {view === 'albums'

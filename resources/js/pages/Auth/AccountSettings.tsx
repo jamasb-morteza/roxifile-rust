@@ -2,12 +2,10 @@ import { StorageUsage, AdvancedSettings } from '@/components/account/StorageSett
 import { SlidersHorizontal, Database } from 'lucide-react';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
-import { Card, CardContent, CardDescription, CardHeader } from '@/components/ui/card';
 import { AccountField, AccountStatus, useAccountText } from '@/components/account/AccountFields';
 import { Head, Form, Link, usePage } from '@inertiajs/react';
-import { KeyRound, Laptop, LockKeyhole, ShieldCheck, UserRound, HardDrive, LogOut } from 'lucide-react';
+import { KeyRound, Laptop, LockKeyhole, ShieldCheck, UserRound, HardDrive } from 'lucide-react';
 import { useState } from 'react';
-import { clearOfflineOwner } from '../../lib/offline-pins';
 import { useLocale } from '../../lib/ui-preferences';
 import { useNavigationGuard } from '../../layouts/navigation-guard';
 
@@ -32,6 +30,7 @@ interface Props {
     session_inventory_supported: boolean;
     sessions: WebSession[];
     telegram_connections: TelegramConnection[];
+    owner_id?: string;
 }
 type Section = 'profile' | 'password' | 'confirmation' | 'sessions' | 'connections' | 'storage' | 'advanced';
 
@@ -42,11 +41,17 @@ export default function AccountSettings({
     session_inventory_supported,
     sessions,
     telegram_connections,
+    owner_id,
 }: Props) {
-    const { status } = usePage().props;
+    const {
+        props: { status },
+        url,
+    } = usePage();
     const t = useAccountText();
     const locale = useLocale();
-    const [section, setSection] = useState<Section>('profile');
+    const [section, setSection] = useState<Section>(() =>
+        new URLSearchParams(url.split('?')[1]).get('section') === 'connections' ? 'connections' : 'profile',
+    );
     const [pending, setPending] = useState(false);
     useNavigationGuard(pending);
     const lifecycle = { onStart: () => setPending(true), onFinish: () => setPending(false) };
@@ -89,7 +94,7 @@ export default function AccountSettings({
         },
         {
             id: 'connections',
-            title: t('Storage connections', 'اتصال‌های ذخیره‌سازی'),
+            title: t('Telegram connections', 'اتصال‌های تلگرام'),
             icon: HardDrive,
             description: t(
                 'Review your linked Telegram storage accounts.',
@@ -119,37 +124,22 @@ export default function AccountSettings({
     }
 
     return (
-        <main
-            lang={locale}
-            dir={locale === 'fa' ? 'rtl' : 'ltr'}
-            className="min-h-full bg-background p-4 text-foreground sm:p-6"
-        >
+        <main lang={locale} dir={locale === 'fa' ? 'rtl' : 'ltr'} className="min-h-full">
             <Head title={t('Account settings', 'تنظیمات حساب')} />
-            <div className="mx-auto max-w-5xl space-y-6">
-                <header className="flex flex-wrap items-start justify-between gap-3">
-                    <div className="space-y-1">
-                        <h1 className="text-xl font-semibold">{t('Account settings', 'تنظیمات حساب')}</h1>
-                        <p className="text-sm text-muted-foreground">
+            <div className="workspace-frame workspace-page">
+                <header className="workspace-heading">
+                    <div className="min-w-0 space-y-0.5">
+                        <h1 className="page-title">{t('Account settings', 'تنظیمات حساب')}</h1>
+                        <p className="text-xs text-muted-foreground">
                             {t('Account security and personal preferences', 'امنیت حساب و تنظیمات شخصی')}
                         </p>
                     </div>
-                    <Link
-                        href="/logout"
-                        method="post"
-                        as="button"
-                        disabled={pending}
-                        onClick={clearOfflineOwner}
-                        className={buttonVariants({ variant: 'outline', size: 'sm' })}
-                    >
-                        <LogOut aria-hidden="true" />
-                        {t('Sign out', 'خروج')}
-                    </Link>
                 </header>
                 <AccountStatus status={status} />
-                <div className="grid min-w-0 gap-4 md:grid-cols-[12rem_minmax(0,1fr)]">
+                <div className="grid min-w-0 gap-3 md:grid-cols-[11.5rem_minmax(0,1fr)]">
                     <nav
                         aria-label={t('Account sections', 'بخش‌های حساب')}
-                        className="flex flex-wrap gap-1 self-start md:flex-col"
+                        className="flex flex-wrap gap-0.5 self-start md:flex-col"
                     >
                         {sections.map(({ id, title, icon: Icon }) => (
                             <Button
@@ -160,19 +150,19 @@ export default function AccountSettings({
                                 aria-pressed={id === section}
                                 disabled={pending}
                                 onClick={() => setSection(id)}
-                                className="justify-start whitespace-normal text-start"
+                                className="h-8 justify-start gap-2 whitespace-normal px-2.5 text-start text-[13px]"
                             >
-                                <Icon aria-hidden="true" />
+                                <Icon className="size-3.5 shrink-0 opacity-80" aria-hidden="true" />
                                 {title}
                             </Button>
                         ))}
                     </nav>
-                    <Card className="min-w-0 gap-5 shadow-none">
-                        <CardHeader>
-                            <h2 className="font-semibold">{selected.title}</h2>
-                            <CardDescription>{selected.description}</CardDescription>
-                        </CardHeader>
-                        <CardContent className="min-w-0 space-y-5">
+                    <section className="min-w-0 space-y-3 border-t border-border/75 pt-3 md:border-t-0 md:border-s md:pt-0 md:ps-4">
+                        <header className="space-y-0.5 border-b border-border/60 pb-2.5">
+                            <h2 className="text-sm font-semibold">{selected.title}</h2>
+                            <p className="text-xs text-muted-foreground">{selected.description}</p>
+                        </header>
+                        <div key={section} className="page-enter min-w-0 space-y-4">
                             {section === 'profile' && (
                                 <>
                                     <div className="space-y-2">
@@ -383,10 +373,28 @@ export default function AccountSettings({
                                 <>
                                     <p className="text-sm text-muted-foreground">
                                         {t(
-                                            'Connection setup is managed from the command line in this release.',
-                                            'در این نسخه راه‌اندازی اتصال‌ها از طریق خط فرمان انجام می‌شود.',
+                                            'Add a personal connection here. After the server operator authorizes it, choose it in Files → Upload → Storage connection.',
+                                            'اتصال شخصی را اینجا اضافه کنید. پس از تأیید آن توسط مدیر سرور، از فایل‌ها ← بارگذاری ← اتصال ذخیره‌سازی آن را انتخاب کنید.',
                                         )}
                                     </p>
+                                    {verified &&
+                                        !telegram_connections.some(
+                                            (connection) =>
+                                                connection.kind === 'personal' && connection.state === 'pending',
+                                        ) && (
+                                            <Form action="/account/connections" method="post" {...lifecycle}>
+                                                {({ processing }) => (
+                                                    <Button type="submit" disabled={processing || pending}>
+                                                        {t('Add personal connection', 'افزودن اتصال شخصی')}
+                                                    </Button>
+                                                )}
+                                            </Form>
+                                        )}
+                                    {!verified && (
+                                        <p className="text-sm">
+                                            {t('Verify your email first.', 'ابتدا ایمیل خود را تأیید کنید.')}
+                                        </p>
+                                    )}
                                     {telegram_connections.length === 0 ? (
                                         <p className="text-sm text-muted-foreground">
                                             {t('No connections are linked.', 'اتصالی ثبت نشده است.')}
@@ -411,6 +419,35 @@ export default function AccountSettings({
                                                             </Badge>
                                                         )}
                                                     </div>
+                                                    {connection.state === 'pending' && owner_id && (
+                                                        <div className="space-y-2 rounded-md border p-3">
+                                                            <p className="text-muted-foreground">
+                                                                {t(
+                                                                    'Run this command on the RoxiFile server using the configured Telegram credentials and assigned proxy. Enter your phone, code and optional two-step password privately.',
+                                                                    'این دستور را روی سرور RoxiFile اجرا کنید. اعتبارنامه برنامه و پروکسی تخصیص‌یافته استفاده می‌شود. شماره، کد و رمز دومرحله‌ای را محرمانه وارد کنید.',
+                                                                )}
+                                                            </p>
+                                                            <pre
+                                                                dir="ltr"
+                                                                className="overflow-x-auto whitespace-pre-wrap break-all rounded bg-muted p-2 text-xs"
+                                                            >
+                                                                {`./target/debug/roxifile-rust telegram:connect ${owner_id} ${connection.id}`}
+                                                            </pre>
+                                                            <Link
+                                                                href="/account"
+                                                                preserveState
+                                                                className={buttonVariants({
+                                                                    variant: 'outline',
+                                                                    size: 'sm',
+                                                                })}
+                                                            >
+                                                                {t(
+                                                                    'Refresh connection status',
+                                                                    'به‌روزرسانی وضعیت اتصال',
+                                                                )}
+                                                            </Link>
+                                                        </div>
+                                                    )}
                                                     <details className="text-muted-foreground">
                                                         <summary className="cursor-pointer">
                                                             {t('Connection details', 'جزئیات اتصال')}
@@ -434,8 +471,8 @@ export default function AccountSettings({
                                     )}
                                 </>
                             )}
-                        </CardContent>
-                    </Card>
+                        </div>
+                    </section>
                 </div>
             </div>
         </main>

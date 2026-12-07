@@ -43,6 +43,52 @@ pub fn routes(route: &mut Router) {
             crate::domains::discovery::http::handlers::search::destroy,
         )
         .middleware(LimitBody::bytes(0));
+    route.get("/tags", crate::domains::discovery::http::handlers::tags::index);
+    route
+        .post("/tags", crate::domains::discovery::http::handlers::tags::store)
+        .middleware(LimitBody::bytes(4096));
+    route
+        .post(
+            "/tags/bulk-assign",
+            crate::domains::discovery::http::handlers::tags::bulk_assign,
+        )
+        .middleware(LimitBody::bytes(16384));
+    route
+        .post(
+            "/tags/bulk-unassign",
+            crate::domains::discovery::http::handlers::tags::bulk_unassign,
+        )
+        .middleware(LimitBody::bytes(16384));
+    route
+        .post(
+            "/tags/cleanup-duplicates",
+            crate::domains::discovery::http::handlers::tags::cleanup_duplicates,
+        )
+        .middleware(LimitBody::bytes(0));
+    route
+        .patch("/tags/{id}", crate::domains::discovery::http::handlers::tags::update)
+        .middleware(LimitBody::bytes(4096));
+    route
+        .delete("/tags/{id}", crate::domains::discovery::http::handlers::tags::destroy)
+        .middleware(LimitBody::bytes(0));
+    route
+        .post(
+            "/tags/{id}/aliases",
+            crate::domains::discovery::http::handlers::tags::store_alias,
+        )
+        .middleware(LimitBody::bytes(1024));
+    route
+        .delete(
+            "/tags/{id}/aliases",
+            crate::domains::discovery::http::handlers::tags::destroy_alias,
+        )
+        .middleware(LimitBody::bytes(1024));
+    route
+        .post(
+            "/tags/{id}/merge",
+            crate::domains::discovery::http::handlers::tags::merge,
+        )
+        .middleware(LimitBody::bytes(1024));
     route.get("/files/verified", files::verified);
     route.get("/files/quota", files::quota);
     route.get("/files/offline-owner", files::offline_owner);

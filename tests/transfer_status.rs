@@ -47,6 +47,7 @@ async fn status_is_owner_scoped_and_uses_committed_decimal_strings(app: Applicat
         .assert_json_path("uploads.0.confirmed_bytes", "0")
         .assert_json_path("uploads.0.verified", false)
         .assert_json_path("uploads.0.active_part_claims", 0)
+        .assert_json_path("uploads.0.concurrency", serde_json::Value::Null)
         .assert_json_count_at("downloads", 0);
 
     let row = db::query!("SELECT id,generation FROM upload_transfers WHERE tus_id={public_id}::uuid")

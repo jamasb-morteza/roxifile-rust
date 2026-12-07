@@ -157,8 +157,11 @@ impl Spool {
                 let mut refresh=ReferenceRefresh::new(b,&remote,random);
                 if self.cache_removal_requested(user,object).await? {return Ok(CacheTick::Idle);}
                 crate::domains::telegram::rpc::ensure_ready(user,b.session_id).await?;
-                let offsets=(0..width).map(|i|offset+i64::from(i)*CHUNK as i64).take_while(|start|*start<total);
-                let replies=futures_util::future::join_all(offsets.map(|start|{
+                let offsets: Vec<_>=(0..width).map(|i|offset+i64::from(i)*CHUNK as i64).take_while(|start|*start<total).collect();
+                let mut observation=super::download_monitoring::DownloadObservation::dispatched(width,offsets.len() as u32);
+                super::download_monitoring::record(user,object,fence,&observation).await;
+                let batch_started=std::time::Instant::now();
+                let replies=futures_util::future::join_all(offsets.into_iter().map(|start|{
                     let location=&remote.location;
                     async move{
                         let bytes=crate::domains::telegram::rpc::record_error(b,async {
@@ -222,6 +225,8 @@ impl Spool {
                         return Err(DurableError::NotOwned.into());
                     }
                 }
+                observation.drained((next-offset) as u64,batch_started.elapsed());
+                super::download_monitoring::record(user,object,fence,&observation).await;
             }
             if self.cache_removal_requested(user,object).await? {return Ok(CacheTick::Idle);}
             if next!=total{return Ok(CacheTick::Progress);}

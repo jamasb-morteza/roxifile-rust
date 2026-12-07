@@ -1,3 +1,4 @@
+import { chooseTheme } from './ux-audit-browser.mjs';
 import assert from 'node:assert/strict';
 export async function runSharingChecks({ evaluate, wait, click, cdp, screenshot, base, sleep, fit }) {
     const panel = 'document.querySelector("[data-sharing-panel]")',
@@ -158,9 +159,7 @@ export async function runSharingChecks({ evaluate, wait, click, cdp, screenshot,
     await cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
     await click('فارسی');
     await wait('document.documentElement.dir==="rtl" && innerWidth===390');
-    await evaluate(
-        '(()=>{const e=document.querySelector("header select[aria-label=ظاهر]");e.value="dark";e.dispatchEvent(new Event("change",{bubbles:true}));})()',
-    );
+    await chooseTheme({ evaluate, wait }, 'dark');
     await wait('document.documentElement.classList.contains("dark")');
     await sleep(250);
     assert.equal(await evaluate(fit), true);

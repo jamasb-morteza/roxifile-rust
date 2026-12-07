@@ -108,6 +108,58 @@ pub async fn authenticate_session(
     Ok(())
 }
 
+/// Authorize a personal storage connection using its assigned proxy and configured application credentials.
+#[command("telegram:connect")]
+pub async fn connect(
+    user_id: i64,
+    session_id: i64,
+    login: laravel::config::Section<crate::config::TelegramLogin>,
+    console: &mut Console,
+) -> laravel::Result<()> {
+    require_terminal()?;
+    let info = registry::info(user_id, session_id).await?;
+    if info.kind != ConnectionKind::Personal
+        || info.owned
+        || info.state == registry::SessionState::Invalidated
+        || login.api_id <= 0
+        || login.api_hash.len() != 32
+        || !login.api_hash.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Err(laravel::abort_with(
+            400,
+            "Session or configured Telegram application credentials are invalid.",
+        ));
+    }
+    let route = crate::domains::networking::proxy_registry::assigned(user_id, session_id).await?;
+    if !console
+        .confirm("Authorize this personal Telegram connection using its assigned proxy?")
+        .default(false)
+        .await?
+    {
+        return Ok(());
+    }
+    let mut runtime = Runtime::start(user_id, session_id, login.api_id, Some(route.route.into_url()), false).await?;
+    let result = async {
+        match runtime.restore_interactive().await? {
+            AuthOutcome::Authorized(account) => Ok(account),
+            AuthOutcome::NotAuthorized => {
+                let phone = console
+                    .password("Phone number in international format")
+                    .required(true)
+                    .await?;
+                let outcome = runtime.request_code(&phone, &login.api_hash).await?;
+                finish_challenge(&mut runtime, outcome, console).await
+            }
+            _ => Err(SessionError::Identity.into()),
+        }
+    }
+    .await;
+    runtime.shutdown().await?;
+    let _account = result?;
+    console.success("Telegram connection authorized and saved.");
+    Ok(())
+}
+
 /// Log out this exact Telegram session after explicit local confirmation.
 #[command("telegram:session-logout")]
 pub async fn logout_session(
@@ -803,7 +855,7 @@ pub async fn roxi_auth(
     Ok(())
 }
 
-/// Bounded local same-session ABBA comparison. All messages and source spools are retained.
+/// Bounded local QA comparison; optional fresh-fixture cache rehydration retains Telegram content.
 #[command("telegram:roxi-bench")]
 pub async fn roxi_bench(
     user_id: i64,
@@ -812,6 +864,9 @@ pub async fn roxi_bench(
     /// Run one concurrent ingress/RPC fixture instead of the four staged trials.
     #[arg(long)]
     overlap: bool,
+    /// Run one staged 2 MiB fixture, then rehydrate and verify its cache from Telegram.
+    #[arg(long)]
+    verify_cache: bool,
     login: laravel::config::Section<crate::config::TelegramLogin>,
     spool_config: laravel::config::Section<crate::config::SpoolStorage>,
     tus_config: laravel::config::Section<crate::config::TusProtocol>,
@@ -822,6 +877,8 @@ pub async fn roxi_bench(
     let info = registry::info(user_id, session_id).await?;
     tus_config.validate()?;
     if !confirm
+        || (verify_cache && overlap)
+        || (verify_cache && !tus_config.concurrency_monitoring)
         || qa != Some(true)
         || info.state != registry::SessionState::Authorized
         || info.kind != ConnectionKind::Personal
@@ -849,7 +906,7 @@ pub async fn roxi_bench(
             data.extend_from_slice(&Sha256::digest(counter.to_be_bytes()));
         }
         let expected = Sha256::digest(&data);
-        let widths: &[u32] = if overlap { &[4] } else { &[1, 4, 4, 1] };
+        let widths: &[u32] = if overlap || verify_cache { &[4] } else { &[1, 4, 4, 1] };
         for (index, width) in widths.iter().copied().enumerate() {
             console.info(format!(
                 "Benchmark trial {} width {}: 2 MiB, home DC {}",
@@ -867,6 +924,7 @@ pub async fn roxi_bench(
                 width,
                 index + 1,
                 overlap,
+                verify_cache,
                 console,
             )
             .await?;
@@ -889,6 +947,7 @@ async fn bench_trial(
     width: u32,
     trial: usize,
     overlap: bool,
+    verify_cache: bool,
     console: &mut Console,
 ) -> laravel::Result<()> {
     use crate::domains::transfers::durable::pipeline::TickOutcome;
@@ -960,6 +1019,10 @@ async fn bench_trial(
         return Err(SessionError::Identity.into());
     }
     console.line(format!("BENCH_RESULT {}",serde_json::json!({"mode":if overlap {"overlap"} else {"staged"},"trial":trial,"width":width,"transfer_id":key,"message_id":locator.message_id,"bytes":data.len(),"dc":binding.dc_id,"ingress_seconds":ingress_seconds,"upload_seconds":upload_seconds,"upload_mib_s":data.len() as f64/1048576.0/upload_seconds,"publish_verify_seconds":publish_verify_seconds,"total_seconds":started.elapsed().as_secs_f64(),"sha256_verified":true})));
+    if verify_cache {
+        let result = qa::verify_benchmark_cache(runtime, spool, binding, expected, data.len()).await?;
+        console.line(format!("LIVE_CONCURRENCY_RESULT {result}"));
+    }
     Ok(())
 }
 

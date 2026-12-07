@@ -1,6 +1,20 @@
 import { Link, router, usePage } from '@inertiajs/react';
-import { Clock, Folder, Menu, Search, Settings, Star, Trash2, X, type LucideIcon } from 'lucide-react';
-import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
+import {
+    ChevronUp,
+    Clock,
+    Folder,
+    LogOut,
+    Menu,
+    Search,
+    Settings,
+    ShieldCheck,
+    Star,
+    Trash2,
+    UserRound,
+    X,
+    type LucideIcon,
+} from 'lucide-react';
+import { useCallback, useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import {
     Breadcrumb,
     BreadcrumbList,
@@ -15,6 +29,15 @@ import { NavigationGuard } from './navigation-guard';
 import { workspaces, type Workspace } from './workspaces';
 import { useLocale } from '../lib/ui-preferences';
 import AppearanceControls from '../components/account/AppearanceControls';
+import BrandMark from '../components/account/BrandMark';
+
+import {
+    DropdownMenu,
+    DropdownMenuContent,
+    DropdownMenuItem,
+    DropdownMenuTrigger,
+} from '../components/ui/dropdown-menu';
+import { clearOfflineOwner } from '../lib/offline-pins';
 
 export type ShellLink = { href: string; label: string; icon: LucideIcon; active: boolean };
 
@@ -29,11 +52,23 @@ export default function AppShell({
     registry?: readonly Workspace[];
     workspaceNavigation?: (workspace: Workspace, pageUrl: string, locale: 'en' | 'fa') => ShellLink[] | undefined;
 }) {
-    const page = usePage<{ directory?: string | null; trash?: boolean; collection?: string | null }>();
+    const page = usePage<{
+        directory?: string | null;
+        trash?: boolean;
+        collection?: string | null;
+        administrator?: boolean;
+        profileName?: string | null;
+    }>();
     const locale = useLocale();
     const nav = useRef<HTMLDialogElement>(null);
+    const [drawerContainer, setDrawerContainer] = useState<HTMLDialogElement | null>(null);
+    const setDrawer = useCallback((element: HTMLDialogElement | null) => {
+        nav.current = element;
+        setDrawerContainer(element);
+    }, []);
     const trigger = useRef<HTMLButtonElement>(null);
     const [mobileOpen, setMobileOpen] = useState(false);
+    const [signingOut, setSigningOut] = useState(false);
     const [navigationBlocked, setNavigationBlocked] = useState(false);
     const workspace = registry.find((item) => item.owns(page.component)) ?? registry[0];
     const WorkspaceIcon = workspace.icon;
@@ -66,13 +101,15 @@ export default function AppShell({
             icon: Trash2,
             active: inFiles && page.props.trash === true,
         },
-        {
-            href: '/account',
-            label: t('Account', 'حساب کاربری'),
-            icon: Settings,
-            active: page.component === 'Auth/AccountSettings',
-        },
     ];
+    if (page.props.administrator) {
+        fileLinks.push({
+            href: '/admin/users',
+            label: t('Administration', 'مدیریت سیستم'),
+            icon: ShieldCheck,
+            active: page.component === 'Admin/Users',
+        });
+    }
     const links = workspaceNavigation?.(workspace, page.url, locale) ?? fileLinks;
     useEffect(() => {
         const desktop = window.matchMedia('(min-width: 64rem)');
@@ -106,8 +143,10 @@ export default function AppShell({
         return (
             <nav aria-label={t('Workspace navigation', 'ناوبری فضای کاری')}>
                 <SidebarGroup className="p-0">
-                    <SidebarGroupLabel>{t('Workspace', 'فضای کاری')}</SidebarGroupLabel>
-                    <SidebarMenu>
+                    <SidebarGroupLabel className="h-7 px-2.5 text-[11px] font-medium tracking-wide text-muted-foreground/80">
+                        {t('Workspace', 'فضای کاری')}
+                    </SidebarGroupLabel>
+                    <SidebarMenu className="gap-0.5">
                         {links.map(({ href, label, icon: Icon, active }) => (
                             <SidebarMenuItem key={href}>
                                 <Link
@@ -118,10 +157,10 @@ export default function AppShell({
                                         guardNavigation(event);
                                         if (!event.defaultPrevented && mobile) nav.current?.close();
                                     }}
-                                    className="flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium hover:bg-sidebar-accent focus-visible:outline-2 focus-visible:outline-ring aria-[current=page]:bg-sidebar-accent aria-[current=page]:text-sidebar-accent-foreground aria-disabled:opacity-50"
+                                    className="flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-[13px] font-medium text-sidebar-foreground/80 transition-colors hover:bg-sidebar-accent/70 hover:text-sidebar-foreground focus-visible:outline-2 focus-visible:outline-ring aria-[current=page]:bg-background aria-[current=page]:text-foreground aria-[current=page]:shadow-2xs aria-[current=page]:ring-1 aria-[current=page]:ring-border/80 dark:aria-[current=page]:bg-sidebar-accent aria-disabled:opacity-50"
                                 >
-                                    <Icon className="size-4 shrink-0" aria-hidden="true" />
-                                    {label}
+                                    <Icon className="size-4 shrink-0 opacity-80" aria-hidden="true" />
+                                    <span className="min-w-0 truncate">{label}</span>
                                 </Link>
                             </SidebarMenuItem>
                         ))}
@@ -131,12 +170,72 @@ export default function AppShell({
         );
     }
 
+    const profileInitial = page.props.profileName?.trim().charAt(0).toUpperCase();
+
+    function profileMenu(mobile = false) {
+        return (
+            <div className="shrink-0 border-t border-sidebar-border/75 pt-2">
+                <DropdownMenu>
+                    <DropdownMenuTrigger
+                        render={<Button type="button" size="sm" variant="ghost" />}
+                        className="h-9 w-full justify-start gap-2 rounded-md px-2 hover:bg-sidebar-accent/80"
+                        aria-label={t('Profile menu', 'منوی پروفایل')}
+                        disabled={navigationBlocked || signingOut}
+                    >
+                        <span
+                            aria-hidden="true"
+                            className="flex size-6 shrink-0 items-center justify-center rounded-md bg-primary/10 text-[11px] font-semibold text-foreground ring-1 ring-border/70"
+                        >
+                            {profileInitial || <UserRound className="size-3.5" />}
+                        </span>
+                        <span className="min-w-0 flex-1 truncate text-start text-[13px] font-medium">
+                            {page.props.profileName || t('Profile', 'پروفایل')}
+                        </span>
+                        <ChevronUp className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent side="top" align="start" container={mobile ? drawerContainer : undefined}>
+                        <DropdownMenuItem
+                            onSelect={() => {
+                                if (navigationBlocked) return;
+                                if (page.component === 'Auth/AccountSettings') nav.current?.close();
+                                else router.visit('/account');
+                            }}
+                        >
+                            <Settings aria-hidden="true" />
+                            {t('Account settings', 'تنظیمات حساب')}
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                            variant="destructive"
+                            onSelect={() => {
+                                if (navigationBlocked || signingOut) return;
+                                router.post(
+                                    '/logout',
+                                    {},
+                                    {
+                                        onStart: () => {
+                                            setSigningOut(true);
+                                            clearOfflineOwner();
+                                        },
+                                        onFinish: () => setSigningOut(false),
+                                    },
+                                );
+                            }}
+                        >
+                            <LogOut aria-hidden="true" />
+                            {t('Sign out', 'خروج')}
+                        </DropdownMenuItem>
+                    </DropdownMenuContent>
+                </DropdownMenu>
+            </div>
+        );
+    }
+
     return (
         <div
             data-app-shell
             dir={direction}
             lang={locale}
-            className="flex h-dvh min-h-0 flex-col overflow-hidden bg-background text-foreground"
+            className="flex h-dvh min-h-0 overflow-hidden bg-background text-foreground"
         >
             <a
                 href="#shell-content"
@@ -148,121 +247,158 @@ export default function AppShell({
             >
                 {t('Skip to content', 'رفتن به محتوا')}
             </a>
-            <header className="flex shrink-0 flex-wrap items-center gap-2 border-b px-3 py-2 sm:px-4">
-                <Button
-                    ref={trigger}
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    className="lg:hidden"
-                    aria-label={t('Open navigation', 'باز کردن ناوبری')}
-                    aria-haspopup="dialog"
-                    onClick={() => setMobileOpen(true)}
-                >
-                    <Menu aria-hidden="true" />
-                </Button>
-                <span className="font-semibold">RoxiFile</span>
-                {registry.length > 1 ? (
-                    <select
-                        aria-label={t('Workspace', 'فضای کاری')}
-                        value={workspace.id}
-                        disabled={navigationBlocked}
-                        className="rounded-md border bg-background px-2 py-1.5 text-sm"
-                        onChange={(event) => {
-                            const next = registry.find((item) => item.id === event.target.value);
-                            if (next && next.id !== workspace.id) router.visit(next.href);
-                        }}
+            <aside className="hidden w-52 min-h-0 shrink-0 flex-col border-e border-sidebar-border bg-sidebar text-sidebar-foreground lg:flex">
+                <div className="flex h-11 shrink-0 items-center gap-2 border-b border-sidebar-border/75 px-3">
+                    <Link
+                        href={workspace.href}
+                        aria-disabled={navigationBlocked || undefined}
+                        onClick={guardNavigation}
+                        className="inline-flex min-w-0 items-center gap-2 rounded-md text-sm font-semibold tracking-tight hover:opacity-85 aria-disabled:opacity-50"
                     >
-                        {registry.map((item) => (
-                            <option key={item.id} value={item.id}>
-                                {t(...item.label)}
-                            </option>
-                        ))}
-                    </select>
-                ) : (
-                    <span
-                        aria-label={t('Active workspace', 'فضای کاری فعال')}
-                        className="flex items-center gap-1.5 rounded-md bg-muted px-2 py-1 text-xs font-medium"
-                    >
-                        <WorkspaceIcon className="size-3.5" aria-hidden="true" />
-                        {t(...workspace.label)}
-                    </span>
-                )}
-                <div className="ms-auto">
-                    <AppearanceControls />
+                        <BrandMark className="size-5 shrink-0" />
+                        <span className="truncate">RoxiFile</span>
+                    </Link>
                 </div>
-            </header>
-            <div className="flex min-h-0 flex-1">
-                <aside className="hidden w-56 shrink-0 overflow-auto border-e bg-sidebar p-3 text-sidebar-foreground lg:block">
-                    {navigation()}
-                </aside>
-                <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-                    <div className="shrink-0 border-b px-4 py-2">
-                        <Breadcrumb aria-label={t('Page path', 'مسیر صفحه')}>
-                            <BreadcrumbList>
-                                <BreadcrumbItem>
-                                    <Link
-                                        href={workspace.href}
-                                        aria-disabled={navigationBlocked || undefined}
-                                        onClick={guardNavigation}
-                                        className="hover:text-foreground aria-disabled:opacity-50"
-                                    >
-                                        {t(...workspace.label)}
-                                    </Link>
-                                </BreadcrumbItem>
-                                <BreadcrumbSeparator className="rtl:rotate-180" />
-                                <BreadcrumbItem>
-                                    <BreadcrumbPage>{currentLabel}</BreadcrumbPage>
-                                </BreadcrumbItem>
-                            </BreadcrumbList>
-                        </Breadcrumb>
-                    </div>
-                    <div
-                        id="shell-content"
-                        data-shell-content
-                        tabIndex={-1}
-                        className="min-h-0 flex-1 overflow-auto"
-                        scroll-region=""
+                <div className="min-h-0 flex-1 overflow-auto p-2">{navigation()}</div>
+                <div className="px-2 pb-2">{profileMenu()}</div>
+            </aside>
+            <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+                <header className="flex h-11 shrink-0 items-center gap-2 border-b border-border/75 bg-background page-gutter">
+                    <Button
+                        ref={trigger}
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        className="size-8 lg:hidden"
+                        aria-label={t('Open navigation', 'باز کردن ناوبری')}
+                        aria-haspopup="dialog"
+                        onClick={() => setMobileOpen(true)}
                     >
-                        <NavigationGuard.Provider value={setNavigationBlocked}>{children}</NavigationGuard.Provider>
+                        <Menu aria-hidden="true" />
+                    </Button>
+                    <span className="inline-flex items-center gap-1.5 text-sm font-semibold tracking-tight lg:hidden">
+                        <BrandMark className="size-5 shrink-0" />
+                        RoxiFile
+                    </span>
+                    {registry.length > 1 ? (
+                        <select
+                            aria-label={t('Workspace', 'فضای کاری')}
+                            value={workspace.id}
+                            disabled={navigationBlocked}
+                            className="h-7 rounded-md border border-border/80 bg-muted/40 px-2 text-xs font-medium focus-visible:outline-2 focus-visible:outline-ring"
+                            onChange={(event) => {
+                                const next = registry.find((item) => item.id === event.target.value);
+                                if (next && next.id !== workspace.id) router.visit(next.href);
+                            }}
+                        >
+                            {registry.map((item) => (
+                                <option key={item.id} value={item.id}>
+                                    {t(...item.label)}
+                                </option>
+                            ))}
+                        </select>
+                    ) : (
+                        <span
+                            aria-label={t('Active workspace', 'فضای کاری فعال')}
+                            className="inline-flex items-center gap-1.5 rounded-md border border-border/70 bg-muted/40 px-2 py-0.5 text-xs font-medium text-foreground/85"
+                        >
+                            <WorkspaceIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />
+                            {t(...workspace.label)}
+                        </span>
+                    )}
+                    <div className="ms-auto">
+                        <AppearanceControls />
                     </div>
-                    <div data-player-slot className="shrink-0">
-                        {player}
-                    </div>
-                    <div data-transfer-slot className="shrink-0 border-t bg-background">
-                        <TransferManager
-                            directory={inFiles ? (page.props.directory ?? null) : null}
-                            trash={inFiles && (page.props.trash === true || !!page.props.collection)}
-                            locale={locale}
-                        />
-                    </div>
+                </header>
+                <div
+                    data-shell-breadcrumb
+                    className="shrink-0 overflow-hidden border-b border-border/50 bg-muted/20 [scrollbar-gutter:stable]"
+                >
+                    <Breadcrumb className="workspace-frame py-1.5" aria-label={t('Page path', 'مسیر صفحه')}>
+                        <BreadcrumbList className="text-xs">
+                            <BreadcrumbItem>
+                                <Link
+                                    href={workspace.href}
+                                    aria-disabled={navigationBlocked || undefined}
+                                    onClick={guardNavigation}
+                                    className="text-muted-foreground hover:text-foreground aria-disabled:opacity-50"
+                                >
+                                    {t(...workspace.label)}
+                                </Link>
+                            </BreadcrumbItem>
+                            <BreadcrumbSeparator className="rtl:rotate-180" />
+                            <BreadcrumbItem>
+                                <BreadcrumbPage className="font-medium text-foreground">{currentLabel}</BreadcrumbPage>
+                            </BreadcrumbItem>
+                        </BreadcrumbList>
+                    </Breadcrumb>
+                </div>
+                <div
+                    id="shell-content"
+                    data-shell-content
+                    tabIndex={-1}
+                    className="min-h-0 flex-1 overflow-auto [scrollbar-gutter:stable]"
+                    scroll-region=""
+                >
+                    <NavigationGuard.Provider value={setNavigationBlocked}>
+                        <div
+                            key={[
+                                page.component,
+                                page.props.collection ?? '',
+                                page.props.trash ? '1' : '0',
+                                page.props.directory ?? '',
+                            ].join(':')}
+                            className="page-enter min-h-full"
+                        >
+                            {children}
+                        </div>
+                    </NavigationGuard.Provider>
+                </div>
+                <div data-player-slot className="shrink-0">
+                    {player}
+                </div>
+                <div data-transfer-slot className="shrink-0 border-t border-border/75 bg-background">
+                    <TransferManager
+                        directory={inFiles ? (page.props.directory ?? null) : null}
+                        trash={inFiles && (page.props.trash === true || !!page.props.collection)}
+                        locale={locale}
+                    />
                 </div>
             </div>
             {mobileOpen && (
                 <dialog
-                    ref={nav}
+                    ref={setDrawer}
+                    data-mobile-drawer
                     aria-labelledby="shell-navigation-title"
                     onClose={() => {
                         setMobileOpen(false);
                         if (trigger.current?.getClientRects().length) trigger.current.focus();
                     }}
-                    className="fixed inset-y-0 start-0 end-auto m-0 h-dvh max-h-none w-72 max-w-[85vw] overflow-auto border-e bg-sidebar p-3 text-sidebar-foreground backdrop:bg-black/40"
+                    className="fixed inset-y-0 start-0 end-auto m-0 h-dvh max-h-none w-68 max-w-[85vw] overflow-hidden border-e border-sidebar-border bg-sidebar p-2.5 text-sidebar-foreground shadow-xl open:flex open:flex-col backdrop:bg-black/45"
                 >
-                    <div className="mb-4 flex items-center justify-between gap-2">
-                        <h2 id="shell-navigation-title" className="font-semibold">
+                    <div className="mb-2 flex items-center justify-between gap-2 border-b border-sidebar-border/75 px-1 pb-2">
+                        <h2
+                            id="shell-navigation-title"
+                            className="inline-flex items-center gap-2 text-sm font-semibold"
+                        >
+                            <BrandMark className="size-5 shrink-0" />
                             {t('Navigation', 'ناوبری')}
                         </h2>
                         <Button
                             type="button"
                             variant="ghost"
                             size="icon"
+                            className="size-8"
                             aria-label={t('Close navigation', 'بستن ناوبری')}
                             onClick={() => nav.current?.close()}
                         >
                             <X aria-hidden="true" />
                         </Button>
                     </div>
-                    {navigation(true)}
+                    <div className="flex min-h-0 flex-1 flex-col gap-2">
+                        <div className="min-h-0 flex-1 overflow-auto">{navigation(true)}</div>
+                        {profileMenu(true)}
+                    </div>
                 </dialog>
             )}
         </div>

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
+import { useLoadingIndicator } from '@/hooks/use-loading-indicator';
 import { Badge } from '@/components/ui/badge';
 import { RefreshCw, HardDrive } from 'lucide-react';
 import { useAccountText } from './AccountFields';
@@ -15,17 +16,20 @@ export function StorageUsage() {
     const [error, setError] = useState(false);
     const [loading, setLoading] = useState(true);
     const [revision, setRevision] = useState(0);
+    const showLoading = useLoadingIndicator(loading && !usage);
     useEffect(() => {
         const controller = new AbortController();
         setLoading(true);
         setError(false);
-        setUsage(null);
         void json<unknown>('/files/quota', { signal: controller.signal, redirect: 'error' })
             .then((raw) => {
                 if (!controller.signal.aborted) setUsage(parseStorageUsage(raw));
             })
             .catch(() => {
-                if (!controller.signal.aborted) setError(true);
+                if (!controller.signal.aborted) {
+                    setUsage(null);
+                    setError(true);
+                }
             })
             .finally(() => {
                 if (!controller.signal.aborted) setLoading(false);
@@ -48,12 +52,28 @@ export function StorageUsage() {
                     {t('Refresh usage', 'تازه‌سازی مصرف')}
                 </Button>
             </div>
-            {loading && (
-                <div role="status" className="space-y-2">
-                    <p className="text-sm text-muted-foreground">
-                        {t('Loading storage usage…', 'در حال بارگذاری مصرف…')}
-                    </p>
-                    <Skeleton className="h-20 w-full" />
+            {showLoading && (
+                <div
+                    role="status"
+                    className="space-y-4"
+                    aria-label={t('Loading storage usage…', 'در حال بارگذاری مصرف…')}
+                >
+                    <div className="space-y-2.5 rounded-lg border p-3">
+                        <div className="flex justify-between gap-4">
+                            <Skeleton className="h-3 w-1/4" />
+                            <Skeleton className="h-3 w-24" />
+                        </div>
+                        <Skeleton className="h-2 w-full rounded-full" />
+                        <Skeleton className="h-2.5 w-1/3" />
+                    </div>
+                    <div className="divide-y rounded-lg border">
+                        {Array.from({ length: 3 }, (_, i) => (
+                            <div key={i} className="flex justify-between gap-6 p-3">
+                                <Skeleton className="h-3 w-1/3" />
+                                <Skeleton className="h-3 w-16" />
+                            </div>
+                        ))}
+                    </div>
                 </div>
             )}
             {error && (
@@ -64,12 +84,12 @@ export function StorageUsage() {
                     )}
                 </p>
             )}
-            {usage && (
-                <>
-                    <div className="space-y-2 rounded-md border bg-muted/30 p-3">
+            {!showLoading && usage && (
+                <div className="content-arrive space-y-4">
+                    <div className="space-y-2 rounded-lg border bg-muted/30 p-3">
                         <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
                             <span>{t('Used', 'مصرف‌شده')}</span>
-                            <span className="font-medium">
+                            <span dir="ltr" className="font-medium tabular-nums">
                                 {amount(usage.charged_bytes)} / {amount(usage.limit_bytes)}
                             </span>
                         </div>
@@ -77,7 +97,7 @@ export function StorageUsage() {
                             aria-label={t('Storage quota usage', 'مصرف سهمیه ذخیره‌سازی')}
                             max={100}
                             value={quotaPercent(usage.charged_bytes, usage.limit_bytes)}
-                            className="h-2 w-full accent-primary"
+                            className="h-2 w-full overflow-hidden rounded-full border-0 bg-muted align-middle"
                         />
                         <div className="flex flex-wrap justify-between gap-2 text-xs text-muted-foreground">
                             <span>
@@ -88,7 +108,7 @@ export function StorageUsage() {
                             )}
                         </div>
                     </div>
-                    <dl className="divide-y rounded-md border text-sm">
+                    <dl className="divide-y rounded-lg border text-sm">
                         {(
                             [
                                 [t('Verified storage', 'فضای تأییدشده'), usage.verified_bytes],
@@ -111,7 +131,7 @@ export function StorageUsage() {
                             'انتقال فایل به سطل زباله سهمیه را آزاد نمی‌کند. فضای معوق فقط پس از تأیید آزادسازی ایمن آزاد می‌شود.',
                         )}
                     </p>
-                    <details className="rounded-md border p-3 text-sm">
+                    <details className="rounded-lg border p-3 text-sm">
                         <summary className="cursor-pointer font-medium">
                             {t('Advanced usage details', 'جزئیات پیشرفته مصرف')}
                         </summary>
@@ -139,7 +159,7 @@ export function StorageUsage() {
                             )}
                         </p>
                     </details>
-                </>
+                </div>
             )}
         </div>
     );

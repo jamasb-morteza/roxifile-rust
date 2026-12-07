@@ -1,13 +1,11 @@
 import { Button, buttonVariants } from '@/components/ui/button';
-import { Card, CardContent, CardHeader } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { FolderClosed } from 'lucide-react';
 import { clearOfflineOwner } from '../../lib/offline-pins';
 import { useEffect } from 'react';
 import { AccountStatus, useAccountText } from '@/components/account/AccountFields';
 import { useLocale } from '../../lib/ui-preferences';
-import AppearanceControls from '@/components/account/AppearanceControls';
+import PublicHeader from '@/components/account/PublicHeader';
 import { Head, Form, Link, usePage } from '@inertiajs/react';
 
 type Mode = 'login' | 'register' | 'forgot' | 'reset' | 'verify' | 'expired';
@@ -44,24 +42,26 @@ export default function AccountForm({ mode, email, token, google }: Props) {
         if (mode !== 'verify') clearOfflineOwner();
     }, [mode]);
     return (
-        <main
+        <div
             lang={locale}
             dir={direction}
-            className="flex min-h-dvh items-center justify-center bg-background p-4 text-foreground sm:p-6"
+            className="welcome-page relative isolate flex min-h-dvh flex-col overflow-hidden bg-background text-foreground"
         >
             <Head title={t(...titles[mode])} />
-            <Card className="w-full max-w-sm gap-5 shadow-none">
-                <CardHeader className="gap-4">
-                    <AppearanceControls />
-                    <div className="flex items-center gap-2 text-sm font-semibold">
-                        <span className="flex size-8 items-center justify-center rounded-md bg-primary text-primary-foreground">
-                            <FolderClosed className="size-4" aria-hidden="true" />
-                        </span>
-                        RoxiFile
-                    </div>
-                    <h1 className="text-xl font-semibold tracking-tight">{t(...titles[mode])}</h1>
-                </CardHeader>
-                <CardContent className="space-y-4">
+            <div className="pointer-events-none absolute inset-0 -z-10 overflow-hidden" aria-hidden="true">
+                <div className="welcome-grid absolute inset-0 opacity-70" />
+            </div>
+            <PublicHeader />
+            <main className="page-gutter flex flex-1 items-center justify-center py-6 sm:py-10">
+                <div className="w-full max-w-[23.5rem] space-y-5 rounded-xl border border-border/80 bg-card/95 p-6 shadow-sm sm:p-7">
+                    <header className="space-y-1">
+                        <h1 className="text-xl font-semibold tracking-tight">{t(...titles[mode])}</h1>
+                        {mode === 'login' && (
+                            <p className="text-xs text-muted-foreground">
+                                {t('Sign in to your RoxiFile account.', 'به حساب RoxiFile خود وارد شوید.')}
+                            </p>
+                        )}
+                    </header>
                     <AccountStatus status={status} />
                     {mode === 'expired' ? (
                         <>
@@ -104,6 +104,7 @@ export default function AccountForm({ mode, email, token, google }: Props) {
                                             <div className="space-y-2">
                                                 <Label htmlFor="auth-name">{t('Name', 'نام')}</Label>
                                                 <Input
+                                                    className="h-11"
                                                     id="auth-name"
                                                     aria-invalid={!!errors.name || undefined}
                                                     aria-describedby={errors.name ? 'auth-error-name' : undefined}
@@ -119,6 +120,7 @@ export default function AccountForm({ mode, email, token, google }: Props) {
                                                 <Label htmlFor="auth-email">{t('Email', 'ایمیل')}</Label>
                                                 <Input
                                                     dir="ltr"
+                                                    className="h-11"
                                                     id="auth-email"
                                                     aria-invalid={!!errors.email || undefined}
                                                     aria-describedby={errors.email ? 'auth-error-email' : undefined}
@@ -136,6 +138,7 @@ export default function AccountForm({ mode, email, token, google }: Props) {
                                             <div className="space-y-2">
                                                 <Label htmlFor="auth-password">{t('Password', 'رمز عبور')}</Label>
                                                 <Input
+                                                    className="h-11"
                                                     id="auth-password"
                                                     aria-invalid={!!errors.password || undefined}
                                                     aria-describedby={
@@ -156,6 +159,7 @@ export default function AccountForm({ mode, email, token, google }: Props) {
                                                     {t('Confirm password', 'تکرار رمز عبور')}
                                                 </Label>
                                                 <Input
+                                                    className="h-11"
                                                     id="auth-password_confirmation"
                                                     aria-invalid={!!errors.password_confirmation || undefined}
                                                     aria-describedby={
@@ -171,17 +175,25 @@ export default function AccountForm({ mode, email, token, google }: Props) {
                                             </div>
                                         )}
                                         {mode === 'login' && (
-                                            <div className="flex items-center gap-2">
-                                                <input
-                                                    id="auth-remember"
-                                                    name="remember"
-                                                    type="checkbox"
-                                                    value="true"
-                                                    className="size-4 accent-primary"
-                                                />
-                                                <Label htmlFor="auth-remember">
-                                                    {t('Remember me', 'مرا به خاطر بسپار')}
-                                                </Label>
+                                            <div className="flex flex-wrap items-center justify-between gap-3">
+                                                <div className="flex items-center gap-2">
+                                                    <input
+                                                        id="auth-remember"
+                                                        name="remember"
+                                                        type="checkbox"
+                                                        value="true"
+                                                        className="size-4 accent-primary"
+                                                    />
+                                                    <Label htmlFor="auth-remember">
+                                                        {t('Remember me', 'مرا به خاطر بسپار')}
+                                                    </Label>
+                                                </div>
+                                                <Link
+                                                    href="/forgot-password"
+                                                    className="text-sm underline-offset-4 hover:underline"
+                                                >
+                                                    {t('Forgot password?', 'رمز عبور را فراموش کرده‌اید؟')}
+                                                </Link>
                                             </div>
                                         )}
                                         {Object.entries(errors).map(([key, message]) => (
@@ -194,7 +206,7 @@ export default function AccountForm({ mode, email, token, google }: Props) {
                                                 {message}
                                             </p>
                                         ))}
-                                        <Button type="submit" disabled={processing} className="w-full">
+                                        <Button type="submit" disabled={processing} className="h-11 w-full">
                                             {mode === 'verify'
                                                 ? t('Resend verification link', 'ارسال مجدد پیوند تأیید')
                                                 : t(...titles[mode])}
@@ -203,23 +215,28 @@ export default function AccountForm({ mode, email, token, google }: Props) {
                                 )}
                             </Form>
                             {google && (mode === 'login' || mode === 'register') && (
-                                <a
-                                    className={buttonVariants({ variant: 'outline', className: 'w-full' })}
-                                    href="/auth/google/redirect"
-                                >
-                                    {t('Continue with Google', 'ادامه با گوگل')}
-                                </a>
+                                <div className="space-y-4">
+                                    <div className="flex items-center gap-3 text-xs text-muted-foreground">
+                                        <span className="h-px flex-1 bg-border" />
+                                        {t('or', 'یا')}
+                                        <span className="h-px flex-1 bg-border" />
+                                    </div>
+                                    <a
+                                        className={buttonVariants({ variant: 'outline', className: 'h-11 w-full' })}
+                                        href="/auth/google/redirect"
+                                    >
+                                        {t('Continue with Google', 'ادامه با گوگل')}
+                                    </a>
+                                </div>
                             )}
-                            <nav className="flex flex-wrap gap-3 text-sm text-muted-foreground [&_a]:underline [&_button]:underline">
+                            <nav className="flex flex-wrap justify-center gap-2 text-sm text-muted-foreground [&_a]:font-medium [&_a]:text-foreground [&_a]:underline [&_a]:underline-offset-4 [&_button]:underline">
                                 {mode !== 'login' && mode !== 'verify' && (
                                     <Link href="/login">{t('Sign in', 'ورود')}</Link>
                                 )}
                                 {mode === 'login' && (
                                     <>
+                                        <span>{t('New to RoxiFile?', 'حساب ندارید؟')}</span>
                                         <Link href="/register">{t('Create account', 'ایجاد حساب')}</Link>
-                                        <Link href="/forgot-password">
-                                            {t('Forgot password?', 'رمز عبور را فراموش کرده‌اید؟')}
-                                        </Link>
                                     </>
                                 )}
                                 {mode === 'verify' && (
@@ -233,8 +250,8 @@ export default function AccountForm({ mode, email, token, google }: Props) {
                             </nav>
                         </>
                     )}
-                </CardContent>
-            </Card>
-        </main>
+                </div>
+            </main>
+        </div>
     );
 }

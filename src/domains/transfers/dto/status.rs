@@ -16,6 +16,9 @@ pub(in crate::domains::transfers) struct UploadStatus {
     pub(in crate::domains::transfers) terminated: bool,
     pub(in crate::domains::transfers) expired: bool,
     pub(in crate::domains::transfers) configured_concurrency: i32,
+    pub(in crate::domains::transfers) concurrency:
+        Option<crate::domains::transfers::durable::pipeline::monitoring::Observation>,
+    pub(in crate::domains::transfers) concurrency_age_seconds: Option<i64>,
     pub(in crate::domains::transfers) retry_seconds: Option<i64>,
     pub(in crate::domains::transfers) retry_remaining_ms: Option<i64>,
     pub(in crate::domains::transfers) flood_remaining_ms: Option<i64>,
@@ -30,6 +33,9 @@ pub(in crate::domains::transfers) struct UploadStatus {
 
 #[derive(Serialize)]
 pub(in crate::domains::transfers) struct DownloadStatus {
+    pub(in crate::domains::transfers) concurrency:
+        Option<crate::domains::transfers::durable::spool::download_monitoring::DownloadObservation>,
+    pub(in crate::domains::transfers) concurrency_age_seconds: Option<i64>,
     pub(in crate::domains::transfers) object_id: String,
     pub(in crate::domains::transfers) file_id: Option<String>,
     pub(in crate::domains::transfers) name: String,

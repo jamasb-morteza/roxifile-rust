@@ -8,6 +8,7 @@ use std::{future::Future, time::Duration};
 
 pub const MAX_BATCH: usize = 8;
 pub mod adaptive;
+pub mod monitoring;
 const LEASE_SECONDS: i32 = 120;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -226,8 +227,19 @@ pub async fn tick(
     owner: &str,
     width: NonZeroU32,
 ) -> laravel::Result<TickReport> {
+    tick_with_decision(spool, transport, user_id, id, owner, monitoring::Decision::fixed(width)).await
+}
+
+pub async fn tick_with_decision(
+    spool: &Spool,
+    transport: &impl PartTransport,
+    user_id: i64,
+    id: UploadId,
+    owner: &str,
+    decision: monitoring::Decision,
+) -> laravel::Result<TickReport> {
     let started = std::time::Instant::now();
-    let result = forward_batch(spool, transport, user_id, id, owner, width).await;
+    let result = forward_batch(spool, transport, user_id, id, owner, decision).await;
     if let Err(error) = &result
         && matches!(error.downcast_ref::<DurableError>(), Some(DurableError::NotOwned))
         && let Some((progress, true)) = batch_progress(user_id, id).await?
@@ -263,8 +275,9 @@ async fn forward_batch(
     user_id: i64,
     id: UploadId,
     owner: &str,
-    width: NonZeroU32,
+    decision: monitoring::Decision,
 ) -> laravel::Result<TickReport> {
+    let width = decision.requested;
     let limit = (width.get() as usize).min(MAX_BATCH);
     crate::domains::telegram::provider::check_scope(user_id, id, transport.scope()).await?;
     let binding = crate::domains::telegram::provider::read(user_id, id).await?;
@@ -272,6 +285,8 @@ async fn forward_batch(
         crate::domains::telegram::rpc::ensure_ready(user_id, b.session_id).await?;
     }
     let config = laravel::config().section::<crate::config::TusProtocol>().clone();
+    let checkpoint = monitoring::checkpoint(user_id, id).await;
+    let mut observation = monitoring::Observation::new(decision, &config);
     // Narrowest scope first: a saturated connection never holds account
     // or global capacity. All attempts are nonblocking, so no lock cycle.
     let mut connection_slots = if let Some(b) = binding {
@@ -279,12 +294,15 @@ async fn forward_batch(
             .connection_upload_slots(b.session_id, config.connection_parallel_parts as usize, limit)
             .await?
         else {
+            observation.grant("connection", limit, 0);
+            monitoring::waiting(user_id, id, checkpoint, &observation).await;
             return Ok(TickReport {
                 progress: read_progress(user_id, id).await?,
                 outcome: TickOutcome::WaitingForCapacity,
                 sample: BatchSample::default(),
             });
         };
+        observation.grant("connection", limit, slots.len());
         Some(slots)
     } else {
         None
@@ -296,12 +314,15 @@ async fn forward_batch(
             .account_upload_slots(b.account_id, config.account_parallel_parts as usize, limit)
             .await?
         else {
+            observation.grant("account", limit, 0);
+            monitoring::waiting(user_id, id, checkpoint, &observation).await;
             return Ok(TickReport {
                 progress: read_progress(user_id, id).await?,
                 outcome: TickOutcome::WaitingForCapacity,
                 sample: BatchSample::default(),
             });
         };
+        observation.grant("account", limit, slots.len());
         Some(slots)
     } else {
         None
@@ -314,12 +335,15 @@ async fn forward_batch(
             .dc_upload_slots(b.dc_id, config.dc_parallel_parts as usize, limit)
             .await?
         else {
+            observation.grant("dc", limit, 0);
+            monitoring::waiting(user_id, id, checkpoint, &observation).await;
             return Ok(TickReport {
                 progress: read_progress(user_id, id).await?,
                 outcome: TickOutcome::WaitingForCapacity,
                 sample: BatchSample::default(),
             });
         };
+        observation.grant("dc", limit, slots.len());
         Some(slots)
     } else {
         None
@@ -329,12 +353,15 @@ async fn forward_batch(
         .upload_slots(config.global_parallel_parts as usize, wanted)
         .await?
     else {
+        observation.grant("global", wanted, 0);
+        monitoring::waiting(user_id, id, checkpoint, &observation).await;
         return Ok(TickReport {
             progress: read_progress(user_id, id).await?,
             outcome: TickOutcome::WaitingForCapacity,
             sample: BatchSample::default(),
         });
     };
+    observation.grant("global", wanted, slots.len());
     let limit = slots.len();
     let capacity_limited = limit < (width.get() as usize).min(MAX_BATCH);
     if let Some(dc_slots) = dc_slots.as_mut() {
@@ -390,6 +417,8 @@ async fn forward_batch(
         });
     }
     if snapshot.parts.is_empty() {
+        observation.admitted(limit, 0);
+        monitoring::leased(&lease, &observation).await;
         release(&lease, false).await?;
         return Ok(TickReport {
             progress: snapshot.progress,
@@ -448,6 +477,8 @@ async fn forward_batch(
         pending.push((index, digest, part, data));
     }
     if pending.is_empty() {
+        observation.admitted(limit, 0);
+        monitoring::leased(&lease, &observation).await;
         release(&lease, false).await?;
         return Ok(TickReport {
             progress: snapshot.progress,
@@ -485,11 +516,14 @@ async fn forward_batch(
         }
         Err(error) => return Err(error),
     };
+    observation.admitted(limit, pending.len());
+    monitoring::leased(&lease, &observation).await;
     let mut sample = BatchSample {
         dispatched: pending.len() as u32,
         capacity_limited,
         ..Default::default()
     };
+    let dispatch_started = std::time::Instant::now();
     let mut calls = FuturesUnordered::new();
     for (claim, part, data) in pending {
         calls.push(async move {
@@ -640,6 +674,8 @@ async fn forward_batch(
             error
         });
     }
+    observation.measured(sample.acknowledged_bytes, dispatch_started.elapsed());
+    monitoring::leased(&lease, &observation).await;
     let (progress, cancelled) = batch_progress(user_id, id).await?.ok_or(DurableError::NotOwned)?;
     if cancelled {
         return Ok(TickReport {

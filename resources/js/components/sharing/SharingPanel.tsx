@@ -132,10 +132,10 @@ export default function SharingPanel({
               ? requests.filter((r) => match(r.name))
               : incoming.filter((s) => match(s.resource.name));
     return (
-        <main data-sharing-panel className="mx-auto max-w-screen-lg space-y-4 p-3 sm:p-6">
-            <header className="flex flex-wrap items-center justify-between gap-2">
+        <main data-sharing-panel className="workspace-frame workspace-page">
+            <header className="workspace-heading">
                 <div>
-                    <h1 className="text-xl font-semibold">{title}</h1>
+                    <h1 className="page-title">{title}</h1>
                     <p className="text-sm text-muted-foreground">
                         {view === 'requests'
                             ? t('Receive uploads without exposing your files.', 'دریافت فایل بدون نمایش فایل‌های شما.')
@@ -242,11 +242,7 @@ export default function SharingPanel({
                                     .map((s) => {
                                         const state = grantStatus(s, now);
                                         return (
-                                            <article
-                                                data-share-id={s.id}
-                                                key={s.id}
-                                                className="flex flex-wrap items-center justify-between gap-3 p-3"
-                                            >
+                                            <article data-share-id={s.id} key={s.id} className="workspace-heading p-3">
                                                 <div className="flex min-w-0 flex-1 items-start gap-3">
                                                     <span className="rounded-md bg-muted p-2">
                                                         {s.audience === 'link' ? (
@@ -316,7 +312,7 @@ export default function SharingPanel({
                                             <article
                                                 key={r.id}
                                                 data-request-id={r.id}
-                                                className="flex flex-wrap items-center justify-between gap-3 p-3"
+                                                className="workspace-heading p-3"
                                             >
                                                 <div className="flex min-w-0 flex-1 items-start gap-3">
                                                     <span className="rounded-md bg-muted p-2">
@@ -365,10 +361,7 @@ export default function SharingPanel({
                                                 now,
                                             ) === 'active';
                                         return (
-                                            <article
-                                                key={s.id}
-                                                className="flex flex-wrap items-center justify-between gap-3 p-3"
-                                            >
+                                            <article key={s.id} className="workspace-heading p-3">
                                                 <div className="min-w-0 flex-1">
                                                     <h2 className="wrap-anywhere text-sm font-medium">
                                                         {s.resource.name}

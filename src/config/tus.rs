@@ -42,6 +42,10 @@ pub struct TusProtocol {
     #[env("ROXIFILE_ADAPTIVE_MEMORY_FLOOR_MIB", default = 256)]
     pub adaptive_memory_floor_mib: u32,
 
+    /// Observational telemetry only; never alters transfer admission.
+    #[env("ROXIFILE_TRANSFER_CONCURRENCY_MONITORING", default = true)]
+    pub concurrency_monitoring: bool,
+
     /// Experimental, owner-scoped audio playback feedback (opt-in).
     #[env("ROXIFILE_MUSIC_AWARE_ADAPTIVE", default = false)]
     pub music_aware_adaptive: bool,

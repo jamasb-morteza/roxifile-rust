@@ -66,7 +66,14 @@ pub(in crate::domains::transfers) async fn get_transfer_status(user: &User) -> l
             (SELECT count(*) FROM upload_transfer_parts p WHERE p.transfer_id=upload_transfers.id
                 AND p.generation=upload_transfers.generation AND p.claim_fence=upload_transfers.fence
                 AND p.acknowledged_at IS NULL)
-        ELSE 0 END AS active_part_claims
+        ELSE 0 END AS active_part_claims,
+        CASE WHEN concurrency_generation=generation AND concurrency_observed_at>statement_timestamp()-interval '60 seconds'
+            AND state IN ('queued','transferring','retry_waiting') AND tus_terminated_at IS NULL
+            AND (ingress_bytes=total_bytes OR tus_expires_at>statement_timestamp())
+            AND ((lease_owner IS NULL AND (concurrency_fence=fence OR concurrency_fence=fence-1))
+              OR (lease_owner IS NOT NULL AND lease_expires_at>statement_timestamp() AND concurrency_fence=fence))
+            THEN concurrency_observation::text END AS concurrency_observation,
+        GREATEST(0,FLOOR(EXTRACT(EPOCH FROM (statement_timestamp()-concurrency_observed_at))))::bigint AS concurrency_age_seconds
         FROM upload_transfers WHERE user_id={owner} AND tus_enabled
         ORDER BY (state IN ('completed','cancelled','failed')),id DESC LIMIT 101"
     )
@@ -78,6 +85,14 @@ pub(in crate::domains::transfers) async fn get_transfer_status(user: &User) -> l
         let id: i64 = row.try_get("id")?;
         let metadata: String = row.try_get("tus_metadata")?;
         let protected = row.try_get::<bool>("protected")?;
+        let concurrency = row
+            .try_get::<Option<String>>("concurrency_observation")?
+            .and_then(|value| serde_json::from_str(&value).ok());
+        let concurrency_age_seconds = if concurrency.is_some() {
+            row.try_get::<Option<i64>>("concurrency_age_seconds")?
+        } else {
+            None
+        };
         uploads.push(UploadStatus {
             id: row.try_get::<String>("public_id")?,
             name: if protected {
@@ -97,6 +112,8 @@ pub(in crate::domains::transfers) async fn get_transfer_status(user: &User) -> l
             terminated: row.try_get::<bool>("terminated")?,
             expired: row.try_get::<bool>("expired")?,
             configured_concurrency: row.try_get::<i32>("window_width")?,
+            concurrency,
+            concurrency_age_seconds,
             retry_seconds: row.try_get::<Option<i64>>("retry_seconds")?,
             retry_remaining_ms: row.try_get::<Option<i64>>("retry_remaining_ms")?,
             flood_remaining_ms: row.try_get::<Option<i64>>("flood_remaining_ms")?,
@@ -120,7 +137,11 @@ pub(in crate::domains::transfers) async fn get_transfer_status(user: &User) -> l
         EXISTS(SELECT 1 FROM telegram_upload_bindings b JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.user_id WHERE b.transfer_id=c.object_id AND b.user_id=c.user_id AND s.authentication_required_at IS NOT NULL) AS authentication_required,
         EXISTS(SELECT 1 FROM telegram_upload_bindings b JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.user_id WHERE b.transfer_id=c.object_id AND b.user_id=c.user_id AND s.dc_migration_required_at IS NOT NULL) AS dc_migration_required,
         EXISTS(SELECT 1 FROM telegram_upload_bindings b JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.user_id WHERE b.transfer_id=c.object_id AND b.user_id=c.user_id AND (s.invalid_session_at IS NOT NULL OR s.state='invalidated')) AS invalid_session,
-        (SELECT min(f.id) FROM files f WHERE f.object_id=c.object_id AND f.user_id=c.user_id AND f.deleted_at IS NULL) AS file_id
+        (SELECT min(f.id) FROM files f WHERE f.object_id=c.object_id AND f.user_id=c.user_id AND f.deleted_at IS NULL) AS file_id,
+        CASE WHEN c.concurrency_fence=c.fence AND c.concurrency_observed_at>statement_timestamp()-interval '60 seconds'
+            AND c.state IN ('queued','ready') AND NOT c.removal_requested
+            THEN c.concurrency_observation::text END AS concurrency_observation,
+        GREATEST(0,FLOOR(EXTRACT(EPOCH FROM (statement_timestamp()-c.concurrency_observed_at))))::bigint AS concurrency_age_seconds
         FROM download_cache c JOIN storage_objects o ON o.id=c.object_id AND o.user_id=c.user_id
         WHERE c.user_id={owner} AND NOT EXISTS(SELECT 1 FROM storage_object_deletion_requests r WHERE r.object_id=c.object_id AND r.user_id=c.user_id)
         ORDER BY (c.state IN ('ready','failed')),c.updated_at DESC,c.object_id DESC LIMIT 101").select().await?;
@@ -128,7 +149,17 @@ pub(in crate::domains::transfers) async fn get_transfer_status(user: &User) -> l
     let mut downloads = Vec::new();
     for row in rows.into_iter().take(100) {
         let state: String = row.try_get("state")?;
+        let concurrency = row
+            .try_get::<Option<String>>("concurrency_observation")?
+            .and_then(|value| serde_json::from_str(&value).ok());
+        let concurrency_age_seconds = if concurrency.is_some() {
+            row.try_get::<Option<i64>>("concurrency_age_seconds")?
+        } else {
+            None
+        };
         downloads.push(DownloadStatus {
+            concurrency,
+            concurrency_age_seconds,
             object_id: row.try_get::<i64>("object_id")?.to_string(),
             file_id: row.try_get::<Option<i64>>("file_id")?.map(|id| id.to_string()),
             name: row.try_get::<String>("original_name")?,

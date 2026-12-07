@@ -141,3 +141,64 @@ pub(crate) async fn verified_fixture(
         && row.try_get::<Option<Vec<u8>>>("verified_digest")?.as_deref() == Some(expected)
         && row.try_get::<String>("spool_state")? == "retained")
 }
+
+/// The caller passes only the newly published synthetic benchmark fixture.
+pub(crate) async fn verify_benchmark_cache(
+    runtime: &mut crate::domains::telegram::runtime::Runtime,
+    spool: &Spool,
+    binding: provider::UploadBinding,
+    expected: &[u8],
+    size: usize,
+) -> laravel::Result<serde_json::Value> {
+    use crate::domains::transfers::durable::spool::CacheTick;
+    use sha2::{Digest, Sha256};
+    require_qa_database().await?;
+    let user = binding.user_id;
+    let id = binding.transfer;
+    let object = id.get();
+    if size != 2 * 1024 * 1024
+        || benchmark_user_eligible(user).await? != Some(true)
+        || !verified_fixture(user, id, size, expected).await?
+    {
+        return Err(SessionError::Identity.into());
+    }
+    let upload =
+        db::query!("SELECT concurrency_observation::text FROM upload_transfers WHERE id={object} AND user_id={user}")
+            .scalar::<String>()
+            .await?
+            .ok_or(SessionError::Unavailable)?;
+    let upload: crate::domains::transfers::durable::pipeline::monitoring::Observation = serde_json::from_str(&upload)?;
+    if upload.effective != 4 || upload.measured_batch.as_ref().map(|m| m.acknowledged_bytes) != Some(size as u64) {
+        return Err(SessionError::Identity.into());
+    }
+    durable::request_spool_cleanup(user, id).await?;
+    let lease = durable::acquire_cleanup(user, id, "qa-live-cache", 60).await?;
+    spool.cleanup(&lease).await?;
+    if spool.request_cache(user, object).await?.state != "queued" {
+        return Err(SessionError::Identity.into());
+    }
+    if runtime.download_cache(spool, binding, 4).await? != CacheTick::Ready {
+        return Err(SessionError::Unavailable.into());
+    }
+    let source = spool.verified_source(user, object).await?;
+    if source.size != size as u64 {
+        return Err(SessionError::Identity.into());
+    }
+    let mut sha = Sha256::new();
+    for start in (0..source.size).step_by(524288) {
+        sha.update(source.read_next(start, (start + 524288).min(source.size)).await?);
+    }
+    if sha.finalize().as_slice() != expected {
+        return Err(SessionError::Identity.into());
+    }
+    let download=db::query!("SELECT concurrency_observation::text FROM download_cache WHERE object_id={object} AND user_id={user} AND state='ready'")
+        .scalar::<String>().await?.ok_or(SessionError::Unavailable)?;
+    let download: crate::domains::transfers::durable::spool::download_monitoring::DownloadObservation =
+        serde_json::from_str(&download)?;
+    if download.effective != 4 || download.committed_bytes != Some(size as u64) || download.phase != "drained" {
+        return Err(SessionError::Identity.into());
+    }
+    Ok(
+        serde_json::json!({"transfer_id":object,"dc":binding.dc_id,"bytes":size,"sha256_verified":true,"upload":upload,"download":download}),
+    )
+}

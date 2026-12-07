@@ -1,6 +1,6 @@
 import { Head, Link } from '@inertiajs/react';
 import { buttonVariants } from '@/components/ui/button';
-import AppearanceControls from '@/components/account/AppearanceControls';
+import PublicHeader from '@/components/account/PublicHeader';
 import { useLocale } from '../lib/ui-preferences';
 
 interface Props {
@@ -26,23 +26,22 @@ export default function Error({ error }: Props) {
             dir={locale === 'fa' ? 'rtl' : 'ltr'}
         >
             <Head title={heading} />
-            <header className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3">
-                <span className="font-semibold">RoxiFile</span>
-                <AppearanceControls />
-            </header>
-            <main className="mx-auto flex w-full max-w-lg flex-1 flex-col items-start justify-center gap-3 p-6">
-                <bdi className="text-sm font-medium text-muted-foreground">{error.status}</bdi>
-                <h1 className="text-xl font-semibold">{heading}</h1>
+            <PublicHeader />
+            <main className="mx-auto flex w-full max-w-lg flex-1 flex-col items-start justify-center gap-3 page-gutter py-6">
+                <bdi className="rounded-md border border-border/80 bg-muted/60 px-2 py-0.5 font-mono text-xs font-semibold text-muted-foreground">
+                    {error.status}
+                </bdi>
+                <h1 className="page-title">{heading}</h1>
                 {error.message && (
                     <p className="max-w-full wrap-anywhere text-sm text-muted-foreground" dir="auto">
                         {error.message}
                     </p>
                 )}
-                <div className="mt-2 flex flex-wrap gap-2">
-                    <Link href="/" className={buttonVariants()}>
+                <div className="mt-1 flex flex-wrap gap-2">
+                    <Link href="/" className={buttonVariants({ size: 'sm' })}>
                         {t('Home', 'صفحه اصلی')}
                     </Link>
-                    <Link href="/files" className={buttonVariants({ variant: 'outline' })}>
+                    <Link href="/files" className={buttonVariants({ variant: 'outline', size: 'sm' })}>
                         {t('Open files', 'باز کردن فایل‌ها')}
                     </Link>
                 </div>

@@ -99,10 +99,10 @@ export default function MusicLibrary({
     }
     useEffect(focusCurrentRow, [currentPage]);
     return (
-        <main className="mx-auto max-w-screen-xl space-y-4 p-3 sm:p-6">
-            <header className="flex flex-wrap items-center justify-between gap-3">
+        <main className="workspace-frame workspace-page">
+            <header className="workspace-heading">
                 <div className="min-w-0">
-                    <h1 className="text-xl font-semibold tracking-tight wrap-anywhere">{heading}</h1>
+                    <h1 className="page-title wrap-anywhere">{heading}</h1>
                     <p className="text-sm text-muted-foreground">
                         {matching.length} {t('tracks', 'قطعه')}
                     </p>

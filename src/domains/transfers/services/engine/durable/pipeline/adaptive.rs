@@ -28,6 +28,7 @@ pub struct AdaptiveWindow {
     cooldown: u8,
     profile: Option<(i64, u64)>,
     playback_active: bool,
+    feedback_reason: Option<&'static str>,
 }
 
 /// Advisory inputs, not authoritative admission. All durable constraints
@@ -45,6 +46,7 @@ pub struct AdaptiveInputs {
     pub available_memory: Option<u64>,
     pub memory_floor: u64,
     pub playback: crate::domains::transfers::playback::Pressure,
+    pub music_policy_enabled: bool,
 }
 
 impl AdaptiveWindow {
@@ -61,6 +63,7 @@ impl AdaptiveWindow {
             cooldown: 0,
             profile: None,
             playback_active: false,
+            feedback_reason: Some("adaptive_warmup"),
         }
     }
     pub fn width(&self) -> NonZeroU32 {
@@ -77,9 +80,14 @@ impl AdaptiveWindow {
     }
     pub fn route_changed(&mut self) {
         self.reset(1);
+        self.feedback_reason = Some("route_changed");
         // Keep the profile so the next prepare does not restore width 2.
     }
     pub fn prepare(&mut self, input: AdaptiveInputs) -> NonZeroU32 {
+        self.prepare_with_decision(input).requested
+    }
+
+    pub fn prepare_with_decision(&mut self, input: AdaptiveInputs) -> super::monitoring::Decision {
         let key = (input.transfer, input.generation);
         if self.profile != Some(key) {
             let initial = if input.retry_history || self.width.get() == 1 {
@@ -88,6 +96,11 @@ impl AdaptiveWindow {
                 2
             };
             self.reset(initial);
+            self.feedback_reason = Some(if input.retry_history {
+                "retry_history"
+            } else {
+                "adaptive_warmup"
+            });
             self.profile = Some(key);
         }
         let memory_cap = input.available_memory.map_or(1, |available| {
@@ -97,12 +110,18 @@ impl AdaptiveWindow {
         });
         if input.proxy_degraded || memory_cap == 1 {
             self.reset(1);
+            self.feedback_reason = Some(if input.proxy_degraded {
+                "proxy_degraded"
+            } else {
+                "memory_pressure"
+            });
         }
         use crate::domains::transfers::playback::Pressure;
         let active = input.playback != Pressure::Idle;
         if active != self.playback_active {
             // Resume exploration from conservative width when playback ends.
             self.reset(self.width.get().min(2));
+            self.feedback_reason = Some(if active { "music_playback" } else { "adaptive_warmup" });
         }
         self.playback_active = active;
         let playback_cap = match input.playback {
@@ -110,6 +129,7 @@ impl AdaptiveWindow {
             Pressure::Active => 2,
             Pressure::AtRisk => {
                 self.reset(1);
+                self.feedback_reason = Some("music_buffer_risk");
                 1
             }
         };
@@ -122,7 +142,36 @@ impl AdaptiveWindow {
             .min(memory_cap)
             .min(playback_cap)
             .min(if input.competing_upload { 2 } else { u32::MAX });
-        NonZeroU32::new(effective.max(1)).unwrap()
+        let mut reasons = Vec::new();
+        if self.width < self.cap {
+            reasons.push(self.feedback_reason.unwrap_or("adaptive_feedback"));
+        }
+        let target = self.width.get();
+        for (cap, reason) in [
+            (input.durable_width, "transfer_window"),
+            (input.scoped_cap, "configured_scope_cap"),
+            (input.ready_parts.max(1), "ready_parts_or_window"),
+            (memory_cap, "memory_pressure"),
+            (playback_cap, "music_playback"),
+            (if input.competing_upload { 2 } else { u32::MAX }, "competing_upload"),
+        ] {
+            if cap < target && cap == effective && !reasons.contains(&reason) {
+                reasons.push(reason);
+            }
+        }
+        super::monitoring::Decision {
+            requested: NonZeroU32::new(effective.max(1)).unwrap(),
+            worker_cap: self.cap.get(),
+            adaptive_target: Some(target),
+            reasons,
+            music_pressure: match input.playback {
+                Pressure::Idle if !input.music_policy_enabled => "not_applied",
+                Pressure::Idle => "idle",
+                Pressure::Active => "active",
+                Pressure::AtRisk => "at_risk",
+            },
+            music_cap: (playback_cap != u32::MAX).then_some(playback_cap),
+        }
     }
     pub fn observe(&mut self, outcome: TickOutcome, sample: BatchSample) {
         if sample.flood_wait_seconds > 0
@@ -130,6 +179,13 @@ impl AdaptiveWindow {
             || matches!(outcome, TickOutcome::ReviewRequired | TickOutcome::CancellationObserved)
         {
             self.reset(1);
+            self.feedback_reason = Some(if sample.flood_wait_seconds > 0 {
+                "flood_wait"
+            } else if sample.proxy_failures > 0 {
+                "proxy_degraded"
+            } else {
+                "provider_review"
+            });
             return;
         }
         if outcome == TickOutcome::RetryScheduled || sample.retryable_failures > 0 {
@@ -138,6 +194,7 @@ impl AdaptiveWindow {
             } else {
                 self.width.get() / 2
             });
+            self.feedback_reason = Some("retry_history");
             return;
         }
         if outcome == TickOutcome::WaitingForCapacity || sample.capacity_limited {
@@ -146,6 +203,7 @@ impl AdaptiveWindow {
             self.capacity_waits = self.capacity_waits.saturating_add(1);
             if self.capacity_waits >= 3 {
                 self.reset(self.width.get() / 2);
+                self.feedback_reason = Some("capacity_feedback");
             }
             return;
         }
@@ -162,6 +220,7 @@ impl AdaptiveWindow {
         {
             if let Some(probe) = self.probe.take() {
                 self.reset(probe.previous_width);
+                self.feedback_reason = Some("probe_backoff");
                 self.cooldown = PROBE_COOLDOWN;
             } else {
                 self.baseline = None;
@@ -185,6 +244,7 @@ impl AdaptiveWindow {
             self.slow += 1;
             if self.slow >= 2 {
                 self.reset(self.width.get() / 2);
+                self.feedback_reason = Some("throughput_feedback");
             }
             return;
         }
@@ -202,6 +262,7 @@ impl AdaptiveWindow {
         if let Some(probe) = self.probe.take() {
             if smoothed.rate < probe.baseline.rate * 1.05 {
                 self.reset(probe.previous_width);
+                self.feedback_reason = Some("probe_backoff");
                 self.baseline = Some(probe.baseline);
                 self.cooldown = PROBE_COOLDOWN;
             }
@@ -214,6 +275,7 @@ impl AdaptiveWindow {
         if self.width < self.cap {
             let previous_width = self.width.get();
             self.reset(previous_width + 1);
+            self.feedback_reason = Some("adaptive_probe");
             self.probe = Some(Probe {
                 previous_width,
                 baseline: smoothed,
@@ -348,6 +410,7 @@ pub async fn read_inputs(
         available_memory: available_memory(),
         memory_floor: u64::from(config.adaptive_memory_floor_mib) * MIB,
         playback: crate::domains::transfers::playback::read(user).await,
+        music_policy_enabled: config.music_aware_adaptive,
     })
 }
 
@@ -454,6 +517,7 @@ mod tests {
             available_memory: Some(1024 * MIB),
             memory_floor: 256 * MIB,
             playback: Default::default(),
+            music_policy_enabled: true,
         }
     }
     fn grow(a: &mut AdaptiveWindow) {

@@ -110,7 +110,8 @@ See [PRODUCT-UX.md](PRODUCT-UX.md). One shared Shadcn rust-react / UI SDK visual
 - [x] **ROXI-UX-09** Music library and persistent minimal player — local design baseline only; Phase 16 production integration remains open.
 - [x] **ROXI-UX-10** Gallery photo/video timeline, albums, viewer and contextual metadata — local design baseline only; production media/storage/authorization integration remains open.
 - [x] **ROXI-UX-11** Sharing and workspaces — local design baseline only; Phase 15 production grant, workspace, request and authorization integration remains open.
-- [x] **ROXI-UX-12** Cross-mode visual and interaction validation — local design baseline accepted (48/48 browser combinations plus regressions); full accessibility and live product release validation remain open.
+- [ ] **ROXI-UX-12** Product UX acceptance reopened after review. Local browser regression evidence remains valid for the scenarios exercised. Current acceptance criteria and outstanding validation are recorded in UX-AUDIT.md.
+  - Layout follow-up: Files, Search, Account and Admin Users share page insets, heading styles and section spacing. The shell breadcrumb aligns with the content through scrollbar changes in LTR and RTL. Welcome, Error and authentication share the responsive page gutter. Local verification passed TypeScript, lint, production build, 60 frontend tests and 28 Chromium combinations with production assets and synthetic responses, including the new cross-page geometry assertions.
 
 2026-12-06 initial implementation: pinned upstream shadcn/laravel-starter-kits rust-react registry commit ff806c1227229620d05c49fb63c3acfd1004e1c9, 30 registry files including 25 primitives, two hooks, utils, components.json and merged app.css; license retained in docs/SHADCN-LICENSE.md. Exact UI SDK 0.1.0-beta.24, shadcn 4.24.0 and registry dependency versions locked. Preserved reduced-motion CSS and system dark preference; first AccountForm slice adopts Button/Input/Label/Card with existing Inertia form contracts. TypeScript, 41 frontend tests, production build and existing Chromium file-manager regression passed (PIDs 574096, 575083). Expanded Chromium suite passed (PID 577837), including UI SDK login label/input/button, Google link, dark/light system preference switching, FormData field serialization and mobile containment. Synthetic screenshots: /tmp/roxifile-browser-FeyhQ8/file-manager-rtl-mobile.png and /tmp/roxifile-browser-FeyhQ8/auth-starter-kit-mobile.png. Scoped Vite Plus lint passed: 0 warnings/errors. Login submission itself was not tested by the synthetic browser; Rust account_security tests cover backend authentication. Full shell, locale/theme preference control, settings, Music and Gallery remain open. No new commit/push.
 
@@ -612,7 +613,7 @@ Pin and document the evaluated dependency versions.
 
 ### ROXI-03B — Telegram authentication
 
-**Task priority:** P0. Critical feasibility gate.
+**Task priority:** P0 (owner requested immediate usable browser connection setup; remaining OTP/2FA browser flow is next). Critical feasibility gate.
 
 **Implementation:** Internal phone/OTP/2FA/bot login, restore and logout runtime plus local CLI candidate · **Validation:** Compile-checked; input validation and local sender lifecycle tested; live authentication not run · **Release:** Not ready
 
@@ -628,6 +629,7 @@ Implement:
 - [ ] **ROXI-03B.02** OTP submission.
 - [ ] **ROXI-03B.03** Telegram two-factor authentication.
 - [x] **ROXI-03B.04** Authorization status (account settings show owner-scoped personal/bot state and verified DC; no credential material).
+- [x] **ROXI-03B.04a** Create one pending owner-scoped personal connection through Account Settings (verified email, throttle, serialized owner admission, up to 10 active connections; local operator-configured SOCKS5 route assigned atomically). Complete login through interactive telegram:connect USER SESSION with configured app credentials and assigned proxy. Browser OTP/2FA remains open.
 - [ ] **ROXI-03B.05** Session restoration.
 - [ ] **ROXI-03B.06** Session logout.
 - [ ] **ROXI-03B.07** Bot authentication.
@@ -2141,10 +2143,21 @@ Display independently:
 - [x] **ROXI-11B.08** Retry countdown (Chromium fixture confirms the displayed retry seconds decrease on refresh).
 - [x] **ROXI-11B.09** Active part count.
 - [x] **ROXI-11B.10** Configured concurrency.
-- [ ] **ROXI-11B.11** Effective concurrency.
+- [x] **ROXI-11B.11** Effective concurrency (upload/download local implementation, development migrations, controlled benchmarks and Chromium validated; live successful Telegram round-trip remains blocked by proxy timeout).
 - [x] **ROXI-11B.12** Transfer state.
 - [x] **ROXI-11B.13** Verification state.
 - [x] **ROXI-11B.14** Browser download stage telemetry: design and validate a bounded, owner-scoped measured download path that reports real browser-received bytes where supported, with honest native-download fallback, no fake completion, no unbounded memory buffering, and exact cancellation/retry semantics. Use existing DualProgress second layer when actual measurements exist; do not infer browser receipt from server/cache completion. UI foundation already implemented in ROXI-UX-07.
+
+2026-12-06 — ROXI-11B.11 local completion: real upload worker admission observation in transfers/services/engine/durable/pipeline/monitoring.rs, using the existing GET /transfers/status owner-scoped projection and compact bilingual Transfer Details component. Configured width remains the persisted transfer window; worker cap, adaptive target, requested width, granted intermediate connection/account/DC/global permits and actual admitted parts are distinct. A capacity rejection records zero effective width and the actual limiting scope; a scope not reached is null. Effective width is the last observed batch size, not instantaneous RPC count; unacknowledged current-lease claims remain separately measured, including zero. Adaptive reasons come from actual controller input/feedback and permit acquisition. Experimental music pressure, disabled/fixed mode, active cap 2 and at-risk cap 1 are reported from worker decisions, and drained batch goodput is calculated from durably acknowledged bytes and elapsed dispatch time, not inferred music-caused speed loss. Observations are bounded best-effort PostgreSQL row updates with 250ms timeouts, current generation/fence/owner guards and a 60-second status freshness bound; stale/absent data stays unavailable, terminal uploads are excluded, no history or private provider credentials added. No dispatch limit, adaptive decision algorithm, authorization, retry or lease semantics intentionally changed. Upload engine only: download cache does not use this multipart adaptive policy and receives no invented concurrency metrics.
+
+Evidence: final cargo check with grammers-client passed; transfer_status 1/1; effective_concurrency_reports_real_admission_and_expires 1/1 (owner isolation, fixed/adaptive, actual admission, four grants, measured bytes, stale/generation rejection); private Redis playback pressure fixture 1/1 (actual cap 2 then 1, ACK bytes, expiry and outage); adaptive controller unit tests 12/12; disposable PostgreSQL cross-process global/account/connection/DC tests 4/4 (real zero admission and limiting reason, isolation and SIGKILL recovery), total 19 passing Rust tests. First Account assertion incorrectly required the account reason to be first despite an earlier partial connection grant; changed the test to check reason membership and reran all remaining scope tests successfully. TypeScript, scoped Vite Plus lint (zero warnings/errors), 60/60 frontend tests, production build and full Chromium transfer-manager fixture passed (PID 1061366; verifies new effective/adaptive/music/scope and measured-batch fields plus existing upload/download, recovery, RTL and theme behavior). Rust evidence /tmp/roxifile-11b11-final-rust.log (initial assertion failure recorded) and /tmp/roxifile-11b11-scoped-rerun.log (account/connection/DC pass); frontend evidence /tmp/roxifile-11b11-final-frontend.log. Migration 2026_12_06_000007_upload_concurrency_observation verified by isolated test databases; local roxi_storage migrate:status confirms pending, along with older unrelated migrations; no development or production migration applied. No live Telegram, causal music A/B benchmark, monitoring overhead benchmark or full release suite; no commit/push.
+
+
+2026-12-06 — ROXI-11B.11 follow-up: Download cache now persists bounded owner/object/fence-guarded actual read batch width, configured worker width, dispatched/drained state and measured contiguous committed-byte goodput (60-second freshness; paused, cancelled, stale or absent observations unavailable). Transfer Manager shows read width, remaining-chunk reduction and honest not-applicable multipart upload claims, adaptive/music and scoped upload permits. Shared ROXIFILE_TRANSFER_CONCURRENCY_MONITORING defaults true and gates best-effort writes only, not admission. Added 000008 download observation migration. Previous 21 pending migrations (including 000007) applied to local roxi_storage in batch 23 after backup and checking zero live leases; 000008 applied in batch 24 after separate backup. Backups retained privately under ~/.local/state/roxifile-qa-backups/. No production DB touched.
+Evidence: /tmp/roxifile-11b11-follow-bench.log: 12/12 focused executions passed (three engine/API regressions, six monitoring AB trials, three music trials). Upload monitoring fixed width 4, 8 MiB, simulator 25 ms delay: enabled 1578.096/1436.641/1777.504 ms, mean 1597.414 ms, aggregate 5.008 MiB/s; disabled 1786.759/1525.233/1993.447 ms, mean 1768.480 ms, aggregate 4.524 MiB/s. No added latency observed in this small sample; variability precludes claiming a speedup or a general overhead bound. Music: actual Redis feedback with 50 ms simulator, 2 MiB per state, three trials each: idle 634.228/594.324/741.966 ms (mean 656.839, aggregate 3.045 MiB/s, width 2); active 465.373/840.804/611.476 ms (mean 639.218, aggregate 3.129 MiB/s, width 2); at risk 863.648/823.092/1037.434 ms (mean 908.058, aggregate 2.203 MiB/s, width 1). Observed at-risk goodput reduction 27.67% relative to idle; active and idle both admitted width 2, no established active slowdown. Synthetic pressure, fixed order, small sample; not an actual audio playback quality or universal internet-speed measurement. Additional controlled AB acceptance: /tmp/roxifile-11b11-download-overhead.log, six successful executions, each with a fresh 8 MiB upload, verified publication, retirement of only the simulator fixture, four cache-read batches at width 4, full-cache SHA-256 verification, and presence/absence of actual observations as configured. Upload repeat: ON 1264.321/1200.463/1329.547 ms (mean 1264.777, aggregate 6.325 MiB/s); OFF 1217.636/1086.051/1280.730 ms (mean 1194.806, aggregate 6.696 MiB/s); observed elapsed change +5.86%. Download cache: ON 2304.797/2440.771/2099.695 ms (mean 2281.754, aggregate 3.506 MiB/s); OFF 2313.196/2682.717/2407.606 ms (mean 2467.840, aggregate 3.242 MiB/s); observed elapsed change -7.54%. Small sample, no general overhead bound or causal speedup; both engines now measured.
+Frontend /tmp/roxifile-11b11-follow-frontend.log: typecheck, scoped lint 0 warnings/errors, 60/60 tests, production build and Chromium (PID 1108223) passed including download concurrency details and existing transfer behavior. Grammers-enabled build PID 1107703 exit 0; domain layout, fmt and diff checks passed.
+Live QA: initial attempt rejected by persisted spool root identity mismatch before creating a transfer. Local Btrfs device number changed 56 to 54 with unchanged inode 18732755; no assumption of identity based on inode alone. One-off supervised local QA-only recovery under PostgreSQL exclusive table locks, no other client connection, zero active leases/caches/repairs/deletion requests, exact six completed QA objects and no other data files: exclusive locks on all 92 existing lock files, verified private ownership/modes/no symlinks, 23 acknowledged part hashes and all six complete object SHA-256 values (11,534,353 bytes), compared exact old budget identity and limits, changed only root_identity 56:18732755 -> 54:18732755 atomically. No file deleted, no general root guard bypass, no other DB or user. This does not implement general disaster-recovery root rebinding.
+New bounded local CLI telegram:roxi-bench USER SESSION --confirm --verify-cache publishes one 2 MiB synthetic fixture, validates upload observations, retires only that fresh verified fixture source, rebuilds its cache from Telegram with width 4, verifies full SHA-256 and real download observations. It preserves all existing objects and remote messages. Actual run /tmp/roxifile-11b11-follow-live-qa-rebound.log PID 1115147 exit 1: authorized QA session 1, DC4, transfer 7; both ingress chunks committed (2097152 bytes), four genuine part RPC starts within 8 ms; all four timed out at about 30 s. Persisted effective=4 with all four permit scopes granted 4; measured_batch acknowledged_bytes=0, elapsed_ms=30051, bytes_per_second=0. DB state paused, retry_class proxy, retained source, four unresolved unacknowledged claims, no ingress/worker/session lease, session remains authorized. No publication or cache rebuild; do not replay unresolved claims or bypass QA eligibility. An independent subsequent real read-only telegram:audit-storage 1 1 [configured API ID] 1 --full on the same configured proxy passed: PID 1133137 exit 0 (11.62 s), ContentMatches for previously verified QA object 1, no repair, no upload/deletion. This establishes live read/full digest verification, not the new download-cache concurrency path. Live successful new round-trip remains open pending supervised proxy recovery and ambiguity resolution. No commit/push.
 
 2026-12-06 — ROXI-11B.14 local completion: measured browser delivery from the existing ready, owner-scoped object-pinned Transfer Manager download row. Explicit Download with progress invokes a supported secure-context Save File Picker directly from the user gesture, then rechecks authenticated owner using GET /files/offline-owner; streams the existing GET /files/{id}/download?object={object_id} attachment into a writable file with backpressure (no whole-file Blob/ArrayBuffer or persisted handles). Exact decimal-string identity and byte length, HTTP 200 attachment, octet-stream, Content-Length and identity encoding are checked; redirects, short/excess body, permission/disk/close failures fail closed. Browser bytes are counted after writes; shared DualProgress light layer remains confirmed Telegram cache and dark layer measures actual browser bytes. Saved state requires full byte count, fresh owner recheck and successful writable close. Cancellation before commit aborts reader/writer; retry is explicit from byte zero. One active measured download per tab, at most 20 in-memory records, no cross-tab file-handle persistence; cleared/aborted on owner changes, authorization failure, logout/offline scope invalidation, pagehide and shell teardown. Scope change during the already-started final close cannot roll back the committed destination; no success published for an invalidated owner. Existing native download link and File Manager/preview native attachment links remain unchanged and untracked; unsupported browsers retain the native path. No new Rust endpoints/schema or changes to transfer engine. No arbitrary-size browser memory buffering; actual resource usage/large-file benchmarks and native OS chooser across platforms remain release QA.
 
@@ -2234,27 +2247,27 @@ Preserve existing advanced organization features.
 
 **Task priority:** P1.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Partial (backend domain + search rules complete; Music tags, Playlist tags, and Tag Explorer UI open) · **Validation:** Partial (Rust integration tests pass) · **Release:** Not ready
 
 **Dependencies:** Phase 10; ROXI-17D (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** `database/migrations/2026_12_07_000001_create_discovery_tags.rs`, `src/domains/discovery/dto/tags.rs`, `src/domains/discovery/dto/search.rs`, `src/domains/discovery/actions/tags.rs`, `src/domains/discovery/http/handlers/tags.rs`, `src/domains/discovery/queries/search.sql`, `src/routes/web.rs`, `tests/discovery_tags.rs`. Verified `cargo test --locked --offline --test discovery_tags` (3/3), `cargo test --locked --offline --test file_catalog` (14/14), `bash scripts/check-domain-layout.sh`, `cargo fmt --all --check`, and scoped `cargo clippy --locked --offline --lib --bins --test discovery_tags --test file_catalog --test search_discovery -- -D warnings`. Music tags (`ROXI-12A.03`), Playlist tags (`ROXI-12A.04`), Tag Explorer UI (`ROXI-12A.11`), and release benchmarks/live checks remain open.
 
 - [x] **ROXI-12A.01** File tags (owner-scoped labels are visible on verified file rows and in properties; assignment remains the revision-fenced metadata editor).
-- [ ] **ROXI-12A.02** Folder tags.
+- [x] **ROXI-12A.02** Folder tags.
 - [ ] **ROXI-12A.03** Music tags.
 - [ ] **ROXI-12A.04** Playlist tags.
-- [ ] **ROXI-12A.05** Tag categories.
-- [ ] **ROXI-12A.06** Tag hierarchy.
-- [ ] **ROXI-12A.07** Aliases.
-- [ ] **ROXI-12A.08** Tag merging.
-- [ ] **ROXI-12A.09** Bulk assignment.
-- [ ] **ROXI-12A.10** Bulk removal.
+- [x] **ROXI-12A.05** Tag categories.
+- [x] **ROXI-12A.06** Tag hierarchy.
+- [x] **ROXI-12A.07** Aliases.
+- [x] **ROXI-12A.08** Tag merging.
+- [x] **ROXI-12A.09** Bulk assignment.
+- [x] **ROXI-12A.10** Bulk removal.
 - [ ] **ROXI-12A.11** Tag Explorer.
-- [ ] **ROXI-12A.12** Duplicate cleanup.
-- [ ] **ROXI-12A.13** AND/OR/NOT matching.
+- [x] **ROXI-12A.12** Duplicate cleanup.
+- [x] **ROXI-12A.13** AND/OR/NOT matching.
 
 ### ROXI-12B — Smart folders
 
@@ -2274,7 +2287,7 @@ Preserve existing advanced organization features.
 - [x] **ROXI-12B.04** Reusable saved searches.
 - [x] **ROXI-12B.05** Nested conditions.
 - [x] **ROXI-12B.06** Metadata filters.
-- [ ] **ROXI-12B.07** Tag filters.
+- [x] **ROXI-12B.07** Tag filters.
 - [x] **ROXI-12B.08** Date filters.
 - [x] **ROXI-12B.09** File size filters.
 - [x] **ROXI-12B.10** Storage filters.
@@ -2300,7 +2313,7 @@ Use PostgreSQL capabilities for:
 - [x] **ROXI-12C.03** Trigram indexing.
 - [x] **ROXI-12C.04** Full-text search.
 - [x] **ROXI-12C.05** Metadata filtering.
-- [ ] **ROXI-12C.06** Tag queries.
+- [x] **ROXI-12C.06** Tag queries.
 - [ ] **ROXI-12C.07** Music search.
 
 Use pgvector for semantic search when implemented.
@@ -3298,7 +3311,7 @@ Implement a comprehensive administrative dashboard.
 
 Support:
 
-- [ ] **ROXI-19A.01** User management.
+- [ ] **ROXI-19A.01** User management (initial listing, name edit and manual verification delivered; role/suspension/deletion and durable audit gates open).
 - [ ] **ROXI-19A.02** Storage connections.
 - [ ] **ROXI-19A.03** Telegram session status.
 - [ ] **ROXI-19A.04** Active transfers.
@@ -3313,6 +3326,8 @@ Support:
 - [ ] **ROXI-19A.13** Storage quotas.
 - [ ] **ROXI-19A.14** Transfer failures.
 - [ ] **ROXI-19A.15** Recent security events.
+
+2026-12-06 — Owner-requested usability increment (ROXI-02B / ROXI-03B.04a / ROXI-19A.01): native Inertia /admin/users protected by authenticated verified administrator membership; paginated 50-row list with public account fields only, current/admin role badges, ordinary-account display-name edit and explicit manual email verification. Writes require correct current administrator password and throttle, lock and recheck actor hash/verified membership, lock target, forbid self/peer-admin updates and reject role escalation fields. Role navigation is a lazy shared server-checked capability, not authority. No web role assignment, suspension, account deletion, credential reset, private user file or Telegram session access. Structured security events only, durable audit remains open. Trusted OS operator commands user:create-admin (interactive hidden password and confirmation, native validated email and minimum 12 characters/72-byte bcrypt ceiling, atomic new verified account + membership, rejects existing email) and user:promote-admin EMAIL --verify --confirm (existing account only, idempotent and preserves existing passwords) restricted to local/test environment; no production bootstrap claim. Account Settings can create pending personal connections for verified users only; request fields cannot select a foreign owner or authorize a session; reuses pending records, local configured route only, no browser-provided proxy URI. New telegram:connect uses exclusively owner-assigned proxy and configured application credentials with terminal-only phone/OTP/2FA input and existing fenced runtime. Browser auth UI, web proxy management, QR/bot workflow and real new-account authorization still open. No legacy database, worktree or branch changes. Account security suite 23/23, TUS regression 32/32 (one opt-in private Redis test ignored), 60/60 frontend tests, TypeScript, scoped lint, production build and domain layout guard passed. No new schema migration. No commit/push.
 
 ### ROXI-19B — Observability
 
@@ -4179,3 +4194,7 @@ Do not declare complete feature parity if features remain missing.
 Do not declare production readiness based solely on successful compilation or synthetic tests.
 
 ---
+
+2026-12-06 owner-directed visual redesign follow-up: animated public entry with reduced-motion support, shared public header, centered authentication surface, sidebar interaction polish and clearer transfer availability wording. Lint/types, production build, 60 frontend tests, 28 production Chromium combinations and 24 isolated media/sharing combinations passed. Home desktop and Login mobile screenshots inspected. ROXI-UX-12 stays open with production integration and live acceptance requirements in UX-AUDIT.md.
+
+2026-12-06 — ROXI-UX Persian typography and complete existing-surface review: self-hosted original IRANYekan Web Regular/Bold WOFF2, root-locale and portalled-menu inheritance, Persian heading/paragraph rhythm and consistent authentication input heights. Secondary catalog tools moved into one keyboard-accessible dropdown, mobile toolbar compacted, mixed-direction quota values corrected, neutral progress styling and localized file/folder pickers applied. Music, Gallery, Sharing and Workspace presentations now share workspace framing and headings. Frontend lint/types and production build passed. Chromium evidence: 72 production page/section combinations, 13 Persian menu/panel captures, dedicated transfer regression and 24 isolated media/sharing combinations. Actual browser font-family glyph evidence, localhost font delivery and live Home/Login/Registration visual checks recorded in UX-AUDIT.md. ROXI-UX-12 remains open for real-data production journeys and outstanding integrations. No migration, live Telegram action, commit or push.

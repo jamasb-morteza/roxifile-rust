@@ -2,6 +2,7 @@ import { Button, buttonVariants } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
+import { useLoadingIndicator } from '@/hooks/use-loading-indicator';
 import { Search as SearchIcon, SlidersHorizontal, Bookmark, FolderSearch, ChevronRight, RotateCcw } from 'lucide-react';
 import CatalogIcon from '../../components/file-manager/CatalogIcon';
 import { useNavigationGuard } from '../../layouts/navigation-guard';
@@ -54,7 +55,7 @@ type Saved = { id: string; name: string; kind: 'search' | 'smart_folder'; defini
 const initial: Definition = { version: 1, mode: 'contains', sort: 'updated', direction: 'desc' };
 const button = buttonVariants({ variant: 'outline', size: 'sm' });
 const field =
-    'h-9 w-full min-w-0 rounded-md border border-input bg-background px-3 py-1 text-sm focus-visible:outline-2 focus-visible:outline-ring';
+    'h-8 w-full min-w-0 rounded-md border border-input bg-background px-2.5 py-1 text-[13px] focus-visible:outline-2 focus-visible:outline-ring';
 const emptyPage: Page<Entry> = { data: [], next_cursor: null };
 
 export default function Search() {
@@ -78,6 +79,8 @@ export default function Search() {
     const [saving, setSaving] = useState(false);
     const [editing, setEditing] = useState<string | null>(null);
     const [revision, setRevision] = useState(0);
+    const showLoading = useLoadingIndicator(busy && !page.data.length);
+    const showSavedLoading = useLoadingIndicator(savedLoading && !saved.length);
     useNavigationGuard(saving);
     const queryRef = useRef<HTMLInputElement>(null);
     const resultRef = useRef<HTMLUListElement>(null);
@@ -86,7 +89,6 @@ export default function Search() {
         setDefinition({ ...next });
         setCursor(null);
         setHistory([]);
-        setPage(emptyPage);
         setBusy(true);
         setError(false);
     }
@@ -136,7 +138,6 @@ export default function Search() {
     }, [savedRevision]);
     function pageTo(next: string | null) {
         setBusy(true);
-        setPage(emptyPage);
         setCursor(next);
         setError(false);
     }
@@ -192,8 +193,8 @@ export default function Search() {
         options: [string, string][],
     ) {
         return (
-            <label className="block min-w-0 space-y-1 text-sm">
-                <span className="font-medium">{label}</span>
+            <label className="block min-w-0 space-y-1 text-xs">
+                <span className="font-medium text-muted-foreground">{label}</span>
                 <select
                     className={field}
                     value={definition[key] ?? ''}
@@ -210,8 +211,8 @@ export default function Search() {
     }
     function input(label: string, key: 'mime' | 'extension' | 'description' | 'metadata_key' | 'metadata_value') {
         return (
-            <label className="block min-w-0 space-y-1 text-sm">
-                <span className="font-medium">{label}</span>
+            <label className="block min-w-0 space-y-1 text-xs">
+                <span className="font-medium text-muted-foreground">{label}</span>
                 <Input
                     className={field}
                     value={definition[key] ?? ''}
@@ -222,8 +223,8 @@ export default function Search() {
     }
     function numeric(label: string, key: 'min_size' | 'max_size' | 'directory' | 'connection') {
         return (
-            <label className="block min-w-0 space-y-1 text-sm">
-                <span className="font-medium">{label}</span>
+            <label className="block min-w-0 space-y-1 text-xs">
+                <span className="font-medium text-muted-foreground">{label}</span>
                 <Input
                     type="number"
                     min={key === 'directory' || key === 'connection' ? 1 : 0}
@@ -243,8 +244,8 @@ export default function Search() {
     function date(label: string, key: 'created_after' | 'created_before' | 'updated_after' | 'updated_before') {
         const current = definition[key];
         return (
-            <label className="block min-w-0 space-y-1 text-sm">
-                <span className="font-medium">{label}</span>
+            <label className="block min-w-0 space-y-1 text-xs">
+                <span className="font-medium text-muted-foreground">{label}</span>
                 <Input
                     type="date"
                     className={field}
@@ -263,22 +264,12 @@ export default function Search() {
         );
     }
     return (
-        <main
-            dir={locale === 'fa' ? 'rtl' : 'ltr'}
-            lang={locale}
-            className="min-h-full bg-background p-3 text-foreground sm:p-6"
-        >
+        <main dir={locale === 'fa' ? 'rtl' : 'ltr'} lang={locale} className="min-h-full">
             <Head title={t('File discovery', 'جست‌وجوی فایل')} />
-            <div className="mx-auto max-w-6xl space-y-4">
-                <header className="flex flex-wrap items-start justify-between gap-3">
-                    <div>
-                        <h1 className="text-xl font-semibold tracking-tight">{t('File discovery', 'جست‌وجوی فایل')}</h1>
-                        <p className="text-sm text-muted-foreground">
-                            {t(
-                                'Find files and folders by name or metadata.',
-                                'فایل‌ها و پوشه‌ها را براساس نام یا فراداده پیدا کنید.',
-                            )}
-                        </p>
+            <div className="workspace-frame workspace-page">
+                <header className="workspace-heading">
+                    <div className="min-w-0 space-y-1">
+                        <h1 className="page-title">{t('File discovery', 'جست‌وجوی فایل')}</h1>
                     </div>
                     <Button
                         variant={savedOpen ? 'secondary' : 'outline'}
@@ -290,9 +281,9 @@ export default function Search() {
                         {t('Saved views', 'نماهای ذخیره‌شده')}
                     </Button>
                 </header>
-                <div className="space-y-3 rounded-lg border bg-card p-3 sm:p-4">
-                    <label className="block space-y-2">
-                        <span className="text-sm font-medium">
+                <div className="space-y-2.5">
+                    <label className="block space-y-1.5">
+                        <span className="text-xs font-medium text-muted-foreground">
                             {t('Search names and metadata', 'جست‌وجوی نام و فراداده')}
                         </span>
                         <div className="relative">
@@ -304,7 +295,7 @@ export default function Search() {
                                 ref={queryRef}
                                 type="search"
                                 maxLength={256}
-                                className="ps-9"
+                                className="h-9 ps-9 text-sm"
                                 placeholder={t('Search your library…', 'جست‌وجو در کتابخانه…')}
                                 value={definition.q ?? ''}
                                 onChange={(e) => put('q', e.target.value || undefined)}
@@ -317,7 +308,7 @@ export default function Search() {
                             />
                         </div>
                     </label>
-                    <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+                    <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
                         {select(t('Match', 'تطبیق'), 'mode', [
                             ['contains', t('Contains', 'شامل')],
                             ['exact', t('Exact', 'دقیق')],
@@ -342,65 +333,95 @@ export default function Search() {
                             ['asc', t('Ascending', 'صعودی')],
                         ])}
                     </div>
-                    <details className="rounded-md border p-3">
-                        <summary className="cursor-pointer text-sm font-medium">
-                            <SlidersHorizontal className="me-2 inline size-4" aria-hidden="true" />
-                            {t('Advanced filters', 'فیلترهای پیشرفته')}
+                    <details className="min-w-0 rounded-lg border border-border/75 bg-card/60 px-3 py-2">
+                        <summary className="flex cursor-pointer list-none items-center gap-2 text-sm font-medium">
+                            <SlidersHorizontal className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                            <span>{t('Advanced filters', 'فیلترهای پیشرفته')}</span>
                         </summary>
-                        <div className="mt-3 grid gap-3 sm:grid-cols-2 md:grid-cols-3">
-                            {input('MIME', 'mime')}
-                            {input(t('Extension', 'پسوند'), 'extension')}
-                            {input(t('Description', 'توضیحات'), 'description')}
-                            {numeric(t('Min bytes', 'حداقل بایت'), 'min_size')}
-                            {numeric(t('Max bytes', 'حداکثر بایت'), 'max_size')}
-                            {select(t('Provider', 'ارائه‌دهنده'), 'provider', [
-                                ['', t('Any', 'همه')],
-                                ['telegram', 'Telegram'],
-                            ])}
-                            {numeric(t('Connection ID', 'شناسه اتصال'), 'connection')}
-                            {numeric(t('Folder ID', 'شناسه پوشه'), 'directory')}
-                            {select(t('Encryption', 'رمزنگاری'), 'encryption', [
-                                ['', t('Any', 'همه')],
-                                ['not_managed', t('Not managed', 'مدیریت‌نشده')],
-                            ])}
-                            {date(t('Created from (UTC)', 'ایجاد از (UTC)'), 'created_after')}
-                            {date(t('Created through (UTC)', 'ایجاد تا (UTC)'), 'created_before')}
-                            {date(t('Updated from (UTC)', 'ویرایش از (UTC)'), 'updated_after')}
-                            {date(t('Updated through (UTC)', 'ویرایش تا (UTC)'), 'updated_before')}
-                            <label className="block min-w-0 space-y-1 text-sm">
-                                <span>{t('Favorites', 'علاقه‌مندی‌ها')}</span>
-                                <select
-                                    className={field}
-                                    value={definition.favorite == null ? '' : String(definition.favorite)}
-                                    onChange={(e) =>
-                                        put('favorite', e.target.value === '' ? undefined : e.target.value === 'true')
-                                    }
-                                >
-                                    <option value="">{t('Any', 'همه')}</option>
-                                    <option value="true">{t('Favorites only', 'فقط علاقه‌مندی‌ها')}</option>
-                                    <option value="false">{t('Not favorites', 'غیرعلاقه‌مندی‌ها')}</option>
-                                </select>
-                            </label>
-                            {input(t('Metadata key', 'کلید فراداده'), 'metadata_key')}
-                            {input(t('Metadata value', 'مقدار فراداده'), 'metadata_value')}
-                            <label className="flex items-center gap-2">
-                                <input
-                                    type="checkbox"
-                                    className="size-4 accent-primary"
-                                    checked={definition.subtree ?? false}
-                                    onChange={(e) => put('subtree', e.target.checked)}
-                                />
-                                {t('Include subfolders', 'شامل زیرپوشه‌ها')}
-                            </label>
-                            <label className="flex items-center gap-2">
-                                <input
-                                    type="checkbox"
-                                    className="size-4 accent-primary"
-                                    checked={definition.trash ?? false}
-                                    onChange={(e) => put('trash', e.target.checked)}
-                                />
-                                {t('Trash only', 'فقط زباله‌دان')}
-                            </label>
+                        <div className="mt-3 space-y-3 border-t border-border/60 pt-3">
+                            <div className="space-y-2">
+                                <p className="text-[11px] font-medium tracking-wide text-muted-foreground">
+                                    {t('File & content', 'فایل و محتوا')}
+                                </p>
+                                <div className="grid gap-2.5 sm:grid-cols-2 md:grid-cols-4">
+                                    {input(t('Extension', 'پسوند'), 'extension')}
+                                    {input('MIME', 'mime')}
+                                    {input(t('Description', 'توضیحات'), 'description')}
+                                    <label className="block min-w-0 space-y-1 text-xs">
+                                        <span className="font-medium text-muted-foreground">
+                                            {t('Favorites', 'علاقه‌مندی‌ها')}
+                                        </span>
+                                        <select
+                                            className={field}
+                                            value={definition.favorite == null ? '' : String(definition.favorite)}
+                                            onChange={(e) =>
+                                                put(
+                                                    'favorite',
+                                                    e.target.value === '' ? undefined : e.target.value === 'true',
+                                                )
+                                            }
+                                        >
+                                            <option value="">{t('Any', 'همه')}</option>
+                                            <option value="true">{t('Favorites only', 'فقط علاقه‌مندی‌ها')}</option>
+                                            <option value="false">{t('Not favorites', 'غیرعلاقه‌مندی‌ها')}</option>
+                                        </select>
+                                    </label>
+                                </div>
+                            </div>
+
+                            <div className="space-y-2 border-t border-border/50 pt-2.5">
+                                <p className="text-[11px] font-medium tracking-wide text-muted-foreground">
+                                    {t('Size & dates', 'حجم و تاریخ')}
+                                </p>
+                                <div className="grid gap-2.5 sm:grid-cols-2 md:grid-cols-3">
+                                    {numeric(t('Min bytes', 'حداقل بایت'), 'min_size')}
+                                    {numeric(t('Max bytes', 'حداکثر بایت'), 'max_size')}
+                                    {date(t('Created from (UTC)', 'ایجاد از (UTC)'), 'created_after')}
+                                    {date(t('Created through (UTC)', 'ایجاد تا (UTC)'), 'created_before')}
+                                    {date(t('Updated from (UTC)', 'ویرایش از (UTC)'), 'updated_after')}
+                                    {date(t('Updated through (UTC)', 'ویرایش تا (UTC)'), 'updated_before')}
+                                </div>
+                            </div>
+
+                            <div className="space-y-2 border-t border-border/50 pt-2.5">
+                                <p className="text-[11px] font-medium tracking-wide text-muted-foreground">
+                                    {t('Location & metadata', 'مکان و فراداده')}
+                                </p>
+                                <div className="grid gap-2.5 sm:grid-cols-2 md:grid-cols-3">
+                                    {numeric(t('Folder ID', 'شناسه پوشه'), 'directory')}
+                                    {numeric(t('Connection ID', 'شناسه اتصال'), 'connection')}
+                                    {select(t('Provider', 'ارائه‌دهنده'), 'provider', [
+                                        ['', t('Any', 'همه')],
+                                        ['telegram', 'Telegram'],
+                                    ])}
+                                    {select(t('Encryption', 'رمزنگاری'), 'encryption', [
+                                        ['', t('Any', 'همه')],
+                                        ['not_managed', t('Not managed', 'مدیریت‌نشده')],
+                                    ])}
+                                    {input(t('Metadata key', 'کلید فراداده'), 'metadata_key')}
+                                    {input(t('Metadata value', 'مقدار فراداده'), 'metadata_value')}
+                                </div>
+                                <div className="flex flex-wrap items-center gap-4 pt-1 text-xs">
+                                    <label className="flex items-center gap-2">
+                                        <input
+                                            type="checkbox"
+                                            className="size-3.5 rounded accent-primary"
+                                            checked={definition.subtree ?? false}
+                                            onChange={(e) => put('subtree', e.target.checked)}
+                                        />
+                                        {t('Include subfolders', 'شامل زیرپوشه‌ها')}
+                                    </label>
+                                    <label className="flex items-center gap-2">
+                                        <input
+                                            type="checkbox"
+                                            className="size-3.5 rounded accent-primary"
+                                            checked={definition.trash ?? false}
+                                            onChange={(e) => put('trash', e.target.checked)}
+                                        />
+                                        {t('Trash only', 'فقط زباله‌دان')}
+                                    </label>
+                                </div>
+                            </div>
                         </div>
                     </details>
                     <ConditionEditor
@@ -470,7 +491,7 @@ export default function Search() {
                 </div>
                 {savedOpen && (
                     <section
-                        className="space-y-3 rounded-lg border bg-card p-3 sm:p-4"
+                        className="space-y-3 border-t pt-3"
                         aria-label={t('Saved searches & smart folders', 'جست‌وجوهای ذخیره‌شده و پوشه‌های هوشمند')}
                     >
                         <div>
@@ -553,9 +574,12 @@ export default function Search() {
                                 {savedNotice}
                             </p>
                         )}
-                        {savedLoading ? (
-                            <Skeleton className="h-10 w-full" />
-                        ) : saved.length === 0 && !savedError ? (
+                        {showSavedLoading ? (
+                            <div className="flex items-center gap-3 p-3">
+                                <Skeleton className="size-6" />
+                                <Skeleton className="h-3 w-1/3" />
+                            </div>
+                        ) : !savedLoading && saved.length === 0 && !savedError ? (
                             <p className="text-sm text-muted-foreground">
                                 {t('No saved views yet.', 'هنوز نمایی ذخیره نشده است.')}
                             </p>
@@ -662,15 +686,25 @@ export default function Search() {
                             </Button>
                         </div>
                     )}
-                    {busy && (
-                        <div className="space-y-2 p-3">
-                            {Array.from({ length: 3 }, (_, i) => (
-                                <Skeleton key={i} className="h-10 w-full" />
-                            ))}
+                    {showLoading && (
+                        <div className="divide-y divide-border/60">
+                            {Array.from({ length: 3 }, (_, i) => {
+                                const titleWidths = ['w-2/5', 'w-1/3', 'w-1/2'];
+                                const subWidths = ['w-1/4', 'w-1/5', 'w-1/3'];
+                                return (
+                                    <div key={i} className="flex items-center gap-3 px-3 py-2.5">
+                                        <Skeleton className="size-7 shrink-0 rounded-md" />
+                                        <div className="flex-1 space-y-1.5">
+                                            <Skeleton className={'h-3 ' + titleWidths[i]} />
+                                            <Skeleton className={'h-2 ' + subWidths[i]} />
+                                        </div>
+                                    </div>
+                                );
+                            })}
                         </div>
                     )}
-                    {!busy && !error && !page.data.length && (
-                        <div className="p-8 text-center text-sm text-muted-foreground">
+                    {!busy && !showLoading && !error && !page.data.length && (
+                        <div className="content-arrive p-8 text-center text-sm text-muted-foreground">
                             <SearchIcon className="mx-auto mb-2 size-7" aria-hidden="true" />
                             {t(
                                 'Try another name or adjust the filters.',
@@ -679,8 +713,10 @@ export default function Search() {
                         </div>
                     )}
                     <ul
+                        inert={busy || showLoading}
+                        data-updating={busy}
                         ref={resultRef}
-                        className="divide-y"
+                        className="content-arrive divide-y transition-opacity duration-200 data-[updating=true]:opacity-60"
                         onKeyDown={(e) => {
                             if (!['ArrowDown', 'ArrowUp', 'Escape'].includes(e.key)) return;
                             e.preventDefault();
@@ -693,39 +729,40 @@ export default function Search() {
                             links[i + (e.key === 'ArrowDown' ? 1 : -1)]?.focus();
                         }}
                     >
-                        {page.data.map((item) => {
-                            const target = new URLSearchParams();
-                            const folder = item.kind === 'directory' && !item.trashed ? item.id : item.directory_id;
-                            if (folder) target.set('directory', folder);
-                            if (item.trashed) target.set('trash', '1');
-                            return (
-                                <li key={item.kind + ':' + item.id}>
-                                    <Link
-                                        className="flex min-w-0 items-center gap-3 p-3 hover:bg-muted/50 focus-visible:outline-2 focus-visible:outline-ring"
-                                        href={'/files' + (target.size ? '?' + target : '')}
-                                    >
-                                        <CatalogIcon kind={item.kind} mime={item.mime_type} />
-                                        <div className="min-w-0 flex-1">
-                                            <span className="block font-medium wrap-anywhere" dir="auto">
-                                                {item.name}
-                                            </span>
-                                            <span className="block text-xs text-muted-foreground wrap-anywhere">
-                                                {item.mime_type ?? t('Folder', 'پوشه')}
-                                                {item.size_bytes !== null ? ' · ' + item.size_bytes + ' B' : ''}
-                                                {item.original_name && item.original_name !== item.name
-                                                    ? ' · ' + item.original_name
-                                                    : ''}
-                                            </span>
-                                        </div>
-                                        {item.trashed && <Badge variant="outline">{t('Trash', 'زباله‌دان')}</Badge>}
-                                        <ChevronRight
-                                            className="size-4 shrink-0 text-muted-foreground rtl:rotate-180"
-                                            aria-hidden="true"
-                                        />
-                                    </Link>
-                                </li>
-                            );
-                        })}
+                        {!showLoading &&
+                            page.data.map((item) => {
+                                const target = new URLSearchParams();
+                                const folder = item.kind === 'directory' && !item.trashed ? item.id : item.directory_id;
+                                if (folder) target.set('directory', folder);
+                                if (item.trashed) target.set('trash', '1');
+                                return (
+                                    <li key={item.kind + ':' + item.id}>
+                                        <Link
+                                            className="flex min-w-0 items-center gap-3 p-3 hover:bg-muted/50 focus-visible:outline-2 focus-visible:outline-ring"
+                                            href={'/files' + (target.size ? '?' + target : '')}
+                                        >
+                                            <CatalogIcon kind={item.kind} mime={item.mime_type} />
+                                            <div className="min-w-0 flex-1">
+                                                <span className="block font-medium wrap-anywhere" dir="auto">
+                                                    {item.name}
+                                                </span>
+                                                <span className="block text-xs text-muted-foreground wrap-anywhere">
+                                                    {item.mime_type ?? t('Folder', 'پوشه')}
+                                                    {item.size_bytes !== null ? ' · ' + item.size_bytes + ' B' : ''}
+                                                    {item.original_name && item.original_name !== item.name
+                                                        ? ' · ' + item.original_name
+                                                        : ''}
+                                                </span>
+                                            </div>
+                                            {item.trashed && <Badge variant="outline">{t('Trash', 'زباله‌دان')}</Badge>}
+                                            <ChevronRight
+                                                className="size-4 shrink-0 text-muted-foreground rtl:rotate-180"
+                                                aria-hidden="true"
+                                            />
+                                        </Link>
+                                    </li>
+                                );
+                            })}
                     </ul>
                     <nav
                         className="flex items-center justify-end gap-2 border-t p-3"

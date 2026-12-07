@@ -1379,6 +1379,7 @@ async fn verified_parts(object: i64, generation: i64, plan: &PartPlan) -> larave
 mod retirement;
 pub use retirement::{OrphanAudit, RetirementReport};
 mod download_cache;
+pub mod download_monitoring;
 pub use download_cache::{CacheAction, CacheProgress, CacheTick};
 mod integrity;
 mod manual_retry;

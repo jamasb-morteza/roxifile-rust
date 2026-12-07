@@ -1,7 +1,28 @@
+import { Link } from '@inertiajs/react';
+import DownloadConcurrencyDetails, { type DownloadObservation } from './DownloadConcurrencyDetails';
+import ConcurrencyDetails, { type ConcurrencyObservation } from './ConcurrencyDetails';
 import { useMeasuredDownloads, type BrowserDownload } from './useMeasuredDownloads';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
-import { ArrowDownToLine, ArrowUpFromLine, ArrowLeftRight, ChevronDown, ChevronUp, History } from 'lucide-react';
+import { IconButton } from '@/components/ui/icon-button';
+import {
+    DropdownMenu,
+    DropdownMenuTrigger,
+    DropdownMenuContent,
+    DropdownMenuItem,
+} from '@/components/ui/dropdown-menu';
+import {
+    ArrowDownToLine,
+    ArrowUpFromLine,
+    ArrowLeftRight,
+    ChevronUp,
+    History,
+    CloudOff,
+    Plus,
+    X,
+    Settings2,
+    Bell,
+} from 'lucide-react';
 import { memo, useEffect, useRef, useState, type ChangeEvent, type DragEvent } from 'react';
 import { json, mutate, RequestError, type DownloadStatus, type Locale, type Page } from '../../lib/catalog-ui';
 import { parseByteCount } from '../../lib/byte-units';
@@ -42,6 +63,8 @@ type Upload = {
     terminated: boolean;
     expired: boolean;
     configured_concurrency: number;
+    concurrency?: ConcurrencyObservation | null;
+    concurrency_age_seconds?: number | null;
     active_part_claims: number;
     retry_seconds: number | null;
     retry_remaining_ms: number | null;
@@ -54,6 +77,8 @@ type Upload = {
     directory: string | null;
 };
 type Download = {
+    concurrency?: DownloadObservation | null;
+    concurrency_age_seconds?: number | null;
     object_id: string;
     file_id: string | null;
     name: string;
@@ -368,6 +393,7 @@ export default memo(function TransferManager({
     const t = (en: string, fa: string) => (locale === 'fa' ? fa : en);
     const measured = useMeasuredDownloads();
     const [expanded, setExpanded] = useState(false);
+    const [uploadComposerOpen, setUploadComposerOpen] = useState(false);
     const [view, setView] = useState<TransferView>('all');
     const [uploadFilter, setUploadFilter] = useState<'all' | 'active' | 'finished' | 'attention'>('all');
     const historyDetails = useRef<HTMLDetailsElement>(null);
@@ -734,6 +760,7 @@ export default memo(function TransferManager({
             setView('uploads');
             setUploadFilter('all');
             setExpanded(true);
+            setUploadComposerOpen(true);
         }
         window.addEventListener('roxifile:open-upload', openUpload);
         return () => window.removeEventListener('roxifile:open-upload', openUpload);
@@ -1141,898 +1168,1007 @@ export default memo(function TransferManager({
     const allVerified =
         eligible.length > 0 && !pending.length && eligible.every((u) => u.state === 'completed' && u.verified);
     const aggregate = allVerified ? 100 : total === 0n ? 0 : Math.min(99, Number((confirmed * 100n) / total));
+    const activeUploadCount = activeUploads.length + localOnly.length;
+    const activeDownloadCount =
+        activeDownloads.length +
+        browserRecords.filter((record) => ['choosing', 'receiving', 'saving'].includes(record.state)).length;
     return (
         <aside
             dir={locale === 'fa' ? 'rtl' : 'ltr'}
             lang={locale}
             aria-label={t('Transfer manager', 'مدیریت انتقال')}
-            className="w-full bg-background text-foreground"
+            className="relative w-full bg-background text-foreground"
             onDragOver={(e) => {
                 if (e.dataTransfer.types.includes('Files')) e.preventDefault();
             }}
             onDrop={drop}
         >
+            {activeUploadCount > 0 && aggregate > 0 && (
+                <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-x-0 top-0 h-0.5 overflow-hidden bg-muted"
+                >
+                    <div
+                        className="h-full bg-primary transition-[width] duration-300"
+                        style={{ width: aggregate + '%' }}
+                    />
+                </div>
+            )}
             <button
                 type="button"
-                className="flex w-full min-w-0 items-center gap-2 px-3 py-2 text-start text-sm font-medium hover:bg-muted/50 focus-visible:outline-2 focus-visible:outline-ring"
+                className="flex h-9 w-full min-w-0 items-center gap-2 px-3 text-start text-xs font-medium hover:bg-muted/45 focus-visible:outline-2 focus-visible:outline-ring"
                 aria-expanded={expanded}
                 aria-controls="transfer-content"
                 onClick={() => setExpanded(!expanded)}
             >
-                <ArrowLeftRight className="size-4 shrink-0" aria-hidden="true" />
+                <ArrowLeftRight className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                 <span>{t('Transfers', 'انتقال‌ها')}</span>
-                {snapshot && (
-                    <span className="flex min-w-0 flex-wrap items-center gap-1 text-xs text-muted-foreground">
-                        <span className="flex items-center gap-1">
-                            <ArrowUpFromLine className="size-3" aria-hidden="true" />
-                            <span aria-label={t('Active uploads', 'آپلودهای فعال')}>
-                                {activeUploads.length + localOnly.length}
-                            </span>
-                        </span>
-                        <span className="flex items-center gap-1">
-                            <ArrowDownToLine className="size-3" aria-hidden="true" />
-                            <span aria-label={t('Active downloads', 'دانلودهای فعال')}>
-                                {activeDownloads.length +
-                                    browserRecords.filter((record) =>
-                                        ['choosing', 'receiving', 'saving'].includes(record.state),
-                                    ).length}
-                            </span>
-                        </span>
-                        {attention > 0 && (
-                            <span className="rounded bg-muted px-1.5 py-0.5">
-                                {attention} {t('need attention', 'نیازمند بررسی')}
-                            </span>
-                        )}
+                {activeUploadCount > 0 && (
+                    <span
+                        className="inline-flex items-center gap-1 rounded-full border border-border/70 bg-muted/60 px-1.5 py-0.5 text-[11px] tabular-nums text-foreground"
+                        aria-label={t('Active uploads', 'آپلودهای فعال')}
+                    >
+                        <ArrowUpFromLine className="size-3" aria-hidden="true" />
+                        {activeUploadCount}
                     </span>
                 )}
-                <span className="ms-auto flex shrink-0 items-center gap-1">
-                    {notices.length > 0 && <span className="text-xs text-muted-foreground">{notices.length}</span>}
-                    {stale && <span className="text-xs text-muted-foreground">{t('Stale', 'قدیمی')}</span>}
-                    {expanded ? (
-                        <ChevronDown className="size-4" aria-hidden="true" />
-                    ) : (
-                        <ChevronUp className="size-4" aria-hidden="true" />
+                {activeDownloadCount > 0 && (
+                    <span
+                        className="inline-flex items-center gap-1 rounded-full border border-border/70 bg-muted/60 px-1.5 py-0.5 text-[11px] tabular-nums text-foreground"
+                        aria-label={t('Active downloads', 'دانلودهای فعال')}
+                    >
+                        <ArrowDownToLine className="size-3" aria-hidden="true" />
+                        {activeDownloadCount}
+                    </span>
+                )}
+                {attention > 0 && (
+                    <span
+                        className="rounded-full border border-destructive/40 bg-destructive/10 px-1.5 py-0.5 text-[11px] font-medium tabular-nums text-danger-text"
+                        title={t('Need attention', 'نیازمند بررسی')}
+                    >
+                        {attention}
+                        <span className="sr-only"> {t('need attention', 'نیازمند بررسی')}</span>
+                    </span>
+                )}
+                <span className="ms-auto flex shrink-0 items-center gap-2 text-muted-foreground">
+                    {notices.length > 0 && (
+                        <span
+                            className="size-1.5 rounded-full bg-primary"
+                            title={t('New transfer notifications', 'اعلان‌های جدید انتقال')}
+                        />
                     )}
+                    {stale && (
+                        <CloudOff className="size-3.5" aria-label={t('Status unavailable', 'وضعیت در دسترس نیست')} />
+                    )}
+                    <ChevronUp
+                        className={'size-3.5 transition-transform duration-200 ' + (expanded ? 'rotate-180' : '')}
+                        aria-hidden="true"
+                    />
                 </span>
             </button>
             <div className="sr-only" aria-live="polite">
                 {notices[0] ? notices[0].name + ': ' + stateLabel(notices[0].state, locale) : ''}
             </div>
-            {expanded && (
-                <div id="transfer-content" className="max-h-[45dvh] min-w-0 space-y-3 overflow-auto border-t p-3">
-                    <nav aria-label={t('Transfer views', 'نماهای انتقال')} className="flex flex-wrap gap-1">
-                        {(
-                            [
-                                ['all', t('All', 'همه'), ArrowLeftRight],
-                                ['uploads', t('Uploads', 'آپلودها'), ArrowUpFromLine],
-                                ['downloads', t('Downloads', 'دانلودها'), ArrowDownToLine],
-                                ['history', t('History', 'تاریخچه'), History],
-                            ] as const
-                        ).map(([id, label, Icon]) => (
-                            <Button
-                                key={id}
-                                type="button"
-                                size="sm"
-                                variant={view === id ? 'secondary' : 'ghost'}
-                                aria-pressed={view === id}
-                                onClick={() => selectView(id)}
+            <div
+                id="transfer-content"
+                className="transfer-panel"
+                data-open={expanded}
+                inert={!expanded}
+                aria-hidden={!expanded}
+            >
+                <div className="min-h-0 overflow-hidden">
+                    <div className="max-h-[45dvh] min-w-0 space-y-2.5 overflow-auto border-t border-border/75 bg-muted/15 p-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                            <nav
+                                aria-label={t('Transfer views', 'نماهای انتقال')}
+                                className="inline-flex items-center gap-0.5 rounded-lg border border-border/70 bg-background p-0.5"
                             >
-                                <Icon aria-hidden="true" />
-                                {label}
-                            </Button>
-                        ))}
-                    </nav>
-                    {!snapshot && !stale && (
-                        <p role="status" className="text-sm text-muted-foreground">
-                            {t('Loading transfer status…', 'در حال بارگذاری وضعیت انتقال…')}
-                        </p>
-                    )}
-                    {notificationsSupported && snapshot?.owner && (
-                        <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-border p-2 text-sm">
-                            <span>
-                                {browserNotifications
-                                    ? t('Browser notifications enabled', 'اعلان‌های مرورگر فعال است')
-                                    : t('Browser notifications are off', 'اعلان‌های مرورگر خاموش است')}
-                            </span>
-                            <button className={button} onClick={() => void toggleBrowserNotifications()}>
-                                {browserNotifications
-                                    ? t('Disable browser notifications', 'غیرفعال‌کردن اعلان‌های مرورگر')
-                                    : notificationPermission === 'denied'
-                                      ? t('Blocked by browser settings', 'مسدود در تنظیمات مرورگر')
-                                      : t('Enable browser notifications', 'فعال‌کردن اعلان‌های مرورگر')}
-                            </button>
-                        </div>
-                    )}
-                    {stale && (
-                        <p role="status" className="text-sm text-amber-700 dark:text-amber-300">
-                            {t('Status stale; reconnecting.', 'وضعیت قدیمی است؛ در حال اتصال مجدد.')}
-                        </p>
-                    )}
-                    {error && (
-                        <p role="alert" className="break-words text-sm text-danger-text">
-                            {error}
-                        </p>
-                    )}
-                    {notices.length > 0 && (
-                        <section className="space-y-1 rounded border border-border p-2 text-sm">
-                            <div className="flex items-center justify-between gap-2">
-                                <h3 className="font-semibold">{t('Transfer notifications', 'اعلان انتقال‌ها')}</h3>
-                                <button className={button} onClick={() => setNotices([])}>
-                                    {t('Dismiss', 'بستن')}
-                                </button>
-                            </div>
-                            {notices.map((n) => (
-                                <p key={n.key} className="break-all text-xs">
-                                    {n.name}: {stateLabel(n.state, locale)}
-                                </p>
-                            ))}
-                        </section>
-                    )}
-                    <div hidden={!showUploads} className="space-y-3">
-                        {!trash && (
-                            <section className="space-y-2 rounded-lg border border-border p-3">
-                                <label className="block text-sm">
-                                    {t('Storage connection', 'اتصال ذخیره‌سازی')}
-                                    <select
-                                        className="mt-1 block w-full rounded border border-input bg-transparent p-2 text-foreground"
-                                        value={connection}
-                                        onChange={(e) => setConnection(e.target.value)}
-                                    >
-                                        <option value="">{t('Choose connection', 'انتخاب اتصال')}</option>
-                                        {snapshot?.connections.map((id) => (
-                                            <option key={id} value={id}>
-                                                Telegram #{id}
-                                            </option>
-                                        ))}
-                                    </select>
-                                </label>
-                                <div className="flex flex-wrap items-center gap-2">
-                                    <button className={button} onClick={() => setPicking(!picking)}>
-                                        {t('Destination', 'مقصد')}:{' '}
-                                        {destination?.name ??
-                                            (directory ? '#' + directory : t('My files', 'فایل‌های من'))}
-                                    </button>
-                                    <button className={button} onClick={() => setDestination(null)}>
-                                        {t('Current folder', 'پوشه فعلی')}
-                                    </button>
-                                </div>
-                                {picking && (
-                                    <DestinationPicker
-                                        initial={null}
-                                        initialCrumbs={[]}
-                                        forbidden={new Set()}
-                                        locale={locale}
-                                        busy={false}
-                                        onChoose={(id, name) => {
-                                            setDestination({ id, name });
-                                            setPicking(false);
-                                        }}
-                                        onCancel={() => setPicking(false)}
+                                {(
+                                    [
+                                        ['all', t('All', 'همه'), ArrowLeftRight],
+                                        ['uploads', t('Uploads', 'آپلودها'), ArrowUpFromLine],
+                                        ['downloads', t('Downloads', 'دانلودها'), ArrowDownToLine],
+                                        ['history', t('History', 'تاریخچه'), History],
+                                    ] as const
+                                ).map(([id, label, Icon]) => (
+                                    <IconButton
+                                        key={id}
+                                        label={label}
+                                        icon={Icon}
+                                        variant={view === id ? 'secondary' : 'ghost'}
+                                        aria-pressed={view === id}
+                                        onClick={() => selectView(id)}
                                     />
-                                )}
-                                <label className="block text-sm">
-                                    {t(
-                                        'Choose files or drop files and folders here',
-                                        'انتخاب یا رها کردن فایل‌ها و پوشه‌ها',
-                                    )}
-                                    <input
-                                        type="file"
-                                        multiple
-                                        disabled={stale || !connection}
-                                        onChange={select}
-                                        className="block w-full text-sm"
-                                    />
-                                </label>
-                                <label className="block text-sm">
-                                    {t('Choose folder (supported browsers)', 'انتخاب پوشه (مرورگرهای سازگار)')}
-                                    <input
-                                        type="file"
-                                        multiple
-                                        {...{ webkitdirectory: '' }}
-                                        disabled={stale || !connection}
-                                        onChange={select}
-                                        className="block w-full text-sm"
-                                    />
-                                </label>
-                                <details className="text-xs text-muted-foreground">
-                                    <summary className="cursor-pointer">{t('Upload help', 'راهنمای آپلود')}</summary>
-                                    <p className="mt-2">
-                                        {t(
-                                            'Dropped folders preserve paths for files inside them, up to 100 files, 1,000 entries and 32 levels. Empty folders are skipped; folders create only when their first file uploads. Pausing ingress does not stop Telegram forwarding. After reload, reselect the exact file. After closing the browser, find the registered upload in the server transfer list and choose Resume with exact file. Unregistered queue items are session-only.',
-                                            'مسیر فایل‌های داخل پوشه‌های رهاشده تا ۱۰۰ فایل، ۱۰۰۰ مورد و ۳۲ سطح حفظ می‌شود. پوشه‌های خالی نادیده گرفته می‌شوند و پوشه هنگام بارگذاری نخستین فایل ساخته می‌شود. توقف آپلود مرورگر، ارسال تلگرام را متوقف نمی‌کند. پس از بارگذاری مجدد همان فایل را انتخاب کنید. پس از بستن مرورگر، آپلود ثبت‌شده را در فهرست انتقال‌های سرور پیدا کنید و ادامه با همان فایل را بزنید. آیتم‌های ثبت‌نشده فقط در نشست فعلی می‌مانند.',
-                                        )}
-                                    </p>
-                                </details>
-                            </section>
-                        )}
-                        {queue.length > 0 && (
-                            <section className="space-y-2">
-                                <h3 className="font-semibold">{t('Browser queue', 'صف مرورگر')}</h3>
-                                {queue.map((q) => (
-                                    <div key={q.key} className="min-w-0 space-y-2 rounded-md border bg-card p-3">
-                                        <p className="break-all text-sm font-medium">
-                                            {q.name} · {count(q.size)}
-                                        </p>
-                                        <p className="text-xs">
-                                            {active?.key === q.key
-                                                ? stateLabel(active.phase, locale) +
-                                                  (active.retry ? ' · ' + active.retry + 's' : '')
-                                                : stateLabel(q.state, locale)}{' '}
-                                            {q.error}
-                                        </p>
-                                        {active?.key === q.key ? (
-                                            <button
-                                                className={button}
-                                                disabled={active.phase === 'create'}
-                                                onClick={() => running.current?.controller.abort()}
-                                            >
-                                                {t('Pause browser', 'توقف مرورگر')}
-                                            </button>
-                                        ) : (
-                                            <>
-                                                {q.state === 'failed' &&
-                                                    q.retryable &&
-                                                    q.path !== null &&
-                                                    uploads.some(
-                                                        (u) =>
-                                                            '/tus/' + u.id === q.path &&
-                                                            !terminal.has(u.state) &&
-                                                            !u.terminated &&
-                                                            !u.expired,
-                                                    ) &&
-                                                    files.current.has(q.key) && (
-                                                        <button
-                                                            className={button}
-                                                            onClick={() =>
-                                                                change(q.key, {
-                                                                    state: 'queued',
-                                                                    error: undefined,
-                                                                    retryable: false,
-                                                                })
-                                                            }
-                                                        >
-                                                            {t('Retry upload', 'تلاش مجدد آپلود')}
-                                                        </button>
-                                                    )}
-                                                {q.state !== 'review' &&
-                                                    q.state !== 'failed' &&
-                                                    files.current.has(q.key) &&
-                                                    q.state !== 'queued' && (
-                                                        <button
-                                                            className={button}
-                                                            onClick={() => change(q.key, { state: 'queued' })}
-                                                        >
-                                                            {t('Resume', 'ادامه')}
-                                                        </button>
-                                                    )}
-                                                {q.state !== 'review' &&
-                                                    (q.state !== 'failed' ||
-                                                        q.error ===
-                                                            'Selected file does not match the original source') && (
-                                                        <label className="block text-xs">
-                                                            {t('Reselect exact source', 'انتخاب همان فایل')}
-                                                            <input
-                                                                type="file"
-                                                                onChange={(e) => reselect(q, e.target.files?.[0])}
-                                                                className="block w-full"
-                                                            />
-                                                        </label>
-                                                    )}
-                                                {q.state === 'queued' && (
-                                                    <button
-                                                        className={button}
-                                                        onClick={() => change(q.key, { state: 'paused' })}
-                                                    >
-                                                        {t('Pause queue item', 'توقف آیتم صف')}
-                                                    </button>
-                                                )}
-                                                <button
-                                                    className={button}
-                                                    onClick={() => {
-                                                        if (
-                                                            (!q.path && q.state !== 'review') ||
-                                                            confirm(
-                                                                t(
-                                                                    'Remove only this local queue entry?',
-                                                                    'فقط این آیتم محلی حذف شود؟',
-                                                                ),
-                                                            )
-                                                        )
-                                                            remove(q.key);
-                                                    }}
-                                                >
-                                                    {t('Remove local entry', 'حذف آیتم محلی')}
-                                                </button>
-                                            </>
-                                        )}
-                                    </div>
                                 ))}
-                            </section>
-                        )}
-                        {(uploads.length > 0 || pending.length > 0) && (
-                            <div className="text-xs">
-                                <p>
-                                    {t(
-                                        'Shown uploads and browser queue (verified completion only)',
-                                        'مجموع آپلودها و صف مرورگر (تکمیل تأییدشده)',
-                                    )}
-                                    : {aggregate}%
-                                </p>
-                                <progress className="w-full accent-primary" max={100} value={aggregate} />
-                            </div>
-                        )}
-                        {uploads.length > 0 && (
-                            <label className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
-                                {t('Upload status', 'وضعیت آپلود')}
-                                <select
-                                    className="h-8 max-w-full rounded-md border border-input bg-background px-2 text-sm text-foreground"
-                                    value={uploadFilter}
-                                    onChange={(e) => setUploadFilter(e.target.value as typeof uploadFilter)}
-                                >
-                                    <option value="all">{t('All uploads', 'همه آپلودها')}</option>
-                                    <option value="active">{t('Active and waiting', 'فعال و در انتظار')}</option>
-                                    <option value="finished">{t('Completed and cancelled', 'تکمیل و لغو شده')}</option>
-                                    <option value="attention">{t('Needs attention', 'نیازمند بررسی')}</option>
-                                </select>
-                            </label>
-                        )}
-                        {visibleGroups.map((group) => {
-                            const items = uploads.filter(group.match);
-                            return (
-                                items.length > 0 && (
-                                    <section key={group.name} className="space-y-2">
-                                        <h3
-                                            className={
-                                                group.failed
-                                                    ? 'font-semibold text-red-700 dark:text-red-300'
-                                                    : 'font-semibold'
-                                            }
+                            </nav>
+                            <div className="flex items-center gap-1">
+                                {!trash && (
+                                    <IconButton
+                                        label={t('New upload', 'بارگذاری جدید')}
+                                        icon={Plus}
+                                        onClick={() => {
+                                            setView('uploads');
+                                            setUploadComposerOpen(!uploadComposerOpen);
+                                        }}
+                                        aria-pressed={uploadComposerOpen}
+                                    />
+                                )}
+                                {notificationsSupported && snapshot?.owner && (
+                                    <DropdownMenu>
+                                        <DropdownMenuTrigger
+                                            render={<Button type="button" variant="ghost" size="icon" />}
+                                            className="size-8"
+                                            aria-label={t('Transfer settings', 'تنظیمات انتقال')}
+                                            title={t('Transfer settings', 'تنظیمات انتقال')}
                                         >
-                                            {group.name}
-                                        </h3>
-                                        {items.map((u) => {
-                                            const done = u.state === 'completed' && u.verified;
-                                            const rate = rates[u.id];
-                                            const backlog =
-                                                parseByteCount(u.ingress_bytes) - parseByteCount(u.confirmed_bytes);
-                                            const ingressRemaining =
-                                                parseByteCount(u.total_bytes) - parseByteCount(u.ingress_bytes);
-                                            const ingressEta =
-                                                rate && rate.samples >= 2 && rate.ingress > 0n && ingressRemaining > 0n
-                                                    ? (ingressRemaining + rate.ingress - 1n) / rate.ingress
-                                                    : null;
-                                            const eta =
-                                                rate &&
-                                                rate.samples >= 2 &&
-                                                rate.telegram > 0n &&
-                                                parseByteCount(u.ingress_bytes) === parseByteCount(u.total_bytes) &&
-                                                !done &&
-                                                backlog > 0n
-                                                    ? (backlog + rate.telegram - 1n) / rate.telegram
-                                                    : null;
-                                            return (
-                                                <article
-                                                    key={u.id}
-                                                    className="min-w-0 space-y-2 rounded-md border bg-card p-3"
-                                                >
-                                                    <p className="flex flex-wrap items-center justify-between gap-2 text-sm font-medium">
-                                                        <span className="min-w-0 wrap-anywhere">{u.name}</span>
-                                                        <Badge variant="outline">
-                                                            {progress(u.confirmed_bytes, u.total_bytes, done)}%
-                                                        </Badge>
-                                                    </p>
-                                                    <p
-                                                        className={
-                                                            u.state === 'failed'
-                                                                ? 'text-xs font-medium text-red-700 dark:text-red-300'
-                                                                : 'text-xs'
-                                                        }
-                                                    >
-                                                        {stateLabel(
-                                                            u.expired && !terminal.has(u.state) ? 'expired' : u.state,
-                                                            locale,
-                                                        )}
-                                                        {u.state === 'cancelled'
-                                                            ? ' · ' +
-                                                              t(
-                                                                  'Telegram already confirmed ',
-                                                                  'تلگرام قبلاً تأیید کرده: ',
-                                                              ) +
-                                                              count(u.confirmed_bytes)
-                                                            : ''}
-                                                        {(u.state === 'retry_waiting' ||
-                                                            (u.flood_remaining_ms ?? 0) > 0) && (
-                                                            <RetryWait
-                                                                row={u}
-                                                                receivedAt={receivedAt}
-                                                                stale={stale}
-                                                                locale={locale}
-                                                            />
-                                                        )}
-                                                    </p>
-                                                    <DualProgress
-                                                        first={{
-                                                            label: t('Browser → RoxiFile', 'مرورگر به روکسی‌فایل'),
-                                                            bytes: u.ingress_bytes,
-                                                            rate: rate?.ingress,
-                                                        }}
-                                                        second={{
-                                                            label: t('RoxiFile → Telegram', 'روکسی‌فایل به تلگرام'),
-                                                            bytes: u.confirmed_bytes,
-                                                            rate: rate?.telegram,
-                                                        }}
-                                                        total={u.total_bytes}
-                                                        verified={done}
-                                                    />
-                                                    <p className="text-xs">
-                                                        {t('Backlog', 'بافر')}: {bytes(backlog)}
-                                                        {ingressEta !== null
-                                                            ? ' · ' +
-                                                              t('Ingress ETA', 'زمان تقریبی آپلود') +
-                                                              ': ' +
-                                                              ingressEta +
-                                                              's'
-                                                            : ''}
-                                                        {eta !== null
-                                                            ? ' · ' +
-                                                              t('Forwarding ETA', 'زمان تقریبی ارسال') +
-                                                              ': ' +
-                                                              eta +
-                                                              's'
-                                                            : ''}
-                                                    </p>
-                                                    {u.invalid_session && (
-                                                        <p
-                                                            role="status"
-                                                            className="text-xs text-amber-700 dark:text-amber-300"
-                                                        >
-                                                            {t(
-                                                                'Telegram session is invalid. Contact the operator; automatic requests are stopped.',
-                                                                'نشست تلگرام نامعتبر است. با اپراتور تماس بگیرید؛ درخواست‌های خودکار متوقف شده‌اند.',
-                                                            )}
-                                                        </p>
-                                                    )}
-                                                    {u.authentication_required && !u.invalid_session && (
-                                                        <p
-                                                            role="status"
-                                                            className="text-xs text-amber-700 dark:text-amber-300"
-                                                        >
-                                                            {t(
-                                                                'Telegram authentication requires attention. Contact the operator; automatic requests are stopped.',
-                                                                'احراز هویت تلگرام نیازمند بررسی است. با اپراتور تماس بگیرید؛ درخواست‌های خودکار متوقف شده‌اند.',
-                                                            )}
-                                                        </p>
-                                                    )}
-                                                    {u.dc_migration_required && (
-                                                        <p
-                                                            role="status"
-                                                            className="text-xs text-amber-700 dark:text-amber-300"
-                                                        >
-                                                            {t(
-                                                                'Telegram data center migration requires operator review. Automatic requests are stopped.',
-                                                                'تغییر دیتاسنتر تلگرام نیازمند بررسی اپراتور است. درخواست‌های خودکار متوقف شده‌اند.',
-                                                            )}
-                                                        </p>
-                                                    )}
-                                                    <details className="rounded border border-border p-2 text-xs">
-                                                        <summary className="cursor-pointer font-medium">
-                                                            {t('Transfer details', 'جزئیات انتقال')}
-                                                        </summary>
-                                                        <p className="mt-2 text-muted-foreground">
-                                                            {' '}
-                                                            {t('Configured concurrency', 'همزمانی تنظیم‌شده')}:{' '}
-                                                            {u.configured_concurrency}
-                                                            {u.active_part_claims > 0 && (
-                                                                <span
-                                                                    title={t(
-                                                                        'Unacknowledged claims under the current unexpired transfer lease; may remain visible until the lease expires after worker interruption.',
-                                                                        'ادعاهای تأییدنشده در اجاره فعال انتقال؛ پس از قطع کارگر ممکن است تا پایان اجاره باقی بماند.',
-                                                                    )}
-                                                                >
-                                                                    {' · '}
-                                                                    {t('Active part claims', 'ادعاهای فعال بخش')}:{' '}
-                                                                    {u.active_part_claims}
-                                                                </span>
-                                                            )}
-                                                        </p>
-                                                        <dl className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1">
-                                                            <dt>{t('Transfer ID', 'شناسه انتقال')}</dt>
-                                                            <dd className="break-all" dir="ltr">
-                                                                {u.id}
-                                                            </dd>
-                                                            <dt>{t('Browser client ID', 'شناسه مرورگر')}</dt>
-                                                            <dd className="break-all" dir="ltr">
-                                                                {u.client_id ?? t('Unavailable', 'در دسترس نیست')}
-                                                            </dd>
-                                                            <dt>{t('Source fingerprint', 'اثر انگشت منبع')}</dt>
-                                                            <dd className="break-all" dir="ltr">
-                                                                {u.fingerprint ?? t('Unavailable', 'در دسترس نیست')}
-                                                            </dd>
-                                                            <dt>{t('Destination directory ID', 'شناسه پوشه مقصد')}</dt>
-                                                            <dd className="break-all" dir="ltr">
-                                                                {u.directory ?? t('Root folder', 'پوشه اصلی')}
-                                                            </dd>
-                                                            {u.retry_class && (
-                                                                <>
-                                                                    <dt>{t('Retry class', 'نوع تلاش مجدد')}</dt>
-                                                                    <dd>{u.retry_class}</dd>
-                                                                </>
-                                                            )}
-                                                        </dl>
-                                                    </details>
-                                                    {!terminal.has(u.state) && !u.terminated && !u.expired && (
-                                                        <div className="flex flex-wrap gap-2">
-                                                            {u.manual_retry_token && u.state === 'paused' && (
-                                                                <button
-                                                                    className={button}
-                                                                    disabled={stale}
-                                                                    onClick={() => void retryRemote(u)}
-                                                                >
-                                                                    {t(
-                                                                        'Retry Telegram transfer',
-                                                                        'تلاش مجدد انتقال تلگرام',
-                                                                    )}
-                                                                </button>
-                                                            )}
-                                                            {u.fingerprint &&
-                                                                u.ingress_bytes !== u.total_bytes &&
-                                                                !queue.some((q) => q.path === '/tus/' + u.id) && (
-                                                                    <label className="block text-xs">
-                                                                        {t(
-                                                                            'Resume with exact file',
-                                                                            'ادامه با همان فایل',
-                                                                        )}
-                                                                        <input
-                                                                            type="file"
-                                                                            disabled={stale}
-                                                                            onChange={(e) =>
-                                                                                resumeRemote(u, e.target.files?.[0])
-                                                                            }
-                                                                            className="block w-full"
-                                                                        />
-                                                                    </label>
-                                                                )}
-                                                            <button
-                                                                className={button}
-                                                                disabled={stale}
-                                                                onClick={() => void cancelUpload(u)}
-                                                            >
-                                                                {t('Request cancellation', 'درخواست لغو')}
-                                                            </button>
-                                                        </div>
-                                                    )}
-                                                </article>
-                                            );
-                                        })}
-                                    </section>
-                                )
-                            );
-                        })}
-                        {snapshot && !uploads.length && !queue.length && (
-                            <p className="text-sm text-muted-foreground">{t('No uploads', 'آپلودی وجود ندارد')}</p>
-                        )}
-                    </div>
-                    <div hidden={!showHistory}>
-                        <details
-                            ref={historyDetails}
-                            className="rounded-lg border border-border p-3"
-                            onToggle={(event) => {
-                                if (event.currentTarget.open && !historyLoaded && !historyLoading) void loadHistory();
-                            }}
-                        >
-                            <summary className="cursor-pointer font-semibold">
-                                {t('Completed transfer history', 'تاریخچه انتقال‌های تکمیل‌شده')}
-                            </summary>
-                            <div className="mt-2 space-y-2">
-                                {historyError && (
-                                    <p role="alert" className="text-sm text-danger-text">
-                                        {historyError}
-                                    </p>
-                                )}
-                                {!historyLoaded && !historyLoading && (
-                                    <Button
-                                        size="sm"
-                                        variant="outline"
-                                        disabled={!snapshot?.owner || stale}
-                                        onClick={() => void loadHistory()}
-                                    >
-                                        {t('Load history', 'بارگذاری تاریخچه')}
-                                    </Button>
-                                )}
-                                {historyLoading && (
-                                    <p role="status">{t('Loading history…', 'در حال بارگذاری تاریخچه…')}</p>
-                                )}
-                                {historyLoaded && history.data.length === 0 && (
-                                    <p className="text-sm">
-                                        {t('No verified transfers yet.', 'هنوز انتقال تأییدشده‌ای نیست.')}
-                                    </p>
-                                )}
-                                {history.data.map((entry) => {
-                                    const completedAt = formatUnixTime(entry.completed_at_unix, locale);
-                                    return (
-                                        <article
-                                            key={entry.transfer_id}
-                                            className="space-y-1 rounded border border-border p-2 text-sm"
-                                        >
-                                            <p className="break-all font-medium">{entry.name}</p>
-                                            <p className="text-xs">
-                                                {count(entry.size_bytes)} · {t('Completed', 'تکمیل‌شده')}:{' '}
-                                                {completedAt ?? t('Unavailable', 'در دسترس نیست')}
-                                            </p>
-                                            <p className="break-all text-xs" dir="ltr">
-                                                {entry.transfer_id}
-                                            </p>
-                                        </article>
-                                    );
-                                })}
-                                {history.next_cursor && (
-                                    <button
-                                        className={button}
-                                        disabled={historyLoading}
-                                        onClick={() => void loadHistory(history.next_cursor ?? undefined)}
-                                    >
-                                        {t('Load older completions', 'بارگذاری تکمیل‌های قدیمی‌تر')}
-                                    </button>
+                                            <Settings2 aria-hidden="true" />
+                                        </DropdownMenuTrigger>
+                                        <DropdownMenuContent side="top" align="end">
+                                            <DropdownMenuItem
+                                                disabled={notificationPermission === 'denied'}
+                                                onSelect={() => void toggleBrowserNotifications()}
+                                            >
+                                                <Bell aria-hidden="true" />
+                                                {browserNotifications
+                                                    ? t('Disable browser notifications', 'غیرفعال‌کردن اعلان‌های مرورگر')
+                                                    : notificationPermission === 'denied'
+                                                      ? t('Blocked by browser settings', 'مسدود در تنظیمات مرورگر')
+                                                      : t('Enable browser notifications', 'فعال‌کردن اعلان‌های مرورگر')}
+                                            </DropdownMenuItem>
+                                        </DropdownMenuContent>
+                                    </DropdownMenu>
                                 )}
                             </div>
-                        </details>
-                    </div>
-                    <div hidden={!showDownloads} className="space-y-3">
-                        {snapshot && !downloads.length && !retryCache.length && !detachedDownloads.length && (
-                            <p className="text-sm text-muted-foreground">
-                                {t('No download cache activity', 'فعالیتی در کش دانلود وجود ندارد')}
+                        </div>
+                        {!snapshot && !stale && (
+                            <p role="status" className="text-sm text-muted-foreground">
+                                {t('Loading transfer status…', 'در حال بارگذاری وضعیت انتقال…')}
                             </p>
                         )}
-                        {downloads.length > 0 && (
-                            <section className="space-y-2">
-                                <h3 className="font-semibold">{t('Shared download cache', 'کش مشترک دانلود')}</h3>
-                                {downloads.map((d) => (
-                                    <article
-                                        key={d.object_id}
-                                        className="min-w-0 space-y-2 rounded-md border bg-card p-3"
-                                    >
-                                        <p className="break-all text-sm">{d.name}</p>
-                                        <p className="text-xs">
-                                            {stateLabel(d.state, locale)}
-                                            {d.invalid_session &&
-                                                ' · ' + t('Telegram session is invalid', 'نشست تلگرام نامعتبر است')}
-                                            {d.authentication_required &&
-                                                !d.invalid_session &&
-                                                ' · ' +
-                                                    t(
-                                                        'Telegram authentication requires attention',
-                                                        'احراز هویت تلگرام نیازمند بررسی است',
-                                                    )}
-                                            {d.dc_migration_required &&
-                                                ' · ' +
-                                                    t(
-                                                        'Telegram DC migration requires review',
-                                                        'تغییر دیتاسنتر تلگرام نیازمند بررسی است',
-                                                    )}
-                                            {(d.state === 'retry_waiting' || (d.flood_remaining_ms ?? 0) > 0) && (
-                                                <RetryWait
-                                                    row={d}
-                                                    receivedAt={receivedAt}
-                                                    stale={stale}
-                                                    locale={locale}
-                                                />
+                        {stale && (
+                            <p role="status" className="text-sm text-amber-700 dark:text-amber-300">
+                                {t('Status stale; reconnecting.', 'وضعیت قدیمی است؛ در حال اتصال مجدد.')}
+                            </p>
+                        )}
+                        {error && (
+                            <p role="alert" className="break-words text-sm text-danger-text">
+                                {error}
+                            </p>
+                        )}
+                        {notices.length > 0 && (
+                            <details data-transfer-notices className="space-y-2 border-b pb-2 text-sm">
+                                <summary className="cursor-pointer text-xs text-muted-foreground">
+                                    {t('Transfer notifications', 'اعلان انتقال‌ها')} · {notices.length}
+                                </summary>
+                                <div className="flex items-center justify-between gap-2">
+                                    <h3 className="font-semibold">{t('Transfer notifications', 'اعلان انتقال‌ها')}</h3>
+                                    <button className={button} onClick={() => setNotices([])}>
+                                        {t('Dismiss', 'بستن')}
+                                    </button>
+                                </div>
+                                {notices.map((n) => (
+                                    <p key={n.key} className="break-all text-xs">
+                                        {n.name}: {stateLabel(n.state, locale)}
+                                    </p>
+                                ))}
+                            </details>
+                        )}
+                        <div hidden={!showUploads} className="space-y-3">
+                            {!trash && (
+                                <section
+                                    hidden={!uploadComposerOpen}
+                                    className="space-y-3 rounded-lg border border-border p-3"
+                                >
+                                    <div className="flex items-center justify-between gap-2">
+                                        <h3 className="text-sm font-medium">{t('New upload', 'بارگذاری جدید')}</h3>
+                                        <IconButton
+                                            label={t('Close upload', 'بستن بارگذاری')}
+                                            icon={X}
+                                            onClick={() => setUploadComposerOpen(false)}
+                                        />
+                                    </div>
+                                    <label className="block text-sm">
+                                        {t('Storage connection', 'اتصال ذخیره‌سازی')}
+                                        <select
+                                            className="mt-1 block w-full rounded border border-input bg-transparent p-2 text-foreground"
+                                            value={connection}
+                                            onChange={(e) => setConnection(e.target.value)}
+                                        >
+                                            <option value="">{t('Choose connection', 'انتخاب اتصال')}</option>
+                                            {snapshot?.connections.map((id) => (
+                                                <option key={id} value={id}>
+                                                    Telegram #{id}
+                                                </option>
+                                            ))}
+                                        </select>
+                                    </label>
+                                    {snapshot && !snapshot.connections.length && !stale && (
+                                        <Link
+                                            href="/account?section=connections"
+                                            onClick={() => setExpanded(false)}
+                                            className="text-sm underline underline-offset-2"
+                                        >
+                                            {t('Set up a Telegram connection', 'راه‌اندازی اتصال تلگرام')}
+                                        </Link>
+                                    )}
+                                    <div className="flex flex-wrap items-center gap-2">
+                                        <button className={button} onClick={() => setPicking(!picking)}>
+                                            {t('Destination', 'مقصد')}:{' '}
+                                            {destination?.name ??
+                                                (directory ? '#' + directory : t('My files', 'فایل‌های من'))}
+                                        </button>
+                                        <button className={button} onClick={() => setDestination(null)}>
+                                            {t('Current folder', 'پوشه فعلی')}
+                                        </button>
+                                    </div>
+                                    {picking && (
+                                        <DestinationPicker
+                                            initial={null}
+                                            initialCrumbs={[]}
+                                            forbidden={new Set()}
+                                            locale={locale}
+                                            busy={false}
+                                            onChoose={(id, name) => {
+                                                setDestination({ id, name });
+                                                setPicking(false);
+                                            }}
+                                            onCancel={() => setPicking(false)}
+                                        />
+                                    )}
+                                    <div className="flex flex-wrap gap-2">
+                                        <label
+                                            className={
+                                                button +
+                                                ' cursor-pointer focus-within:outline-2 focus-within:outline-ring has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-50'
+                                            }
+                                        >
+                                            {t('Choose files', 'انتخاب فایل')}
+                                            <input
+                                                type="file"
+                                                multiple
+                                                disabled={stale || !connection}
+                                                onChange={select}
+                                                className="sr-only"
+                                            />
+                                        </label>
+                                        <label
+                                            className={
+                                                button +
+                                                ' cursor-pointer focus-within:outline-2 focus-within:outline-ring has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-50'
+                                            }
+                                        >
+                                            {t('Choose folder', 'انتخاب پوشه')}
+                                            <input
+                                                type="file"
+                                                multiple
+                                                {...{ webkitdirectory: '' }}
+                                                disabled={stale || !connection}
+                                                onChange={select}
+                                                className="sr-only"
+                                            />
+                                        </label>
+                                    </div>
+                                    <p className="text-xs text-muted-foreground">
+                                        {t(
+                                            'You can also drop files or folders here.',
+                                            'فایل‌ها یا پوشه‌ها را می‌توانید اینجا رها کنید.',
+                                        )}
+                                    </p>
+                                    <details className="text-xs text-muted-foreground">
+                                        <summary className="cursor-pointer">
+                                            {t('Upload help', 'راهنمای آپلود')}
+                                        </summary>
+                                        <p className="mt-2">
+                                            {t(
+                                                'Dropped folders preserve paths for files inside them, up to 100 files, 1,000 entries and 32 levels. Empty folders are skipped; folders create only when their first file uploads. Pausing ingress does not stop Telegram forwarding. After reload, reselect the exact file. After closing the browser, find the registered upload in the server transfer list and choose Resume with exact file. Unregistered queue items are session-only.',
+                                                'مسیر فایل‌های داخل پوشه‌های رهاشده تا ۱۰۰ فایل، ۱۰۰۰ مورد و ۳۲ سطح حفظ می‌شود. پوشه‌های خالی نادیده گرفته می‌شوند و پوشه هنگام بارگذاری نخستین فایل ساخته می‌شود. توقف آپلود مرورگر، ارسال تلگرام را متوقف نمی‌کند. پس از بارگذاری مجدد همان فایل را انتخاب کنید. پس از بستن مرورگر، آپلود ثبت‌شده را در فهرست انتقال‌های سرور پیدا کنید و ادامه با همان فایل را بزنید. آیتم‌های ثبت‌نشده فقط در نشست فعلی می‌مانند.',
                                             )}
                                         </p>
-                                        <details className="text-xs text-muted-foreground">
-                                            <summary className="cursor-pointer">
-                                                {t('Cache details', 'جزئیات کش')}
-                                            </summary>
-                                            <p>
-                                                {t('Storage object', 'آبجکت ذخیره‌سازی')} <bdi>#{d.object_id}</bdi>
+                                    </details>
+                                </section>
+                            )}
+                            {queue.length > 0 && (
+                                <section className="space-y-2">
+                                    <h3 className="font-semibold">{t('Browser queue', 'صف مرورگر')}</h3>
+                                    {queue.map((q) => (
+                                        <div key={q.key} className="min-w-0 space-y-2 rounded-md border bg-card p-3">
+                                            <p className="break-all text-sm font-medium">
+                                                {q.name} · {count(q.size)}
                                             </p>
-                                        </details>
-                                        <DualProgress
-                                            first={{
-                                                label: t('Telegram → RoxiFile', 'تلگرام به روکسی‌فایل'),
-                                                bytes: d.confirmed_bytes,
-                                            }}
-                                            second={browserProgress(browserByObject.get(d.object_id))}
-                                            total={d.total_bytes}
-                                            verified={d.state === 'ready'}
-                                        />
-                                        {browserByObject.has(d.object_id) &&
-                                            browserControls(browserByObject.get(d.object_id)!)}
-                                        {d.file_id && (
-                                            <div className="flex flex-wrap gap-2">
-                                                {d.state === 'failed' && (
-                                                    <button
-                                                        className={button}
-                                                        disabled={stale}
-                                                        onClick={() => void requestCacheRetry(d)}
-                                                    >
-                                                        {t('Recreate cache', 'بازسازی کش')}
-                                                    </button>
-                                                )}
-                                                {d.state === 'ready' && (
-                                                    <>
-                                                        {measured.supported && (
-                                                            <Button
-                                                                size="sm"
-                                                                disabled={
-                                                                    stale ||
-                                                                    browserBusy ||
-                                                                    measured.locked ||
-                                                                    !snapshot?.owner ||
-                                                                    measured.authorizedOwner !== snapshot.owner
+                                            <p className="text-xs">
+                                                {active?.key === q.key
+                                                    ? stateLabel(active.phase, locale) +
+                                                      (active.retry ? ' · ' + active.retry + 's' : '')
+                                                    : stateLabel(q.state, locale)}{' '}
+                                                {q.error}
+                                            </p>
+                                            {active?.key === q.key ? (
+                                                <button
+                                                    className={button}
+                                                    disabled={active.phase === 'create'}
+                                                    onClick={() => running.current?.controller.abort()}
+                                                >
+                                                    {t('Pause browser', 'توقف مرورگر')}
+                                                </button>
+                                            ) : (
+                                                <>
+                                                    {q.state === 'failed' &&
+                                                        q.retryable &&
+                                                        q.path !== null &&
+                                                        uploads.some(
+                                                            (u) =>
+                                                                '/tus/' + u.id === q.path &&
+                                                                !terminal.has(u.state) &&
+                                                                !u.terminated &&
+                                                                !u.expired,
+                                                        ) &&
+                                                        files.current.has(q.key) && (
+                                                            <button
+                                                                className={button}
+                                                                onClick={() =>
+                                                                    change(q.key, {
+                                                                        state: 'queued',
+                                                                        error: undefined,
+                                                                        retryable: false,
+                                                                    })
                                                                 }
-                                                                onClick={() => {
-                                                                    if (!d.file_id || !snapshot?.owner || stale) return;
-                                                                    void measured.start({
-                                                                        owner: snapshot.owner,
-                                                                        object_id: d.object_id,
-                                                                        file_id: d.file_id,
-                                                                        name: d.name,
-                                                                        total_bytes: d.total_bytes,
-                                                                    });
-                                                                }}
                                                             >
-                                                                {browserByObject.has(d.object_id)
-                                                                    ? t(
-                                                                          'Download again with progress',
-                                                                          'دانلود مجدد با پیشرفت',
-                                                                      )
-                                                                    : t('Download with progress', 'دانلود با پیشرفت')}
-                                                            </Button>
+                                                                {t('Retry upload', 'تلاش مجدد آپلود')}
+                                                            </button>
                                                         )}
-                                                        <a
+                                                    {q.state !== 'review' &&
+                                                        q.state !== 'failed' &&
+                                                        files.current.has(q.key) &&
+                                                        q.state !== 'queued' && (
+                                                            <button
+                                                                className={button}
+                                                                onClick={() => change(q.key, { state: 'queued' })}
+                                                            >
+                                                                {t('Resume', 'ادامه')}
+                                                            </button>
+                                                        )}
+                                                    {q.state !== 'review' &&
+                                                        (q.state !== 'failed' ||
+                                                            q.error ===
+                                                                'Selected file does not match the original source') && (
+                                                            <label className="block text-xs">
+                                                                {t('Reselect exact source', 'انتخاب همان فایل')}
+                                                                <input
+                                                                    type="file"
+                                                                    onChange={(e) => reselect(q, e.target.files?.[0])}
+                                                                    className="block w-full"
+                                                                />
+                                                            </label>
+                                                        )}
+                                                    {q.state === 'queued' && (
+                                                        <button
                                                             className={button}
-                                                            href={
-                                                                '/files/' +
-                                                                d.file_id +
-                                                                '/download?object=' +
-                                                                d.object_id
-                                                            }
-                                                            download={d.name}
+                                                            onClick={() => change(q.key, { state: 'paused' })}
                                                         >
-                                                            {t('Start browser download', 'شروع دانلود مرورگر')}
-                                                        </a>
-                                                    </>
-                                                )}
-                                                {(d.state === 'queued'
-                                                    ? ['pause', 'cancel']
-                                                    : d.state === 'paused'
-                                                      ? d.invalid_session ||
-                                                        d.authentication_required ||
-                                                        d.dc_migration_required ||
-                                                        (d.flood_remaining_ms ?? 0) > 0
-                                                          ? ['cancel']
-                                                          : ['resume', 'cancel']
-                                                      : d.state === 'retry_waiting' && d.retry_seconds === 0
-                                                        ? ['pause', 'cancel']
-                                                        : d.state === 'failed'
-                                                          ? ['cancel']
-                                                          : d.state === 'ready'
-                                                            ? ['evict']
-                                                            : []
-                                                ).map((action) => (
+                                                            {t('Pause queue item', 'توقف آیتم صف')}
+                                                        </button>
+                                                    )}
                                                     <button
-                                                        key={action}
                                                         className={button}
-                                                        disabled={stale}
                                                         onClick={() => {
                                                             if (
-                                                                ['cancel', 'evict'].includes(action) &&
-                                                                !confirm(
+                                                                (!q.path && q.state !== 'review') ||
+                                                                confirm(
                                                                     t(
-                                                                        'Remove shared local cache only?',
-                                                                        'فقط کش محلی مشترک حذف شود؟',
+                                                                        'Remove only this local queue entry?',
+                                                                        'فقط این آیتم محلی حذف شود؟',
                                                                     ),
                                                                 )
                                                             )
-                                                                return;
-                                                            void control(() =>
-                                                                mutate(
-                                                                    '/files/' +
-                                                                        d.file_id +
-                                                                        '/download-status?object=' +
-                                                                        d.object_id,
-                                                                    'PATCH',
-                                                                    { action },
-                                                                ),
-                                                            );
+                                                                remove(q.key);
                                                         }}
                                                     >
-                                                        {
-                                                            {
-                                                                pause: t('Pause', 'توقف'),
-                                                                resume: t('Resume', 'ادامه'),
-                                                                cancel: t('Cancel cache', 'لغو کش'),
-                                                                evict: t('Evict cache', 'حذف کش'),
-                                                            }[action]
-                                                        }
+                                                        {t('Remove local entry', 'حذف آیتم محلی')}
                                                     </button>
-                                                ))}
-                                            </div>
-                                        )}
-                                    </article>
-                                ))}
-                                <p className="text-xs text-muted-foreground">
-                                    {t(
-                                        'Ready means cached, not saved by your browser.',
-                                        'آماده یعنی کش شده، نه اینکه مرورگر فایل را ذخیره کرده باشد.',
-                                    )}
-                                </p>
-                            </section>
-                        )}
-                        {detachedDownloads.length > 0 && (
-                            <section className="space-y-2">
-                                <h3 className="font-semibold">{t('Browser downloads', 'دانلودهای مرورگر')}</h3>
-                                {detachedDownloads.map((record) => (
-                                    <article
-                                        key={record.object_id}
-                                        className="min-w-0 space-y-2 rounded-md border bg-card p-3"
-                                    >
-                                        <p className="wrap-anywhere text-sm">{record.name}</p>
-                                        <DualProgress
-                                            first={{
-                                                label: t(
-                                                    'Telegram → RoxiFile (at start)',
-                                                    'تلگرام به روکسی‌فایل (هنگام شروع)',
-                                                ),
-                                                bytes: record.total_bytes,
-                                            }}
-                                            second={browserProgress(record)}
-                                            total={record.total_bytes}
-                                            verified
-                                        />
-                                        {browserControls(record)}
-                                    </article>
-                                ))}
-                            </section>
-                        )}
-                        {retryCache.length > 0 && (
-                            <section className="space-y-2">
-                                <h3 className="font-semibold">
-                                    {t('Cache retries awaiting removal', 'تلاش مجدد کش پس از حذف')}
-                                </h3>
-                                {retryCache.map((d) => (
-                                    <div key={d.object_id} className="rounded border border-border p-2 text-sm">
-                                        <p>{d.name}</p>
-                                        <button
-                                            className={button}
-                                            disabled={stale || downloads.some((row) => row.object_id === d.object_id)}
-                                            onClick={() => void prepareAgain(d)}
-                                        >
-                                            {t('Check and prepare again', 'بررسی و آماده‌سازی مجدد')}
-                                        </button>
-                                        <button
-                                            className={button}
-                                            onClick={() =>
-                                                setRetryCache((old) =>
-                                                    old.filter((row) => row.object_id !== d.object_id),
-                                                )
-                                            }
-                                        >
-                                            {t('Dismiss', 'بستن')}
-                                        </button>
-                                    </div>
-                                ))}
-                            </section>
-                        )}
-                    </div>
-                    {snapshot?.truncated && (
-                        <p className="text-xs">
-                            {t(
-                                'Showing bounded recent history and active transfers.',
-                                'نمایش محدود انتقال‌های فعال و تاریخچه اخیر.',
+                                                </>
+                                            )}
+                                        </div>
+                                    ))}
+                                </section>
                             )}
-                        </p>
-                    )}
-                    {snapshot &&
-                        view === 'all' &&
-                        !uploads.length &&
-                        !downloads.length &&
-                        !queue.length &&
-                        !detachedDownloads.length && (
-                            <p className="text-sm text-muted-foreground">{t('No transfers', 'انتقالی وجود ندارد')}</p>
+                            {(uploads.length > 0 || pending.length > 0) && (
+                                <div className="text-xs">
+                                    <p>
+                                        {t(
+                                            'Shown uploads and browser queue (verified completion only)',
+                                            'مجموع آپلودها و صف مرورگر (تکمیل تأییدشده)',
+                                        )}
+                                        : {aggregate}%
+                                    </p>
+                                    <progress className="h-1.5 w-full" max={100} value={aggregate} />
+                                </div>
+                            )}
+                            {uploads.length > 0 && (
+                                <label className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+                                    {t('Upload status', 'وضعیت آپلود')}
+                                    <select
+                                        className="h-8 max-w-full rounded-md border border-input bg-background px-2 text-sm text-foreground"
+                                        value={uploadFilter}
+                                        onChange={(e) => setUploadFilter(e.target.value as typeof uploadFilter)}
+                                    >
+                                        <option value="all">{t('All uploads', 'همه آپلودها')}</option>
+                                        <option value="active">{t('Active and waiting', 'فعال و در انتظار')}</option>
+                                        <option value="finished">
+                                            {t('Completed and cancelled', 'تکمیل و لغو شده')}
+                                        </option>
+                                        <option value="attention">{t('Needs attention', 'نیازمند بررسی')}</option>
+                                    </select>
+                                </label>
+                            )}
+                            {visibleGroups.map((group) => {
+                                const items = uploads.filter(group.match);
+                                return (
+                                    items.length > 0 && (
+                                        <section key={group.name} className="space-y-2">
+                                            <h3
+                                                className={
+                                                    group.failed
+                                                        ? 'font-semibold text-red-700 dark:text-red-300'
+                                                        : 'font-semibold'
+                                                }
+                                            >
+                                                {group.name}
+                                            </h3>
+                                            {items.map((u) => {
+                                                const done = u.state === 'completed' && u.verified;
+                                                const rate = rates[u.id];
+                                                const backlog =
+                                                    parseByteCount(u.ingress_bytes) - parseByteCount(u.confirmed_bytes);
+                                                const ingressRemaining =
+                                                    parseByteCount(u.total_bytes) - parseByteCount(u.ingress_bytes);
+                                                const ingressEta =
+                                                    rate &&
+                                                    rate.samples >= 2 &&
+                                                    rate.ingress > 0n &&
+                                                    ingressRemaining > 0n
+                                                        ? (ingressRemaining + rate.ingress - 1n) / rate.ingress
+                                                        : null;
+                                                const eta =
+                                                    rate &&
+                                                    rate.samples >= 2 &&
+                                                    rate.telegram > 0n &&
+                                                    parseByteCount(u.ingress_bytes) === parseByteCount(u.total_bytes) &&
+                                                    !done &&
+                                                    backlog > 0n
+                                                        ? (backlog + rate.telegram - 1n) / rate.telegram
+                                                        : null;
+                                                return (
+                                                    <article
+                                                        key={u.id}
+                                                        className="min-w-0 space-y-2 rounded-md border bg-card p-3"
+                                                    >
+                                                        <p className="flex flex-wrap items-center justify-between gap-2 text-sm font-medium">
+                                                            <span className="min-w-0 wrap-anywhere">{u.name}</span>
+                                                            <Badge variant="outline">
+                                                                {progress(u.confirmed_bytes, u.total_bytes, done)}%
+                                                            </Badge>
+                                                        </p>
+                                                        <p
+                                                            className={
+                                                                u.state === 'failed'
+                                                                    ? 'text-xs font-medium text-red-700 dark:text-red-300'
+                                                                    : 'text-xs'
+                                                            }
+                                                        >
+                                                            {stateLabel(
+                                                                u.expired && !terminal.has(u.state)
+                                                                    ? 'expired'
+                                                                    : u.state,
+                                                                locale,
+                                                            )}
+                                                            {u.state === 'cancelled'
+                                                                ? ' · ' +
+                                                                  t(
+                                                                      'Telegram already confirmed ',
+                                                                      'تلگرام قبلاً تأیید کرده: ',
+                                                                  ) +
+                                                                  count(u.confirmed_bytes)
+                                                                : ''}
+                                                            {(u.state === 'retry_waiting' ||
+                                                                (u.flood_remaining_ms ?? 0) > 0) && (
+                                                                <RetryWait
+                                                                    row={u}
+                                                                    receivedAt={receivedAt}
+                                                                    stale={stale}
+                                                                    locale={locale}
+                                                                />
+                                                            )}
+                                                        </p>
+                                                        <DualProgress
+                                                            first={{
+                                                                label: t('Browser → RoxiFile', 'مرورگر به روکسی‌فایل'),
+                                                                bytes: u.ingress_bytes,
+                                                                rate: rate?.ingress,
+                                                            }}
+                                                            second={{
+                                                                label: t('RoxiFile → Telegram', 'روکسی‌فایل به تلگرام'),
+                                                                bytes: u.confirmed_bytes,
+                                                                rate: rate?.telegram,
+                                                            }}
+                                                            total={u.total_bytes}
+                                                            verified={done}
+                                                        />
+                                                        <p className="text-xs">
+                                                            {t('Backlog', 'بافر')}: {bytes(backlog)}
+                                                            {ingressEta !== null
+                                                                ? ' · ' +
+                                                                  t('Ingress ETA', 'زمان تقریبی آپلود') +
+                                                                  ': ' +
+                                                                  ingressEta +
+                                                                  's'
+                                                                : ''}
+                                                            {eta !== null
+                                                                ? ' · ' +
+                                                                  t('Forwarding ETA', 'زمان تقریبی ارسال') +
+                                                                  ': ' +
+                                                                  eta +
+                                                                  's'
+                                                                : ''}
+                                                        </p>
+                                                        {u.invalid_session && (
+                                                            <p
+                                                                role="status"
+                                                                className="text-xs text-amber-700 dark:text-amber-300"
+                                                            >
+                                                                {t(
+                                                                    'Telegram session is invalid. Contact the operator; automatic requests are stopped.',
+                                                                    'نشست تلگرام نامعتبر است. با اپراتور تماس بگیرید؛ درخواست‌های خودکار متوقف شده‌اند.',
+                                                                )}
+                                                            </p>
+                                                        )}
+                                                        {u.authentication_required && !u.invalid_session && (
+                                                            <p
+                                                                role="status"
+                                                                className="text-xs text-amber-700 dark:text-amber-300"
+                                                            >
+                                                                {t(
+                                                                    'Telegram authentication requires attention. Contact the operator; automatic requests are stopped.',
+                                                                    'احراز هویت تلگرام نیازمند بررسی است. با اپراتور تماس بگیرید؛ درخواست‌های خودکار متوقف شده‌اند.',
+                                                                )}
+                                                            </p>
+                                                        )}
+                                                        {u.dc_migration_required && (
+                                                            <p
+                                                                role="status"
+                                                                className="text-xs text-amber-700 dark:text-amber-300"
+                                                            >
+                                                                {t(
+                                                                    'Telegram data center migration requires operator review. Automatic requests are stopped.',
+                                                                    'تغییر دیتاسنتر تلگرام نیازمند بررسی اپراتور است. درخواست‌های خودکار متوقف شده‌اند.',
+                                                                )}
+                                                            </p>
+                                                        )}
+                                                        <details className="rounded border border-border p-2 text-xs">
+                                                            <summary className="cursor-pointer font-medium">
+                                                                {t('Transfer details', 'جزئیات انتقال')}
+                                                            </summary>
+                                                            <ConcurrencyDetails
+                                                                configured={u.configured_concurrency}
+                                                                claims={u.active_part_claims}
+                                                                observation={u.concurrency}
+                                                                age={u.concurrency_age_seconds}
+                                                                t={t}
+                                                            />
+                                                            <dl className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1">
+                                                                <dt>{t('Transfer ID', 'شناسه انتقال')}</dt>
+                                                                <dd className="break-all" dir="ltr">
+                                                                    {u.id}
+                                                                </dd>
+                                                                <dt>{t('Browser client ID', 'شناسه مرورگر')}</dt>
+                                                                <dd className="break-all" dir="ltr">
+                                                                    {u.client_id ?? t('Unavailable', 'در دسترس نیست')}
+                                                                </dd>
+                                                                <dt>{t('Source fingerprint', 'اثر انگشت منبع')}</dt>
+                                                                <dd className="break-all" dir="ltr">
+                                                                    {u.fingerprint ?? t('Unavailable', 'در دسترس نیست')}
+                                                                </dd>
+                                                                <dt>
+                                                                    {t('Destination directory ID', 'شناسه پوشه مقصد')}
+                                                                </dt>
+                                                                <dd className="break-all" dir="ltr">
+                                                                    {u.directory ?? t('Root folder', 'پوشه اصلی')}
+                                                                </dd>
+                                                                {u.retry_class && (
+                                                                    <>
+                                                                        <dt>{t('Retry class', 'نوع تلاش مجدد')}</dt>
+                                                                        <dd>{u.retry_class}</dd>
+                                                                    </>
+                                                                )}
+                                                            </dl>
+                                                        </details>
+                                                        {!terminal.has(u.state) && !u.terminated && !u.expired && (
+                                                            <div className="flex flex-wrap gap-2">
+                                                                {u.manual_retry_token && u.state === 'paused' && (
+                                                                    <button
+                                                                        className={button}
+                                                                        disabled={stale}
+                                                                        onClick={() => void retryRemote(u)}
+                                                                    >
+                                                                        {t(
+                                                                            'Retry Telegram transfer',
+                                                                            'تلاش مجدد انتقال تلگرام',
+                                                                        )}
+                                                                    </button>
+                                                                )}
+                                                                {u.fingerprint &&
+                                                                    u.ingress_bytes !== u.total_bytes &&
+                                                                    !queue.some((q) => q.path === '/tus/' + u.id) && (
+                                                                        <label className="block text-xs">
+                                                                            {t(
+                                                                                'Resume with exact file',
+                                                                                'ادامه با همان فایل',
+                                                                            )}
+                                                                            <input
+                                                                                type="file"
+                                                                                disabled={stale}
+                                                                                onChange={(e) =>
+                                                                                    resumeRemote(u, e.target.files?.[0])
+                                                                                }
+                                                                                className="block w-full"
+                                                                            />
+                                                                        </label>
+                                                                    )}
+                                                                <button
+                                                                    className={button}
+                                                                    disabled={stale}
+                                                                    onClick={() => void cancelUpload(u)}
+                                                                >
+                                                                    {t('Request cancellation', 'درخواست لغو')}
+                                                                </button>
+                                                            </div>
+                                                        )}
+                                                    </article>
+                                                );
+                                            })}
+                                        </section>
+                                    )
+                                );
+                            })}
+                            {snapshot && !uploads.length && !queue.length && (
+                                <p className="text-sm text-muted-foreground">{t('No uploads', 'آپلودی وجود ندارد')}</p>
+                            )}
+                        </div>
+                        <div hidden={!showHistory}>
+                            <details
+                                ref={historyDetails}
+                                className="rounded-lg border border-border p-3"
+                                onToggle={(event) => {
+                                    if (event.currentTarget.open && !historyLoaded && !historyLoading)
+                                        void loadHistory();
+                                }}
+                            >
+                                <summary className="cursor-pointer font-semibold">
+                                    {t('Completed transfer history', 'تاریخچه انتقال‌های تکمیل‌شده')}
+                                </summary>
+                                <div className="mt-2 space-y-2">
+                                    {historyError && (
+                                        <p role="alert" className="text-sm text-danger-text">
+                                            {historyError}
+                                        </p>
+                                    )}
+                                    {!historyLoaded && !historyLoading && (
+                                        <Button
+                                            size="sm"
+                                            variant="outline"
+                                            disabled={!snapshot?.owner || stale}
+                                            onClick={() => void loadHistory()}
+                                        >
+                                            {t('Load history', 'بارگذاری تاریخچه')}
+                                        </Button>
+                                    )}
+                                    {historyLoading && (
+                                        <p role="status">{t('Loading history…', 'در حال بارگذاری تاریخچه…')}</p>
+                                    )}
+                                    {historyLoaded && history.data.length === 0 && (
+                                        <p className="text-sm">
+                                            {t('No verified transfers yet.', 'هنوز انتقال تأییدشده‌ای نیست.')}
+                                        </p>
+                                    )}
+                                    {history.data.map((entry) => {
+                                        const completedAt = formatUnixTime(entry.completed_at_unix, locale);
+                                        return (
+                                            <article
+                                                key={entry.transfer_id}
+                                                className="space-y-1 rounded border border-border p-2 text-sm"
+                                            >
+                                                <p className="break-all font-medium">{entry.name}</p>
+                                                <p className="text-xs">
+                                                    {count(entry.size_bytes)} · {t('Completed', 'تکمیل‌شده')}:{' '}
+                                                    {completedAt ?? t('Unavailable', 'در دسترس نیست')}
+                                                </p>
+                                                <p className="break-all text-xs" dir="ltr">
+                                                    {entry.transfer_id}
+                                                </p>
+                                            </article>
+                                        );
+                                    })}
+                                    {history.next_cursor && (
+                                        <button
+                                            className={button}
+                                            disabled={historyLoading}
+                                            onClick={() => void loadHistory(history.next_cursor ?? undefined)}
+                                        >
+                                            {t('Load older completions', 'بارگذاری تکمیل‌های قدیمی‌تر')}
+                                        </button>
+                                    )}
+                                </div>
+                            </details>
+                        </div>
+                        <div hidden={!showDownloads} className="space-y-3">
+                            {snapshot && !downloads.length && !retryCache.length && !detachedDownloads.length && (
+                                <p className="text-sm text-muted-foreground">
+                                    {t('No download cache activity', 'فعالیتی در کش دانلود وجود ندارد')}
+                                </p>
+                            )}
+                            {downloads.length > 0 && (
+                                <section className="space-y-2">
+                                    <h3 className="font-semibold">{t('Shared download cache', 'کش مشترک دانلود')}</h3>
+                                    {downloads.map((d) => (
+                                        <article
+                                            key={d.object_id}
+                                            className="min-w-0 space-y-2 rounded-md border bg-card p-3"
+                                        >
+                                            <p className="break-all text-sm">{d.name}</p>
+                                            <p className="text-xs">
+                                                {stateLabel(d.state, locale)}
+                                                {d.invalid_session &&
+                                                    ' · ' + t('Telegram session is invalid', 'نشست تلگرام نامعتبر است')}
+                                                {d.authentication_required &&
+                                                    !d.invalid_session &&
+                                                    ' · ' +
+                                                        t(
+                                                            'Telegram authentication requires attention',
+                                                            'احراز هویت تلگرام نیازمند بررسی است',
+                                                        )}
+                                                {d.dc_migration_required &&
+                                                    ' · ' +
+                                                        t(
+                                                            'Telegram DC migration requires review',
+                                                            'تغییر دیتاسنتر تلگرام نیازمند بررسی است',
+                                                        )}
+                                                {(d.state === 'retry_waiting' || (d.flood_remaining_ms ?? 0) > 0) && (
+                                                    <RetryWait
+                                                        row={d}
+                                                        receivedAt={receivedAt}
+                                                        stale={stale}
+                                                        locale={locale}
+                                                    />
+                                                )}
+                                            </p>
+                                            <details className="text-xs text-muted-foreground">
+                                                <summary className="cursor-pointer">
+                                                    {t('Cache details', 'جزئیات کش')}
+                                                </summary>
+                                                <p>
+                                                    {t('Storage object', 'آبجکت ذخیره‌سازی')} <bdi>#{d.object_id}</bdi>
+                                                </p>
+                                                <DownloadConcurrencyDetails
+                                                    observation={d.concurrency}
+                                                    age={d.concurrency_age_seconds}
+                                                    t={t}
+                                                />
+                                            </details>
+                                            <DualProgress
+                                                first={{
+                                                    label: t('Telegram → RoxiFile', 'تلگرام به روکسی‌فایل'),
+                                                    bytes: d.confirmed_bytes,
+                                                }}
+                                                second={browserProgress(browserByObject.get(d.object_id))}
+                                                total={d.total_bytes}
+                                                verified={d.state === 'ready'}
+                                            />
+                                            {browserByObject.has(d.object_id) &&
+                                                browserControls(browserByObject.get(d.object_id)!)}
+                                            {d.file_id && (
+                                                <div className="flex flex-wrap gap-2">
+                                                    {d.state === 'failed' && (
+                                                        <button
+                                                            className={button}
+                                                            disabled={stale}
+                                                            onClick={() => void requestCacheRetry(d)}
+                                                        >
+                                                            {t('Recreate cache', 'بازسازی کش')}
+                                                        </button>
+                                                    )}
+                                                    {d.state === 'ready' && (
+                                                        <>
+                                                            {measured.supported && (
+                                                                <Button
+                                                                    size="sm"
+                                                                    disabled={
+                                                                        stale ||
+                                                                        browserBusy ||
+                                                                        measured.locked ||
+                                                                        !snapshot?.owner ||
+                                                                        measured.authorizedOwner !== snapshot.owner
+                                                                    }
+                                                                    onClick={() => {
+                                                                        if (!d.file_id || !snapshot?.owner || stale)
+                                                                            return;
+                                                                        void measured.start({
+                                                                            owner: snapshot.owner,
+                                                                            object_id: d.object_id,
+                                                                            file_id: d.file_id,
+                                                                            name: d.name,
+                                                                            total_bytes: d.total_bytes,
+                                                                        });
+                                                                    }}
+                                                                >
+                                                                    {browserByObject.has(d.object_id)
+                                                                        ? t(
+                                                                              'Download again with progress',
+                                                                              'دانلود مجدد با پیشرفت',
+                                                                          )
+                                                                        : t(
+                                                                              'Download with progress',
+                                                                              'دانلود با پیشرفت',
+                                                                          )}
+                                                                </Button>
+                                                            )}
+                                                            <a
+                                                                className={button}
+                                                                href={
+                                                                    '/files/' +
+                                                                    d.file_id +
+                                                                    '/download?object=' +
+                                                                    d.object_id
+                                                                }
+                                                                download={d.name}
+                                                            >
+                                                                {t('Start browser download', 'شروع دانلود مرورگر')}
+                                                            </a>
+                                                        </>
+                                                    )}
+                                                    {(d.state === 'queued'
+                                                        ? ['pause', 'cancel']
+                                                        : d.state === 'paused'
+                                                          ? d.invalid_session ||
+                                                            d.authentication_required ||
+                                                            d.dc_migration_required ||
+                                                            (d.flood_remaining_ms ?? 0) > 0
+                                                              ? ['cancel']
+                                                              : ['resume', 'cancel']
+                                                          : d.state === 'retry_waiting' && d.retry_seconds === 0
+                                                            ? ['pause', 'cancel']
+                                                            : d.state === 'failed'
+                                                              ? ['cancel']
+                                                              : d.state === 'ready'
+                                                                ? ['evict']
+                                                                : []
+                                                    ).map((action) => (
+                                                        <button
+                                                            key={action}
+                                                            className={button}
+                                                            disabled={stale}
+                                                            onClick={() => {
+                                                                if (
+                                                                    ['cancel', 'evict'].includes(action) &&
+                                                                    !confirm(
+                                                                        t(
+                                                                            'Remove shared local cache only?',
+                                                                            'فقط کش محلی مشترک حذف شود؟',
+                                                                        ),
+                                                                    )
+                                                                )
+                                                                    return;
+                                                                void control(() =>
+                                                                    mutate(
+                                                                        '/files/' +
+                                                                            d.file_id +
+                                                                            '/download-status?object=' +
+                                                                            d.object_id,
+                                                                        'PATCH',
+                                                                        { action },
+                                                                    ),
+                                                                );
+                                                            }}
+                                                        >
+                                                            {
+                                                                {
+                                                                    pause: t('Pause', 'توقف'),
+                                                                    resume: t('Resume', 'ادامه'),
+                                                                    cancel: t('Cancel cache', 'لغو کش'),
+                                                                    evict: t('Evict cache', 'حذف کش'),
+                                                                }[action]
+                                                            }
+                                                        </button>
+                                                    ))}
+                                                </div>
+                                            )}
+                                        </article>
+                                    ))}
+                                    <p className="text-xs text-muted-foreground">
+                                        {t(
+                                            'Ready means cached, not saved by your browser.',
+                                            'آماده یعنی کش شده، نه اینکه مرورگر فایل را ذخیره کرده باشد.',
+                                        )}
+                                    </p>
+                                </section>
+                            )}
+                            {detachedDownloads.length > 0 && (
+                                <section className="space-y-2">
+                                    <h3 className="font-semibold">{t('Browser downloads', 'دانلودهای مرورگر')}</h3>
+                                    {detachedDownloads.map((record) => (
+                                        <article
+                                            key={record.object_id}
+                                            className="min-w-0 space-y-2 rounded-md border bg-card p-3"
+                                        >
+                                            <p className="wrap-anywhere text-sm">{record.name}</p>
+                                            <DualProgress
+                                                first={{
+                                                    label: t(
+                                                        'Telegram → RoxiFile (at start)',
+                                                        'تلگرام به روکسی‌فایل (هنگام شروع)',
+                                                    ),
+                                                    bytes: record.total_bytes,
+                                                }}
+                                                second={browserProgress(record)}
+                                                total={record.total_bytes}
+                                                verified
+                                            />
+                                            {browserControls(record)}
+                                        </article>
+                                    ))}
+                                </section>
+                            )}
+                            {retryCache.length > 0 && (
+                                <section className="space-y-2">
+                                    <h3 className="font-semibold">
+                                        {t('Cache retries awaiting removal', 'تلاش مجدد کش پس از حذف')}
+                                    </h3>
+                                    {retryCache.map((d) => (
+                                        <div key={d.object_id} className="rounded border border-border p-2 text-sm">
+                                            <p>{d.name}</p>
+                                            <button
+                                                className={button}
+                                                disabled={
+                                                    stale || downloads.some((row) => row.object_id === d.object_id)
+                                                }
+                                                onClick={() => void prepareAgain(d)}
+                                            >
+                                                {t('Check and prepare again', 'بررسی و آماده‌سازی مجدد')}
+                                            </button>
+                                            <button
+                                                className={button}
+                                                onClick={() =>
+                                                    setRetryCache((old) =>
+                                                        old.filter((row) => row.object_id !== d.object_id),
+                                                    )
+                                                }
+                                            >
+                                                {t('Dismiss', 'بستن')}
+                                            </button>
+                                        </div>
+                                    ))}
+                                </section>
+                            )}
+                        </div>
+                        {snapshot?.truncated && (
+                            <p className="text-xs">
+                                {t(
+                                    'Showing bounded recent history and active transfers.',
+                                    'نمایش محدود انتقال‌های فعال و تاریخچه اخیر.',
+                                )}
+                            </p>
                         )}
+                        {snapshot &&
+                            view === 'all' &&
+                            !uploads.length &&
+                            !downloads.length &&
+                            !queue.length &&
+                            !detachedDownloads.length && (
+                                <p className="text-sm text-muted-foreground">
+                                    {t('No transfers', 'انتقالی وجود ندارد')}
+                                </p>
+                            )}
+                    </div>
                 </div>
-            )}
+            </div>
         </aside>
     );
 });
