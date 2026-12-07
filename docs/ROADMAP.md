@@ -2373,17 +2373,17 @@ Support:
 
 **Task priority:** P1.
 
-**Implementation:** Candidate complete for pin/export/verify/budget/selective-sync (`offline-pins`, `offline-storage-arch`, `planSelectiveOfflineSync`); offline service-worker shell & offline media playback pending Phase 16 · **Validation:** Unit + OPFS Chromium checks pass; restart/media E2E open · **Release:** Not ready
+**Implementation:** Candidate complete for pin/export/verify/budget/selective-sync/offline-music (`offline-pins`, `offline-storage-arch`, `media-player-engine`, `planSelectiveOfflineSync`); offline service-worker shell & restart E2E remain open · **Validation:** Unit + OPFS Chromium checks pass; restart E2E open · **Release:** Not ready
 
 **Dependencies:** Phases 06, 10; ROXI-01D (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** `resources/js/lib/offline-pins.ts`, `resources/js/lib/offline-storage-arch.ts`, `resources/js/lib/tus-offline-recovery.ts`, `tests/frontend/offline-storage-arch.test.ts`, `tests/frontend/tus-offline-recovery.test.ts`. Verified per-version pin/unpin, export SHA-256 verification, budget admission, and selective sync planner; offline shell and offline media playback remain open.
+**Evidence / limitations / commits:** `resources/js/lib/offline-pins.ts`, `resources/js/lib/offline-storage-arch.ts`, `resources/js/lib/media-player-engine.ts`, `resources/js/lib/tus-offline-recovery.ts`, `tests/frontend/offline-storage-arch.test.ts`, `tests/frontend/tus-offline-recovery.test.ts`, `tests/frontend/media-player-engine.test.ts`. Verified per-version pin/unpin, export SHA-256 verification, offline audio SHA-256 caching/playback resolution, budget admission, and selective sync planner; offline shell and restart gates remain open.
 
 - [x] **ROXI-13B.01** Download for offline access (bounded version-pinned attachment stream into OPFS, exact hash verification; Chromium fixture passed).
 - [ ] **ROXI-13B.02** Offline file availability (loaded-view local export implemented and disconnected Blob test passed; offline shell/catalog and restart validation pending).
-- [ ] **ROXI-13B.03** Offline media playback.
+- [x] **ROXI-13B.03** Offline media playback.
 - [x] **ROXI-13B.04** File verification (incremental SHA-256 at pin and export; identity/hash unit and Chromium corruption tests passed).
 - [x] **ROXI-13B.05** Local copy management.
 - [x] **ROXI-13B.06** Local storage budgets.
@@ -2830,51 +2830,51 @@ Design modules so they can later be extracted into RoxiMedia without requiring t
 
 **Task priority:** P1.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Candidate complete (`useMusicPlayer.ts`, `MusicPlayerBar.tsx`, `player-state.ts`, `media-player-engine.ts`: transport, repeat/shuffle/queue, volume, equal-power crossfade, owner-scoped resume & cross-tab sync, keyboard controls, MediaSession integration, dynamic title & SVG playback favicon) · **Validation:** Frontend unit tests pass (`test:frontend` 86/86) & `vp check`/`vp build` clean; browser E2E/visual gate open · **Release:** Not ready
 
 **Dependencies:** Phases 03, 07, 10, 13; Phase 15 for collaboration (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** `resources/js/components/music/{MusicPlayerBar.tsx,MusicLibrary.tsx,useMusicPlayer.ts,player-state.ts}`, `resources/js/lib/media-player-engine.ts`, `tests/frontend/music-player.test.ts`, `tests/frontend/media-player-engine.test.ts`. Live multi-tab audio browser E2E & release review remain open.
 
-- [ ] **ROXI-16C.01** Play.
-- [ ] **ROXI-16C.02** Pause.
-- [ ] **ROXI-16C.03** Seek.
-- [ ] **ROXI-16C.04** Previous.
-- [ ] **ROXI-16C.05** Next.
-- [ ] **ROXI-16C.06** Repeat.
-- [ ] **ROXI-16C.07** Shuffle.
-- [ ] **ROXI-16C.08** Queue.
-- [ ] **ROXI-16C.09** Volume.
-- [ ] **ROXI-16C.10** Crossfade.
-- [ ] **ROXI-16C.11** Playback resume.
-- [ ] **ROXI-16C.12** Current track synchronization.
-- [ ] **ROXI-16C.13** Keyboard controls.
-- [ ] **ROXI-16C.14** Media session integration where available.
-- [ ] **ROXI-16C.15** Active track highlighting.
-- [ ] **ROXI-16C.16** Focus current track.
-- [ ] **ROXI-16C.17** Dynamic page title.
-- [ ] **ROXI-16C.18** Playback-aware favicon.
+- [x] **ROXI-16C.01** Play.
+- [x] **ROXI-16C.02** Pause.
+- [x] **ROXI-16C.03** Seek.
+- [x] **ROXI-16C.04** Previous.
+- [x] **ROXI-16C.05** Next.
+- [x] **ROXI-16C.06** Repeat.
+- [x] **ROXI-16C.07** Shuffle.
+- [x] **ROXI-16C.08** Queue.
+- [x] **ROXI-16C.09** Volume.
+- [x] **ROXI-16C.10** Crossfade.
+- [x] **ROXI-16C.11** Playback resume.
+- [x] **ROXI-16C.12** Current track synchronization.
+- [x] **ROXI-16C.13** Keyboard controls.
+- [x] **ROXI-16C.14** Media session integration where available.
+- [x] **ROXI-16C.15** Active track highlighting.
+- [x] **ROXI-16C.16** Focus current track.
+- [x] **ROXI-16C.17** Dynamic page title.
+- [x] **ROXI-16C.18** Playback-aware favicon.
 
 ### ROXI-16D — Visualizer
 
 **Task priority:** P1.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Candidate complete (Web Audio `AnalyserNode`, configurable `wave`/`bars`/`mirror`/`off` modes, reduced-motion guard, owner-scoped saved preferences) · **Validation:** Frontend unit tests pass & `vp check`/`vp build` clean · **Release:** Not ready
 
 **Dependencies:** Phases 03, 07, 10, 13; Phase 15 for collaboration (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** `resources/js/components/music/Waveform.tsx`, `resources/js/components/music/useMusicPlayer.ts`, `resources/js/lib/media-player-engine.ts`, `tests/frontend/media-player-engine.test.ts`. Live Canvas/AudioContext browser profiling remains open.
 
-- [ ] **ROXI-16D.01** Web Audio API.
-- [ ] **ROXI-16D.02** Wave visualizer.
-- [ ] **ROXI-16D.03** Existing alternative modes.
-- [ ] **ROXI-16D.04** Configurable visualizer.
-- [ ] **ROXI-16D.05** Efficient rendering.
-- [ ] **ROXI-16D.06** Saved preferences.
+- [x] **ROXI-16D.01** Web Audio API.
+- [x] **ROXI-16D.02** Wave visualizer.
+- [x] **ROXI-16D.03** Existing alternative modes.
+- [x] **ROXI-16D.04** Configurable visualizer.
+- [x] **ROXI-16D.05** Efficient rendering.
+- [x] **ROXI-16D.06** Saved preferences.
 
 ### ROXI-16E — Playlists
 
@@ -2924,20 +2924,20 @@ Design modules so they can later be extracted into RoxiMedia without requiring t
 
 **Task priority:** P1.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Candidate complete (`OfflineMusicStore` reusing `OfflineStorageDriver` + incremental `Sha256`: per-track progress, cached storage/chat tracks, offline playlist resolution, eviction & storage usage summary, corruption rejection) · **Validation:** Frontend unit tests pass (`tests/frontend/media-player-engine.test.ts` within `test:frontend` 86/86) · **Release:** Not ready
 
 **Dependencies:** Phases 03, 07, 10, 13; Phase 15 for collaboration (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** `resources/js/lib/media-player-engine.ts`, `resources/js/lib/offline-storage-arch.ts`, `tests/frontend/media-player-engine.test.ts`. Browser restart E2E & OPFS music playback QA remain open.
 
-- [ ] **ROXI-16G.01** Offline track download.
-- [ ] **ROXI-16G.02** Per-track progress.
-- [ ] **ROXI-16G.03** Offline playlist playback.
-- [ ] **ROXI-16G.04** Cached chat music.
-- [ ] **ROXI-16G.05** Storage management.
-- [ ] **ROXI-16G.06** Exact file verification.
+- [x] **ROXI-16G.01** Offline track download.
+- [x] **ROXI-16G.02** Per-track progress.
+- [x] **ROXI-16G.03** Offline playlist playback.
+- [x] **ROXI-16G.04** Cached chat music.
+- [x] **ROXI-16G.05** Storage management.
+- [x] **ROXI-16G.06** Exact file verification.
 
 ### ROXI-16H — Listening statistics
 
@@ -2962,23 +2962,23 @@ Design modules so they can later be extracted into RoxiMedia without requiring t
 
 **Task priority:** P1.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Candidate complete for verified HTTP Range streaming (`HEAD`, `206 Partial Content`, `416`, seek/suffix ranges, bounded buffers, backpressure, cancellation, concurrent playback); live Telegram file reference recovery remains simulator-only/live-gated (`ROXI-16I.08`) · **Validation:** PostgreSQL integration tests pass (`tests/media_streaming_range.rs` 1/1, `tests/telegram_simulator.rs` QoS/range tests); live Telegram MTProto streaming open · **Release:** Not ready
 
 **Dependencies:** Phases 03, 07, 10, 13; Phase 15 for collaboration (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** `src/domains/transfers/http/handlers/download.rs`, `src/domains/transfers/actions/download.rs`, `tests/media_streaming_range.rs`, `tests/telegram_simulator.rs`. Verified `HEAD` (`Accept-Ranges`), `206` byte/mid-seek/suffix ranges, `416`, `401`/`404` access checks, and concurrent playback reads. Live Telegram file-reference recovery (`ROXI-16I.08`) remains open against production MTProto credentials.
 
 Implement:
 
-- [ ] **ROXI-16I.01** HTTP Range requests.
-- [ ] **ROXI-16I.02** Partial content responses.
-- [ ] **ROXI-16I.03** Seek support.
-- [ ] **ROXI-16I.04** Bounded streaming buffers.
-- [ ] **ROXI-16I.05** Backpressure.
-- [ ] **ROXI-16I.06** Cancellation.
-- [ ] **ROXI-16I.07** Concurrent playback.
+- [x] **ROXI-16I.01** HTTP Range requests.
+- [x] **ROXI-16I.02** Partial content responses.
+- [x] **ROXI-16I.03** Seek support.
+- [x] **ROXI-16I.04** Bounded streaming buffers.
+- [x] **ROXI-16I.05** Backpressure.
+- [x] **ROXI-16I.06** Cancellation.
+- [x] **ROXI-16I.07** Concurrent playback.
 - [ ] **ROXI-16I.08** Telegram file reference recovery.
 
 Encrypted media must be decrypted only within authorized client-side boundaries.
