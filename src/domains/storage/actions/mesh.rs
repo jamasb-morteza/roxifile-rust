@@ -2,8 +2,8 @@ use crate::domains::identity;
 use crate::domains::storage::dto::mesh::{
     AgentPendingTransfer, AuthenticatedMeshDevice, CompletedMeshPairing, CreateMeshSignalDto, CreateMeshTransferDto,
     CreateSharedRootDto, CreatedMeshPairing, DeviceHeartbeatDto, MeshDeviceSummary, MeshPairingTokenSummary,
-    MeshSharedRootSummary, MeshSignalSummary, MeshTransferSummary, RotatedMeshDeviceToken, StorageNetworkOverview,
-    StorageProviderDescriptor, UpdateMeshTransferProgressDto, parse_lan_addrs_json, sha256_hex,
+    MeshSharedRootSummary, MeshSignalSummary, MeshStreamTarget, MeshTransferSummary, RotatedMeshDeviceToken,
+    StorageNetworkOverview, StorageProviderDescriptor, UpdateMeshTransferProgressDto, parse_lan_addrs_json, sha256_hex,
     validate_confined_relative_path, validate_confined_transfer_path, validate_connection_type, validate_label,
     validate_lan_addrs, validate_optional_sha256, validate_platform, validate_root_kind, validate_signal_kind,
     validate_transfer_status, validate_transport_mode,
@@ -1006,4 +1006,55 @@ pub(crate) async fn poll_web_signals(user: &User) -> laravel::Result<Vec<MeshSig
 
 pub(crate) async fn poll_agent_signals(device: AuthenticatedMeshDevice) -> laravel::Result<Vec<MeshSignalSummary>> {
     poll_signals_for(device.user_id, Some(device.device_id)).await
+}
+
+pub(crate) async fn resolve_mesh_stream_target(
+    user: &User,
+    device_id: i64,
+    root_id: i64,
+    raw_path: &str,
+) -> laravel::Result<MeshStreamTarget> {
+    let owner = identity::owner(user)?;
+    if device_id <= 0 || root_id <= 0 {
+        return Err(laravel::abort_with(422, "Invalid identifier."));
+    }
+    let confined_path = validate_confined_transfer_path(raw_path)?;
+
+    let row = db::query!(
+        "SELECT d.iroh_node_id, d.lan_addrs::text AS lan_addrs_json,
+                r.allow_read, r.available,
+                (d.revoked_at IS NULL
+                 AND d.last_seen_at IS NOT NULL
+                 AND d.last_seen_at >= clock_timestamp() - make_interval(secs => {DEVICE_ONLINE_THRESHOLD_SECONDS}::double precision)
+                 AND d.connection_type <> 'offline') AS online
+         FROM mesh_shared_roots r
+         JOIN mesh_devices d ON d.id = r.device_id
+         WHERE r.id = {root_id}
+           AND r.device_id = {device_id}
+           AND r.user_id = {owner}
+           AND d.user_id = {owner}
+           AND d.revoked_at IS NULL
+         LIMIT 1"
+    )
+    .select_one()
+    .await?
+    .ok_or_else(|| laravel::abort_with(404, "Shared root unavailable."))?;
+
+    if !row.try_get::<bool>("allow_read")? {
+        return Err(laravel::abort_with(403, "Shared root does not allow read access."));
+    }
+    let online: bool = row.try_get("online")?;
+    let available: bool = row.try_get("available")?;
+    let lan_addrs = parse_lan_addrs_json(&row.try_get::<String>("lan_addrs_json")?);
+    let iroh_node_id: Option<String> = row.try_get("iroh_node_id")?;
+
+    Ok(MeshStreamTarget {
+        device_id: device_id.to_string(),
+        root_id: root_id.to_string(),
+        confined_path,
+        online: online && available,
+        supports_webrtc: online && available,
+        lan_addrs,
+        iroh_node_id,
+    })
 }

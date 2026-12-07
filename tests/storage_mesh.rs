@@ -450,5 +450,44 @@ async fn storage_mesh_direct_transfers_and_webrtc_signaling_work(app: Applicatio
     after_done.assert_ok();
     assert_eq!(after_done.json()["data"].as_array().unwrap().len(), 0);
 
+    // Authorized HTTP Range gateway checks owner, path confinement, Range bounds, and returns peer hints.
+    app.get(format!(
+        "/storage-network/devices/{laptop_id}/roots/{laptop_root}/stream?path=clips/demo.mp4"
+    ))
+    .acting_as(&stranger)
+    .await
+    .assert_not_found();
+
+    app.get(format!(
+        "/storage-network/devices/{laptop_id}/roots/{laptop_root}/stream?path=../etc/passwd"
+    ))
+    .acting_as(&owner)
+    .await
+    .assert_status(422);
+
+    app.get(format!(
+        "/storage-network/devices/{laptop_id}/roots/{laptop_root}/stream?path=clips/demo.mp4"
+    ))
+    .acting_as(&owner)
+    .header("range", "bytes=500-100")
+    .await
+    .assert_status(416);
+
+    let stream_hint = app
+        .get(format!(
+            "/storage-network/devices/{laptop_id}/roots/{laptop_root}/stream?path=clips/demo.mp4"
+        ))
+        .acting_as(&owner)
+        .header("range", "bytes=0-65535")
+        .await;
+    stream_hint.assert_status(503);
+    assert_eq!(stream_hint.json()["offline"].as_bool(), Some(false));
+    assert_eq!(stream_hint.json()["requested_range"]["start"].as_u64(), Some(0));
+    assert_eq!(stream_hint.json()["requested_range"]["end"].as_u64(), Some(65535));
+    assert_eq!(
+        stream_hint.json()["target"]["lan_addrs"][0].as_str(),
+        Some("192.168.10.10:41820")
+    );
+
     Ok(())
 }

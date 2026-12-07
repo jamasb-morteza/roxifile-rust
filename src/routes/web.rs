@@ -54,6 +54,10 @@ pub fn routes(route: &mut Router) {
         )
         .middleware(LimitBody::bytes(0));
     route.get(
+        "/storage-network/devices/{id}/roots/{root_id}/stream",
+        crate::domains::storage::http::handlers::mesh::stream_root_file,
+    );
+    route.get(
         "/storage-network/transfers",
         crate::domains::storage::http::handlers::mesh::list_transfers,
     );

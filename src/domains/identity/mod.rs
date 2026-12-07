@@ -7,6 +7,7 @@ pub(crate) mod services;
 pub use actions::owner::owner;
 pub use actions::system_messaging;
 pub use actions::webhooks;
+pub use services::passkeys;
 pub use services::totp;
 mod console;
 pub(crate) use actions::administrators::is_administrator;

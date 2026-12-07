@@ -53,6 +53,14 @@ pub fn routes(route: &mut Router) {
             .middleware(Throttle::per_minute(5).bucket("telegram-recovery-reset"))
             .middleware(LimitBody::bytes(2048));
         route
+            .post("/auth/passkey/options", super::passkeys::auth_options)
+            .middleware(Throttle::per_minute(10).bucket("passkey-auth-options"))
+            .middleware(LimitBody::bytes(1024));
+        route
+            .post("/auth/passkey/verify", super::passkeys::verify)
+            .middleware(Throttle::per_minute(10).bucket("passkey-auth-verify"))
+            .middleware(LimitBody::bytes(16384));
+        route
             .post("/login", login)
             .middleware(Throttle::per_minute(5).bucket("account-login"))
             .middleware(LimitBody::bytes(8192));
@@ -131,6 +139,19 @@ pub fn routes(route: &mut Router) {
         route
             .delete("/account/two-factor", super::totp::disable)
             .middleware(Throttle::per_minute(5).bucket("totp-disable"))
+            .middleware(LimitBody::bytes(2048));
+        route.get("/account/passkeys", super::passkeys::list);
+        route
+            .post("/account/passkeys/register/options", super::passkeys::register_options)
+            .middleware(Throttle::per_minute(5).bucket("passkey-register-options"))
+            .middleware(LimitBody::bytes(2048));
+        route
+            .post("/account/passkeys/register", super::passkeys::register)
+            .middleware(Throttle::per_minute(5).bucket("passkey-register"))
+            .middleware(LimitBody::bytes(16384));
+        route
+            .delete("/account/passkeys/{id}", super::passkeys::destroy)
+            .middleware(Throttle::per_minute(5).bucket("passkey-delete"))
             .middleware(LimitBody::bytes(2048));
         route
             .post("/account/connections", super::connections::store)

@@ -1,4 +1,5 @@
 import { DeviceKeysSection } from '@/components/account/DeviceKeysSection';
+import { PasskeysSection } from '@/components/account/PasskeysSection';
 import { TelegramLoginWidget, TelegramOtpLinkForm } from '@/components/account/SocialAuthSection';
 import { StorageUsage, AdvancedSettings } from '@/components/account/StorageSettings';
 import { TwoFactorSection } from '@/components/account/TwoFactorSection';
@@ -337,7 +338,12 @@ export default function AccountSettings({
                                     )}
                                 </Form>
                             )}
-                            {section === 'two_factor' && <TwoFactorSection onPendingChange={setPending} />}
+                            {section === 'two_factor' && (
+                                <div className="space-y-6">
+                                    <TwoFactorSection onPendingChange={setPending} />
+                                    <PasskeysSection onPendingChange={setPending} />
+                                </div>
+                            )}
                             {section === 'confirmation' && (
                                 <Form action="/account/confirm-password" method="post" resetOnSuccess {...lifecycle}>
                                     {({ errors, processing }) => (

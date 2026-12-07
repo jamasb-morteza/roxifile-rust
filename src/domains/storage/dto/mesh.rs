@@ -229,6 +229,50 @@ pub struct CreateMeshSignalDto {
     pub payload: serde_json::Value,
 }
 
+#[derive(Clone, Debug, Serialize)]
+pub struct MeshStreamTarget {
+    pub device_id: String,
+    pub root_id: String,
+    pub confined_path: String,
+    pub online: bool,
+    pub supports_webrtc: bool,
+    pub lan_addrs: Vec<String>,
+    pub iroh_node_id: Option<String>,
+}
+
+/// Parses an RFC 9110 `Range: bytes=<start>-[<end>]` header and rejects invalid/inverted bounds with `416`.
+pub fn parse_http_byte_range(raw: Option<&str>) -> laravel::Result<Option<(u64, Option<u64>)>> {
+    let Some(header) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let Some(spec) = header.strip_prefix("bytes=") else {
+        return Err(laravel::abort_with(416, "Unsupported Range unit."));
+    };
+    if spec.contains(',') {
+        return Err(laravel::abort_with(416, "Multi-range requests are not supported."));
+    }
+    let Some((start_s, end_s)) = spec.split_once('-') else {
+        return Err(laravel::abort_with(416, "Malformed Range header."));
+    };
+    let start = start_s
+        .trim()
+        .parse::<u64>()
+        .map_err(|_| laravel::abort_with(416, "Invalid Range start offset."))?;
+    let end = if end_s.trim().is_empty() {
+        None
+    } else {
+        let parsed = end_s
+            .trim()
+            .parse::<u64>()
+            .map_err(|_| laravel::abort_with(416, "Invalid Range end offset."))?;
+        if parsed < start {
+            return Err(laravel::abort_with(416, "Range end precedes start offset."));
+        }
+        Some(parsed)
+    };
+    Ok(Some((start, end)))
+}
+
 pub fn sha256_hex(input: &str) -> String {
     let digest = Sha256::digest(input.as_bytes());
     let mut hex = String::with_capacity(64);

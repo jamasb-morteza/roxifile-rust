@@ -1,7 +1,7 @@
 use super::super::super::actions::mesh as actions;
 use super::super::super::dto::mesh::{
     CreateMeshSignalDto, CreateMeshTransferDto, CreateSharedRootDto, DeviceHeartbeatDto, MeshRootCapacityReport,
-    UpdateMeshTransferProgressDto,
+    UpdateMeshTransferProgressDto, parse_http_byte_range,
 };
 use crate::models::User;
 use laravel::inertia::{self, Page, props};
@@ -361,4 +361,39 @@ pub async fn agent_poll_signals(request: Request) -> laravel::Result<Response> {
     let device = actions::authenticate_mesh_device(request.header("authorization")).await?;
     let signals = actions::poll_agent_signals(device).await?;
     json_response(serde_json::json!({ "data": signals }), StatusCode::OK)
+}
+
+#[laravel::query]
+pub struct MeshStreamQuery {
+    path: Option<String>,
+}
+
+/// Authorized browser HTTP Range gateway endpoint. Checks owner, device, root read grant,
+/// confined relative path, and HTTP `Range` syntax; guides browsers to WebRTC/LAN P2P or
+/// surfaces an actionable offline response instead of silently proxying arbitrary data.
+pub async fn stream_root_file(
+    user: Authenticated<User>,
+    Params((id, root_id)): Params<(String, String)>,
+    Query(query): Query<MeshStreamQuery>,
+    request: Request,
+) -> laravel::Result<Response> {
+    let device_id = parse_id(&id)?;
+    let parsed_root = parse_id(&root_id)?;
+    let target =
+        actions::resolve_mesh_stream_target(&user, device_id, parsed_root, query.path.as_deref().unwrap_or("")).await?;
+    let range = parse_http_byte_range(request.header("range"))?;
+
+    json_response(
+        serde_json::json!({
+            "error": if target.online {
+                "Direct WebRTC DataChannel or LAN agent stream recommended for zero-server-bandwidth playback."
+            } else {
+                "Target storage device or mounted root is currently offline."
+            },
+            "offline": !target.online,
+            "requested_range": range.map(|(start, end)| serde_json::json!({ "start": start, "end": end })),
+            "target": target,
+        }),
+        StatusCode::SERVICE_UNAVAILABLE,
+    )
 }

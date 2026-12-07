@@ -4,6 +4,7 @@ pub mod api_tokens;
 pub(crate) mod auth;
 pub(super) mod connections;
 pub(crate) mod owner;
+pub(super) mod passkeys;
 pub(crate) mod security;
 pub mod system_messaging;
 pub(super) mod totp;
