@@ -232,6 +232,23 @@ pub fn routes(route: &mut Router) {
         )
         .middleware(LimitBody::bytes(0));
     route.get(
+        "/protection/vaults",
+        crate::domains::protection::http::handlers::vaults::index,
+    );
+    route
+        .post(
+            "/protection/vaults/{connection_id}",
+            crate::domains::protection::http::handlers::vaults::store,
+        )
+        .middleware(LimitBody::bytes(4096));
+    route
+        .put(
+            "/protection/vaults/{connection_id}",
+            crate::domains::protection::http::handlers::vaults::update,
+        )
+        .middleware(crate::http::middleware::recent_password::require_recent_password)
+        .middleware(LimitBody::bytes(4096));
+    route.get(
         "/protection/trusted-recipients",
         crate::domains::protection::http::handlers::devices::index_trusted_recipients,
     );

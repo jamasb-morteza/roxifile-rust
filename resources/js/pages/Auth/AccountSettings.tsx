@@ -1,4 +1,5 @@
 import { DeviceKeysSection } from '@/components/account/DeviceKeysSection';
+import { VaultSection } from '@/components/account/VaultSection';
 import { PasskeysSection } from '@/components/account/PasskeysSection';
 import { TelegramLoginWidget, TelegramOtpLinkForm } from '@/components/account/SocialAuthSection';
 import { StorageUsage, AdvancedSettings } from '@/components/account/StorageSettings';
@@ -51,6 +52,7 @@ type Section =
     | 'confirmation'
     | 'sessions'
     | 'device_keys'
+    | 'vault'
     | 'connections'
     | 'storage'
     | 'advanced';
@@ -126,6 +128,15 @@ export default function AccountSettings({
             description: t(
                 'Manage encryption device keys and trusted recipients.',
                 'مدیریت کلیدهای رمزنگاری دستگاه و گیرندگان مورد اعتماد.',
+            ),
+        },
+        {
+            id: 'vault',
+            title: t('Encrypted vault', 'Vault رمزنگاری‌شده'),
+            icon: LockKeyhole,
+            description: t(
+                'Create, unlock and recover your client-side encryption vault.',
+                'ساخت، باز کردن و بازیابی Vault رمزنگاری سمت کاربر.',
             ),
         },
         {
@@ -464,6 +475,7 @@ export default function AccountSettings({
                                 </>
                             )}
                             {section === 'device_keys' && <DeviceKeysSection ownerId={owner_id} />}
+                            {section === 'vault' && <VaultSection ownerId={owner_id} />}
                             {section === 'storage' && <StorageUsage />}
                             {section === 'advanced' && <AdvancedSettings />}
                             {section === 'connections' && (

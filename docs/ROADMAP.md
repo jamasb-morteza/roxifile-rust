@@ -2528,7 +2528,7 @@ Document:
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** `resources/js/lib/roxif001-crypto.ts`, `tests/frontend/roxif001-crypto.test.ts`. Verified wire-compatible 64B header, 1 MiB chunked AES-GCM, 600k PBKDF2 vault unlock/recovery kits, and RSA-OAEP-3072 key wrapping. Browser UI wiring for vault unlock/upload remains open.
+**Evidence / limitations / commits:** `resources/js/lib/roxif001-crypto.ts`, `tests/frontend/roxif001-crypto.test.ts`. Verified wire-compatible 64B header, 1 MiB chunked AES-GCM, 600k PBKDF2 vault unlock/recovery kits, and RSA-OAEP-3072 key wrapping. Wave 4A added vault envelope persistence (`protection_vault_envelopes`, `GET/POST/PUT /protection/vaults`, PUT gated by recent password confirmation, `tests/protection_vaults.rs` 1/1) and the Account Settings `VaultSection` UI (create, unlock by password or recovery kit, lock, change password, rotate recovery kit; in-memory key via `vault-session.ts`, `tests/frontend/vault-session.test.ts` 2/2; frontend suite 94/94, `vp check`, `tsc --noEmit`, `vp build` passed). Encrypted upload/download wiring remains open: `protected_registration` is disabled by default and protected forwarding to Telegram is not implemented server-side.
 
 Preserve the existing encrypted file format unless a reviewed migration is explicitly justified.
 
