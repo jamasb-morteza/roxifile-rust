@@ -20,6 +20,9 @@ const statuses: Record<string, string> = {
     'Password updated.': 'رمز عبور به‌روزرسانی شد.',
     'Other sessions revoked.': 'نشست‌های دیگر لغو شدند.',
     'Password confirmed for five minutes.': 'رمز عبور برای پنج دقیقه تأیید شد.',
+    'If a linked Telegram account matches, a verification code has been sent.':
+        'اگر حساب تلگرام متصلی یافت شود، کد تأیید ارسال خواهد شد.',
+    'Telegram account linked.': 'حساب تلگرام با موفقیت متصل شد.',
 };
 
 export function AccountStatus({ status }: { status: unknown }) {

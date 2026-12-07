@@ -1,4 +1,5 @@
 import { DeviceKeysSection } from '@/components/account/DeviceKeysSection';
+import { TelegramLoginWidget } from '@/components/account/SocialAuthSection';
 import { StorageUsage, AdvancedSettings } from '@/components/account/StorageSettings';
 import { SlidersHorizontal, Database, Fingerprint } from 'lucide-react';
 import { Button, buttonVariants } from '@/components/ui/button';
@@ -24,6 +25,11 @@ interface TelegramConnection {
     home_dc: number | null;
     in_use: boolean;
 }
+interface TelegramIdentity {
+    telegram_user_id: string;
+    username: string | null;
+    first_name: string;
+}
 interface Props {
     name: string;
     email: string;
@@ -31,6 +37,8 @@ interface Props {
     session_inventory_supported: boolean;
     sessions: WebSession[];
     telegram_connections: TelegramConnection[];
+    telegram_identity?: TelegramIdentity | null;
+    telegram_bot_username?: string | null;
     owner_id?: string;
 }
 type Section =
@@ -50,6 +58,8 @@ export default function AccountSettings({
     session_inventory_supported,
     sessions,
     telegram_connections,
+    telegram_identity,
+    telegram_bot_username,
     owner_id,
 }: Props) {
     const {
@@ -200,6 +210,47 @@ export default function AccountSettings({
                                                 </Link>
                                             )}
                                         </div>
+                                    </div>
+                                    <div className="space-y-2 border-t border-border/60 pt-3">
+                                        <p className="text-sm font-medium">
+                                            {t('Telegram authentication', 'احراز هویت تلگرام')}
+                                        </p>
+                                        {telegram_identity ? (
+                                            <div className="flex flex-wrap items-center gap-2 text-sm">
+                                                <span>{telegram_identity.first_name}</span>
+                                                {telegram_identity.username && (
+                                                    <span dir="ltr" className="text-muted-foreground">
+                                                        @{telegram_identity.username}
+                                                    </span>
+                                                )}
+                                                <span dir="ltr" className="text-xs text-muted-foreground">
+                                                    #{telegram_identity.telegram_user_id}
+                                                </span>
+                                                <Badge variant="secondary">{t('Linked', 'متصل')}</Badge>
+                                            </div>
+                                        ) : telegram_bot_username ? (
+                                            <div className="space-y-2">
+                                                <p className="text-xs text-muted-foreground">
+                                                    {t(
+                                                        'Link your Telegram account to sign in with the Telegram widget or bot verification code.',
+                                                        'حساب تلگرام خود را متصل کنید تا با ویجت یا کد ربات تلگرام وارد شوید.',
+                                                    )}
+                                                </p>
+                                                <TelegramLoginWidget
+                                                    botUsername={telegram_bot_username}
+                                                    endpoint="/account/telegram/link"
+                                                    size="medium"
+                                                    onPendingChange={setPending}
+                                                />
+                                            </div>
+                                        ) : (
+                                            <p className="text-xs text-muted-foreground">
+                                                {t(
+                                                    'Telegram login is not configured on this server.',
+                                                    'ورود با تلگرام در این سرور پیکربندی نشده است.',
+                                                )}
+                                            </p>
+                                        )}
                                     </div>
                                     <Form action="/account/profile" method="patch" {...lifecycle}>
                                         {({ errors, processing }) => (

@@ -4113,6 +4113,7 @@ dependencies = [
  "md5",
  "mimalloc",
  "reqwest",
+ "ring",
  "rustix",
  "rustls",
  "serde",

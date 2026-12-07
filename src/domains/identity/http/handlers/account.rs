@@ -23,6 +23,22 @@ pub fn routes(route: &mut Router) {
             .get("/auth/google/callback", super::google::callback)
             .middleware(Throttle::per_minute(5).bucket("google-callback"));
         route
+            .post("/auth/google/one-tap", super::google::one_tap)
+            .middleware(Throttle::per_minute(5).bucket("google-one-tap"))
+            .middleware(LimitBody::bytes(8192));
+        route
+            .post("/auth/telegram/callback", super::telegram::callback)
+            .middleware(Throttle::per_minute(5).bucket("telegram-callback"))
+            .middleware(LimitBody::bytes(4096));
+        route
+            .post("/auth/telegram/code/request", super::telegram::request_code)
+            .middleware(Throttle::per_minute(5).bucket("telegram-code-request"))
+            .middleware(LimitBody::bytes(1024));
+        route
+            .post("/auth/telegram/code/verify", super::telegram::verify_code)
+            .middleware(Throttle::per_minute(5).bucket("telegram-code-verify"))
+            .middleware(LimitBody::bytes(1024));
+        route
             .post("/login", login)
             .middleware(Throttle::per_minute(5).bucket("account-login"))
             .middleware(LimitBody::bytes(8192));
@@ -75,6 +91,10 @@ pub fn routes(route: &mut Router) {
             .post("/account/connections", super::connections::store)
             .middleware(Throttle::per_minute(3).bucket("connection-create"))
             .middleware(LimitBody::bytes(1024));
+        route
+            .post("/account/telegram/link", super::telegram::link)
+            .middleware(Throttle::per_minute(5).bucket("telegram-link"))
+            .middleware(LimitBody::bytes(4096));
         route
             .post("/account/confirm-password", confirm_password)
             .middleware(Throttle::per_minute(5).bucket("account-confirm"))
@@ -157,7 +177,12 @@ pub struct Profile {
 pub async fn login_page() -> Page {
     inertia::render(
         "Auth/AccountForm",
-        props! { "mode" => "login", "google" => super::google::configured() },
+        props! {
+            "mode" => "login",
+            "google" => super::google::configured(),
+            "google_client_id" => super::google::client_id(),
+            "telegram_bot_username" => super::telegram::bot_username(),
+        },
     )
 }
 
@@ -177,7 +202,12 @@ pub async fn login(auth: Auth<User>, Valid(form): Valid<Login>) -> laravel::Resu
 pub async fn register_page() -> Page {
     inertia::render(
         "Auth/AccountForm",
-        props! { "mode" => "register", "google" => super::google::configured() },
+        props! {
+            "mode" => "register",
+            "google" => super::google::configured(),
+            "google_client_id" => super::google::client_id(),
+            "telegram_bot_username" => super::telegram::bot_username(),
+        },
     )
 }
 
@@ -282,6 +312,8 @@ pub async fn account_page(user: Authenticated<User>, session: Session) -> larave
             "session_inventory_supported" => details.session_inventory_supported,
             "sessions" => details.sessions,
             "telegram_connections" => details.telegram_connections,
+            "telegram_identity" => details.telegram_identity,
+            "telegram_bot_username" => super::telegram::bot_username(),
             "owner_id" => user.id.to_string(),
         },
     ))

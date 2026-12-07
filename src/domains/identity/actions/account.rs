@@ -1,5 +1,6 @@
 use super::super::dto::account::{
-    AccountDetails, GetAccountDetailsDto, TelegramConnectionSummary, UpdateProfileDto, WebSession,
+    AccountDetails, GetAccountDetailsDto, TelegramConnectionSummary, TelegramIdentitySummary, UpdateProfileDto,
+    WebSession,
 };
 use laravel::config::session::Driver as SessionDriver;
 use laravel::db;
@@ -31,10 +32,26 @@ pub(crate) async fn get_account_details(dto: GetAccountDetailsDto<'_>) -> larave
         Vec::new()
     };
     let telegram_connections = list_connections_for_user(dto.actor).await?;
+    let telegram_identity = db::query!(
+        "SELECT telegram_user_id, username, first_name FROM account_telegram_identities WHERE user_id = {owner} LIMIT 1"
+    )
+    .select()
+    .await?
+    .into_iter()
+    .next()
+    .map(|row| {
+        Ok::<_, laravel::Error>(TelegramIdentitySummary {
+            telegram_user_id: row.try_get::<i64>("telegram_user_id")?.to_string(),
+            username: row.try_get("username")?,
+            first_name: row.try_get("first_name")?,
+        })
+    })
+    .transpose()?;
     Ok(AccountDetails {
         session_inventory_supported: inventory_supported,
         sessions,
         telegram_connections,
+        telegram_identity,
     })
 }
 

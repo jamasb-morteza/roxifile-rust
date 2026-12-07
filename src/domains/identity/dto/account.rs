@@ -15,6 +15,14 @@ pub(crate) struct AccountDetails {
     pub session_inventory_supported: bool,
     pub sessions: Vec<WebSession>,
     pub telegram_connections: Vec<TelegramConnectionSummary>,
+    pub telegram_identity: Option<TelegramIdentitySummary>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct TelegramIdentitySummary {
+    pub(crate) telegram_user_id: String,
+    pub(crate) username: Option<String>,
+    pub(crate) first_name: String,
 }
 
 #[derive(Serialize)]

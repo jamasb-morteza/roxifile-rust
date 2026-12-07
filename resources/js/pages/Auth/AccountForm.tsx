@@ -4,6 +4,7 @@ import { Label } from '@/components/ui/label';
 import { clearOfflineOwner } from '../../lib/offline-pins';
 import { useEffect } from 'react';
 import { AccountStatus, useAccountText } from '@/components/account/AccountFields';
+import SocialAuthSection from '@/components/account/SocialAuthSection';
 import { useLocale } from '../../lib/ui-preferences';
 import PublicHeader from '@/components/account/PublicHeader';
 import { Head, Form, Link, usePage } from '@inertiajs/react';
@@ -14,6 +15,8 @@ interface Props {
     email?: string;
     token?: string;
     google?: boolean;
+    google_client_id?: string | null;
+    telegram_bot_username?: string | null;
 }
 
 const titles: Record<Mode, [string, string]> = {
@@ -33,7 +36,7 @@ const paths: Record<Mode, string> = {
     expired: '/forgot-password',
 };
 
-export default function AccountForm({ mode, email, token, google }: Props) {
+export default function AccountForm({ mode, email, token, google, google_client_id, telegram_bot_username }: Props) {
     const { status } = usePage().props;
     const t = useAccountText();
     const locale = useLocale();
@@ -214,20 +217,13 @@ export default function AccountForm({ mode, email, token, google }: Props) {
                                     </div>
                                 )}
                             </Form>
-                            {google && (mode === 'login' || mode === 'register') && (
-                                <div className="space-y-4">
-                                    <div className="flex items-center gap-3 text-xs text-muted-foreground">
-                                        <span className="h-px flex-1 bg-border" />
-                                        {t('or', 'یا')}
-                                        <span className="h-px flex-1 bg-border" />
-                                    </div>
-                                    <a
-                                        className={buttonVariants({ variant: 'outline', className: 'h-11 w-full' })}
-                                        href="/auth/google/redirect"
-                                    >
-                                        {t('Continue with Google', 'ادامه با گوگل')}
-                                    </a>
-                                </div>
+                            {(mode === 'login' || mode === 'register') && (
+                                <SocialAuthSection
+                                    mode={mode}
+                                    google={google}
+                                    googleClientId={google_client_id}
+                                    telegramBotUsername={telegram_bot_username}
+                                />
                             )}
                             <nav className="flex flex-wrap justify-center gap-2 text-sm text-muted-foreground [&_a]:font-medium [&_a]:text-foreground [&_a]:underline [&_a]:underline-offset-4 [&_button]:underline">
                                 {mode !== 'login' && mode !== 'verify' && (
