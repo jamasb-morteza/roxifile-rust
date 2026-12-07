@@ -1,6 +1,7 @@
 mod bulk;
 pub mod copy_workflow;
 mod entries;
+pub mod legacy_import;
 mod listing;
 mod properties;
 mod purge;

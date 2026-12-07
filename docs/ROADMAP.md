@@ -3679,20 +3679,20 @@ Do not assume every legacy table must be preserved unchanged.
 
 **Task priority:** P1.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Partial (Wave 4B landed `legacy_import_map` migration `2026_12_08_000003`, `legacy:import <path> [--apply]` CLI with single-transaction dry-run rollback, bcrypt hash validation, parent-ordered directory import, `docs/LEGACY-IMPORT.md` read-only `psql` export runbook, and `tests/legacy_import.rs` 1/1; files, tags, playlists, and sharing metadata remain open) · **Validation:** `tests/legacy_import.rs` (1/1), `bash scripts/check-domain-layout.sh`, and `cargo clippy --workspace --all-targets -- -D warnings` passed · **Release:** Not ready
 
 **Dependencies:** Phase 00; target schemas and compatibility tests (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** `docs/LEGACY-IMPORT.md`, `database/migrations/2026_12_08_000003_create_legacy_import_map.rs`, `src/domains/identity/{actions,dto,console}/legacy_import.rs`, `src/domains/catalog/{actions,dto}/legacy_import.rs`, `tests/legacy_import.rs` (1/1). Verified read-only against `../roxifile` PostgreSQL (`users`, `directories`) via `default_transaction_read_only=on`; sessions, 2FA secrets, super-admin flags, and unverified file rows intentionally excluded.
 
 Provide optional import tooling for applicable data:
 
-- [ ] **ROXI-22B.01** Users.
+- [x] **ROXI-22B.01** Users (`legacy:import`, bcrypt `$2y$`/`$2a$`/`$2b$` preservation, email normalization).
 - [ ] **ROXI-22B.02** Storage connection metadata.
 - [ ] **ROXI-22B.03** Files.
-- [ ] **ROXI-22B.04** Folders.
+- [x] **ROXI-22B.04** Folders (`legacy:import`, parent-ordered folder tree import via `legacy_import_map`).
 - [ ] **ROXI-22B.05** Tags.
 - [ ] **ROXI-22B.06** Saved searches.
 - [ ] **ROXI-22B.07** Workspaces.
@@ -3749,8 +3749,8 @@ Verify:
 - [ ] **ROXI-22D.03** Checksums.
 - [ ] **ROXI-22D.04** Ownership.
 - [ ] **ROXI-22D.05** Authorization.
-- [ ] **ROXI-22D.06** Idempotency.
-- [ ] **ROXI-22D.07** Rollback or safe recovery.
+- [x] **ROXI-22D.06** Idempotency (`legacy_import_map` prevents duplicate imports on repeat `--apply`, `tests/legacy_import.rs` 1/1).
+- [x] **ROXI-22D.07** Rollback or safe recovery (default dry-run executes inside a transaction and rolls back safely, `tests/legacy_import.rs` 1/1).
 
 Never modify or delete the original application database during migration development.
 

@@ -3,6 +3,7 @@ pub(super) mod administrators;
 pub mod api_tokens;
 pub(crate) mod auth;
 pub(super) mod connections;
+pub(super) mod legacy_import;
 pub(crate) mod owner;
 pub(super) mod passkeys;
 pub(crate) mod security;
