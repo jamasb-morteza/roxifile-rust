@@ -19,3 +19,11 @@
 # Local test configuration
 .env.testing
 .env.testing.local
+
+# Android build artifacts
+/clients/android-agent/.gradle/
+/clients/android-agent/build/
+/clients/android-agent/local.properties
+/clients/android-agent/app/build/
+/clients/android-agent/app/src/main/jniLibs/
+

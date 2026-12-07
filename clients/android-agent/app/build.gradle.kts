@@ -5,7 +5,7 @@ plugins {
 
 android {
     namespace = "com.roxifile.mesh"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.roxifile.mesh"
