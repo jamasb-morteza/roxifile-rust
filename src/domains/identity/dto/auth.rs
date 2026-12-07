@@ -4,6 +4,7 @@ pub(crate) struct LoginDto {
     pub email: String,
     pub password: Password,
     pub remember: bool,
+    pub totp_code: Option<String>,
 }
 
 pub(crate) struct RegisterUserDto {

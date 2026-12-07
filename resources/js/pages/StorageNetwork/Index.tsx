@@ -518,6 +518,18 @@ export default function StorageNetworkIndex({ network }: { network: StorageNetwo
                         <pre dir="ltr" className="overflow-x-auto rounded bg-background p-2 font-mono text-xs">
                             {issuedPairingCode}
                         </pre>
+                        {typeof window !== 'undefined' && (
+                            <div className="space-y-1 text-xs text-muted-foreground">
+                                <p dir="ltr" className="break-all font-mono">
+                                    CLI: roxifile-mesh-agent pair --server {window.location.origin} --code{' '}
+                                    {issuedPairingCode}
+                                </p>
+                                <p dir="ltr" className="break-all font-mono">
+                                    Android Link:{' '}
+                                    {`roxifile://pair?server=${encodeURIComponent(window.location.origin)}&code=${encodeURIComponent(issuedPairingCode)}`}
+                                </p>
+                            </div>
+                        )}
                         <p dir="ltr" className="text-xs text-muted-foreground">
                             POST /api/v1/mesh/pair ·{' '}
                             {`{"pairing_code":"${issuedPairingCode}","device_name":"My Device","iroh_node_id":"..."}`}

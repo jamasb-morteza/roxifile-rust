@@ -25,6 +25,17 @@ pub(crate) async fn login(auth: Auth<User>, dto: LoginDto) -> laravel::Result<()
             auth.logout().await?;
             return Err(laravel::abort_with(403, "Account is suspended."));
         }
+        if super::totp::is_enabled_for_user(uid).await? {
+            let code = dto.totp_code.as_deref().map(str::trim).unwrap_or("");
+            if code.is_empty() {
+                auth.logout().await?;
+                return Err(laravel::abort_with(422, "Two-factor authentication code is required."));
+            }
+            if let Err(err) = super::totp::verify_for_user_id(uid, code).await {
+                auth.logout().await?;
+                return Err(err);
+            }
+        }
     }
     Ok(())
 }

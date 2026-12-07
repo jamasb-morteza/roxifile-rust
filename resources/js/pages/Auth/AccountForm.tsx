@@ -188,6 +188,26 @@ export default function AccountForm({
                                             </div>
                                         )}
                                         {mode === 'login' && (
+                                            <div className="space-y-2">
+                                                <Label htmlFor="auth-totp_code">
+                                                    {t(
+                                                        'Two-factor or recovery code (if enabled)',
+                                                        'کد تایید دومرحله‌ای یا بازیابی (در صورت فعال بودن)',
+                                                    )}
+                                                </Label>
+                                                <Input
+                                                    className="h-11"
+                                                    id="auth-totp_code"
+                                                    name="totp_code"
+                                                    dir="ltr"
+                                                    inputMode="numeric"
+                                                    autoComplete="one-time-code"
+                                                    placeholder="123456"
+                                                    maxLength={32}
+                                                />
+                                            </div>
+                                        )}
+                                        {mode === 'login' && (
                                             <div className="flex flex-wrap items-center justify-between gap-3">
                                                 <div className="flex items-center gap-2">
                                                     <input

@@ -233,6 +233,20 @@ pub(crate) async fn verify(user: &User, code: &str) -> laravel::Result<TotpVerif
     })
 }
 
+pub(crate) async fn is_enabled_for_user(user_id: i64) -> laravel::Result<bool> {
+    Ok(db::query!(
+        "SELECT EXISTS(SELECT 1 FROM account_totp_factors WHERE user_id = {user_id} AND confirmed_at IS NOT NULL)"
+    )
+    .scalar::<bool>()
+    .await?
+        == Some(true))
+}
+
+pub(crate) async fn verify_for_user_id(user_id: i64, code: &str) -> laravel::Result<()> {
+    let _ = consume_factor_code(user_id, code).await?;
+    Ok(())
+}
+
 pub(crate) async fn disable(user: &User, current_password: &Password, code: &str) -> laravel::Result<()> {
     if !laravel::hash::check(current_password, &user.password).await {
         return Err(laravel::abort_with(403, "Current password does not match."));

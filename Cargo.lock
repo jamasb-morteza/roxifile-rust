@@ -4115,6 +4115,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "roxifile-mesh-android"
+version = "0.1.0"
+dependencies = [
+ "roxifile-mesh-core",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "roxifile-mesh-core"
 version = "0.1.0"
 dependencies = [

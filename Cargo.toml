@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "crates/roxifile-mesh-core", "crates/roxifile-mesh-agent"]
+members = [".", "crates/roxifile-mesh-core", "crates/roxifile-mesh-agent", "crates/roxifile-mesh-android"]
 resolver = "3"
 
 [package]

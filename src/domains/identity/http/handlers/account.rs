@@ -203,6 +203,8 @@ pub struct Login {
     password: Password,
     #[serde(default)]
     remember: bool,
+    #[validate(max_length(32))]
+    totp_code: Option<String>,
 }
 
 #[laravel::input]
@@ -274,6 +276,7 @@ pub async fn login(auth: Auth<User>, Valid(form): Valid<Login>) -> laravel::Resu
             email: form.email,
             password: form.password,
             remember: form.remember,
+            totp_code: form.totp_code,
         },
     )
     .await?;

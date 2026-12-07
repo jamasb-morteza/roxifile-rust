@@ -94,6 +94,29 @@ async fn totp_two_factor_setup_confirm_replay_protection_recovery_and_disable_wo
         .await
         .assert_status(422);
 
+    // Password login requires a valid TOTP/recovery code while 2FA is active.
+    app.post("/login")
+        .json(json!({ "email": user.email, "password": "password" }))
+        .await
+        .assert_status(422)
+        .assert_guest();
+    app.post("/login")
+        .json(json!({ "email": user.email, "password": "password", "totp_code": "000000" }))
+        .await
+        .assert_status(422)
+        .assert_guest();
+    app.post("/login")
+        .json(json!({ "email": user.email, "password": "password", "totp_code": recovery_codes[2] }))
+        .await
+        .assert_redirect_to("/files")
+        .assert_authenticated_as(&user);
+    // Consumed recovery code cannot be replayed on subsequent login.
+    app.post("/login")
+        .json(json!({ "email": user.email, "password": "password", "totp_code": recovery_codes[2] }))
+        .await
+        .assert_status(422)
+        .assert_guest();
+
     // Disabling requires both valid password and second recovery/TOTP code.
     app.delete("/account/two-factor")
         .acting_as(&user)

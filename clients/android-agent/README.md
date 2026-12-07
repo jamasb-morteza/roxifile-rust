@@ -1,24 +1,26 @@
 # RoxiFile Low-Power Native Android Storage Agent (`ROXI-21B.16`)
 
-This module pairs a thin Kotlin/Android lifecycle shell with the shared Rust core in
-[`crates/roxifile-mesh-core`](../../crates/roxifile-mesh-core) via UniFFI / JNI.
+This Android project pairs a thin Kotlin shell with the native Rust `cdylib` core in
+[`crates/roxifile-mesh-android`](../../crates/roxifile-mesh-android) over JNA C-ABI bindings, backed by
+[`crates/roxifile-mesh-core`](../../crates/roxifile-mesh-core).
 
-## Battery & Device-Load Guarantees
+## Architecture & Battery Guarantees
 
-1. **Zero busy-polling:** Idle status updates use Android `WorkManager` (`MeshPowerWorker.kt`) with
-   `NetworkType.UNMETERED` (Wi-Fi) and `setRequiresBatteryNotLow(true)` plus Doze-compatible
-   backoff driven by `AndroidMeshAgentController::recommended_doze_sleep_secs()`.
-2. **Scoped Foreground Service:** `MeshTransferForegroundService.kt` starts **only** when the Control
-   Plane assigns an active transfer (`should_hold_foreground_service() == true`) and immediately
-   calls `stopSelf()` once the transfer queue hits zero.
-3. **Confined Storage Access Framework (SAF):** Android routes user-selected shared roots through
-   confined `DocumentFile` / app-scoped storage URIs matching `ConfinedRoot` rules — no
-   `MANAGE_EXTERNAL_STORAGE` whole-disk permission is required by default.
-4. **Zero-Server-Bandwidth Transfers:** Direct LAN (`X25519` + `ChaCha20-Poly1305` AEAD, 64 KiB
-   bounded chunk buffers) and `Iroh` QUIC P2P keep Laptop ↔ Phone payloads off the central server.
+1. **Zero busy-polling:** `MeshPowerWorker.kt` uses Android `WorkManager` with
+   `NetworkType.UNMETERED` and `setRequiresBatteryNotLow(true)` plus Doze-safe sleep intervals
+   enforced in Rust (`roxifile_mesh_doze_sleep_secs`).
+2. **Real Hardware Telemetry:** `DevicePowerReader.kt` checks `ConnectivityManager` unmetered Wi-Fi
+   status and `BatteryManager` live percentage and charging state.
+3. **Scoped Foreground Service:** `MeshTransferForegroundService.kt` launches **only** when
+   `roxifile_mesh_sync_cycle` returns `active_transfers > 0`, and stops itself immediately once idle.
+4. **Confined Storage Access Framework (SAF):** `MainActivity.kt` uses `OpenDocumentTree` and
+   `takePersistableUriPermission` so users explicitly choose shared folders without granting
+   `MANAGE_EXTERNAL_STORAGE`.
+5. **Deep-link Pairing (`roxifile://pair?server=...&code=...`):** Supported directly from the Web UI.
 
-## Native Cross-Compilation (cargo-ndk)
+## Building APK
 
 ```bash
-cargo ndk -t arm64-v8a -t armeabi-v7a -o app/src/main/jniLibs build -p roxifile-mesh-core --release
+chmod +x build-apk.sh
+./build-apk.sh
 ```
