@@ -152,10 +152,12 @@ async fn audio_preview_and_download_support_head_seek_ranges_416_auth_and_concur
         .await
         .assert_status(416);
 
-    // Concurrent range playback reads complete cleanly without corrupting payloads.
+    // Concurrent range reads across preview (Playback lane) and download (Interactive lane) succeed cleanly.
     let (r1, r2) = tokio::join!(
         app.get(&preview_path).acting_as(&user).header("range", "bytes=32-95"),
-        app.get(&preview_path).acting_as(&user).header("range", "bytes=200-263"),
+        app.get(&download_path)
+            .acting_as(&user)
+            .header("range", "bytes=200-263"),
     );
     r1.assert_status(206);
     r2.assert_status(206);
