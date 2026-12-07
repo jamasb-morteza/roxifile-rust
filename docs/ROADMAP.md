@@ -3327,6 +3327,8 @@ Support:
 
 2026-12-06 — Owner-requested usability increment (ROXI-02B / ROXI-03B.04a / ROXI-19A.01): native Inertia /admin/users protected by authenticated verified administrator membership; paginated 50-row list with public account fields only, current/admin role badges, ordinary-account display-name edit and explicit manual email verification. Writes require correct current administrator password and throttle, lock and recheck actor hash/verified membership, lock target, forbid self/peer-admin updates and reject role escalation fields. Role navigation is a lazy shared server-checked capability, not authority. No web role assignment, suspension, account deletion, credential reset, private user file or Telegram session access. Structured security events only, durable audit remains open. Trusted OS operator commands user:create-admin (interactive hidden password and confirmation, native validated email and minimum 12 characters/72-byte bcrypt ceiling, atomic new verified account + membership, rejects existing email) and user:promote-admin EMAIL --verify --confirm (existing account only, idempotent and preserves existing passwords) restricted to local/test environment; no production bootstrap claim. Account Settings can create pending personal connections for verified users only; request fields cannot select a foreign owner or authorize a session; reuses pending records, local configured route only, no browser-provided proxy URI. New telegram:connect uses exclusively owner-assigned proxy and configured application credentials with terminal-only phone/OTP/2FA input and existing fenced runtime. Browser auth UI, web proxy management, QR/bot workflow and real new-account authorization still open. No legacy database, worktree or branch changes. Account security suite 23/23, TUS regression 32/32 (one opt-in private Redis test ignored), 60/60 frontend tests, TypeScript, scoped lint, production build and domain layout guard passed. No new schema migration. No commit/push.
 
+2026-12-07 — ROXI-19A local Admin Dashboard UI completion: added `GET /admin` Inertia `Admin/Dashboard` handler (`src/domains/identity/http/handlers/administrators.rs`, registered in `src/domains/identity/http/handlers/account.rs`) rendering `AdminOverview` metric cards (health, users, Telegram sessions, storage, uploads, downloads, proxies, jobs/workflows) and `SecurityAuditEntry` audit log table (`resources/js/pages/Admin/Dashboard.tsx`) with `router.reload` refresh and Overview/Users navigation. Updated `resources/js/pages/Admin/Users.tsx` with Overview/Users navigation, `Suspended` badge, and password-confirmed Suspend/Unsuspend inline controls calling `PATCH /admin/users/{id}/suspension`, and updated `resources/js/layouts/AppShell.tsx` Administration sidebar link to `/admin`. Verified `cargo test --test admin_observability` (2/2), `cargo clippy --all-targets -- -D warnings` (default + `grammers-client`), `cargo fmt --check`, `bash scripts/check-domain-layout.sh`, `npm run types:check`, `npm run check`, `npm run test:frontend` (88/88), `npm run build`, and `npm run test:browser` (76 production UX combinations, 17 Persian menu/panel reviews, and Admin Dashboard 390px RTL check). Live Redis/Reverb/Worker/Spool UI panels and admin-wide quota/role CRUD UI remain open.
+
 ### ROXI-19B — Observability
 
 **Task priority:** P1.
@@ -3373,6 +3375,26 @@ Metrics should include:
 Avoid high-cardinality labels and sensitive data exposure.
 
 Provide health, readiness, and liveness checks appropriate to each process role.
+
+
+### ROXI-19C — Optional Flare integration (Laravel Rust)
+
+**Task priority:** P3 (exploration; non-release-blocking).
+
+**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+
+**Dependencies:** ROXI-19B structured logging, correlation and OpenTelemetry; stable compatible Flare SDK and reviewed external telemetry policy.
+**Acceptance:** Optional, disabled by default, verified with isolated test telemetry and failure injection; core application and workers operate normally without Flare.
+**Security:** Explicit operator opt-in; redact secrets, Telegram session data, proxy credentials, authorization headers, private filenames/metadata and protected content before export. Review retention, access, and external data processing before enabling.
+**Performance:** Bounded asynchronous export, sampling, timeouts and memory budgets; benchmark transfer/worker overhead; exporter failures must not block requests or transfers.
+**Evidence / limitations / commits:** Owner-requested future feature, 2026-12-07. New Rust-specific enhancement, not a legacy parity requirement. SDK compatibility, pricing, supported telemetry and privacy review pending; no installation or tests performed.
+
+- [ ] **ROXI-19C.01** Evaluate Flare Laravel Rust SDK compatibility, capabilities, maturity and cost; compare native OpenTelemetry and self-hosted alternatives.
+- [ ] **ROXI-19C.02** Add optional configuration and integration for sanitized error/panic reports, structured logs and sampled request/job traces where supported.
+- [ ] **ROXI-19C.03** Instrument transfer, Telegram worker, retry/FloodWait, proxy and PostgreSQL operations with safe correlation and low-cardinality attributes.
+- [ ] **ROXI-19C.04** Verify redaction, default-off behavior, exporter outage isolation, bounded overhead and documented setup/disable/rollback in an isolated environment.
+
+Preserve native observability and vendor-neutral OpenTelemetry; do not make Flare a required dependency for deployment or change Phase 19 P1 delivery priorities.
 
 ---
 

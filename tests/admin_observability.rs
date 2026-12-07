@@ -100,3 +100,33 @@ async fn admin_overview_audit_logs_and_suspension_enforce_verified_admin_and_rec
 
     Ok(())
 }
+
+#[laravel::test]
+async fn admin_dashboard_inertia_page_enforces_verified_admin_and_returns_overview_props(
+    app: Application,
+) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let unverified_admin = User::factory().unverified().create().await?;
+    let ordinary = User::factory().create().await?;
+
+    let admin_id = i64::try_from(admin.id)?;
+    let unverified_id = i64::try_from(unverified_admin.id)?;
+    db::query!("INSERT INTO account_administrators(user_id) VALUES ({admin_id}), ({unverified_id})")
+        .insert()
+        .await?;
+
+    app.get("/admin").await.assert_status(401);
+    app.get("/admin").acting_as(&ordinary).await.assert_status(403);
+    app.get("/admin").acting_as(&unverified_admin).await.assert_status(403);
+
+    app.get("/admin")
+        .acting_as(&admin)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Admin/Dashboard")
+        .has("overview")
+        .has("audit_logs");
+
+    Ok(())
+}

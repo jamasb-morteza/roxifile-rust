@@ -280,32 +280,89 @@ const server = createServer(async (req, res) => {
         }
         if (
             (authModes.has(u.pathname) ||
-                ['/', '/missing-page', '/files', '/search', '/tags/explorer', '/account', '/admin/users'].includes(
-                    u.pathname,
-                )) &&
+                [
+                    '/',
+                    '/missing-page',
+                    '/files',
+                    '/search',
+                    '/tags/explorer',
+                    '/account',
+                    '/admin',
+                    '/admin/users',
+                ].includes(u.pathname)) &&
             req.method === 'GET'
         ) {
             const responsePage =
-                u.pathname === '/admin/users'
+                u.pathname === '/admin'
                     ? {
                           ...page(u),
-                          component: 'Admin/Users',
+                          component: 'Admin/Dashboard',
                           props: {
                               administrator: true,
-                              users: [
+                              overview: {
+                                  database_ok: true,
+                                  database_latency_ms: 2,
+                                  users_total: 4,
+                                  users_verified: 3,
+                                  users_administrators: 1,
+                                  users_suspended: 0,
+                                  sessions_total: 2,
+                                  sessions_authorized: 1,
+                                  sessions_pending: 1,
+                                  sessions_invalidated: 0,
+                                  upload_queued: 1,
+                                  upload_active: 0,
+                                  upload_retry_waiting: 0,
+                                  upload_failed: 0,
+                                  upload_completed: 5,
+                                  download_queued: 0,
+                                  download_ready: 2,
+                                  download_failed: 0,
+                                  storage_verified_objects: 8,
+                                  storage_total_bytes: 1048576,
+                                  storage_active_files: 8,
+                                  proxies_total: 2,
+                                  proxies_enabled: 2,
+                                  proxies_recent_probe_failures: 0,
+                                  jobs_pending: 0,
+                                  jobs_failed: 0,
+                                  workflows_active: 0,
+                                  workflows_failed: 0,
+                                  recent_security_events: [],
+                              },
+                              audit_logs: [
                                   {
-                                      id: '18',
-                                      name: 'کاربر نمونه',
-                                      email: 'review@example.test',
-                                      verified: false,
-                                      administrator: false,
-                                      current: false,
+                                      id: '10',
+                                      actor_user_id: '1',
+                                      target_user_id: '18',
+                                      event_type: 'administrator_user_updated',
+                                      summary: 'Administrator verified account email',
+                                      created_at_unix: '1765110000',
                                   },
                               ],
-                              next: null,
                           },
                       }
-                    : page(u);
+                    : u.pathname === '/admin/users'
+                      ? {
+                            ...page(u),
+                            component: 'Admin/Users',
+                            props: {
+                                administrator: true,
+                                users: [
+                                    {
+                                        id: '18',
+                                        name: 'کاربر نمونه',
+                                        email: 'review@example.test',
+                                        verified: false,
+                                        administrator: false,
+                                        current: false,
+                                        suspended: false,
+                                    },
+                                ],
+                                next: null,
+                            },
+                        }
+                      : page(u);
             if (req.headers['x-inertia']) {
                 send(res, 200, responsePage, { 'X-Inertia': 'true', Vary: 'X-Inertia' });
                 return;
@@ -2040,6 +2097,14 @@ try {
     console.log(
         'PASS: all six auth modes, Persian RTL, recovery and verification form contracts, expired-link fallback.',
     );
+    await cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
+    await cdp('Page.navigate', { url: base + '/admin' });
+    await wait('location.pathname === "/admin" && !!document.querySelector("main table")');
+    assert.equal(await evaluate('document.querySelector("h1")?.textContent?.trim()'), 'نمای کلی سیستم');
+    assert.equal(await evaluate('document.querySelectorAll("main table tbody tr").length'), 1);
+    assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true);
+    assert.deepEqual(runtimeErrors, []);
+    console.log('PASS: admin dashboard metrics, audit log table and 390px RTL containment.');
     await runProductionUXAudit({ cdp, evaluate, wait, base, temp, sleep });
     await runMenuUXAudit({ cdp, evaluate, wait, base, temp, sleep });
     await evaluate(`document.querySelector('aside button[aria-haspopup="menu"]').click()`);

@@ -45,6 +45,15 @@ pub struct SuspendUser {
     password: Password,
 }
 
+pub async fn dashboard(actor: Authenticated<User>) -> laravel::Result<Page> {
+    let overview = administrators::admin_dashboard_overview(&actor).await?;
+    let audit_logs = administrators::list_audit_logs(&actor, 50).await?;
+    Ok(inertia::render(
+        "Admin/Dashboard",
+        props! { "overview" => overview, "audit_logs" => audit_logs },
+    ))
+}
+
 pub async fn index(actor: Authenticated<User>, Query(filters): Query<Filters>) -> laravel::Result<Page> {
     let after = filters
         .after

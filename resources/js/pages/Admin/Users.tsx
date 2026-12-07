@@ -1,18 +1,57 @@
-import { Head, Link, useForm, usePage } from '@inertiajs/react';
+import { Head, Link, router, useForm, usePage } from '@inertiajs/react';
 import { Badge } from '@/components/ui/badge';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { AccountField, AccountStatus, useAccountText } from '@/components/account/AccountFields';
+import { errorLabel, mutate } from '@/lib/catalog-ui';
 import { useLocale } from '@/lib/ui-preferences';
 import { useNavigationGuard } from '@/layouts/navigation-guard';
 import { useState } from 'react';
 
-type User = { id: string; name: string; email: string; verified: boolean; administrator: boolean; current: boolean };
+type User = {
+    id: string;
+    name: string;
+    email: string;
+    verified: boolean;
+    administrator: boolean;
+    current: boolean;
+    suspended?: boolean;
+};
 
 function UserRow({ user }: { user: User }) {
     const t = useAccountText();
+    const locale = useLocale();
     const [editing, setEditing] = useState(false);
+    const [suspendingOpen, setSuspendingOpen] = useState(false);
+    const [suspendReason, setSuspendReason] = useState('');
+    const [suspendPassword, setSuspendPassword] = useState('');
+    const [suspendProcessing, setSuspendProcessing] = useState(false);
+    const [suspendError, setSuspendError] = useState<string | null>(null);
     const form = useForm({ name: user.name, verify: false, password: '' });
-    useNavigationGuard(form.processing);
+    useNavigationGuard(form.processing || suspendProcessing);
+    const isSuspended = Boolean(user.suspended);
+
+    async function handleSuspensionSubmit(event: React.FormEvent) {
+        event.preventDefault();
+        setSuspendError(null);
+        setSuspendProcessing(true);
+        try {
+            await mutate<{ suspended: boolean }>('/admin/users/' + user.id + '/suspension', 'PATCH', {
+                suspend: !isSuspended,
+                reason: !isSuspended && suspendReason.trim() ? suspendReason.trim() : null,
+                password: suspendPassword,
+            });
+            setSuspendPassword('');
+            setSuspendReason('');
+            setSuspendingOpen(false);
+            router.reload({ only: ['users'] });
+        } catch (error) {
+            setSuspendPassword('');
+            setSuspendError(errorLabel(error, locale));
+        } finally {
+            setSuspendProcessing(false);
+        }
+    }
+
     return (
         <article className="space-y-2.5 border-b border-border/60 py-3 last:border-b-0">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -29,19 +68,41 @@ function UserRow({ user }: { user: User }) {
                     <Badge variant="secondary">
                         {user.verified ? t('Verified', 'تأییدشده') : t('Unverified', 'تأییدنشده')}
                     </Badge>
+                    {isSuspended && <Badge variant="destructive">{t('Suspended', 'معلق')}</Badge>}
                     {user.current && <Badge>{t('You', 'شما')}</Badge>}
                     {!user.administrator && !user.current && (
-                        <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={() => {
-                                form.setData({ name: user.name, verify: false, password: '' });
-                                setEditing(!editing);
-                            }}
-                            disabled={form.processing}
-                        >
-                            {editing ? t('Cancel', 'انصراف') : t('Edit', 'ویرایش')}
-                        </Button>
+                        <>
+                            <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => {
+                                    form.setData({ name: user.name, verify: false, password: '' });
+                                    setSuspendingOpen(false);
+                                    setEditing(!editing);
+                                }}
+                                disabled={form.processing || suspendProcessing}
+                            >
+                                {editing ? t('Cancel', 'انصراف') : t('Edit', 'ویرایش')}
+                            </Button>
+                            <Button
+                                variant={isSuspended ? 'outline' : 'destructive'}
+                                size="sm"
+                                onClick={() => {
+                                    setEditing(false);
+                                    setSuspendError(null);
+                                    setSuspendPassword('');
+                                    setSuspendReason('');
+                                    setSuspendingOpen(!suspendingOpen);
+                                }}
+                                disabled={form.processing || suspendProcessing}
+                            >
+                                {suspendingOpen
+                                    ? t('Cancel', 'انصراف')
+                                    : isSuspended
+                                      ? t('Unsuspend', 'رفع تعلیق')
+                                      : t('Suspend', 'تعلیق')}
+                            </Button>
+                        </>
                     )}
                 </div>
             </div>
@@ -96,6 +157,43 @@ function UserRow({ user }: { user: User }) {
                     </Button>
                 </form>
             )}
+            {suspendingOpen && (
+                <form
+                    className="max-w-md space-y-3 rounded-md border p-4"
+                    onSubmit={(e) => void handleSuspensionSubmit(e)}
+                >
+                    {!isSuspended && (
+                        <AccountField
+                            id={'suspend-reason-' + user.id}
+                            label={t('Suspension reason (optional)', 'دلیل تعلیق (اختیاری)')}
+                            name="reason"
+                            value={suspendReason}
+                            onChange={(event) => setSuspendReason(event.target.value)}
+                            maxLength={255}
+                        />
+                    )}
+                    <AccountField
+                        id={'suspend-password-' + user.id}
+                        label={t('Your current administrator password', 'رمز عبور فعلی مدیر')}
+                        name="password"
+                        type="password"
+                        autoComplete="current-password"
+                        value={suspendPassword}
+                        onChange={(event) => setSuspendPassword(event.target.value)}
+                        required
+                        error={suspendError ?? undefined}
+                    />
+                    <Button
+                        type="submit"
+                        variant={isSuspended ? 'default' : 'destructive'}
+                        disabled={suspendProcessing}
+                    >
+                        {isSuspended
+                            ? t('Confirm unsuspension', 'تأیید رفع تعلیق')
+                            : t('Confirm suspension', 'تأیید تعلیق')}
+                    </Button>
+                </form>
+            )}
         </article>
     );
 }
@@ -122,6 +220,21 @@ export default function Users({ users, next }: { users: User[]; next: string | n
                             )}
                         </p>
                     </div>
+                    <nav
+                        aria-label={t('Administration sections', 'بخش‌های مدیریت')}
+                        className="flex items-center gap-1.5"
+                    >
+                        <Link href="/admin" className={buttonVariants({ variant: 'outline', size: 'sm' })}>
+                            {t('Overview', 'نمای کلی')}
+                        </Link>
+                        <Link
+                            href="/admin/users"
+                            aria-current="page"
+                            className={buttonVariants({ variant: 'secondary', size: 'sm' })}
+                        >
+                            {t('Users', 'کاربران')}
+                        </Link>
+                    </nav>
                 </header>
                 <AccountStatus status={status} />
                 <section aria-label={t('Users', 'کاربران')} className="border-t pt-3">

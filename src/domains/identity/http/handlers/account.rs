@@ -52,6 +52,7 @@ pub fn routes(route: &mut Router) {
             .get("/verify-email/{id}/{hash}", verify)
             .middleware(Throttle::per_minute(6).bucket("account-verify"));
         route.get("/account", account_page);
+        route.get("/admin", super::administrators::dashboard);
         route.get("/admin/users", super::administrators::index);
         route.get("/admin/overview", super::administrators::overview);
         route.get("/admin/audit-logs", super::administrators::audit_logs);

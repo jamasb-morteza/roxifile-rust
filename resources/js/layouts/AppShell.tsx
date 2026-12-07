@@ -111,10 +111,10 @@ export default function AppShell({
     ];
     if (page.props.administrator) {
         fileLinks.push({
-            href: '/admin/users',
+            href: '/admin',
             label: t('Administration', 'مدیریت سیستم'),
             icon: ShieldCheck,
-            active: page.component === 'Admin/Users',
+            active: page.component.startsWith('Admin/'),
         });
     }
     const links = workspaceNavigation?.(workspace, page.url, locale) ?? fileLinks;
