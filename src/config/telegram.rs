@@ -45,3 +45,28 @@ impl fmt::Debug for TelegramAuth {
             .finish()
     }
 }
+
+/// Selectable initial transport for system notifications, OTP codes, and admin DMs.
+#[derive(Debug, Clone, Section)]
+pub struct TelegramSystemMessaging {
+    /// "auto", "disabled", "admin_account", or "bot".
+    #[env("TELEGRAM_SYSTEM_MESSAGING_TRANSPORT", default = "auto")]
+    pub transport: String,
+    /// Optional authorized `telegram_sessions.id` for the administration Telegram account.
+    #[env("TELEGRAM_ADMIN_SESSION_ID", default = 0)]
+    pub admin_session_id: i64,
+    /// Allow direct MTProto connection without `TELEGRAM_PROXY_URL` for the admin messaging worker.
+    #[env("TELEGRAM_ADMIN_ALLOW_DIRECT", default = false)]
+    pub allow_direct: bool,
+}
+
+impl TelegramSystemMessaging {
+    pub fn configured_mode(&self) -> &'static str {
+        match self.transport.trim().to_ascii_lowercase().as_str() {
+            "disabled" | "off" | "none" => "disabled",
+            "admin_account" | "admin" | "mtproto" => "admin_account",
+            "bot" | "bot_api" => "bot",
+            _ => "auto",
+        }
+    }
+}

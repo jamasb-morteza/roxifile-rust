@@ -7,7 +7,7 @@ pub use services::GoogleOneTapConfig;
 pub use spool::SpoolStorage;
 pub use tus::TusProtocol;
 mod telegram;
-pub use telegram::{TelegramAuth, TelegramLogin};
+pub use telegram::{TelegramAuth, TelegramLogin, TelegramSystemMessaging};
 
 #[derive(Clone, laravel::config::Section)]
 pub struct MaintenanceQueue {

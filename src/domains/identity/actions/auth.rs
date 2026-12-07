@@ -281,10 +281,10 @@ pub(crate) async fn link_telegram_identity(actor: &User, dto: TelegramWidgetAuth
 }
 
 pub(crate) async fn request_telegram_login_code(dto: TelegramCodeRequestDto) -> laravel::Result<()> {
-    let config = telegram_auth_config()
-        .filter(|cfg| cfg.configured())
-        .ok_or_else(|| laravel::abort_with(503, "Telegram authentication is not configured."))?;
-    let Some((user_id, telegram_user_id)) = resolve_telegram_identity(&dto.identifier).await? else {
+    if !super::system_messaging::is_telegram_code_delivery_ready().await? {
+        return Err(laravel::abort_with(503, "Telegram authentication is not configured."));
+    }
+    let Some((user_id, telegram_user_id, username)) = resolve_telegram_identity(&dto.identifier).await? else {
         return Ok(());
     };
     if is_suspended(user_id).await? {
@@ -317,8 +317,14 @@ pub(crate) async fn request_telegram_login_code(dto: TelegramCodeRequestDto) -> 
     .await?;
 
     let message = format!("RoxiFile verification code: {code}\nValid for 5 minutes.");
-    telegram_auth::send_telegram_bot_message(&config.bot_api_url, &config.bot_token, telegram_user_id, &message)
-        .await?;
+    super::system_messaging::dispatch_system_message(
+        Some(user_id),
+        Some(telegram_user_id),
+        username.as_deref(),
+        "login_otp",
+        &message,
+    )
+    .await?;
     Ok(())
 }
 
@@ -327,7 +333,7 @@ pub(crate) async fn verify_telegram_login_code(auth: Auth<User>, dto: TelegramCo
     if submitted_code.is_empty() || submitted_code.len() > 16 {
         return Err(laravel::abort_with(403, "Invalid or expired Telegram code."));
     }
-    let Some((user_id, telegram_user_id)) = resolve_telegram_identity(&dto.identifier).await? else {
+    let Some((user_id, telegram_user_id, _)) = resolve_telegram_identity(&dto.identifier).await? else {
         return Err(laravel::abort_with(403, "Invalid or expired Telegram code."));
     };
     let submitted_hash = telegram_auth::sha256_hex(submitted_code);
@@ -449,7 +455,7 @@ fn verify_widget_dto(dto: &TelegramWidgetAuthDto, bot_token: &str) -> laravel::R
     )
 }
 
-async fn resolve_telegram_identity(identifier: &str) -> laravel::Result<Option<(i64, i64)>> {
+async fn resolve_telegram_identity(identifier: &str) -> laravel::Result<Option<(i64, i64, Option<String>)>> {
     let trimmed = identifier.trim();
     if trimmed.is_empty() || trimmed.len() > 255 {
         return Ok(None);
@@ -458,7 +464,7 @@ async fn resolve_telegram_identity(identifier: &str) -> laravel::Result<Option<(
         && tg_id > 0
     {
         db::query!(
-            "SELECT user_id, telegram_user_id
+            "SELECT user_id, telegram_user_id, username
              FROM account_telegram_identities
              WHERE telegram_user_id = {tg_id}
              LIMIT 1"
@@ -473,7 +479,7 @@ async fn resolve_telegram_identity(identifier: &str) -> laravel::Result<Option<(
             return Ok(None);
         }
         db::query!(
-            "SELECT user_id, telegram_user_id
+            "SELECT user_id, telegram_user_id, username
              FROM account_telegram_identities
              WHERE lower(username) = {username}
              LIMIT 1"
@@ -485,7 +491,7 @@ async fn resolve_telegram_identity(identifier: &str) -> laravel::Result<Option<(
     } else {
         let email = trimmed.to_ascii_lowercase();
         db::query!(
-            "SELECT t.user_id, t.telegram_user_id
+            "SELECT t.user_id, t.telegram_user_id, t.username
              FROM account_telegram_identities t
              JOIN users u ON u.id = t.user_id
              WHERE lower(u.email) = {email}
@@ -501,6 +507,7 @@ async fn resolve_telegram_identity(identifier: &str) -> laravel::Result<Option<(
         Some(row) => Ok(Some((
             row.try_get::<i64>("user_id")?,
             row.try_get::<i64>("telegram_user_id")?,
+            row.try_get::<Option<String>>("username")?,
         ))),
         None => Ok(None),
     }

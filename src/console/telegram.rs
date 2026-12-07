@@ -1091,3 +1091,113 @@ pub async fn supervise(
     )
     .await
 }
+
+/// Deliver queued system notifications and OTP codes directly from the selected
+/// administration Telegram account session using Grammers MTProto.
+#[command("telegram:system-messages-worker", long_running)]
+pub async fn system_messages_worker(
+    /// Run a single drain pass and exit instead of polling continuously.
+    #[arg(long)]
+    once: bool,
+    /// Allow direct MTProto connection without a proxy.
+    #[arg(long)]
+    direct: bool,
+    /// Maximum messages claimed per batch (1-50).
+    #[arg(long, default_value_t = 20)]
+    batch: i64,
+    telegram: laravel::config::Section<crate::config::TelegramLogin>,
+    messaging: laravel::config::Section<crate::config::TelegramSystemMessaging>,
+    console: &mut Console,
+) -> laravel::Result<()> {
+    use crate::domains::identity::system_messaging;
+    use std::collections::BTreeMap;
+    use std::time::Duration;
+
+    if telegram.api_id <= 0 {
+        return Err(SessionError::Unavailable.into());
+    }
+    let shutdown = console.trap_shutdown()?;
+    let allow_direct = direct || messaging.allow_direct;
+
+    loop {
+        let claimed = system_messaging::claim_next_admin_messages(batch).await?;
+        let mut by_session: BTreeMap<i64, Vec<_>> = BTreeMap::new();
+        for msg in claimed {
+            by_session.entry(msg.admin_telegram_session_id).or_default().push(msg);
+        }
+
+        for (session_id, messages) in by_session {
+            let Some(owner_id) = system_messaging::admin_session_owner(session_id).await? else {
+                for msg in messages {
+                    system_messaging::mark_message_failed(
+                        msg.id,
+                        "Administration Telegram session is missing or unauthorized.",
+                        false,
+                    )
+                    .await?;
+                }
+                continue;
+            };
+
+            let proxy = match crate::domains::networking::proxy_registry::assigned(owner_id, session_id).await {
+                Ok(assigned) => Some(assigned.route.into_url()),
+                Err(_) if !allow_direct && !telegram.proxy_url.trim().is_empty() => Some(telegram.proxy_url.clone()),
+                Err(_) if allow_direct => None,
+                Err(_) => {
+                    for msg in messages {
+                        system_messaging::mark_message_failed(
+                            msg.id,
+                            "No proxy or direct permission available for administration Telegram worker.",
+                            true,
+                        )
+                        .await?;
+                    }
+                    continue;
+                }
+            };
+
+            let mut runtime = Runtime::start(owner_id, session_id, telegram.api_id, proxy, allow_direct).await?;
+            let restore = runtime.restore().await;
+            let Ok(AuthOutcome::Authorized(_)) = restore else {
+                let reason = match restore {
+                    Ok(_) => "Administration Telegram session requires re-authorization.".to_owned(),
+                    Err(err) => err.to_string(),
+                };
+                for msg in messages {
+                    system_messaging::mark_message_failed(msg.id, &reason, true).await?;
+                }
+                let _ = runtime.shutdown().await;
+                continue;
+            };
+
+            for msg in messages {
+                match runtime
+                    .send_direct_message(
+                        msg.recipient_username.as_deref(),
+                        msg.recipient_telegram_user_id,
+                        &msg.body,
+                    )
+                    .await
+                {
+                    Ok(()) => {
+                        system_messaging::mark_message_sent(msg.id).await?;
+                        console.info(format!("Delivered Telegram system message #{}", msg.id));
+                    }
+                    Err(err) => {
+                        system_messaging::mark_message_failed(msg.id, &err.to_string(), true).await?;
+                    }
+                }
+            }
+            runtime.shutdown().await?;
+        }
+
+        if once || shutdown.is_requested() {
+            break;
+        }
+        tokio::select! {
+            _ = shutdown.wait() => break,
+            _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+        }
+    }
+    Ok(())
+}

@@ -1,6 +1,6 @@
 pub mod catalog;
 pub mod discovery;
-pub(crate) mod identity;
+pub mod identity;
 pub mod media;
 pub mod networking;
 pub mod protection;

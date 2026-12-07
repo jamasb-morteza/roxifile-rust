@@ -1,9 +1,10 @@
 import { Head, Link, router } from '@inertiajs/react';
 import { RefreshCw } from 'lucide-react';
 import { useState } from 'react';
-import { useAccountText } from '@/components/account/AccountFields';
+import { AccountField, useAccountText } from '@/components/account/AccountFields';
 import { Badge } from '@/components/ui/badge';
 import { Button, buttonVariants } from '@/components/ui/button';
+import { errorLabel, mutate } from '@/lib/catalog-ui';
 import { storageSize } from '@/lib/storage-usage';
 import { useLocale } from '@/lib/ui-preferences';
 
@@ -14,6 +15,27 @@ export type SecurityAuditEntry = {
     event_type: string;
     summary: string;
     created_at_unix: string;
+};
+
+export type AdminTelegramSessionOption = {
+    id: string;
+    user_id: string;
+    kind: string;
+    state: string;
+    account_id: string | null;
+};
+
+export type TelegramSystemMessagingSettings = {
+    transport: string;
+    admin_telegram_session_id: string | null;
+    bot_configured: boolean;
+    effective_ready: boolean;
+    admin_sessions: AdminTelegramSessionOption[];
+    queue: {
+        queued: number;
+        sent: number;
+        failed: number;
+    };
 };
 
 export type AdminOverview = {
@@ -83,12 +105,237 @@ function MetricCard({ title, children }: { title: string; children: React.ReactN
     );
 }
 
+function TelegramMessagingCard({ settings }: { settings: TelegramSystemMessagingSettings }) {
+    const t = useAccountText();
+    const locale = useLocale();
+    const [transport, setTransport] = useState(settings.transport);
+    const [sessionId, setSessionId] = useState(settings.admin_telegram_session_id ?? '');
+    const [password, setPassword] = useState('');
+    const [saving, setSaving] = useState(false);
+    const [saveMessage, setSaveMessage] = useState<string | null>(null);
+    const [saveError, setSaveError] = useState<string | null>(null);
+
+    const [testRecipient, setTestRecipient] = useState('');
+    const [testMessage, setTestMessage] = useState('');
+    const [testing, setTesting] = useState(false);
+    const [testStatus, setTestStatus] = useState<string | null>(null);
+    const [testError, setTestError] = useState<string | null>(null);
+
+    const authorizedAdminSessions = settings.admin_sessions.filter((item) => item.state === 'authorized');
+
+    async function handleSave(event: React.FormEvent) {
+        event.preventDefault();
+        setSaveError(null);
+        setSaveMessage(null);
+        setSaving(true);
+        try {
+            await mutate('/admin/telegram-messaging', 'PATCH', {
+                transport,
+                admin_telegram_session_id: transport === 'admin_account' && sessionId ? sessionId : null,
+                password,
+            });
+            setPassword('');
+            setSaveMessage(t('Telegram messaging settings saved.', 'تنظیمات پیام‌رسانی تلگرام ذخیره شد.'));
+            router.reload({ only: ['telegram_messaging', 'audit_logs'] });
+        } catch (error) {
+            setPassword('');
+            setSaveError(errorLabel(error, locale));
+        } finally {
+            setSaving(false);
+        }
+    }
+
+    async function handleTestSend(event: React.FormEvent) {
+        event.preventDefault();
+        setTestError(null);
+        setTestStatus(null);
+        setTesting(true);
+        try {
+            const res = await mutate<{ message_id: string }>('/admin/telegram-messaging/test', 'POST', {
+                recipient: testRecipient,
+                message: testMessage.trim() || null,
+            });
+            setTestStatus(
+                t(`Queued/sent test message #${res.message_id}.`, `پیام آزمایشی #${res.message_id} ثبت/ارسال شد.`),
+            );
+            router.reload({ only: ['telegram_messaging'] });
+        } catch (error) {
+            setTestError(errorLabel(error, locale));
+        } finally {
+            setTesting(false);
+        }
+    }
+
+    return (
+        <section
+            aria-label={t('Telegram system messaging', 'پیام‌رسانی سیستمی تلگرام')}
+            className="space-y-3 rounded-lg border border-border/75 bg-card p-4"
+        >
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 pb-2.5">
+                <div className="space-y-0.5">
+                    <h2 className="text-sm font-semibold">
+                        {t('Telegram system messaging & OTP', 'پیام‌رسانی سیستمی و OTP تلگرام')}
+                    </h2>
+                    <p className="text-xs text-muted-foreground">
+                        {t(
+                            'Choose whether OTP codes and system alerts are sent directly by an Administration Telegram Account (MTProto) or by the Telegram Bot.',
+                            'مشخص کنید کدهای ورود (OTP) و پیام‌های سیستمی مستقیماً از طریق اکانت مدیریتی تلگرام (MTProto) ارسال شوند یا با ربات تلگرام.',
+                        )}
+                    </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                    <Badge variant={settings.effective_ready ? 'secondary' : 'outline'}>
+                        {settings.effective_ready ? t('Ready', 'آماده') : t('Inactive', 'غیرفعال')}
+                    </Badge>
+                    <Badge variant="outline" className="tabular-nums">
+                        {t('Queued', 'در صف')}: {settings.queue.queued}
+                    </Badge>
+                    <Badge variant="outline" className="tabular-nums">
+                        {t('Sent', 'ارسال‌شده')}: {settings.queue.sent}
+                    </Badge>
+                    {settings.queue.failed > 0 && (
+                        <Badge variant="destructive" className="tabular-nums">
+                            {t('Failed', 'ناموفق')}: {settings.queue.failed}
+                        </Badge>
+                    )}
+                </div>
+            </div>
+
+            <div className="grid gap-4 lg:grid-cols-2">
+                <form onSubmit={handleSave} className="space-y-3">
+                    <div className="space-y-1.5">
+                        <label htmlFor="tg-msg-transport" className="text-xs font-medium">
+                            {t('Delivery transport', 'روش ارسال پیام‌ها و OTP')}
+                        </label>
+                        <select
+                            id="tg-msg-transport"
+                            value={transport}
+                            onChange={(event) => setTransport(event.target.value)}
+                            className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs"
+                        >
+                            <option value="disabled">{t('Disabled (OTP off)', 'غیرفعال (بدون OTP تلگرام)')}</option>
+                            <option value="admin_account">
+                                {t(
+                                    'Administration Telegram Account (Direct MTProto, no bot needed)',
+                                    'اکانت مدیریتی تلگرام (ارسال مستقیم بدون نیاز به ربات)',
+                                )}
+                            </option>
+                            <option value="bot" disabled={!settings.bot_configured}>
+                                {t('Telegram Bot API (TELEGRAM_LOGIN_BOT_TOKEN)', 'ربات تلگرام (Telegram Bot API)')}
+                            </option>
+                        </select>
+                    </div>
+
+                    {transport === 'admin_account' && (
+                        <div className="space-y-1.5">
+                            <label htmlFor="tg-admin-session" className="text-xs font-medium">
+                                {t('Administration Telegram session', 'نشست تلگرام اکانت مدیریتی')}
+                            </label>
+                            {authorizedAdminSessions.length === 0 ? (
+                                <p className="rounded-md border border-dashed p-2.5 text-xs text-muted-foreground">
+                                    {t(
+                                        'No authorized Telegram sessions found for administrators. Create and authorize one in Account Settings or CLI, then select it here and run `telegram:system-messages-worker`.',
+                                        'هیچ نشست تلگرام مجازشده‌ای برای مدیران یافت نشد. ابتدا در تنظیمات حساب یا CLI یک نشست مدیر را مجاز کنید، اینجا انتخابش کنید و ورکر `telegram:system-messages-worker` را اجرا نمایید.',
+                                    )}
+                                </p>
+                            ) : (
+                                <select
+                                    id="tg-admin-session"
+                                    value={sessionId}
+                                    onChange={(event) => setSessionId(event.target.value)}
+                                    required
+                                    className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs"
+                                >
+                                    <option value="">{t('Select session…', 'انتخاب نشست…')}</option>
+                                    {authorizedAdminSessions.map((item) => (
+                                        <option key={item.id} value={item.id}>
+                                            #{item.id} · {item.kind}
+                                            {item.account_id ? ` (TG ${item.account_id})` : ''}
+                                        </option>
+                                    ))}
+                                </select>
+                            )}
+                        </div>
+                    )}
+
+                    <AccountField
+                        id="tg-msg-password"
+                        label={t('Current password to confirm', 'رمز عبور فعلی برای تأیید')}
+                        name="password"
+                        type="password"
+                        autoComplete="current-password"
+                        value={password}
+                        onChange={(event) => setPassword(event.target.value)}
+                        required
+                    />
+
+                    {saveMessage && (
+                        <p role="status" className="text-xs text-muted-foreground">
+                            {saveMessage}
+                        </p>
+                    )}
+                    {saveError && (
+                        <p role="alert" className="text-xs text-danger-text">
+                            {saveError}
+                        </p>
+                    )}
+
+                    <Button type="submit" size="sm" disabled={saving}>
+                        {t('Save messaging settings', 'ذخیره تنظیمات پیام‌رسانی')}
+                    </Button>
+                </form>
+
+                <form
+                    onSubmit={handleTestSend}
+                    className="space-y-3 rounded-md border border-border/60 bg-muted/20 p-3"
+                >
+                    <h3 className="text-xs font-semibold">
+                        {t('Send test system notification', 'ارسال پیام آزمایشی سیستمی')}
+                    </h3>
+                    <AccountField
+                        id="tg-test-recipient"
+                        label={t('Recipient @username or Telegram ID', 'گیرنده (@username یا شناسه عددی تلگرام)')}
+                        name="recipient"
+                        dir="ltr"
+                        value={testRecipient}
+                        onChange={(event) => setTestRecipient(event.target.value)}
+                        placeholder="@username"
+                        required
+                    />
+                    <AccountField
+                        id="tg-test-message"
+                        label={t('Message (optional)', 'متن پیام (اختیاری)')}
+                        name="message"
+                        value={testMessage}
+                        onChange={(event) => setTestMessage(event.target.value)}
+                    />
+                    {testStatus && (
+                        <p role="status" className="text-xs text-muted-foreground">
+                            {testStatus}
+                        </p>
+                    )}
+                    {testError && (
+                        <p role="alert" className="text-xs text-danger-text">
+                            {testError}
+                        </p>
+                    )}
+                    <Button type="submit" variant="outline" size="sm" disabled={testing || !settings.effective_ready}>
+                        {t('Enqueue / send test message', 'ارسال / ثبت پیام آزمایشی')}
+                    </Button>
+                </form>
+            </div>
+        </section>
+    );
+}
+
 export default function Dashboard({
     overview,
     audit_logs,
+    telegram_messaging,
 }: {
     overview: AdminOverview;
     audit_logs: SecurityAuditEntry[];
+    telegram_messaging?: TelegramSystemMessagingSettings;
 }) {
     const t = useAccountText();
     const locale = useLocale();
@@ -215,6 +462,8 @@ export default function Dashboard({
                         />
                     </MetricCard>
                 </div>
+
+                {telegram_messaging && <TelegramMessagingCard settings={telegram_messaging} />}
 
                 <section aria-label={t('Security audit log', 'گزارش ممیزی امنیتی')} className="space-y-2 border-t pt-3">
                     <div className="flex items-center justify-between gap-2">

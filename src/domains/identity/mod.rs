@@ -5,5 +5,6 @@ pub(crate) mod models;
 pub(crate) mod services;
 
 pub use actions::owner::owner;
+pub use actions::system_messaging;
 mod console;
 pub(crate) use actions::administrators::is_administrator;

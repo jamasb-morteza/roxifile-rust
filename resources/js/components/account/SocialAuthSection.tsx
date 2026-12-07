@@ -129,6 +129,7 @@ interface SocialAuthSectionProps {
     google?: boolean;
     googleClientId?: string | null;
     telegramBotUsername?: string | null;
+    telegramCodeEnabled?: boolean;
 }
 
 export default function SocialAuthSection({
@@ -136,6 +137,7 @@ export default function SocialAuthSection({
     google,
     googleClientId,
     telegramBotUsername,
+    telegramCodeEnabled,
 }: SocialAuthSectionProps) {
     const t = useAccountText();
     const idPrefix = useId();
@@ -150,7 +152,10 @@ export default function SocialAuthSection({
     const hasGoogle = Boolean(google);
     const normalizedGoogleClientId = googleClientId?.trim() || '';
     const normalizedTelegramBot = telegramBotUsername?.trim().replace(/^@/, '') || '';
-    const hasTelegram = Boolean(normalizedTelegramBot);
+    const hasTelegramWidget = Boolean(normalizedTelegramBot);
+    const canRequestTelegramCode = Boolean(telegramCodeEnabled || hasTelegramWidget);
+    const hasTelegramSection = hasTelegramWidget || canRequestTelegramCode;
+    const showCodePanel = canRequestTelegramCode && (!hasTelegramWidget || codePanelOpen);
 
     useEffect(() => {
         if (!hasGoogle || !normalizedGoogleClientId) return;
@@ -211,7 +216,7 @@ export default function SocialAuthSection({
         };
     }, [hasGoogle, normalizedGoogleClientId, mode]);
 
-    if (!hasGoogle && !hasTelegram) {
+    if (!hasGoogle && !hasTelegramSection) {
         return null;
     }
 
@@ -278,28 +283,37 @@ export default function SocialAuthSection({
                 </a>
             )}
 
-            {hasTelegram && (
+            {hasTelegramSection && (
                 <div className="space-y-2.5 rounded-lg border border-border/75 bg-muted/20 p-3">
-                    <TelegramLoginWidget
-                        botUsername={normalizedTelegramBot}
-                        endpoint="/auth/telegram/callback"
-                        onPendingChange={setPending}
-                        onErrorMessage={setSocialError}
-                    />
-                    <div className="text-center">
-                        <button
-                            type="button"
-                            onClick={() => setCodePanelOpen((prev) => !prev)}
-                            className="text-xs text-muted-foreground underline underline-offset-4 hover:text-foreground"
-                        >
-                            {codePanelOpen
-                                ? t('Hide Telegram code sign-in', 'بستن ورود با کد تلگرام')
-                                : t('Sign in with Telegram bot code', 'ورود با کد ربات تلگرام')}
-                        </button>
-                    </div>
+                    {hasTelegramWidget && (
+                        <TelegramLoginWidget
+                            botUsername={normalizedTelegramBot}
+                            endpoint="/auth/telegram/callback"
+                            onPendingChange={setPending}
+                            onErrorMessage={setSocialError}
+                        />
+                    )}
+                    {hasTelegramWidget && canRequestTelegramCode && (
+                        <div className="text-center">
+                            <button
+                                type="button"
+                                onClick={() => setCodePanelOpen((prev) => !prev)}
+                                className="text-xs text-muted-foreground underline underline-offset-4 hover:text-foreground"
+                            >
+                                {codePanelOpen
+                                    ? t('Hide Telegram code sign-in', 'بستن ورود با کد تلگرام')
+                                    : t('Sign in with Telegram code', 'ورود با کد تلگرام')}
+                            </button>
+                        </div>
+                    )}
+                    {!hasTelegramWidget && canRequestTelegramCode && (
+                        <p className="text-xs font-medium text-muted-foreground">
+                            {t('Sign in with Telegram code', 'ورود با کد تلگرام')}
+                        </p>
+                    )}
 
-                    {codePanelOpen && (
-                        <div className="space-y-3 border-t border-border/60 pt-3">
+                    {showCodePanel && (
+                        <div className={hasTelegramWidget ? 'space-y-3 border-t border-border/60 pt-3' : 'space-y-3'}>
                             {codeStep === 'request' ? (
                                 <form onSubmit={submitCodeRequest} className="space-y-2.5">
                                     <div className="space-y-1.5">

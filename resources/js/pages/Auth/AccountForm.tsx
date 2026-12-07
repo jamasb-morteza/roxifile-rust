@@ -17,6 +17,7 @@ interface Props {
     google?: boolean;
     google_client_id?: string | null;
     telegram_bot_username?: string | null;
+    telegram_code_enabled?: boolean;
 }
 
 const titles: Record<Mode, [string, string]> = {
@@ -36,7 +37,15 @@ const paths: Record<Mode, string> = {
     expired: '/forgot-password',
 };
 
-export default function AccountForm({ mode, email, token, google, google_client_id, telegram_bot_username }: Props) {
+export default function AccountForm({
+    mode,
+    email,
+    token,
+    google,
+    google_client_id,
+    telegram_bot_username,
+    telegram_code_enabled,
+}: Props) {
     const { status } = usePage().props;
     const t = useAccountText();
     const locale = useLocale();
@@ -223,6 +232,7 @@ export default function AccountForm({ mode, email, token, google, google_client_
                                     google={google}
                                     googleClientId={google_client_id}
                                     telegramBotUsername={telegram_bot_username}
+                                    telegramCodeEnabled={telegram_code_enabled}
                                 />
                             )}
                             <nav className="flex flex-wrap justify-center gap-2 text-sm text-muted-foreground [&_a]:font-medium [&_a]:text-foreground [&_a]:underline [&_a]:underline-offset-4 [&_button]:underline">

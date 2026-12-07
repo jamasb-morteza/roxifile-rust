@@ -677,6 +677,60 @@ impl Runtime {
         self.replace_joined_sender(route, account, dc).await
     }
 
+    pub async fn send_direct_message(
+        &mut self,
+        username: Option<&str>,
+        telegram_user_id: Option<i64>,
+        text: &str,
+    ) -> laravel::Result<()> {
+        self.check_ownership().await?;
+        super::rpc::ensure_ready(self.session.lease().user_id(), self.session.lease().id()).await?;
+        let Challenge::Verified(_) = self.challenge else {
+            return Err(SessionError::Identity.into());
+        };
+        let mut peer_ref = None;
+        if let Some(handle) = username
+            .map(|u| u.trim().trim_start_matches('@'))
+            .filter(|u| !u.is_empty())
+            && let Some(peer) = tokio::time::timeout(RPC_DEADLINE, self.client.resolve_username(handle))
+                .await
+                .map_err(|_| SessionError::Remote)?
+                .map_err(|_| SessionError::Remote)?
+            && let Some(resolved) = peer.to_ref().await.map_err(|_| SessionError::Remote)?
+        {
+            peer_ref = Some(resolved);
+        }
+        if peer_ref.is_none()
+            && let Some(uid) = telegram_user_id.filter(|id| *id > 0)
+        {
+            let target_id = grammers_session::types::PeerId::user_unchecked(uid);
+            let mut dialogs = self.client.iter_dialogs();
+            let mut scanned = 0usize;
+            while scanned < 200 {
+                let next_dialog = tokio::time::timeout(RPC_DEADLINE, dialogs.next())
+                    .await
+                    .map_err(|_| SessionError::Remote)?
+                    .map_err(|_| SessionError::Remote)?;
+                let Some(dialog) = next_dialog else {
+                    break;
+                };
+                scanned += 1;
+                if dialog.peer().id() == target_id
+                    && let Some(resolved) = dialog.peer().to_ref().await.map_err(|_| SessionError::Remote)?
+                {
+                    peer_ref = Some(resolved);
+                    break;
+                }
+            }
+        }
+        let target = peer_ref.ok_or(SessionError::Remote)?;
+        tokio::time::timeout(RPC_DEADLINE, self.client.send_message(target, text))
+            .await
+            .map_err(|_| SessionError::Remote)?
+            .map_err(|_| SessionError::Remote)?;
+        Ok(())
+    }
+
     async fn replace_joined_sender(&mut self, route: ProxyRoute, account: i64, dc: i32) -> laravel::Result<()> {
         // The join may have taken time. Revalidate the exact lease, its
         // persisted restrictions and the committed session before spawning.

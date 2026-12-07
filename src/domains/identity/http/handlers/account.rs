@@ -80,6 +80,20 @@ pub fn routes(route: &mut Router) {
             .patch("/admin/users/{id}/suspension", super::administrators::update_suspension)
             .middleware(Throttle::per_minute(5).bucket("administrator-suspend"))
             .middleware(LimitBody::bytes(2048));
+        route
+            .patch(
+                "/admin/telegram-messaging",
+                super::administrators::update_telegram_messaging,
+            )
+            .middleware(Throttle::per_minute(10).bucket("admin-telegram-messaging"))
+            .middleware(LimitBody::bytes(2048));
+        route
+            .post(
+                "/admin/telegram-messaging/test",
+                super::administrators::send_test_telegram_message,
+            )
+            .middleware(Throttle::per_minute(5).bucket("admin-telegram-messaging-test"))
+            .middleware(LimitBody::bytes(2048));
         route.get("/account/api-tokens", super::api_tokens::index);
         route
             .post("/account/api-tokens", super::api_tokens::store)
@@ -175,6 +189,9 @@ pub struct Profile {
 
 #[laravel::auth::page(login)]
 pub async fn login_page() -> Page {
+    let telegram_code_enabled = super::super::super::actions::system_messaging::is_telegram_code_delivery_ready()
+        .await
+        .unwrap_or(false);
     inertia::render(
         "Auth/AccountForm",
         props! {
@@ -182,6 +199,7 @@ pub async fn login_page() -> Page {
             "google" => super::google::configured(),
             "google_client_id" => super::google::client_id(),
             "telegram_bot_username" => super::telegram::bot_username(),
+            "telegram_code_enabled" => telegram_code_enabled,
         },
     )
 }
@@ -200,6 +218,9 @@ pub async fn login(auth: Auth<User>, Valid(form): Valid<Login>) -> laravel::Resu
 }
 
 pub async fn register_page() -> Page {
+    let telegram_code_enabled = super::super::super::actions::system_messaging::is_telegram_code_delivery_ready()
+        .await
+        .unwrap_or(false);
     inertia::render(
         "Auth/AccountForm",
         props! {
@@ -207,6 +228,7 @@ pub async fn register_page() -> Page {
             "google" => super::google::configured(),
             "google_client_id" => super::google::client_id(),
             "telegram_bot_username" => super::telegram::bot_username(),
+            "telegram_code_enabled" => telegram_code_enabled,
         },
     )
 }

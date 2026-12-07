@@ -5,4 +5,5 @@ pub(crate) mod auth;
 pub(super) mod connections;
 pub(crate) mod owner;
 pub(crate) mod security;
+pub mod system_messaging;
 pub mod webhooks;
