@@ -24,12 +24,12 @@ Decision (2026-12-06): use a small domain-first modular monolith, not full DDD, 
 | `transfers` | Upload/download use cases, TUS, protected ingress, preview/read admission, spool/cache, durable ledger, retry, finalization and recovery, transfer scheduling/QoS | src/domains/transfers (ingress, download, status/history/retry actions, DTOs, HTTP handlers, services/engine and services/worker); actions/maintenance and jobs/maintenance (explicit legacy queue name); upload/tus/spool/download-cache/checkpoint tables |
 | `telegram` | Telegram identity/auth challenges, encrypted session persistence, MTProto transport, publication/read/delete operations and provider-specific errors | src/domains/telegram (registry, session, runtime, orchestration, provider, publication, rpc, flood, remote_audit, deletion); telegram session/locator/publication evidence; Grammers runtime and transport |
 | `networking` | Proxy definitions/assignment, routes and diagnostics/probe scheduling, transport failover policy | src/domains/networking/{actions,services}; thin console/proxy adapter; proxy registry/probe tables. Telegram owns safe reconnect of its sessions |
-| `discovery` | Search queries, saved definitions, smart folders and future tag taxonomy | src/domains/discovery (actions, dto, http/handlers, queries/search.sql); saved-search data; catalog remains authoritative for file metadata; discovery domain API |
-| `sharing` (future) | Share links, file requests, workspaces, member roles and resource grants | create only with real ROXI-15 implementation; use catalog/storage/identity APIs |
-| `protection` (future) | Protected metadata/envelopes, public device keys, recipient grants, key exchange | create only when ROXI-14 requires independent use cases; existing protected ingress remains transfers; private/master keys and encryption stay client-side |
-| `media` (future) | Music discovery/library, playlists, collaboration and listening stats; Gallery timeline, albums and photo/video metadata | create with ROXI-16 and ROXI-UX-09/10; generic byte streaming and playback QoS remain transfers |
+| `discovery` | Search queries, saved definitions, smart folders and tag taxonomy | `src/domains/discovery` (`actions/{search,tags}`, `dto/{search,tags}`, `http/handlers/{search,tags}`, `queries/search.sql`); `saved_file_searches`, `discovery_tags`, `discovery_tag_aliases`, `discovery_tag_assignments`; catalog remains authoritative for file metadata |
+| `protection` | Device key identity (`ROXI-14E`), verified SPKI fingerprints, proof-of-possession, trust pinning/rotation/revocation | `src/domains/protection` (`actions/devices`, `dto/devices`, `http/handlers/devices`); `protection_devices`, `protection_trusted_recipients`; private/master keys and encryption remain strictly client-side (`ROXIF001`); protected ingress stays in `transfers` |
+| `sharing` | Share links (`ROXI-15A`), file requests (`ROXI-15C`), personal library saves (`ROXI-15D`), encrypted grants (`ROXI-15E`), and workspaces (`ROXI-15B/F`) | `src/domains/sharing` (`actions/{links,requests,encrypted_grants,workspaces}`, `dto/*`, `http/handlers/*`); `sharing_*` tables; uses `catalog`, `storage::quota::admit`, and `protection` active device checks |
+| `media` | Music discovery/library, track & playlist tags, playlists, collaboration and listening statistics (`ROXI-16`) | `src/domains/media` (`actions/{library,playlists}`, `dto/{library,playlists}`, `http/handlers/{library,playlists}`); `media_*` tables; generic Range streaming and playback QoS stay in `transfers` |
 
-Account-wide roles/membership belong to identity; resource-specific authorization belongs to the resource's policy, and workspace/share grants belong to sharing. No separate authorization framework/package is introduced. Administration composes owning-domain use cases, not a second owner of their data. Notifications are native mail/events/notifications within the owning module until independent lifecycle justifies a domain. Browser OPFS, WebCrypto and playback belong to frontend modules; the backend owns only its server contracts. Do not pre-create future domain folders.
+Account-wide roles/membership, API tokens and webhook subscriptions belong to `identity`; resource-specific authorization belongs to the resource's policy, and workspace/share/playlist grants belong to `sharing`/`media`. No separate authorization framework/package is introduced. Administration composes owning-domain use cases, not a second owner of their data. Notifications are native mail/events/notifications within the owning module until an independent lifecycle justifies a domain. Browser OPFS, IndexedDB/File System Access, WebCrypto (`ROXIF001`), PWA service worker, and Web Audio playback belong to frontend modules; the backend owns only its server contracts.
 
 ### Mandatory folder-first module structure
 
@@ -64,6 +64,9 @@ src/
     telegram/
     networking/
     discovery/
+    protection/
+    sharing/
+    media/
   app.rs
   lib.rs
   routes/              # central route registration/composition
@@ -88,13 +91,16 @@ Reviewed dependency directions (explicit imports, not a complete type-call graph
 
 | Owner | Dependencies / rationale |
 | --- | --- |
-| Identity | Native auth and shared models; sanitized session/account inventory |
-| Catalog | Identity actor and storage quota display |
-| Discovery | Owner-scoped read queries over catalog and search tables |
+| Identity | Native auth and shared models; sanitized session/account inventory, suspension/audit logs, API tokens & webhook subscriptions |
+| Catalog | Identity actor, delta sync feeds, and storage quota display |
+| Discovery | Owner-scoped read queries over catalog, search, and tag taxonomy tables |
 | Networking | Telegram session/error types for atomic assignment |
 | Storage | Catalog actor/visibility/version evidence, identity quota actor, Telegram locator/audit evidence, transfer spool audit |
 | Telegram | Catalog content classification, Networking routes, Storage quota admission, Transfers durable geometry and execution |
 | Transfers | Catalog materialization and access, Storage reclamation, Networking failover, Telegram provider binding/RPC |
+| Protection | Identity actor, catalog owner lock (`lock_owner`), SPKI fingerprint & proof-of-possession state (`protection_devices`, `protection_trusted_recipients`) |
+| Sharing | Identity actor, catalog visibility/locks, storage quota admission (`save_shared_file_to_library`), protection active verified devices (`encrypted_grants`, encrypted workspaces) |
+| Media | Identity actor, catalog file/storage checks (`register_storage_track`), discovery tags (`'track'`/`'playlist'`), protection active verified devices (`is_encrypted` playlists) |
 
 The existing reciprocal integrations remain explicit: they are documented coupling at durable evidence and transaction boundaries, not independent crates or an acyclic dependency graph. Do not break atomic operations just to remove an edge. Future domains should use existing owner APIs and add no unnecessary reciprocal coupling.
 

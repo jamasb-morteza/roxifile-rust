@@ -354,11 +354,11 @@ Baseline source: `src/console/catalog.rs; src/support/catalog; src/workflows/mod
 | `record_reclaimed_storage_object` | Relocated storage/actions/deletion.rs record_reclaimed, legacy Telegram alias retained |
 | `check_provider_deletion_settlement` | Extracted existing CLI preflight to storage/actions/deletion.rs; actual claim and RPC remain provider-owned |
 
-## Future features
+## Implemented Domain Action Modules & Remaining Future Scope
 
-Future owners: sharing (links, requests, workspaces and resource grants), protection (device identity and encrypted metadata/key exchange), media (music and playlists). Tags belong to discovery; account API credentials to identity; integration/webhook actions belong to their owning domain until independent lifecycle warrants a new one. Do not create empty folders. See ARCHITECTURE.md for the canonical ownership map.
+All 10 canonical domains under `src/domains/` (`identity`, `catalog`, `storage`, `transfers`, `telegram`, `networking`, `discovery`, `protection`, `sharing`, `media`) now contain live folder-first implementations, leaving only **Phase 21** capabilities (`multi-storage`, `mesh`, `AI-assisted organization`) unstarted. Note that sub-modules mapped inside parent sections above include `catalog/actions/{copy_workflow,entries}.rs`, `identity/actions/owner.rs`, `networking/actions/{proxy_probe,proxy_registry}.rs`, `storage/actions/quota.rs`, and `telegram/actions/{orchestration,provider,publication,registry,remote_audit}.rs` — together all **46** `actions/*.rs` modules satisfy `scripts/check-domain-layout.sh`.
 
-New Sharing, File Requests, Workspaces, Tags, Music, Playlists, device keys, API tokens, webhooks and multi-storage use cases must use this architecture from their first implementation. Do not introduce placeholder actions before the feature exists. Preserve all existing ROXI feature IDs and security gates.
+Future multi-storage, device mesh, or AI-assisted organization domains/actions (`ROXI-21`) must follow this same folder-first architecture when implemented, without creating empty placeholder modules beforehand.
 
 ## Current implementation boundaries
 

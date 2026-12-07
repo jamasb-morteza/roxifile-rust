@@ -143,15 +143,15 @@ Evidence: main and fixture TypeScript, scoped lint (0 warnings/errors), 60/60 fr
 
 ## First vertical slice (P0)
 
-- [ ] **ROXI-VS.01** Native Laravel Rust authentication
-- [ ] **ROXI-VS.02** PostgreSQL persistence and Redis integration
-- [ ] **ROXI-VS.03** Authorized Telegram storage connection and persistent Grammers session
-- [ ] **ROXI-VS.04** TUS upload with overlapping Telegram forwarding
-- [ ] **ROXI-VS.05** Durable multipart acknowledgements and verified finalization
-- [ ] **ROXI-VS.06** File metadata persistence and React listing
-- [ ] **ROXI-VS.07** Real-time transfer progress
-- [ ] **ROXI-VS.08** Download and SHA-256 integrity verification
-- [ ] **ROXI-VS.09** Recovery after controlled interruption
+- [x] **ROXI-VS.01** Native Laravel Rust authentication (local registration, login, verification, reset, step-up, suspension, audit logs tested in `account_security` 23/23 & `admin_observability` 1/1; Passkeys/2FA & live OAuth/SMTP open)
+- [ ] **ROXI-VS.02** PostgreSQL persistence and Redis integration (PostgreSQL migrations 68/68 & pools verified; opt-in local Valkey outage tests pass; live Redis production/HA validation remains open)
+- [ ] **ROXI-VS.03** Authorized Telegram storage connection and persistent Grammers session (encrypted PostgreSQL Grammers session & bounded 1 MiB staged live QA passed; sustained multi-account live QA remains open)
+- [x] **ROXI-VS.04** TUS upload with overlapping Telegram forwarding (`tus_http`, `persistent_spool`, `durable_upload`, and actual HTTP/PG socket overlap tests verified against local simulator)
+- [x] **ROXI-VS.05** Durable multipart acknowledgements and verified finalization (`ROXI-07A/C` & `ROXI-08C/D` durable ACK ledgers, unique intent, immutable verification, and atomic publication receipts verified locally)
+- [x] **ROXI-VS.06** File metadata persistence and React listing (`file_catalog` 14/14, `discovery_tags` 4/4, and Chromium File Manager E2E passed locally)
+- [x] **ROXI-VS.07** Real-time transfer progress (dual upload/forward progress, ETA, retry countdown, and Chromium Transfer Manager suite verified locally; deployed Reverb HA open)
+- [x] **ROXI-VS.08** Download and SHA-256 integrity verification (`ROXI-07E`, `media_streaming_range`, `File Manager E2E`, and browser measured-download SHA-256 verification passed locally)
+- [x] **ROXI-VS.09** Recovery after controlled interruption (`ROXI-06E`, `ROXI-08A`, `CRASH-RECOVERY.md`: worker SIGKILL, HTTP disconnect, PG restart, TUS offline recovery verified locally; Release: Not ready)
 
 Validate this slice before expanding feature delivery. Dependencies: Phases 01–08, minimum Phase 10/11 UI, continuous 23/24 gates.
 
@@ -162,64 +162,64 @@ Priority P0 for discovery documents; remaining documents accompany their relevan
 - [x] **ROXI-DOC.01** `README.md` — initial documentation created.
 - [x] **ROXI-DOC.02** `AGENTS.md` — initial documentation created.
 - [x] **ROXI-DOC.03** `docs/ROADMAP.md` — initial documentation created.
-- [ ] **ROXI-DOC.04** `docs/FEATURE-PARITY.md` — initial register exists; audit and mapping pending.
+- [ ] **ROXI-DOC.04** `docs/FEATURE-PARITY.md` — Target work packages table synced through `4624e3c`; per-`LEG-*` row legacy audit & mapping remain open.
 - [x] **ROXI-DOC.05** `docs/ARCHITECTURE.md`
 - [x] **ROXI-DOC.06** `docs/LARAVEL-CAPABILITIES.md`
-- [ ] **ROXI-DOC.07** `docs/STACK.md`
-- [ ] **ROXI-DOC.08** `docs/DATA-MODEL.md`
-- [ ] **ROXI-DOC.09** `docs/TELEGRAM-ENGINE.md`
-- [ ] **ROXI-DOC.10** `docs/SESSION-MANAGEMENT.md`
+- [ ] **ROXI-DOC.07** `docs/STACK.md` (covered across `README.md`, `LARAVEL-CAPABILITIES.md`, and `ARCHITECTURE.md`; dedicated standalone file not yet created)
+- [x] **ROXI-DOC.08** `docs/DATA-MODEL.md` (`4624e3c`)
+- [ ] **ROXI-DOC.09** `docs/TELEGRAM-ENGINE.md` (covered in `docs/TELEGRAM-PROVIDER.md` and `docs/TELEGRAM-SIMULATOR.md`; exact filename not created)
+- [ ] **ROXI-DOC.10** `docs/SESSION-MANAGEMENT.md` (covered in `docs/TELEGRAM-SESSIONS.md`; exact filename not created)
 - [x] **ROXI-DOC.11** `docs/TRANSFER-ENGINE.md`
-- [ ] **ROXI-DOC.12** `docs/TUS-PROTOCOL.md`
-- [ ] **ROXI-DOC.13** `docs/TRANSFER-RECOVERY.md`
-- [ ] **ROXI-DOC.14** `docs/CONCURRENCY.md`
-- [ ] **ROXI-DOC.15** `docs/CACHING.md`
-- [ ] **ROXI-DOC.16** `docs/ENCRYPTION.md`
-- [ ] **ROXI-DOC.17** `docs/THREAT-MODEL.md`
-- [ ] **ROXI-DOC.18** `docs/SECURITY.md`
-- [ ] **ROXI-DOC.19** `docs/OFFLINE-STORAGE.md`
-- [ ] **ROXI-DOC.20** `docs/FRONTEND-ARCHITECTURE.md`
-- [ ] **ROXI-DOC.21** `docs/API.md`
-- [ ] **ROXI-DOC.22** `docs/DEPLOYMENT.md`
-- [ ] **ROXI-DOC.23** `docs/OBSERVABILITY.md`
-- [ ] **ROXI-DOC.24** `docs/TESTING.md`
-- [ ] **ROXI-DOC.25** `docs/BENCHMARKS.md`
-- [ ] **ROXI-DOC.26** `docs/MIGRATION.md`
-- [ ] **ROXI-DOC.27** `docs/KNOWN-LIMITATIONS.md`
-- [ ] **ROXI-DOC.28** `docs/adr/`
+- [x] **ROXI-DOC.12** `docs/TUS-PROTOCOL.md`
+- [ ] **ROXI-DOC.13** `docs/TRANSFER-RECOVERY.md` (covered in `docs/CRASH-RECOVERY.md` and `docs/FILE-RECOVERY.md`; exact filename not created)
+- [ ] **ROXI-DOC.14** `docs/CONCURRENCY.md` (covered in `docs/QUALITY-OF-SERVICE.md` and `docs/TRANSFER-ENGINE.md`; exact filename not created)
+- [ ] **ROXI-DOC.15** `docs/CACHING.md` (covered in `docs/REMOTE-DOWNLOAD.md`; full Redis caching guide deferred with `ROXI-18A`)
+- [x] **ROXI-DOC.16** `docs/ENCRYPTION.md` (`fe79ee0`)
+- [x] **ROXI-DOC.17** `docs/THREAT-MODEL.md` (`4624e3c`)
+- [x] **ROXI-DOC.18** `docs/SECURITY.md` (`4624e3c`)
+- [x] **ROXI-DOC.19** `docs/OFFLINE-STORAGE.md`
+- [ ] **ROXI-DOC.20** `docs/FRONTEND-ARCHITECTURE.md` (covered in `docs/PRODUCT-UX.md` and `docs/UX-AUDIT.md`; exact filename not created)
+- [x] **ROXI-DOC.21** `docs/API.md` (`4624e3c`)
+- [x] **ROXI-DOC.22** `docs/DEPLOYMENT.md` (`4624e3c`)
+- [x] **ROXI-DOC.23** `docs/OBSERVABILITY.md` (`4624e3c`)
+- [x] **ROXI-DOC.24** `docs/TESTING.md` (`4624e3c`)
+- [ ] **ROXI-DOC.25** `docs/BENCHMARKS.md` (initial baseline recorded in `docs/PERFORMANCE-BASELINE.md`; 200 MiB+ paired report pending `ROXI-25`)
+- [ ] **ROXI-DOC.26** `docs/MIGRATION.md` (legacy schema/wire compatibility summarized in `docs/DATA-MODEL.md`; data ETL runbook pending `ROXI-22B`)
+- [x] **ROXI-DOC.27** `docs/KNOWN-LIMITATIONS.md` (`4624e3c`)
+- [ ] **ROXI-DOC.28** `docs/adr/` (architecture decisions currently recorded inline in `ARCHITECTURE.md`, `ROADMAP.md`, and `AGENTS.md`)
 
 ## Phase index
 
-| Phase | Scope | Initial status |
+| Phase | Scope | Current local status (2026-12-07) |
 | --- | --- | --- |
-| 00 | Discovery, Planning and Architectural Validation | Planned |
-| 01 | Laravel Rust Application Foundation | Planned |
-| 02 | Authentication, Identity and Application Security | In progress; local foundation validated |
-| 03 | Native Rust Telegram Engine | Planned |
-| 04 | Storage Provider Architecture | Planned |
-| 05 | Advanced Transfer Engine | Planned |
-| 06 | Native TUS Resumable Upload | Planned |
-| 07 | Parallel and Adaptive Telegram Transfers | Planned |
-| 08 | Recovery, Finalization and Destination Verification | Planned |
-| 09 | Proxy Monitoring and Network Diagnostics | Planned |
-| 10 | Core File Manager | Planned |
-| 11 | Transfer Manager UI | In progress |
-| 12 | Tags, Smart Folders and Search | Planned |
-| 13 | Offline Storage and Browser Filesystem | Planned |
-| 14 | Client-Side Encryption and Protected Storage | Planned |
-| 15 | Sharing, Grants and Workspaces | Planned |
-| 16 | Music Player, Media and Playlists | Planned |
-| 17 | Frontend Architecture and Complete React Migration | Planned |
-| 18 | Caching, Database Optimization and Concurrency | Planned |
-| 19 | Administrative Dashboard and Observability | Planned |
-| 20 | REST API, PWA and External Integrations | Planned |
-| 21 | Multi-Storage, Mesh and Future Capabilities | Planned |
-| 22 | Database and Application Migration Compatibility | Planned |
-| 23 | Security Review | Planned |
-| 24 | Comprehensive Testing | Planned |
-| 25 | Performance and Stress Testing | Planned |
-| 26 | Deployment and Operational Readiness | Planned |
-| 27 | Final Feature Parity and Release Validation | Planned |
+| 00 | Discovery, Planning and Architectural Validation | In progress locally (`ROXI-REF` 10/10 complete; legacy audit open) |
+| 01 | Laravel Rust Application Foundation | Partial locally (`PG`, `ROXI-01D` UX baseline complete; live Redis/HA open) |
+| 02 | Authentication, Identity and Application Security | Partial locally (suspension & durable audit logs done; Passkeys/2FA/live OAuth/SMTP open) |
+| 03 | Native Rust Telegram Engine | In progress locally (encrypted Grammers sessions & CLI auth; live multi-account QA open) |
+| 04 | Storage Provider Architecture | In progress locally (bounded Telegram upload/delete/reconcile; live gates open) |
+| 05 | Advanced Transfer Engine | Local candidate complete (21/21 failure classes tested; live MTProto gates open) |
+| 06 | Native TUS Resumable Upload | Local candidate complete (44/44 checked; live provider & production gates open) |
+| 07 | Parallel and Adaptive Telegram Transfers | Local candidate complete (46/47 checked; live A/B playback benchmark open) |
+| 08 | Recovery, Finalization and Destination Verification | Local candidate complete (35/39 checked; live MTProto reconnect/settlement open) |
+| 09 | Proxy Monitoring and Network Diagnostics | Local candidate complete (25/25 checked; live network & deployed scheduler open) |
+| 10 | Core File Manager | Local candidate complete (50/52 checked; cross-browser & sharing integration open) |
+| 11 | Transfer Manager UI | Local candidate complete (40/40 checked; deployed Reverb/live validation open) |
+| 12 | Tags, Smart Folders and Search | Local candidate complete (30/30 checked; Release: Not ready) |
+| 13 | Offline Storage and Browser Filesystem | Local candidate complete for `13A–13D`; large-file `13E` & restart/Firefox QA open |
+| 14 | Client-Side Encryption and Protected Storage | Local crypto, spec & `protection` domain complete (37/39 checked; `14F.10/.11` open) |
+| 15 | Sharing, Grants and Workspaces | Local backend & UI fixtures complete (41/41 checked; live encrypted UI/audit open) |
+| 16 | Music Player, Media and Playlists | Local backend, engine, offline store & range tests complete (80/81 checked; `16I.08` open) |
+| 17 | Frontend Architecture and Complete React Migration | Partial locally (design system, shell, state engines, EN/FA RTL verified; TanStack Table/Virtual & WCAG audit open) |
+| 18 | Caching, Database Optimization and Concurrency | Partial locally (schema indexes, PG/simulator/Valkey consistency verified; caching/deadlock/HA open) |
+| 19 | Administrative Dashboard and Observability | Partial locally (admin overview, suspension, durable audit logs done; OTel & metrics UI open) |
+| 20 | REST API, PWA and External Integrations | Local candidate complete (33/34 checked; live outbound HTTPS webhook delivery open) |
+| 21 | Multi-Storage, Mesh and Future Capabilities | Planned (unstarted) |
+| 22 | Database and Application Migration Compatibility | Partial locally (`DATA-MODEL.md` & `ROXIF001` parity documented; ETL migration unstarted) |
+| 23 | Security Review | Local internal review & docs complete (`SECURITY.md`/`THREAT-MODEL.md`; independent audit open) |
+| 24 | Comprehensive Testing | Local Rust/Node/Chromium/fault suites passing; sustained live Telegram QA open |
+| 25 | Performance and Stress Testing | In progress (initial baseline recorded; 200 MiB+ paired benchmarks open) |
+| 26 | Deployment and Operational Readiness | Partial (deployment/ops/backup runbooks documented; live provisioning & restore drill open) |
+| 27 | Final Feature Parity and Release Validation | Implementation complete locally (**Release: Not ready**; external gates tracked in `KNOWN-LIMITATIONS.md`) |
 
 ## Phase 0 — Discovery, Planning and Architectural Validation
 
@@ -3022,26 +3022,26 @@ Avoid oversized cards, excessive whitespace, unnecessary headings, and decorativ
 
 **Task priority:** Continuous across all phases.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Candidate complete for core persistent shell, navigation, dialogs/menus, shortcuts, compact transfer UI, and player baseline (`ROXI-UX-03..12`); resizable panels (`17B.04`) remain open · **Validation:** `npm run types:check`, `npm run check`, `npm run build`, and Chromium `npm run test:browser` (72 UX combinations + 17 Persian RTL reviews) passed · **Release:** Not ready
 
 **Dependencies:** ROXI-01D; ongoing with feature phases (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** Persistent `AppShell`, responsive mobile drawer, non-overlay transfer slot, context menus, popovers, dialogs, toolbars, keyboard shortcuts, and player bar verified in Chromium (`ROXI-UX-03..12`); Firefox/Safari QA and resizable panels (`17B.04`) remain open.
 
-- [ ] **ROXI-17B.01** Sidebar.
-- [ ] **ROXI-17B.02** Top navigation.
-- [ ] **ROXI-17B.03** Main content.
+- [x] **ROXI-17B.01** Sidebar.
+- [x] **ROXI-17B.02** Top navigation.
+- [x] **ROXI-17B.03** Main content.
 - [ ] **ROXI-17B.04** Resizable panels where justified.
-- [ ] **ROXI-17B.05** Responsive mobile layout.
-- [ ] **ROXI-17B.06** Persistent player.
-- [ ] **ROXI-17B.07** Compact transfer manager.
-- [ ] **ROXI-17B.08** Context menus.
-- [ ] **ROXI-17B.09** Popovers.
-- [ ] **ROXI-17B.10** Dialogs.
-- [ ] **ROXI-17B.11** Toolbars.
-- [ ] **ROXI-17B.12** Keyboard shortcuts.
+- [x] **ROXI-17B.05** Responsive mobile layout.
+- [x] **ROXI-17B.06** Persistent player.
+- [x] **ROXI-17B.07** Compact transfer manager.
+- [x] **ROXI-17B.08** Context menus.
+- [x] **ROXI-17B.09** Popovers.
+- [x] **ROXI-17B.10** Dialogs.
+- [x] **ROXI-17B.11** Toolbars.
+- [x] **ROXI-17B.12** Keyboard shortcuts.
 
 Ensure file lists and playlist lists do not overlap the persistent media player.
 
@@ -3049,28 +3049,28 @@ Ensure file lists and playlist lists do not overlap the persistent media player.
 
 **Task priority:** Continuous across all phases.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Feature-local Inertia/React state and framework-independent TypeScript modules in `resources/js/lib/` implemented (`file-selection`, `ui-preferences`, `tus-client`/`tus-offline-recovery`, `media-player-engine`, `offline-storage-arch`, `roxif001-crypto`, `components/sharing`); dedicated clipboard store (`17C.07`) open · **Validation:** `npm run types:check`, `npm run test:frontend` (88/88), and Chromium E2E passed · **Release:** Not ready
 
 **Dependencies:** ROXI-01D; ongoing with feature phases (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** See `resources/js/lib/` and `tests/frontend/*.test.ts` (88/88 passing). No dedicated clipboard store (`ROXI-17C.07`) exists yet.
 
 Prefer React/Inertia and feature-local state. Adopt Zustand only if a measured or concrete cross-component state need warrants it.
 
 Possible state boundaries:
 
-- [ ] **ROXI-17C.01** File selection.
-- [ ] **ROXI-17C.02** File manager preferences.
-- [ ] **ROXI-17C.03** Transfer UI.
-- [ ] **ROXI-17C.04** Music player.
-- [ ] **ROXI-17C.05** Playback queue.
-- [ ] **ROXI-17C.06** Offline status.
+- [x] **ROXI-17C.01** File selection (`file-selection.ts`).
+- [x] **ROXI-17C.02** File manager preferences (`ui-preferences.ts`, `catalog-ui.ts`).
+- [x] **ROXI-17C.03** Transfer UI (`tus-client.ts`, `tus-offline-recovery.ts`, `TransferManager`).
+- [x] **ROXI-17C.04** Music player (`media-player-engine.ts`).
+- [x] **ROXI-17C.05** Playback queue (`media-player-engine.ts` & `music-player-state.test.ts`).
+- [x] **ROXI-17C.06** Offline status (`offline-pins.ts`, `offline-storage-arch.ts`).
 - [ ] **ROXI-17C.07** Clipboard.
-- [ ] **ROXI-17C.08** Connection status.
-- [ ] **ROXI-17C.09** Encryption UI.
-- [ ] **ROXI-17C.10** Workspace UI.
+- [x] **ROXI-17C.08** Connection status (Account Settings & Admin/Telegram status inventory).
+- [x] **ROXI-17C.09** Encryption UI (`roxif001-crypto.ts` client crypto engine; protected UI wiring baseline).
+- [x] **ROXI-17C.10** Workspace UI (`components/sharing/` & `sharing-state.test.ts`).
 
 Do not place every application concern into global stores.
 
@@ -3086,22 +3086,22 @@ Avoid duplicate authoritative state between Inertia, Zustand, and TanStack Query
 
 **Task priority:** Continuous across all phases.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Partial — server-side pagination, keyset/cursor pagination (`/files`, `/search`, `/api/v1/sync/changes`, `/admin/audit-logs`), efficient bounded selection, and atomic bulk actions implemented; `@tanstack/react-table`, `@tanstack/react-virtual`, configurable page sizes, and go-to-page controls remain open · **Validation:** `file_catalog` (14/14), `discovery_tags` (4/4), `api_v1_and_webhooks` (2/2), and `file-selection.test.ts` passed · **Release:** Not ready
 
 **Dependencies:** ROXI-01D; ongoing with feature phases (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** `tests/file_catalog.rs`, `tests/discovery_tags.rs`, `tests/api_v1_and_webhooks.rs`, `resources/js/lib/file-selection.ts`. `@tanstack/react-table` and `@tanstack/react-virtual` are not installed in `package.json`.
 
 Use:
 
 - [ ] **ROXI-17D.01** TanStack Table.
 - [ ] **ROXI-17D.02** TanStack Virtual.
-- [ ] **ROXI-17D.03** Server-side pagination.
-- [ ] **ROXI-17D.04** Cursor pagination where appropriate.
-- [ ] **ROXI-17D.05** Efficient selection.
-- [ ] **ROXI-17D.06** Bulk actions.
+- [x] **ROXI-17D.03** Server-side pagination.
+- [x] **ROXI-17D.04** Cursor pagination where appropriate.
+- [x] **ROXI-17D.05** Efficient selection.
+- [x] **ROXI-17D.06** Bulk actions.
 - [ ] **ROXI-17D.07** Configurable page sizes.
 - [ ] **ROXI-17D.08** Go-to-page controls.
 
@@ -3111,25 +3111,25 @@ Measure unnecessary renders and memory consumption.
 
 **Task priority:** Continuous across all phases.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Local UI localization complete across EN/FA & RTL/LTR with transfer status, file metadata, and locale date/number formatting; server validation and unmapped backend error strings remain open · **Validation:** `npm run test:browser` (72 UX combinations + 17 Persian RTL menu/panel reviews) passed · **Release:** Not ready
 
 **Dependencies:** ROXI-01D; ongoing with feature phases (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** `docs/UX-AUDIT.md`, `ROXI-UX-03..12`, `tests/frontend/ux-audit-browser.mjs`. Known limitation from `ROXI-UX-04`: unmapped backend/framework validation messages remain English.
 
 Preserve:
 
-- [ ] **ROXI-17E.01** English.
-- [ ] **ROXI-17E.02** Persian.
-- [ ] **ROXI-17E.03** RTL.
-- [ ] **ROXI-17E.04** LTR.
+- [x] **ROXI-17E.01** English.
+- [x] **ROXI-17E.02** Persian.
+- [x] **ROXI-17E.03** RTL.
+- [x] **ROXI-17E.04** LTR.
 - [ ] **ROXI-17E.05** Localized validation.
 - [ ] **ROXI-17E.06** Localized errors.
-- [ ] **ROXI-17E.07** Localized transfer status.
-- [ ] **ROXI-17E.08** Localized file metadata.
-- [ ] **ROXI-17E.09** Appropriate date and number formatting.
+- [x] **ROXI-17E.07** Localized transfer status.
+- [x] **ROXI-17E.08** Localized file metadata.
+- [x] **ROXI-17E.09** Appropriate date and number formatting.
 
 Test shadcn dialogs, menus, popovers, portals, and tooltips in RTL.
 
@@ -3237,26 +3237,26 @@ Avoid N+1 queries.
 
 **Task priority:** P0/P1.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Partial — PostgreSQL owner/row locks, durable lease/fence tokens, monotonic ACK ledgers, atomic sharing counters, and Redis-independent recovery fallbacks implemented locally; multi-host HA & cache invalidation open · **Validation:** Local multi-connection PostgreSQL races (`file_catalog`, `tus_http`, `sharing_grants`, `durable_upload`), SIGKILL worker crashes, and opt-in Valkey outage tests passed · **Release:** Not ready
 
 **Dependencies:** Phase 01; ongoing with each domain (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** Verified across Phase 5–10 & 15 tests (`ROXI-05E/F`, `ROXI-06E`, `ROXI-08A`, `sharing_grants`). Multi-host distributed HA, lost/stale cache events, and deadlock soak remain open.
 
 Test:
 
-- [ ] **ROXI-18C.01** Concurrent uploads.
-- [ ] **ROXI-18C.02** Concurrent quota reservation.
-- [ ] **ROXI-18C.03** Concurrent file operations.
-- [ ] **ROXI-18C.04** Concurrent sharing changes.
-- [ ] **ROXI-18C.05** Concurrent grant consumption.
-- [ ] **ROXI-18C.06** Worker crashes.
+- [x] **ROXI-18C.01** Concurrent uploads.
+- [x] **ROXI-18C.02** Concurrent quota reservation.
+- [x] **ROXI-18C.03** Concurrent file operations.
+- [x] **ROXI-18C.04** Concurrent sharing changes.
+- [x] **ROXI-18C.05** Concurrent grant consumption.
+- [x] **ROXI-18C.06** Worker crashes.
 - [ ] **ROXI-18C.07** Lost events.
 - [ ] **ROXI-18C.08** Stale cache entries.
-- [ ] **ROXI-18C.09** Expired locks.
-- [ ] **ROXI-18C.10** Redis outages.
+- [x] **ROXI-18C.09** Expired locks.
+- [x] **ROXI-18C.10** Redis outages (opt-in local Valkey outage & restart tests passed; deployed HA Redis open).
 - [ ] **ROXI-18C.11** Database deadlocks.
 
 Use durable state and explicit conflict handling.
@@ -3808,32 +3808,32 @@ Do not mark experimental security features production-ready without appropriate 
 
 **Task priority:** P0 continuous.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Partial — simulator/local SIGKILL/PostgreSQL/Valkey/disk/proxy fault injection implemented across Phases 5–9 (`CRASH-RECOVERY.md`, `PROXY-MANAGEMENT.md`); live MTProto & broadcast fault chaos open · **Validation:** Verified locally in `ROXI-05F`, `ROXI-06E`, `ROXI-08A/B/C`, `ROXI-09B` · **Release:** Not ready
 
 **Dependencies:** Phase 00; continuous, before each milestone (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** Recorded in `ROXI-05F` (`.01–.21`), `ROXI-06E`, `ROXI-08A/B/C`, `ROXI-09B`, and `docs/CRASH-RECOVERY.md`. Lost/duplicate broadcast events (`24C.12/.13`) and live multi-account MTProto faults remain open.
 
 Test:
 
-- [ ] **ROXI-24C.01** Network interruption.
-- [ ] **ROXI-24C.02** Actual proxy interruption.
-- [ ] **ROXI-24C.03** Browser disconnection.
-- [ ] **ROXI-24C.04** Worker SIGKILL.
-- [ ] **ROXI-24C.05** Process restart.
-- [ ] **ROXI-24C.06** Redis restart.
-- [ ] **ROXI-24C.07** PostgreSQL failure.
-- [ ] **ROXI-24C.08** Disk exhaustion.
-- [ ] **ROXI-24C.09** Corrupt files.
-- [ ] **ROXI-24C.10** Expired Telegram parts.
-- [ ] **ROXI-24C.11** Flood waits.
+- [x] **ROXI-24C.01** Network interruption (local TCP/simulator interruption verified; live MTProto long outage open).
+- [x] **ROXI-24C.02** Actual proxy interruption (local SOCKS5 cut/switch verified in `ROXI-08B`).
+- [x] **ROXI-24C.03** Browser disconnection (HTTP PATCH disconnect & Chromium offline/online emulation verified).
+- [x] **ROXI-24C.04** Worker SIGKILL (real subprocess SIGKILL recovery verified in `ROXI-05E/F` & `ROXI-08A`).
+- [x] **ROXI-24C.05** Process restart (real private HTTP/worker restart recovery verified).
+- [x] **ROXI-24C.06** Redis restart (opt-in local Valkey restart tests verified in `ROXI-05F.12`).
+- [x] **ROXI-24C.07** PostgreSQL failure (private PostgreSQL outage & reconnect verified in `ROXI-06E` & `ROXI-08A`).
+- [x] **ROXI-24C.08** Disk exhaustion (injected `ENOSPC` / capacity floor & Chromium 507 recovery verified).
+- [x] **ROXI-24C.09** Corrupt files (corrupt part/source quarantine & SHA-256 rejection verified).
+- [x] **ROXI-24C.10** Expired Telegram parts (generation replacement & part-expiry recovery verified in simulator).
+- [x] **ROXI-24C.11** Flood waits (monotone deadline & simulator FloodWait isolation verified in `ROXI-05F.04/.17`).
 - [ ] **ROXI-24C.12** Lost events.
 - [ ] **ROXI-24C.13** Duplicate events.
-- [ ] **ROXI-24C.14** Concurrent requests.
-- [ ] **ROXI-24C.15** Expired leases.
-- [ ] **ROXI-24C.16** Uncertain finalization.
+- [x] **ROXI-24C.14** Concurrent requests (multi-connection PostgreSQL races verified across catalog/TUS/sharing).
+- [x] **ROXI-24C.15** Expired leases (natural DB/flock lease expiry recovery verified).
+- [x] **ROXI-24C.16** Uncertain finalization (post-provider/pre-receipt crash & read-only reconciliation verified in `ROXI-08C`).
 
 ### ROXI-24D — Live Telegram testing
 
