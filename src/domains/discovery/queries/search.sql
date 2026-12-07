@@ -38,6 +38,7 @@ WITH RECURSIVE opts AS NOT MATERIALIZED (
     CROSS JOIN opts
     WHERE f.user_id=$2 AND (opts.j->>'kind' IS NULL OR opts.j->>'kind'='file')
       AND (opts.j->>'q' IS NULL OR f.id IN (SELECT id FROM file_hits))
+      AND t.protected_header IS NULL AND t.protected_metadata IS NULL
       AND t.state='completed' AND t.total_bytes=o.size_bytes
       AND t.verified_bytes=o.size_bytes AND t.verified_digest=o.sha256 AND t.source_digest=o.sha256
       AND t.destination_verified_at=o.verified_at AND t.file_identifier IS NOT NULL

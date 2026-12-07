@@ -2324,13 +2324,13 @@ Avoid introducing a separate search service without measured need.
 
 **Task priority:** P1.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Candidate complete for search boundaries (SQL fence + `stripProtectedPredicatesForServer` + client-side `protected-metadata-search`; Phase 14 encrypted catalog/key UI remains open) · **Validation:** Rust + TypeScript unit tests pass · **Release:** Not ready
 
 **Dependencies:** Phase 10; ROXI-17D (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** `src/domains/discovery/queries/search.sql`, `tests/protected_metadata_discovery.rs`, `resources/js/lib/protected-metadata-search.ts`, `tests/frontend/protected-metadata-search.test.ts`. Verified server search fence rejects encrypted promotion and leaks zero protected filenames/metadata/tags, `encryption: "encrypted"` fails closed with 422, and client-side search preserves normalized text, range, metadata, and AND/OR/NOT tag semantics. Phase 14 end-to-end client key derivation and protected catalog view remain open.
 
 Ensure encrypted metadata is not exposed through server-side indexing, search, logs, or analytics.
 
