@@ -206,9 +206,11 @@ const page = (u) => ({
                         ? 'Workspaces/Index'
                         : u.pathname === '/music'
                           ? 'Music/Index'
-                          : u.pathname === '/account'
-                            ? 'Auth/AccountSettings'
-                            : 'Files/Index',
+                          : u.pathname === '/gallery'
+                            ? 'Gallery/Index'
+                            : u.pathname === '/account'
+                              ? 'Auth/AccountSettings'
+                              : 'Files/Index',
     props:
         u.pathname === '/'
             ? { laravelVersion: 'fixture' }
@@ -420,6 +422,28 @@ let mediaPlaylists = [
         tags: [],
     },
 ];
+let galleryItems = [
+    {
+        id: '13',
+        name: 'Pixel.png',
+        mime_type: 'image/png',
+        size_bytes: String(png.length),
+        favorite: false,
+        created_at_unix: '1765110000',
+        preview_url: '/files/13/preview',
+        download_url: '/files/13/download',
+    },
+    {
+        id: '16',
+        name: 'Clip.mp4',
+        mime_type: 'video/mp4',
+        size_bytes: String(videoFixture.stdout.length),
+        favorite: true,
+        created_at_unix: '1765110100',
+        preview_url: '/files/16/preview',
+        download_url: '/files/16/download',
+    },
+];
 const server = createServer(async (req, res) => {
     const u = new URL(req.url, 'http://127.0.0.1');
     try {
@@ -446,6 +470,7 @@ const server = createServer(async (req, res) => {
                     '/sharing',
                     '/sharing/workspaces',
                     '/music',
+                    '/gallery',
                     '/account',
                     '/admin',
                     '/admin/users',
@@ -937,6 +962,18 @@ const server = createServer(async (req, res) => {
                 completion_rate_pct: 67,
                 top_tracks: mediaTracks,
             });
+            return;
+        }
+        if (req.method === 'GET' && u.pathname === '/media/gallery') {
+            const k = u.searchParams.get('kind');
+            const fav = u.searchParams.get('favorite') === 'true';
+            const q = (u.searchParams.get('q') ?? '').trim().toLowerCase();
+            let rows = galleryItems;
+            if (k === 'image') rows = rows.filter((x) => x.mime_type.startsWith('image/'));
+            if (k === 'video') rows = rows.filter((x) => x.mime_type.startsWith('video/'));
+            if (fav) rows = rows.filter((x) => x.favorite);
+            if (q) rows = rows.filter((x) => x.name.toLowerCase().includes(q));
+            send(res, 200, { data: rows, total: rows.length, page: 1, per_page: 48, has_more: false });
             return;
         }
         if (req.method === 'GET' && u.pathname === '/files/offline-owner') {
@@ -2619,6 +2656,17 @@ try {
     assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true);
     assert.deepEqual(runtimeErrors, []);
     console.log('PASS: production Music workspace (library, favorites, playlists) and 390px RTL containment.');
+    await cdp('Page.navigate', { url: base + '/gallery' });
+    await wait('location.pathname === "/gallery" && document.body.innerText.includes("Pixel.png")');
+    assert.equal(await evaluate('document.querySelectorAll("[data-gallery-item]").length'), 2);
+    await evaluate(`document.querySelector('[data-gallery-item="13"] button').click()`);
+    await wait('!!document.querySelector("[role=dialog]")');
+    assert.equal(await evaluate('!!document.querySelector("[role=dialog] img")'), true);
+    await evaluate(`document.querySelector('[role="dialog"] button[aria-label="بستن نمایشگر"]').click()`);
+    await wait('!document.querySelector("[role=dialog]")');
+    assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true);
+    assert.deepEqual(runtimeErrors, []);
+    console.log('PASS: production Gallery workspace (grid, viewer, close) and 390px RTL containment.');
     await runProductionUXAudit({ cdp, evaluate, wait, base, temp, sleep });
     await runMenuUXAudit({ cdp, evaluate, wait, base, temp, sleep });
     await evaluate(`document.querySelector('aside button[aria-haspopup="menu"]').click()`);

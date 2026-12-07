@@ -175,6 +175,7 @@ export async function runProductionUXAudit({ cdp, evaluate, wait, base, temp, sl
         ['/sharing', 'sharing', '!!document.querySelector("main section")'],
         ['/sharing/workspaces', 'workspaces', '!!document.querySelector("main section")'],
         ['/music', 'music-prod', '!!document.querySelector("main section")'],
+        ['/gallery', 'gallery-prod', '!!document.querySelector("main section")'],
         ['/account', 'account', '!!document.querySelector("main form")'],
         ['/admin', 'admin-dashboard', '!!document.querySelector("main table")'],
         ['/admin/users', 'admin', '!!document.querySelector("main section")'],
@@ -256,9 +257,9 @@ export async function runProductionUXAudit({ cdp, evaluate, wait, base, temp, sl
     await wait('document.activeElement?.id==="shell-content"');
     assert.ok(
         await evaluate(
-            'Array.from(document.querySelectorAll("header select option")).some(o=>o.value==="files") && Array.from(document.querySelectorAll("header select option")).some(o=>o.value==="music")',
+            '["files","music","gallery"].every(v => Array.from(document.querySelectorAll("header select option")).some(o=>o.value===v))',
         ),
-        'production workspace switcher exposes Files and Music',
+        'production workspace switcher exposes Files, Music and Gallery',
     );
     await writeFile(join(temp, 'ux-audit-production.json'), JSON.stringify(checks, null, 2));
     console.log(

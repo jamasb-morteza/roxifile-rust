@@ -285,6 +285,8 @@ pub fn routes(route: &mut Router) {
         )
         .middleware(LimitBody::bytes(0));
     route.get("/music", crate::domains::media::http::handlers::pages::music);
+    route.get("/gallery", crate::domains::media::http::handlers::pages::gallery);
+    route.get("/media/gallery", crate::domains::media::http::handlers::gallery::index);
     route.get(
         "/media/chats",
         crate::domains::media::http::handlers::library::list_chats,

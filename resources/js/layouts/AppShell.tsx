@@ -4,6 +4,8 @@ import {
     ChevronUp,
     Clock,
     Folder,
+    Image as ImageIcon,
+    Images,
     ListMusic,
     LogOut,
     Menu,
@@ -17,6 +19,7 @@ import {
     Trash2,
     UserRound,
     Users,
+    Video,
     X,
     type LucideIcon,
 } from 'lucide-react';
@@ -161,7 +164,36 @@ export default function AppShell({
             active: page.component === 'Music/Index' && musicView === 'stats',
         },
     ];
-    const defaultLinks = workspace.id === 'music' ? musicLinks : fileLinks;
+    const galleryParams = new URLSearchParams(page.url.split('?')[1]);
+    const galleryKind = galleryParams.get('kind');
+    const galleryFav = galleryParams.get('favorite') === '1';
+    const galleryLinks: ShellLink[] = [
+        {
+            href: '/gallery',
+            label: t('All media', 'همه رسانه‌ها'),
+            icon: Images,
+            active: page.component === 'Gallery/Index' && !galleryKind && !galleryFav,
+        },
+        {
+            href: '/gallery?kind=image',
+            label: t('Photos', 'تصاویر'),
+            icon: ImageIcon,
+            active: page.component === 'Gallery/Index' && galleryKind === 'image',
+        },
+        {
+            href: '/gallery?kind=video',
+            label: t('Videos', 'ویدیوها'),
+            icon: Video,
+            active: page.component === 'Gallery/Index' && galleryKind === 'video',
+        },
+        {
+            href: '/gallery?favorite=1',
+            label: t('Favorites', 'علاقه‌مندی‌ها'),
+            icon: Star,
+            active: page.component === 'Gallery/Index' && galleryFav,
+        },
+    ];
+    const defaultLinks = workspace.id === 'music' ? musicLinks : workspace.id === 'gallery' ? galleryLinks : fileLinks;
     const links = workspaceNavigation?.(workspace, page.url, locale) ?? defaultLinks;
     useEffect(() => {
         const desktop = window.matchMedia('(min-width: 64rem)');

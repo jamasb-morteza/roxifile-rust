@@ -1,4 +1,4 @@
-import { Folder, Music, type LucideIcon } from 'lucide-react';
+import { Folder, Images, Music, type LucideIcon } from 'lucide-react';
 
 export type WorkspaceId = 'files' | 'music' | 'gallery';
 
@@ -30,6 +30,13 @@ export const workspaces: readonly Workspace[] = [
         href: '/music',
         icon: Music,
         owns: (component) => component.startsWith('Music/'),
+    },
+    {
+        id: 'gallery',
+        label: ['Gallery', 'گالری'],
+        href: '/gallery',
+        icon: Images,
+        owns: (component) => component.startsWith('Gallery/'),
     },
 ];
 
