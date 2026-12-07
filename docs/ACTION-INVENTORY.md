@@ -196,6 +196,29 @@ Source: `src/domains/media/actions/library.rs`, `src/domains/media/dto/library.r
 | `record_playback` | Implemented in `media/actions/library.rs`; appends listening events and updates play count, duration, completion/skip analytics |
 | `listening_stats` | Implemented in `media/actions/library.rs`; aggregates total/unique/shared/completed/skipped metrics, top tracks, recent events |
 
+## Playlists & Collaboration — media — ROXI-16E / 16F / 12A.04
+
+Source: `src/domains/media/actions/playlists.rs`, `src/domains/media/dto/playlists.rs`, `src/domains/media/http/handlers/playlists.rs`.
+
+| Use case (Rust function name) | Domain status |
+| --- | --- |
+| `create_folder` | Implemented in `media/actions/playlists.rs`; owner-locked playlist folder creation with uniqueness and optional parent check |
+| `list_folders` | Implemented in `media/actions/playlists.rs`; owner-scoped playlist folder listing |
+| `create_playlist` | Implemented in `media/actions/playlists.rs`; manual/smart playlists, verified-device gate for encrypted playlists, fails closed on public/guest encrypted flags |
+| `list_playlists` | Implemented in `media/actions/playlists.rs`; member-scoped search, folder/kind filter, alias-aware `discovery_tags` (`target_kind = 'playlist'`) filter |
+| `discover_public_playlists` | Implemented in `media/actions/playlists.rs`; non-encrypted public playlist discovery ordered by engagement |
+| `show_playlist` | Implemented in `media/actions/playlists.rs`; dynamic smart-rule evaluation, member/guest playback/device-verification gates, collaborator & snapshot listing |
+| `mutate_playlist_tracks` | Implemented in `media/actions/playlists.rs`; role-enforced bulk add/remove/reorder, rejects manual edits on smart playlists |
+| `create_snapshot` | Implemented in `media/actions/playlists.rs`; owner/editor immutable track-order snapshots |
+| `assign_playlist_tags` | Implemented in `media/actions/playlists.rs`; owner-verified `discovery_tag_assignments` (`target_kind = 'playlist'`) |
+| `unassign_playlist_tags` | Implemented in `media/actions/playlists.rs`; owner-scoped playlist tag removal |
+| `upsert_collaborator` | Implemented in `media/actions/playlists.rs`; owner-only role assignment (`viewer`/`contributor`/`editor`), requires verified active device when encrypted |
+| `remove_collaborator` | Implemented in `media/actions/playlists.rs`; owner-only collaborator removal |
+| `toggle_follow` | Implemented in `media/actions/playlists.rs`; idempotent playlist follow toggle for accessible playlists |
+| `toggle_like` | Implemented in `media/actions/playlists.rs`; idempotent playlist like toggle for accessible playlists |
+| `copy_contributor_track` | Implemented in `media/actions/playlists.rs`; copies contributor-authorized tracks as `source_kind = 'copied'` without exposing foreign storage bindings |
+| `record_playlist_playback` | Implemented in `media/actions/playlists.rs`; validates manual/smart membership and guest-playback policy, credits track owner's shared playback stats |
+
 ## TUS & Protected Uploads — transfers — ROXI-REF-06
 
 Baseline source: `src/http/handlers/tus.rs; protected_upload.rs; durable/spool.rs`.
