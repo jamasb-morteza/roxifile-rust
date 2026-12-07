@@ -22,7 +22,8 @@ export const workspaces: readonly Workspace[] = [
             component.startsWith('Search/') ||
             component.startsWith('Tags/') ||
             component.startsWith('Sharing/') ||
-            component.startsWith('Workspaces/'),
+            component.startsWith('Workspaces/') ||
+            component.startsWith('StorageNetwork/'),
     },
     {
         id: 'music',

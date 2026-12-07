@@ -3,6 +3,7 @@ use laravel::prelude::*;
 use serde_json::json;
 
 use crate::domains::identity::http::handlers::api_v1;
+use crate::domains::storage::http::handlers::mesh as mesh_api;
 use crate::http::handlers::readiness;
 
 pub fn routes(route: &mut Router) {
@@ -37,6 +38,14 @@ pub fn routes(route: &mut Router) {
             route
                 .delete("/v1/webhooks/{id}", api_v1::delete_webhook)
                 .middleware(LimitBody::bytes(0));
+            route
+                .post("/v1/mesh/pair", mesh_api::agent_pair)
+                .middleware(Throttle::per_minute(5).bucket("mesh-pair"))
+                .middleware(LimitBody::bytes(4096));
+            route
+                .post("/v1/mesh/heartbeat", mesh_api::agent_heartbeat)
+                .middleware(LimitBody::bytes(16384));
+            route.get("/v1/mesh/manifest", mesh_api::agent_manifest);
         });
 
     route.fallback(async || laravel::abort(404));

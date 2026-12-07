@@ -12,6 +12,47 @@ pub fn routes(route: &mut Router) {
     crate::domains::identity::http::handlers::account::routes(route);
     route.get("/", welcome::show);
     route.get("/files", files::page);
+    route.get("/storage-network", crate::domains::storage::http::handlers::mesh::page);
+    route.get(
+        "/storage-network/overview",
+        crate::domains::storage::http::handlers::mesh::overview,
+    );
+    route
+        .post(
+            "/storage-network/pairings",
+            crate::domains::storage::http::handlers::mesh::create_pairing,
+        )
+        .middleware(LimitBody::bytes(2048));
+    route
+        .post(
+            "/storage-network/devices/{id}/rotate",
+            crate::domains::storage::http::handlers::mesh::rotate_device,
+        )
+        .middleware(LimitBody::bytes(0));
+    route
+        .delete(
+            "/storage-network/devices/{id}",
+            crate::domains::storage::http::handlers::mesh::revoke_device,
+        )
+        .middleware(LimitBody::bytes(0));
+    route
+        .post(
+            "/storage-network/devices/{id}/roots",
+            crate::domains::storage::http::handlers::mesh::create_root,
+        )
+        .middleware(LimitBody::bytes(4096));
+    route
+        .patch(
+            "/storage-network/devices/{id}/roots/{root_id}",
+            crate::domains::storage::http::handlers::mesh::update_root,
+        )
+        .middleware(LimitBody::bytes(1024));
+    route
+        .delete(
+            "/storage-network/devices/{id}/roots/{root_id}",
+            crate::domains::storage::http::handlers::mesh::delete_root,
+        )
+        .middleware(LimitBody::bytes(0));
     route.get("/search", crate::domains::discovery::http::handlers::search::page);
     route.get(
         "/search/results",

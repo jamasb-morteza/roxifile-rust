@@ -4,6 +4,7 @@ import {
     ChevronUp,
     Clock,
     Folder,
+    HardDrive,
     Image as ImageIcon,
     Images,
     ListMusic,
@@ -121,6 +122,12 @@ export default function AppShell({
             label: t('Workspaces', 'فضاهای کاری'),
             icon: Users,
             active: page.component === 'Workspaces/Index',
+        },
+        {
+            href: '/storage-network',
+            label: t('Storage network', 'شبکه ذخیره‌سازی'),
+            icon: HardDrive,
+            active: page.component === 'StorageNetwork/Index',
         },
         {
             href: '/files?trash=1&trash_scope=all',
