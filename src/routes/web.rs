@@ -134,6 +134,7 @@ pub fn routes(route: &mut Router) {
             crate::domains::protection::http::handlers::devices::destroy_trusted_recipient,
         )
         .middleware(LimitBody::bytes(0));
+    route.get("/sharing", crate::domains::sharing::http::handlers::pages::index);
     route.get(
         "/sharing/links",
         crate::domains::sharing::http::handlers::links::index_outgoing,

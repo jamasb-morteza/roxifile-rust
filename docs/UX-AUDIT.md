@@ -42,7 +42,8 @@ Only implemented authenticated capabilities are registered in the production wor
 | Error | existing Error Inertia rendering contract | Localized heading, actual supplied status/message, valid home/files recovery links |
 | Music | fixture-only /music | Phase 16 API, authorization, sync, durable playlist/history, restore, offline and release integration pending |
 | Gallery | fixture-only /gallery | Authorized index/thumbnail, capture metadata, durable album/media lifecycle and release integration pending |
-| Sharing and workspaces | fixture-only /sharing and /workspaces | Phase 15 real grant issuance/consumption, access checks, atomic usage limits, upload-only requests, collaboration, independent copies and encrypted sharing pending |
+| Sharing | GET /sharing, /sharing/links*, /sharing/incoming, /sharing/requests* | Production Inertia Sharing page under Files workspace for outgoing links, incoming shares, save-to-library and file requests |
+| Workspaces | fixture-only /workspaces | Phase 15 production workspace Inertia frontend wiring pending |
 
 ## Task flows and acceptance
 

@@ -7,6 +7,7 @@ import {
     Menu,
     Search,
     Settings,
+    Share2,
     ShieldCheck,
     Star,
     Tag,
@@ -101,6 +102,12 @@ export default function AppShell({
             label: t('Tags', 'برچسب‌ها'),
             icon: Tag,
             active: page.component === 'Tags/Index',
+        },
+        {
+            href: '/sharing',
+            label: t('Sharing', 'اشتراک‌گذاری'),
+            icon: Share2,
+            active: page.component === 'Sharing/Index',
         },
         {
             href: '/files?trash=1&trash_scope=all',

@@ -533,3 +533,23 @@ async fn encrypted_sharing_grants_enforce_device_trust_replay_protection_and_rev
 
     Ok(())
 }
+
+#[laravel::test]
+async fn sharing_page_requires_auth_and_renders_inertia(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+
+    app.get("/sharing").await.assert_status(401);
+    app.get("/sharing")
+        .header("accept", "text/html")
+        .await
+        .assert_redirect_to("/login");
+
+    app.get("/sharing")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Sharing/Index");
+
+    Ok(())
+}

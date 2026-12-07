@@ -18,7 +18,10 @@ export const workspaces: readonly Workspace[] = [
         href: '/files',
         icon: Folder,
         owns: (component) =>
-            component.startsWith('Files/') || component.startsWith('Search/') || component.startsWith('Tags/'),
+            component.startsWith('Files/') ||
+            component.startsWith('Search/') ||
+            component.startsWith('Tags/') ||
+            component.startsWith('Sharing/'),
     },
 ];
 

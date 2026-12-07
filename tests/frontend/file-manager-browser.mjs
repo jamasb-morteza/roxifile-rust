@@ -200,9 +200,11 @@ const page = (u) => ({
                   ? 'Search/Index'
                   : u.pathname === '/tags/explorer'
                     ? 'Tags/Index'
-                    : u.pathname === '/account'
-                      ? 'Auth/AccountSettings'
-                      : 'Files/Index',
+                    : u.pathname === '/sharing'
+                      ? 'Sharing/Index'
+                      : u.pathname === '/account'
+                        ? 'Auth/AccountSettings'
+                        : 'Files/Index',
     props:
         u.pathname === '/'
             ? { laravelVersion: 'fixture' }
@@ -289,6 +291,51 @@ let trustedRecipients = [
     },
 ];
 let nextDeviceId = 102;
+let shareLinks = [
+    {
+        id: '301',
+        target_kind: 'file',
+        target_id: '7',
+        audience: 'public',
+        recipient_user_id: null,
+        has_password: false,
+        allow_download: true,
+        max_downloads: 5,
+        download_count: 1,
+        expires_at_unix: null,
+        revoked_at_unix: null,
+    },
+];
+let incomingShares = [
+    {
+        id: '401',
+        owner_id: '9',
+        target_kind: 'file',
+        target_id: '77',
+        audience: 'recipient',
+        allow_download: true,
+        has_password: false,
+        max_downloads: null,
+        download_count: 0,
+        expires_at_unix: null,
+    },
+];
+let fileRequests = [
+    {
+        id: '501',
+        directory_id: null,
+        name: 'Client invoices',
+        has_password: false,
+        max_submissions: 10,
+        submission_count: 1,
+        max_total_bytes: '10485760',
+        used_bytes: '2048',
+        expires_at_unix: null,
+        revoked_at_unix: null,
+    },
+];
+let nextShareId = 302;
+let nextRequestId = 502;
 const server = createServer(async (req, res) => {
     const u = new URL(req.url, 'http://127.0.0.1');
     try {
@@ -312,6 +359,7 @@ const server = createServer(async (req, res) => {
                     '/files',
                     '/search',
                     '/tags/explorer',
+                    '/sharing',
                     '/account',
                     '/admin',
                     '/admin/users',
@@ -594,6 +642,119 @@ const server = createServer(async (req, res) => {
             const id = u.pathname.split('/')[3];
             trustedRecipients = trustedRecipients.filter((r) => r.id !== id);
             send(res, 200, { revoked: true });
+            return;
+        }
+        if (req.method === 'GET' && u.pathname === '/sharing/links') {
+            send(res, 200, { data: shareLinks });
+            return;
+        }
+        if (req.method === 'POST' && u.pathname === '/sharing/links') {
+            assert.equal(req.headers['x-csrf-token'], 'fixture-token');
+            let raw = '';
+            for await (const chunk of req) raw += chunk;
+            const body = raw ? JSON.parse(raw) : {};
+            const created = {
+                id: String(nextShareId++),
+                target_kind: String(body.target_kind ?? 'file'),
+                target_id: String(body.target_id ?? '7'),
+                audience: String(body.audience ?? 'public'),
+                recipient_user_id: body.recipient_user_id ? String(body.recipient_user_id) : null,
+                has_password: Boolean(body.password),
+                allow_download: body.allow_download !== false,
+                max_downloads: body.max_downloads ?? null,
+                download_count: 0,
+                expires_at_unix: null,
+                revoked_at_unix: null,
+            };
+            shareLinks = [created, ...shareLinks];
+            send(res, 201, { link: created, token: 'share-token-fixture-' + created.id });
+            return;
+        }
+        if (req.method === 'DELETE' && /^\/sharing\/links\/\d+$/.test(u.pathname)) {
+            assert.equal(req.headers['x-csrf-token'], 'fixture-token');
+            const id = u.pathname.split('/')[3];
+            const found = shareLinks.find((l) => l.id === id);
+            if (!found) {
+                send(res, 404, {});
+                return;
+            }
+            found.revoked_at_unix = '1765111000';
+            send(res, 200, found);
+            return;
+        }
+        if (req.method === 'GET' && u.pathname === '/sharing/incoming') {
+            send(res, 200, { data: incomingShares });
+            return;
+        }
+        if (req.method === 'POST' && /^\/sharing\/links\/\d+\/save$/.test(u.pathname)) {
+            assert.equal(req.headers['x-csrf-token'], 'fixture-token');
+            let raw = '';
+            for await (const chunk of req) raw += chunk;
+            const body = raw ? JSON.parse(raw) : {};
+            const linkId = u.pathname.split('/')[3];
+            send(res, 201, {
+                id: '601',
+                share_link_id: linkId,
+                source_owner_id: '9',
+                source_file_id: '77',
+                destination_directory_id: body.destination_directory_id ? String(body.destination_directory_id) : null,
+                copied_name: String(body.copied_name ?? 'saved-copy'),
+                size_bytes: '4096',
+                expected_sha256: '11'.repeat(32),
+                status: 'queued',
+            });
+            return;
+        }
+        if (req.method === 'GET' && u.pathname === '/sharing/requests') {
+            send(res, 200, { data: fileRequests });
+            return;
+        }
+        if (req.method === 'POST' && u.pathname === '/sharing/requests') {
+            assert.equal(req.headers['x-csrf-token'], 'fixture-token');
+            let raw = '';
+            for await (const chunk of req) raw += chunk;
+            const body = raw ? JSON.parse(raw) : {};
+            const created = {
+                id: String(nextRequestId++),
+                directory_id: body.directory_id ? String(body.directory_id) : null,
+                name: String(body.name ?? 'Request'),
+                has_password: Boolean(body.password),
+                max_submissions: body.max_submissions ?? null,
+                submission_count: 0,
+                max_total_bytes: body.max_total_bytes ? String(body.max_total_bytes) : null,
+                used_bytes: '0',
+                expires_at_unix: null,
+                revoked_at_unix: null,
+            };
+            fileRequests = [created, ...fileRequests];
+            send(res, 201, { request: created, token: 'request-token-fixture-' + created.id });
+            return;
+        }
+        if (req.method === 'DELETE' && /^\/sharing\/requests\/\d+$/.test(u.pathname)) {
+            assert.equal(req.headers['x-csrf-token'], 'fixture-token');
+            const id = u.pathname.split('/')[3];
+            const found = fileRequests.find((r) => r.id === id);
+            if (!found) {
+                send(res, 404, {});
+                return;
+            }
+            found.revoked_at_unix = '1765111000';
+            send(res, 200, found);
+            return;
+        }
+        if (req.method === 'GET' && /^\/sharing\/requests\/\d+\/submissions$/.test(u.pathname)) {
+            send(res, 200, {
+                data: [
+                    {
+                        id: '701',
+                        filename: 'invoice-dec.pdf',
+                        size_bytes: '2048',
+                        sha256: 'ab'.repeat(32),
+                        submitted_by_user_id: null,
+                        created_at_unix: '1765110000',
+                    },
+                ],
+            });
             return;
         }
         if (req.method === 'GET' && u.pathname === '/files/offline-owner') {
@@ -2231,6 +2392,24 @@ try {
     assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true);
     assert.deepEqual(runtimeErrors, []);
     console.log('PASS: admin dashboard metrics, audit log table and 390px RTL containment.');
+    await cdp('Page.navigate', { url: base + '/sharing' });
+    await wait('location.pathname === "/sharing" && document.body.innerText.includes("#7")');
+    await button('اشتراک جدید');
+    await wait('!!document.querySelector("#share-target-id")');
+    await input('#share-target-id', '7');
+    await button('ایجاد لینک اشتراک');
+    await wait('document.body.innerText.includes("share-token-fixture-")');
+    await evaluate(
+        `Array.from(document.querySelectorAll('main nav button')).find(b => b.textContent.includes('اشتراک با من')).click()`,
+    );
+    await wait('document.body.innerText.includes("#77")');
+    await evaluate(
+        `Array.from(document.querySelectorAll('main nav button')).find(b => b.textContent.includes('درخواست‌های فایل')).click()`,
+    );
+    await wait('document.body.innerText.includes("Client invoices")');
+    assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true);
+    assert.deepEqual(runtimeErrors, []);
+    console.log('PASS: production sharing page (links, incoming, file requests) and 390px RTL containment.');
     await runProductionUXAudit({ cdp, evaluate, wait, base, temp, sleep });
     await runMenuUXAudit({ cdp, evaluate, wait, base, temp, sleep });
     await evaluate(`document.querySelector('aside button[aria-haspopup="menu"]').click()`);
