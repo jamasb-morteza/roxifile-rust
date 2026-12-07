@@ -619,6 +619,19 @@ export async function sharingDeviceFingerprint(publicKey: CryptoKey): Promise<st
     return Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+export async function computeDeviceProofDigest(
+    userId: string,
+    fingerprint: string,
+    challengeNonce: string,
+): Promise<string> {
+    if (!/^[1-9][0-9]*$/.test(userId) || !/^[0-9a-f]{64}$/.test(fingerprint) || challengeNonce.length === 0) {
+        throw new Error('Invalid device proof inputs.');
+    }
+    const payload = encoder.encode(`roxifile:device-proof:v1:${userId}:${fingerprint}:${challengeNonce}`);
+    const digest = new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', toExactBufferSource(payload)));
+    return Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
 function resolveSharedFileScope(scope: SharedFileKeyScope): {
     header: Uint8Array<ArrayBuffer>;
     plaintextSize: number;

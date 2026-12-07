@@ -223,6 +223,7 @@ const page = (u) => ({
                         name: 'Fixture',
                         email: 'fixture@example.test',
                         verified: true,
+                        owner_id: '7',
                         session_inventory_supported: true,
                         sessions: [
                             {
@@ -263,6 +264,31 @@ const send = (res, status, data, headers = {}) => {
 };
 let logoutRequests = 0;
 let catalogLatency = 0;
+let protectionDevices = [
+    {
+        id: '101',
+        name: 'Existing desktop',
+        fingerprint: 'b'.repeat(64),
+        public_key_spki: 'A'.repeat(390),
+        algorithm: 'RSA-OAEP-256',
+        status: 'active',
+        challenge_nonce: null,
+        verified_at_unix: '1765110000',
+        revoked_at_unix: null,
+        rotated_from_device_id: null,
+    },
+];
+let trustedRecipients = [
+    {
+        id: '201',
+        recipient_user_id: '9',
+        recipient_device_id: '301',
+        verified_fingerprint: 'c'.repeat(64),
+        label: 'Alice laptop',
+        device_status: 'active',
+    },
+];
+let nextDeviceId = 102;
 const server = createServer(async (req, res) => {
     const u = new URL(req.url, 'http://127.0.0.1');
     try {
@@ -477,6 +503,97 @@ const server = createServer(async (req, res) => {
         if (req.method === 'GET' && u.pathname === '/files/verified' && catalogFailure) {
             catalogFailure = false;
             send(res, 503, {});
+            return;
+        }
+        if (req.method === 'GET' && u.pathname === '/protection/devices') {
+            send(res, 200, { data: protectionDevices });
+            return;
+        }
+        if (req.method === 'POST' && u.pathname === '/protection/devices') {
+            assert.equal(req.headers['x-csrf-token'], 'fixture-token');
+            let raw = '';
+            for await (const chunk of req) raw += chunk;
+            const body = raw ? JSON.parse(raw) : {};
+            const created = {
+                id: String(nextDeviceId++),
+                name: String(body.name ?? ''),
+                fingerprint: String(body.fingerprint ?? ''),
+                public_key_spki: String(body.public_key_spki ?? ''),
+                algorithm: 'RSA-OAEP-256',
+                status: 'pending_proof',
+                challenge_nonce: 'fixture-nonce-1',
+                verified_at_unix: null,
+                revoked_at_unix: null,
+                rotated_from_device_id: null,
+            };
+            protectionDevices = [created, ...protectionDevices];
+            send(res, 201, created);
+            return;
+        }
+        if (req.method === 'POST' && /^\/protection\/devices\/\d+\/verify$/.test(u.pathname)) {
+            assert.equal(req.headers['x-csrf-token'], 'fixture-token');
+            const id = u.pathname.split('/')[3];
+            const found = protectionDevices.find((d) => d.id === id);
+            if (!found) {
+                send(res, 404, {});
+                return;
+            }
+            found.status = 'active';
+            found.challenge_nonce = null;
+            found.verified_at_unix = '1765110500';
+            send(res, 200, found);
+            return;
+        }
+        if (req.method === 'POST' && /^\/protection\/devices\/\d+\/rotate$/.test(u.pathname)) {
+            assert.equal(req.headers['x-csrf-token'], 'fixture-token');
+            const id = u.pathname.split('/')[3];
+            const found = protectionDevices.find((d) => d.id === id);
+            if (!found) {
+                send(res, 404, {});
+                return;
+            }
+            let raw = '';
+            for await (const chunk of req) raw += chunk;
+            const body = raw ? JSON.parse(raw) : {};
+            found.status = 'rotated';
+            const rotated = {
+                id: String(nextDeviceId++),
+                name: String(body.name ?? ''),
+                fingerprint: String(body.fingerprint ?? ''),
+                public_key_spki: String(body.public_key_spki ?? ''),
+                algorithm: 'RSA-OAEP-256',
+                status: 'pending_proof',
+                challenge_nonce: 'fixture-nonce-2',
+                verified_at_unix: null,
+                revoked_at_unix: null,
+                rotated_from_device_id: id,
+            };
+            protectionDevices = [rotated, ...protectionDevices];
+            send(res, 201, rotated);
+            return;
+        }
+        if (req.method === 'DELETE' && /^\/protection\/devices\/\d+$/.test(u.pathname)) {
+            assert.equal(req.headers['x-csrf-token'], 'fixture-token');
+            const id = u.pathname.split('/')[3];
+            const found = protectionDevices.find((d) => d.id === id);
+            if (!found) {
+                send(res, 404, {});
+                return;
+            }
+            found.status = 'revoked';
+            found.revoked_at_unix = '1765110900';
+            send(res, 200, found);
+            return;
+        }
+        if (req.method === 'GET' && u.pathname === '/protection/trusted-recipients') {
+            send(res, 200, { data: trustedRecipients });
+            return;
+        }
+        if (req.method === 'DELETE' && /^\/protection\/trusted-recipients\/\d+$/.test(u.pathname)) {
+            assert.equal(req.headers['x-csrf-token'], 'fixture-token');
+            const id = u.pathname.split('/')[3];
+            trustedRecipients = trustedRecipients.filter((r) => r.id !== id);
+            send(res, 200, { revoked: true });
             return;
         }
         if (req.method === 'GET' && u.pathname === '/files/offline-owner') {
@@ -1266,6 +1383,15 @@ try {
     assert.deepEqual(await evaluate('Array.from(new FormData(document.querySelector("main form")).keys())'), [
         'password',
     ]);
+    await button('Device keys');
+    await wait(
+        'document.body.innerText.includes("Existing desktop") && document.body.innerText.includes("Alice laptop")',
+    );
+    await input('#device-key-name', 'Chromium Test Key');
+    await button('Register this browser');
+    await wait(
+        'document.body.innerText.includes("Chromium Test Key") && document.body.innerText.includes("In this browser")',
+    );
     quotaFailure = true;
     await button('Storage usage');
     await wait('document.body.innerText.includes("Storage usage is unavailable.")');

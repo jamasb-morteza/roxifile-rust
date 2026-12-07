@@ -1,5 +1,6 @@
+import { DeviceKeysSection } from '@/components/account/DeviceKeysSection';
 import { StorageUsage, AdvancedSettings } from '@/components/account/StorageSettings';
-import { SlidersHorizontal, Database } from 'lucide-react';
+import { SlidersHorizontal, Database, Fingerprint } from 'lucide-react';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { AccountField, AccountStatus, useAccountText } from '@/components/account/AccountFields';
@@ -32,7 +33,15 @@ interface Props {
     telegram_connections: TelegramConnection[];
     owner_id?: string;
 }
-type Section = 'profile' | 'password' | 'confirmation' | 'sessions' | 'connections' | 'storage' | 'advanced';
+type Section =
+    | 'profile'
+    | 'password'
+    | 'confirmation'
+    | 'sessions'
+    | 'device_keys'
+    | 'connections'
+    | 'storage'
+    | 'advanced';
 
 export default function AccountSettings({
     name,
@@ -84,6 +93,15 @@ export default function AccountSettings({
             description: t(
                 'Review recent sessions and sign out other devices.',
                 'نشست‌های اخیر را بررسی و دستگاه‌های دیگر را خارج کنید.',
+            ),
+        },
+        {
+            id: 'device_keys',
+            title: t('Device keys', 'کلیدهای دستگاه'),
+            icon: Fingerprint,
+            description: t(
+                'Manage encryption device keys and trusted recipients.',
+                'مدیریت کلیدهای رمزنگاری دستگاه و گیرندگان مورد اعتماد.',
             ),
         },
         {
@@ -367,6 +385,7 @@ export default function AccountSettings({
                                     </div>
                                 </>
                             )}
+                            {section === 'device_keys' && <DeviceKeysSection ownerId={owner_id} />}
                             {section === 'storage' && <StorageUsage />}
                             {section === 'advanced' && <AdvancedSettings />}
                             {section === 'connections' && (

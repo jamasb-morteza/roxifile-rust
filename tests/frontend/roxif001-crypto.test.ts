@@ -4,6 +4,7 @@ import {
     ROXIF001_CHUNK_SIZE,
     ROXIF001_HEADER_SIZE,
     changeVaultPassword,
+    computeDeviceProofDigest,
     createRecoveryKit,
     createSharingDeviceKey,
     createVault,
@@ -163,4 +164,16 @@ void test('RSA-OAEP device keys wrap per-file AES keys for verified recipient on
 
     // Wrong recipient private key must fail unwrapping.
     await assert.rejects(() => unwrapAndDecryptSharedFile(sealed.ciphertext, bobDevice.privateKey, scope, envelope));
+});
+
+void test('computeDeviceProofDigest matches server proof-of-possession format', async () => {
+    const fp = 'a'.repeat(64);
+    const digest = await computeDeviceProofDigest('42', fp, 'nonce-xyz');
+    assert.match(digest, /^[0-9a-f]{64}$/);
+    const repeat = await computeDeviceProofDigest('42', fp, 'nonce-xyz');
+    assert.equal(digest, repeat);
+    const otherUser = await computeDeviceProofDigest('43', fp, 'nonce-xyz');
+    assert.notEqual(digest, otherUser);
+    await assert.rejects(() => computeDeviceProofDigest('0', fp, 'nonce-xyz'));
+    await assert.rejects(() => computeDeviceProofDigest('42', 'bad', 'nonce-xyz'));
 });

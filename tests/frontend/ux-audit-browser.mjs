@@ -226,6 +226,7 @@ export async function runProductionUXAudit({ cdp, evaluate, wait, base, temp, sl
         ['Password', 'رمز عبور'],
         ['Sensitive operations', 'عملیات حساس'],
         ['Devices & sessions', 'دستگاه‌ها و نشست‌ها'],
+        ['Device keys', 'کلیدهای دستگاه'],
         ['Storage usage', 'مصرف فضای ذخیره‌سازی'],
         ['Telegram connections', 'اتصال‌های تلگرام'],
         ['Advanced settings', 'تنظیمات پیشرفته'],
