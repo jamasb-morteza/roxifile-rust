@@ -40,6 +40,36 @@ class MeshPowerWorker(
         if (NativeMeshBridge.shouldHoldForeground(sync.activeTransfers)) {
             MeshTransferForegroundService.startForActiveTransfers(applicationContext)
         }
+
+        val treeUri = prefs.getString(KEY_SHARED_TREE_URI, null)
+        if (treeUri != null) {
+            for (job in sync.pendingTransfers) {
+                if (job.role != "source") continue
+                val peerAddr = job.peerLanAddrs.firstOrNull() ?: continue
+                val snapshot = DevicePowerReader.snapshot(applicationContext)
+                if (!NativeMeshBridge.canTransfer(snapshot, 1)) break
+
+                val staged = SafStorageBridge.stageSourceFile(applicationContext, treeUri, job.sourcePath, job.id)
+                    ?: continue
+                try {
+                    val parent = staged.parentFile ?: continue
+                    NativeMeshBridge.sendStagedFile(
+                        serverUrl = serverUrl,
+                        authToken = authToken,
+                        transferId = job.id,
+                        peerAddr = peerAddr,
+                        ticketSecret = job.transferTicket,
+                        stagedDir = parent.absolutePath,
+                        stagedFilename = staged.name,
+                        destRootId = job.destRootId,
+                        destRelPath = job.destPath,
+                        expectedSha256 = job.expectedSha256,
+                    )
+                } finally {
+                    staged.delete()
+                }
+            }
+        }
         Result.success()
     }
 

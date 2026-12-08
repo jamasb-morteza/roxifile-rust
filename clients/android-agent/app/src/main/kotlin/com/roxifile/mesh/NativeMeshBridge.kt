@@ -18,6 +18,18 @@ private interface RustMeshLib : Library {
         batteryPercent: Byte,
         charging: Boolean,
     ): Pointer?
+    fun roxifile_mesh_send_staged_file(
+        serverUrl: String,
+        authToken: String,
+        transferId: Long,
+        peerAddr: String,
+        ticketSecret: String,
+        stagedDir: String,
+        stagedFilename: String,
+        destRootId: Long,
+        destRelPath: String,
+        expectedSha256: String?,
+    ): Pointer?
     fun roxifile_mesh_free_string(ptr: Pointer?)
 }
 
@@ -29,10 +41,29 @@ data class NativePairResult(
     val error: String?,
 )
 
+data class NativePendingTransfer(
+    val id: Long,
+    val role: String,
+    val sourcePath: String,
+    val destRootId: Long,
+    val destPath: String,
+    val peerLanAddrs: List<String>,
+    val transferTicket: String,
+    val expectedSha256: String?,
+)
+
 data class NativeSyncResult(
     val ok: Boolean,
     val activeTransfers: Int,
     val dozeSleepSecs: Long,
+    val pendingTransfers: List<NativePendingTransfer>,
+    val error: String?,
+)
+
+data class NativeSendResult(
+    val ok: Boolean,
+    val bytesTransferred: Long,
+    val verifiedSha256: String?,
     val error: String?,
 )
 
@@ -90,10 +121,75 @@ object NativeMeshBridge {
             ),
         )
         val obj = JSONObject(raw)
+        val arr = obj.optJSONArray("pending_transfers")
+        val pending = mutableListOf<NativePendingTransfer>()
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                val id = item.optString("id").toLongOrNull() ?: continue
+                val destRootId = item.optString("dest_root_id").toLongOrNull() ?: continue
+                val addrsJson = item.optJSONArray("peer_lan_addrs")
+                val addrs = mutableListOf<String>()
+                if (addrsJson != null) {
+                    for (j in 0 until addrsJson.length()) {
+                        val addr = addrsJson.optString(j)
+                        if (addr.isNotBlank()) addrs.add(addr)
+                    }
+                }
+                pending.add(
+                    NativePendingTransfer(
+                        id = id,
+                        role = item.optString("role"),
+                        sourcePath = item.optString("source_path"),
+                        destRootId = destRootId,
+                        destPath = item.optString("dest_path"),
+                        peerLanAddrs = addrs,
+                        transferTicket = item.optString("transfer_ticket"),
+                        expectedSha256 = item.optString("expected_sha256").takeIf { it.isNotEmpty() },
+                    ),
+                )
+            }
+        }
         return NativeSyncResult(
             ok = obj.optBoolean("ok", false),
             activeTransfers = obj.optInt("active_transfers", 0),
             dozeSleepSecs = obj.optLong("doze_sleep_secs", 180L),
+            pendingTransfers = pending,
+            error = obj.optString("error").takeIf { it.isNotEmpty() },
+        )
+    }
+
+    fun sendStagedFile(
+        serverUrl: String,
+        authToken: String,
+        transferId: Long,
+        peerAddr: String,
+        ticketSecret: String,
+        stagedDir: String,
+        stagedFilename: String,
+        destRootId: Long,
+        destRelPath: String,
+        expectedSha256: String?,
+    ): NativeSendResult {
+        val raw = takeJson(
+            lib.roxifile_mesh_send_staged_file(
+                serverUrl,
+                authToken,
+                transferId,
+                peerAddr,
+                ticketSecret,
+                stagedDir,
+                stagedFilename,
+                destRootId,
+                destRelPath,
+                expectedSha256,
+            ),
+        )
+        val obj = JSONObject(raw)
+        return NativeSendResult(
+            ok = obj.optBoolean("ok", false),
+            bytesTransferred = obj.optLong("bytes_transferred", 0L),
+            verifiedSha256 = obj.optString("verified_sha256").takeIf { it.isNotEmpty() },
             error = obj.optString("error").takeIf { it.isNotEmpty() },
         )
     }

@@ -1,3 +1,5 @@
+mod webrtc_responder;
+
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
@@ -10,6 +12,7 @@ use roxifile_mesh_core::lan_discovery::detect_lan_ip_hint;
 use roxifile_mesh_core::power::{DevicePowerState, PowerPolicy, PowerProfile};
 use roxifile_mesh_core::protocol::{ActiveTickets, LanSendRequest, send_file_over_lan, start_lan_receiver};
 use serde::{Deserialize, Serialize};
+use webrtc_responder::WebRtcResponder;
 
 #[derive(Parser)]
 #[command(
@@ -135,6 +138,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             };
             let advertised_addr = SocketAddr::new(advertised_ip, receiver.local_addr.port()).to_string();
             let policy = PowerPolicy::for_profile(power.into());
+            let webrtc = WebRtcResponder::new(root_registry.clone());
+            let ctx = AgentContext {
+                client: &client,
+                cfg: &cfg,
+                root_registry: &root_registry,
+                active_tickets: &active_tickets,
+                webrtc: &webrtc,
+                root_paths: &root_paths,
+                advertised_addr: &advertised_addr,
+                policy,
+            };
 
             println!(
                 "RoxiFile Mesh Agent listening on {} (advertised LAN: {})",
@@ -142,16 +156,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             );
 
             loop {
-                run_control_cycle(
-                    &client,
-                    &cfg,
-                    &root_registry,
-                    &active_tickets,
-                    &root_paths,
-                    &advertised_addr,
-                    policy,
-                )
-                .await;
+                run_control_cycle(&ctx).await;
 
                 if once {
                     break;
@@ -170,25 +175,29 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-async fn run_control_cycle(
-    client: &MeshControlClient,
-    cfg: &AgentConfig,
-    root_registry: &RootRegistry,
-    active_tickets: &ActiveTickets,
-    root_paths: &[(i64, PathBuf)],
-    advertised_addr: &str,
+struct AgentContext<'a> {
+    client: &'a MeshControlClient,
+    cfg: &'a AgentConfig,
+    root_registry: &'a RootRegistry,
+    active_tickets: &'a ActiveTickets,
+    webrtc: &'a WebRtcResponder,
+    root_paths: &'a [(i64, PathBuf)],
+    advertised_addr: &'a str,
     policy: PowerPolicy,
-) {
-    let root_reports = build_root_reports(root_paths);
-    if let Err(err) = client
+}
+
+async fn run_control_cycle(ctx: &AgentContext<'_>) {
+    let root_reports = build_root_reports(ctx.root_paths);
+    if let Err(err) = ctx
+        .client
         .heartbeat(
-            &cfg.auth_token,
+            &ctx.cfg.auth_token,
             &HeartbeatRequest {
                 connection_type: "lan".to_owned(),
                 agent_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
                 iroh_node_id: None,
                 relay_url: None,
-                lan_addrs: vec![advertised_addr.to_owned()],
+                lan_addrs: vec![ctx.advertised_addr.to_owned()],
                 roots: root_reports,
             },
         )
@@ -198,7 +207,7 @@ async fn run_control_cycle(
         return;
     }
 
-    let pending = match client.pending_transfers(&cfg.auth_token).await {
+    let pending = match ctx.client.pending_transfers(&ctx.cfg.auth_token).await {
         Ok(list) => list,
         Err(err) => {
             eprintln!("pending transfer poll failed: {err}");
@@ -211,14 +220,24 @@ async fn run_control_cycle(
         .iter()
         .filter(|t| t.role == "dest")
         .filter_map(|t| t.id.parse::<i64>().ok().map(|id| (id, t.transfer_ticket.clone())));
-    active_tickets.replace_all(dest_tickets).await;
+    ctx.active_tickets.replace_all(dest_tickets).await;
+
+    if let Ok(manifest) = ctx.client.manifest(&ctx.cfg.auth_token).await {
+        ctx.webrtc.refresh_grants(&manifest.roots).await;
+    }
+
+    if let Ok(signals) = ctx.client.poll_signals(&ctx.cfg.auth_token).await {
+        for sig in &signals {
+            ctx.webrtc.handle_signal(ctx.client, &ctx.cfg.auth_token, sig).await;
+        }
+    }
 
     for job in pending.into_iter().filter(|t| t.role == "source") {
-        if let Err(err) = policy.check_transfer_allowed(DevicePowerState::default()) {
+        if let Err(err) = ctx.policy.check_transfer_allowed(DevicePowerState::default()) {
             eprintln!("skipping transfer #{} due to power policy: {err}", job.id);
             continue;
         }
-        execute_source_transfer(client, cfg, root_registry, &job).await;
+        execute_source_transfer(ctx.client, ctx.cfg, ctx.root_registry, &job).await;
     }
 }
 
