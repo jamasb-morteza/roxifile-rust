@@ -58,7 +58,19 @@ Build locally (requires Android SDK, NDK, `gradle`, and `cargo-ndk`) or via GitH
 ./clients/android-agent/build-apk.sh
 ```
 
-## 5. CI / Live Hardware Boundaries
+## 5. Multi-Platform GitHub Releases
 
-- **Verified locally on Linux:** domain layout, `cargo fmt`, `cargo clippy --workspace --all-targets -- -D warnings`, Rust unit/integration suites (`roxifile-mesh-core`, `roxifile-mesh-agent`, `roxifile-mesh-android`, web server), frontend `vp check`, `tsc --noEmit`, `tests/frontend/*.test.ts`, and Vite production build.
-- **Executed on CI / dedicated hardware:** `x86_64-pc-windows-msvc` `.exe` binary builds and Android NDK `.apk` compilation + emulator/device verification when local Windows SDK, Android SDK/NDK, `adb`, or `cargo-ndk` are absent.
+Pushing any version tag matching `v*` triggers [`.github/workflows/release-agents.yml`](../.github/workflows/release-agents.yml) to build, checksum, and publish a GitHub Release containing:
+
+- **RoxiFile Web Server (`linux-server`):** `roxifile-server-linux-x86_64.tar.gz` (`roxifile-rust` with `grammers-client` + built Vite `public/build/` assets + `.env.example`)
+- **Linux Agent (`linux-agent`):** `roxifile-mesh-agent-linux-x86_64.tar.gz` (`roxifile-mesh-agent` + `roxifile-mesh-agent.service`)
+- **Windows Agent (`windows-agent`):** `roxifile-mesh-agent-windows-x86_64.zip` (`roxifile-mesh-agent.exe` + `install-service.ps1`)
+- **macOS Agent (`macos-agent`):** `roxifile-mesh-agent-macos-arm64.tar.gz` (`roxifile-mesh-agent` for Apple Silicon)
+- **Android Agent (`android-agent`):** sideloadable split debug APKs and R8-minified `<10 MB` release APKs (`arm64-v8a` & `armeabi-v7a`) with `.sha256` checksums
+
+Tags containing `-alpha`, `-beta`, or `-rc` are automatically marked as GitHub **Pre-release**.
+
+## 6. CI / Live Hardware Boundaries
+
+- **Verified locally on Linux:** domain layout, `cargo fmt`, `cargo clippy --workspace --all-targets -- -D warnings`, Rust unit/integration suites (`roxifile-mesh-core`, `roxifile-mesh-agent`, `roxifile-mesh-android`, web server), frontend `vp check`, `tsc --noEmit`, `tests/frontend/*.test.ts`, Vite production build, Linux release tarball (`2.3M`), and Android NDK `r29` + Gradle `9.9.3` split APKs (`7.4M` `arm64-v8a`, `5.7M` `armeabi-v7a`).
+- **Executed on CI / dedicated hardware:** `x86_64-pc-windows-msvc` `.exe` binary builds, `aarch64-apple-darwin` macOS agent builds, keystore release APK signing, and physical Android device / emulator UI execution.

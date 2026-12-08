@@ -1,4 +1,4 @@
-name: Release Agents (Linux, Windows, Android)
+name: Release Multi-Platform (Server, Agents, Android APK)
 
 on:
     workflow_dispatch:
@@ -19,6 +19,38 @@ env:
     CARGO_BUILD_BUILD_DIR: '{workspace-root}/target'
 
 jobs:
+    linux-server:
+        name: RoxiFile Web Server (Linux x86_64)
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v7
+            - uses: dtolnay/rust-toolchain@stable
+            - uses: Swatinem/rust-cache@v2
+            - uses: actions/setup-node@v7
+              with:
+                  node-version: 24
+                  cache: npm
+            - name: Build frontend assets
+              run: |
+                  npm ci
+                  npm run build
+            - name: Build roxifile-rust server binary
+              run: cargo build --locked --release --features grammers-client
+            - name: Package Linux server tarball
+              run: |
+                  mkdir -p dist/roxifile-server-linux-x86_64/public
+                  cp target/release/roxifile-rust dist/roxifile-server-linux-x86_64/
+                  cp -R public/build dist/roxifile-server-linux-x86_64/public/
+                  cp .env.example dist/roxifile-server-linux-x86_64/
+                  tar -C dist -czf roxifile-server-linux-x86_64.tar.gz roxifile-server-linux-x86_64
+                  sha256sum roxifile-server-linux-x86_64.tar.gz > roxifile-server-linux-x86_64.tar.gz.sha256
+            - uses: actions/upload-artifact@v4
+              with:
+                  name: roxifile-server-linux-x86_64
+                  path: |
+                      roxifile-server-linux-x86_64.tar.gz
+                      roxifile-server-linux-x86_64.tar.gz.sha256
+
     linux-agent:
         name: Linux Agent (x86_64)
         runs-on: ubuntu-latest
@@ -66,8 +98,32 @@ jobs:
                       roxifile-mesh-agent-windows-x86_64.zip
                       roxifile-mesh-agent-windows-x86_64.zip.sha256
 
+    macos-agent:
+        name: macOS Agent (arm64)
+        runs-on: macos-latest
+        steps:
+            - uses: actions/checkout@v7
+            - uses: dtolnay/rust-toolchain@stable
+              with:
+                  targets: aarch64-apple-darwin
+            - uses: Swatinem/rust-cache@v2
+            - name: Build roxifile-mesh-agent (macOS arm64)
+              run: cargo build --locked --release --target aarch64-apple-darwin -p roxifile-mesh-agent
+            - name: Package macOS agent tarball
+              run: |
+                  mkdir -p dist/roxifile-mesh-agent-macos-arm64
+                  cp target/aarch64-apple-darwin/release/roxifile-mesh-agent dist/roxifile-mesh-agent-macos-arm64/
+                  tar -C dist -czf roxifile-mesh-agent-macos-arm64.tar.gz roxifile-mesh-agent-macos-arm64
+                  shasum -a 256 roxifile-mesh-agent-macos-arm64.tar.gz > roxifile-mesh-agent-macos-arm64.tar.gz.sha256
+            - uses: actions/upload-artifact@v4
+              with:
+                  name: roxifile-mesh-agent-macos-arm64
+                  path: |
+                      roxifile-mesh-agent-macos-arm64.tar.gz
+                      roxifile-mesh-agent-macos-arm64.tar.gz.sha256
+
     android-agent:
-        name: Android Agent APK (arm64-v8a & armeabi-v7a)
+        name: Android Agent APKs (arm64-v8a & armeabi-v7a)
         runs-on: ubuntu-latest
         steps:
             - uses: actions/checkout@v7
@@ -80,11 +136,12 @@ jobs:
                   distribution: temurin
                   java-version: '17'
             - uses: android-actions/setup-android@v3
+            - uses: gradle/actions/setup-gradle@v4
             - name: Install Android NDK and cargo-ndk
               run: |
-                  sdkmanager "ndk;27.2.12479018" "platforms;android-35" "build-tools;35.0.0"
+                  sdkmanager "ndk;27.2.12479018" "platforms;android-36" "build-tools;36.0.0"
                   cargo install cargo-ndk --locked
-            - name: Build Rust cdylib & Android APK
+            - name: Build Rust cdylib & Android Debug + Release APKs
               env:
                   ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.2.12479018
               run: |
@@ -95,11 +152,39 @@ jobs:
                     -o clients/android-agent/app/src/main/jniLibs \
                     build --manifest-path Cargo.toml -p roxifile-mesh-android --release
                   cd clients/android-agent
-                  gradle assembleDebug
-                  sha256sum app/build/outputs/apk/debug/*.apk > app-debug.apk.sha256
+                  gradle assembleDebug assembleRelease --no-daemon
+                  mkdir -p ../../android-dist
+                  cp app/build/outputs/apk/debug/*.apk app/build/outputs/apk/release/*.apk ../../android-dist/
+                  (cd ../../android-dist && for f in *.apk; do sha256sum "$f" > "$f.sha256"; done)
             - uses: actions/upload-artifact@v4
               with:
-                  name: roxifile-android-agent-apk
-                  path: |
-                      clients/android-agent/app/build/outputs/apk/debug/*.apk
-                      clients/android-agent/app-debug.apk.sha256
+                  name: roxifile-android-agent-apks
+                  path: android-dist/*
+
+    publish-release:
+        name: Publish GitHub Release
+        needs: [linux-server, linux-agent, windows-agent, macos-agent, android-agent]
+        if: startsWith(github.ref, 'refs/tags/v')
+        runs-on: ubuntu-latest
+        permissions:
+            contents: write
+        steps:
+            - uses: actions/download-artifact@v4
+              with:
+                  path: release-assets
+                  merge-multiple: true
+            - name: Verify checksums
+              run: |
+                  cd release-assets
+                  ls -lh
+                  for f in *.sha256; do sha256sum -c "$f"; done
+            - name: Create GitHub Release
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  TAG="${{ github.ref_name }}"
+                  FLAGS="--generate-notes"
+                  if [[ "$TAG" == *"-alpha"* || "$TAG" == *"-beta"* || "$TAG" == *"-rc"* ]]; then
+                    FLAGS="$FLAGS --prerelease"
+                  fi
+                  gh release create "$TAG" release-assets/* $FLAGS
