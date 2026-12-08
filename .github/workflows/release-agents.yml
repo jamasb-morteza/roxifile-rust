@@ -191,4 +191,4 @@ jobs:
                   if [[ "$TAG" == *"-alpha"* || "$TAG" == *"-beta"* || "$TAG" == *"-rc"* ]]; then
                     FLAGS="$FLAGS --prerelease"
                   fi
-                  gh release create "$TAG" release-assets/* $FLAGS
+                  gh release create "$TAG" release-assets/* --repo "${{ github.repository }}" $FLAGS
