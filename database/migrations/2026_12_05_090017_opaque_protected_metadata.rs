@@ -1,6 +1,6 @@
-use laravel::db::AnyTransaction;
+use laravel::db::Transaction;
 
-pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     // Existing sessions remain ordinary. Never infer a trusted policy from
     // an earlier client declaration.
     tx.query("ALTER TABLE telegram_sessions

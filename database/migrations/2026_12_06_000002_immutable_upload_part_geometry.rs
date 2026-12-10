@@ -1,6 +1,6 @@
-use laravel::db::AnyTransaction;
+use laravel::db::Transaction;
 
-pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     // Concurrency and generation changes may never redefine a part's byte range.
     tx.query("CREATE FUNCTION roxi_upload_geometry_immutable() RETURNS trigger LANGUAGE plpgsql AS $$
         BEGIN

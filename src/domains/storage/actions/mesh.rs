@@ -36,7 +36,7 @@ fn clean_opt(raw: Option<&str>, max_len: usize) -> Option<String> {
         .map(|s| s.chars().take(max_len).collect())
 }
 
-fn map_root(row: &laravel::db::AnyRow) -> laravel::Result<MeshSharedRootSummary> {
+fn map_root(row: &laravel::db::Row) -> laravel::Result<MeshSharedRootSummary> {
     Ok(MeshSharedRootSummary {
         id: row.try_get::<i64>("id")?.to_string(),
         device_id: row.try_get::<i64>("device_id")?.to_string(),
@@ -563,7 +563,7 @@ pub(crate) async fn list_storage_network(user: &User) -> laravel::Result<Storage
     })
 }
 
-fn map_transfer_summary(row: &laravel::db::AnyRow) -> laravel::Result<MeshTransferSummary> {
+fn map_transfer_summary(row: &laravel::db::Row) -> laravel::Result<MeshTransferSummary> {
     Ok(MeshTransferSummary {
         id: row.try_get::<i64>("id")?.to_string(),
         source_device_id: row.try_get::<i64>("source_device_id")?.to_string(),
@@ -911,7 +911,7 @@ pub(crate) async fn update_agent_transfer_progress(
     load_transfer_summary(transfer_id, owner_id).await
 }
 
-fn map_signal_summary(row: &laravel::db::AnyRow) -> laravel::Result<MeshSignalSummary> {
+fn map_signal_summary(row: &laravel::db::Row) -> laravel::Result<MeshSignalSummary> {
     let payload_text: String = row.try_get("payload_text")?;
     let payload = serde_json::from_str(&payload_text).unwrap_or(serde_json::Value::Null);
     Ok(MeshSignalSummary {

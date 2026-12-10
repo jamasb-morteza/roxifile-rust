@@ -16,7 +16,7 @@ fn generate_challenge_nonce() -> laravel::Result<String> {
     Ok(STANDARD.encode(bytes))
 }
 
-fn map_device_row(row: &laravel::db::AnyRow) -> laravel::Result<DeviceSummary> {
+fn map_device_row(row: &laravel::db::Row) -> laravel::Result<DeviceSummary> {
     Ok(DeviceSummary {
         id: row.try_get::<i64>("id")?.to_string(),
         name: row.try_get("name")?,

@@ -152,7 +152,8 @@ async fn account_access_and_cross_site_mutation_are_denied(app: Application) -> 
         .header("sec-fetch-site", "cross-site")
         .header("accept", "application/json")
         .await
-        .assert_status(419);
+        .assert_status(403)
+        .assert_header("x-csrf-error", "token-mismatch");
     app.patch("/account/profile")
         .acting_as(&user)
         .json(json!({"name":"New Name","id":other.id,"is_admin":true}))

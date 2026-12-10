@@ -14,7 +14,7 @@ fn generate_replay_nonce() -> laravel::Result<String> {
     Ok(encode_hex(&bytes))
 }
 
-fn map_grant_row(row: &laravel::db::AnyRow) -> laravel::Result<EncryptedGrantSummary> {
+fn map_grant_row(row: &laravel::db::Row) -> laravel::Result<EncryptedGrantSummary> {
     let envelope_json: String = row.try_get("envelope_json")?;
     let wrapped_key_envelope: WrappedKeyEnvelope = serde_json::from_str(&envelope_json)?;
     Ok(EncryptedGrantSummary {

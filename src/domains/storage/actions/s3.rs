@@ -7,7 +7,7 @@ use crate::domains::storage::services::s3 as svc;
 use crate::models::User;
 use laravel::db;
 
-fn map_s3_row(row: &laravel::db::AnyRow) -> laravel::Result<S3ConnectionSummary> {
+fn map_s3_row(row: &laravel::db::Row) -> laravel::Result<S3ConnectionSummary> {
     let raw_key: String = row.try_get("access_key_id")?;
     Ok(S3ConnectionSummary {
         id: row.try_get::<i64>("id")?.to_string(),

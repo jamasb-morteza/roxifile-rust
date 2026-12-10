@@ -8,7 +8,7 @@ use crate::domains::{catalog, identity};
 use crate::models::User;
 use laravel::db;
 
-fn map_request_row(row: &laravel::db::AnyRow) -> laravel::Result<FileRequestSummary> {
+fn map_request_row(row: &laravel::db::Row) -> laravel::Result<FileRequestSummary> {
     Ok(FileRequestSummary {
         id: row.try_get::<i64>("id")?.to_string(),
         directory_id: row.try_get::<Option<i64>>("directory_id")?.map(|v| v.to_string()),

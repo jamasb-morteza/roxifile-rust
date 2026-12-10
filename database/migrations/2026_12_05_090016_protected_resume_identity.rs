@@ -1,6 +1,6 @@
-use laravel::db::AnyTransaction;
+use laravel::db::Transaction;
 
-pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     tx.query("ALTER TABLE upload_transfers
         ADD COLUMN protected_committed_sha256 BYTEA,
         ADD COLUMN protected_resume_legacy BOOLEAN NOT NULL DEFAULT false").statement().await?;

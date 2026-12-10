@@ -22,7 +22,7 @@ fn generate_signing_secret() -> laravel::Result<String> {
     Ok(format!("whsec_{hex}"))
 }
 
-fn map_subscription(row: &laravel::db::AnyRow) -> laravel::Result<WebhookSubscriptionSummary> {
+fn map_subscription(row: &laravel::db::Row) -> laravel::Result<WebhookSubscriptionSummary> {
     let events: Vec<String> = serde_json::from_str(&row.try_get::<String>("events")?)?;
     Ok(WebhookSubscriptionSummary {
         id: row.try_get::<i64>("id")?.to_string(),
@@ -34,7 +34,7 @@ fn map_subscription(row: &laravel::db::AnyRow) -> laravel::Result<WebhookSubscri
     })
 }
 
-fn map_delivery(row: &laravel::db::AnyRow) -> laravel::Result<WebhookDeliverySummary> {
+fn map_delivery(row: &laravel::db::Row) -> laravel::Result<WebhookDeliverySummary> {
     Ok(WebhookDeliverySummary {
         id: row.try_get::<i64>("id")?.to_string(),
         subscription_id: row.try_get::<i64>("subscription_id")?.to_string(),

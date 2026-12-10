@@ -1,6 +1,6 @@
-use laravel::db::AnyTransaction;
+use laravel::db::Transaction;
 
-pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     // Existing size-only staging is not evidence of ciphertext identity.
     // Preserve it for cancellation/expiry, never silently certify it.
     tx.query("ALTER TABLE upload_transfers

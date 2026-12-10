@@ -1,6 +1,6 @@
-use laravel::db::AnyTransaction;
+use laravel::db::Transaction;
 
-pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     // No historical unacknowledged attempt is presumed safe to replay.
     // Deploy with forwarding workers drained; older binaries cannot enforce this contract.
     tx.query("ALTER TABLE upload_transfer_parts ADD COLUMN retry_evidence TEXT

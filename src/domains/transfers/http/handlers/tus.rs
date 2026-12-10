@@ -212,8 +212,8 @@ pub(super) fn storage_error(error: &laravel::Error) -> Response {
     }
     if laravel::db::is_lost_connection(error)
         || matches!(
-            error.downcast_ref::<laravel::db::sqlx::Error>(),
-            Some(laravel::db::sqlx::Error::PoolTimedOut | laravel::db::sqlx::Error::PoolClosed)
+            error.downcast_ref::<laravel::db::DatabaseError>(),
+            Some(laravel::db::DatabaseError::PoolTimedOut | laravel::db::DatabaseError::PoolClosed)
         )
     {
         return response(

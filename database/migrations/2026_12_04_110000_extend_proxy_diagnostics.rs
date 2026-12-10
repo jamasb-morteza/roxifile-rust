@@ -1,6 +1,6 @@
-use laravel::db::AnyTransaction;
+use laravel::db::Transaction;
 
-pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     tx.query("ALTER TABLE telegram_proxy_probes DROP CONSTRAINT telegram_proxy_probes_layer_check,
         ADD CONSTRAINT telegram_proxy_probes_layer_check CHECK(layer IN ('dns','tcp','socks5','dc2','mtproto','telegram_api','telegram_web','google','cloudflare','cloudflare_ip','destination_dns','doh','gateway','tcp_retransmissions')),
         ADD COLUMN http_status SMALLINT CHECK(http_status BETWEEN 100 AND 599),

@@ -1,6 +1,6 @@
-use laravel::db::AnyTransaction;
+use laravel::db::Transaction;
 
-pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     tx.query("CREATE TABLE storage_cutover_receipts (
         user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
         request_id UUID NOT NULL,

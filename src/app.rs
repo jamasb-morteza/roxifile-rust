@@ -9,6 +9,8 @@ use crate::http::middleware::{HandleInertiaRequests, example_middleware, request
 use crate::models::User;
 use crate::routes;
 
+laravel::db::migrations!(fn migrations = "database/migrations");
+
 pub fn configure() -> ApplicationBuilder {
     Application::configure()
         .with_config(|config, env| {
@@ -29,7 +31,7 @@ pub fn configure() -> ApplicationBuilder {
                 .when(|host| host.is_worker())
                 .run_on_shutdown();
         })
-        .with_migrations(laravel::db::migrations!("database/migrations"))
+        .with_migrations(migrations())
         .with_schema(laravel::db::schema!("database/schema"))
         .with_auth(|auth, _| {
             auth.session::<model::Users<User>>();

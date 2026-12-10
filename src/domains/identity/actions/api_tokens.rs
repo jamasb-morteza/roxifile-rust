@@ -27,7 +27,7 @@ fn generate_plain_token() -> laravel::Result<String> {
     Ok(format!("rxk_{hex}"))
 }
 
-fn map_token(row: &laravel::db::AnyRow) -> laravel::Result<ApiTokenSummary> {
+fn map_token(row: &laravel::db::Row) -> laravel::Result<ApiTokenSummary> {
     let scopes_json: String = row.try_get("scopes")?;
     let scopes: Vec<String> = serde_json::from_str(&scopes_json)?;
     Ok(ApiTokenSummary {

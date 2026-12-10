@@ -1,5 +1,5 @@
-use laravel::db::AnyTransaction;
-pub async fn migrate(tx:&mut AnyTransaction<'_>)->laravel::Result<()>{
+use laravel::db::Transaction;
+pub async fn migrate(tx:&mut Transaction<'_>)->laravel::Result<()>{
     tx.query("CREATE TABLE source_repairs (
         object_id BIGINT NOT NULL,user_id BIGINT NOT NULL,target TEXT NOT NULL CHECK(target IN ('data','cache')),
         state TEXT NOT NULL DEFAULT 'pending' CHECK(state IN ('pending','completed')),

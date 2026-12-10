@@ -7,7 +7,7 @@ pub mod spool;
 pub use finalization::*;
 
 use super::{ByteCount, FileSize, Generation, PartClaim, PartIndex, PartPlan, Sha256Digest};
-use laravel::db::{self, AnyRow};
+use laravel::db::{self, Row};
 use std::num::{NonZeroU32, NonZeroU64};
 use thiserror::Error;
 
@@ -35,7 +35,7 @@ pub struct DatabaseCheckpoint;
 
 pub(crate) fn database_failure(error: &laravel::Error) -> bool {
     error.downcast_ref::<DatabaseCheckpoint>().is_some()
-        || error.downcast_ref::<db::sqlx::Error>().is_some()
+        || error.downcast_ref::<db::DatabaseError>().is_some()
         || error.downcast_ref::<db::QueryError>().is_some()
         || error.downcast_ref::<db::AfterCommitError>().is_some()
 }
@@ -49,8 +49,8 @@ pub(crate) async fn confirm_checkpoint<T, F: std::future::Future<Output = larave
         Err(error)
             if db::is_lost_connection(&error)
                 || matches!(
-                    error.downcast_ref::<db::sqlx::Error>(),
-                    Some(db::sqlx::Error::PoolTimedOut)
+                    error.downcast_ref::<db::DatabaseError>(),
+                    Some(db::DatabaseError::PoolTimedOut)
                 )
                 || error.downcast_ref::<db::AfterCommitError>().is_some() =>
         {
@@ -151,7 +151,7 @@ fn positive_generation(value: i64) -> laravel::Result<Generation> {
     )?)
 }
 
-fn progress(row: &AnyRow) -> laravel::Result<DurableProgress> {
+fn progress(row: &Row) -> laravel::Result<DurableProgress> {
     Ok(DurableProgress {
         total: ByteCount::from_db(row.try_get("total_bytes")?)?,
         ingress: ByteCount::from_db(row.try_get("ingress_bytes")?)?,
@@ -328,7 +328,7 @@ pub async fn expire_incomplete_tus() -> laravel::Result<u64> {
     .await
 }
 
-async fn locked_ingress(lease: &IngressLease) -> laravel::Result<AnyRow> {
+async fn locked_ingress(lease: &IngressLease) -> laravel::Result<Row> {
     let id = lease.id.0;
     let user = lease.user_id;
     let fence = lease.fence;
@@ -371,11 +371,11 @@ async fn persist_ingress(
     Ok(())
 }
 
-async fn locked(lease: &UploadLease) -> laravel::Result<AnyRow> {
+async fn locked(lease: &UploadLease) -> laravel::Result<Row> {
     lock_progress(lease, false).await
 }
 
-async fn lock_progress(lease: &UploadLease, admitted_ack: bool) -> laravel::Result<AnyRow> {
+async fn lock_progress(lease: &UploadLease, admitted_ack: bool) -> laravel::Result<Row> {
     let id = lease.id.0;
     let user = lease.user_id;
     let fence = lease.fence;
@@ -428,7 +428,7 @@ pub async fn commit_ingress(
     .await
 }
 
-fn geometry(row: &AnyRow, p: DurableProgress) -> laravel::Result<(PartPlan, u32, u32)> {
+fn geometry(row: &Row, p: DurableProgress) -> laravel::Result<(PartPlan, u32, u32)> {
     let part_size = u32::try_from(row.try_get::<i64>("part_size")?)
         .ok()
         .and_then(NonZeroU32::new)

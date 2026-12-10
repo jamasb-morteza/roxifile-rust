@@ -53,7 +53,13 @@ export async function json<T>(path: string, init?: RequestInit): Promise<T> {
         credentials: 'same-origin',
         headers,
     });
-    if (!response.ok) throw new RequestError(response.status);
+    if (!response.ok) {
+        const effectiveStatus =
+            response.status === 403 && response.headers.get('x-csrf-error') === 'token-mismatch'
+                ? 419
+                : response.status;
+        throw new RequestError(effectiveStatus);
+    }
     if (response.status === 204) return undefined as T;
     return (await response.json()) as T;
 }

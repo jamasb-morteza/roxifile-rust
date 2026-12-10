@@ -1,6 +1,6 @@
-use laravel::db::AnyTransaction;
+use laravel::db::Transaction;
 
-pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     tx.query("ALTER TABLE telegram_sessions ADD COLUMN flood_until TIMESTAMPTZ(6)").statement().await?;
     // Existing cache retry records have no reason column. Conservatively
     // preserve their wait as the existing scheduler already does.

@@ -10899,9 +10899,9 @@ fn database_fault_on_query(
         {
             // A simulated socket reset invalidates Laravel's enclosing test transaction.
             if fragment.contains("acknowledged_at") || fragment.contains("SET lease_expires_at=") {
-                return Err(db::sqlx::Error::PoolTimedOut.into());
+                return Err(db::DatabaseError::PoolTimedOut.into());
             }
-            return Err(db::sqlx::Error::Io(std::io::Error::from(std::io::ErrorKind::ConnectionReset)).into());
+            return Err(db::DatabaseError::Io(std::io::Error::from(std::io::ErrorKind::ConnectionReset)).into());
         }
         Ok(())
     });

@@ -100,7 +100,11 @@ async function requireStatus(response: Response, expected: number): Promise<Resp
     if (response.status !== expected) {
         const raw = response.headers.get('Retry-After');
         const seconds = raw && /^[0-9]+$/.test(raw) ? Number(raw) : 0;
-        throw new TusError(response.status, Number.isFinite(seconds) ? Math.min(seconds * 1000, 3_600_000) : 0);
+        const effectiveStatus =
+            response.status === 403 && response.headers.get('x-csrf-error') === 'token-mismatch'
+                ? 419
+                : response.status;
+        throw new TusError(effectiveStatus, Number.isFinite(seconds) ? Math.min(seconds * 1000, 3_600_000) : 0);
     }
     if (response.headers.get('Tus-Resumable') !== VERSION) throw new Error('Invalid TUS version response');
     return response;

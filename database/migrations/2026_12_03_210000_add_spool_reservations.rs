@@ -1,6 +1,6 @@
-use laravel::db::AnyTransaction;
+use laravel::db::Transaction;
 
-pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     tx.query("ALTER TABLE upload_transfers ADD COLUMN spool_key UUID UNIQUE,
         ADD CONSTRAINT upload_managed_spool_check CHECK (spool_key IS NULL OR total_bytes >= 0)").statement().await?;
     tx.query("CREATE TABLE upload_spool_budget (

@@ -1722,7 +1722,7 @@ mod disk_tests {
             if attempts.fetch_add(1, Ordering::SeqCst) == 0 {
                 // Model a lost confirmation *after* the real PG write.
                 // This is not a real TCP COMMIT-response interruption.
-                return Err(db::sqlx::Error::Io(std::io::Error::from(std::io::ErrorKind::ConnectionReset)).into());
+                return Err(db::DatabaseError::Io(std::io::Error::from(std::io::ErrorKind::ConnectionReset)).into());
             }
             Ok(progress)
         })

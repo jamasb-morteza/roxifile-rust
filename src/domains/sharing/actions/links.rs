@@ -8,7 +8,7 @@ use crate::domains::{catalog, identity, storage};
 use crate::models::User;
 use laravel::db;
 
-fn map_link_row(row: &laravel::db::AnyRow) -> laravel::Result<ShareLinkSummary> {
+fn map_link_row(row: &laravel::db::Row) -> laravel::Result<ShareLinkSummary> {
     Ok(ShareLinkSummary {
         id: row.try_get::<i64>("id")?.to_string(),
         target_kind: row.try_get("target_kind")?,

@@ -5,10 +5,7 @@ use crate::{
     models::User,
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use laravel::db::{
-    self,
-    sqlx::{Postgres, Row},
-};
+use laravel::db;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -51,7 +48,7 @@ pub async fn search(user: &User, d: Definition, cursor: Option<&str>) -> laravel
     let ck = c.as_ref().map(|c| c.kind.as_str()).unwrap_or("");
     let ci = c.as_ref().map(|c| c.id).unwrap_or(0);
     // One MVCC statement; custom plans allow selective search modes to use their expression indexes.
-    let rows = db::default_connection_for::<Postgres>()?
+    let rows = db::default_connection()?
         .transaction(async |tx| {
             tx.query("SET LOCAL statement_timeout = '3s'").statement().await?;
             tx.query("SET LOCAL pg_trgm.similarity_threshold = '0.3'")
@@ -93,11 +90,11 @@ pub async fn search(user: &User, d: Definition, cursor: Option<&str>) -> laravel
             kind,
             name: r.try_get("name")?,
             original_name: r.try_get("original_name")?,
-            directory_id: r.try_get::<Option<i64>, _>("directory_id")?.map(|v| v.to_string()),
-            size_bytes: r.try_get::<Option<i64>, _>("size_bytes")?.map(|v| v.to_string()),
+            directory_id: r.try_get::<Option<i64>>("directory_id")?.map(|v| v.to_string()),
+            size_bytes: r.try_get::<Option<i64>>("size_bytes")?.map(|v| v.to_string()),
             mime_type: r.try_get("mime_type")?,
-            created_at_unix: r.try_get::<i64, _>("created")?.to_string(),
-            updated_at_unix: r.try_get::<i64, _>("updated")?.to_string(),
+            created_at_unix: r.try_get::<i64>("created")?.to_string(),
+            updated_at_unix: r.try_get::<i64>("updated")?.to_string(),
             trashed: r.try_get("trashed")?,
         });
     }

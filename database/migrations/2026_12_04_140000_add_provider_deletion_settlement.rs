@@ -1,6 +1,6 @@
-use laravel::db::AnyTransaction;
+use laravel::db::Transaction;
 
-pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     tx.query("ALTER TABLE storage_object_deletion_requests
         ADD COLUMN state TEXT NOT NULL DEFAULT 'pending' CHECK(state IN ('pending','needs_review','verified','reclaimed')),
         ADD COLUMN lease_token UUID,

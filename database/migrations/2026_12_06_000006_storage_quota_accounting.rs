@@ -1,6 +1,6 @@
-use laravel::db::AnyTransaction;
+use laravel::db::Transaction;
 
-pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     // Per-owner durable policy/serialization row. No mutable usage counter:
     // the same transfer identity moves from reservation to verified object.
     tx.query("CREATE TABLE storage_quota_limits (

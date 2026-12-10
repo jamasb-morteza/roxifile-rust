@@ -1,5 +1,4 @@
 use app::models::User;
-use laravel::db::sqlx::{Postgres, Row};
 use laravel::{db, testing::prelude::*};
 use serde_json::{Value, json};
 
@@ -144,10 +143,10 @@ fn private_search_discovery() {
             for row in rows {println!("{}",row.try_get::<String>("QUERY PLAN")?);}
             for (kind,q) in [("directory","synthetic document 9876"),("file","synthetic file 4321")] {
                 let spec=json!({"version":1,"q":q,"kind":kind,"trash":false,"subtree":false,"sort":"name","direction":"asc"}).to_string();
-                let rows=db::default_connection_for::<Postgres>()?.query(concat!("EXPLAIN (ANALYZE, BUFFERS) ",include_str!("../src/domains/discovery/queries/search.sql")))
+                let rows=db::default_connection()?.query(concat!("EXPLAIN (ANALYZE, BUFFERS) ",include_str!("../src/domains/discovery/queries/search.sql")))
                     .bind(spec).bind(owner).bind(false).bind("").bind(0_i64).bind("").bind(0_i64).select().await?;
                 println!("END-TO-END {kind} PLAN:");
-                for row in rows {println!("{}",row.try_get::<String,_>("QUERY PLAN")?);}
+                for row in rows {println!("{}",row.try_get::<String>("QUERY PLAN")?);}
             }
             Ok(())
         }).await.unwrap();

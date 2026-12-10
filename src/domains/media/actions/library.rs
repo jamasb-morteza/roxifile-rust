@@ -10,7 +10,7 @@ use crate::domains::{catalog, identity};
 use crate::models::User;
 use laravel::db;
 
-fn map_chat(row: &laravel::db::AnyRow) -> laravel::Result<MediaChatSummary> {
+fn map_chat(row: &laravel::db::Row) -> laravel::Result<MediaChatSummary> {
     Ok(MediaChatSummary {
         id: row.try_get::<i64>("id")?.to_string(),
         peer_kind: row.try_get("peer_kind")?,
@@ -23,7 +23,7 @@ fn map_chat(row: &laravel::db::AnyRow) -> laravel::Result<MediaChatSummary> {
     })
 }
 
-pub(crate) fn map_track(row: &laravel::db::AnyRow) -> laravel::Result<TrackSummary> {
+pub(crate) fn map_track(row: &laravel::db::Row) -> laravel::Result<TrackSummary> {
     let tags_json: String = row.try_get("tags")?;
     let tags: Vec<String> = serde_json::from_str(&tags_json)?;
     Ok(TrackSummary {

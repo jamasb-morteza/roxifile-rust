@@ -709,7 +709,7 @@ async fn database_failure_tus_lookup_returns_503_and_preserves_committed_offset(
     let active = fault.clone();
     db::default_connection()?.before_executing(move |query| {
         if query.sql.contains("SELECT id,total_bytes,ingress_bytes,tus_metadata") && active.load(Ordering::Acquire) {
-            return Err(db::sqlx::Error::PoolTimedOut.into());
+            return Err(db::DatabaseError::PoolTimedOut.into());
         }
         Ok(())
     });

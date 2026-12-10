@@ -1,6 +1,6 @@
-use laravel::db::AnyTransaction;
+use laravel::db::Transaction;
 
-pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     // Existing owned rows deliberately remain unknown, not falsely marked alive.
     tx.query("ALTER TABLE telegram_sessions ADD COLUMN last_heartbeat_at TIMESTAMPTZ(6),
         ADD COLUMN owner_guard_identity TEXT CHECK(owner_guard_identity ~ '^[0-9a-f]{64}$'),

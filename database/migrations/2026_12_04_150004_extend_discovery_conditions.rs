@@ -1,6 +1,6 @@
-use laravel::db::AnyTransaction;
+use laravel::db::Transaction;
 
-pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     for sql in [
         "CREATE INDEX files_discovery_metadata_text_trgm ON files USING gin (roxi_search_normalize(custom_metadata::text) public.gin_trgm_ops)",
         "CREATE INDEX objects_discovery_text_gin ON storage_objects USING gin (to_tsvector('simple',roxi_search_normalize(original_name)))",

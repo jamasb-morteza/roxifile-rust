@@ -1,6 +1,6 @@
-use laravel::db::AnyTransaction;
+use laravel::db::Transaction;
 
-pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     for sql in [
         "ALTER TABLE discovery_tag_assignments DROP CONSTRAINT IF EXISTS discovery_tag_assignments_target_kind_check",
         "ALTER TABLE discovery_tag_assignments ADD CONSTRAINT discovery_tag_assignments_target_kind_check CHECK (target_kind IN ('file', 'directory', 'track', 'playlist'))",

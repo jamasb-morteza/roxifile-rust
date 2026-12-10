@@ -1,6 +1,6 @@
-use laravel::db::AnyTransaction;
+use laravel::db::Transaction;
 
-pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     // Until Phase 14 introduces a separate protected catalog contract,
     // a registered ciphertext transfer must never become an ordinary object.
     // A real FK, rather than a cross-table CHECK or SELECT-only trigger,

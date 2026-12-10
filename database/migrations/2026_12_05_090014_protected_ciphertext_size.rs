@@ -1,6 +1,6 @@
-use laravel::db::AnyTransaction;
+use laravel::db::Transaction;
 
-pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     // No old protected resource can have complete ingress under 090013.
     // Permit size-checked local completion, never provider dispatch.
     tx.query("ALTER TABLE upload_transfers

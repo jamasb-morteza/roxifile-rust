@@ -1,6 +1,6 @@
-use laravel::db::AnyTransaction;
+use laravel::db::Transaction;
 
-pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     tx.query("ALTER TABLE upload_transfers ADD COLUMN telegram_message_id INTEGER,
         ADD CONSTRAINT upload_telegram_receipt_check CHECK (
             telegram_message_id IS NULL OR (telegram_message_id > 0

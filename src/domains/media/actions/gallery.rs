@@ -7,7 +7,7 @@ use crate::domains::media::dto::library::normalize_pagination;
 use crate::models::User;
 use laravel::db;
 
-fn map_item(row: &laravel::db::AnyRow) -> laravel::Result<GalleryItemSummary> {
+fn map_item(row: &laravel::db::Row) -> laravel::Result<GalleryItemSummary> {
     let id = row.try_get::<i64>("id")?.to_string();
     Ok(GalleryItemSummary {
         preview_url: format!("/files/{id}/preview"),

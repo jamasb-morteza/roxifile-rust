@@ -1,7 +1,7 @@
 use laravel::config::database::Database;
 use laravel::config::{self, Env};
-use laravel::db::sqlx::postgres::PgConnectOptions;
 use thiserror::Error;
+use url::Url;
 
 #[derive(Debug, PartialEq, Eq, Error)]
 enum DatabaseIsolationError {
@@ -46,18 +46,20 @@ fn validate_database(
     if !url.starts_with("postgres://") && !url.starts_with("postgresql://") {
         return Err(DatabaseIsolationError::InvalidUrl);
     }
-    let options = url
-        .parse::<PgConnectOptions>()
-        .map_err(|_| DatabaseIsolationError::InvalidUrl)?;
+    let parsed = Url::parse(url).map_err(|_| DatabaseIsolationError::InvalidUrl)?;
+    if parsed.host_str().is_none_or(str::is_empty) {
+        return Err(DatabaseIsolationError::InvalidUrl);
+    }
     let (expected_database, expected_role) = if environment == "testing" {
         ("roxi_storage_test", "roxifile_rust_test")
     } else {
         ("roxi_storage", "roxifile_rust")
     };
-    if options.get_database() != Some(expected_database) {
+    let database_name = parsed.path().trim_start_matches('/');
+    if database_name != expected_database {
         return Err(DatabaseIsolationError::WrongDatabase);
     }
-    if options.get_username() != expected_role {
+    if parsed.username() != expected_role {
         return Err(DatabaseIsolationError::WrongRole);
     }
     Ok(())

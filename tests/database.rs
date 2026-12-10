@@ -4,7 +4,7 @@ use laravel::testing::prelude::*;
 
 #[laravel::test]
 async fn postgres_test_database_is_isolated_and_migrated(app: Application) -> laravel::Result<()> {
-    let connection = db::connection_for::<db::sqlx::postgres::Postgres>("postgres")?;
+    let connection = db::connection("postgres")?;
     assert_eq!(connection.configuration().max_connections, 1);
     assert_eq!(connection.configuration().time_precision, 6);
 

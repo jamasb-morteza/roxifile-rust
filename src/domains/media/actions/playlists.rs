@@ -19,7 +19,7 @@ async fn has_active_device(user_id: i64) -> laravel::Result<bool> {
     Ok(active == Some(true))
 }
 
-fn map_folder(row: &laravel::db::AnyRow) -> laravel::Result<PlaylistFolderSummary> {
+fn map_folder(row: &laravel::db::Row) -> laravel::Result<PlaylistFolderSummary> {
     Ok(PlaylistFolderSummary {
         id: row.try_get::<i64>("id")?.to_string(),
         parent_id: row.try_get::<Option<i64>>("parent_id")?.map(|v| v.to_string()),
@@ -27,7 +27,7 @@ fn map_folder(row: &laravel::db::AnyRow) -> laravel::Result<PlaylistFolderSummar
     })
 }
 
-fn map_playlist_summary(row: &laravel::db::AnyRow) -> laravel::Result<PlaylistSummary> {
+fn map_playlist_summary(row: &laravel::db::Row) -> laravel::Result<PlaylistSummary> {
     let tags_json: String = row.try_get("tags")?;
     let tags: Vec<String> = serde_json::from_str(&tags_json)?;
     Ok(PlaylistSummary {

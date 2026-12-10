@@ -1,6 +1,6 @@
-use laravel::db::AnyTransaction;
+use laravel::db::Transaction;
 
-pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     for sql in [
         "ALTER TABLE files ADD COLUMN favorite boolean NOT NULL DEFAULT false",
         "CREATE INDEX files_owner_favorites_idx ON files(user_id,id DESC) WHERE favorite AND deleted_at IS NULL",

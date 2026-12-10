@@ -1,6 +1,6 @@
-use laravel::db::AnyTransaction;
+use laravel::db::Transaction;
 
-pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     tx.query("CREATE TABLE upload_provider_generations (
         transfer_id BIGINT NOT NULL REFERENCES upload_transfers(id) ON DELETE RESTRICT,
         generation BIGINT NOT NULL CHECK (generation > 0),

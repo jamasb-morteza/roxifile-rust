@@ -895,7 +895,7 @@ mod tests {
         let guard = fault.clone();
         db::default_connection()?.before_executing(move |q| {
             if guard.load(Ordering::Acquire) && q.sql.contains("SET flood_until=GREATEST") {
-                return Err(db::sqlx::Error::Io(std::io::Error::from(std::io::ErrorKind::ConnectionReset)).into());
+                return Err(db::DatabaseError::Io(std::io::Error::from(std::io::ErrorKind::ConnectionReset)).into());
             }
             Ok(())
         });

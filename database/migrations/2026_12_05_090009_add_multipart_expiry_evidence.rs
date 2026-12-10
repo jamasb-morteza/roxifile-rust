@@ -1,6 +1,6 @@
-use laravel::db::AnyTransaction;
+use laravel::db::Transaction;
 
-pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     tx.query("ALTER TABLE upload_provider_generations ADD COLUMN missing_part_index BIGINT,
         ADD COLUMN missing_part_observed_at TIMESTAMPTZ(6),
         ADD CONSTRAINT upload_generation_missing_part_check CHECK(

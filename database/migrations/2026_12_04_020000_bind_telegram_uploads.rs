@@ -1,6 +1,6 @@
-use laravel::db::AnyTransaction;
+use laravel::db::Transaction;
 
-pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     tx.query("ALTER TABLE telegram_sessions
         ADD COLUMN verified_home_dc INTEGER CHECK (verified_home_dc BETWEEN 1 AND 5),
         ADD CONSTRAINT telegram_sessions_identity_unique UNIQUE (id,user_id,telegram_account_id),

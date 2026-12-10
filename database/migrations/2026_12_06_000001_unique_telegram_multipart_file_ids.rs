@@ -1,6 +1,6 @@
-use laravel::db::AnyTransaction;
+use laravel::db::Transaction;
 
-pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     // All Telegram generation receipts reserve their numeric client identifier.
     // Keep retired generations reserved too; generic opaque handles are unaffected.
     // Fail rather than rewrite existing conflicting remote identifiers.
