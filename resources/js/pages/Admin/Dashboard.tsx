@@ -217,7 +217,8 @@ function TelegramMessagingCard({ settings }: { settings: TelegramSystemMessaging
             </div>
 
             <div className="grid gap-4 lg:grid-cols-2">
-                <form onSubmit={handleSave} className="space-y-3">
+                <form onSubmit={handleSave} className="space-y-3 rounded-md border border-border/60 bg-muted/20 p-3">
+                    <h3 className="text-xs font-semibold">{t('Transport settings', 'تنظیمات روش ارسال')}</h3>
                     <div className="space-y-1.5">
                         <label htmlFor="tg-msg-transport" className="text-xs font-medium">
                             {t('Delivery transport', 'روش ارسال پیام‌ها و OTP')}

@@ -1,3 +1,6 @@
+use std::net::IpAddr;
+use std::sync::Arc;
+
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -120,14 +123,20 @@ pub struct MeshControlClient {
 
 impl MeshControlClient {
     pub fn new(base_url: impl AsRef<str>) -> MeshResult<Self> {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let mut root_store = rustls::RootCertStore::empty();
+        root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        let tls_config = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .map_err(|e| MeshError::Protocol(format!("tls setup failed: {e}")))?
+            .with_root_certificates(root_store)
+            .with_no_client_auth();
+
         let base_url = base_url.as_ref().trim_end_matches('/').to_owned();
-        let is_loopback = Url::parse(&base_url)
-            .ok()
-            .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
-            .is_some_and(|host| host == "127.0.0.1" || host == "localhost" || host == "[::1]");
-        let mut builder = Client::builder().timeout(std::time::Duration::from_secs(15));
-        if is_loopback {
+        let mut builder = Client::builder()
+            .timeout(std::time::Duration::from_secs(15))
+            .tls_backend_preconfigured(tls_config);
+        if is_direct_lan_or_loopback(&base_url) {
             builder = builder.no_proxy();
         }
         Ok(Self {
@@ -265,4 +274,39 @@ async fn decode_json<T: serde::de::DeserializeOwned>(resp: reqwest::Response) ->
         });
     }
     Ok(serde_json::from_slice(&bytes)?)
+}
+
+fn is_direct_lan_or_loopback(base_url: &str) -> bool {
+    let Ok(parsed) = Url::parse(base_url) else {
+        return false;
+    };
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let normalized = host.trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
+    if normalized == "localhost" || normalized.ends_with(".local") {
+        return true;
+    }
+    match normalized.parse::<IpAddr>() {
+        Ok(IpAddr::V4(v4)) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
+        Ok(IpAddr::V6(v6)) => v6.is_loopback() || v6.is_unique_local() || v6.is_unicast_link_local(),
+        Err(_) => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_direct_lan_or_loopback;
+
+    #[test]
+    fn bypasses_proxy_for_loopback_and_private_lan_hosts() {
+        assert!(is_direct_lan_or_loopback("http://127.0.0.1:8000"));
+        assert!(is_direct_lan_or_loopback("http://localhost:8000"));
+        assert!(is_direct_lan_or_loopback("http://192.168.50.119:8000"));
+        assert!(is_direct_lan_or_loopback("http://10.0.0.5:8000"));
+        assert!(is_direct_lan_or_loopback("http://172.16.4.10:8000"));
+        assert!(is_direct_lan_or_loopback("http://server.local:8000"));
+        assert!(!is_direct_lan_or_loopback("https://files.example.com"));
+        assert!(!is_direct_lan_or_loopback("https://8.8.8.8:8443"));
+    }
 }

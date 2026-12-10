@@ -29,7 +29,21 @@ pub enum MeshError {
     #[error("json error: {0}")]
     Json(#[from] serde_json::Error),
     #[error("http error: {0}")]
-    Http(#[from] reqwest::Error),
+    Http(String),
+}
+
+impl From<reqwest::Error> for MeshError {
+    fn from(err: reqwest::Error) -> Self {
+        use std::error::Error;
+        let mut msg = err.to_string();
+        let mut cur = err.source();
+        while let Some(cause) = cur {
+            msg.push_str(" -> ");
+            msg.push_str(&cause.to_string());
+            cur = cause.source();
+        }
+        Self::Http(msg)
+    }
 }
 
 pub type MeshResult<T> = Result<T, MeshError>;

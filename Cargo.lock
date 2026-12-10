@@ -4698,6 +4698,7 @@ dependencies = [
  "tokio",
  "tracing",
  "url",
+ "webpki-roots",
 ]
 
 [[package]]
