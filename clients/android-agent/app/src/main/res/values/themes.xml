@@ -1,3 +1,12 @@
 <resources>
-    <style name="Theme.RoxiFileMesh" parent="Theme.Material3.DayNight.NoActionBar" />
+    <style name="Theme.RoxiFileMesh" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/roxi_primary</item>
+        <item name="colorOnPrimary">@color/roxi_on_primary</item>
+        <item name="colorSurface">@color/roxi_surface</item>
+        <item name="colorSurfaceVariant">@color/roxi_surface_variant</item>
+        <item name="colorOutline">@color/roxi_outline</item>
+        <item name="android:colorBackground">@color/roxi_bg</item>
+        <item name="android:textColorPrimary">@color/roxi_text</item>
+        <item name="android:textColorSecondary">@color/roxi_text_muted</item>
+    </style>
 </resources>
