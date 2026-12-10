@@ -8,5 +8,7 @@
         <item name="android:colorBackground">@color/roxi_bg</item>
         <item name="android:textColorPrimary">@color/roxi_text</item>
         <item name="android:textColorSecondary">@color/roxi_text_muted</item>
+        <item name="android:statusBarColor">@color/roxi_bg</item>
+        <item name="android:windowLightStatusBar">true</item>
     </style>
 </resources>
