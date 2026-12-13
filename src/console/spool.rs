@@ -172,3 +172,20 @@ async fn settle_repair(
     console.line(format!("Repair settlement: {result:?}"));
     Ok(())
 }
+
+/// Process pending cross-provider transfer jobs (Telegram account migration / Mesh staging).
+#[command("storage:process-cross-transfers")]
+async fn process_cross_transfers(
+    #[arg(long, default_value_t = 10)] limit: i64,
+    config: Section<SpoolStorage>,
+    console: &mut Console,
+) -> laravel::Result<()> {
+    let report =
+        crate::domains::storage::actions::cross_provider::process_pending_cross_transfers(&config, limit.clamp(1, 50))
+            .await?;
+    console.line(format!(
+        "Cross-provider batch: processed={}, completed={}, failed={}",
+        report.processed, report.completed, report.failed
+    ));
+    Ok(())
+}

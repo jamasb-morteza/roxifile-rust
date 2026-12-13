@@ -33,11 +33,28 @@ use tokio::{
 };
 use tus_app::isolated_tus_app;
 
+type MultipartEntry = (String, Vec<(u32, Vec<u8>)>);
+
 #[derive(Default)]
 struct MockS3State {
     objects: HashMap<String, Vec<u8>>,
+    multipart_uploads: HashMap<String, MultipartEntry>,
+    next_upload_seq: usize,
     corrupt_next_get: bool,
     put_count: usize,
+    multipart_parts_uploaded: usize,
+    range_get_count: usize,
+}
+
+fn query_param<'a>(query: &'a str, key: &str) -> Option<&'a str> {
+    for pair in query.split('&') {
+        if let Some((k, v)) = pair.split_once('=')
+            && k == key
+        {
+            return Some(v);
+        }
+    }
+    None
 }
 
 async fn spawn_mock_s3() -> (std::net::SocketAddr, Arc<Mutex<MockS3State>>) {
@@ -51,7 +68,7 @@ async fn spawn_mock_s3() -> (std::net::SocketAddr, Arc<Mutex<MockS3State>>) {
             let st = state_clone.clone();
             tokio::spawn(async move {
                 let mut raw = Vec::new();
-                let mut buf = [0u8; 4096];
+                let mut buf = [0u8; 65536];
                 let header_end;
                 loop {
                     let n = stream.read(&mut buf).await.unwrap_or(0);
@@ -70,10 +87,11 @@ async fn spawn_mock_s3() -> (std::net::SocketAddr, Arc<Mutex<MockS3State>>) {
                 let mut parts = req_line.split_whitespace();
                 let method = parts.next().unwrap_or("");
                 let target = parts.next().unwrap_or("/");
-                let path = target.split('?').next().unwrap_or("/");
+                let (path, query) = target.split_once('?').unwrap_or((target, ""));
                 let mut content_len = 0usize;
                 let mut has_sigv4 = false;
                 let mut has_amz_date = false;
+                let mut range_hdr: Option<(usize, usize)> = None;
                 for line in lines {
                     let lower = line.to_ascii_lowercase();
                     if let Some(val) = lower.strip_prefix("content-length:") {
@@ -84,6 +102,12 @@ async fn spawn_mock_s3() -> (std::net::SocketAddr, Arc<Mutex<MockS3State>>) {
                     }
                     if lower.starts_with("x-amz-date:") {
                         has_amz_date = true;
+                    }
+                    if let Some(val) = lower.strip_prefix("range:")
+                        && let Some((a, b)) = val.trim().strip_prefix("bytes=").and_then(|s| s.split_once('-'))
+                        && let (Ok(start), Ok(end)) = (a.parse::<usize>(), b.parse::<usize>())
+                    {
+                        range_hdr = Some((start, end));
                     }
                 }
                 while raw.len() < header_end + content_len {
@@ -114,29 +138,98 @@ async fn spawn_mock_s3() -> (std::net::SocketAddr, Arc<Mutex<MockS3State>>) {
                                 ("404 Not Found", "Content-Length: 0\r\n".to_owned(), Vec::new())
                             }
                         }
+                        "POST" => {
+                            if query_param(query, "uploads").is_some() {
+                                guard.next_upload_seq += 1;
+                                let upload_id = format!("up-{}", guard.next_upload_seq);
+                                guard.multipart_uploads.insert(upload_id.clone(), (key, Vec::new()));
+                                let xml = format!(
+                                    "<InitiateMultipartUploadResult><UploadId>{upload_id}</UploadId></InitiateMultipartUploadResult>"
+                                );
+                                let bytes = xml.into_bytes();
+                                ("200 OK", format!("Content-Length: {}\r\n", bytes.len()), bytes)
+                            } else if let Some(upload_id) = query_param(query, "uploadId") {
+                                if let Some((obj_key, mut parts_list)) = guard.multipart_uploads.remove(upload_id) {
+                                    parts_list.sort_by_key(|(num, _)| *num);
+                                    let mut assembled = Vec::new();
+                                    for (_, part_bytes) in parts_list {
+                                        assembled.extend_from_slice(&part_bytes);
+                                    }
+                                    guard.objects.insert(obj_key, assembled);
+                                    ("200 OK", "Content-Length: 0\r\n".to_owned(), Vec::new())
+                                } else {
+                                    ("404 Not Found", "Content-Length: 0\r\n".to_owned(), Vec::new())
+                                }
+                            } else {
+                                ("400 Bad Request", "Content-Length: 0\r\n".to_owned(), Vec::new())
+                            }
+                        }
                         "PUT" => {
-                            guard.put_count += 1;
-                            guard.objects.insert(key, body);
-                            ("200 OK", "Content-Length: 0\r\n".to_owned(), Vec::new())
+                            if let (Some(part_str), Some(upload_id)) =
+                                (query_param(query, "partNumber"), query_param(query, "uploadId"))
+                                && let Ok(part_num) = part_str.parse::<u32>()
+                            {
+                                if let Some((_, parts_list)) = guard.multipart_uploads.get_mut(upload_id) {
+                                    parts_list.push((part_num, body));
+                                    guard.multipart_parts_uploaded += 1;
+                                    (
+                                        "200 OK",
+                                        format!("ETag: \"etag-{part_num}\"\r\nContent-Length: 0\r\n"),
+                                        Vec::new(),
+                                    )
+                                } else {
+                                    ("404 Not Found", "Content-Length: 0\r\n".to_owned(), Vec::new())
+                                }
+                            } else {
+                                guard.put_count += 1;
+                                guard.objects.insert(key, body);
+                                ("200 OK", "Content-Length: 0\r\n".to_owned(), Vec::new())
+                            }
                         }
                         "GET" => {
                             if let Some(obj) = guard.objects.get(&key).cloned() {
-                                let mut out = obj;
+                                let mut full = obj;
                                 if guard.corrupt_next_get {
                                     guard.corrupt_next_get = false;
-                                    if let Some(first) = out.first_mut() {
+                                    if let Some(first) = full.first_mut() {
                                         *first ^= 0xff;
                                     } else {
-                                        out.push(0x42);
+                                        full.push(0x42);
                                     }
                                 }
-                                ("200 OK", format!("Content-Length: {}\r\n", out.len()), out)
+                                if let Some((start, end)) = range_hdr {
+                                    guard.range_get_count += 1;
+                                    if start <= end && end < full.len() {
+                                        let slice = full[start..=end].to_vec();
+                                        (
+                                            "206 Partial Content",
+                                            format!(
+                                                "Content-Length: {}\r\nContent-Range: bytes {start}-{end}/{}\r\n",
+                                                slice.len(),
+                                                full.len()
+                                            ),
+                                            slice,
+                                        )
+                                    } else {
+                                        (
+                                            "416 Range Not Satisfiable",
+                                            "Content-Length: 0\r\n".to_owned(),
+                                            Vec::new(),
+                                        )
+                                    }
+                                } else {
+                                    ("200 OK", format!("Content-Length: {}\r\n", full.len()), full)
+                                }
                             } else {
                                 ("404 Not Found", "Content-Length: 0\r\n".to_owned(), Vec::new())
                             }
                         }
                         "DELETE" => {
-                            guard.objects.remove(&key);
+                            if let Some(upload_id) = query_param(query, "uploadId") {
+                                guard.multipart_uploads.remove(upload_id);
+                            } else {
+                                guard.objects.remove(&key);
+                            }
                             ("204 No Content", "Content-Length: 0\r\n".to_owned(), Vec::new())
                         }
                         _ => ("405 Method Not Allowed", "Content-Length: 0\r\n".to_owned(), Vec::new()),
@@ -546,6 +639,247 @@ async fn cross_provider_capabilities_telegram_s3_mesh_and_migrations_work(app: A
     ledger.assert_ok();
     assert!(ledger.json()["data"].as_array().unwrap().len() >= 6);
     assert!(!ledger.json()["replicas"].as_array().unwrap().is_empty());
+
+    Ok(())
+}
+
+#[laravel::test(app = isolated_tus_app)]
+async fn s3_multipart_streaming_over_5mib_and_cross_transfer_worker_execution_work(
+    app: Application,
+) -> laravel::Result<()> {
+    let owner = User::factory().create().await?;
+    let owner_id = i64::try_from(owner.id)?;
+
+    let session_a = registry::create(owner_id, ConnectionKind::Personal).await?;
+    let session_b = registry::create(owner_id, ConnectionKind::Personal).await?;
+    db::query!(
+        "UPDATE telegram_sessions
+         SET state='authorized', telegram_account_id=710001, verified_home_dc=2, encrypted_snapshot='sim-p1'
+         WHERE id={session_a}"
+    )
+    .update()
+    .await?;
+    db::query!(
+        "UPDATE telegram_sessions
+         SET state='authorized', telegram_account_id=710002, verified_home_dc=4, encrypted_snapshot='sim-p2'
+         WHERE id={session_b}"
+    )
+    .update()
+    .await?;
+
+    let (s3_addr, s3_state) = spawn_mock_s3().await;
+    let s3_resp = app
+        .post("/storage-network/s3")
+        .acting_as(&owner)
+        .json(json!({
+            "label": "Streaming Bucket",
+            "endpoint_url": format!("http://{s3_addr}"),
+            "region": "us-east-1",
+            "bucket": "stream-bucket",
+            "key_prefix": "mp",
+            "access_key_id": "AKIA_STREAM_01",
+            "secret_access_key": "stream-secret-key",
+            "path_style": true,
+        }))
+        .await;
+    s3_resp.assert_created();
+    let s3_id: i64 = s3_resp.json()["data"]["id"].as_str().unwrap().parse().unwrap();
+
+    // Stage a 6 MiB + 19 B Telegram catalog file (exceeds 5 MiB S3 multipart part threshold).
+    let large_len: usize = 6 * 1024 * 1024 + 19;
+    let large_payload: Vec<u8> = (0_usize..large_len)
+        .map(|i| ((i.wrapping_mul(29) ^ (i >> 7)) & 0xff) as u8)
+        .collect();
+    // "multipart.bin" -> bXVsdGlwYXJ0LmJpbg==
+    let file_id = stage_verified_telegram_file(&app, &owner, session_a, "bXVsdGlwYXJ0LmJpbg==", &large_payload).await?;
+
+    let mp_copy = app
+        .post("/storage-network/cross-transfers")
+        .acting_as(&owner)
+        .json(json!({
+            "request_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            "operation": "copy",
+            "source_kind": "telegram",
+            "source_file_id": file_id,
+            "destination_kind": "s3",
+            "destination_connection_id": s3_id,
+            "destination_object_key": "multipart-6m.bin",
+        }))
+        .await;
+    mp_copy.assert_created();
+    assert_eq!(mp_copy.json()["verified"].as_bool(), Some(true));
+    assert_eq!(mp_copy.json()["status"].as_str(), Some("completed"));
+    assert_eq!(
+        mp_copy.json()["bytes_transferred"].as_str(),
+        Some(large_len.to_string().as_str())
+    );
+    assert_eq!(
+        mp_copy.json()["source_sha256"].as_str(),
+        mp_copy.json()["destination_sha256"].as_str()
+    );
+    {
+        let st = s3_state.lock().unwrap();
+        assert_eq!(st.multipart_parts_uploaded, 2);
+        assert!(st.range_get_count >= 2);
+        assert_eq!(
+            st.objects.get("stream-bucket/mp/multipart-6m.bin").map(Vec::as_slice),
+            Some(large_payload.as_slice())
+        );
+    }
+
+    // Stream back > 5 MiB object from S3 -> Telegram via bounded ranged reads.
+    let reimport = app
+        .post("/storage-network/cross-transfers")
+        .acting_as(&owner)
+        .json(json!({
+            "request_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+            "operation": "copy",
+            "source_kind": "s3",
+            "source_connection_id": s3_id,
+            "source_object_key": "multipart-6m.bin",
+            "destination_kind": "telegram",
+            "destination_connection_id": session_b,
+            "destination_name": "streamed-back-6m.bin",
+        }))
+        .await;
+    reimport.assert_created();
+    assert_eq!(reimport.json()["verified"].as_bool(), Some(true));
+    let imported_id = reimport.json()["destination_file_id"].as_str().unwrap().to_owned();
+    let verified_files = app.get("/files/verified").acting_as(&owner).await;
+    verified_files.assert_ok();
+    assert!(
+        verified_files.json()["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["id"].as_str() == Some(imported_id.as_str())
+                && r["name"].as_str() == Some("streamed-back-6m.bin"))
+    );
+
+    // Stage and execute Telegram Account A -> Account B migration worker step.
+    let mig_stage = app
+        .post("/storage-network/cross-transfers")
+        .acting_as(&owner)
+        .json(json!({
+            "request_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+            "operation": "migrate",
+            "source_kind": "telegram",
+            "source_file_id": file_id,
+            "destination_kind": "telegram",
+            "destination_connection_id": session_b,
+        }))
+        .await;
+    mig_stage.assert_status(202);
+    let mig_id = mig_stage.json()["id"].as_str().unwrap().to_owned();
+
+    let mig_exec = app
+        .post(format!("/storage-network/cross-transfers/{mig_id}/execute"))
+        .acting_as(&owner)
+        .await;
+    mig_exec.assert_ok();
+    assert_eq!(mig_exec.json()["status"].as_str(), Some("completed"));
+    assert_eq!(mig_exec.json()["verified"].as_bool(), Some(true));
+    assert_eq!(
+        mig_exec.json()["bytes_transferred"].as_str(),
+        Some(large_len.to_string().as_str())
+    );
+    let dest_ref = mig_exec.json()["destination_ref"].as_str().unwrap().to_owned();
+    assert!(dest_ref.starts_with(&format!("telegram:{session_b}:transfer:")));
+    let new_tid: i64 = dest_ref.rsplit(':').next().unwrap().parse().unwrap();
+    let bound_count: Option<i64> = db::query!(
+        "SELECT count(*) FROM telegram_upload_bindings WHERE transfer_id = {new_tid} AND session_id = {session_b}"
+    )
+    .scalar()
+    .await?;
+    assert_eq!(bound_count, Some(1));
+
+    // Stage and execute Telegram -> Mesh verification step, then verify cancellation on 'verified' row.
+    let pairing = app
+        .post("/storage-network/pairings")
+        .acting_as(&owner)
+        .json(json!({ "label": "Worker Mesh Node", "platform": "linux" }))
+        .await;
+    pairing.assert_created();
+    let pcode = pairing.json()["pairing_code"].as_str().unwrap().to_owned();
+    let paired = app
+        .post("/api/v1/mesh/pair")
+        .json(json!({
+            "pairing_code": pcode,
+            "device_name": "Worker Mesh Node",
+            "agent_version": "0.1.0",
+            "iroh_node_id": "iroh_node_worker_exec",
+        }))
+        .await;
+    paired.assert_created();
+    let dev_id: i64 = paired.json()["device"]["id"].as_str().unwrap().parse().unwrap();
+    let root_res = app
+        .post(format!("/storage-network/devices/{dev_id}/roots"))
+        .acting_as(&owner)
+        .json(json!({
+            "label": "Mesh Target",
+            "root_kind": "directory",
+            "relative_label_path": "mesh-exports",
+            "allow_read": true,
+            "allow_write": true,
+            "allow_delete": false,
+        }))
+        .await;
+    root_res.assert_created();
+    let r_id: i64 = root_res.json()["data"]["id"].as_str().unwrap().parse().unwrap();
+
+    let mesh_stage = app
+        .post("/storage-network/cross-transfers")
+        .acting_as(&owner)
+        .json(json!({
+            "request_id": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+            "operation": "copy",
+            "source_kind": "telegram",
+            "source_file_id": file_id,
+            "destination_kind": "mesh",
+            "destination_device_id": dev_id,
+            "destination_root_id": r_id,
+            "destination_object_key": "mesh-exports/multipart-6m.bin",
+        }))
+        .await;
+    mesh_stage.assert_status(202);
+    let mesh_exec_id = mesh_stage.json()["id"].as_str().unwrap().to_owned();
+
+    let mesh_exec = app
+        .post(format!("/storage-network/cross-transfers/{mesh_exec_id}/execute"))
+        .acting_as(&owner)
+        .await;
+    mesh_exec.assert_ok();
+    assert_eq!(mesh_exec.json()["status"].as_str(), Some("verified"));
+    assert_eq!(mesh_exec.json()["verified"].as_bool(), Some(true));
+
+    let mesh_cancel = app
+        .post(format!("/storage-network/cross-transfers/{mesh_exec_id}/cancel"))
+        .acting_as(&owner)
+        .await;
+    mesh_cancel.assert_ok();
+    assert_eq!(mesh_cancel.json()["status"].as_str(), Some("cancelled"));
+
+    // Mesh -> Telegram deferred execution returns 409 and keeps status pending.
+    let m2t_stage = app
+        .post("/storage-network/cross-transfers")
+        .acting_as(&owner)
+        .json(json!({
+            "request_id": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+            "operation": "copy",
+            "source_kind": "mesh",
+            "source_device_id": dev_id,
+            "source_root_id": r_id,
+            "source_object_key": "mesh-exports/in.bin",
+            "destination_kind": "telegram",
+            "destination_connection_id": session_b,
+        }))
+        .await;
+    m2t_stage.assert_status(202);
+    let m2t_id = m2t_stage.json()["id"].as_str().unwrap().to_owned();
+    app.post(format!("/storage-network/cross-transfers/{m2t_id}/execute"))
+        .acting_as(&owner)
+        .await
+        .assert_status(409);
 
     Ok(())
 }

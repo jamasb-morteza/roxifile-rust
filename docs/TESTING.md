@@ -355,3 +355,15 @@ python3 scripts/qa-mesh-quic-local.py --relay-mode forced --interrupt --root-rec
   - `--features grammers-client` integration (`--test-threads=1`): `telegram_connections` **3/3**, `telegram_discovery` **4/4**, `telegram_sessions` **7/7** passed.
   - Frontend: `npm run check:fix`, `npm run types:check`, `npm run check` (`171` formatted / `154` checked, `0` warnings/errors), `npm run test:frontend` (**96/96**), `npm run build` (`2.15s`), and isolated `npm run test:browser` (`3m9s`, **96** UX combinations + **17** Persian RTL menu/panel reviews) passed cleanly.
 - Open live gates: live browser QR scan walkthrough, live cross-DC `FILE_MIGRATE_X` media redirect soak, and `ROXI-04C.08` channel/group/bot publication routing (**Release: Not ready**).
+
+## 2026-12-13 — Telegram Completion Slice B: Streaming S3 Multipart (`<= 5 MiB` Chunks, `2 GiB` Cap) & Cross-Provider Worker
+
+- Extended `src/domains/storage/services/s3.rs` with sorted SigV4 query signing, `create_multipart_upload`, `upload_part`, `complete_multipart_upload`, `abort_multipart_upload`, and `get_object_range`; eliminated full-file memory buffering in `src/domains/storage/actions/cross_provider.rs`; added `execute_cross_transfer`, `process_pending_cross_transfers`, `POST /storage-network/cross-transfers/{id}/execute`, `storage:process-cross-transfers` CLI command (`src/console/spool.rs`), and UI Execute button in `CrossProviderTransferPanel.tsx`.
+- Final verification on local `main`:
+  - `bash scripts/check-domain-layout.sh` and `cargo fmt --all --check` passed.
+  - Strict `cargo clippy --locked --offline --all-targets -- -D warnings` passed on both default and `--features grammers-client` builds.
+  - `cargo test --locked --offline --lib domains::storage -- --test-threads=1`: **4/4** passed.
+  - Default integration (`--test-threads=1`): `cross_provider_transfers` **2/2** (`21.72s`), `s3_storage` **1/1**, `storage_mesh` **9/9** (1 opt-in Redis ignored).
+  - `--features grammers-client` integration (`--test-threads=1`): `cross_provider_transfers` **2/2** (`21.36s`).
+  - Frontend: `npm run check:fix`, `npm run types:check`, `npm run check` (`171` formatted / `154` checked, `0` warnings/errors), `npm run test:frontend` (**96/96**), `npm run build` (`2.19s`), and isolated `npm run test:browser` (`2m55s`, **96** UX combinations + **17** Persian RTL menu/panel reviews) passed cleanly.
+- Open live gates: live external S3/R2/MinIO multipart bucket QA, active Mesh agent pull stream, and `ROXI-04C.08` channel/group/bot direct publication routing (**Release: Not ready**).

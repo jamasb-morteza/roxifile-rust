@@ -48,6 +48,13 @@ pub struct CrossProviderTransferSummary {
 }
 
 #[derive(Clone, Debug, Serialize)]
+pub struct CrossWorkerBatchReport {
+    pub processed: usize,
+    pub completed: usize,
+    pub failed: usize,
+}
+
+#[derive(Clone, Debug, Serialize)]
 pub struct S3ReplicaSummary {
     pub id: String,
     pub s3_connection_id: String,

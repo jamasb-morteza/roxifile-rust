@@ -1,21 +1,29 @@
 use super::super::{
     dto::cross_provider::{
-        CreateCrossTransferDto, CrossProviderTransferSummary, ProviderCapabilitiesOverview, S3ReplicaSummary,
-        TelegramTargetSummary,
+        CreateCrossTransferDto, CrossProviderTransferSummary, CrossWorkerBatchReport, ProviderCapabilitiesOverview,
+        S3ReplicaSummary, TelegramTargetSummary,
     },
     services::{
         providers::capability_matrix,
-        s3::{self as s3_svc, S3ClientConfig},
+        s3::{self as s3_svc, S3_MULTIPART_PART_BYTES, S3ClientConfig},
     },
 };
 use super::{mesh, s3 as s3_actions};
 use crate::config::SpoolStorage;
-use crate::domains::{catalog, identity, transfers::qos};
+use crate::domains::{
+    catalog, identity, telegram,
+    transfers::{
+        ByteCount, FileSize,
+        durable::{self, spool::TusReservationOptions},
+        qos,
+    },
+};
 use crate::models::User;
 use laravel::db;
 use sha2::{Digest, Sha256};
+use std::num::NonZeroU32;
 
-const MAX_SYNC_S3_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_STREAM_OBJECT_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const PART_SIZE: i64 = 512 * 1024;
 
 fn hex_lower(bytes: &[u8]) -> String {
@@ -381,10 +389,10 @@ async fn transfer_telegram_to_s3(
             ));
         }
         let size: i64 = obj_row.try_get("size_bytes")?;
-        if (size as u64) > MAX_SYNC_S3_BYTES {
+        if (size as u64) > MAX_STREAM_OBJECT_BYTES {
             return Err(laravel::abort_with(
                 413,
-                "Synchronous Telegram -> S3 bridge limit is 64 MiB.",
+                "Telegram -> S3 streaming bridge limit is 2 GiB.",
             ));
         }
         let expected_sha: Vec<u8> = obj_row.try_get("sha256")?;
@@ -424,42 +432,22 @@ async fn transfer_telegram_to_s3(
     .await?
     .ok_or_else(|| laravel::abort_with(500, "Failed to record cross-provider transfer."))?;
 
-    // Read verified spool bytes and double-check source SHA-256.
-    let mut payload = Vec::with_capacity(source.size as usize);
-    while (payload.len() as u64) < source.size {
-        payload.extend(source.read_next(payload.len() as u64, source.size).await?);
-    }
-    let read_digest: [u8; 32] = Sha256::digest(&payload).into();
-    if read_digest.as_slice() != expected_sha256.as_slice() {
-        let msg = "Local source spool SHA-256 mismatch before S3 upload.";
-        db::query!(
-            "UPDATE storage_provider_transfers
-             SET status = 'failed', error_message = {msg}, updated_at = clock_timestamp()
-             WHERE id = {transfer_id} AND user_id = {owner}"
-        )
-        .update()
-        .await?;
-        return Err(laravel::abort_with(409, msg));
-    }
+    // Stream verified spool bytes in bounded chunks (single PUT <= 5 MiB, S3 Multipart > 5 MiB)
+    // and double-check source SHA-256 incrementally without buffering large files in RAM.
+    let mut src_hasher = Sha256::new();
+    let mut read_offset: u64 = 0;
 
-    // Upload to S3, then read back and independently verify SHA-256 (fail-closed!).
-    if let Err(err) = s3_svc::put_object(&s3_cfg, &object_key, payload).await {
-        let msg = err.to_string();
-        db::query!(
-            "UPDATE storage_provider_transfers
-             SET status = 'failed', error_message = {msg}, updated_at = clock_timestamp()
-             WHERE id = {transfer_id} AND user_id = {owner}"
-        )
-        .update()
-        .await?;
-        return Err(err);
-    }
-
-    let readback = match s3_svc::get_object(&s3_cfg, &object_key).await {
-        Ok(b) => b,
-        Err(err) => {
-            let msg = format!("S3 readback verification failed: {err}");
-            let _ = s3_svc::delete_object(&s3_cfg, &object_key).await;
+    if (expected_size as usize) <= S3_MULTIPART_PART_BYTES {
+        let mut payload = Vec::with_capacity(source.size as usize);
+        while read_offset < source.size {
+            let chunk = source.read_next(read_offset, source.size).await?;
+            read_offset += chunk.len() as u64;
+            src_hasher.update(&chunk);
+            payload.extend_from_slice(&chunk);
+        }
+        let read_digest: [u8; 32] = src_hasher.finalize().into();
+        if read_digest.as_slice() != expected_sha256.as_slice() {
+            let msg = "Local source spool SHA-256 mismatch before S3 upload.";
             db::query!(
                 "UPDATE storage_provider_transfers
                  SET status = 'failed', error_message = {msg}, updated_at = clock_timestamp()
@@ -467,13 +455,134 @@ async fn transfer_telegram_to_s3(
             )
             .update()
             .await?;
-            return Err(laravel::abort_with(502, msg));
+            return Err(laravel::abort_with(409, msg));
         }
-    };
+        if let Err(err) = s3_svc::put_object(&s3_cfg, &object_key, payload).await {
+            let msg = err.to_string();
+            db::query!(
+                "UPDATE storage_provider_transfers
+                 SET status = 'failed', error_message = {msg}, updated_at = clock_timestamp()
+                 WHERE id = {transfer_id} AND user_id = {owner}"
+            )
+            .update()
+            .await?;
+            return Err(err);
+        }
+    } else {
+        let upload_id = match s3_svc::create_multipart_upload(&s3_cfg, &object_key).await {
+            Ok(id) => id,
+            Err(err) => {
+                let msg = err.to_string();
+                db::query!(
+                    "UPDATE storage_provider_transfers
+                     SET status = 'failed', error_message = {msg}, updated_at = clock_timestamp()
+                     WHERE id = {transfer_id} AND user_id = {owner}"
+                )
+                .update()
+                .await?;
+                return Err(err);
+            }
+        };
 
-    let dst_digest: [u8; 32] = Sha256::digest(&readback).into();
+        let mut uploaded_parts: Vec<(u32, String)> = Vec::new();
+        let mut part_buf: Vec<u8> = Vec::with_capacity(S3_MULTIPART_PART_BYTES);
+        let mut part_num: u32 = 1;
+        let mut uploaded_total: i64 = 0;
+
+        let upload_result: laravel::Result<()> = async {
+            while read_offset < source.size {
+                let chunk = source.read_next(read_offset, source.size).await?;
+                read_offset += chunk.len() as u64;
+                src_hasher.update(&chunk);
+                part_buf.extend_from_slice(&chunk);
+
+                while part_buf.len() >= S3_MULTIPART_PART_BYTES {
+                    let remainder = part_buf.split_off(S3_MULTIPART_PART_BYTES);
+                    let to_send = std::mem::replace(&mut part_buf, remainder);
+                    let sent_len = i64::try_from(to_send.len())?;
+                    let etag = s3_svc::upload_part(&s3_cfg, &object_key, &upload_id, part_num, to_send).await?;
+                    uploaded_parts.push((part_num, etag));
+                    part_num += 1;
+                    uploaded_total += sent_len;
+                    db::query!(
+                        "UPDATE storage_provider_transfers
+                         SET bytes_transferred = {uploaded_total}, updated_at = clock_timestamp()
+                         WHERE id = {transfer_id} AND user_id = {owner}"
+                    )
+                    .update()
+                    .await?;
+                }
+            }
+            if !part_buf.is_empty() {
+                let sent_len = i64::try_from(part_buf.len())?;
+                let etag = s3_svc::upload_part(
+                    &s3_cfg,
+                    &object_key,
+                    &upload_id,
+                    part_num,
+                    std::mem::take(&mut part_buf),
+                )
+                .await?;
+                uploaded_parts.push((part_num, etag));
+                uploaded_total += sent_len;
+            }
+            let read_digest: [u8; 32] = src_hasher.finalize().into();
+            if read_digest.as_slice() != expected_sha256.as_slice() {
+                return Err(laravel::abort_with(
+                    409,
+                    "Local source spool SHA-256 mismatch during S3 multipart streaming.",
+                ));
+            }
+            s3_svc::complete_multipart_upload(&s3_cfg, &object_key, &upload_id, &uploaded_parts).await
+        }
+        .await;
+
+        if let Err(err) = upload_result {
+            let _ = s3_svc::abort_multipart_upload(&s3_cfg, &object_key, &upload_id).await;
+            let msg = err.to_string();
+            db::query!(
+                "UPDATE storage_provider_transfers
+                 SET status = 'failed', error_message = {msg}, updated_at = clock_timestamp()
+                 WHERE id = {transfer_id} AND user_id = {owner}"
+            )
+            .update()
+            .await?;
+            return Err(err);
+        }
+    }
+
+    // Stream S3 readback via bounded ranged GET chunks and independently verify SHA-256 (fail-closed!).
+    let mut dst_hasher = Sha256::new();
+    let total_u64 = source.size;
+    let mut pos: u64 = 0;
+    let chunk_cap = S3_MULTIPART_PART_BYTES as u64;
+    let readback_result: laravel::Result<()> = async {
+        while pos < total_u64 {
+            let end_inclusive = (pos + chunk_cap - 1).min(total_u64 - 1);
+            let slice = s3_svc::get_object_range(&s3_cfg, &object_key, pos, end_inclusive).await?;
+            dst_hasher.update(&slice);
+            pos = end_inclusive + 1;
+        }
+        Ok(())
+    }
+    .await;
+
+    if let Err(err) = readback_result {
+        let msg = format!("S3 readback verification failed: {err}");
+        let _ = s3_svc::delete_object(&s3_cfg, &object_key).await;
+        db::query!(
+            "UPDATE storage_provider_transfers
+             SET status = 'failed', error_message = {msg}, updated_at = clock_timestamp()
+             WHERE id = {transfer_id} AND user_id = {owner}"
+        )
+        .update()
+        .await?;
+        return Err(laravel::abort_with(502, msg));
+    }
+
+    let dst_digest: [u8; 32] = dst_hasher.finalize().into();
     let dst_hex = hex_lower(&dst_digest);
-    if dst_digest != read_digest {
+    if dst_digest.as_slice() != expected_sha256.as_slice() {
         let msg = format!("S3 readback SHA-256 mismatch (expected {expected_hex}, got {dst_hex}).");
         let _ = s3_svc::delete_object(&s3_cfg, &object_key).await;
         db::query!(
@@ -549,21 +658,35 @@ async fn transfer_s3_to_telegram(
     let remote_size = s3_svc::head_object(&s3_cfg, &object_key)
         .await?
         .ok_or_else(|| laravel::abort_with(404, "Source object not found in S3 bucket."))?;
-    if remote_size > MAX_SYNC_S3_BYTES {
+    if remote_size > MAX_STREAM_OBJECT_BYTES {
         return Err(laravel::abort_with(
             413,
-            "Synchronous S3 -> Telegram import limit is 64 MiB.",
+            "S3 -> Telegram streaming import limit is 2 GiB.",
         ));
     }
 
-    let bytes = s3_svc::get_object(&s3_cfg, &object_key).await?;
-    let actual_size = i64::try_from(bytes.len())?;
+    let actual_size = i64::try_from(remote_size)?;
     let (account_id, home_dc) = enforce_telegram_session_limits(owner, session_id, actual_size).await?;
 
-    let digest: [u8; 32] = Sha256::digest(&bytes).into();
+    let mut hasher = Sha256::new();
+    let mut head_sample: Vec<u8> = Vec::new();
+    let chunk_cap = S3_MULTIPART_PART_BYTES as u64;
+    let mut pos: u64 = 0;
+    while pos < remote_size {
+        let end_inclusive = (pos + chunk_cap - 1).min(remote_size - 1);
+        let slice = s3_svc::get_object_range(&s3_cfg, &object_key, pos, end_inclusive).await?;
+        if head_sample.len() < 8192 {
+            let take = (8192 - head_sample.len()).min(slice.len());
+            head_sample.extend_from_slice(&slice[..take]);
+        }
+        hasher.update(&slice);
+        pos = end_inclusive + 1;
+    }
+
+    let digest: [u8; 32] = hasher.finalize().into();
     let digest_hex = hex_lower(&digest);
     let digest_vec = digest.to_vec();
-    let detected = catalog::ContentType::detect(&bytes);
+    let detected = catalog::ContentType::detect(&head_sample);
     let mime_type = detected.mime().to_owned();
     let mime_source = detected.source();
     let file_name = sanitize_filename(
@@ -888,7 +1011,7 @@ pub async fn cancel_cross_transfer(user: &User, transfer_id: i64) -> laravel::Re
     let updated = db::query!(
         "UPDATE storage_provider_transfers
          SET status = 'cancelled', completed_at = clock_timestamp(), updated_at = clock_timestamp()
-         WHERE id = {transfer_id} AND user_id = {owner} AND status IN ('pending', 'in_progress')"
+         WHERE id = {transfer_id} AND user_id = {owner} AND status IN ('pending', 'in_progress', 'verified')"
     )
     .update()
     .await?;
@@ -903,8 +1026,332 @@ pub async fn cancel_cross_transfer(user: &User, transfer_id: i64) -> laravel::Re
         }
         return Err(laravel::abort_with(
             409,
-            "Only pending or in-progress cross-provider transfers can be cancelled.",
+            "Only pending, in-progress, or staged-verified transfers can be cancelled.",
         ));
     }
     load_transfer_for_owner(owner, transfer_id).await
+}
+
+pub async fn execute_cross_transfer(
+    user: &User,
+    spool: &SpoolStorage,
+    transfer_id: i64,
+) -> laravel::Result<CrossProviderTransferSummary> {
+    let owner = identity::owner(user)?;
+    if transfer_id <= 0 {
+        return Err(laravel::abort_with(422, "Invalid cross-provider transfer identifier."));
+    }
+    let exists = db::query!(
+        "SELECT EXISTS(SELECT 1 FROM storage_provider_transfers WHERE id = {transfer_id} AND user_id = {owner})"
+    )
+    .scalar::<bool>()
+    .await?;
+    if exists != Some(true) {
+        return Err(laravel::abort(404));
+    }
+    execute_claimed_transfer(owner, transfer_id, spool).await?;
+    load_transfer_for_owner(owner, transfer_id).await
+}
+
+pub async fn process_pending_cross_transfers(
+    spool: &SpoolStorage,
+    limit: i64,
+) -> laravel::Result<CrossWorkerBatchReport> {
+    let rows = db::query!(
+        "SELECT id, user_id
+         FROM storage_provider_transfers
+         WHERE status = 'pending'
+           AND (
+             (source_kind = 'telegram' AND destination_kind = 'telegram' AND operation = 'migrate')
+             OR (source_kind = 'telegram' AND destination_kind = 'mesh')
+           )
+         ORDER BY id ASC
+         LIMIT {limit}"
+    )
+    .select()
+    .await?;
+
+    let mut report = CrossWorkerBatchReport {
+        processed: 0,
+        completed: 0,
+        failed: 0,
+    };
+
+    for row in rows {
+        let id: i64 = row.try_get("id")?;
+        let owner: i64 = row.try_get("user_id")?;
+        report.processed += 1;
+        match execute_claimed_transfer(owner, id, spool).await {
+            Ok(()) => report.completed += 1,
+            Err(_) => report.failed += 1,
+        }
+    }
+
+    Ok(report)
+}
+
+async fn execute_claimed_transfer(owner: i64, transfer_id: i64, spool: &SpoolStorage) -> laravel::Result<()> {
+    let claimed = db::query!(
+        "UPDATE storage_provider_transfers
+         SET status = 'in_progress', error_message = NULL, updated_at = clock_timestamp()
+         WHERE id = {transfer_id} AND user_id = {owner} AND status = 'pending'
+         RETURNING source_kind, destination_kind, operation, source_file_id, destination_ref, bytes_total, source_sha256"
+    )
+    .select_one()
+    .await?;
+
+    let Some(row) = claimed else {
+        return Err(laravel::abort_with(
+            409,
+            "Only pending cross-provider transfers can be executed.",
+        ));
+    };
+
+    let src_kind: String = row.try_get("source_kind")?;
+    let dst_kind: String = row.try_get("destination_kind")?;
+    let _op: String = row.try_get("operation")?;
+    let source_file_id: Option<i64> = row.try_get("source_file_id")?;
+    let dst_ref: String = row.try_get("destination_ref")?;
+    let expected_sha_hex: Option<String> = row.try_get("source_sha256")?;
+
+    if src_kind == "mesh" && dst_kind == "telegram" {
+        let _ = db::query!(
+            "UPDATE storage_provider_transfers SET status = 'pending', updated_at = clock_timestamp()
+             WHERE id = {transfer_id} AND user_id = {owner}"
+        )
+        .update()
+        .await;
+        return Err(laravel::abort_with(
+            409,
+            "Mesh -> Telegram requires an active Mesh agent RemoteFs stream.",
+        ));
+    }
+
+    let exec_result: laravel::Result<()> = match (src_kind.as_str(), dst_kind.as_str()) {
+        ("telegram", "telegram") => {
+            execute_telegram_migration(
+                owner,
+                transfer_id,
+                spool,
+                source_file_id,
+                &dst_ref,
+                expected_sha_hex.as_deref(),
+            )
+            .await
+        }
+        ("telegram", "mesh") => {
+            execute_telegram_to_mesh_stage(
+                owner,
+                transfer_id,
+                spool,
+                source_file_id,
+                &dst_ref,
+                expected_sha_hex.as_deref(),
+            )
+            .await
+        }
+        _ => Err(laravel::abort_with(
+            409,
+            "Transfer route does not require deferred execution.",
+        )),
+    };
+
+    if let Err(err) = exec_result {
+        let msg = err.to_string();
+        let _ = db::query!(
+            "UPDATE storage_provider_transfers
+             SET status = 'failed', error_message = {msg}, updated_at = clock_timestamp()
+             WHERE id = {transfer_id} AND user_id = {owner}"
+        )
+        .update()
+        .await;
+        return Err(err);
+    }
+
+    Ok(())
+}
+
+async fn execute_telegram_migration(
+    owner: i64,
+    transfer_id: i64,
+    spool: &SpoolStorage,
+    source_file_id: Option<i64>,
+    dst_ref: &str,
+    expected_sha_hex: Option<&str>,
+) -> laravel::Result<()> {
+    let file_id = source_file_id
+        .filter(|id| *id > 0)
+        .ok_or_else(|| laravel::abort_with(422, "Missing source_file_id."))?;
+    let target_session_id = dst_ref
+        .strip_prefix("telegram:")
+        .and_then(|s| s.split(':').next())
+        .and_then(|s| s.parse::<i64>().ok())
+        .filter(|id| *id > 0)
+        .ok_or_else(|| laravel::abort_with(422, "Invalid Telegram target session reference."))?;
+
+    let obj_row = db::query!(
+        "SELECT f.object_id, o.size_bytes
+         FROM files f
+         JOIN storage_objects o ON o.id = f.object_id AND o.user_id = f.user_id
+         WHERE f.id = {file_id} AND f.user_id = {owner} AND f.deleted_at IS NULL"
+    )
+    .select_one()
+    .await?
+    .ok_or_else(|| laravel::abort_with(404, "Source file unavailable."))?;
+    let oid: i64 = obj_row.try_get("object_id")?;
+    let size_bytes: i64 = obj_row.try_get("size_bytes")?;
+
+    let _ = enforce_telegram_session_limits(owner, target_session_id, size_bytes).await?;
+
+    let spool_handle = spool.open()?;
+    let source = spool_handle
+        .verified_source_for(owner, oid, qos::ReadClass::Bulk)
+        .await
+        .map_err(|_| laravel::abort_with(503, "Verified source bytes unavailable in local spool."))?;
+
+    let part_size = NonZeroU32::new(PART_SIZE as u32).ok_or_else(|| laravel::abort_with(500, "Invalid part size."))?;
+    let provider_limit = NonZeroU32::new(4000).ok_or_else(|| laravel::abort_with(500, "Invalid provider limit."))?;
+    let width = NonZeroU32::new(4).ok_or_else(|| laravel::abort_with(500, "Invalid width."))?;
+
+    let (public_id, _) = spool_handle
+        .reserve_tus(
+            owner,
+            FileSize::new(source.size)?,
+            part_size,
+            provider_limit,
+            width,
+            TusReservationOptions {
+                metadata: String::new(),
+                ttl_seconds: 86_400,
+            },
+        )
+        .await?;
+    let new_upload_id = durable::tus_info(owner, &public_id).await?.id;
+    let _binding = telegram::provider::bind(owner, new_upload_id, target_session_id).await?;
+
+    let mut hasher = Sha256::new();
+    let mut offset: u64 = 0;
+    while offset < source.size {
+        let chunk = source.read_next(offset, source.size).await?;
+        let chunk_len = chunk.len() as u64;
+        hasher.update(&chunk);
+        let ingress = durable::acquire_ingress(owner, new_upload_id, 60).await?;
+        let append_res = spool_handle
+            .append_ingress(&ingress, ByteCount::new(offset)?, chunk)
+            .await;
+        let release_res = durable::release_ingress(&ingress).await;
+        append_res?;
+        release_res?;
+        offset += chunk_len;
+    }
+
+    let computed_hex = hex_lower(&hasher.finalize());
+    if let Some(expected) = expected_sha_hex
+        && !expected.eq_ignore_ascii_case(&computed_hex)
+    {
+        return Err(laravel::abort_with(
+            409,
+            "Migrated stream SHA-256 mismatch against source object.",
+        ));
+    }
+
+    let final_ref = format!("telegram:{target_session_id}:transfer:{}", new_upload_id.get());
+    let total_i64 = i64::try_from(source.size)?;
+    db::query!(
+        "UPDATE storage_provider_transfers
+         SET destination_ref = {final_ref},
+             bytes_transferred = {total_i64},
+             destination_sha256 = {computed_hex},
+             verified = true,
+             status = 'completed',
+             completed_at = clock_timestamp(),
+             updated_at = clock_timestamp()
+         WHERE id = {transfer_id} AND user_id = {owner}"
+    )
+    .update()
+    .await?;
+
+    Ok(())
+}
+
+async fn execute_telegram_to_mesh_stage(
+    owner: i64,
+    transfer_id: i64,
+    spool: &SpoolStorage,
+    source_file_id: Option<i64>,
+    dst_ref: &str,
+    expected_sha_hex: Option<&str>,
+) -> laravel::Result<()> {
+    let file_id = source_file_id
+        .filter(|id| *id > 0)
+        .ok_or_else(|| laravel::abort_with(422, "Missing source_file_id."))?;
+    let mut parts = dst_ref.strip_prefix("mesh:").unwrap_or("").split(':');
+    let device_id = parts
+        .next()
+        .and_then(|s| s.parse::<i64>().ok())
+        .filter(|id| *id > 0)
+        .ok_or_else(|| laravel::abort_with(422, "Invalid Mesh device target."))?;
+    let root_id = parts
+        .next()
+        .and_then(|s| s.parse::<i64>().ok())
+        .filter(|id| *id > 0)
+        .ok_or_else(|| laravel::abort_with(422, "Invalid Mesh root target."))?;
+
+    let root_row = db::query!(
+        "SELECT d.revoked_at IS NOT NULL AS device_revoked, r.allow_write
+         FROM mesh_shared_roots r
+         JOIN mesh_devices d ON d.id = r.device_id AND d.user_id = r.user_id
+         WHERE r.id = {root_id} AND r.device_id = {device_id} AND r.user_id = {owner}"
+    )
+    .select_one()
+    .await?
+    .ok_or_else(|| laravel::abort_with(404, "Target Mesh shared root unavailable."))?;
+    if root_row.try_get::<bool>("device_revoked")? {
+        return Err(laravel::abort_with(409, "Destination Mesh device has been revoked."));
+    }
+    if !root_row.try_get::<bool>("allow_write")? {
+        return Err(laravel::abort_with(403, "Destination Mesh root denies write access."));
+    }
+
+    let oid =
+        db::query!("SELECT object_id FROM files WHERE id = {file_id} AND user_id = {owner} AND deleted_at IS NULL")
+            .scalar::<i64>()
+            .await?
+            .ok_or_else(|| laravel::abort_with(404, "Source file unavailable."))?;
+
+    let spool_handle = spool.open()?;
+    let source = spool_handle
+        .verified_source_for(owner, oid, qos::ReadClass::Bulk)
+        .await
+        .map_err(|_| laravel::abort_with(503, "Verified source bytes unavailable in local spool."))?;
+
+    let mut hasher = Sha256::new();
+    let mut offset: u64 = 0;
+    while offset < source.size {
+        let chunk = source.read_next(offset, source.size).await?;
+        offset += chunk.len() as u64;
+        hasher.update(&chunk);
+    }
+
+    let computed_hex = hex_lower(&hasher.finalize());
+    if let Some(expected) = expected_sha_hex
+        && !expected.eq_ignore_ascii_case(&computed_hex)
+    {
+        return Err(laravel::abort_with(409, "Source spool SHA-256 verification failed."));
+    }
+
+    let total_i64 = i64::try_from(source.size)?;
+    db::query!(
+        "UPDATE storage_provider_transfers
+         SET bytes_transferred = {total_i64},
+             destination_sha256 = {computed_hex},
+             verified = true,
+             status = 'verified',
+             updated_at = clock_timestamp()
+         WHERE id = {transfer_id} AND user_id = {owner}"
+    )
+    .update()
+    .await?;
+
+    Ok(())
 }

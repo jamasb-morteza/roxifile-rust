@@ -130,6 +130,13 @@ pub fn routes(route: &mut Router) {
         )
         .middleware(Throttle::per_minute(20).bucket("cross-transfer-cancel"))
         .middleware(LimitBody::bytes(0));
+    route
+        .post(
+            "/storage-network/cross-transfers/{id}/execute",
+            crate::domains::storage::http::handlers::cross_provider::execute,
+        )
+        .middleware(Throttle::per_minute(20).bucket("cross-transfer-execute"))
+        .middleware(LimitBody::bytes(0));
     route.get(
         "/storage-network/transfers",
         crate::domains::storage::http::handlers::mesh::list_transfers,

@@ -248,6 +248,19 @@ export function CrossProviderTransferPanel({ s3Count, deviceCount }: Props) {
         }
     }
 
+    async function handleExecute(id: string) {
+        setErrorText(null);
+        setBusyKey(`exec-${id}`);
+        try {
+            await mutate(`/storage-network/cross-transfers/${id}/execute`, 'POST', {});
+            await refreshData();
+        } catch (error) {
+            setErrorText(errorLabel(error, locale));
+        } finally {
+            setBusyKey(null);
+        }
+    }
+
     async function handleCancel(id: string) {
         setErrorText(null);
         setBusyKey(`cancel-${id}`);
@@ -612,18 +625,34 @@ export function CrossProviderTransferPanel({ s3Count, deviceCount }: Props) {
                                 </p>
                                 {item.error_message && <p className="text-destructive">{item.error_message}</p>}
                             </div>
-                            {(item.status === 'pending' || item.status === 'in_progress') && (
-                                <Button
-                                    type="button"
-                                    size="sm"
-                                    variant="ghost"
-                                    disabled={busyKey === `cancel-${item.id}`}
-                                    onClick={() => void handleCancel(item.id)}
-                                >
-                                    <XCircle className="size-3.5" aria-hidden="true" />
-                                    {t('Cancel', 'لغو')}
-                                </Button>
-                            )}
+                            <div className="flex items-center gap-1.5">
+                                {item.status === 'pending' && item.source_kind === 'telegram' && (
+                                    <Button
+                                        type="button"
+                                        size="sm"
+                                        variant="outline"
+                                        disabled={busyKey === `exec-${item.id}`}
+                                        onClick={() => void handleExecute(item.id)}
+                                    >
+                                        <ArrowRightLeft className="size-3.5" aria-hidden="true" />
+                                        {t('Execute', 'اجرا')}
+                                    </Button>
+                                )}
+                                {(item.status === 'pending' ||
+                                    item.status === 'in_progress' ||
+                                    item.status === 'verified') && (
+                                    <Button
+                                        type="button"
+                                        size="sm"
+                                        variant="ghost"
+                                        disabled={busyKey === `cancel-${item.id}`}
+                                        onClick={() => void handleCancel(item.id)}
+                                    >
+                                        <XCircle className="size-3.5" aria-hidden="true" />
+                                        {t('Cancel', 'لغو')}
+                                    </Button>
+                                )}
+                            </div>
                         </li>
                     ))}
                 </ul>

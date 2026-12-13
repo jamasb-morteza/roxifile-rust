@@ -97,3 +97,12 @@ pub async fn cancel(user: Authenticated<User>, Params(id): Params<String>) -> la
     let cancelled = actions::cancel_cross_transfer(&user, parse_id(&id)?).await?;
     json_response(cancelled, StatusCode::OK)
 }
+
+pub async fn execute(
+    user: Authenticated<User>,
+    spool: Section<SpoolStorage>,
+    Params(id): Params<String>,
+) -> laravel::Result<Response> {
+    let executed = actions::execute_cross_transfer(&user, &spool, parse_id(&id)?).await?;
+    json_response(executed, StatusCode::OK)
+}
