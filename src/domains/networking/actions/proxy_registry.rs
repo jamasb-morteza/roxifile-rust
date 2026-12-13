@@ -99,6 +99,14 @@ pub async fn delete(user: i64, id: i64) -> laravel::Result<()> {
     .await
 }
 
+pub(super) async fn route_any_state(user: i64, id: i64) -> laravel::Result<RouteSnapshot> {
+    let row = db::query!("SELECT revision,encrypted_route FROM telegram_proxies WHERE id={id} AND user_id={user}")
+        .select_one()
+        .await?
+        .ok_or(SessionError::Unavailable)?;
+    decode_row(user, id, row.try_get("revision")?, row.try_get("encrypted_route")?)
+}
+
 pub async fn assign(user: i64, session: i64, proxy: Option<i64>) -> laravel::Result<()> {
     if db::query!("UPDATE telegram_sessions SET proxy_id={proxy} WHERE id={session} AND user_id={user} AND state<>'invalidated'
         AND (CAST({proxy} AS bigint) IS NULL OR EXISTS(SELECT 1 FROM telegram_proxies p WHERE p.id={proxy} AND p.user_id={user} AND p.enabled))").update().await?!=1{

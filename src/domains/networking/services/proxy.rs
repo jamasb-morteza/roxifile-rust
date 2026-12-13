@@ -1,23 +1,44 @@
-//! Operator-only SOCKS5 configuration. Never include a URL in diagnostics.
+//! Owner-only SOCKS5 and HTTP CONNECT proxy configuration.
+//! Never include raw URLs or credentials in diagnostics or HTTP responses.
 use crate::domains::telegram::registry::SessionError;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use rustix::fs::{self, Mode, OFlags};
 use std::{ffi::OsString, fs::File, io::Read, os::unix::fs::MetadataExt, path::Path};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpStream,
+};
 
 const MAX_URL: usize = 2048;
+const MAX_CONNECT_RESPONSE_BYTES: usize = 4096;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProxyScheme {
+    Socks5,
+    HttpConnect,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HttpConnectOutcome {
+    Connected,
+    AuthRejected,
+    Failed,
+}
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct ProxyRoute(String);
 
 impl ProxyRoute {
     pub fn parse(raw: &str) -> Result<Self, SessionError> {
-        if raw.len() > MAX_URL
-            || !raw.starts_with("socks5://")
-            || raw.bytes().any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
-        {
+        if raw.len() > MAX_URL || raw.bytes().any(|b| b.is_ascii_whitespace() || b.is_ascii_control()) {
+            return Err(SessionError::Unavailable);
+        }
+        let scheme_ok = raw.starts_with("socks5://") || raw.starts_with("http://");
+        if !scheme_ok {
             return Err(SessionError::Unavailable);
         }
         let url = url::Url::parse(raw).map_err(|_| SessionError::Unavailable)?;
-        if url.scheme() != "socks5"
+        if !matches!(url.scheme(), "socks5" | "http")
             || url.host().is_none()
             || url.port().is_none_or(|p| p == 0)
             || !matches!(url.path(), "" | "/")
@@ -32,6 +53,30 @@ impl ProxyRoute {
         Ok(Self(raw.to_owned()))
     }
 
+    pub fn scheme(&self) -> ProxyScheme {
+        if self.0.starts_with("http://") {
+            ProxyScheme::HttpConnect
+        } else {
+            ProxyScheme::Socks5
+        }
+    }
+
+    pub fn scheme_name(&self) -> &'static str {
+        match self.scheme() {
+            ProxyScheme::Socks5 => "socks5",
+            ProxyScheme::HttpConnect => "http",
+        }
+    }
+
+    /// Returns `(scheme, host, port, has_auth)` with credentials stripped.
+    pub fn redacted_endpoint(&self) -> (ProxyScheme, String, u16, bool) {
+        let parsed = url::Url::parse(&self.0).expect("ProxyRoute was already validated");
+        let host = parsed.host_str().unwrap_or("").to_owned();
+        let port = parsed.port().unwrap_or(0);
+        let has_auth = !parsed.username().is_empty() || parsed.password().is_some();
+        (self.scheme(), host, port, has_auth)
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -39,6 +84,60 @@ impl ProxyRoute {
     #[cfg(feature = "grammers-client")]
     pub(crate) fn into_url(self) -> String {
         self.0
+    }
+}
+
+/// Fail-closed HTTP/1.1 CONNECT tunnel negotiation over an already-connected proxy TCP socket.
+/// Accepts ONLY HTTP 200 Connection Established responses; maps 407 to AuthRejected and
+/// everything else (redirects, 403/5xx, malformed/oversized status lines) to Failed.
+pub async fn http_connect_tunnel(
+    stream: &mut TcpStream,
+    proxy_url: &url::Url,
+    target_host: &str,
+    target_port: u16,
+) -> std::io::Result<HttpConnectOutcome> {
+    let authority = if target_host.contains(':') && !target_host.starts_with('[') {
+        format!("[{target_host}]:{target_port}")
+    } else {
+        format!("{target_host}:{target_port}")
+    };
+    let mut request = format!("CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n");
+    if !proxy_url.username().is_empty() {
+        let user = proxy_url.username();
+        let pass = proxy_url.password().unwrap_or("");
+        let encoded = STANDARD.encode(format!("{user}:{pass}"));
+        request.push_str(&format!("Proxy-Authorization: Basic {encoded}\r\n"));
+    }
+    request.push_str("\r\n");
+    stream.write_all(request.as_bytes()).await?;
+
+    let mut buffer = Vec::with_capacity(512);
+    let mut byte = [0u8; 1];
+    while buffer.len() < MAX_CONNECT_RESPONSE_BYTES {
+        let read = stream.read(&mut byte).await?;
+        if read == 0 {
+            return Ok(HttpConnectOutcome::Failed);
+        }
+        buffer.push(byte[0]);
+        if buffer.ends_with(b"\r\n\r\n") {
+            break;
+        }
+    }
+    if !buffer.ends_with(b"\r\n\r\n") {
+        return Ok(HttpConnectOutcome::Failed);
+    }
+    let header_text = std::str::from_utf8(&buffer).unwrap_or("");
+    let status_line = header_text.lines().next().unwrap_or("");
+    let mut parts = status_line.split_whitespace();
+    let version = parts.next().unwrap_or("");
+    let code = parts.next().and_then(|raw| raw.parse::<u16>().ok());
+    if !matches!(version, "HTTP/1.1" | "HTTP/1.0") {
+        return Ok(HttpConnectOutcome::Failed);
+    }
+    match code {
+        Some(200) => Ok(HttpConnectOutcome::Connected),
+        Some(407) => Ok(HttpConnectOutcome::AuthRejected),
+        _ => Ok(HttpConnectOutcome::Failed),
     }
 }
 
@@ -154,22 +253,30 @@ mod tests {
             "socks5://127.0.0.1:2080",
             "socks5://[::1]:2080",
             "socks5://user:pass@example.test:1080",
+            "http://127.0.0.1:8080",
+            "http://user:pass@proxy.example.test:3128",
         ] {
             assert!(ProxyRoute::parse(raw).is_ok());
         }
         for raw in [
             "",
             "direct",
-            "http://localhost:80",
+            "https://localhost:443",
+            "socks4://localhost:1080",
             "socks5://",
+            "http://",
             "socks5://localhost",
+            "http://localhost",
             "socks5://localhost:0",
+            "http://localhost:0",
             "socks5://localhost:65536",
             "socks5://localhost:80/path",
+            "http://localhost:8080/path",
             "socks5://localhost:80?x=1",
-            "socks5://localhost:80#x",
+            "http://localhost:8080#x",
             "socks5://localhost:80\nsocks5://localhost:81",
             "socks5://:pass@localhost:80",
+            "http://:pass@localhost:8080",
         ] {
             assert!(ProxyRoute::parse(raw).is_err());
         }

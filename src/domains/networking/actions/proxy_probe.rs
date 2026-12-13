@@ -1,6 +1,9 @@
 mod extended;
 mod runs;
-use super::{proxy::ProxyRoute, proxy_registry::RouteSnapshot};
+use super::{
+    proxy::{HttpConnectOutcome, ProxyRoute, ProxyScheme, http_connect_tunnel},
+    proxy_registry::RouteSnapshot,
+};
 use laravel::db;
 pub use runs::{Availability, RunEvidence, availability, history as run_history, recover_expired};
 use std::{
@@ -31,7 +34,7 @@ pub struct Sample {
 impl Sample {
     pub fn destination(&self) -> &'static str {
         match self.layer {
-            "dns" | "tcp" | "socks5" => "configured_proxy",
+            "dns" | "tcp" | "socks5" | "http_connect" => "configured_proxy",
             "dc2" | "mtproto" => "telegram_dc2",
             "telegram_api" | "destination_dns" => "api.telegram.org",
             "telegram_web" => "web.telegram.org",
@@ -182,11 +185,15 @@ fn valid_respq(response: &[u8], nonce: &[u8; 16]) -> bool {
 
 /// Measure independent layers; only a matching resPQ verifies protocol reachability.
 pub async fn measure(route: &ProxyRoute) -> Vec<Sample> {
+    let connect_layer = match route.scheme() {
+        ProxyScheme::Socks5 => "socks5",
+        ProxyScheme::HttpConnect => "http_connect",
+    };
     let Ok(url) = url::Url::parse(route.as_str()) else {
         return vec![
             skipped("dns"),
             skipped("tcp"),
-            skipped("socks5"),
+            skipped(connect_layer),
             skipped("dc2"),
             skipped("mtproto"),
         ];
@@ -213,7 +220,12 @@ pub async fn measure(route: &ProxyRoute) -> Vec<Sample> {
         }
         other => {
             result.push(sample("dns", if other.is_err() { "timeout" } else { "failed" }, now));
-            result.extend([skipped("tcp"), skipped("socks5"), skipped("dc2"), skipped("mtproto")]);
+            result.extend([
+                skipped("tcp"),
+                skipped(connect_layer),
+                skipped("dc2"),
+                skipped("mtproto"),
+            ]);
             return result;
         }
     };
@@ -225,32 +237,50 @@ pub async fn measure(route: &ProxyRoute) -> Vec<Sample> {
         }
         other => {
             result.push(sample("tcp", if other.is_err() { "timeout" } else { "failed" }, now));
-            result.extend([skipped("socks5"), skipped("dc2"), skipped("mtproto")]);
+            result.extend([skipped(connect_layer), skipped("dc2"), skipped("mtproto")]);
             return result;
         }
     };
-    let now = Instant::now();
-    let outcome = match timeout(LIMIT, negotiate(&mut stream, &url)).await {
-        Ok(Ok(true)) => "ok",
-        Ok(Ok(false)) => "auth_rejected",
-        Ok(Err(_)) => "failed",
-        Err(_) => "timeout",
-    };
-    result.push(sample("socks5", outcome, now));
-    if outcome != "ok" {
-        result.extend([skipped("dc2"), skipped("mtproto")]);
-        return result;
-    }
-    let now = Instant::now();
-    let outcome = match timeout(LIMIT, tunnel(&mut stream)).await {
-        Ok(Ok(true)) => "ok",
-        Ok(_) => "failed",
-        Err(_) => "timeout",
-    };
-    result.push(sample("dc2", outcome, now));
-    if outcome != "ok" {
-        result.push(skipped("mtproto"));
-        return result;
+
+    if route.scheme() == ProxyScheme::HttpConnect {
+        let now = Instant::now();
+        let target_ip = format!("{}.{}.{}.{}", DC2[0], DC2[1], DC2[2], DC2[3]);
+        let outcome = match timeout(LIMIT, http_connect_tunnel(&mut stream, &url, &target_ip, 443)).await {
+            Ok(Ok(HttpConnectOutcome::Connected)) => "ok",
+            Ok(Ok(HttpConnectOutcome::AuthRejected)) => "auth_rejected",
+            Ok(Ok(HttpConnectOutcome::Failed)) | Ok(Err(_)) => "failed",
+            Err(_) => "timeout",
+        };
+        result.push(sample("http_connect", outcome, now));
+        if outcome != "ok" {
+            result.extend([skipped("dc2"), skipped("mtproto")]);
+            return result;
+        }
+        result.push(sample("dc2", "ok", now));
+    } else {
+        let now = Instant::now();
+        let outcome = match timeout(LIMIT, negotiate(&mut stream, &url)).await {
+            Ok(Ok(true)) => "ok",
+            Ok(Ok(false)) => "auth_rejected",
+            Ok(Err(_)) => "failed",
+            Err(_) => "timeout",
+        };
+        result.push(sample("socks5", outcome, now));
+        if outcome != "ok" {
+            result.extend([skipped("dc2"), skipped("mtproto")]);
+            return result;
+        }
+        let now = Instant::now();
+        let outcome = match timeout(LIMIT, tunnel(&mut stream)).await {
+            Ok(Ok(true)) => "ok",
+            Ok(_) => "failed",
+            Err(_) => "timeout",
+        };
+        result.push(sample("dc2", outcome, now));
+        if outcome != "ok" {
+            result.push(skipped("mtproto"));
+            return result;
+        }
     }
     let now = Instant::now();
     let outcome = match timeout(LIMIT, mtproto(&mut stream)).await {
@@ -343,6 +373,7 @@ pub async fn history(user: i64, id: i64) -> laravel::Result<Vec<Sample>> {
                 "dns" => "dns",
                 "tcp" => "tcp",
                 "socks5" => "socks5",
+                "http_connect" => "http_connect",
                 "dc2" => "dc2",
                 "mtproto" => "mtproto",
                 "telegram_api" => "telegram_api",

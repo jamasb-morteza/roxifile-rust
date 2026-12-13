@@ -349,6 +349,56 @@ pub fn routes(route: &mut Router) {
         crate::domains::telegram::http::handlers::discovery::stream_document,
     );
     route.get(
+        "/account/proxies",
+        crate::domains::networking::http::handlers::proxies::index,
+    );
+    route
+        .post(
+            "/account/proxies",
+            crate::domains::networking::http::handlers::proxies::store,
+        )
+        .middleware(Throttle::per_minute(15).bucket("proxy-create"))
+        .middleware(LimitBody::bytes(4096));
+    route
+        .patch(
+            "/account/proxies/{id}",
+            crate::domains::networking::http::handlers::proxies::update,
+        )
+        .middleware(Throttle::per_minute(20).bucket("proxy-update"))
+        .middleware(LimitBody::bytes(4096));
+    route
+        .patch(
+            "/account/proxies/{id}/config",
+            crate::domains::networking::http::handlers::proxies::configure,
+        )
+        .middleware(Throttle::per_minute(20).bucket("proxy-config"))
+        .middleware(LimitBody::bytes(512));
+    route
+        .delete(
+            "/account/proxies/{id}",
+            crate::domains::networking::http::handlers::proxies::destroy,
+        )
+        .middleware(Throttle::per_minute(15).bucket("proxy-delete"))
+        .middleware(LimitBody::bytes(0));
+    route
+        .post(
+            "/account/proxies/{id}/probe",
+            crate::domains::networking::http::handlers::proxies::probe,
+        )
+        .middleware(Throttle::per_minute(15).bucket("proxy-probe"))
+        .middleware(LimitBody::bytes(256));
+    route.get(
+        "/account/proxies/{id}/diagnostics",
+        crate::domains::networking::http::handlers::proxies::diagnostics,
+    );
+    route
+        .patch(
+            "/account/telegram-connections/{id}/proxy",
+            crate::domains::networking::http::handlers::proxies::assign_connection_proxy,
+        )
+        .middleware(Throttle::per_minute(20).bucket("telegram-conn-proxy"))
+        .middleware(LimitBody::bytes(512));
+    route.get(
         "/protection/devices",
         crate::domains::protection::http::handlers::devices::index_devices,
     );

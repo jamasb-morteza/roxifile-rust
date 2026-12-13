@@ -63,7 +63,26 @@ pub struct Runtime {
     challenge: Challenge,
     attempts: u8,
     api_id: i32,
+    http_bridge: Option<crate::domains::networking::services::http_connect_bridge::HttpConnectBridge>,
     proxied: bool,
+}
+
+async fn resolve_grammers_proxy(
+    route: Option<ProxyRoute>,
+) -> laravel::Result<(
+    Option<String>,
+    Option<crate::domains::networking::services::http_connect_bridge::HttpConnectBridge>,
+)> {
+    match route {
+        None => Ok((None, None)),
+        Some(route) if route.scheme() == crate::domains::networking::services::proxy::ProxyScheme::HttpConnect => {
+            let bridge =
+                crate::domains::networking::services::http_connect_bridge::HttpConnectBridge::start(&route).await?;
+            let url = bridge.socks5_url();
+            Ok((Some(url), Some(bridge)))
+        }
+        Some(route) => Ok((Some(route.into_url()), None)),
+    }
 }
 
 impl Runtime {
@@ -100,19 +119,16 @@ impl Runtime {
         if api_id <= 0 || (!allow_direct && proxy_url.is_none()) {
             return Err(SessionError::Unavailable.into());
         }
-        let proxy_url = proxy_url
-            .as_deref()
-            .map(ProxyRoute::parse)
-            .transpose()?
-            .map(ProxyRoute::into_url);
+        let parsed_route = proxy_url.as_deref().map(ProxyRoute::parse).transpose()?;
         let context = laravel::context::Context::current().ok_or(SessionError::Unavailable)?;
         if !allow_request_context && context.is_request() {
             return Err(SessionError::Unavailable.into());
         }
         let spool = laravel::config().section::<crate::config::SpoolStorage>().open()?;
         let session = Arc::new(PostgresSession::open_guarded(user_id, id, &spool).await?);
-        let proxied = proxy_url.is_some();
-        let (client, runner) = Self::sender(&session, api_id, proxy_url);
+        let proxied = parsed_route.is_some();
+        let (grammers_proxy_url, http_bridge) = resolve_grammers_proxy(parsed_route).await?;
+        let (client, runner) = Self::sender(&session, api_id, grammers_proxy_url);
         let ownership_failed = Arc::new(AtomicBool::new(false));
         let heartbeat = Self::spawn_heartbeat(session.clone(), ownership_failed.clone(), HEARTBEAT_INTERVAL);
         Ok(Self {
@@ -127,6 +143,7 @@ impl Runtime {
             challenge: Challenge::Idle,
             attempts: 0,
             api_id,
+            http_bridge,
             proxied,
         })
     }
@@ -778,7 +795,9 @@ impl Runtime {
         if grammers_client::session::Session::home_dc_id(self.session.as_ref())? != dc {
             return Err(SessionError::Identity.into());
         }
-        let (client, runner) = Self::sender(&self.session, self.api_id, Some(route.into_url()));
+        let (grammers_proxy_url, http_bridge) = resolve_grammers_proxy(Some(route)).await?;
+        let (client, runner) = Self::sender(&self.session, self.api_id, grammers_proxy_url);
+        self.http_bridge = http_bridge;
         self.client = client;
         self.runner = Some(runner);
         self.sender_joined = false;

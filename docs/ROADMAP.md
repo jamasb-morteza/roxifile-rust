@@ -2,20 +2,20 @@
 
 > Planning baseline: 2026-12-03. Target: full behavioral parity with the original RoxiFile plus an idiomatic Laravel Rust architecture. No implementation or release validation is implied by this document.
 
-## 2026-12-13 — Current checkpoint (`5cd3f2c`) & Active Telegram Focus Track
+## 2026-12-13 — Current checkpoint (`5613adb`) & Active Telegram Focus Track
 
-- **Repository baseline (`main` above `5cd3f2c`, local Telegram Track Step 2):** `laravel-rust 0.3.0`, **10** domains / **65** top-level `actions/*.rs` modules (**68** including `proxy_probe` sub-modules; `scripts/check-domain-layout.sh` pass), **93/93** migrations applied on local development `roxi_storage` (batch 29, including `2026_12_13_000003_extend_telegram_connections.rs` and `2026_12_13_000004_add_telegram_discovery_and_imports.rs`; 0 pending), **96/96** frontend unit tests, strict workspace Clippy (`-D warnings`) on both default and `--features grammers-client` builds, `cargo fmt --check`, `vp check` (169 formatted / 152 checked), production Vite build, `telegram_discovery` 4/4 (both builds), `media_library` 3/3, `media_playlists` 3/3, `media_streaming_range` 1/1, `telegram_connections` 3/3 (both builds), `telegram_sessions` 7/7, and isolated headless Chromium E2E (**96** UX combinations + **17** Persian RTL menu/panel reviews + Music & Account Settings) passing.
+- **Repository baseline (`main` above `5613adb`, local Telegram Track Step 3):** `laravel-rust 0.3.0`, **10** domains / **66** top-level `actions/*.rs` modules (**69** including `proxy_probe` sub-modules; `scripts/check-domain-layout.sh` pass), **94/94** migrations applied on local development `roxi_storage` (batch 30, including `2026_12_13_000003`–`000005`; 0 pending), **96/96** frontend unit tests, strict workspace Clippy (`-D warnings`) on both default and `--features grammers-client` builds, `cargo fmt --check`, `vp check` (170 formatted / 153 checked), production Vite build, `domains::networking` 12/12, `proxy_management_http` 3/3 (both builds), `proxy_registry` 12/12 (both builds), `account_security` 23/23, `telegram_connections` 3/3, `telegram_sessions` 7/7, and isolated headless Chromium E2E (**96** UX combinations + **17** Persian RTL menu/panel reviews + Account Settings proxy/connections) passing.
 - **Mesh checkpoint (`af33d64`):** Authenticated LAN v2 (TLS 1.3 RFC 7250 raw Ed25519 keys for Linux & Android), HTTPS-only Secure Control Plane, signed exclusive process sessions, password-confirmed `rotate_device` & `reenroll_device` UI/tests (`storage_mesh` 9/9, `admin_observability` 3/3, Mesh feature crates 36/36). Cross-host physical Linux WAN, physical Android device UI test, S3 byte transport, and independent security audit remain open (**Release: Not ready**).
-- **Equal-weight Roadmap checklist:** `959 / 1346` (`71.25%`, `387` open).
+- **Equal-weight Roadmap checklist:** `970 / 1346` (`72.07%`, `376` open).
 
 ### Active Next Execution Order — Full Telegram Capabilities Focus
 
 The next implementation sequence prioritizes end-to-end Telegram usability on top of the existing `telegram::Runtime`, encrypted PostgreSQL session store, and multipart transfer engine, mapping strictly to existing stable IDs:
 
-1. **Step 1 (Committed & pushed `5cd3f2c`; migrated on local `roxi_storage` batch 28; live MTProto QA open) — Browser Telegram Auth Wizard & Connection/Destination Management (`ROXI-03B.01–.07`, `.09`, `ROXI-03C.01–.06`, `ROXI-04C.08` partial):** Added `2026_12_13_000003_extend_telegram_connections.rs`, `src/domains/telegram/{dto,actions,http/handlers}/connections.rs`, `src/domains/telegram/services/browser_auth.rs`, 14 `/account/telegram-connections*` endpoints, multi-account defaults, `Personal`/`Bot`/`Shared`/`Invite` connection types & grants, per-connection `quota_bytes`/`max_upload_bytes` TUS admission enforcement, selectable destination fields, and `TelegramConnectionsSection.tsx`. (QR auth `03B.08` and live MTProto OTP/2FA/bot QA remain open.)
-2. **Step 2 (Implemented locally & migrated 2026-12-13 batch 29; live MTProto QA open) — Real Dialog/History Discovery, Live Music Sync & Streaming File-Ref Recovery (`ROXI-03F.01–.14`, `ROXI-16A`, `ROXI-16I.08`):** Added `2026_12_13_000004_add_telegram_discovery_and_imports.rs` (`telegram_chat_documents`, `media_chats` + `media_tracks` + `telegram_upload_bindings` extensions), `src/domains/telegram/{dto,services,actions,http/handlers}/discovery.rs`, `Runtime` Grammers dialog/history/message-refresh/`GetFile` helpers (`runtime.rs`), idempotent zero-reupload catalog import (`POST /telegram/documents/{id}/import`), `POST /media/chats/{id}/sync-live`, `/telegram/documents/{id}/stream` HTTP Range endpoint with automatic `FILE_REFERENCE_EXPIRED` DB persistence recovery (`read_chunk_with_reference_recovery`), and `TelegramSyncPanel.tsx` inside `Music/Index.tsx`.
-3. **Step 3 (Next immediate) — Proxy Management UI, Live Diagnostics & HTTP CONNECT (`ROXI-09A`, `ROXI-03E.01–.12`):** Expose `src/domains/networking` via authenticated HTTP handlers and Settings/Admin UI (proxy CRUD, per-connection assignment, on-demand probes, history, controlled `reconnect_proxy` switching) and add fail-closed HTTP CONNECT support (`ROXI-03E.12`).
-4. **Step 4 — Cross-Provider Storage Transfers (`Telegram ↔ Mesh / S3`) (`ROXI-04A/04B`, `ROXI-05D.12`, `ROXI-21B.12`):** Enable SHA-256-verified copy/move transfers between Telegram storage and paired Mesh devices or S3 buckets, plus automatic cross-account/channel byte migration.
+1. **Step 1 (Committed & pushed `5cd3f2c`; migrated batch 28; live MTProto QA open) — Browser Telegram Auth Wizard & Connection/Destination Management (`ROXI-03B.01–.07`, `.09`, `ROXI-03C.01–.06`, `ROXI-04C.08` partial):** Added `2026_12_13_000003_extend_telegram_connections.rs`, `src/domains/telegram/{dto,actions,http/handlers}/connections.rs`, `src/domains/telegram/services/browser_auth.rs`, 14 `/account/telegram-connections*` endpoints, multi-account defaults, `Personal`/`Bot`/`Shared`/`Invite` connection types & grants, per-connection `quota_bytes`/`max_upload_bytes` TUS admission enforcement, selectable destination fields, and `TelegramConnectionsSection.tsx`. (QR auth `03B.08` and live MTProto OTP/2FA/bot QA remain open.)
+2. **Step 2 (Committed & pushed `5613adb`; migrated batch 29; live MTProto QA open) — Real Dialog/History Discovery, Live Music Sync & Streaming File-Ref Recovery (`ROXI-03F.01–.14`, `ROXI-16A`, `ROXI-16I.08`):** Added `2026_12_13_000004_add_telegram_discovery_and_imports.rs` (`telegram_chat_documents`, `media_chats` + `media_tracks` + `telegram_upload_bindings` extensions), `src/domains/telegram/{dto,services,actions,http/handlers}/discovery.rs`, `Runtime` Grammers dialog/history/message-refresh/`GetFile` helpers (`runtime.rs`), idempotent zero-reupload catalog import (`POST /telegram/documents/{id}/import`), `POST /media/chats/{id}/sync-live`, `/telegram/documents/{id}/stream` HTTP Range endpoint with automatic `FILE_REFERENCE_EXPIRED` DB persistence recovery (`read_chunk_with_reference_recovery`), and `TelegramSyncPanel.tsx` inside `Music/Index.tsx`.
+3. **Step 3 (Implemented locally & migrated 2026-12-13 batch 30; live MTProto/network QA open) — Proxy Management UI, Live Diagnostics & HTTP CONNECT (`ROXI-09A`, `ROXI-03E.01–.07`, `.09–.12`):** Added `2026_12_13_000005_add_http_connect_proxy_support.rs` (`http_connect` probe/failure layer), fail-closed HTTP/1.1 CONNECT tunnel + Basic auth (`networking/services/proxy.rs`) & loopback SOCKS5-to-HTTP-CONNECT bridge (`http_connect_bridge.rs` + `Runtime` wiring), extended/basic `http_connect` probe layers, `networking/{dto/proxies.rs, actions/web_proxies.rs, http/handlers/proxies.rs}`, 8 `/account/proxies*` & `/account/telegram-connections/{id}/proxy` endpoints, `telegram_connections.proxy_id`, and bilingual EN/FA `ProxyManagerSection.tsx` in Account Settings. (Secondary media DC handling `ROXI-03E.08` and live external proxy/MTProto QA remain open.)
+4. **Step 4 (Next immediate) — Cross-Provider Storage Transfers (`Telegram ↔ Mesh / S3`) (`ROXI-04A/04B`, `ROXI-05D.12`, `ROXI-21B.12`):** Enable SHA-256-verified copy/move transfers between Telegram storage and paired Mesh devices or S3 buckets, plus automatic cross-account/channel byte migration.
 5. **Step 5 — Live Telegram Feasibility, Multi-Account Stress & Paired Benchmarks (`ROXI-03H`, `ROXI-24D`, `ROXI-25`):** Execute authorized live `--features grammers-client` browser-to-Telegram QA (50–200 MiB uploads/downloads, concurrent music playback, proxy switching, `FILE_REFERENCE_EXPIRED`, and paired throughput/RSS baselines).
 
 ## 2026-12-12 — Mesh migration and regression checkpoint
@@ -749,28 +749,28 @@ If local session persistence is selected, define durable storage, locking, backu
 
 **Task priority:** P0. Critical feasibility gate.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Encrypted SOCKS5 & fail-closed HTTP/1.1 CONNECT proxy registry/bridge, browser CRUD/probe UI, per-connection assignment, health monitoring, single-DC route verification & migration quarantine, and controlled `reconnect_proxy` (`networking/services/{proxy,http_connect_bridge}.rs`, `networking/{dto,actions/web_proxies,http/handlers/proxies}.rs`, `ProxyManagerSection.tsx`, `telegram/{services/runtime,services/rpc}.rs`) · **Validation:** `domains::networking` unit 12/12, `proxy_management_http` 3/3 & `proxy_registry` 12/12 (default & `--features grammers-client`), `telegram_sessions` 7/7, strict Clippy both builds & Chromium E2E pass; live MTProto redirect/external proxy QA open · **Release:** Not ready
 
 **Dependencies:** Phases 01–02 (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** 2026-12-13 (Telegram Track Step 3): added migration `2026_12_13_000005_add_http_connect_proxy_support.rs` (applied on local `roxi_storage`, batch 30, 94/94), fail-closed `http_connect_tunnel` + `ProxyScheme::HttpConnect` in `proxy.rs`, ephemeral loopback `HttpConnectBridge` wired into `Runtime`, `http_connect` probe layer & extended HTTP proxy support, web endpoints `/account/proxies*` & `/account/telegram-connections/{id}/proxy`, secret-redacted `ProxySummary` DTOs, and bilingual `ProxyManagerSection.tsx`. `tests/proxy_management_http.rs` (3/3 both builds) and `tests/proxy_registry.rs` (12/12 both builds) pass against loopback SOCKS5/HTTP CONNECT/`resPQ` mocks. Secondary media DC handling (`03E.08`) and live external MTProto/network QA remain open.
 
 Implement:
 
-- [ ] **ROXI-03E.01** SOCKS5 proxies.
-- [ ] **ROXI-03E.02** Proxy authentication.
-- [ ] **ROXI-03E.03** Connection-specific proxy selection.
-- [ ] **ROXI-03E.04** Proxy health monitoring.
-- [ ] **ROXI-03E.05** Direct connection only when explicitly permitted.
-- [ ] **ROXI-03E.06** Data center routing.
-- [ ] **ROXI-03E.07** Authorized DC persistence.
+- [x] **ROXI-03E.01** SOCKS5 proxies (`proxy.rs`, `proxy_registry.rs`, `web_proxies.rs`, `ProxyManagerSection.tsx`; `proxy_management_http` & `proxy_registry` pass).
+- [x] **ROXI-03E.02** Proxy authentication (`SOCKS5` user/pass RFC 1929 + `HTTP CONNECT` Basic auth + secret redaction verified in `proxy_management_http` 3/3).
+- [x] **ROXI-03E.03** Connection-specific proxy selection (`PATCH /account/telegram-connections/{id}/proxy` + `ProxyManagerSection.tsx` selector verified).
+- [x] **ROXI-03E.04** Proxy health monitoring (`POST /account/proxies/{id}/probe` + `GET /diagnostics` + scheduled/manual runs verified).
+- [x] **ROXI-03E.05** Direct connection only when explicitly permitted (`allow_direct` fail-closed guards in `runtime.rs`/`browser_auth.rs` & no silent fallback in `proxy.rs`/`http_connect_bridge.rs`).
+- [x] **ROXI-03E.06** Data center routing (`rpc::ensure_dc_route`, `dc_id` fixed per `Runtime` dispatch; live multi-DC network QA open).
+- [x] **ROXI-03E.07** Authorized DC persistence (`telegram_sessions.verified_home_dc` + composite binding checks verified in `telegram_sessions` 7/7).
 - [ ] **ROXI-03E.08** Media DC handling.
-- [ ] **ROXI-03E.09** Telegram migration error handling.
-- [ ] **ROXI-03E.10** Controlled reconnect.
-- [ ] **ROXI-03E.11** Network timeout classification.
-- [ ] **ROXI-03E.12** HTTP CONNECT proxy support with optional authentication, preserving fail-closed routing (legacy LEG-0303).
+- [x] **ROXI-03E.09** Telegram migration error handling (`dc_migration_required_at` / `migration_target_dc` fail-closed pause/quarantine verified).
+- [x] **ROXI-03E.10** Controlled reconnect (`Runtime::reconnect_proxy` joined-sender swap + `HttpConnectBridge` replacement verified).
+- [x] **ROXI-03E.11** Network timeout classification (`probe` `timeout` outcomes, `RPC_DEADLINE` & `RetryClass::Network` classification verified).
+- [x] **ROXI-03E.12** HTTP CONNECT proxy support with optional authentication, preserving fail-closed routing (`http_connect_tunnel` + `HttpConnectBridge` + `407`/`200 resPQ` loopback tests pass in `proxy_management_http` 3/3; legacy LEG-0303).
 
 Do not hardcode a Telegram DC in application logic.
 
@@ -1917,7 +1917,7 @@ Implement:
 - [x] **ROXI-09A.05** Connection-specific routing.
 - [x] **ROXI-09A.06** Probe history.
 - [x] **ROXI-09A.07** Probe scheduling.
-- [x] **ROXI-09A.08** Administrative diagnostics (trusted CLI; browser UI pending).
+- [x] **ROXI-09A.08** Administrative diagnostics (trusted CLI + authenticated browser `ProxyManagerSection.tsx` & `/account/proxies/{id}/diagnostics`).
 
 Support diagnostic layers where relevant:
 

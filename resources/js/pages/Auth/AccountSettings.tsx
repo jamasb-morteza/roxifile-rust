@@ -1,6 +1,7 @@
 import { DeviceKeysSection } from '@/components/account/DeviceKeysSection';
 import { VaultSection } from '@/components/account/VaultSection';
 import { PasskeysSection } from '@/components/account/PasskeysSection';
+import { ProxyManagerSection } from '@/components/account/ProxyManagerSection';
 import { TelegramLoginWidget, TelegramOtpLinkForm } from '@/components/account/SocialAuthSection';
 import { StorageUsage, AdvancedSettings } from '@/components/account/StorageSettings';
 import { TelegramConnectionsSection } from '@/components/account/TelegramConnectionsSection';
@@ -477,11 +478,14 @@ export default function AccountSettings({
                             {section === 'storage' && <StorageUsage />}
                             {section === 'advanced' && <AdvancedSettings />}
                             {section === 'connections' && (
-                                <TelegramConnectionsSection
-                                    verified={verified}
-                                    ownerId={owner_id}
-                                    initialConnections={telegram_connections}
-                                />
+                                <div className="space-y-6">
+                                    <TelegramConnectionsSection
+                                        verified={verified}
+                                        ownerId={owner_id}
+                                        initialConnections={telegram_connections}
+                                    />
+                                    <ProxyManagerSection />
+                                </div>
                             )}
                         </div>
                     </section>

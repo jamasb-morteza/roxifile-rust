@@ -27,6 +27,7 @@ pub struct TelegramConnectionItem {
     pub used_bytes: String,
     pub max_upload_bytes: Option<String>,
     pub shared_enabled: bool,
+    pub proxy_id: Option<String>,
     pub authentication_required: bool,
     pub dc_migration_required: bool,
 }

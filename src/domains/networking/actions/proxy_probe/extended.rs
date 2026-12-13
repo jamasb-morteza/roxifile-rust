@@ -1,7 +1,7 @@
 //! Explicit, bounded extended diagnostics. Fixed destinations only.
 //! Host observations describe the local network namespace, not proxy quality.
 use super::{LIMIT, Sample, sample, skipped};
-use crate::domains::networking::proxy::ProxyRoute;
+use crate::domains::networking::proxy::{ProxyRoute, ProxyScheme};
 use std::{net::Ipv4Addr, time::Instant};
 use tokio::time::timeout;
 
@@ -31,7 +31,11 @@ fn http_proxy(route: &ProxyRoute) -> Option<reqwest::Proxy> {
             url.password().unwrap_or("").replace('%', "%25")
         )
     };
-    let proxy_url = url::Url::parse(&format!("socks5h://{auth}{host}:{port}")).ok()?;
+    let scheme = match route.scheme() {
+        ProxyScheme::Socks5 => "socks5h",
+        ProxyScheme::HttpConnect => "http",
+    };
+    let proxy_url = url::Url::parse(&format!("{scheme}://{auth}{host}:{port}")).ok()?;
     // Reqwest accepts a URL before Hyper's HTTP-URI matcher parses it.
     // That matcher silently drops invalid authorities, which otherwise
     // permits direct requests. Check the actual matcher and auth bytes.
@@ -40,7 +44,7 @@ fn http_proxy(route: &ProxyRoute) -> Option<reqwest::Proxy> {
         .build();
     let matched = matcher.intercept(&DESTINATIONS[0].1.parse().ok()?)?;
     let expected_auth = (!url.username().is_empty()).then(|| (url.username(), url.password().unwrap_or("")));
-    if matched.uri().scheme_str() != Some("socks5h")
+    if matched.uri().scheme_str() != Some(scheme)
         || matched.uri().host() != Some(host)
         || matched.uri().port_u16() != Some(port)
         || matched.raw_auth() != expected_auth

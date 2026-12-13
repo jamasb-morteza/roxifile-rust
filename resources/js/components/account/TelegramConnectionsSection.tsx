@@ -35,6 +35,7 @@ export interface InitialTelegramConnection {
     destination_title?: string | null;
     quota_bytes?: string | null;
     shared_enabled?: boolean;
+    proxy_id?: string | null;
 }
 
 export interface TelegramConnectionItem {
@@ -53,6 +54,7 @@ export interface TelegramConnectionItem {
     used_bytes: string;
     max_upload_bytes: string | null;
     shared_enabled: boolean;
+    proxy_id?: string | null;
     authentication_required: boolean;
     dc_migration_required: boolean;
 }

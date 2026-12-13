@@ -296,3 +296,17 @@ python3 scripts/qa-mesh-quic-local.py --relay-mode forced --interrupt --root-rec
   - Frontend: `npm run check:fix`, `npm run types:check`, `npm run check` (`169` formatted / `152` checked, `0` warnings/errors), `npm run test:frontend` (**96/96**), `npm run build` (`2.10s`) passed.
   - Isolated Playwright/Chromium E2E (`npm run test:browser`, run alone): passed completely, including Music player buffer reporting, Music workspace (`library`, `favorites`, `playlists`, `390px` RTL), **96** UX combinations, and **17** Persian RTL menu/panel reviews.
 - Limits & open gates: live multi-chat MTProto discovery/history pagination soak, live `FILE_REFERENCE_EXPIRED` streaming soak on production Telegram servers, and Step 3–5 tracks remain open (**Release: Not ready**).
+
+## 2026-12-13 — Telegram Focus Track Step 3: Proxy Management UI, Live Diagnostics & HTTP CONNECT
+
+- Added migration `database/migrations/2026_12_13_000005_add_http_connect_proxy_support.rs` adding `'http_connect'` to `telegram_proxy_probes` layer CHECK and `telegram_proxy_probe_runs` failure_layer CHECK. Applied on local `roxi_storage` (batch 30, **94/94** ran, `0` pending).
+- Added fail-closed HTTP/1.1 CONNECT tunnel + Basic auth (`http_connect_tunnel` & `ProxyScheme::HttpConnect`) in `src/domains/networking/services/proxy.rs`, ephemeral loopback SOCKS5-to-HTTP-CONNECT bridge in `src/domains/networking/services/http_connect_bridge.rs` (wired into `telegram::services::runtime::Runtime` for both initial start and `reconnect_proxy`), `http_connect` probe layer & extended HTTP proxy matcher in `proxy_probe`, folder-first web layer `src/domains/networking/{dto/proxies.rs, actions/web_proxies.rs, http/handlers/proxies.rs}` with 8 `/account/proxies*` + `/account/telegram-connections/{id}/proxy` routes in `src/routes/web.rs`, `proxy_id` projection on `TelegramConnectionItem`, and bilingual EN/FA `resources/js/components/account/ProxyManagerSection.tsx` in `AccountSettings.tsx`.
+- Final verification on local `main` (post all code edits):
+  - `bash scripts/check-domain-layout.sh` and `cargo fmt --all --check` passed.
+  - Strict `cargo clippy --locked --offline --all-targets -- -D warnings` passed on both default and `--features grammers-client` builds.
+  - Unit tests (`cargo test --locked --offline --lib domains::networking`): **12/12** passed.
+  - Default Rust integration (`--test-threads=1`): `account_security` **23/23**, `proxy_management_http` **3/3**, `proxy_registry` **12/12**, `telegram_connections` **3/3** passed.
+  - `--features grammers-client` Rust integration (`--test-threads=1`): `proxy_management_http` **3/3**, `proxy_registry` **12/12**, `telegram_sessions` **7/7** passed.
+  - Frontend: `npm run check:fix`, `npm run types:check`, `npm run check` (`170` formatted / `153` checked, `0` warnings/errors), `npm run test:frontend` (**96/96**), `npm run build` (`3.55s`) passed.
+  - Isolated Playwright/Chromium E2E (`npm run test:browser`, run alone): passed completely, including `AccountSettings` (`Connection details` + `ProxyManagerSection`), **96** UX combinations, and **17** Persian RTL menu/panel reviews.
+- Limits & open gates: live external SOCKS5/HTTP CONNECT & MTProto multi-DC redirect QA (`ROXI-03E.08` secondary media DC handling) and Step 4–5 tracks remain open (**Release: Not ready**).

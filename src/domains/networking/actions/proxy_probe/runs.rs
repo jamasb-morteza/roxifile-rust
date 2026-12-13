@@ -82,7 +82,7 @@ fn classify(samples: &[Sample]) -> (&'static str, Option<&'static str>, Option<&
     if samples.iter().any(|s| s.layer == "mtproto" && s.outcome == "ok") {
         return ("reachable", None, None);
     }
-    for layer in ["dns", "tcp", "socks5", "dc2", "mtproto"] {
+    for layer in ["dns", "tcp", "socks5", "http_connect", "dc2", "mtproto"] {
         if let Some(s) = samples
             .iter()
             .find(|s| s.layer == layer && matches!(s.outcome, "failed" | "timeout" | "auth_rejected"))

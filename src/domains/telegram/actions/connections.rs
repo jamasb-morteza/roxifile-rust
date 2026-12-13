@@ -133,6 +133,7 @@ fn map_connection_row(row: &laravel::db::Row) -> laravel::Result<TelegramConnect
         used_bytes: row.try_get::<i64>("used_bytes")?.to_string(),
         max_upload_bytes: row.try_get::<Option<i64>>("max_upload_bytes")?.map(|b| b.to_string()),
         shared_enabled: row.try_get("shared_enabled")?,
+        proxy_id: row.try_get::<Option<i64>>("proxy_id")?.map(|id| id.to_string()),
         authentication_required: row.try_get("authentication_required")?,
         dc_migration_required: row.try_get("dc_migration_required")?,
     })
@@ -144,7 +145,7 @@ async fn load_connection_item(owner: i64, session_id: i64) -> laravel::Result<Te
             CASE WHEN s.invalid_session_at IS NOT NULL AND s.state <> 'invalidated' THEN 'invalid_session' ELSE s.state END AS state,
             s.telegram_account_id, s.verified_home_dc, (s.owner_token IS NOT NULL) AS in_use,
             s.is_default, s.destination_kind, s.destination_chat_id, s.destination_title,
-            s.quota_bytes, s.max_upload_bytes, s.shared_enabled,
+            s.quota_bytes, s.max_upload_bytes, s.shared_enabled, s.proxy_id,
             (s.authentication_required_at IS NOT NULL) AS authentication_required,
             (s.dc_migration_required_at IS NOT NULL) AS dc_migration_required,
             COALESCE((
@@ -186,7 +187,7 @@ pub async fn list_connections(actor: &User) -> laravel::Result<TelegramConnectio
             CASE WHEN s.invalid_session_at IS NOT NULL AND s.state <> 'invalidated' THEN 'invalid_session' ELSE s.state END AS state,
             s.telegram_account_id, s.verified_home_dc, (s.owner_token IS NOT NULL) AS in_use,
             s.is_default, s.destination_kind, s.destination_chat_id, s.destination_title,
-            s.quota_bytes, s.max_upload_bytes, s.shared_enabled,
+            s.quota_bytes, s.max_upload_bytes, s.shared_enabled, s.proxy_id,
             (s.authentication_required_at IS NOT NULL) AS authentication_required,
             (s.dc_migration_required_at IS NOT NULL) AS dc_migration_required,
             COALESCE((
