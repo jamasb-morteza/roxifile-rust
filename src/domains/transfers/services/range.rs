@@ -1,4 +1,4 @@
-pub(in crate::domains::transfers) fn range(header: Option<&str>, size: u64) -> Option<(u64, u64, bool)> {
+pub(crate) fn range(header: Option<&str>, size: u64) -> Option<(u64, u64, bool)> {
     let Some(value) = header else {
         return Some((0, size, false));
     };

@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Serialize)]
 pub struct MediaChatSummary {
     pub id: String,
+    pub session_id: Option<String>,
     pub peer_kind: String,
     pub external_chat_id: String,
     pub title: String,
@@ -14,6 +15,7 @@ pub struct MediaChatSummary {
 
 #[derive(Clone, Debug)]
 pub struct UpsertMediaChatInput {
+    pub session_id: Option<i64>,
     pub peer_kind: String,
     pub external_chat_id: String,
     pub title: String,
@@ -23,6 +25,7 @@ pub struct UpsertMediaChatInput {
 #[derive(Clone, Debug)]
 pub struct DiscoveredMessageTrack {
     pub external_message_id: i64,
+    pub telegram_document_id: Option<i64>,
     pub fingerprint: Option<String>,
     pub title: String,
     pub artist: Option<String>,
@@ -65,6 +68,7 @@ pub struct TrackSummary {
     pub owner_user_id: String,
     pub source_kind: String,
     pub file_id: Option<String>,
+    pub telegram_document_id: Option<String>,
     pub media_chat_id: Option<String>,
     pub external_message_id: Option<i64>,
     pub copied_from_track_id: Option<String>,
@@ -170,7 +174,7 @@ pub fn validate_text_optional(raw: Option<&str>, max_chars: usize, label: &str) 
 
 pub fn validate_peer_kind(raw: &str) -> laravel::Result<String> {
     let normalized = raw.trim().to_ascii_lowercase();
-    if !matches!(normalized.as_str(), "chat" | "channel") {
+    if !matches!(normalized.as_str(), "chat" | "channel" | "saved_messages") {
         return Err(laravel::abort_with(422, "Invalid peer kind."));
     }
     Ok(normalized)

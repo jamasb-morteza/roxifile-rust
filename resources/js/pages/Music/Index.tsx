@@ -7,6 +7,7 @@ import {
     Pause,
     Play,
     Plus,
+    Radio,
     RefreshCw,
     SkipBack,
     SkipForward,
@@ -16,6 +17,7 @@ import {
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AccountField, useAccountText } from '@/components/account/AccountFields';
 import { timeLabel } from '@/components/music/player-state';
+import { TelegramSyncPanel } from '@/components/music/TelegramSyncPanel';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -29,6 +31,7 @@ export type TrackSummary = {
     owner_user_id: string;
     source_kind: string;
     file_id: string | null;
+    telegram_document_id: string | null;
     media_chat_id: string | null;
     external_message_id: number | null;
     copied_from_track_id: string | null;
@@ -126,8 +129,9 @@ export default function MusicIndex() {
     const [search, setSearch] = useState('');
     const [sort, setSort] = useState<'recent' | 'title' | 'artist' | 'plays' | 'rating'>('recent');
 
-    // Register storage track form
+    // Register storage track & Telegram sync forms
     const [registerOpen, setRegisterOpen] = useState(false);
+    const [telegramSyncOpen, setTelegramSyncOpen] = useState(false);
     const [regFileId, setRegFileId] = useState('');
     const [regTitle, setRegTitle] = useState('');
     const [regArtist, setRegArtist] = useState('');
@@ -195,8 +199,15 @@ export default function MusicIndex() {
         return watchStoragePlayback(audioRef.current, `/files/${playbackFile}/preview`);
     }, [playbackFile]);
 
+    function trackStreamUrl(track: TrackSummary): string | null {
+        if (track.file_id) return `/files/${track.file_id}/preview`;
+        if (track.telegram_document_id) return `/telegram/documents/${track.telegram_document_id}/stream`;
+        return null;
+    }
+
     function startTrack(track: TrackSummary) {
-        if (!track.file_id) {
+        const streamUrl = trackStreamUrl(track);
+        if (!streamUrl) {
             setError(
                 t(
                     'This chat-discovered track must be synced/downloaded to storage before browser playback.',
@@ -211,7 +222,7 @@ export default function MusicIndex() {
         setDuration(track.duration_seconds || 0);
         const audio = audioRef.current;
         if (!audio) return;
-        audio.src = `/files/${track.file_id}/preview`;
+        audio.src = streamUrl;
         audio.play().then(
             () => setPlaying(true),
             () => setPlaying(false),
@@ -233,7 +244,7 @@ export default function MusicIndex() {
     }
 
     function stepTrack(delta: -1 | 1) {
-        const playable = tracks.filter((tr) => Boolean(tr.file_id));
+        const playable = tracks.filter((tr) => Boolean(tr.file_id || tr.telegram_document_id));
         if (playable.length === 0) return;
         const idx = currentTrack ? playable.findIndex((tr) => tr.id === currentTrack.id) : -1;
         const nextIdx = idx < 0 ? 0 : (idx + delta + playable.length) % playable.length;
@@ -401,10 +412,27 @@ export default function MusicIndex() {
                             {t('Refresh', 'تازه‌سازی')}
                         </Button>
                         {(view === 'library' || view === 'favorites') && (
-                            <Button type="button" size="sm" disabled={busy} onClick={() => setRegisterOpen((v) => !v)}>
-                                <Plus className="size-3.5" aria-hidden="true" />
-                                {t('Add audio file', 'افزودن فایل صوتی')}
-                            </Button>
+                            <>
+                                <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={busy}
+                                    onClick={() => setTelegramSyncOpen((v) => !v)}
+                                >
+                                    <Radio className="size-3.5" aria-hidden="true" />
+                                    {t('Telegram sync', 'همگام‌سازی تلگرام')}
+                                </Button>
+                                <Button
+                                    type="button"
+                                    size="sm"
+                                    disabled={busy}
+                                    onClick={() => setRegisterOpen((v) => !v)}
+                                >
+                                    <Plus className="size-3.5" aria-hidden="true" />
+                                    {t('Add audio file', 'افزودن فایل صوتی')}
+                                </Button>
+                            </>
                         )}
                         {view === 'playlists' && (
                             <Button
@@ -473,6 +501,8 @@ export default function MusicIndex() {
                         {error}
                     </p>
                 )}
+
+                {telegramSyncOpen && <TelegramSyncPanel onSynced={loadData} />}
 
                 {currentTrack && (
                     <section

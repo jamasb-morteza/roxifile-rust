@@ -1,18 +1,25 @@
 //! Media chats, Telegram music discovery sync, unified library, track tags, and listening statistics.
 use crate::domains::media::dto::library::{
-    ListeningEventSummary, ListeningStatsSummary, MediaChatSummary, RecordPlaybackInput, RegisterStorageTrackInput,
-    SyncChatTracksInput, SyncChatTracksResult, TrackListQuery, TrackListResponse, TrackSummary,
-    UpdateTrackPreferenceInput, UpsertMediaChatInput, normalize_pagination, validate_fingerprint, validate_mime_type,
-    validate_peer_kind, validate_rating, validate_sort, validate_tag_ids, validate_text_optional,
+    DiscoveredMessageTrack, ListeningEventSummary, ListeningStatsSummary, MediaChatSummary, RecordPlaybackInput,
+    RegisterStorageTrackInput, SyncChatTracksInput, SyncChatTracksResult, TrackListQuery, TrackListResponse,
+    TrackSummary, UpdateTrackPreferenceInput, UpsertMediaChatInput, normalize_pagination, validate_fingerprint,
+    validate_mime_type, validate_peer_kind, validate_rating, validate_sort, validate_tag_ids, validate_text_optional,
     validate_text_required,
 };
-use crate::domains::{catalog, identity};
+use crate::domains::{
+    catalog, identity,
+    telegram::{
+        discovery,
+        discovery_service::{LiveDiscoveryBackend, TelegramDiscoveryBackend},
+    },
+};
 use crate::models::User;
 use laravel::db;
 
 fn map_chat(row: &laravel::db::Row) -> laravel::Result<MediaChatSummary> {
     Ok(MediaChatSummary {
         id: row.try_get::<i64>("id")?.to_string(),
+        session_id: row.try_get::<Option<i64>>("session_id")?.map(|v| v.to_string()),
         peer_kind: row.try_get("peer_kind")?,
         external_chat_id: row.try_get("external_chat_id")?,
         title: row.try_get("title")?,
@@ -31,6 +38,9 @@ pub(crate) fn map_track(row: &laravel::db::Row) -> laravel::Result<TrackSummary>
         owner_user_id: row.try_get::<i64>("user_id")?.to_string(),
         source_kind: row.try_get("source_kind")?,
         file_id: row.try_get::<Option<i64>>("file_id")?.map(|v| v.to_string()),
+        telegram_document_id: row
+            .try_get::<Option<i64>>("telegram_document_id")?
+            .map(|v| v.to_string()),
         media_chat_id: row.try_get::<Option<i64>>("media_chat_id")?.map(|v| v.to_string()),
         external_message_id: row.try_get("external_message_id")?,
         copied_from_track_id: row
@@ -58,7 +68,7 @@ pub(crate) fn map_track(row: &laravel::db::Row) -> laravel::Result<TrackSummary>
 
 pub(crate) async fn load_track_for_owner(owner: i64, track_id: i64) -> laravel::Result<TrackSummary> {
     let row = db::query!(
-        "SELECT t.id, t.user_id, t.source_kind, t.file_id, t.media_chat_id, t.external_message_id,
+        "SELECT t.id, t.user_id, t.source_kind, t.file_id, t.telegram_document_id, t.media_chat_id, t.external_message_id,
             t.copied_from_track_id, t.track_identity, t.title, t.artist, t.album, t.genre,
             t.duration_seconds, t.size_bytes, t.mime_type, t.cover_file_id, t.favorite, t.rating,
             t.play_count, t.total_listened_seconds, t.completed_count, t.skip_count,
@@ -82,7 +92,7 @@ pub(crate) async fn load_track_for_owner(owner: i64, track_id: i64) -> laravel::
 pub async fn list_chats(user: &User) -> laravel::Result<Vec<MediaChatSummary>> {
     let owner = identity::owner(user)?;
     let rows = db::query!(
-        "SELECT id, peer_kind, external_chat_id, title, username, last_synced_message_id, synced_track_count,
+        "SELECT id, session_id, peer_kind, external_chat_id, title, username, last_synced_message_id, synced_track_count,
             extract(epoch from last_synced_at)::bigint::text AS last_synced_at_unix
          FROM media_chats
          WHERE user_id = {owner}
@@ -103,17 +113,30 @@ pub async fn upsert_chat(user: &User, input: UpsertMediaChatInput) -> laravel::R
         None => None,
         Some(raw) => Some(validate_text_required(raw, 128, "chat username")?),
     };
+    let session_id = input.session_id;
+    if let Some(sid) = session_id {
+        if sid <= 0 {
+            return Err(laravel::abort_with(422, "Invalid Telegram connection identifier."));
+        }
+        let owned = db::query!("SELECT EXISTS(SELECT 1 FROM telegram_sessions WHERE id = {sid} AND user_id = {owner})")
+            .scalar::<bool>()
+            .await?;
+        if owned != Some(true) {
+            return Err(laravel::abort(404));
+        }
+    }
 
     db::transaction(async |_| {
         catalog::lock_owner(owner).await?;
         let row = db::query!(
-            "INSERT INTO media_chats (user_id, peer_kind, external_chat_id, title, username)
-             VALUES ({owner}, {peer_kind}, {external_chat_id}, {title}, {username})
+            "INSERT INTO media_chats (user_id, session_id, peer_kind, external_chat_id, title, username)
+             VALUES ({owner}, {session_id}, {peer_kind}, {external_chat_id}, {title}, {username})
              ON CONFLICT (user_id, peer_kind, external_chat_id) DO UPDATE
                SET title = EXCLUDED.title,
+                   session_id = COALESCE(EXCLUDED.session_id, media_chats.session_id),
                    username = COALESCE(EXCLUDED.username, media_chats.username),
                    updated_at = clock_timestamp()
-             RETURNING id, peer_kind, external_chat_id, title, username, last_synced_message_id, synced_track_count,
+             RETURNING id, session_id, peer_kind, external_chat_id, title, username, last_synced_message_id, synced_track_count,
                  extract(epoch from last_synced_at)::bigint::text AS last_synced_at_unix"
         )
         .insert_returning()
@@ -193,19 +216,23 @@ pub async fn sync_chat_tracks(
                 None => format!("chat:{external_chat_id}:{}", item.external_message_id),
             };
             let msg_id = item.external_message_id;
+            let tg_doc_id = item.telegram_document_id;
             let duration = item.duration_seconds;
             let size = item.size_bytes;
 
             let res = db::query!(
                 "INSERT INTO media_tracks (
-                    user_id, source_kind, media_chat_id, external_message_id, track_identity,
+                    user_id, source_kind, media_chat_id, external_message_id, telegram_document_id, track_identity,
                     title, artist, album, genre, duration_seconds, size_bytes, mime_type
                  )
                  VALUES (
-                    {owner}, 'chat', {chat_id}, {msg_id}, {track_identity},
+                    {owner}, 'chat', {chat_id}, {msg_id}, {tg_doc_id}, {track_identity},
                     {title}, {artist}, {album}, {genre}, {duration}, {size}, {mime_type}
                  )
-                 ON CONFLICT (user_id, track_identity) DO NOTHING"
+                 ON CONFLICT (user_id, track_identity) DO UPDATE
+                   SET telegram_document_id = COALESCE(EXCLUDED.telegram_document_id, media_tracks.telegram_document_id),
+                       updated_at = clock_timestamp()
+                 WHERE media_tracks.telegram_document_id IS NULL AND EXCLUDED.telegram_document_id IS NOT NULL"
             )
             .insert()
             .await?;
@@ -223,7 +250,7 @@ pub async fn sync_chat_tracks(
                  last_synced_at = clock_timestamp(),
                  updated_at = clock_timestamp()
              WHERE id = {chat_id} AND user_id = {owner}
-             RETURNING id, peer_kind, external_chat_id, title, username, last_synced_message_id, synced_track_count,
+             RETURNING id, session_id, peer_kind, external_chat_id, title, username, last_synced_message_id, synced_track_count,
                  extract(epoch from last_synced_at)::bigint::text AS last_synced_at_unix"
         )
         .select_one()
@@ -238,6 +265,104 @@ pub async fn sync_chat_tracks(
         })
     })
     .await
+}
+
+pub async fn sync_chat_live(
+    user: &User,
+    chat_id: i64,
+    session_id_override: Option<i64>,
+    full_resync: bool,
+    limit: Option<usize>,
+) -> laravel::Result<SyncChatTracksResult> {
+    let owner = identity::owner(user)?;
+    if chat_id <= 0 {
+        return Err(laravel::abort_with(422, "Invalid media chat identifier."));
+    }
+    let chat_row = db::query!("SELECT session_id FROM media_chats WHERE id = {chat_id} AND user_id = {owner}")
+        .select_one()
+        .await?
+        .ok_or_else(|| laravel::abort_with(404, "Media chat unavailable."))?;
+    let stored_session: Option<i64> = chat_row.try_get("session_id")?;
+    let session_id = session_id_override
+        .or(stored_session)
+        .ok_or_else(|| laravel::abort_with(422, "Select an authorized Telegram connection to sync this chat."))?;
+    let backend = LiveDiscoveryBackend::connect(owner, session_id).await?;
+    let result = sync_chat_live_with_backend(user, chat_id, Some(session_id), full_resync, limit, &backend).await;
+    let _ = backend.shutdown().await;
+    result
+}
+
+pub async fn sync_chat_live_with_backend<B: TelegramDiscoveryBackend>(
+    user: &User,
+    chat_id: i64,
+    session_id_override: Option<i64>,
+    full_resync: bool,
+    limit: Option<usize>,
+    backend: &B,
+) -> laravel::Result<SyncChatTracksResult> {
+    let owner = identity::owner(user)?;
+    if chat_id <= 0 {
+        return Err(laravel::abort_with(422, "Invalid media chat identifier."));
+    }
+    let row = db::query!(
+        "SELECT session_id, peer_kind, external_chat_id
+         FROM media_chats
+         WHERE id = {chat_id} AND user_id = {owner}"
+    )
+    .select_one()
+    .await?
+    .ok_or_else(|| laravel::abort_with(404, "Media chat unavailable."))?;
+
+    let stored_session: Option<i64> = row.try_get("session_id")?;
+    let session_id = session_id_override
+        .or(stored_session)
+        .ok_or_else(|| laravel::abort_with(422, "Select an authorized Telegram connection to sync this chat."))?;
+    if let Some(override_sid) = session_id_override {
+        let ok = db::query!(
+            "SELECT EXISTS(SELECT 1 FROM telegram_sessions WHERE id = {override_sid} AND user_id = {owner})"
+        )
+        .scalar::<bool>()
+        .await?;
+        if ok != Some(true) {
+            return Err(laravel::abort(404));
+        }
+        db::query!(
+            "UPDATE media_chats SET session_id = {override_sid}, updated_at = clock_timestamp()
+             WHERE id = {chat_id} AND user_id = {owner}"
+        )
+        .update()
+        .await?;
+    }
+
+    let peer_kind: String = row.try_get("peer_kind")?;
+    let external_chat_id: String = row.try_get("external_chat_id")?;
+    let scanned = discovery::scan_chat_audio_with_backend(
+        user,
+        session_id,
+        &peer_kind,
+        &external_chat_id,
+        limit.unwrap_or(50),
+        backend,
+    )
+    .await?;
+
+    let tracks = scanned
+        .into_iter()
+        .map(|(msg_id, doc_row_id, doc)| DiscoveredMessageTrack {
+            external_message_id: i64::from(msg_id),
+            telegram_document_id: doc_row_id,
+            fingerprint: None,
+            title: doc.title,
+            artist: (!doc.artist.is_empty()).then_some(doc.artist),
+            album: (!doc.album.is_empty()).then_some(doc.album),
+            genre: None,
+            duration_seconds: doc.duration_seconds,
+            size_bytes: doc.size_bytes,
+            mime_type: Some(doc.mime_type),
+        })
+        .collect();
+
+    sync_chat_tracks(user, chat_id, SyncChatTracksInput { full_resync, tracks }).await
 }
 
 pub async fn register_storage_track(user: &User, input: RegisterStorageTrackInput) -> laravel::Result<TrackSummary> {
@@ -422,7 +547,7 @@ pub async fn list_tracks(user: &User, query: TrackListQuery) -> laravel::Result<
     .unwrap_or(0);
 
     let rows = db::query!(
-        "SELECT t.id, t.user_id, t.source_kind, t.file_id, t.media_chat_id, t.external_message_id,
+        "SELECT t.id, t.user_id, t.source_kind, t.file_id, t.telegram_document_id, t.media_chat_id, t.external_message_id,
             t.copied_from_track_id, t.track_identity, t.title, t.artist, t.album, t.genre,
             t.duration_seconds, t.size_bytes, t.mime_type, t.cover_file_id, t.favorite, t.rating,
             t.play_count, t.total_listened_seconds, t.completed_count, t.skip_count,
@@ -692,7 +817,7 @@ pub async fn listening_stats(user: &User) -> laravel::Result<ListeningStatsSumma
     };
 
     let top_rows = db::query!(
-        "SELECT t.id, t.user_id, t.source_kind, t.file_id, t.media_chat_id, t.external_message_id,
+        "SELECT t.id, t.user_id, t.source_kind, t.file_id, t.telegram_document_id, t.media_chat_id, t.external_message_id,
             t.copied_from_track_id, t.track_identity, t.title, t.artist, t.album, t.genre,
             t.duration_seconds, t.size_bytes, t.mime_type, t.cover_file_id, t.favorite, t.rating,
             t.play_count, t.total_listened_seconds, t.completed_count, t.skip_count,

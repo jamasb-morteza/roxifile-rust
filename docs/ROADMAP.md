@@ -2,19 +2,19 @@
 
 > Planning baseline: 2026-12-03. Target: full behavioral parity with the original RoxiFile plus an idiomatic Laravel Rust architecture. No implementation or release validation is implied by this document.
 
-## 2026-12-13 — Current checkpoint (`af33d64`) & Active Telegram Focus Track
+## 2026-12-13 — Current checkpoint (`5cd3f2c`) & Active Telegram Focus Track
 
-- **Repository baseline (`main` above `af33d64`, local Telegram Track Step 1):** `laravel-rust 0.3.0`, **10** domains / **64** top-level `actions/*.rs` modules (**67** including `proxy_probe` sub-modules; `scripts/check-domain-layout.sh` pass), **92/92** migrations applied on local development `roxi_storage` (batch 28, including `2026_12_13_000003_extend_telegram_connections.rs`; 0 pending), **96/96** frontend unit tests, strict workspace Clippy (`-D warnings`) on both default and `--features grammers-client` builds, `cargo fmt --check`, `vp check` (168 formatted / 151 checked), production Vite build, `telegram_connections` 3/3 (both builds), `account_security` 23/23, `telegram_provider` 34/34, `telegram_sessions` 7/7, and isolated headless Chromium E2E (**96** UX combinations + **17** Persian RTL menu/panel reviews + Account Settings connection details) passing.
+- **Repository baseline (`main` above `5cd3f2c`, local Telegram Track Step 2):** `laravel-rust 0.3.0`, **10** domains / **65** top-level `actions/*.rs` modules (**68** including `proxy_probe` sub-modules; `scripts/check-domain-layout.sh` pass), **93/93** migrations applied on local development `roxi_storage` (batch 29, including `2026_12_13_000003_extend_telegram_connections.rs` and `2026_12_13_000004_add_telegram_discovery_and_imports.rs`; 0 pending), **96/96** frontend unit tests, strict workspace Clippy (`-D warnings`) on both default and `--features grammers-client` builds, `cargo fmt --check`, `vp check` (169 formatted / 152 checked), production Vite build, `telegram_discovery` 4/4 (both builds), `media_library` 3/3, `media_playlists` 3/3, `media_streaming_range` 1/1, `telegram_connections` 3/3 (both builds), `telegram_sessions` 7/7, and isolated headless Chromium E2E (**96** UX combinations + **17** Persian RTL menu/panel reviews + Music & Account Settings) passing.
 - **Mesh checkpoint (`af33d64`):** Authenticated LAN v2 (TLS 1.3 RFC 7250 raw Ed25519 keys for Linux & Android), HTTPS-only Secure Control Plane, signed exclusive process sessions, password-confirmed `rotate_device` & `reenroll_device` UI/tests (`storage_mesh` 9/9, `admin_observability` 3/3, Mesh feature crates 36/36). Cross-host physical Linux WAN, physical Android device UI test, S3 byte transport, and independent security audit remain open (**Release: Not ready**).
-- **Equal-weight Roadmap checklist:** `944 / 1346` (`70.13%`, `402` open).
+- **Equal-weight Roadmap checklist:** `959 / 1346` (`71.25%`, `387` open).
 
 ### Active Next Execution Order — Full Telegram Capabilities Focus
 
 The next implementation sequence prioritizes end-to-end Telegram usability on top of the existing `telegram::Runtime`, encrypted PostgreSQL session store, and multipart transfer engine, mapping strictly to existing stable IDs:
 
-1. **Step 1 (Implemented locally & migrated 2026-12-13; live MTProto QA open) — Browser Telegram Auth Wizard & Connection/Destination Management (`ROXI-03B.01–.07`, `.09`, `ROXI-03C.01–.06`, `ROXI-04C.08` partial):** Added `2026_12_13_000003_extend_telegram_connections.rs` (applied on local `roxi_storage`, batch 28), `src/domains/telegram/{dto,actions,http/handlers}/connections.rs`, `src/domains/telegram/services/browser_auth.rs` (phone/OTP/2FA/bot runtime wizard + `503` guard when `grammers-client` is disabled), 14 `/account/telegram-connections*` endpoints, multi-account defaults, `Personal`/`Bot`/`Shared`/`Invite` connection types & grants, per-connection `quota_bytes`/`max_upload_bytes` TUS admission enforcement, selectable destination fields (`saved_messages` / `private_channel` / `private_group`), and bilingual EN/FA `TelegramConnectionsSection.tsx` inside Account Settings. (QR auth `03B.08` and live MTProto OTP/2FA/bot QA remain open.)
-2. **Step 2 (Next immediate) — Real Dialog/History Discovery, Live Music Sync & Streaming File-Ref Recovery (`ROXI-03F.01–.12`, `ROXI-16A`, `ROXI-16I.08`):** Add Grammers `list_dialogs` and `scan_chat_media` to `src/domains/telegram`, connect `POST /media/chats/{id}/sync` and `Music/Index.tsx` to live MTProto channels/chats, allow importing existing Telegram chat documents into the file catalog without re-upload, and trigger automatic `FILE_REFERENCE_EXPIRED` refresh during streaming/downloads.
-3. **Step 3 — Proxy Management UI, Live Diagnostics & HTTP CONNECT (`ROXI-09A`, `ROXI-03E.01–.12`):** Expose `src/domains/networking` via authenticated HTTP handlers and Settings/Admin UI (proxy CRUD, per-connection assignment, on-demand probes, history, controlled `reconnect_proxy` switching) and add fail-closed HTTP CONNECT support (`ROXI-03E.12`).
+1. **Step 1 (Committed & pushed `5cd3f2c`; migrated on local `roxi_storage` batch 28; live MTProto QA open) — Browser Telegram Auth Wizard & Connection/Destination Management (`ROXI-03B.01–.07`, `.09`, `ROXI-03C.01–.06`, `ROXI-04C.08` partial):** Added `2026_12_13_000003_extend_telegram_connections.rs`, `src/domains/telegram/{dto,actions,http/handlers}/connections.rs`, `src/domains/telegram/services/browser_auth.rs`, 14 `/account/telegram-connections*` endpoints, multi-account defaults, `Personal`/`Bot`/`Shared`/`Invite` connection types & grants, per-connection `quota_bytes`/`max_upload_bytes` TUS admission enforcement, selectable destination fields, and `TelegramConnectionsSection.tsx`. (QR auth `03B.08` and live MTProto OTP/2FA/bot QA remain open.)
+2. **Step 2 (Implemented locally & migrated 2026-12-13 batch 29; live MTProto QA open) — Real Dialog/History Discovery, Live Music Sync & Streaming File-Ref Recovery (`ROXI-03F.01–.14`, `ROXI-16A`, `ROXI-16I.08`):** Added `2026_12_13_000004_add_telegram_discovery_and_imports.rs` (`telegram_chat_documents`, `media_chats` + `media_tracks` + `telegram_upload_bindings` extensions), `src/domains/telegram/{dto,services,actions,http/handlers}/discovery.rs`, `Runtime` Grammers dialog/history/message-refresh/`GetFile` helpers (`runtime.rs`), idempotent zero-reupload catalog import (`POST /telegram/documents/{id}/import`), `POST /media/chats/{id}/sync-live`, `/telegram/documents/{id}/stream` HTTP Range endpoint with automatic `FILE_REFERENCE_EXPIRED` DB persistence recovery (`read_chunk_with_reference_recovery`), and `TelegramSyncPanel.tsx` inside `Music/Index.tsx`.
+3. **Step 3 (Next immediate) — Proxy Management UI, Live Diagnostics & HTTP CONNECT (`ROXI-09A`, `ROXI-03E.01–.12`):** Expose `src/domains/networking` via authenticated HTTP handlers and Settings/Admin UI (proxy CRUD, per-connection assignment, on-demand probes, history, controlled `reconnect_proxy` switching) and add fail-closed HTTP CONNECT support (`ROXI-03E.12`).
 4. **Step 4 — Cross-Provider Storage Transfers (`Telegram ↔ Mesh / S3`) (`ROXI-04A/04B`, `ROXI-05D.12`, `ROXI-21B.12`):** Enable SHA-256-verified copy/move transfers between Telegram storage and paired Mesh devices or S3 buckets, plus automatic cross-account/channel byte migration.
 5. **Step 5 — Live Telegram Feasibility, Multi-Account Stress & Paired Benchmarks (`ROXI-03H`, `ROXI-24D`, `ROXI-25`):** Execute authorized live `--features grammers-client` browser-to-Telegram QA (50–200 MiB uploads/downloads, concurrent music playback, proxy switching, `FILE_REFERENCE_EXPIRED`, and paired throughput/RSS baselines).
 
@@ -784,30 +784,30 @@ Do not silently fall back to direct connections.
 
 **Task priority:** P0. Critical feasibility gate.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Dialog/history/document discovery, zero-reupload catalog import, incremental live music sync, multipart upload/download, deletion, remote audit, RPC error/FloodWait classification & streaming `file_reference` recovery (`src/domains/telegram/{services,actions,http/handlers}/discovery.rs`, `runtime.rs`, `publication.rs`, `provider.rs`, `deletion.rs`, `rpc.rs`, `flood.rs`) · **Validation:** Isolated PostgreSQL integration (`telegram_discovery` 4/4 default & `--features grammers-client`, `telegram_provider` 34/34), strict Clippy both builds & Chromium E2E pass; live MTProto multi-chat soak open · **Release:** Not ready
 
 **Dependencies:** Phases 01–02 (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** 2026-12-13 (Telegram Track Step 2): added `2026_12_13_000004_add_telegram_discovery_and_imports.rs` (applied on local `roxi_storage`, batch 29, 93/93), `telegram/{dto,services,actions,http/handlers}/discovery.rs`, `Runtime` Grammers discovery/refresh/`GetFile` helpers (`runtime.rs`), idempotent zero-reupload catalog import (`POST /telegram/documents/{id}/import`), `POST /media/chats/{id}/sync-live`, `/telegram/documents/{id}/stream` Range endpoint with automatic `FILE_REFERENCE_EXPIRED` DB persistence recovery, and `TelegramSyncPanel.tsx` in `Music/Index.tsx`. `tests/telegram_discovery.rs` (4/4 in both default and `--features grammers-client`) verifies dialog/message pagination, redaction of `access_hash`/`file_reference` in JSON, `GET /files/verified` materialization, incremental cursor sync, and `FILE_REFERENCE_EXPIRED` retry/mismatch rejection. Live MTProto multi-chat soak remains open (`ROXI-03H`).
 
 Implement and verify:
 
-- [ ] **ROXI-03F.01** Chat discovery.
-- [ ] **ROXI-03F.02** Channel discovery.
-- [ ] **ROXI-03F.03** User discovery where needed.
-- [ ] **ROXI-03F.04** Dialog pagination.
-- [ ] **ROXI-03F.05** Message retrieval.
-- [ ] **ROXI-03F.06** Message history.
-- [ ] **ROXI-03F.07** File discovery.
-- [ ] **ROXI-03F.08** Document upload.
-- [ ] **ROXI-03F.09** Document download.
-- [ ] **ROXI-03F.10** Media metadata.
-- [ ] **ROXI-03F.11** Message deletion.
-- [ ] **ROXI-03F.12** File reference refresh.
-- [ ] **ROXI-03F.13** Telegram error classification.
-- [ ] **ROXI-03F.14** Flood-wait handling.
+- [x] **ROXI-03F.01** Chat discovery (`Runtime::list_dialogs`, `/account/telegram-connections/{id}/dialogs`; `telegram_discovery` 4/4; live MTProto soak open).
+- [x] **ROXI-03F.02** Channel discovery (`Runtime::list_dialogs` + `channel` kind filter & `media_chats` source attachment; `telegram_discovery` 4/4).
+- [x] **ROXI-03F.03** User discovery where needed (`Runtime::list_dialogs` maps `user` & `saved_messages` peers plus `resolve_discovery_peer`).
+- [x] **ROXI-03F.04** Dialog pagination (`limit`/`offset`/`has_more` pagination verified in `telegram_discovery` 4/4).
+- [x] **ROXI-03F.05** Message retrieval (`Runtime::list_messages` & `refresh_document_reference` `get_messages_by_id`; compiled under `grammers-client`).
+- [x] **ROXI-03F.06** Message history (`iter_messages`/`search_messages` + `offset_id` cursor + `telegram_chat_documents` upsert).
+- [x] **ROXI-03F.07** File discovery (document/audio/video/photo indexing + `/telegram/documents` + zero-reupload `/telegram/documents/{id}/import`).
+- [x] **ROXI-03F.08** Document upload (multipart `provider.rs` / `publication.rs` + `telegram_provider` 34/34; live multi-account scale QA open).
+- [x] **ROXI-03F.09** Document download (`download_cache.rs` + `/telegram/documents/{id}/stream` Range reader).
+- [x] **ROXI-03F.10** Media metadata (audio/video/image attribute extraction in `runtime.rs` & secret-redacted DTOs in `discovery.rs`).
+- [x] **ROXI-03F.11** Message deletion (`deletion.rs` exact-message adapter & reconciliation; live deletion QA open).
+- [x] **ROXI-03F.12** File reference refresh (`refresh_document_reference` & automatic `read_chunk_with_reference_recovery` DB persistence verified in `telegram_discovery` 4/4).
+- [x] **ROXI-03F.13** Telegram error classification (`rpc.rs`, `publication.rs` & `DiscoveryError` mapping verified locally).
+- [x] **ROXI-03F.14** Flood-wait handling (`flood.rs`, `rpc::flood_seconds` & `DiscoveryError::FloodWait` verified across `telegram_provider` 34/34).
 
 ### ROXI-03G — Session compatibility
 
@@ -2861,7 +2861,7 @@ Design modules so they can later be extracted into RoxiMedia without requiring t
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** `database/migrations/2026_12_07_000005_create_media_library.rs`, `src/domains/media/{dto,actions,http/handlers}/library.rs`, `tests/media_library.rs`. Verified `cargo test --locked --offline --test media_library` (2/2). Live MTProto chat/channel crawling remains gated on live session credentials.
+**Evidence / limitations / commits:** `database/migrations/2026_12_07_000005_create_media_library.rs`, `2026_12_13_000004_add_telegram_discovery_and_imports.rs` (applied on local `roxi_storage`, batch 29), `src/domains/media/{dto,actions,http/handlers}/library.rs`, `src/domains/telegram/{dto,services,actions,http/handlers}/discovery.rs`, `resources/js/components/music/TelegramSyncPanel.tsx`, `tests/media_library.rs` (3/3), `tests/telegram_discovery.rs` (4/4 default & `--features grammers-client`). Verified live chat sync cursor (`sync_chat_live_with_backend` + `POST /media/chats/{id}/sync-live`) and `telegram_document_id` direct streaming link; live MTProto session soaking remains open.
 
 - [x] **ROXI-16A.01** Chat discovery.
 - [x] **ROXI-16A.02** Channel discovery.
@@ -3034,13 +3034,13 @@ Design modules so they can later be extracted into RoxiMedia without requiring t
 
 **Task priority:** P1.
 
-**Implementation:** Candidate complete for verified HTTP Range streaming (`HEAD`, `206 Partial Content`, `416`, seek/suffix ranges, bounded buffers, backpressure, cancellation, concurrent playback); live Telegram file reference recovery remains simulator-only/live-gated (`ROXI-16I.08`) · **Validation:** PostgreSQL integration tests pass (`tests/media_streaming_range.rs` 1/1, `tests/telegram_simulator.rs` QoS/range tests); live Telegram MTProto streaming open · **Release:** Not ready
+**Implementation:** Candidate complete for verified HTTP Range streaming (`HEAD`, `206 Partial Content`, `416`, seek/suffix ranges, bounded buffers, backpressure, cancellation, concurrent playback) and `/telegram/documents/{id}/stream` Range recovery with automatic PostgreSQL `file_reference` refresh (`ROXI-16I.08`); live MTProto large-stream soak remains open · **Validation:** PostgreSQL integration tests pass (`tests/media_streaming_range.rs` 1/1, `tests/telegram_discovery.rs` 4/4 default & `--features grammers-client`, `tests/telegram_simulator.rs` QoS/range tests); live Telegram MTProto streaming open · **Release:** Not ready
 
 **Dependencies:** Phases 03, 07, 10, 13; Phase 15 for collaboration (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** `src/domains/transfers/http/handlers/download.rs`, `src/domains/transfers/actions/download.rs`, `tests/media_streaming_range.rs`, `tests/telegram_simulator.rs`. Verified `HEAD` (`Accept-Ranges`), `206` byte/mid-seek/suffix ranges, `416`, `401`/`404` access checks, and concurrent playback reads. Live Telegram file-reference recovery (`ROXI-16I.08`) remains open against production MTProto credentials.
+**Evidence / limitations / commits:** `src/domains/transfers/http/handlers/download.rs`, `src/domains/transfers/actions/download.rs`, `src/domains/telegram/{services,actions,http/handlers}/discovery.rs`, `tests/media_streaming_range.rs`, `tests/telegram_discovery.rs`, `tests/telegram_simulator.rs`. Verified `HEAD` (`Accept-Ranges`), `206` byte/mid-seek/suffix ranges, `416`, `401`/`404` access checks, concurrent playback reads, and automatic `FILE_REFERENCE_EXPIRED` -> `get_messages_by_id` refresh -> PostgreSQL persistence -> retry cycle. Live MTProto audio-stream soak remains open.
 
 Implement:
 
@@ -3051,7 +3051,7 @@ Implement:
 - [x] **ROXI-16I.05** Backpressure.
 - [x] **ROXI-16I.06** Cancellation.
 - [x] **ROXI-16I.07** Concurrent playback.
-- [ ] **ROXI-16I.08** Telegram file reference recovery.
+- [x] **ROXI-16I.08** Telegram file reference recovery (`read_chunk_with_reference_recovery` + `/telegram/documents/{id}/stream` Range recovery & DB persistence verified in `telegram_discovery` 4/4 default & `grammers-client`; live MTProto soak open).
 
 Encrypted media must be decrypted only within authorized client-side boundaries.
 

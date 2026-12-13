@@ -1,14 +1,21 @@
 //! Internal runtime. The session owner remains reserved until the sender pool is
 //! proven stopped; dropping a runtime is not proof of shutdown.
 use super::{
+    discovery::{DiscoveryError, RefreshedDocumentRef, ScannedMessagesPage},
     proxy::ProxyRoute,
     registry::{self, ConnectionKind, SessionError},
     session::PostgresSession,
 };
+use crate::domains::telegram::dto::discovery::{
+    DialogListPage, DiscoveredDialog, DiscoveredDocument, RawDiscoveredMessage, RawDocumentLocator,
+};
 use grammers_client::{
-    Client, SenderPool, SignInError,
+    Client, InvocationError, SenderPool, SignInError,
     client::{LoginToken, PasswordToken},
+    media::Media,
+    peer::Peer,
     sender::{ConnectionParams, NoRetries},
+    tl,
 };
 use std::{
     sync::{
@@ -856,6 +863,471 @@ impl Runtime {
         self.heartbeat.abort();
         let _ = (&mut self.heartbeat).await;
         registry::invalidate(self.session.lease()).await
+    }
+
+    pub async fn list_dialogs(
+        &mut self,
+        limit: usize,
+        offset: usize,
+        kind_filter: Option<&str>,
+    ) -> Result<DialogListPage, DiscoveryError> {
+        self.ensure_verified_for_discovery().await?;
+        let self_account_id = match self.challenge {
+            Challenge::Verified(account) => account,
+            _ => return Err(DiscoveryError::Unauthorized),
+        };
+        let normalized_limit = limit.clamp(1, 100);
+        let filter = kind_filter.map(str::trim).filter(|v| !v.is_empty());
+
+        let mut dialogs = self.client.iter_dialogs();
+        let mut matched: Vec<DiscoveredDialog> = Vec::new();
+        let mut scanned = 0usize;
+        let max_scan = offset.saturating_add(normalized_limit).saturating_add(1).min(500);
+        let mut hit_cap = false;
+
+        while scanned < 500 {
+            let next_dialog = tokio::time::timeout(RPC_DEADLINE, dialogs.next())
+                .await
+                .map_err(|_| DiscoveryError::Unavailable("Telegram dialog scan timed out.".into()))?
+                .map_err(map_invocation_error)?;
+            let Some(dialog) = next_dialog else {
+                break;
+            };
+            scanned += 1;
+            let peer = dialog.peer();
+            let peer_kind = dialog_kind_name(peer, self_account_id);
+            if let Some(target_kind) = filter
+                && target_kind != peer_kind
+            {
+                continue;
+            }
+            let external_chat_id = peer
+                .id()
+                .bot_api_dialog_id()
+                .or_else(|| peer.id().bare_id())
+                .unwrap_or(self_account_id)
+                .to_string();
+            let title = if peer_kind == "saved_messages" {
+                "Saved Messages".to_string()
+            } else {
+                peer.name()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&external_chat_id)
+                    .to_string()
+            };
+            let unread_count = match &dialog.raw {
+                tl::enums::Dialog::Dialog(raw) => raw.unread_count,
+                _ => 0,
+            };
+            matched.push(DiscoveredDialog {
+                peer_kind: peer_kind.to_string(),
+                external_chat_id,
+                title,
+                username: peer.username().map(str::to_string),
+                unread_count,
+            });
+            if matched.len() >= max_scan {
+                hit_cap = matched.len() > offset.saturating_add(normalized_limit);
+                break;
+            }
+        }
+
+        let total = matched.len();
+        let has_more = hit_cap || total > offset.saturating_add(normalized_limit);
+        let slice = matched.into_iter().skip(offset).take(normalized_limit).collect();
+
+        Ok(DialogListPage {
+            data: slice,
+            total,
+            offset,
+            limit: normalized_limit,
+            has_more,
+        })
+    }
+
+    pub async fn list_messages(
+        &mut self,
+        peer_kind: &str,
+        external_chat_id: &str,
+        limit: usize,
+        offset_id: Option<i32>,
+        media_filter: Option<&str>,
+    ) -> Result<ScannedMessagesPage, DiscoveryError> {
+        self.ensure_verified_for_discovery().await?;
+        let (peer_ref, chat_title, canonical_peer_kind) =
+            self.resolve_discovery_peer(peer_kind, external_chat_id).await?;
+        let normalized_limit = limit.clamp(1, 100);
+        let filter = match media_filter.map(str::trim).filter(|v| !v.is_empty()) {
+            Some("audio") => Some(tl::enums::MessagesFilter::InputMessagesFilterMusic),
+            Some("document") => Some(tl::enums::MessagesFilter::InputMessagesFilterDocument),
+            Some("video") => Some(tl::enums::MessagesFilter::InputMessagesFilterVideo),
+            Some("photo") => Some(tl::enums::MessagesFilter::InputMessagesFilterPhotos),
+            _ => None,
+        };
+
+        let mut messages = Vec::new();
+        let fetch_target = normalized_limit.saturating_add(1);
+
+        if let Some(msg_filter) = filter {
+            let mut iter = self.client.search_messages(peer_ref).filter(msg_filter);
+            if let Some(oid) = offset_id.filter(|v| *v > 0) {
+                iter = iter.offset_id(oid);
+            }
+            while messages.len() < fetch_target {
+                let next_msg = tokio::time::timeout(RPC_DEADLINE, iter.next())
+                    .await
+                    .map_err(|_| DiscoveryError::Unavailable("Telegram message search timed out.".into()))?
+                    .map_err(map_invocation_error)?;
+                let Some(msg) = next_msg else {
+                    break;
+                };
+                messages.push(extract_raw_message(
+                    &msg,
+                    &canonical_peer_kind,
+                    external_chat_id,
+                    &chat_title,
+                ));
+            }
+        } else {
+            let mut iter = self.client.iter_messages(peer_ref);
+            if let Some(oid) = offset_id.filter(|v| *v > 0) {
+                iter = iter.offset_id(oid);
+            }
+            while messages.len() < fetch_target {
+                let next_msg = tokio::time::timeout(RPC_DEADLINE, iter.next())
+                    .await
+                    .map_err(|_| DiscoveryError::Unavailable("Telegram history read timed out.".into()))?
+                    .map_err(map_invocation_error)?;
+                let Some(msg) = next_msg else {
+                    break;
+                };
+                messages.push(extract_raw_message(
+                    &msg,
+                    &canonical_peer_kind,
+                    external_chat_id,
+                    &chat_title,
+                ));
+            }
+        }
+
+        let has_more = messages.len() > normalized_limit;
+        let next_offset_id = if has_more {
+            messages.truncate(normalized_limit);
+            messages.last().map(|m| m.message_id)
+        } else {
+            None
+        };
+
+        Ok(ScannedMessagesPage {
+            chat_title,
+            messages,
+            next_offset_id,
+            has_more,
+        })
+    }
+
+    pub async fn refresh_document_reference(
+        &mut self,
+        peer_kind: &str,
+        external_chat_id: &str,
+        message_id: i32,
+        expected_document_id: i64,
+    ) -> Result<RefreshedDocumentRef, DiscoveryError> {
+        self.ensure_verified_for_discovery().await?;
+        if message_id <= 0 || expected_document_id <= 0 {
+            return Err(DiscoveryError::InvalidFileReference);
+        }
+        let (peer_ref, _, _) = self.resolve_discovery_peer(peer_kind, external_chat_id).await?;
+        let fetched = tokio::time::timeout(RPC_DEADLINE, self.client.get_messages_by_id(peer_ref, &[message_id]))
+            .await
+            .map_err(|_| DiscoveryError::Unavailable("Telegram message refresh timed out.".into()))?
+            .map_err(map_invocation_error)?;
+
+        let Some(Some(msg)) = fetched.into_iter().next() else {
+            return Err(DiscoveryError::NotFound);
+        };
+        let Some(Media::Document(doc)) = msg.media() else {
+            return Err(DiscoveryError::InvalidFileReference);
+        };
+        let Some(tl::enums::Document::Document(raw_doc)) = doc.raw.document.as_ref() else {
+            return Err(DiscoveryError::InvalidFileReference);
+        };
+        if raw_doc.id != expected_document_id || raw_doc.file_reference.is_empty() {
+            return Err(DiscoveryError::InvalidFileReference);
+        }
+        Ok(RefreshedDocumentRef {
+            document_id: raw_doc.id,
+            access_hash: raw_doc.access_hash,
+            dc_id: raw_doc.dc_id,
+            file_reference: raw_doc.file_reference.clone(),
+        })
+    }
+
+    pub async fn read_document_chunk(
+        &mut self,
+        locator: &RawDocumentLocator,
+        offset: i64,
+        limit: i32,
+    ) -> Result<Vec<u8>, DiscoveryError> {
+        self.ensure_verified_for_discovery().await?;
+        let dc_id = if (1..=5).contains(&locator.dc_id) {
+            locator.dc_id
+        } else {
+            self.forwarding_dc().unwrap_or(1)
+        };
+        let location = tl::enums::InputFileLocation::InputDocumentFileLocation(tl::types::InputDocumentFileLocation {
+            id: locator.document_id,
+            access_hash: locator.access_hash,
+            file_reference: locator.file_reference.clone(),
+            thumb_size: String::new(),
+        });
+        let result = tokio::time::timeout(
+            RPC_DEADLINE,
+            self.client.invoke_in_dc(
+                dc_id,
+                &tl::functions::upload::GetFile {
+                    precise: true,
+                    cdn_supported: false,
+                    location,
+                    offset,
+                    limit,
+                },
+            ),
+        )
+        .await
+        .map_err(|_| DiscoveryError::Unavailable("Telegram file read timed out.".into()))?
+        .map_err(map_invocation_error)?;
+
+        match result {
+            tl::enums::upload::File::File(file) => Ok(file.bytes),
+            tl::enums::upload::File::CdnRedirect(_) => Err(DiscoveryError::Unavailable(
+                "Telegram CDN redirect is not enabled for streaming.".into(),
+            )),
+        }
+    }
+
+    async fn ensure_verified_for_discovery(&mut self) -> Result<(), DiscoveryError> {
+        self.check_ownership().await.map_err(|_| DiscoveryError::Unauthorized)?;
+        super::rpc::ensure_ready(self.session.lease().user_id(), self.session.lease().id())
+            .await
+            .map_err(|err| DiscoveryError::Unavailable(err.to_string()))?;
+        if !matches!(self.challenge, Challenge::Verified(_)) {
+            return Err(DiscoveryError::Unauthorized);
+        }
+        Ok(())
+    }
+
+    async fn resolve_discovery_peer(
+        &self,
+        peer_kind: &str,
+        external_chat_id: &str,
+    ) -> Result<(grammers_session::types::PeerRef, String, String), DiscoveryError> {
+        if peer_kind == "saved_messages" || external_chat_id.eq_ignore_ascii_case("self") {
+            let me = tokio::time::timeout(RPC_DEADLINE, self.client.get_me())
+                .await
+                .map_err(|_| DiscoveryError::Unavailable("Telegram get_me timed out.".into()))?
+                .map_err(map_invocation_error)?;
+            let peer = Peer::User(me);
+            let peer_ref = peer
+                .to_ref()
+                .await
+                .map_err(|_| DiscoveryError::Unauthorized)?
+                .ok_or(DiscoveryError::Unauthorized)?;
+            return Ok((peer_ref, "Saved Messages".to_string(), "saved_messages".to_string()));
+        }
+
+        let trimmed = external_chat_id.trim();
+        let self_account_id = match self.challenge {
+            Challenge::Verified(id) => id,
+            _ => 0,
+        };
+        if let Some(handle) = trimmed.strip_prefix('@').filter(|s| !s.is_empty()) {
+            let peer = tokio::time::timeout(RPC_DEADLINE, self.client.resolve_username(handle))
+                .await
+                .map_err(|_| DiscoveryError::Unavailable("Telegram username lookup timed out.".into()))?
+                .map_err(map_invocation_error)?
+                .ok_or(DiscoveryError::NotFound)?;
+            let peer_ref = peer
+                .to_ref()
+                .await
+                .map_err(|_| DiscoveryError::NotFound)?
+                .ok_or(DiscoveryError::NotFound)?;
+            let kind = dialog_kind_name(&peer, self_account_id).to_string();
+            let title = peer.name().unwrap_or(handle).to_string();
+            return Ok((peer_ref, title, kind));
+        }
+
+        let numeric = trimmed.parse::<i64>().ok();
+        let mut dialogs = self.client.iter_dialogs();
+        let mut scanned = 0usize;
+        while scanned < 500 {
+            let next_dialog = tokio::time::timeout(RPC_DEADLINE, dialogs.next())
+                .await
+                .map_err(|_| DiscoveryError::Unavailable("Telegram dialog lookup timed out.".into()))?
+                .map_err(map_invocation_error)?;
+            let Some(dialog) = next_dialog else {
+                break;
+            };
+            scanned += 1;
+            let peer = dialog.peer();
+            let id_matches = if let Some(target) = numeric {
+                peer.id().bot_api_dialog_id() == Some(target)
+                    || peer.id().bare_id().is_some_and(|bare| bare == target.abs())
+            } else {
+                peer.username().is_some_and(|u| u.eq_ignore_ascii_case(trimmed))
+            };
+            if id_matches {
+                let kind = dialog_kind_name(peer, self_account_id).to_string();
+                let peer_ref = peer
+                    .to_ref()
+                    .await
+                    .map_err(|_| DiscoveryError::NotFound)?
+                    .ok_or(DiscoveryError::NotFound)?;
+                let title = peer.name().unwrap_or(trimmed).to_string();
+                return Ok((peer_ref, title, kind));
+            }
+        }
+
+        Err(DiscoveryError::NotFound)
+    }
+}
+
+fn dialog_kind_name(peer: &Peer, self_account_id: i64) -> &'static str {
+    match peer {
+        Peer::User(_) => {
+            if peer.id().bare_id() == Some(self_account_id) {
+                "saved_messages"
+            } else {
+                "user"
+            }
+        }
+        Peer::Group(_) => "chat",
+        Peer::Channel(_) | Peer::Community(_) => "channel",
+    }
+}
+
+fn extract_raw_message(
+    msg: &grammers_client::message::Message,
+    peer_kind: &str,
+    external_chat_id: &str,
+    chat_title: &str,
+) -> RawDiscoveredMessage {
+    let message_date_unix = match &msg.raw {
+        tl::enums::Message::Message(raw) => Some(i64::from(raw.date)),
+        tl::enums::Message::Service(raw) => Some(i64::from(raw.date)),
+        tl::enums::Message::Empty(_) => None,
+    };
+
+    let (document, raw_locator) = match msg.media() {
+        Some(Media::Document(doc)) => match doc.raw.document.as_ref() {
+            Some(tl::enums::Document::Document(raw_doc)) if raw_doc.id > 0 => {
+                let mime_type = doc.mime_type().unwrap_or("application/octet-stream").to_string();
+                let filename = doc
+                    .name()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("telegram-{}.bin", raw_doc.id));
+                let audio_title = doc.audio_title().unwrap_or("").trim().to_string();
+                let artist = doc.performer().unwrap_or("").trim().to_string();
+                let duration_seconds = doc.duration().map(|d| d.max(0.0).round() as i32).unwrap_or(0);
+                let (width, height) = match doc.resolution() {
+                    Some((w, h)) => (Some(w), Some(h)),
+                    None => (None, None),
+                };
+                let is_audio = mime_type.starts_with("audio/")
+                    || raw_doc
+                        .attributes
+                        .iter()
+                        .any(|attr| matches!(attr, tl::enums::DocumentAttribute::Audio(_)));
+                let is_video = mime_type.starts_with("video/")
+                    || raw_doc
+                        .attributes
+                        .iter()
+                        .any(|attr| matches!(attr, tl::enums::DocumentAttribute::Video(_)));
+                let is_photo = mime_type.starts_with("image/");
+                let media_kind = if is_audio {
+                    "audio"
+                } else if is_video {
+                    "video"
+                } else if is_photo {
+                    "photo"
+                } else {
+                    "document"
+                }
+                .to_string();
+                let title = if !audio_title.is_empty() {
+                    audio_title
+                } else {
+                    filename
+                        .rsplit_once('.')
+                        .map(|(stem, _)| stem.to_string())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| filename.clone())
+                };
+                let summary = DiscoveredDocument {
+                    message_id: msg.id(),
+                    document_id: raw_doc.id.to_string(),
+                    dc_id: raw_doc.dc_id,
+                    filename,
+                    mime_type,
+                    size_bytes: raw_doc.size.max(0),
+                    media_kind,
+                    title,
+                    artist,
+                    album: String::new(),
+                    duration_seconds,
+                    width,
+                    height,
+                    has_file_reference: !raw_doc.file_reference.is_empty(),
+                };
+                let locator = RawDocumentLocator {
+                    peer_kind: peer_kind.to_string(),
+                    external_chat_id: external_chat_id.to_string(),
+                    message_id: msg.id(),
+                    document_id: raw_doc.id,
+                    access_hash: raw_doc.access_hash,
+                    dc_id: raw_doc.dc_id,
+                    file_reference: raw_doc.file_reference.clone(),
+                };
+                (Some(summary), Some(locator))
+            }
+            _ => (None, None),
+        },
+        _ => (None, None),
+    };
+
+    RawDiscoveredMessage {
+        message_id: msg.id(),
+        chat_title: chat_title.to_string(),
+        message_date_unix,
+        caption: msg.text().to_string(),
+        document,
+        raw_locator,
+    }
+}
+
+fn map_invocation_error(error: InvocationError) -> DiscoveryError {
+    match error {
+        InvocationError::Rpc(rpc) if rpc.name == "FILE_REFERENCE_EXPIRED" => DiscoveryError::FileReferenceExpired,
+        InvocationError::Rpc(rpc)
+            if matches!(
+                rpc.name.as_str(),
+                "FILE_REFERENCE_INVALID" | "FILE_REFERENCE_EMPTY" | "FILE_ID_INVALID"
+            ) =>
+        {
+            DiscoveryError::InvalidFileReference
+        }
+        InvocationError::Rpc(rpc) if super::rpc::flood_seconds(&rpc).is_some() => {
+            DiscoveryError::FloodWait(super::rpc::flood_seconds(&rpc).unwrap_or(30))
+        }
+        InvocationError::Rpc(rpc) if super::rpc::is_invalid_session(&rpc) || super::rpc::is_authentication(&rpc) => {
+            DiscoveryError::Unauthorized
+        }
+        InvocationError::Rpc(rpc) => DiscoveryError::Unavailable(format!("Telegram RPC error: {}", rpc.name)),
+        InvocationError::Io(err) => DiscoveryError::Unavailable(format!("Telegram I/O error: {err}")),
+        other => DiscoveryError::Unavailable(format!("Telegram client error: {other}")),
     }
 }
 

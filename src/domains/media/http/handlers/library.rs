@@ -27,6 +27,7 @@ fn parse_id(raw: &str) -> laravel::Result<i64> {
 #[laravel::input]
 #[validate(authenticated)]
 pub struct UpsertMediaChatPayload {
+    session_id: Option<i64>,
     #[validate(required, max_length(16))]
     peer_kind: String,
     #[validate(required, max_length(128))]
@@ -63,6 +64,14 @@ pub struct SyncChatTracksPayload {
     full_resync: Option<bool>,
     #[validate(required)]
     tracks: Vec<DiscoveredTrackPayload>,
+}
+
+#[laravel::input]
+#[validate(authenticated)]
+pub struct SyncChatLivePayload {
+    session_id: Option<i64>,
+    full_resync: Option<bool>,
+    limit: Option<i64>,
 }
 
 #[laravel::input]
@@ -134,6 +143,7 @@ pub async fn upsert_chat(
     let chat = actions::upsert_chat(
         &user,
         UpsertMediaChatInput {
+            session_id: input.session_id,
             peer_kind: input.peer_kind,
             external_chat_id: input.external_chat_id,
             title: input.title,
@@ -154,6 +164,7 @@ pub async fn sync_chat_tracks(
         .into_iter()
         .map(|item| DiscoveredMessageTrack {
             external_message_id: item.external_message_id,
+            telegram_document_id: None,
             fingerprint: item.fingerprint,
             title: item.title,
             artist: item.artist,
@@ -171,6 +182,26 @@ pub async fn sync_chat_tracks(
             full_resync: input.full_resync.unwrap_or(false),
             tracks,
         },
+    )
+    .await?;
+    json(res, StatusCode::OK)
+}
+
+pub async fn sync_chat_live(
+    user: Authenticated<User>,
+    Params(id): Params<String>,
+    Valid(input): Valid<SyncChatLivePayload>,
+) -> laravel::Result<Response> {
+    let limit = input
+        .limit
+        .map(|v| usize::try_from(v).map_err(|_| laravel::abort_with(422, "Invalid sync limit.")))
+        .transpose()?;
+    let res = actions::sync_chat_live(
+        &user,
+        parse_id(&id)?,
+        input.session_id,
+        input.full_resync.unwrap_or(false),
+        limit,
     )
     .await?;
     json(res, StatusCode::OK)

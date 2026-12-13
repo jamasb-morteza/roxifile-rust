@@ -1,6 +1,7 @@
 use super::rpc;
 pub mod connections;
 pub mod deletion;
+pub mod discovery;
 pub mod orchestration;
 pub mod provider;
 pub mod publication;

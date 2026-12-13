@@ -64,7 +64,7 @@ mod live {
         Ok(hex)
     }
 
-    async fn resolve_runtime_params(
+    pub(crate) async fn resolve_runtime_params(
         owner: i64,
         session_id: i64,
     ) -> laravel::Result<(i32, String, Option<String>, bool)> {
@@ -558,3 +558,6 @@ pub async fn logout_session(owner: i64, session_id: i64) -> laravel::Result<bool
         stub::logout_session(owner, session_id).await
     }
 }
+
+#[cfg(feature = "grammers-client")]
+pub(crate) use live::resolve_runtime_params;

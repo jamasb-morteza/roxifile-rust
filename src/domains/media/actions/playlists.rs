@@ -82,7 +82,7 @@ async fn evaluate_smart_tracks(owner_id: i64, rules: &SmartPlaylistRules) -> lar
     let tag = rules.tag.as_deref();
 
     let rows = db::query!(
-        "SELECT t.id, t.user_id, t.source_kind, t.file_id, t.media_chat_id, t.external_message_id,
+        "SELECT t.id, t.user_id, t.source_kind, t.file_id, t.telegram_document_id, t.media_chat_id, t.external_message_id,
             t.copied_from_track_id, t.track_identity, t.title, t.artist, t.album, t.genre,
             t.duration_seconds, t.size_bytes, t.mime_type, t.cover_file_id, t.favorite, t.rating,
             t.play_count, t.total_listened_seconds, t.completed_count, t.skip_count,
@@ -120,7 +120,7 @@ async fn evaluate_smart_tracks(owner_id: i64, rules: &SmartPlaylistRules) -> lar
 
 async fn load_manual_playlist_tracks(playlist_id: i64) -> laravel::Result<Vec<TrackSummary>> {
     let rows = db::query!(
-        "SELECT t.id, t.user_id, t.source_kind, t.file_id, t.media_chat_id, t.external_message_id,
+        "SELECT t.id, t.user_id, t.source_kind, t.file_id, t.telegram_document_id, t.media_chat_id, t.external_message_id,
             t.copied_from_track_id, t.track_identity, t.title, t.artist, t.album, t.genre,
             t.duration_seconds, t.size_bytes, t.mime_type, t.cover_file_id, t.favorite, t.rating,
             t.play_count, t.total_listened_seconds, t.completed_count, t.skip_count,

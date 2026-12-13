@@ -4,6 +4,7 @@ use super::{provider, publication};
 #[cfg(feature = "grammers-client")]
 use crate::domains::networking::proxy;
 pub mod browser_auth;
+pub mod discovery;
 pub mod flood;
 pub mod rpc;
 #[cfg(feature = "grammers-client")]

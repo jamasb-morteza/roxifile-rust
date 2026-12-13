@@ -283,3 +283,16 @@ python3 scripts/qa-mesh-quic-local.py --relay-mode forced --interrupt --root-rec
   - Frontend (no frontend changes after last run): `npm run check:fix`, `npm run types:check`, `npm run check` (168 formatted / 151 checked, 0 warnings/errors), `npm run test:frontend` (**96/96**), `npm run build` passed.
   - Isolated Playwright/Chromium E2E (`npm run test:browser`, run alone): passed completely, including `account profile, isolated security forms, session inventory, on-demand connection details and Persian mobile settings`, **96** UX combinations, and **17** Persian RTL menu/panel reviews (`ux-audit-production.json`).
 - Limits & open gates: live MTProto phone OTP / 2FA SRP / bot token network sign-in QA, QR login (`ROXI-03B.08`), persistent multi-pod auth-challenge state across server restarts, and live channel/group/bot message publication routing (`ROXI-04C.08` remainder) remain open (**Release: Not ready**).
+
+## 2026-12-13 — Telegram Focus Track Step 2: Dialog/History Discovery, Live Music Sync & Streaming File-Ref Recovery
+
+- Added migration `database/migrations/2026_12_13_000004_add_telegram_discovery_and_imports.rs` creating `telegram_chat_documents`, adding `session_id` + `'saved_messages'` support on `media_chats`, `telegram_document_id` on `media_tracks`, and `'chat_import'` on `telegram_upload_bindings`. Applied on local `roxi_storage` (batch 29, **93/93** ran, `0` pending).
+- Added `src/domains/telegram/{dto,services,actions,http/handlers}/discovery.rs`, extended `Runtime` (`src/domains/telegram/services/runtime.rs`) with Grammers `list_dialogs`, `list_messages`, `refresh_document_reference`, and `read_document_chunk`, wired `src/domains/media/{dto,actions,http/handlers}/library.rs` (`sync_chat_live`), registered 9 HTTP discovery/import/stream/sync-live routes in `src/routes/web.rs`, and added `resources/js/components/music/TelegramSyncPanel.tsx` + `/telegram/documents/{id}/stream` playback routing in `resources/js/pages/Music/Index.tsx`.
+- Final verification on local `main` (post all code edits):
+  - `bash scripts/check-domain-layout.sh` and `cargo fmt --all --check` passed.
+  - Strict `cargo clippy --locked --offline --all-targets -- -D warnings` passed on both default and `--features grammers-client` builds.
+  - Default Rust integration (`--test-threads=1`): `telegram_discovery` **4/4**, `media_library` **3/3**, `media_playlists` **3/3**, `media_streaming_range` **1/1**, `telegram_connections` **3/3** passed.
+  - `--features grammers-client` Rust integration (`--test-threads=1`): `telegram_discovery` **4/4**, `telegram_connections` **3/3**, `telegram_sessions` **7/7** passed.
+  - Frontend: `npm run check:fix`, `npm run types:check`, `npm run check` (`169` formatted / `152` checked, `0` warnings/errors), `npm run test:frontend` (**96/96**), `npm run build` (`2.10s`) passed.
+  - Isolated Playwright/Chromium E2E (`npm run test:browser`, run alone): passed completely, including Music player buffer reporting, Music workspace (`library`, `favorites`, `playlists`, `390px` RTL), **96** UX combinations, and **17** Persian RTL menu/panel reviews.
+- Limits & open gates: live multi-chat MTProto discovery/history pagination soak, live `FILE_REFERENCE_EXPIRED` streaming soak on production Telegram servers, and Step 3–5 tracks remain open (**Release: Not ready**).

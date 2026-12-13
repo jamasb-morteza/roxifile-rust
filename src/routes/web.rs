@@ -307,6 +307,47 @@ pub fn routes(route: &mut Router) {
         )
         .middleware(Throttle::per_minute(10).bucket("telegram-conn-grant-revoke"))
         .middleware(LimitBody::bytes(0));
+    route
+        .get(
+            "/account/telegram-connections/{id}/dialogs",
+            crate::domains::telegram::http::handlers::discovery::list_dialogs,
+        )
+        .middleware(Throttle::per_minute(20).bucket("telegram-discovery-dialogs"));
+    route
+        .get(
+            "/account/telegram-connections/{id}/messages",
+            crate::domains::telegram::http::handlers::discovery::list_messages,
+        )
+        .middleware(Throttle::per_minute(30).bucket("telegram-discovery-messages"));
+    route.get(
+        "/telegram/documents",
+        crate::domains::telegram::http::handlers::discovery::list_documents,
+    );
+    route
+        .post(
+            "/telegram/documents/index",
+            crate::domains::telegram::http::handlers::discovery::index_documents,
+        )
+        .middleware(LimitBody::bytes(262144));
+    route
+        .post(
+            "/telegram/documents/{id}/import",
+            crate::domains::telegram::http::handlers::discovery::import_document,
+        )
+        .middleware(Throttle::per_minute(30).bucket("telegram-doc-import"))
+        .middleware(LimitBody::bytes(2048));
+    route
+        .post(
+            "/telegram/documents/{id}/refresh-reference",
+            crate::domains::telegram::http::handlers::discovery::refresh_reference,
+        )
+        .middleware(Throttle::per_minute(30).bucket("telegram-doc-refresh"))
+        .middleware(LimitBody::bytes(0));
+    route.on(
+        &[Method::GET, Method::HEAD],
+        "/telegram/documents/{id}/stream",
+        crate::domains::telegram::http::handlers::discovery::stream_document,
+    );
     route.get(
         "/protection/devices",
         crate::domains::protection::http::handlers::devices::index_devices,
@@ -537,6 +578,13 @@ pub fn routes(route: &mut Router) {
             crate::domains::media::http::handlers::library::sync_chat_tracks,
         )
         .middleware(LimitBody::bytes(65536));
+    route
+        .post(
+            "/media/chats/{id}/sync-live",
+            crate::domains::media::http::handlers::library::sync_chat_live,
+        )
+        .middleware(Throttle::per_minute(20).bucket("media-chat-sync-live"))
+        .middleware(LimitBody::bytes(1024));
     route.get(
         "/media/tracks",
         crate::domains::media::http::handlers::library::list_tracks,
