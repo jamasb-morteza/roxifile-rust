@@ -690,6 +690,22 @@ pub async fn submit_2fa_password(
     Ok(step)
 }
 
+pub async fn start_qr_auth(actor: &User, session_id: i64) -> laravel::Result<BrowserAuthStep> {
+    let owner = require_verified_owner(actor).await?;
+    require_pending_auth_session(owner, session_id, "personal").await?;
+    let step = browser_auth::start_qr_login(owner, session_id).await?;
+    record_auth_outcome(owner, session_id, &step).await?;
+    Ok(step)
+}
+
+pub async fn poll_qr_auth(actor: &User, session_id: i64, challenge_id: String) -> laravel::Result<BrowserAuthStep> {
+    let owner = require_verified_owner(actor).await?;
+    require_pending_auth_session(owner, session_id, "personal").await?;
+    let step = browser_auth::poll_qr_login(owner, session_id, &challenge_id).await?;
+    record_auth_outcome(owner, session_id, &step).await?;
+    Ok(step)
+}
+
 pub async fn sign_in_bot(actor: &User, session_id: i64, bot_token: String) -> laravel::Result<BrowserAuthStep> {
     let owner = require_verified_owner(actor).await?;
     require_pending_auth_session(owner, session_id, "bot").await?;

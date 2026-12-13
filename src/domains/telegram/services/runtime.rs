@@ -43,6 +43,13 @@ pub enum AuthOutcome {
     SignUpRequired,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum QrLoginOutcome {
+    Token { token: Vec<u8>, expires_at: i64 },
+    PasswordRequired,
+    Authorized(i64),
+}
+
 enum Challenge {
     Idle,
     Code(LoginToken),
@@ -65,6 +72,7 @@ pub struct Runtime {
     api_id: i32,
     http_bridge: Option<crate::domains::networking::services::http_connect_bridge::HttpConnectBridge>,
     proxied: bool,
+    allow_direct: bool,
 }
 
 async fn resolve_grammers_proxy(
@@ -145,6 +153,7 @@ impl Runtime {
             api_id,
             http_bridge,
             proxied,
+            allow_direct,
         })
     }
 
@@ -457,6 +466,95 @@ impl Runtime {
             }
             Err(SignInError::Other(error)) => Err(self.restore_failure(error).await),
             Err(_) => Err(SessionError::Remote.into()),
+        }
+    }
+
+    async fn prepare_qr_password(&mut self) -> laravel::Result<QrLoginOutcome> {
+        let password_raw = match tokio::time::timeout(
+            RPC_DEADLINE,
+            self.client.invoke(&tl::functions::account::GetPassword {}),
+        )
+        .await
+        .map_err(|_| SessionError::Remote)?
+        {
+            Ok(tl::enums::account::Password::Password(pw)) => pw,
+            Err(error) => return Err(self.restore_failure(error).await),
+        };
+        self.challenge = Challenge::Password(PasswordToken::new(password_raw));
+        self.attempts = 0;
+        Ok(QrLoginOutcome::PasswordRequired)
+    }
+
+    async fn finalize_qr_success(&mut self) -> laravel::Result<QrLoginOutcome> {
+        match self.finish(None).await? {
+            AuthOutcome::Authorized(account) => Ok(QrLoginOutcome::Authorized(account)),
+            _ => Err(SessionError::Identity.into()),
+        }
+    }
+
+    pub async fn export_qr_login(&mut self, api_hash: &str) -> laravel::Result<QrLoginOutcome> {
+        self.check_ownership().await?;
+        if (!self.proxied && !self.allow_direct)
+            || self.session.lease().kind() != ConnectionKind::Personal
+            || self.session.lease().account_id().is_some()
+            || !matches!(self.challenge, Challenge::Idle)
+            || !valid_hash(api_hash)
+        {
+            return Err(SessionError::Unavailable.into());
+        }
+        self.check_flood().await?;
+
+        let req = tl::functions::auth::ExportLoginToken {
+            api_id: self.api_id,
+            api_hash: api_hash.to_owned(),
+            except_ids: Vec::new(),
+        };
+        let token_res = match tokio::time::timeout(RPC_DEADLINE, self.client.invoke(&req))
+            .await
+            .map_err(|_| SessionError::Remote)?
+        {
+            Ok(value) => value,
+            Err(InvocationError::Rpc(rpc)) if rpc.name == "SESSION_PASSWORD_NEEDED" => {
+                return self.prepare_qr_password().await;
+            }
+            Err(error) => return Err(self.restore_failure(error).await),
+        };
+
+        match token_res {
+            tl::enums::auth::LoginToken::Token(tl::types::auth::LoginToken { expires, token }) => {
+                Ok(QrLoginOutcome::Token {
+                    token,
+                    expires_at: i64::from(expires),
+                })
+            }
+            tl::enums::auth::LoginToken::Success(_) => self.finalize_qr_success().await,
+            tl::enums::auth::LoginToken::MigrateTo(tl::types::auth::LoginTokenMigrateTo { dc_id, token }) => {
+                if !is_valid_media_dc(dc_id) {
+                    return Err(SessionError::Remote.into());
+                }
+                let imported = match tokio::time::timeout(
+                    RPC_DEADLINE,
+                    self.client
+                        .invoke_in_dc(dc_id, &tl::functions::auth::ImportLoginToken { token }),
+                )
+                .await
+                .map_err(|_| SessionError::Remote)?
+                {
+                    Ok(value) => value,
+                    Err(InvocationError::Rpc(rpc)) if rpc.name == "SESSION_PASSWORD_NEEDED" => {
+                        return self.prepare_qr_password().await;
+                    }
+                    Err(error) => return Err(self.restore_failure(error).await),
+                };
+                match imported {
+                    tl::enums::auth::LoginToken::Success(_) => self.finalize_qr_success().await,
+                    tl::enums::auth::LoginToken::Token(t) => Ok(QrLoginOutcome::Token {
+                        token: t.token,
+                        expires_at: i64::from(t.expires),
+                    }),
+                    tl::enums::auth::LoginToken::MigrateTo(_) => Err(SessionError::Remote.into()),
+                }
+            }
         }
     }
 
@@ -1090,10 +1188,19 @@ impl Runtime {
         limit: i32,
     ) -> Result<Vec<u8>, DiscoveryError> {
         self.ensure_verified_for_discovery().await?;
-        let dc_id = if (1..=5).contains(&locator.dc_id) {
+        if !self.proxied && !self.allow_direct {
+            return Err(DiscoveryError::Unauthorized);
+        }
+        let dc_id = if is_valid_media_dc(locator.dc_id) {
             locator.dc_id
         } else {
-            self.forwarding_dc().unwrap_or(1)
+            let fallback = self.forwarding_dc().unwrap_or(0);
+            if !is_valid_media_dc(fallback) {
+                return Err(DiscoveryError::Unavailable(
+                    "Invalid secondary media DC identifier.".into(),
+                ));
+            }
+            fallback
         };
         let location = tl::enums::InputFileLocation::InputDocumentFileLocation(tl::types::InputDocumentFileLocation {
             id: locator.document_id,
@@ -1101,22 +1208,35 @@ impl Runtime {
             file_reference: locator.file_reference.clone(),
             thumb_size: String::new(),
         });
-        let result = tokio::time::timeout(
-            RPC_DEADLINE,
-            self.client.invoke_in_dc(
-                dc_id,
-                &tl::functions::upload::GetFile {
-                    precise: true,
-                    cdn_supported: false,
-                    location,
-                    offset,
-                    limit,
-                },
-            ),
-        )
-        .await
-        .map_err(|_| DiscoveryError::Unavailable("Telegram file read timed out.".into()))?
-        .map_err(map_invocation_error)?;
+        let request = tl::functions::upload::GetFile {
+            precise: true,
+            cdn_supported: false,
+            location,
+            offset,
+            limit,
+        };
+        let first_attempt = tokio::time::timeout(RPC_DEADLINE, self.client.invoke_in_dc(dc_id, &request))
+            .await
+            .map_err(|_| DiscoveryError::Unavailable("Telegram file read timed out.".into()))?;
+
+        let result = match first_attempt {
+            Ok(file) => file,
+            Err(err) => {
+                if let Some(target_dc) = parse_file_migrate_dc(&err).filter(|&target| target != dc_id) {
+                    // Fail closed before retrying against a migrated secondary media DC:
+                    // keep using the same proxied SenderPool (or explicit direct route).
+                    if !self.proxied && !self.allow_direct {
+                        return Err(DiscoveryError::Unauthorized);
+                    }
+                    tokio::time::timeout(RPC_DEADLINE, self.client.invoke_in_dc(target_dc, &request))
+                        .await
+                        .map_err(|_| DiscoveryError::Unavailable("Telegram secondary DC file read timed out.".into()))?
+                        .map_err(map_invocation_error)?
+                } else {
+                    return Err(map_invocation_error(err));
+                }
+            }
+        };
 
         match result {
             tl::enums::upload::File::File(file) => Ok(file.bytes),
@@ -1324,6 +1444,24 @@ fn extract_raw_message(
         caption: msg.text().to_string(),
         document,
         raw_locator,
+    }
+}
+
+fn is_valid_media_dc(dc_id: i32) -> bool {
+    (1..=5).contains(&dc_id)
+}
+
+fn parse_file_migrate_dc(error: &InvocationError) -> Option<i32> {
+    match error {
+        InvocationError::Rpc(rpc) if rpc.name == "FILE_MIGRATE" => {
+            rpc.value.map(|v| v as i32).filter(|&dc| is_valid_media_dc(dc))
+        }
+        InvocationError::Rpc(rpc) => rpc
+            .name
+            .strip_prefix("FILE_MIGRATE_")
+            .and_then(|rest| rest.parse::<i32>().ok())
+            .filter(|&dc| is_valid_media_dc(dc)),
+        _ => None,
     }
 }
 
@@ -2411,5 +2549,46 @@ mod tests {
         assert!(!valid_phone("+12345 6789"));
         assert!(valid_hash("0123456789abcdef0123456789abcdef"));
         assert!(!valid_hash("secret"));
+    }
+
+    #[test]
+    fn secondary_media_dc_and_file_migrate_parsing_enforce_bounds() {
+        use grammers_client::sender::RpcError;
+        assert!(is_valid_media_dc(1));
+        assert!(is_valid_media_dc(5));
+        assert!(!is_valid_media_dc(0));
+        assert!(!is_valid_media_dc(6));
+
+        let migrate_4 = InvocationError::Rpc(RpcError {
+            code: 303,
+            name: "FILE_MIGRATE".to_owned(),
+            value: Some(4),
+            caused_by: None,
+        });
+        assert_eq!(parse_file_migrate_dc(&migrate_4), Some(4));
+
+        let migrate_name = InvocationError::Rpc(RpcError {
+            code: 303,
+            name: "FILE_MIGRATE_2".to_owned(),
+            value: None,
+            caused_by: None,
+        });
+        assert_eq!(parse_file_migrate_dc(&migrate_name), Some(2));
+
+        let migrate_oob = InvocationError::Rpc(RpcError {
+            code: 303,
+            name: "FILE_MIGRATE".to_owned(),
+            value: Some(9),
+            caused_by: None,
+        });
+        assert_eq!(parse_file_migrate_dc(&migrate_oob), None);
+
+        let unrelated = InvocationError::Rpc(RpcError {
+            code: 400,
+            name: "FILE_REFERENCE_EXPIRED".to_owned(),
+            value: None,
+            caused_by: None,
+        });
+        assert_eq!(parse_file_migrate_dc(&unrelated), None);
     }
 }

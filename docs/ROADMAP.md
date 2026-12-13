@@ -4,9 +4,10 @@
 
 ## 2026-12-13 — Current checkpoint (`2d76097`) & Active Telegram Focus Track
 
-- **Repository baseline (`main` above `067be9f`, local Telegram Track Steps 1–4 + Step 5 Local Stress & Live Bounded DC4 QA):** `laravel-rust 0.3.0`, **10** domains / **67** top-level `actions/*.rs` modules (**70** including `proxy_probe` sub-modules; `scripts/check-domain-layout.sh` pass), **95/95** migrations applied on local development `roxi_storage` (batch 31; 0 pending), **96/96** frontend unit tests, strict workspace Clippy (`-D warnings`) on both default and `--features grammers-client` builds, `cargo fmt --check`, `vp check` (171 formatted / 154 checked), production Vite build, `cross_provider_transfers` 1/1 (both builds), `telegram_feasibility_stress` 4/4 (both builds), `local_large_50_mib` 1/1 (`peak_rss_kib=84812`), live DC4 `telegram:roxi-discovery-qa --roundtrip` (SOCKS5 + `HttpConnectBridge` `http://127.0.0.1:10808`, `transfer 8` / `msg 38829`, `1,048,593` B SHA-256 verified), and isolated headless Chromium E2E (**96** UX combinations + **17** Persian RTL menu/panel reviews) passing.
+- **Repository baseline (`main` above `e92d9a4`, Telegram Completion Slice A: Browser QR Login + Secondary Media DC Proxy Routing + Legacy Scope Retired):** `laravel-rust 0.3.0`, **10** domains / **67** top-level `actions/*.rs` modules (**70** including `proxy_probe` sub-modules; `scripts/check-domain-layout.sh` pass), **95/95** migrations applied on local development `roxi_storage` (batch 31; 0 pending), **96/96** frontend unit tests, strict workspace Clippy (`-D warnings`) on both default and `--features grammers-client` builds, `cargo fmt --check`, `vp check` (171 formatted / 154 checked), production Vite build (2.15s), `domains::telegram` (`--features grammers-client` 32 passed / 1 crash subprocess ignored), `telegram_connections` 3/3 (both builds), `telegram_discovery` 4/4 (both builds), `telegram_sessions` 7/7, and isolated headless Chromium E2E (**96** UX combinations + **17** Persian RTL menu/panel reviews) passing.
+- **2026-12-13 Owner Scope Decision (Legacy Retirement):** Legacy PHP `roxifile` migration (`ROXI-22` remaining entity ETL) and legacy 457-row parity comparison audit (`ROXI-00B`) are formally retired per explicit owner instruction; all stable IDs remain preserved in this document for traceability, and active focus is completing remaining Rust-native Telegram & multi-storage capabilities (`ROXI-04C.08` private channel/group/bot publication, >64 MiB streaming S3 multipart, and background cross-provider Mesh/account workers).
 - **Mesh checkpoint (`af33d64`):** Authenticated LAN v2 (TLS 1.3 RFC 7250 raw Ed25519 keys for Linux & Android), HTTPS-only Secure Control Plane, signed exclusive process sessions, password-confirmed `rotate_device` & `reenroll_device` UI/tests (`storage_mesh` 9/9, `admin_observability` 3/3, Mesh feature crates 36/36). Cross-host physical Linux WAN, physical Android device UI test, >64 MiB streaming S3 multipart, and independent security audit remain open (**Release: Not ready**).
-- **Equal-weight Roadmap checklist:** `999 / 1346` (`74.22%`, `347` open).
+- **Equal-weight Roadmap checklist:** `1001 / 1346` (`74.37%`, `345` open).
 
 ### Active Next Execution Order — Full Telegram Capabilities Focus
 
@@ -686,7 +687,7 @@ Implement:
 - [x] **ROXI-03B.05** Session restoration (encrypted PostgreSQL session restoration + runtime ownership verified locally via `telegram_sessions` 7/7; live multi-account soak open).
 - [x] **ROXI-03B.06** Session logout (password-confirmed `POST /account/telegram-connections/{id}/disconnect` verified in `telegram_connections` 3/3).
 - [x] **ROXI-03B.07** Bot authentication (`POST /account/telegram-connections/{id}/auth/bot` implemented & compiled with `grammers-client`; live bot token MTProto QA open).
-- [ ] **ROXI-03B.08** Existing QR authentication if supported by the original application.
+- [x] **ROXI-03B.08** Existing QR authentication if supported by the original application (implemented via `Runtime::export_qr_login` `auth::ExportLoginToken` / cross-DC `ImportLoginToken` + `SESSION_PASSWORD_NEEDED` 2FA fallback, `browser_auth::{start_qr_login, poll_qr_login}`, `POST /account/telegram-connections/{id}/auth/qr{,/poll}`, `TelegramConnectionsSection.tsx` QR flow, and `tests/telegram_connections.rs` auth guard assertions; live QR scan QA open).
 - [x] **ROXI-03B.09** Multiple Telegram accounts (per-user multi-account registry, `is_default` promotion, labels, and browser switching verified in `telegram_connections` 3/3).
 
 ### ROXI-03C — Connection types
@@ -766,7 +767,7 @@ Implement:
 - [x] **ROXI-03E.05** Direct connection only when explicitly permitted (`allow_direct` fail-closed guards in `runtime.rs`/`browser_auth.rs` & no silent fallback in `proxy.rs`/`http_connect_bridge.rs`).
 - [x] **ROXI-03E.06** Data center routing (`rpc::ensure_dc_route`, `dc_id` fixed per `Runtime` dispatch; live multi-DC network QA open).
 - [x] **ROXI-03E.07** Authorized DC persistence (`telegram_sessions.verified_home_dc` + composite binding checks verified in `telegram_sessions` 7/7).
-- [ ] **ROXI-03E.08** Media DC handling.
+- [x] **ROXI-03E.08** Media DC handling (fail-closed `1..=5` secondary media DC bounds, proxy-isolation guard `!self.proxied && !self.allow_direct`, and single `FILE_MIGRATE_X` retry through the same proxied `SenderPool` in `Runtime::read_document_chunk`, verified by `secondary_media_dc_and_file_migrate_parsing_enforce_bounds`; live cross-DC media redirect soak open).
 - [x] **ROXI-03E.09** Telegram migration error handling (`dc_migration_required_at` / `migration_target_dc` fail-closed pause/quarantine verified).
 - [x] **ROXI-03E.10** Controlled reconnect (`Runtime::reconnect_proxy` joined-sender swap + `HttpConnectBridge` replacement verified).
 - [x] **ROXI-03E.11** Network timeout classification (`probe` `timeout` outcomes, `RPC_DEADLINE` & `RetryClass::Network` classification verified).

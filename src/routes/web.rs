@@ -289,6 +289,20 @@ pub fn routes(route: &mut Router) {
         .middleware(LimitBody::bytes(2048));
     route
         .post(
+            "/account/telegram-connections/{id}/auth/qr",
+            crate::domains::telegram::http::handlers::connections::auth_qr,
+        )
+        .middleware(Throttle::per_minute(10).bucket("telegram-conn-auth-qr"))
+        .middleware(LimitBody::bytes(0));
+    route
+        .post(
+            "/account/telegram-connections/{id}/auth/qr/poll",
+            crate::domains::telegram::http::handlers::connections::auth_qr_poll,
+        )
+        .middleware(Throttle::per_minute(30).bucket("telegram-conn-auth-qr-poll"))
+        .middleware(LimitBody::bytes(256));
+    route
+        .post(
             "/account/telegram-connections/{id}/auth/cancel",
             crate::domains::telegram::http::handlers::connections::auth_cancel,
         )

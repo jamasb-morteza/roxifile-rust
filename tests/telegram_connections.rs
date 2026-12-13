@@ -254,6 +254,23 @@ async fn telegram_invites_shared_grants_auth_guards_and_disconnect_work(app: App
         .json(json!({ "phone": "+989121234567" }))
         .await
         .assert_status(422);
+    app.post(format!("/account/telegram-connections/{b_id}/auth/qr"))
+        .acting_as(&admin)
+        .await
+        .assert_status(422);
+    app.post(format!("/account/telegram-connections/{p_id_str}/auth/qr"))
+        .await
+        .assert_status(401);
+    app.post(format!("/account/telegram-connections/{p_id_str}/auth/qr"))
+        .acting_as(&recipient)
+        .await
+        .assert_not_found();
+    #[cfg(feature = "grammers-client")]
+    app.post(format!("/account/telegram-connections/{p_id_str}/auth/qr/poll"))
+        .acting_as(&admin)
+        .json(json!({ "challenge_id": "missing-challenge" }))
+        .await
+        .assert_status(410);
     app.post(format!("/account/telegram-connections/{p_id_str}/auth/phone"))
         .acting_as(&admin)
         .json(json!({ "phone": "not-e164" }))
@@ -265,6 +282,15 @@ async fn telegram_invites_shared_grants_auth_guards_and_disconnect_work(app: App
         app.post(format!("/account/telegram-connections/{p_id_str}/auth/phone"))
             .acting_as(&admin)
             .json(json!({ "phone": "+989121234567" }))
+            .await
+            .assert_status(503);
+        app.post(format!("/account/telegram-connections/{p_id_str}/auth/qr"))
+            .acting_as(&admin)
+            .await
+            .assert_status(503);
+        app.post(format!("/account/telegram-connections/{p_id_str}/auth/qr/poll"))
+            .acting_as(&admin)
+            .json(json!({ "challenge_id": "missing-challenge" }))
             .await
             .assert_status(503);
         app.post(format!("/account/telegram-connections/{b_id}/auth/bot"))
@@ -294,6 +320,10 @@ async fn telegram_invites_shared_grants_auth_guards_and_disconnect_work(app: App
     app.post(format!("/account/telegram-connections/{p_id_str}/auth/phone"))
         .acting_as(&admin)
         .json(json!({ "phone": "+989121234567" }))
+        .await
+        .assert_status(409);
+    app.post(format!("/account/telegram-connections/{p_id_str}/auth/qr"))
+        .acting_as(&admin)
         .await
         .assert_status(409);
 

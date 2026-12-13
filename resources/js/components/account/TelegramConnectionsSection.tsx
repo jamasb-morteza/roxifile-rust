@@ -3,6 +3,7 @@ import {
     Copy,
     KeyRound,
     Plus,
+    QrCode,
     RefreshCw,
     Settings2,
     Share2,
@@ -104,6 +105,7 @@ interface TelegramConnectionsPayload {
 interface BrowserAuthStep {
     status:
         | 'code_required'
+        | 'qr_required'
         | 'password_required'
         | 'invalid_code'
         | 'invalid_password'
@@ -111,14 +113,17 @@ interface BrowserAuthStep {
         | 'sign_up_required';
     challenge_id: string | null;
     account_id: string | null;
+    qr_login_url?: string | null;
+    qr_expires_at?: number | null;
 }
 
 interface PhoneAuthWizardState {
-    step: 'phone' | 'code' | 'password';
+    step: 'phone' | 'code' | 'qr' | 'password';
     challengeId: string | null;
     phone: string;
     code: string;
     password: string;
+    qrUrl: string | null;
     hint: string | null;
 }
 
@@ -291,6 +296,7 @@ export function TelegramConnectionsSection({
                 phone: '',
                 code: '',
                 password: '',
+                qrUrl: null,
                 hint: null,
             }
         );
@@ -306,6 +312,7 @@ export function TelegramConnectionsSection({
                     phone: '',
                     code: '',
                     password: '',
+                    qrUrl: null,
                     hint: null,
                 }),
                 ...patch,
@@ -523,6 +530,89 @@ export function TelegramConnectionsSection({
         }
     }
 
+    async function handleStartQrAuth(id: string) {
+        setActionError(null);
+        setStatusMessage(null);
+        setBusyKey(`auth-${id}`);
+        try {
+            const res = await mutate<BrowserAuthStep>(`/account/telegram-connections/${id}/auth/qr`, 'POST', {});
+            if (res.status === 'authorized') {
+                setStatusMessage(t('Telegram account authorized.', 'حساب تلگرام با موفقیت متصل شد.'));
+                await loadConnections(true);
+            } else if (res.status === 'qr_required') {
+                patchWizard(id, {
+                    step: 'qr',
+                    challengeId: res.challenge_id,
+                    qrUrl: res.qr_login_url ?? null,
+                    hint: t(
+                        'Open the tg://login link in your Telegram app or copy it, then check scan status.',
+                        'لینک tg://login را در اپلیکیشن تلگرام خود باز کنید و سپس وضعیت اسکن را بررسی نمایید.',
+                    ),
+                });
+            } else if (res.status === 'password_required') {
+                patchWizard(id, {
+                    step: 'password',
+                    challengeId: res.challenge_id,
+                    qrUrl: null,
+                    hint: t(
+                        'Two-step verification is enabled. Enter your password.',
+                        'تایید دو مرحله‌ای فعال است. رمز خود را وارد کنید.',
+                    ),
+                });
+            }
+        } catch (err) {
+            setActionError(errorLabel(err, locale));
+        } finally {
+            setBusyKey(null);
+        }
+    }
+
+    async function handlePollQrAuth(id: string) {
+        const w = wizardFor(id);
+        if (!w.challengeId) return;
+        setActionError(null);
+        setStatusMessage(null);
+        setBusyKey(`auth-${id}`);
+        try {
+            const res = await mutate<BrowserAuthStep>(`/account/telegram-connections/${id}/auth/qr/poll`, 'POST', {
+                challenge_id: w.challengeId,
+            });
+            if (res.status === 'authorized') {
+                patchWizard(id, {
+                    step: 'phone',
+                    phone: '',
+                    code: '',
+                    password: '',
+                    qrUrl: null,
+                    challengeId: null,
+                    hint: null,
+                });
+                setStatusMessage(t('Telegram account authorized.', 'حساب تلگرام با موفقیت متصل شد.'));
+                await loadConnections(true);
+            } else if (res.status === 'password_required') {
+                patchWizard(id, {
+                    step: 'password',
+                    challengeId: res.challenge_id,
+                    qrUrl: null,
+                    hint: t(
+                        'Two-step verification is required. Enter your Telegram password.',
+                        'تایید دو مرحله‌ای لازم است. رمز تلگرام خود را وارد کنید.',
+                    ),
+                });
+            } else if (res.status === 'qr_required') {
+                patchWizard(id, {
+                    step: 'qr',
+                    challengeId: res.challenge_id,
+                    qrUrl: res.qr_login_url ?? w.qrUrl,
+                });
+            }
+        } catch (err) {
+            setActionError(errorLabel(err, locale));
+        } finally {
+            setBusyKey(null);
+        }
+    }
+
     async function handleCancelAuth(id: string) {
         const w = wizardFor(id);
         setBusyKey(`auth-${id}`);
@@ -530,9 +620,25 @@ export function TelegramConnectionsSection({
             await mutate(`/account/telegram-connections/${id}/auth/cancel`, 'POST', {
                 challenge_id: w.challengeId ?? '',
             });
-            patchWizard(id, { step: 'phone', phone: '', code: '', password: '', challengeId: null, hint: null });
+            patchWizard(id, {
+                step: 'phone',
+                phone: '',
+                code: '',
+                password: '',
+                qrUrl: null,
+                challengeId: null,
+                hint: null,
+            });
         } catch {
-            patchWizard(id, { step: 'phone', phone: '', code: '', password: '', challengeId: null, hint: null });
+            patchWizard(id, {
+                step: 'phone',
+                phone: '',
+                code: '',
+                password: '',
+                qrUrl: null,
+                challengeId: null,
+                hint: null,
+            });
         } finally {
             setBusyKey(null);
         }
@@ -961,7 +1067,53 @@ export function TelegramConnectionsSection({
                                                             <KeyRound className="size-3.5" aria-hidden="true" />
                                                             {t('Send Telegram code', 'ارسال کد تلگرام')}
                                                         </Button>
+                                                        <Button
+                                                            type="button"
+                                                            variant="outline"
+                                                            size="sm"
+                                                            disabled={
+                                                                !liveAuthEnabled || busyKey === `auth-${connection.id}`
+                                                            }
+                                                            onClick={() => void handleStartQrAuth(connection.id)}
+                                                        >
+                                                            <QrCode className="size-3.5" aria-hidden="true" />
+                                                            {t('Login with QR', 'ورود با QR')}
+                                                        </Button>
                                                     </form>
+                                                )}
+                                                {wizard.step === 'qr' && (
+                                                    <div className="space-y-2">
+                                                        <div className="flex flex-wrap items-end gap-2">
+                                                            <div className="min-w-48 flex-1 space-y-1">
+                                                                <Label htmlFor={`tg-qr-${connection.id}`}>
+                                                                    {t('Telegram login token link', 'لینک ورود تلگرام')}
+                                                                </Label>
+                                                                <Input
+                                                                    id={`tg-qr-${connection.id}`}
+                                                                    dir="ltr"
+                                                                    readOnly
+                                                                    value={wizard.qrUrl ?? ''}
+                                                                />
+                                                            </div>
+                                                            <Button
+                                                                type="button"
+                                                                size="sm"
+                                                                disabled={busyKey === `auth-${connection.id}`}
+                                                                onClick={() => void handlePollQrAuth(connection.id)}
+                                                            >
+                                                                <RefreshCw className="size-3.5" aria-hidden="true" />
+                                                                {t('Check scan status', 'بررسی تایید')}
+                                                            </Button>
+                                                            <Button
+                                                                type="button"
+                                                                variant="outline"
+                                                                size="sm"
+                                                                onClick={() => void handleCancelAuth(connection.id)}
+                                                            >
+                                                                {t('Cancel', 'انصراف')}
+                                                            </Button>
+                                                        </div>
+                                                    </div>
                                                 )}
                                                 {wizard.step === 'code' && (
                                                     <form

@@ -150,6 +150,13 @@ pub struct CancelAuthInput {
 
 #[laravel::input]
 #[validate(authenticated)]
+pub struct PollQrInput {
+    #[validate(required, max_length(128))]
+    challenge_id: String,
+}
+
+#[laravel::input]
+#[validate(authenticated)]
 pub struct CreateInviteInput {
     #[transform(lowercase)]
     #[validate(required, email, max_length(255))]
@@ -264,6 +271,20 @@ pub async fn auth_bot(
     Valid(form): Valid<BotAuthInput>,
 ) -> laravel::Result<Response> {
     let step = connections::sign_in_bot(&actor, parse_id(&id)?, form.bot_token).await?;
+    json_response(step, StatusCode::OK)
+}
+
+pub async fn auth_qr(actor: Authenticated<User>, Params(id): Params<String>) -> laravel::Result<Response> {
+    let step = connections::start_qr_auth(&actor, parse_id(&id)?).await?;
+    json_response(step, StatusCode::OK)
+}
+
+pub async fn auth_qr_poll(
+    actor: Authenticated<User>,
+    Params(id): Params<String>,
+    Valid(form): Valid<PollQrInput>,
+) -> laravel::Result<Response> {
+    let step = connections::poll_qr_auth(&actor, parse_id(&id)?, form.challenge_id).await?;
     json_response(step, StatusCode::OK)
 }
 

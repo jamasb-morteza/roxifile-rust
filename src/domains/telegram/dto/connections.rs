@@ -79,6 +79,10 @@ pub struct BrowserAuthStep {
     pub status: &'static str,
     pub challenge_id: Option<String>,
     pub account_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub qr_login_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub qr_expires_at: Option<i64>,
 }
 
 #[derive(Debug, Clone)]

@@ -342,3 +342,16 @@ python3 scripts/qa-mesh-quic-local.py --relay-mode forced --interrupt --root-rec
   - `TELEGRAM_PROXY_URL=socks5://127.0.0.1:10808 cargo run --locked --offline --features grammers-client -- telegram:roxi-discovery-qa 1 1 --confirm`: passed (`home_dc=4`, `restore_ms=1730`, `dialogs=10`, `saved_messages_scanned=10`, `refresh_ms=1001`, `chunk_msg_id=38779`, `read_ms=229`).
   - `TELEGRAM_PROXY_URL=http://127.0.0.1:10808 cargo run --locked --offline --features grammers-client -- telegram:roxi-discovery-qa 1 1 --confirm --roundtrip`: passed live via `HttpConnectBridge` (`transfer 8`, `message 38829`, `1048593` bytes, SHA-256 `052e57059cf7d8f67840e648801de73cfcce75a4dafed5bd5bd2c3dd7eb7924a`, `elapsed 35.56s`, `restore_ms=1052`, `dialogs=10`, `refresh_ms=368`, `read_ms=159`).
 - Limits & open gates: large live files (`ROXI-03H.02`), live multi-account/proxy-failure/SIGKILL soak (`ROXI-03H.04–.07`, `.09`, `.11`), and paired PHP-vs-Rust benchmarks (`ROXI-25A/B/D`) remain open (**Release: Not ready**).
+
+## 2026-12-13 — Telegram Completion Slice A: Browser QR Login (`ROXI-03B.08`) & Secondary Media DC Proxy Routing (`ROXI-03E.08`)
+
+- Added `Runtime::export_qr_login` (`auth::ExportLoginToken` + cross-DC `ImportLoginToken` + `SESSION_PASSWORD_NEEDED` 2FA fallback) and hardened `Runtime::read_document_chunk` (`1..=5` secondary media DC validation, fail-closed proxy isolation guard `!self.proxied && !self.allow_direct`, single `FILE_MIGRATE_X` retry via the same proxied `SenderPool`) in `src/domains/telegram/services/runtime.rs`.
+- Wired `browser_auth::{start_qr_login, poll_qr_login}`, `telegram/actions/connections::{start_qr_auth, poll_qr_auth}`, HTTP routes `POST /account/telegram-connections/{id}/auth/qr{,/poll}`, and `TelegramConnectionsSection.tsx` QR UI.
+- Final verification on local `main`:
+  - `bash scripts/check-domain-layout.sh` and `cargo fmt --all --check` passed.
+  - Strict `cargo clippy --locked --offline --all-targets -- -D warnings` passed on both default and `--features grammers-client` builds.
+  - `cargo test --locked --offline --features grammers-client --lib domains::telegram -- --test-threads=1`: **32 passed; 0 failed; 1 ignored** (`session_guard_subprocess_fixture`), including `secondary_media_dc_and_file_migrate_parsing_enforce_bounds`.
+  - Default integration (`--test-threads=1`): `telegram_connections` **3/3**, `telegram_discovery` **4/4** passed.
+  - `--features grammers-client` integration (`--test-threads=1`): `telegram_connections` **3/3**, `telegram_discovery` **4/4**, `telegram_sessions` **7/7** passed.
+  - Frontend: `npm run check:fix`, `npm run types:check`, `npm run check` (`171` formatted / `154` checked, `0` warnings/errors), `npm run test:frontend` (**96/96**), `npm run build` (`2.15s`), and isolated `npm run test:browser` (`3m9s`, **96** UX combinations + **17** Persian RTL menu/panel reviews) passed cleanly.
+- Open live gates: live browser QR scan walkthrough, live cross-DC `FILE_MIGRATE_X` media redirect soak, and `ROXI-04C.08` channel/group/bot publication routing (**Release: Not ready**).
