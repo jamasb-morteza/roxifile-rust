@@ -1,4 +1,5 @@
 pub mod audit_history;
+pub mod cross_provider;
 pub mod deletion;
 pub(crate) mod mesh;
 mod mesh_admission;

@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { useAccountText } from '@/components/account/AccountFields';
+import { CrossProviderTransferPanel } from '@/components/storage-network/CrossProviderTransferPanel';
 import { RemoteRootBrowser, type RemoteBrowseTarget } from '@/components/storage-network/RemoteRootBrowser';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -1703,6 +1704,11 @@ export default function StorageNetworkIndex({ network }: { network: StorageNetwo
                         </ul>
                     )}
                 </section>
+
+                <CrossProviderTransferPanel
+                    s3Count={network.s3_connections.length}
+                    deviceCount={network.devices.length}
+                />
             </div>
         </main>
     );

@@ -310,3 +310,16 @@ python3 scripts/qa-mesh-quic-local.py --relay-mode forced --interrupt --root-rec
   - Frontend: `npm run check:fix`, `npm run types:check`, `npm run check` (`170` formatted / `153` checked, `0` warnings/errors), `npm run test:frontend` (**96/96**), `npm run build` (`3.55s`) passed.
   - Isolated Playwright/Chromium E2E (`npm run test:browser`, run alone): passed completely, including `AccountSettings` (`Connection details` + `ProxyManagerSection`), **96** UX combinations, and **17** Persian RTL menu/panel reviews.
 - Limits & open gates: live external SOCKS5/HTTP CONNECT & MTProto multi-DC redirect QA (`ROXI-03E.08` secondary media DC handling) and Step 4–5 tracks remain open (**Release: Not ready**).
+
+## 2026-12-13 — Telegram Focus Track Step 4: Cross-Provider Storage Transfers (`Telegram ↔ S3 / Mesh`)
+
+- Added migration `database/migrations/2026_12_13_000006_create_cross_provider_transfers.rs` (`storage_provider_transfers`, `s3_object_replicas`, plus `'s3_import'` added to `telegram_upload_bindings_destination_check`). Applied on local `roxi_storage` (batch 31, **95/95** ran, `0` pending).
+- Added `src/domains/storage/services/providers.rs` (`ProviderCapabilities`, `capability_matrix()`), extended `src/domains/storage/services/s3.rs` with `head_object`, added `src/domains/storage/{dto,actions,http/handlers}/cross_provider.rs`, registered 4 routes (`/storage-network/capabilities`, `/storage-network/cross-transfers`, `/storage-network/cross-transfers/{id}/cancel`) in `src/routes/web.rs`, and mounted `resources/js/components/storage-network/CrossProviderTransferPanel.tsx` inside `resources/js/pages/StorageNetwork/Index.tsx`.
+- Final verification on local `main` (post all Step 4 code edits):
+  - `bash scripts/check-domain-layout.sh` and `cargo fmt --all --check` passed.
+  - Strict `cargo clippy --locked --offline --all-targets -- -D warnings` passed on both default and `--features grammers-client` builds.
+  - Default Rust integration (`--test-threads=1`): `cross_provider_transfers` **1/1**, `s3_storage` **1/1**, `storage_mesh` **9/9** (1 opt-in Redis ignored), `telegram_connections` **3/3** passed.
+  - `--features grammers-client` Rust integration (`--test-threads=1`): `cross_provider_transfers` **1/1**, `telegram_sessions` **7/7** passed.
+  - Frontend: `npm run check:fix`, `npm run types:check`, `npm run check` (`171` formatted / `154` checked, `0` warnings/errors), `npm run test:frontend` (**96/96**), `npm run build` (`3.47s`) passed.
+  - Isolated Playwright/Chromium E2E (`npm run test:browser`, run alone): passed completely, including **96** UX combinations and **17** Persian RTL menu/panel reviews.
+- Limits & open gates: >64 MiB streaming S3 multipart copy, background worker execution for staged `Telegram ↔ Mesh` / `Telegram Account A -> B` migrations, live external S3/R2/MinIO & MTProto QA, and Step 5 live feasibility benchmarks remain open (**Release: Not ready**).

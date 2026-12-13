@@ -214,7 +214,23 @@ pub async fn probe_bucket(cfg: &S3ClientConfig) -> bool {
     }
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
+pub async fn head_object(cfg: &S3ClientConfig, object_key: &str) -> laravel::Result<Option<u64>> {
+    let resp = signed_request(cfg, reqwest::Method::HEAD, Some(object_key), Vec::new()).await?;
+    if resp.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    if !resp.status().is_success() {
+        return Err(laravel::abort_with(502, "S3 HeadObject failed."));
+    }
+    let len = resp
+        .headers()
+        .get(reqwest::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(0);
+    Ok(Some(len))
+}
+
 pub async fn put_object(cfg: &S3ClientConfig, object_key: &str, bytes: Vec<u8>) -> laravel::Result<()> {
     let resp = signed_request(cfg, reqwest::Method::PUT, Some(object_key), bytes).await?;
     if !resp.status().is_success() {
@@ -223,7 +239,6 @@ pub async fn put_object(cfg: &S3ClientConfig, object_key: &str, bytes: Vec<u8>) 
     Ok(())
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 pub async fn get_object(cfg: &S3ClientConfig, object_key: &str) -> laravel::Result<Vec<u8>> {
     let resp = signed_request(cfg, reqwest::Method::GET, Some(object_key), Vec::new()).await?;
     if !resp.status().is_success() {
@@ -232,7 +247,6 @@ pub async fn get_object(cfg: &S3ClientConfig, object_key: &str) -> laravel::Resu
     Ok(resp.bytes().await?.to_vec())
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 pub async fn delete_object(cfg: &S3ClientConfig, object_key: &str) -> laravel::Result<()> {
     let resp = signed_request(cfg, reqwest::Method::DELETE, Some(object_key), Vec::new()).await?;
     if !resp.status().is_success() {

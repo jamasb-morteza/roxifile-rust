@@ -109,6 +109,28 @@ pub fn routes(route: &mut Router) {
         )
         .middleware(LimitBody::bytes(0));
     route.get(
+        "/storage-network/capabilities",
+        crate::domains::storage::http::handlers::cross_provider::capabilities,
+    );
+    route.get(
+        "/storage-network/cross-transfers",
+        crate::domains::storage::http::handlers::cross_provider::index,
+    );
+    route
+        .post(
+            "/storage-network/cross-transfers",
+            crate::domains::storage::http::handlers::cross_provider::store,
+        )
+        .middleware(Throttle::per_minute(20).bucket("cross-transfer-create"))
+        .middleware(LimitBody::bytes(4096));
+    route
+        .post(
+            "/storage-network/cross-transfers/{id}/cancel",
+            crate::domains::storage::http::handlers::cross_provider::cancel,
+        )
+        .middleware(Throttle::per_minute(20).bucket("cross-transfer-cancel"))
+        .middleware(LimitBody::bytes(0));
+    route.get(
         "/storage-network/transfers",
         crate::domains::storage::http::handlers::mesh::list_transfers,
     );

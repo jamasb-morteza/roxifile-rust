@@ -2,11 +2,11 @@
 
 > Planning baseline: 2026-12-03. Target: full behavioral parity with the original RoxiFile plus an idiomatic Laravel Rust architecture. No implementation or release validation is implied by this document.
 
-## 2026-12-13 — Current checkpoint (`5613adb`) & Active Telegram Focus Track
+## 2026-12-13 — Current checkpoint (`c537875`) & Active Telegram Focus Track
 
-- **Repository baseline (`main` above `5613adb`, local Telegram Track Step 3):** `laravel-rust 0.3.0`, **10** domains / **66** top-level `actions/*.rs` modules (**69** including `proxy_probe` sub-modules; `scripts/check-domain-layout.sh` pass), **94/94** migrations applied on local development `roxi_storage` (batch 30, including `2026_12_13_000003`–`000005`; 0 pending), **96/96** frontend unit tests, strict workspace Clippy (`-D warnings`) on both default and `--features grammers-client` builds, `cargo fmt --check`, `vp check` (170 formatted / 153 checked), production Vite build, `domains::networking` 12/12, `proxy_management_http` 3/3 (both builds), `proxy_registry` 12/12 (both builds), `account_security` 23/23, `telegram_connections` 3/3, `telegram_sessions` 7/7, and isolated headless Chromium E2E (**96** UX combinations + **17** Persian RTL menu/panel reviews + Account Settings proxy/connections) passing.
-- **Mesh checkpoint (`af33d64`):** Authenticated LAN v2 (TLS 1.3 RFC 7250 raw Ed25519 keys for Linux & Android), HTTPS-only Secure Control Plane, signed exclusive process sessions, password-confirmed `rotate_device` & `reenroll_device` UI/tests (`storage_mesh` 9/9, `admin_observability` 3/3, Mesh feature crates 36/36). Cross-host physical Linux WAN, physical Android device UI test, S3 byte transport, and independent security audit remain open (**Release: Not ready**).
-- **Equal-weight Roadmap checklist:** `970 / 1346` (`72.07%`, `376` open).
+- **Repository baseline (`main` above `c537875`, local Telegram Track Step 4):** `laravel-rust 0.3.0`, **10** domains / **67** top-level `actions/*.rs` modules (**70** including `proxy_probe` sub-modules; `scripts/check-domain-layout.sh` pass), **95/95** migrations applied on local development `roxi_storage` (batch 31, including `2026_12_13_000003`–`000006`; 0 pending), **96/96** frontend unit tests, strict workspace Clippy (`-D warnings`) on both default and `--features grammers-client` builds, `cargo fmt --check`, `vp check` (171 formatted / 154 checked), production Vite build, `cross_provider_transfers` 1/1 (both builds), `s3_storage` 1/1, `storage_mesh` 9/9 (+1 opt-in Redis ignored), `telegram_connections` 3/3, `telegram_sessions` 7/7, and isolated headless Chromium E2E (**96** UX combinations + **17** Persian RTL menu/panel reviews) passing.
+- **Mesh checkpoint (`af33d64`):** Authenticated LAN v2 (TLS 1.3 RFC 7250 raw Ed25519 keys for Linux & Android), HTTPS-only Secure Control Plane, signed exclusive process sessions, password-confirmed `rotate_device` & `reenroll_device` UI/tests (`storage_mesh` 9/9, `admin_observability` 3/3, Mesh feature crates 36/36). Cross-host physical Linux WAN, physical Android device UI test, >64 MiB streaming S3 multipart, and independent security audit remain open (**Release: Not ready**).
+- **Equal-weight Roadmap checklist:** `986 / 1346` (`73.25%`, `360` open).
 
 ### Active Next Execution Order — Full Telegram Capabilities Focus
 
@@ -14,9 +14,9 @@ The next implementation sequence prioritizes end-to-end Telegram usability on to
 
 1. **Step 1 (Committed & pushed `5cd3f2c`; migrated batch 28; live MTProto QA open) — Browser Telegram Auth Wizard & Connection/Destination Management (`ROXI-03B.01–.07`, `.09`, `ROXI-03C.01–.06`, `ROXI-04C.08` partial):** Added `2026_12_13_000003_extend_telegram_connections.rs`, `src/domains/telegram/{dto,actions,http/handlers}/connections.rs`, `src/domains/telegram/services/browser_auth.rs`, 14 `/account/telegram-connections*` endpoints, multi-account defaults, `Personal`/`Bot`/`Shared`/`Invite` connection types & grants, per-connection `quota_bytes`/`max_upload_bytes` TUS admission enforcement, selectable destination fields, and `TelegramConnectionsSection.tsx`. (QR auth `03B.08` and live MTProto OTP/2FA/bot QA remain open.)
 2. **Step 2 (Committed & pushed `5613adb`; migrated batch 29; live MTProto QA open) — Real Dialog/History Discovery, Live Music Sync & Streaming File-Ref Recovery (`ROXI-03F.01–.14`, `ROXI-16A`, `ROXI-16I.08`):** Added `2026_12_13_000004_add_telegram_discovery_and_imports.rs` (`telegram_chat_documents`, `media_chats` + `media_tracks` + `telegram_upload_bindings` extensions), `src/domains/telegram/{dto,services,actions,http/handlers}/discovery.rs`, `Runtime` Grammers dialog/history/message-refresh/`GetFile` helpers (`runtime.rs`), idempotent zero-reupload catalog import (`POST /telegram/documents/{id}/import`), `POST /media/chats/{id}/sync-live`, `/telegram/documents/{id}/stream` HTTP Range endpoint with automatic `FILE_REFERENCE_EXPIRED` DB persistence recovery (`read_chunk_with_reference_recovery`), and `TelegramSyncPanel.tsx` inside `Music/Index.tsx`.
-3. **Step 3 (Implemented locally & migrated 2026-12-13 batch 30; live MTProto/network QA open) — Proxy Management UI, Live Diagnostics & HTTP CONNECT (`ROXI-09A`, `ROXI-03E.01–.07`, `.09–.12`):** Added `2026_12_13_000005_add_http_connect_proxy_support.rs` (`http_connect` probe/failure layer), fail-closed HTTP/1.1 CONNECT tunnel + Basic auth (`networking/services/proxy.rs`) & loopback SOCKS5-to-HTTP-CONNECT bridge (`http_connect_bridge.rs` + `Runtime` wiring), extended/basic `http_connect` probe layers, `networking/{dto/proxies.rs, actions/web_proxies.rs, http/handlers/proxies.rs}`, 8 `/account/proxies*` & `/account/telegram-connections/{id}/proxy` endpoints, `telegram_connections.proxy_id`, and bilingual EN/FA `ProxyManagerSection.tsx` in Account Settings. (Secondary media DC handling `ROXI-03E.08` and live external proxy/MTProto QA remain open.)
-4. **Step 4 (Next immediate) — Cross-Provider Storage Transfers (`Telegram ↔ Mesh / S3`) (`ROXI-04A/04B`, `ROXI-05D.12`, `ROXI-21B.12`):** Enable SHA-256-verified copy/move transfers between Telegram storage and paired Mesh devices or S3 buckets, plus automatic cross-account/channel byte migration.
-5. **Step 5 — Live Telegram Feasibility, Multi-Account Stress & Paired Benchmarks (`ROXI-03H`, `ROXI-24D`, `ROXI-25`):** Execute authorized live `--features grammers-client` browser-to-Telegram QA (50–200 MiB uploads/downloads, concurrent music playback, proxy switching, `FILE_REFERENCE_EXPIRED`, and paired throughput/RSS baselines).
+3. **Step 3 (Committed & pushed `c537875`; migrated batch 30; live MTProto/network QA open) — Proxy Management UI, Live Diagnostics & HTTP CONNECT (`ROXI-09A`, `ROXI-03E.01–.07`, `.09–.12`):** Added `2026_12_13_000005_add_http_connect_proxy_support.rs` (`http_connect` probe/failure layer), fail-closed HTTP/1.1 CONNECT tunnel + Basic auth (`networking/services/proxy.rs`) & loopback SOCKS5-to-HTTP-CONNECT bridge (`http_connect_bridge.rs` + `Runtime` wiring), extended/basic `http_connect` probe layers, `networking/{dto/proxies.rs, actions/web_proxies.rs, http/handlers/proxies.rs}`, 8 `/account/proxies*` & `/account/telegram-connections/{id}/proxy` endpoints, `telegram_connections.proxy_id`, and bilingual EN/FA `ProxyManagerSection.tsx` in Account Settings. (Secondary media DC handling `ROXI-03E.08` and live external proxy/MTProto QA remain open.)
+4. **Step 4 (Implemented locally & migrated 2026-12-13 batch 31; live external S3/MTProto QA open) — Cross-Provider Storage Transfers (`Telegram ↔ Mesh / S3`) (`ROXI-04A/04B`, `ROXI-05D.12`, `ROXI-21B.12`):** Added `2026_12_13_000006_create_cross_provider_transfers.rs` (`storage_provider_transfers`, `s3_object_replicas`, `s3_import` binding destination), `storage/services/providers.rs` (`capability_matrix()`), `head_object` + verified `Telegram ↔ S3` copy/move bridge (`cross_provider.rs`, SHA-256 readback fail-closed up to 64 MiB), `S3 -> Telegram` catalog import, staged `Telegram ↔ Mesh` & `Telegram Account A -> B` migrations + cancel, 4 `/storage-network/{capabilities,cross-transfers}` endpoints, and `CrossProviderTransferPanel.tsx` in `StorageNetwork/Index.tsx`. (>64 MiB streaming S3 multipart & background Mesh/migration workers remain open.)
+5. **Step 5 (Next immediate) — Live Telegram Feasibility, Multi-Account Stress & Paired Benchmarks (`ROXI-03H`, `ROXI-24D`, `ROXI-25`):** Build local multi-account/multi-proxy/worker-restart/streaming stress & RSS/throughput harness (`tests/telegram_feasibility_stress.rs`), and run authorized live `--features grammers-client` browser-to-Telegram QA only after explicit operator confirmation of a dedicated test Telegram account.
 
 ## 2026-12-12 — Mesh migration and regression checkpoint
 
@@ -249,7 +249,7 @@ Priority P0 for discovery documents; remaining documents accompany their relevan
 | 01 | Laravel Rust Application Foundation | Partial locally (`laravel-rust 0.3.0`, 91 migrations, `ROXI-01D` production workspaces; live Redis/HA open) |
 | 02 | Authentication, Identity and Application Security | Partial locally (TOTP 2FA, ES256 Passkeys, Google One Tap, Telegram Widget/Bot/bot-less OTP, suspension, audit logs; live OAuth/SMTP/real authenticator open) |
 | 03 | Native Rust Telegram Engine | Active focus (**Telegram Track Steps 1–3 & 5**; encrypted Grammers session & CLI auth exist; browser wizard, dialog sync, HTTP CONNECT, live QA open) |
-| 04 | Storage Provider Architecture | Partial locally (Telegram bounded upload/delete/reconcile + S3 registry/probe; **Telegram Track Step 4**, channel/bot destinations, S3 bytes open) |
+| 04 | Storage Provider Architecture | Partial locally (`ROXI-04A/04B` capability matrix + verified `Telegram ↔ S3` bridge up to 64 MiB + Mesh/cross-account staging in Step 4 batch 31; >64 MiB streaming S3, channel/bot destinations & live QA open) |
 | 05 | Advanced Transfer Engine | Local baseline complete (21/22 retry/failure tasks checked; circuit breaker planned; **Step 4** auto byte migration & live MTProto open) |
 | 06 | Native TUS Resumable Upload | Local candidate complete (44/44 checked; live provider & production gates open) |
 | 07 | Parallel and Adaptive Telegram Transfers | Local candidate complete (46/47 checked; live A/B playback benchmark open) |
@@ -893,13 +893,13 @@ Telegram must remain the initial primary provider, but it must no longer dictate
 
 **Task priority:** P0.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Synchronous verified `Telegram ↔ S3` copy/move bridge (`storage/actions/cross_provider.rs`, up to 64 MiB), S3 `head_object`/`put_object`/`get_object`/`delete_object`, quota/capability discovery (`/storage-network/capabilities`), and staged Mesh / cross-account transfers (`2026_12_13_000006`) · **Validation:** `tests/cross_provider_transfers.rs` 1/1 in both default and `--features grammers-client` builds + loopback SigV4 mock S3; >64 MiB streaming S3 multipart traits and live external S3/MTProto QA remain open · **Release:** Not ready
 
 **Dependencies:** ROXI-00C; Phase 03 Telegram provider gate (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** 2026-12-13 (Telegram Track Step 4): added `2026_12_13_000006_create_cross_provider_transfers.rs` (applied on local `roxi_storage`, batch 31, 95/95), `storage/{dto,actions,http/handlers}/cross_provider.rs`, S3 `head_object`, 4 `/storage-network/{capabilities,cross-transfers}` routes, and `CrossProviderTransferPanel.tsx`. Verified fail-closed SHA-256 readback, idempotent `request_id` replay, move soft-trash / S3 object delete, `'s3_import'` `/files/verified` materialization, and owner isolation (`404`); streaming provider traits for >64 MiB S3 multipart and background Mesh/cross-account workers remain open.
 
 Define typed storage interfaces for:
 
@@ -907,13 +907,13 @@ Define typed storage interfaces for:
 - [ ] **ROXI-04A.02** Download.
 - [ ] **ROXI-04A.03** Streaming.
 - [ ] **ROXI-04A.04** Metadata retrieval.
-- [ ] **ROXI-04A.05** Existence checks.
-- [ ] **ROXI-04A.06** Deletion.
-- [ ] **ROXI-04A.07** Copy.
-- [ ] **ROXI-04A.08** Move where supported.
-- [ ] **ROXI-04A.09** Verification.
-- [ ] **ROXI-04A.10** Capability discovery.
-- [ ] **ROXI-04A.11** Quota discovery where supported.
+- [x] **ROXI-04A.05** Existence checks (`s3::head_object` + owner-scoped DB/replica checks verified in `cross_provider_transfers` 1/1; live external S3 open).
+- [x] **ROXI-04A.06** Deletion (`s3::delete_object` + Telegram exact-message deletion adapter verified locally).
+- [x] **ROXI-04A.07** Copy (`create_cross_transfer` SHA-256 readback-verified `Telegram -> S3` & `S3 -> Telegram` up to 64 MiB + Mesh staging; >64 MiB streaming copy open).
+- [x] **ROXI-04A.08** Move where supported (fail-closed readback-gated soft-trash / S3 delete on `move` verified in `cross_provider_transfers` 1/1).
+- [x] **ROXI-04A.09** Verification (full source+destination SHA-256 readback check rejecting corrupted readback with `409` and deleting unverified S3 object).
+- [x] **ROXI-04A.10** Capability discovery (`ProviderCapabilitiesOverview` / `/storage-network/capabilities` listing Telegram, S3, and Mesh targets & limits).
+- [x] **ROXI-04A.11** Quota discovery where supported (per-connection `quota_bytes`/`max_upload_bytes` and Mesh capacity surfaced via `capabilities_overview`).
 
 Use streaming interfaces rather than requiring complete files in memory.
 
@@ -921,28 +921,28 @@ Use streaming interfaces rather than requiring complete files in memory.
 
 **Task priority:** P0.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Unified `ProviderCapabilities` matrix (`src/domains/storage/services/providers.rs`), `/storage-network/capabilities`, and `CrossProviderTransferPanel.tsx` plus exact-message Telegram deletion adapter · **Validation:** `tests/cross_provider_transfers.rs` 1/1 (both builds), deletion simulator cases, and headless Chromium E2E; live external provider QA remains open · **Release:** Not ready
 
 **Dependencies:** ROXI-00C; Phase 03 Telegram provider gate (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** 2026-12-13 (Telegram Track Step 4): `capability_matrix()` explicitly declares per-provider support across `telegram`, `s3`, and `mesh` and renders badges in `CrossProviderTransferPanel.tsx` (`cross_provider_transfers` 1/1, both builds).
 
 Providers should explicitly declare supported capabilities.
 
 For example:
 
-- [ ] **ROXI-04B.01** Random access.
-- [ ] **ROXI-04B.02** Range reads.
-- [ ] **ROXI-04B.03** Multipart uploads.
-- [ ] **ROXI-04B.04** Resumable uploads.
-- [ ] **ROXI-04B.05** Server-side copy.
-- [ ] **ROXI-04B.06** Native folders.
-- [ ] **ROXI-04B.07** Native metadata.
+- [x] **ROXI-04B.01** Random access (explicitly declared `false` for Telegram MTProto, `true` for S3 & Mesh in `capability_matrix()`).
+- [x] **ROXI-04B.02** Range reads (declared across Telegram `GetFile` / S3 HTTP Range / Mesh `RemoteFs`).
+- [x] **ROXI-04B.03** Multipart uploads (declared `true` for Telegram & S3, `false` for Mesh).
+- [x] **ROXI-04B.04** Resumable uploads (declared `true` for Telegram TUS & Mesh QUIC, `false` for sync S3 PUT).
+- [x] **ROXI-04B.05** Server-side copy (explicitly declared `false` across mixed providers; verified readback copy used instead).
+- [x] **ROXI-04B.06** Native folders (explicitly declared `false` for Telegram/S3 flat buckets and `true` for Mesh shared roots).
+- [x] **ROXI-04B.07** Native metadata (declared across Telegram/S3/Mesh in `ProviderCapabilities`).
 - [x] **ROXI-04B.08** Remote deletion (explicit exact-message Telegram adapter, token-fenced intent/absence reconciliation and local simulator tests; live provider QA remains open).
-- [ ] **ROXI-04B.09** Maximum object size.
-- [ ] **ROXI-04B.10** Integrity verification.
+- [x] **ROXI-04B.09** Maximum object size (2 GiB Telegram ceiling / unbounded S3 & Mesh declared in `max_object_size_bytes`).
+- [x] **ROXI-04B.10** Integrity verification (explicitly declares `sha256_full_readback`, `sha256_sigv4_readback`, `sha256_quic_lan_p2p`).
 
 Do not pretend every provider has identical semantics.
 
@@ -1158,7 +1158,7 @@ Use durable workflows for suitable logical operations, such as:
 - [x] **ROXI-05D.09** Destination verification (existing durable PostgreSQL lifecycle; no second workflow ledger; local candidate).
 - [x] **ROXI-05D.10** Recovery orchestration (existing durable PostgreSQL lifecycle; no second workflow ledger; local candidate).
 - [x] **ROXI-05D.11** File copying (idempotent same-owner logical copy; native database workflow replay tested).
-- [ ] **ROXI-05D.12** Storage migration (verified same-owner Telegram-account cutover implemented and tested; automatic byte staging and broader provider migration pending ROXI-04A/04D and ROXI-13C/21A).
+- [ ] **ROXI-05D.12** Storage migration (verified same-owner Telegram-account cutover implemented and tested; 2026-12-13 Step 4 added durable `storage_provider_transfers`, SHA-256 readback-verified `Telegram ↔ S3` bridge up to 64 MiB, and staged `Telegram Account A -> B` migration + cancel lifecycle in `tests/cross_provider_transfers.rs`; async background byte streaming across accounts/Mesh and >64 MiB S3 multipart remain open).
 - [x] **ROXI-05D.13** Cleanup (existing durable PostgreSQL lifecycle; no second workflow ledger; local candidate).
 
 Do not create a separate queue job or durable workflow step for every small Telegram part unless benchmarks justify it.
@@ -3633,7 +3633,7 @@ Existing foundation checklist:
 - [ ] **ROXI-21B.09** Linux Rust agent first (agent source, unprivileged systemd unit and verified historical x86_64 archive available). 2026-12-11: persisted root pin (configured/canonical path, Linux device/inode), live availability and statvfs capacity reporting; replacement directory rejected across actual agent restart; original root restored. Physical removable/NAS lifecycle, filesystem UUID/remount behavior and live release acceptance remain open.
 - [ ] **ROXI-21B.10** Remote-device storage provider with paginated list/stat, ranged read, resumable write, rename/move/delete, health, capacity, and explicit capability discovery (`crates/roxifile-mesh-core/src/remote_fs.rs` RPC, `MeshRemoteFsClient` + `RemoteRootBrowser.tsx`, and live agent DataChannel responder `webrtc_responder.rs` landed; catalog write/rename UI remains open).
 - [x] **ROXI-21B.11** Storage Network UI: device tiles, storage capacity, shared roots, separate read/write/delete grants, connection type (LAN/direct/relay), stale metadata and actionable offline errors; responsive RTL (`c995b25` `/storage-network` UI & AppShell navigation landed; live offline/stale transfer warnings polish with agent integration).
-- [ ] **ROXI-21B.12** Device-to-device and cross-provider transfers (including Telegram): avoid central data relay where possible, durable checkpoints, integrity verification, cancellation, retry, QoS, bandwidth limits and dual-progress reporting. 2026-12-11: Linux QUIC v2 journal and 1 MiB durable checkpoints, scope-bound source digest/prefix verification, atomic no-replace publication and durable receipt; two real agent SIGKILL/restart fixture resumed 1,048,576 of 4,194,325 bytes via TLS relay. Expiry plus 24-hour grace cleanup validates ownership/lock/binding and never unlinks final files. Follow-up: bounded separate 20-ticket incoming/outgoing snapshots, in-progress-first/FIFO ordering, local round-robin single outgoing attempt per cycle, active QUIC ticket refresh/cancellation, configurable payload pacing (8 MiB/s per direction default), receiving filesystem reserve (64 MiB default), terminal ticket expiry and idempotent owner cancellation implemented. Real local forced-relay cancellation stopped after 1,048,576-byte checkpoint in 0.375 s without publication; subsequent recovery fixture and API priority/expiry/cancellation tests passed. Follow-up: rolling 30-minute scoped source lease, renewal within 5 minutes, 24-hour hard lifetime, expiry-independent journal identity, QUIC v3 protocol capability and destination-authorized PostgreSQL publication fence implemented. Cancellation and publication authorization are mutually exclusive row updates; destination reports durable receipt before encrypted ACK, matching completion replay accepted. Local API, renewed-checkpoint recovery and final publication denial tested. Follow-up: PostgreSQL serialized admission and durable transfer-row reservation for scoped QUIC, global 16/account 4/device direction 1/unordered peer 1, exact source size, fresh capacity and 64 MiB free-space floor; device + Linux st_dev volume grouping, immutable root identity, conservative terminal holds, shared-root deletion guard. Isolated API 3/3 including concurrent last global slot, account and device/peer admission, alias-root capacity and cancellation drain passed. Mesh 22/22 and local direct/relay restart recovery passed. Cross-provider, unresolved publication with missing/changed destination or revoked destination credentials, operator resolution, same physical volume across registered device IDs, actual filesystem quotas/reservations, user priorities, dual-progress and sustained large-file qualification remain open.
+- [ ] **ROXI-21B.12** Device-to-device and cross-provider transfers (including Telegram): avoid central data relay where possible, durable checkpoints, integrity verification, cancellation, retry, QoS, bandwidth limits and dual-progress reporting. 2026-12-11: Linux QUIC v2 journal and 1 MiB durable checkpoints, scope-bound source digest/prefix verification, atomic no-replace publication and durable receipt; two real agent SIGKILL/restart fixture resumed 1,048,576 of 4,194,325 bytes via TLS relay. Expiry plus 24-hour grace cleanup validates ownership/lock/binding and never unlinks final files. Follow-up: bounded separate 20-ticket incoming/outgoing snapshots, in-progress-first/FIFO ordering, local round-robin single outgoing attempt per cycle, active QUIC ticket refresh/cancellation, configurable payload pacing (8 MiB/s per direction default), receiving filesystem reserve (64 MiB default), terminal ticket expiry and idempotent owner cancellation implemented. Real local forced-relay cancellation stopped after 1,048,576-byte checkpoint in 0.375 s without publication; subsequent recovery fixture and API priority/expiry/cancellation tests passed. Follow-up: rolling 30-minute scoped source lease, renewal within 5 minutes, 24-hour hard lifetime, expiry-independent journal identity, QUIC v3 protocol capability and destination-authorized PostgreSQL publication fence implemented. Cancellation and publication authorization are mutually exclusive row updates; destination reports durable receipt before encrypted ACK, matching completion replay accepted. Local API, renewed-checkpoint recovery and final publication denial tested. Follow-up: PostgreSQL serialized admission and durable transfer-row reservation for scoped QUIC, global 16/account 4/device direction 1/unordered peer 1, exact source size, fresh capacity and 64 MiB free-space floor; device + Linux st_dev volume grouping, immutable root identity, conservative terminal holds, shared-root deletion guard. Isolated API 3/3 including concurrent last global slot, account and device/peer admission, alias-root capacity and cancellation drain passed. Mesh 22/22 and local direct/relay restart recovery passed. 2026-12-13 (Telegram Track Step 4): added `storage_provider_transfers` & `s3_object_replicas`, verified `Telegram ↔ S3` bridge + staged `Telegram ↔ Mesh` / cross-account transfers + cancel lifecycle + `CrossProviderTransferPanel.tsx` (`cross_provider_transfers` 1/1 in both builds). Background workers for staged Mesh/cross-account transfers, unresolved publication with missing/changed destination or revoked destination credentials, operator resolution, same physical volume across registered device IDs, actual filesystem quotas/reservations, user priorities, dual-progress and sustained large-file qualification remain open.
 - [ ] **ROXI-21B.13** Authorized browser file access and HTTP Range media streaming; bounded buffering, backpressure and playback priority (`34bed2e` Range gateway, `RemoteRootBrowser` ranged P2P chunk download, and agent `webrtc_responder.rs` DataChannel responder landed; browser `<video>`/`<audio>` streaming player hook remains open).
 - [ ] **ROXI-21B.14** Offline transfer queue, reconnect/resume, idempotency, source-version fencing, disconnected drive and changed-file handling; distinguish cached metadata from available content. 2026-12-11: local QUIC lost-ACK replay, source-version mismatch and changed destination identity rejection verified; replacement root offline across restart, no data written there, original root resumed from durable offset. Expired receipt cleanup preserves the final inode and SHA-256. Physical unplug/remount, host reboot, retry/expiry control-plane lifecycle and cross-platform recovery remain open.
   - 2026-12-12: independent destination receipt reconciliation implemented and locally validated (PostgreSQL API 5/5, Mesh 29/29, two real Linux agent processes with retired ticket and receiver restart; 4,194,325 bytes and original inode preserved; no source restart or central file payload). Unacknowledged verified journals and unresolved fenced reservations are retained. See TESTING.md. Missing/changed destination, revoked destination credentials, operator resolution and distinct-host acceptance remain open.
