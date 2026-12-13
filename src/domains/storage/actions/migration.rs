@@ -53,7 +53,7 @@ pub async fn cutover(
             AND t.total_bytes=o.size_bytes AND t.ingress_bytes=o.size_bytes AND t.confirmed_bytes=o.size_bytes
             AND t.verified_bytes=o.size_bytes AND t.verified_digest=o.sha256 AND t.source_digest=o.sha256
             AND t.destination_verified_at=o.verified_at AND t.file_identifier IS NOT NULL AND t.telegram_message_id IS NOT NULL
-            AND s.kind='personal' AND s.state='authorized' AND s.invalid_session_at IS NULL AND s.telegram_account_id=b.account_id AND s.verified_home_dc=b.dc_id
+            AND s.kind IN ('personal','bot') AND (s.kind='personal' OR b.destination IN ('channel','group')) AND s.state='authorized' AND s.invalid_session_at IS NULL AND s.telegram_account_id=b.account_id AND s.verified_home_dc=b.dc_id
             AND NOT EXISTS(SELECT 1 FROM storage_object_deletion_requests r WHERE r.object_id=o.id AND r.user_id=o.user_id)
             ORDER BY s.id,o.id FOR SHARE OF s
         ) SELECT EXISTS(SELECT 1 FROM eligible a JOIN eligible b ON a.id={src} AND b.id={dst}

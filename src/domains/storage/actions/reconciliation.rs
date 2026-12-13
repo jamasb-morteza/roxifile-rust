@@ -1,6 +1,6 @@
 //! Read-only, bounded inspection of catalog/provider evidence.
 //! A database discrepancy is never a license to delete or republish bytes.
-use crate::domains::telegram::publication::MessageLocator;
+use crate::domains::telegram::{provider::UploadDestination, publication::MessageLocator};
 use laravel::db;
 
 const PAGE: usize = 100;
@@ -42,8 +42,8 @@ async fn inspect_page(owner: i64, after: i64, exact: Option<i64>) -> laravel::Re
           AND t.ingress_bytes=o.size_bytes AND t.confirmed_bytes=o.size_bytes
           AND t.verified_bytes=o.size_bytes AND t.verified_digest=o.sha256 AND t.source_digest=o.sha256
           AND t.destination_verified_at=o.verified_at,false) AS verification_matches,
-        b.account_id,b.dc_id,
-        COALESCE(s.state='authorized' AND s.kind='personal' AND s.telegram_account_id=b.account_id
+        b.account_id,b.dc_id,b.destination AS binding_destination,b.destination_chat_id AS binding_destination_chat_id,
+        COALESCE(s.state='authorized' AND s.kind IN ('personal','bot') AND (s.kind='personal' OR b.destination IN ('channel','group')) AND s.telegram_account_id=b.account_id
           AND s.verified_home_dc=b.dc_id,false) AS connection_available,
         r.state AS deletion_state,r.dispatched_locator,
         t.spool_key IS NOT NULL AS managed_spool,t.spool_state,
@@ -68,6 +68,8 @@ async fn inspect_page(owner: i64, after: i64, exact: Option<i64>) -> laravel::Re
         let deletion_state = row.try_get::<Option<String>>("deletion_state")?;
         let account = row.try_get::<Option<i64>>("account_id")?;
         let dc = row.try_get::<Option<i32>>("dc_id")?;
+        let binding_destination = row.try_get::<Option<String>>("binding_destination")?;
+        let binding_destination_chat_id = row.try_get::<Option<i64>>("binding_destination_chat_id")?;
         let message = row.try_get::<Option<i32>>("telegram_message_id")?;
         let locator = row.try_get::<Option<String>>("file_identifier")?;
         let destination = row.try_get::<Option<String>>("destination_key")?;
@@ -90,6 +92,8 @@ async fn inspect_page(owner: i64, after: i64, exact: Option<i64>) -> laravel::Re
                 if !valid_receipt(
                     account,
                     dc,
+                    binding_destination.as_deref(),
+                    binding_destination_chat_id,
                     message,
                     locator.as_deref(),
                     destination.as_deref(),
@@ -152,17 +156,38 @@ async fn inspect_page(owner: i64, after: i64, exact: Option<i64>) -> laravel::Re
     Ok(AuditPage { entries, next_after })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn valid_receipt(
     account: Option<i64>,
     dc: Option<i32>,
+    binding_destination: Option<&str>,
+    binding_destination_chat_id: Option<i64>,
     message: Option<i32>,
     locator: Option<&str>,
     destination: Option<&str>,
     publication: Option<&str>,
 ) -> bool {
-    let (Some(account), Some(dc), Some(message), Some(locator), Some(destination), Some(publication)) =
-        (account, dc, message, locator, destination, publication)
+    let (
+        Some(account),
+        Some(dc),
+        Some(binding_destination),
+        Some(message),
+        Some(locator),
+        Some(destination),
+        Some(publication),
+    ) = (
+        account,
+        dc,
+        binding_destination,
+        message,
+        locator,
+        destination,
+        publication,
+    )
     else {
+        return false;
+    };
+    let Ok(target) = UploadDestination::from_db(binding_destination, binding_destination_chat_id) else {
         return false;
     };
     let Some(document) = locator
@@ -183,9 +208,10 @@ fn valid_receipt(
     account > 0
         && (1..=5).contains(&dc)
         && message > 0
-        && destination == format!("telegram:saved_messages:{account}")
+        && destination == target.destination_key(account)
         && locator
             == (MessageLocator {
+                destination: target,
                 account_id: account,
                 message_id: message,
                 document_id: document,

@@ -53,7 +53,7 @@ pub(crate) async fn evidence(b: UploadBinding) -> laravel::Result<Option<Evidenc
         JOIN telegram_upload_bindings b ON b.transfer_id=t.id AND b.user_id=t.user_id
         JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.user_id
         WHERE o.id={id} AND o.user_id={owner} AND b.session_id={session} AND b.account_id={account} AND b.dc_id={dc}
-        AND s.state='authorized' AND s.invalid_session_at IS NULL AND s.kind='personal' AND s.telegram_account_id=b.account_id AND s.verified_home_dc=b.dc_id
+        AND s.state='authorized' AND s.invalid_session_at IS NULL AND s.kind IN ('personal','bot') AND (s.kind='personal' OR b.destination IN ('channel','group')) AND s.telegram_account_id=b.account_id AND s.verified_home_dc=b.dc_id
         AND t.state='completed' AND t.destination_key={destination} AND t.telegram_message_id>0
         AND t.total_bytes=o.size_bytes AND t.ingress_bytes=o.size_bytes AND t.confirmed_bytes=o.size_bytes
         AND t.verified_bytes=o.size_bytes AND t.verified_digest=o.sha256 AND t.source_digest=o.sha256
@@ -76,6 +76,7 @@ pub(crate) async fn evidence(b: UploadBinding) -> laravel::Result<Option<Evidenc
         return Ok(None);
     };
     let locator = MessageLocator {
+        destination: b.destination,
         account_id: account,
         message_id: row.try_get("telegram_message_id")?,
         document_id,

@@ -92,7 +92,7 @@ impl Spool {
             let ready=db::query!("SELECT s.id FROM telegram_sessions s JOIN telegram_proxies r ON r.id=s.proxy_id AND r.user_id=s.user_id AND r.enabled
                 JOIN telegram_upload_bindings b ON b.session_id=s.id AND b.user_id=s.user_id AND b.account_id=s.telegram_account_id AND b.dc_id=s.verified_home_dc
                 WHERE s.id={session} AND s.user_id={user} AND s.telegram_account_id={account} AND s.verified_home_dc={dc}
-                AND b.transfer_id={id} AND s.state='authorized' AND s.kind='personal' AND s.owner_token IS NULL
+                AND b.transfer_id={id} AND s.state='authorized' AND s.kind IN ('personal','bot') AND (s.kind='personal' OR b.destination IN ('channel','group')) AND s.owner_token IS NULL
                 AND s.invalid_session_at IS NULL AND s.authentication_required_at IS NULL AND s.dc_migration_required_at IS NULL
                 AND (s.flood_until IS NULL OR s.flood_until<=clock_timestamp()) FOR SHARE OF s,r").select_one().await?;
             if ready.is_none(){return Err(DurableError::NotOwned.into());}

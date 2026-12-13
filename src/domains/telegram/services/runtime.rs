@@ -629,11 +629,139 @@ impl Runtime {
     }
 
     pub fn forwarding_dc(&self) -> laravel::Result<i32> {
-        if !matches!(self.challenge, Challenge::Verified(_)) || self.session.lease().kind() != ConnectionKind::Personal
-        {
+        if !matches!(self.challenge, Challenge::Verified(_)) {
             return Err(SessionError::Identity.into());
         }
         Ok(grammers_client::session::Session::home_dc_id(self.session.as_ref())?)
+    }
+
+    async fn resolve_publication_target(
+        &self,
+        binding: super::provider::UploadBinding,
+    ) -> laravel::Result<(bool, super::publication::telegram::TargetPeer)> {
+        use super::provider::{ProviderError, UploadDestination};
+        use super::publication::telegram::{TargetPeer, normalize_bot_api_chat_id};
+        use grammers_session::types::{PeerId, PeerInfo, PeerKind};
+
+        let is_bot = self.session.lease().kind() == ConnectionKind::Bot;
+        let chat_id = match binding.destination {
+            UploadDestination::SavedMessages => {
+                if is_bot {
+                    return Err(SessionError::Identity.into());
+                }
+                return Ok((false, TargetPeer::SavedMessages));
+            }
+            UploadDestination::Channel(id) | UploadDestination::Group(id) => id,
+        };
+
+        let (is_channel_prefix, bare_id) = normalize_bot_api_chat_id(binding.destination)?;
+        let peer_id = if is_channel_prefix {
+            PeerId::channel_unchecked(bare_id)
+        } else {
+            PeerId::chat_unchecked(bare_id)
+        };
+
+        if let Some(info) = grammers_client::session::Session::peer(self.session.as_ref(), peer_id)
+            .await
+            .map_err(|_| ProviderError::Unavailable)?
+        {
+            match info {
+                PeerInfo::Channel {
+                    id, auth: Some(auth), ..
+                } if is_channel_prefix && id == bare_id => {
+                    return Ok((
+                        is_bot,
+                        TargetPeer::Channel {
+                            channel_id: id,
+                            access_hash: auth.hash(),
+                        },
+                    ));
+                }
+                PeerInfo::Chat { id } if !is_channel_prefix && id == bare_id => {
+                    return Ok((is_bot, TargetPeer::BasicGroup { chat_id: id }));
+                }
+                _ => {}
+            }
+        }
+
+        if !is_bot {
+            let mut dialogs = self.client.iter_dialogs();
+            let mut scanned = 0usize;
+            while scanned < 500 {
+                let next_dialog = tokio::time::timeout(RPC_DEADLINE, dialogs.next())
+                    .await
+                    .map_err(|_| ProviderError::Unavailable)?
+                    .map_err(|_| ProviderError::Unavailable)?;
+                let Some(dialog) = next_dialog else {
+                    break;
+                };
+                scanned += 1;
+                let peer = dialog.peer();
+                let id_matches = peer.id().bot_api_dialog_id() == Some(chat_id) || peer.id().bare_id() == Some(bare_id);
+                if id_matches && let Some(peer_ref) = peer.to_ref().await.map_err(|_| ProviderError::Unavailable)? {
+                    match peer_ref.id.kind() {
+                        PeerKind::Channel if is_channel_prefix => {
+                            let channel_id = peer_ref.id.bare_id().ok_or(ProviderError::Unavailable)?;
+                            return Ok((
+                                is_bot,
+                                TargetPeer::Channel {
+                                    channel_id,
+                                    access_hash: peer_ref.auth.hash(),
+                                },
+                            ));
+                        }
+                        PeerKind::Chat if !is_channel_prefix => {
+                            let cid = peer_ref.id.bare_id().ok_or(ProviderError::Unavailable)?;
+                            return Ok((is_bot, TargetPeer::BasicGroup { chat_id: cid }));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+
+        if is_channel_prefix {
+            if let Ok(chats) = tokio::time::timeout(
+                RPC_DEADLINE,
+                self.client.invoke_in_dc(
+                    binding.dc_id,
+                    &tl::functions::channels::GetChannels {
+                        id: vec![
+                            tl::types::InputChannel {
+                                channel_id: bare_id,
+                                access_hash: 0,
+                            }
+                            .into(),
+                        ],
+                    },
+                ),
+            )
+            .await
+            .map_err(|_| ProviderError::Unavailable)?
+            {
+                let items = match chats {
+                    tl::enums::messages::Chats::Chats(v) => v.chats,
+                    tl::enums::messages::Chats::Slice(v) => v.chats,
+                };
+                if let [tl::enums::Chat::Channel(ch)] = items.as_slice()
+                    && ch.id == bare_id
+                    && !ch.left
+                    && !ch.restricted
+                    && let Some(access_hash) = ch.access_hash
+                {
+                    return Ok((
+                        is_bot,
+                        TargetPeer::Channel {
+                            channel_id: ch.id,
+                            access_hash,
+                        },
+                    ));
+                }
+            }
+            Err(ProviderError::Unavailable.into())
+        } else {
+            Ok((is_bot, TargetPeer::BasicGroup { chat_id: bare_id }))
+        }
     }
 
     /// Borrow the verified runtime so no transport can outlive sender ownership.
@@ -692,8 +820,14 @@ impl Runtime {
         {
             return Err(SessionError::Identity.into());
         }
-        let transport =
-            super::publication::telegram::TelegramPublication::new(&self.client, &self.ownership_failed, binding);
+        let (is_bot, target) = self.resolve_publication_target(binding).await?;
+        let transport = super::publication::telegram::TelegramPublication::new(
+            &self.client,
+            &self.ownership_failed,
+            binding,
+            is_bot,
+            target,
+        );
         let result = super::publication::publish_and_verify(spool, &transport, binding).await;
         self.checked_result(result)
     }
@@ -711,8 +845,14 @@ impl Runtime {
         {
             return Err(SessionError::Identity.into());
         }
-        let transport =
-            super::publication::telegram::TelegramPublication::new(&self.client, &self.ownership_failed, binding);
+        let (is_bot, target) = self.resolve_publication_target(binding).await?;
+        let transport = super::publication::telegram::TelegramPublication::new(
+            &self.client,
+            &self.ownership_failed,
+            binding,
+            is_bot,
+            target,
+        );
         let result = super::publication::verify_existing(&transport, binding, message_id).await;
         self.checked_result(result)
     }
@@ -730,8 +870,14 @@ impl Runtime {
         {
             return Err(SessionError::Identity.into());
         }
-        let transport =
-            super::publication::telegram::TelegramPublication::new(&self.client, &self.ownership_failed, binding);
+        let (is_bot, target) = self.resolve_publication_target(binding).await?;
+        let transport = super::publication::telegram::TelegramPublication::new(
+            &self.client,
+            &self.ownership_failed,
+            binding,
+            is_bot,
+            target,
+        );
         let result = super::remote_audit::audit(&transport, binding, full).await;
         self.checked_result(result)
     }
@@ -751,8 +897,14 @@ impl Runtime {
         {
             return Err(SessionError::Identity.into());
         }
-        let transport =
-            super::publication::telegram::TelegramPublication::new(&self.client, &self.ownership_failed, binding);
+        let (is_bot, target) = self.resolve_publication_target(binding).await?;
+        let transport = super::publication::telegram::TelegramPublication::new(
+            &self.client,
+            &self.ownership_failed,
+            binding,
+            is_bot,
+            target,
+        );
         let result = if corrupt {
             spool.recover_corrupted_source(&transport, binding, kind).await
         } else {
@@ -775,8 +927,14 @@ impl Runtime {
         {
             return Err(SessionError::Identity.into());
         }
-        let transport =
-            super::publication::telegram::TelegramPublication::new(&self.client, &self.ownership_failed, binding);
+        let (is_bot, target) = self.resolve_publication_target(binding).await?;
+        let transport = super::publication::telegram::TelegramPublication::new(
+            &self.client,
+            &self.ownership_failed,
+            binding,
+            is_bot,
+            target,
+        );
         let result = super::deletion::settle(spool, &transport, binding, mode).await;
         self.checked_result(result)
     }
@@ -795,8 +953,14 @@ impl Runtime {
         {
             return Err(SessionError::Identity.into());
         }
-        let transport =
-            super::publication::telegram::TelegramPublication::new(&self.client, &self.ownership_failed, binding);
+        let (is_bot, target) = self.resolve_publication_target(binding).await?;
+        let transport = super::publication::telegram::TelegramPublication::new(
+            &self.client,
+            &self.ownership_failed,
+            binding,
+            is_bot,
+            target,
+        );
         let result = spool.fill_cache_parallel(&transport, binding, width).await;
         self.checked_result(result)
     }

@@ -964,6 +964,7 @@ impl PublicationTransport for SimulatorClient {
                 _,
             ) => Ok(RemoteDocument {
                 locator: MessageLocator {
+                    destination: self.binding.destination,
                     account_id: self.binding.account_id,
                     message_id: message,
                     document_id: document,

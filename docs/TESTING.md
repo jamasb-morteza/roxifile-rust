@@ -367,3 +367,17 @@ python3 scripts/qa-mesh-quic-local.py --relay-mode forced --interrupt --root-rec
   - `--features grammers-client` integration (`--test-threads=1`): `cross_provider_transfers` **2/2** (`21.36s`).
   - Frontend: `npm run check:fix`, `npm run types:check`, `npm run check` (`171` formatted / `154` checked, `0` warnings/errors), `npm run test:frontend` (**96/96**), `npm run build` (`2.19s`), and isolated `npm run test:browser` (`2m55s`, **96** UX combinations + **17** Persian RTL menu/panel reviews) passed cleanly.
 - Open live gates: live external S3/R2/MinIO multipart bucket QA, active Mesh agent pull stream, and `ROXI-04C.08` channel/group/bot direct publication routing (**Release: Not ready**).
+
+## 2026-12-13 — Telegram Completion Slice C: Private Channel, Group & Authorized Bot Direct Publication (`ROXI-04C.08`)
+
+- Added migration `database/migrations/2026_12_13_000007_extend_telegram_destination_bindings.rs` adding `destination_chat_id` and extending `telegram_upload_bindings_destination_check` to allow `'channel'` and `'group'`; applied to local `roxi_storage` (batch 32, **96/96** ran, `0` pending).
+- Implemented `UploadDestination`, immutable channel/group/bot bindings & durable finalization (`provider.rs`, `finalization.rs`), `MessageLocator` + `TargetPeer` MTProto channel/group preflight/publish/inspect/delete (`publication.rs`, `runtime.rs`), and downstream parity (`deletion.rs`, `remote_audit.rs`, `reconciliation.rs`, `migration.rs`, `orchestration.rs`, `status.rs`, `manual_retry.rs`, `console/telegram.rs`).
+- Final verification on local `main`:
+  - `bash scripts/check-domain-layout.sh` and `cargo fmt --all` passed.
+  - Strict `cargo clippy --all-targets -- -D warnings` passed on both default and `--features grammers-client` builds.
+  - `cargo test --test telegram_channel_publication -- --test-threads=1` (default): **3/3** passed (`1.91s`).
+  - `cargo test --test telegram_channel_publication --features grammers-client -- --test-threads=1`: **3/3** passed (`3.20s`).
+  - `cargo test --lib --features grammers-client domains::telegram -- --test-threads=1`: **34 passed; 0 failed; 1 ignored** (`session_guard_subprocess_fixture`).
+  - `cargo test --lib domains::transfers::services::engine::durable::spool -- --test-threads=1`: **12 passed; 0 failed; 1 ignored** (`quarantine_unlink_child`).
+  - Regression suites (`--test-threads=1`): `telegram_provider` **34/34**, `telegram_connections` **3/3**, `telegram_sessions` **3/3**, `telegram_discovery` **4/4**, `cross_provider_transfers` **2/2**, `tus_http` (`protected_metadata_policy_prevents_plaintext_and_envelope_downgrades`) **1/1**, `account_security` (`telegram` filter) **1/1** passed.
+- Open live gates: live external MTProto bot-token / private-channel / private-group soak, cross-user shared-grant upload delegation, and `ROXI-04C.09` cooldown/orchestration (**Release: Not ready**).

@@ -33,7 +33,7 @@ fn client_id(metadata: &str) -> Option<String> {
 
 pub(crate) async fn get_transfer_status(user: &User) -> laravel::Result<TransferStatus> {
     let owner = catalog::owner(user)?;
-    let sessions = db::query!("SELECT id FROM telegram_sessions WHERE user_id={owner} AND kind='personal' AND state='authorized' AND invalid_session_at IS NULL AND authentication_required_at IS NULL AND dc_migration_required_at IS NULL AND verified_home_dc IS NOT NULL AND protected_upload_mode IS NULL ORDER BY id LIMIT 100").select().await?;
+    let sessions = db::query!("SELECT id FROM telegram_sessions WHERE user_id={owner} AND state='authorized' AND (kind='personal' OR (kind='bot' AND destination_kind IN ('channel','group') AND destination_chat_id IS NOT NULL)) AND invalid_session_at IS NULL AND authentication_required_at IS NULL AND dc_migration_required_at IS NULL AND verified_home_dc IS NOT NULL AND protected_upload_mode IS NULL ORDER BY id LIMIT 100").select().await?;
     let connections = sessions
         .into_iter()
         .map(|row| row.try_get::<i64>("id").map(|id| id.to_string()))
@@ -55,7 +55,7 @@ pub(crate) async fn get_transfer_status(user: &User) -> laravel::Result<Transfer
             AND NOT EXISTS(SELECT 1 FROM upload_transfer_parts p WHERE p.transfer_id=upload_transfers.id AND p.generation=upload_transfers.generation AND p.acknowledged_at IS NULL AND p.retry_evidence IS NULL)
             AND EXISTS(SELECT 1 FROM telegram_upload_bindings b JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.user_id AND s.telegram_account_id=b.account_id AND s.verified_home_dc=b.dc_id
                 JOIN telegram_proxies r ON r.id=s.proxy_id AND r.user_id=s.user_id AND r.enabled
-                WHERE b.transfer_id=upload_transfers.id AND b.user_id=upload_transfers.user_id AND s.state='authorized' AND s.kind='personal' AND s.owner_token IS NULL
+                WHERE b.transfer_id=upload_transfers.id AND b.user_id=upload_transfers.user_id AND s.state='authorized' AND s.kind IN ('personal','bot') AND (s.kind='personal' OR b.destination IN ('channel','group')) AND s.owner_token IS NULL
                 AND s.invalid_session_at IS NULL AND s.authentication_required_at IS NULL AND s.dc_migration_required_at IS NULL
                 AND (s.flood_until IS NULL OR s.flood_until<=statement_timestamp()))
             THEN fence::text END AS manual_retry_token,

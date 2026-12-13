@@ -64,7 +64,13 @@ async fn claim(b: UploadBinding, mode: Mode) -> laravel::Result<Claim> {
         let message=row.try_get::<i32>("telegram_message_id")?;
         let key=row.try_get::<String>("file_identifier")?;
         let doc=key.split(':').nth(4).and_then(|v|v.parse::<i64>().ok()).filter(|v|*v!=0).ok_or(ProviderError::ScopeMismatch)?;
-        let locator=MessageLocator{account_id:b.account_id,message_id:message,document_id:doc,dc_id:b.dc_id};
+        let locator = MessageLocator {
+            destination: b.destination,
+            account_id: b.account_id,
+            message_id: message,
+            document_id: doc,
+            dc_id: b.dc_id,
+        };
         if locator.key()!=key || (mode==Mode::Reconcile && row.try_get::<Option<String>>("dispatched_locator")?.as_deref()!=Some(key.as_str())){return Err(ProviderError::ScopeMismatch.into());}
         let publication=row.try_get::<String>("publication_key")?;
         let random=publication.strip_prefix("telegram:publication:").and_then(|v|v.parse::<i64>().ok()).filter(|v|*v!=0).ok_or(ProviderError::ScopeMismatch)?;
@@ -94,7 +100,7 @@ async fn before_dispatch(b: UploadBinding, c: &Claim) -> laravel::Result<()> {
         AND EXISTS(SELECT 1 FROM upload_transfers t JOIN telegram_upload_bindings b ON b.transfer_id=t.id AND b.user_id=t.user_id
             JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.user_id AND s.telegram_account_id=b.account_id
             WHERE t.id=r.object_id AND t.user_id=r.user_id AND t.state='completed' AND t.telegram_message_id={message} AND t.file_identifier={locator}
-            AND s.state='authorized' AND s.invalid_session_at IS NULL AND s.kind='personal' AND s.verified_home_dc=b.dc_id)").update().await?;
+            AND s.state='authorized' AND s.invalid_session_at IS NULL AND s.kind IN ('personal','bot') AND (s.kind='personal' OR b.destination IN ('channel','group')) AND s.verified_home_dc=b.dc_id)").update().await?;
     if changed != 1 {
         return Err(ProviderError::Unavailable.into());
     }

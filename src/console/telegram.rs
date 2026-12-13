@@ -320,7 +320,7 @@ pub async fn forward(
     let width = NonZeroU32::new(width.get().min(account_rpc_limit)).unwrap();
     let download_width = download_width.min(account_rpc_limit);
     let info = registry::info(user_id, session_id).await?;
-    if info.state != SessionState::Authorized || info.kind != ConnectionKind::Personal {
+    if info.state != SessionState::Authorized {
         return Err(SessionError::Identity.into());
     }
     if confirmation_required(assume_yes)
@@ -328,7 +328,7 @@ pub async fn forward(
             .confirm(if download {
             "Process committed uploads and requested read-only Telegram downloads for this session? Publication requires --publish."
         } else if publish {
-            "Forward and publish complete uploads to this account’s Saved Messages, then download-verify?"
+            "Forward and publish complete uploads to the configured Telegram destination, then download-verify?"
         } else {
             "Forward committed upload parts for this Telegram session?"
         })

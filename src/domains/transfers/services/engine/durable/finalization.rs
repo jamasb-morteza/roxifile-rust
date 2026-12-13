@@ -81,7 +81,7 @@ pub(crate) async fn release_prepublication(lease: &UploadLease, error: &laravel:
 /// the authorized session; never keep this lock across Telegram I/O.
 async fn check_destination(id: i64, user: i64, destination: &str) -> laravel::Result<()> {
     let bound = db::query!(
-        "SELECT session_id,account_id,dc_id FROM telegram_upload_bindings WHERE transfer_id={id} AND user_id={user}"
+        "SELECT session_id,account_id,dc_id,destination,destination_chat_id FROM telegram_upload_bindings WHERE transfer_id={id} AND user_id={user}"
     )
     .select_one()
     .await?;
@@ -89,11 +89,16 @@ async fn check_destination(id: i64, user: i64, destination: &str) -> laravel::Re
         let session_id: i64 = binding.try_get("session_id")?;
         let account: i64 = binding.try_get("account_id")?;
         let dc: i32 = binding.try_get("dc_id")?;
-        if destination != format!("telegram:saved_messages:{account}") {
+        let dest_kind: String = binding.try_get("destination")?;
+        let dest_chat_id: Option<i64> = binding.try_get("destination_chat_id")?;
+        let target = crate::domains::telegram::provider::UploadDestination::from_db(&dest_kind, dest_chat_id)
+            .map_err(|_| DurableError::NotOwned)?;
+        if destination != target.destination_key(account) {
             return Err(DurableError::NotOwned.into());
         }
+        let allow_bot = target.is_channel_or_group();
         let authorized=db::query!("SELECT id FROM telegram_sessions WHERE id={session_id} AND user_id={user}
-            AND telegram_account_id={account} AND verified_home_dc={dc} AND state='authorized' AND invalid_session_at IS NULL AND kind='personal' FOR SHARE").select_one().await?;
+            AND telegram_account_id={account} AND verified_home_dc={dc} AND state='authorized' AND invalid_session_at IS NULL AND kind IN ('personal','bot') AND (kind='personal' OR {allow_bot}) FOR SHARE").select_one().await?;
         if authorized.is_none() {
             return Err(DurableError::NotOwned.into());
         }
@@ -186,7 +191,11 @@ pub(crate) async fn record_telegram_receipt(
         AND (telegram_message_id IS NULL OR telegram_message_id={message_id})
         AND (file_identifier IS NULL OR split_part(file_identifier,':',4)=CAST({message_id} AS integer)::text)
         AND EXISTS(SELECT 1 FROM telegram_upload_bindings b WHERE b.transfer_id={id} AND b.user_id={user}
-            AND {destination}='telegram:saved_messages:' || b.account_id::text)"
+            AND (
+                (b.destination = 'saved_messages' AND {destination} = 'telegram:saved_messages:' || b.account_id::text)
+                OR (b.destination IN ('channel', 'group') AND b.destination_chat_id IS NOT NULL
+                    AND {destination} = 'telegram:' || b.destination || ':' || b.account_id::text || '/' || b.destination_chat_id::text)
+            ))"
     )
     .update()
     .await?;

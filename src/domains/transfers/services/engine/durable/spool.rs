@@ -1494,6 +1494,7 @@ mod disk_tests {
             assert_eq!(id, 101);
             Ok(RemoteDocument {
                 locator: MessageLocator {
+                    destination: self.binding.destination,
                     account_id: self.binding.account_id,
                     message_id: id,
                     document_id: 202,

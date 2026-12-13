@@ -376,6 +376,7 @@ mod publication_tests {
             let (_, filename, caption) = self.intent.lock().unwrap().clone().unwrap();
             Ok(RemoteDocument {
                 locator: MessageLocator {
+                    destination: self.binding.destination,
                     account_id: if matches!(self.fault, Fault::WrongPeer) {
                         999999
                     } else {

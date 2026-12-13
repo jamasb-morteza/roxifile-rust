@@ -1,6 +1,6 @@
 //! Saved Messages publication and independent bounded destination verification.
 use super::{
-    provider::{self, ProviderError, UploadBinding},
+    provider::{self, ProviderError, UploadBinding, UploadDestination},
     rpc::TemporaryRpcFailure,
 };
 use crate::domains::transfers::{
@@ -24,6 +24,7 @@ const TEMPORARY_READ_CAP_SECONDS: u32 = 30;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MessageLocator {
+    pub destination: UploadDestination,
     pub account_id: i64,
     pub message_id: i32,
     pub document_id: i64,
@@ -31,10 +32,8 @@ pub struct MessageLocator {
 }
 impl MessageLocator {
     pub fn key(self) -> String {
-        format!(
-            "telegram:saved_messages:{}:{}:{}:{}",
-            self.account_id, self.message_id, self.document_id, self.dc_id
-        )
+        self.destination
+            .locator_key(self.account_id, self.message_id, self.document_id, self.dc_id)
     }
 }
 
@@ -236,7 +235,8 @@ pub(crate) fn check_document<L>(
     random_id: i64,
     expected: Option<MessageLocator>,
 ) -> laravel::Result<()> {
-    if remote.locator.account_id != binding.account_id
+    if remote.locator.destination != binding.destination
+        || remote.locator.account_id != binding.account_id
         || remote.locator.message_id != message_id
         || message_id <= 0
         || remote.locator.document_id == 0
@@ -489,24 +489,107 @@ pub(crate) mod telegram {
         read_error(error)
     }
 
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum TargetPeer {
+        SavedMessages,
+        Channel { channel_id: i64, access_hash: i64 },
+        BasicGroup { chat_id: i64 },
+    }
+
+    impl TargetPeer {
+        fn input_peer(self) -> tl::enums::InputPeer {
+            match self {
+                Self::SavedMessages => tl::enums::InputPeer::PeerSelf,
+                Self::Channel {
+                    channel_id,
+                    access_hash,
+                } => tl::types::InputPeerChannel {
+                    channel_id,
+                    access_hash,
+                }
+                .into(),
+                Self::BasicGroup { chat_id } => tl::types::InputPeerChat { chat_id }.into(),
+            }
+        }
+
+        fn matches_peer(self, peer: &tl::enums::Peer, account: i64) -> bool {
+            match (self, peer) {
+                (Self::SavedMessages, tl::enums::Peer::User(p)) => p.user_id == account,
+                (Self::Channel { channel_id, .. }, tl::enums::Peer::Channel(p)) => p.channel_id == channel_id,
+                (Self::BasicGroup { chat_id }, tl::enums::Peer::Chat(p)) => p.chat_id == chat_id,
+                _ => false,
+            }
+        }
+    }
+
+    pub(crate) fn normalize_bot_api_chat_id(destination: UploadDestination) -> laravel::Result<(bool, i64)> {
+        match destination {
+            UploadDestination::SavedMessages => Err(ProviderError::Unsupported.into()),
+            UploadDestination::Channel(id) => {
+                if id <= -1_000_000_000_001 {
+                    let bare = id
+                        .checked_neg()
+                        .and_then(|v| v.checked_sub(1_000_000_000_000))
+                        .filter(|v| *v > 0)
+                        .ok_or(ProviderError::Unsupported)?;
+                    Ok((true, bare))
+                } else if id > 0 {
+                    Ok((true, id))
+                } else {
+                    Err(ProviderError::Unsupported.into())
+                }
+            }
+            UploadDestination::Group(id) => {
+                if id <= -1_000_000_000_001 {
+                    let bare = id
+                        .checked_neg()
+                        .and_then(|v| v.checked_sub(1_000_000_000_000))
+                        .filter(|v| *v > 0)
+                        .ok_or(ProviderError::Unsupported)?;
+                    Ok((true, bare))
+                } else if id < 0 {
+                    let bare = id.checked_neg().filter(|v| *v > 0).ok_or(ProviderError::Unsupported)?;
+                    Ok((false, bare))
+                } else if id > 0 {
+                    Ok((false, id))
+                } else {
+                    Err(ProviderError::Unsupported.into())
+                }
+            }
+        }
+    }
+
     pub struct TelegramPublication<'a> {
         client: &'a Client,
         ownership_failed: &'a AtomicBool,
         binding: UploadBinding,
         scope: String,
+        is_bot: bool,
+        target: TargetPeer,
     }
     impl<'a> TelegramPublication<'a> {
-        pub(crate) fn new(client: &'a Client, ownership_failed: &'a AtomicBool, binding: UploadBinding) -> Self {
+        pub(crate) fn new(
+            client: &'a Client,
+            ownership_failed: &'a AtomicBool,
+            binding: UploadBinding,
+            is_bot: bool,
+            target: TargetPeer,
+        ) -> Self {
             Self {
                 client,
                 ownership_failed,
                 binding,
                 scope: binding.scope(),
+                is_bot,
+                target,
             }
         }
         fn check_ownership(&self) -> laravel::Result<()> {
             if self.ownership_failed.load(Ordering::Acquire) {
                 return Err(ProviderError::Unavailable.into());
+            }
+            if self.is_bot && self.target == TargetPeer::SavedMessages {
+                return Err(ProviderError::ScopeMismatch.into());
             }
             Ok(())
         }
@@ -537,8 +620,8 @@ pub(crate) mod telegram {
         Ok(id)
     }
 
-    fn check_self_user(users: &[tl::enums::User], account: i64) -> laravel::Result<()> {
-        if matches!(users,[tl::enums::User::User(user)] if user.id==account && user.is_self && !user.bot && !user.deleted && !user.min)
+    fn check_self_user(users: &[tl::enums::User], account: i64, is_bot: bool) -> laravel::Result<()> {
+        if matches!(users,[tl::enums::User::User(user)] if user.id==account && user.is_self && user.bot == is_bot && !user.deleted && !user.min)
         {
             Ok(())
         } else {
@@ -563,31 +646,82 @@ pub(crate) mod telegram {
                 )
                 .await
                 .map_err(read_error)?;
-            check_self_user(&users, self.binding.account_id)?;
+            check_self_user(&users, self.binding.account_id, self.is_bot)?;
             self.check_ownership()?;
             super::super::rpc::ensure_ready(self.binding.user_id, self.binding.session_id).await?;
-            // Empty Saved Messages is valid. Only accept normal history
-            // result variants and never persist or log existing messages.
-            let history = self
-                .client
-                .invoke_in_dc(
-                    self.binding.dc_id,
-                    &tl::functions::messages::GetHistory {
-                        peer: tl::enums::InputPeer::PeerSelf,
-                        offset_id: 0,
-                        offset_date: 0,
-                        add_offset: 0,
-                        limit: 1,
-                        max_id: 0,
-                        min_id: 0,
-                        hash: 0,
-                    },
-                )
-                .await
-                .map_err(read_error)?;
-            match history {
-                tl::enums::messages::Messages::Messages(_) | tl::enums::messages::Messages::Slice(_) => Ok(()),
-                _ => Err(ProviderError::Unavailable.into()),
+            match self.target {
+                TargetPeer::SavedMessages => {
+                    // Empty Saved Messages is valid. Only accept normal history
+                    // result variants and never persist or log existing messages.
+                    let history = self
+                        .client
+                        .invoke_in_dc(
+                            self.binding.dc_id,
+                            &tl::functions::messages::GetHistory {
+                                peer: tl::enums::InputPeer::PeerSelf,
+                                offset_id: 0,
+                                offset_date: 0,
+                                add_offset: 0,
+                                limit: 1,
+                                max_id: 0,
+                                min_id: 0,
+                                hash: 0,
+                            },
+                        )
+                        .await
+                        .map_err(read_error)?;
+                    match history {
+                        tl::enums::messages::Messages::Messages(_) | tl::enums::messages::Messages::Slice(_) => Ok(()),
+                        _ => Err(ProviderError::Unavailable.into()),
+                    }
+                }
+                TargetPeer::Channel {
+                    channel_id,
+                    access_hash,
+                } => {
+                    let res = self
+                        .client
+                        .invoke_in_dc(
+                            self.binding.dc_id,
+                            &tl::functions::channels::GetChannels {
+                                id: vec![
+                                    tl::types::InputChannel {
+                                        channel_id,
+                                        access_hash,
+                                    }
+                                    .into(),
+                                ],
+                            },
+                        )
+                        .await
+                        .map_err(read_error)?;
+                    let chats = match res {
+                        tl::enums::messages::Chats::Chats(v) => v.chats,
+                        tl::enums::messages::Chats::Slice(v) => v.chats,
+                    };
+                    match chats.as_slice() {
+                        [tl::enums::Chat::Channel(ch)] if ch.id == channel_id && !ch.left && !ch.restricted => Ok(()),
+                        _ => Err(ProviderError::Unavailable.into()),
+                    }
+                }
+                TargetPeer::BasicGroup { chat_id } => {
+                    let res = self
+                        .client
+                        .invoke_in_dc(
+                            self.binding.dc_id,
+                            &tl::functions::messages::GetChats { id: vec![chat_id] },
+                        )
+                        .await
+                        .map_err(read_error)?;
+                    let chats = match res {
+                        tl::enums::messages::Chats::Chats(v) => v.chats,
+                        tl::enums::messages::Chats::Slice(v) => v.chats,
+                    };
+                    match chats.as_slice() {
+                        [tl::enums::Chat::Chat(c)] if c.id == chat_id && !c.deactivated && !c.left => Ok(()),
+                        _ => Err(ProviderError::Unavailable.into()),
+                    }
+                }
             }
         }
         async fn publish(&self, r: &PublishRequest) -> laravel::Result<i32> {
@@ -640,7 +774,7 @@ pub(crate) mod telegram {
                         update_stickersets_order: false,
                         invert_media: false,
                         allow_paid_floodskip: false,
-                        peer: tl::enums::InputPeer::PeerSelf,
+                        peer: self.target.input_peer(),
                         reply_to: None,
                         media,
                         message: r.caption.clone(),
@@ -662,19 +796,40 @@ pub(crate) mod telegram {
         }
         async fn inspect(&self, id: i32) -> laravel::Result<RemoteDocument<Self::Location>> {
             self.check_ownership()?;
-            let result = self
-                .client
-                .invoke_in_dc(
-                    self.binding.dc_id,
-                    &tl::functions::messages::GetMessages {
-                        id: vec![tl::types::InputMessageId { id }.into()],
-                    },
-                )
-                .await
-                .map_err(read_error)?;
+            let result = match self.target {
+                TargetPeer::Channel {
+                    channel_id,
+                    access_hash,
+                } => self
+                    .client
+                    .invoke_in_dc(
+                        self.binding.dc_id,
+                        &tl::functions::channels::GetMessages {
+                            channel: tl::types::InputChannel {
+                                channel_id,
+                                access_hash,
+                            }
+                            .into(),
+                            id: vec![tl::types::InputMessageId { id }.into()],
+                        },
+                    )
+                    .await
+                    .map_err(read_error)?,
+                TargetPeer::SavedMessages | TargetPeer::BasicGroup { .. } => self
+                    .client
+                    .invoke_in_dc(
+                        self.binding.dc_id,
+                        &tl::functions::messages::GetMessages {
+                            id: vec![tl::types::InputMessageId { id }.into()],
+                        },
+                    )
+                    .await
+                    .map_err(read_error)?,
+            };
             let messages = match result {
                 tl::enums::messages::Messages::Messages(v) => v.messages,
                 tl::enums::messages::Messages::Slice(v) => v.messages,
+                tl::enums::messages::Messages::ChannelMessages(v) => v.messages,
                 _ => return Err(ProviderError::Unavailable.into()),
             };
             if messages.len() != 1 {
@@ -683,9 +838,7 @@ pub(crate) mod telegram {
             let Some(tl::enums::Message::Message(message)) = messages.into_iter().next() else {
                 return Err(ProviderError::Unavailable.into());
             };
-            if message.id != id
-                || !matches!(message.peer_id,tl::enums::Peer::User(ref p) if p.user_id==self.binding.account_id)
-            {
+            if message.id != id || !self.target.matches_peer(&message.peer_id, self.binding.account_id) {
                 return Err(ProviderError::ScopeMismatch.into());
             }
             let Some(tl::enums::MessageMedia::Document(media)) = message.media else {
@@ -706,6 +859,7 @@ pub(crate) mod telegram {
                 return Err(ProviderError::ScopeMismatch.into());
             }
             let locator = MessageLocator {
+                destination: self.binding.destination,
                 account_id: self.binding.account_id,
                 message_id: id,
                 document_id: doc.id,
@@ -753,17 +907,37 @@ pub(crate) mod telegram {
             if id <= 0 {
                 return Err(ProviderError::ScopeMismatch.into());
             }
-            let tl::enums::messages::AffectedMessages::Messages(result) = self
-                .client
-                .invoke_in_dc(
-                    self.binding.dc_id,
-                    &tl::functions::messages::DeleteMessages {
-                        revoke: true,
-                        id: vec![id],
-                    },
-                )
-                .await
-                .map_err(read_error)?;
+            let tl::enums::messages::AffectedMessages::Messages(result) = match self.target {
+                TargetPeer::Channel {
+                    channel_id,
+                    access_hash,
+                } => self
+                    .client
+                    .invoke_in_dc(
+                        self.binding.dc_id,
+                        &tl::functions::channels::DeleteMessages {
+                            channel: tl::types::InputChannel {
+                                channel_id,
+                                access_hash,
+                            }
+                            .into(),
+                            id: vec![id],
+                        },
+                    )
+                    .await
+                    .map_err(read_error)?,
+                TargetPeer::SavedMessages | TargetPeer::BasicGroup { .. } => self
+                    .client
+                    .invoke_in_dc(
+                        self.binding.dc_id,
+                        &tl::functions::messages::DeleteMessages {
+                            revoke: true,
+                            id: vec![id],
+                        },
+                    )
+                    .await
+                    .map_err(read_error)?,
+            };
             if result.pts_count <= 0 {
                 return Err(ProviderError::Unavailable.into());
             }
@@ -774,43 +948,62 @@ pub(crate) mod telegram {
             if id <= 0 {
                 return Err(ProviderError::ScopeMismatch.into());
             }
-            let result = self
-                .client
-                .invoke_in_dc(
-                    self.binding.dc_id,
-                    &tl::functions::messages::GetMessages {
-                        id: vec![tl::types::InputMessageId { id }.into()],
-                    },
-                )
-                .await
-                .map_err(read_error)?;
+            let result = match self.target {
+                TargetPeer::Channel {
+                    channel_id,
+                    access_hash,
+                } => self
+                    .client
+                    .invoke_in_dc(
+                        self.binding.dc_id,
+                        &tl::functions::channels::GetMessages {
+                            channel: tl::types::InputChannel {
+                                channel_id,
+                                access_hash,
+                            }
+                            .into(),
+                            id: vec![tl::types::InputMessageId { id }.into()],
+                        },
+                    )
+                    .await
+                    .map_err(read_error)?,
+                TargetPeer::SavedMessages | TargetPeer::BasicGroup { .. } => self
+                    .client
+                    .invoke_in_dc(
+                        self.binding.dc_id,
+                        &tl::functions::messages::GetMessages {
+                            id: vec![tl::types::InputMessageId { id }.into()],
+                        },
+                    )
+                    .await
+                    .map_err(read_error)?,
+            };
             let messages = match result {
                 tl::enums::messages::Messages::Messages(v) => v.messages,
                 tl::enums::messages::Messages::Slice(v) => v.messages,
+                tl::enums::messages::Messages::ChannelMessages(v) => v.messages,
                 _ => return Err(ProviderError::Unavailable.into()),
             };
-            explicit_absence(messages, id, self.binding.account_id)
+            explicit_absence(messages, id, self.binding.account_id, self.target)
         }
     }
 
-    fn explicit_absence(messages: Vec<tl::enums::Message>, id: i32, account: i64) -> laravel::Result<bool> {
+    fn explicit_absence(
+        messages: Vec<tl::enums::Message>,
+        id: i32,
+        account: i64,
+        target: TargetPeer,
+    ) -> laravel::Result<bool> {
         if messages.len() != 1 || id <= 0 {
             return Err(ProviderError::Unavailable.into());
         }
         match &messages[0] {
             tl::enums::Message::Empty(m)
-                if m.id == id
-                    && m.peer_id
-                        .as_ref()
-                        .is_none_or(|peer| matches!(peer,tl::enums::Peer::User(p) if p.user_id==account)) =>
+                if m.id == id && m.peer_id.as_ref().is_none_or(|peer| target.matches_peer(peer, account)) =>
             {
                 Ok(true)
             }
-            tl::enums::Message::Message(m)
-                if m.id == id && matches!(&m.peer_id,tl::enums::Peer::User(p) if p.user_id==account) =>
-            {
-                Ok(false)
-            }
+            tl::enums::Message::Message(m) if m.id == id && target.matches_peer(&m.peer_id, account) => Ok(false),
             _ => Err(ProviderError::ScopeMismatch.into()),
         }
     }
@@ -919,11 +1112,160 @@ pub(crate) mod telegram {
         #[test]
         fn deletion_absence_requires_exact_message_empty() {
             let empty = |id, peer| vec![tl::enums::Message::Empty(tl::types::MessageEmpty { id, peer_id: peer })];
-            assert!(explicit_absence(empty(17, None), 17, 42).unwrap());
-            assert!(explicit_absence(empty(18, None), 17, 42).is_err());
-            assert!(explicit_absence(vec![], 17, 42).is_err());
-            assert!(explicit_absence(empty(17, Some(tl::types::PeerUser { user_id: 43 }.into())), 17, 42).is_err());
-            assert!(explicit_absence([empty(17, None), empty(17, None)].concat(), 17, 42).is_err());
+            assert!(explicit_absence(empty(17, None), 17, 42, TargetPeer::SavedMessages).unwrap());
+            assert!(explicit_absence(empty(18, None), 17, 42, TargetPeer::SavedMessages).is_err());
+            assert!(explicit_absence(vec![], 17, 42, TargetPeer::SavedMessages).is_err());
+            assert!(
+                explicit_absence(
+                    empty(17, Some(tl::types::PeerUser { user_id: 43 }.into())),
+                    17,
+                    42,
+                    TargetPeer::SavedMessages
+                )
+                .is_err()
+            );
+            assert!(
+                explicit_absence(
+                    [empty(17, None), empty(17, None)].concat(),
+                    17,
+                    42,
+                    TargetPeer::SavedMessages
+                )
+                .is_err()
+            );
+
+            let channel_target = TargetPeer::Channel {
+                channel_id: 1999888777,
+                access_hash: 555,
+            };
+            assert!(
+                explicit_absence(
+                    empty(17, Some(tl::types::PeerChannel { channel_id: 1999888777 }.into())),
+                    17,
+                    42,
+                    channel_target
+                )
+                .unwrap()
+            );
+            assert!(
+                explicit_absence(
+                    empty(17, Some(tl::types::PeerChannel { channel_id: 111 }.into())),
+                    17,
+                    42,
+                    channel_target
+                )
+                .is_err()
+            );
+
+            let group_target = TargetPeer::BasicGroup { chat_id: 555444333 };
+            assert!(
+                explicit_absence(
+                    empty(17, Some(tl::types::PeerChat { chat_id: 555444333 }.into())),
+                    17,
+                    42,
+                    group_target
+                )
+                .unwrap()
+            );
+            assert!(
+                explicit_absence(
+                    empty(17, Some(tl::types::PeerUser { user_id: 42 }.into())),
+                    17,
+                    42,
+                    group_target
+                )
+                .is_err()
+            );
+        }
+
+        #[test]
+        fn normalize_bot_api_chat_id_handles_channels_supergroups_and_basic_groups() {
+            assert_eq!(
+                normalize_bot_api_chat_id(UploadDestination::Channel(-1001999888777)).unwrap(),
+                (true, 1999888777)
+            );
+            assert_eq!(
+                normalize_bot_api_chat_id(UploadDestination::Group(-1001555444333)).unwrap(),
+                (true, 1555444333)
+            );
+            assert_eq!(
+                normalize_bot_api_chat_id(UploadDestination::Group(-555444333)).unwrap(),
+                (false, 555444333)
+            );
+            assert_eq!(
+                normalize_bot_api_chat_id(UploadDestination::Channel(777)).unwrap(),
+                (true, 777)
+            );
+            assert_eq!(
+                normalize_bot_api_chat_id(UploadDestination::Group(888)).unwrap(),
+                (false, 888)
+            );
+            assert!(normalize_bot_api_chat_id(UploadDestination::SavedMessages).is_err());
+            assert!(normalize_bot_api_chat_id(UploadDestination::Channel(-123)).is_err());
+        }
+
+        #[test]
+        fn check_self_user_enforces_account_and_bot_flag() {
+            let make_user = |id: i64, is_self: bool, bot: bool| {
+                tl::enums::User::User(tl::types::User {
+                    is_self,
+                    contact: false,
+                    mutual_contact: false,
+                    deleted: false,
+                    bot,
+                    bot_chat_history: false,
+                    bot_nochats: false,
+                    verified: false,
+                    restricted: false,
+                    min: false,
+                    bot_inline_geo: false,
+                    support: false,
+                    scam: false,
+                    apply_min_photo: false,
+                    fake: false,
+                    bot_attach_menu: false,
+                    premium: false,
+                    attach_menu_enabled: false,
+                    bot_can_edit: false,
+                    close_friend: false,
+                    stories_hidden: false,
+                    stories_unavailable: true,
+                    contact_require_premium: false,
+                    bot_business: false,
+                    bot_has_main_app: false,
+                    bot_forum_view: false,
+                    bot_forum_can_manage_topics: false,
+                    bot_can_manage_bots: false,
+                    bot_guestchat: false,
+                    bot_guard: false,
+                    bot_forum_sidebar: false,
+                    id,
+                    access_hash: None,
+                    first_name: None,
+                    last_name: None,
+                    username: None,
+                    phone: None,
+                    photo: None,
+                    status: None,
+                    bot_info_version: None,
+                    restriction_reason: None,
+                    bot_inline_placeholder: None,
+                    lang_code: None,
+                    emoji_status: None,
+                    usernames: None,
+                    stories_max_id: None,
+                    color: None,
+                    profile_color: None,
+                    bot_active_users: None,
+                    bot_verification_icon: None,
+                    send_paid_messages_stars: None,
+                    linked_community_id: None,
+                })
+            };
+            assert!(check_self_user(&[make_user(42, true, false)], 42, false).is_ok());
+            assert!(check_self_user(&[make_user(42, true, true)], 42, false).is_err());
+            assert!(check_self_user(&[make_user(42, true, true)], 42, true).is_ok());
+            assert!(check_self_user(&[make_user(42, true, false)], 42, true).is_err());
         }
 
         #[test]

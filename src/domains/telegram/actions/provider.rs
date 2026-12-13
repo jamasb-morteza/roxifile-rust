@@ -14,12 +14,65 @@ pub enum ProviderError {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UploadDestination {
+    SavedMessages,
+    Channel(i64),
+    Group(i64),
+}
+
+impl UploadDestination {
+    pub fn from_db(kind: &str, chat_id: Option<i64>) -> laravel::Result<Self> {
+        match (kind, chat_id) {
+            ("saved_messages", None) => Ok(Self::SavedMessages),
+            ("channel", Some(id)) if id != 0 => Ok(Self::Channel(id)),
+            ("group", Some(id)) if id != 0 => Ok(Self::Group(id)),
+            _ => Err(ProviderError::Unsupported.into()),
+        }
+    }
+
+    pub fn kind(self) -> &'static str {
+        match self {
+            Self::SavedMessages => "saved_messages",
+            Self::Channel(_) => "channel",
+            Self::Group(_) => "group",
+        }
+    }
+
+    pub fn chat_id(self) -> Option<i64> {
+        match self {
+            Self::SavedMessages => None,
+            Self::Channel(id) | Self::Group(id) => Some(id),
+        }
+    }
+
+    pub fn is_channel_or_group(self) -> bool {
+        matches!(self, Self::Channel(_) | Self::Group(_))
+    }
+
+    pub fn destination_key(self, account_id: i64) -> String {
+        match self {
+            Self::SavedMessages => format!("telegram:saved_messages:{account_id}"),
+            Self::Channel(chat_id) => format!("telegram:channel:{account_id}/{chat_id}"),
+            Self::Group(chat_id) => format!("telegram:group:{account_id}/{chat_id}"),
+        }
+    }
+
+    pub fn locator_key(self, account_id: i64, message_id: i32, document_id: i64, dc_id: i32) -> String {
+        format!(
+            "{}:{message_id}:{document_id}:{dc_id}",
+            self.destination_key(account_id)
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UploadBinding {
     pub transfer: UploadId,
     pub user_id: i64,
     pub session_id: i64,
     pub account_id: i64,
     pub dc_id: i32,
+    pub destination: UploadDestination,
 }
 
 impl UploadBinding {
@@ -28,7 +81,7 @@ impl UploadBinding {
     }
 
     pub fn destination_key(self) -> String {
-        format!("telegram:saved_messages:{}", self.account_id)
+        self.destination.destination_key(self.account_id)
     }
 }
 
@@ -62,9 +115,19 @@ async fn bind_with_mode(
         if size<=0 || !(1024..=524288).contains(&part) || part%1024!=0 || 524288%part!=0 || !(1..=4000).contains(&count) {
             return Err(ProviderError::Unsupported.into());
         }
-        let session=db::query!("SELECT telegram_account_id,verified_home_dc,protected_upload_mode,quota_bytes,max_upload_bytes FROM telegram_sessions WHERE id={session_id} AND user_id={user_id} AND kind='personal' AND state='authorized' AND invalid_session_at IS NULL AND authentication_required_at IS NULL AND dc_migration_required_at IS NULL AND verified_home_dc IS NOT NULL FOR SHARE").select_one().await?.ok_or(ProviderError::Unavailable)?;
+        let session=db::query!("SELECT kind,telegram_account_id,verified_home_dc,protected_upload_mode,destination_kind,destination_chat_id,quota_bytes,max_upload_bytes FROM telegram_sessions WHERE id={session_id} AND user_id={user_id} AND kind IN ('personal','bot') AND state='authorized' AND invalid_session_at IS NULL AND authentication_required_at IS NULL AND dc_migration_required_at IS NULL AND verified_home_dc IS NOT NULL FOR SHARE").select_one().await?.ok_or(ProviderError::Unavailable)?;
+        let kind: String = session.try_get("kind")?;
+        if mode.is_some() && kind != "personal" {
+            return Err(ProviderError::Unavailable.into());
+        }
         if session.try_get::<Option<String>>("protected_upload_mode")?.as_deref()!=mode{
             return Err(ProviderError::ScopeMismatch.into());
+        }
+        let dest_kind: String = session.try_get("destination_kind")?;
+        let dest_chat_id: Option<i64> = session.try_get("destination_chat_id")?;
+        let destination = UploadDestination::from_db(&dest_kind, dest_chat_id)?;
+        if kind == "bot" && !destination.is_channel_or_group() {
+            return Err(ProviderError::Unavailable.into());
         }
         let account_id:i64=session.try_get("telegram_account_id")?;
         let dc_id:i32=session.try_get("verified_home_dc")?;
@@ -72,7 +135,7 @@ async fn bind_with_mode(
         let quota_bytes:Option<i64>=session.try_get("quota_bytes")?;
         // A replay of this exact binding consumes no second reservation.
         if let Some(binding)=read(user_id,transfer).await? {
-            if binding.session_id!=session_id || binding.account_id!=account_id || binding.dc_id!=dc_id {
+            if binding.session_id!=session_id || binding.account_id!=account_id || binding.dc_id!=dc_id || binding.destination!=destination {
                 return Err(ProviderError::ScopeMismatch.into());
             }
             return Ok(binding);
@@ -101,10 +164,12 @@ async fn bind_with_mode(
             }
         }
         crate::domains::storage::quota::admit(user_id,size).await?;
-        db::query!("INSERT INTO telegram_upload_bindings (transfer_id,user_id,session_id,account_id,dc_id) VALUES ({id},{user_id},{session_id},{account_id},{dc_id}) ON CONFLICT (transfer_id) DO NOTHING").insert().await?;
+        let binding_dest_kind = destination.kind();
+        let binding_dest_chat_id = destination.chat_id();
+        db::query!("INSERT INTO telegram_upload_bindings (transfer_id,user_id,session_id,account_id,dc_id,destination,destination_chat_id) VALUES ({id},{user_id},{session_id},{account_id},{dc_id},{binding_dest_kind},{binding_dest_chat_id}) ON CONFLICT (transfer_id) DO NOTHING").insert().await?;
         // Never allow rebinding, even if the second requested account is valid.
         let binding=read(user_id,transfer).await?.ok_or(ProviderError::Unavailable)?;
-        if binding.session_id!=session_id || binding.account_id!=account_id || binding.dc_id!=dc_id {
+        if binding.session_id!=session_id || binding.account_id!=account_id || binding.dc_id!=dc_id || binding.destination!=destination {
             return Err(ProviderError::ScopeMismatch.into());
         }
         Ok(binding)
@@ -114,17 +179,20 @@ async fn bind_with_mode(
 pub async fn read(user_id: i64, transfer: UploadId) -> laravel::Result<Option<UploadBinding>> {
     let id = transfer.get();
     let row = db::query!(
-        "SELECT session_id,account_id,dc_id FROM telegram_upload_bindings WHERE transfer_id={id} AND user_id={user_id}"
+        "SELECT session_id,account_id,dc_id,destination,destination_chat_id FROM telegram_upload_bindings WHERE transfer_id={id} AND user_id={user_id}"
     )
     .select_one()
     .await?;
     row.map(|r| {
+        let dest_kind: String = r.try_get("destination")?;
+        let dest_chat_id: Option<i64> = r.try_get("destination_chat_id")?;
         Ok(UploadBinding {
             transfer,
             user_id,
             session_id: r.try_get("session_id")?,
             account_id: r.try_get("account_id")?,
             dc_id: r.try_get("dc_id")?,
+            destination: UploadDestination::from_db(&dest_kind, dest_chat_id)?,
         })
     })
     .transpose()
@@ -147,7 +215,8 @@ pub(crate) async fn check_scope(user_id: i64, transfer: UploadId, scope: &str) -
     super::rpc::ensure_valid_session(user_id, session_id).await?;
     let account_id = binding.account_id;
     let dc_id = binding.dc_id;
-    let valid=db::query!("SELECT EXISTS(SELECT 1 FROM telegram_sessions WHERE id={session_id} AND user_id={user_id} AND telegram_account_id={account_id} AND verified_home_dc={dc_id} AND kind='personal' AND state='authorized' AND invalid_session_at IS NULL)").scalar::<bool>().await?;
+    let allow_bot = binding.destination.is_channel_or_group();
+    let valid=db::query!("SELECT EXISTS(SELECT 1 FROM telegram_sessions WHERE id={session_id} AND user_id={user_id} AND telegram_account_id={account_id} AND verified_home_dc={dc_id} AND kind IN ('personal','bot') AND (kind='personal' OR {allow_bot}) AND state='authorized' AND invalid_session_at IS NULL)").scalar::<bool>().await?;
     if valid != Some(true) {
         return Err(ProviderError::Unavailable.into());
     }
@@ -199,11 +268,13 @@ async fn next_work(
     dc_id: i32,
     publication: bool,
 ) -> laravel::Result<Option<UploadBinding>> {
-    let row=db::query!("SELECT b.transfer_id,b.account_id FROM telegram_upload_bindings b
+    let row=db::query!("SELECT b.transfer_id,b.account_id,b.destination,b.destination_chat_id FROM telegram_upload_bindings b
         JOIN upload_transfers t ON t.id=b.transfer_id AND t.user_id=b.user_id
         JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.user_id AND s.telegram_account_id=b.account_id
         WHERE b.user_id={user_id} AND b.session_id={session_id} AND b.dc_id={dc_id}
-        AND s.state='authorized' AND s.kind='personal' AND s.verified_home_dc=b.dc_id
+        AND s.state='authorized' AND s.kind IN ('personal','bot') AND b.destination IN ('saved_messages','channel','group')
+        AND (s.kind='personal' OR b.destination IN ('channel','group'))
+        AND s.verified_home_dc=b.dc_id
         AND s.invalid_session_at IS NULL AND s.authentication_required_at IS NULL AND s.dc_migration_required_at IS NULL AND (s.flood_until IS NULL OR s.flood_until<=clock_timestamp())
         AND t.protected_header IS NULL AND t.tus_enabled AND t.tus_terminated_at IS NULL AND (t.ingress_bytes=t.total_bytes OR t.tus_expires_at>clock_timestamp())
         AND t.spool_state='retained' AND t.spool_key IS NOT NULL AND t.lease_owner IS NULL
@@ -217,12 +288,15 @@ async fn next_work(
             OR (x.state IN ('transferring','ready_to_publish') AND x.lease_owner IS NOT NULL AND x.lease_expires_at<=clock_timestamp())))
         ORDER BY t.updated_at,t.id LIMIT 1").select_one().await?;
     row.map(|r| {
+        let dest_kind: String = r.try_get("destination")?;
+        let dest_chat_id: Option<i64> = r.try_get("destination_chat_id")?;
         Ok(UploadBinding {
             transfer: UploadId::from_db(r.try_get("transfer_id")?)?,
             user_id,
             session_id,
             account_id: r.try_get("account_id")?,
             dc_id,
+            destination: UploadDestination::from_db(&dest_kind, dest_chat_id)?,
         })
     })
     .transpose()
@@ -242,7 +316,7 @@ pub async fn recover_expired_work(
         JOIN telegram_upload_bindings b ON b.transfer_id=t.id AND b.user_id=t.user_id
         JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.user_id AND s.telegram_account_id=b.account_id
         WHERE b.user_id={user_id} AND b.session_id={session_id} AND b.dc_id={dc_id}
-        AND s.state='authorized' AND s.invalid_session_at IS NULL AND s.kind='personal' AND s.verified_home_dc=b.dc_id
+        AND s.state='authorized' AND s.invalid_session_at IS NULL AND s.kind IN ('personal','bot') AND s.verified_home_dc=b.dc_id
         AND t.state IN ('transferring','ready_to_publish','publishing','verifying','needs_review')
         AND t.lease_owner IS NOT NULL AND t.lease_expires_at<=clock_timestamp()
         AND t.spool_state='retained' AND t.spool_key IS NOT NULL
@@ -265,24 +339,29 @@ pub async fn recover_expired_work(
 /// A cache retry deadline is object-local; the session flood deadline is
 /// authoritative for provider-wide waits (including legacy backfilled waits).
 pub async fn next_download(user_id: i64, session_id: i64, dc_id: i32) -> laravel::Result<Option<UploadBinding>> {
-    let row=db::query!("SELECT b.transfer_id,b.account_id FROM download_cache c
+    let row=db::query!("SELECT b.transfer_id,b.account_id,b.destination,b.destination_chat_id FROM download_cache c
         JOIN telegram_upload_bindings b ON b.transfer_id=c.object_id AND b.user_id=c.user_id
         JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.user_id AND s.telegram_account_id=b.account_id
         JOIN upload_transfers t ON t.id=b.transfer_id AND t.user_id=b.user_id
         WHERE b.user_id={user_id} AND b.session_id={session_id} AND b.dc_id={dc_id}
-        AND s.state='authorized' AND s.kind='personal' AND s.verified_home_dc=b.dc_id
+        AND s.state='authorized' AND s.kind IN ('personal','bot') AND b.destination IN ('saved_messages','channel','group')
+        AND (s.kind='personal' OR b.destination IN ('channel','group'))
+        AND s.verified_home_dc=b.dc_id
         AND s.invalid_session_at IS NULL AND s.authentication_required_at IS NULL AND s.dc_migration_required_at IS NULL AND (s.flood_until IS NULL OR s.flood_until<=clock_timestamp())
         AND t.state='completed' AND t.spool_state='cleaned'
         AND NOT c.removal_requested AND NOT EXISTS(SELECT 1 FROM storage_object_deletion_requests r WHERE r.object_id=c.object_id AND r.user_id=c.user_id) AND (c.state='queued' OR (c.state='retry_waiting' AND c.retry_at<=clock_timestamp()))
         AND NOT EXISTS(SELECT 1 FROM telegram_upload_bindings r JOIN upload_transfers x ON x.id=r.transfer_id WHERE r.session_id=b.session_id AND ((x.state='retry_waiting' AND x.retry_class='rate_limited' AND x.retry_at>clock_timestamp()) OR (x.state='paused' AND x.provider_upload_id IS NOT NULL) OR x.state IN ('publishing','verifying','needs_review') OR (x.state IN ('transferring','ready_to_publish') AND x.lease_owner IS NOT NULL AND x.lease_expires_at<=clock_timestamp())))
         ORDER BY c.updated_at,c.object_id LIMIT 1").select_one().await?;
     row.map(|r| {
+        let dest_kind: String = r.try_get("destination")?;
+        let dest_chat_id: Option<i64> = r.try_get("destination_chat_id")?;
         Ok(UploadBinding {
             transfer: UploadId::from_db(r.try_get("transfer_id")?)?,
             user_id,
             session_id,
             account_id: r.try_get("account_id")?,
             dc_id,
+            destination: UploadDestination::from_db(&dest_kind, dest_chat_id)?,
         })
     })
     .transpose()
