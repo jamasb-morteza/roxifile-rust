@@ -208,7 +208,7 @@ pub struct SearchPage {
     pub(in crate::domains::discovery) next_cursor: Option<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct SavedSearch {
     pub(in crate::domains::discovery) id: String,
     pub(in crate::domains::discovery) name: String,

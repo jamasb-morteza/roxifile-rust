@@ -7,6 +7,7 @@ use crate::domains::discovery::dto::tags::{
 };
 use crate::domains::{catalog, identity};
 use crate::models::User;
+use crate::observability::cache::{get_or_load, invalidate_tags, metadata_ttl, tags_key};
 use laravel::db;
 
 const MAX_TAG_DEPTH: i32 = 8;
@@ -137,31 +138,34 @@ async fn validate_parent_and_depth(owner: i64, tag_id: Option<i64>, parent_id: i
 
 pub async fn list_tags(user: &User) -> laravel::Result<Vec<TagSummary>> {
     let owner = identity::owner(user)?;
-    let rows = db::query!(
-        "SELECT t.id, t.parent_id, t.name, t.category, t.color,
-            COALESCE((SELECT jsonb_agg(a.alias ORDER BY a.alias, a.id) FROM discovery_tag_aliases a WHERE a.user_id = t.user_id AND a.tag_id = t.id), '[]'::jsonb)::text AS aliases,
-            (SELECT count(*)::bigint FROM discovery_tag_assignments s WHERE s.user_id = t.user_id AND s.tag_id = t.id) AS item_count
-         FROM discovery_tags t
-         WHERE t.user_id = {owner}
-         ORDER BY COALESCE(t.category, ''), t.name, t.id"
-    )
-    .select()
-    .await?;
+    get_or_load(&tags_key(owner), metadata_ttl(), || async move {
+        let rows = db::query!(
+            "SELECT t.id, t.parent_id, t.name, t.category, t.color,
+                COALESCE((SELECT jsonb_agg(a.alias ORDER BY a.alias, a.id) FROM discovery_tag_aliases a WHERE a.user_id = t.user_id AND a.tag_id = t.id), '[]'::jsonb)::text AS aliases,
+                (SELECT count(*)::bigint FROM discovery_tag_assignments s WHERE s.user_id = t.user_id AND s.tag_id = t.id) AS item_count
+             FROM discovery_tags t
+             WHERE t.user_id = {owner}
+             ORDER BY COALESCE(t.category, ''), t.name, t.id"
+        )
+        .select()
+        .await?;
 
-    rows.into_iter()
-        .map(|row| {
-            let aliases: Vec<String> = serde_json::from_str(&row.try_get::<String>("aliases")?)?;
-            Ok(TagSummary {
-                id: row.try_get::<i64>("id")?.to_string(),
-                parent_id: row.try_get::<Option<i64>>("parent_id")?.map(|v| v.to_string()),
-                name: row.try_get("name")?,
-                category: row.try_get("category")?,
-                color: row.try_get("color")?,
-                aliases,
-                item_count: row.try_get("item_count")?,
+        rows.into_iter()
+            .map(|row| {
+                let aliases: Vec<String> = serde_json::from_str(&row.try_get::<String>("aliases")?)?;
+                Ok(TagSummary {
+                    id: row.try_get::<i64>("id")?.to_string(),
+                    parent_id: row.try_get::<Option<i64>>("parent_id")?.map(|v| v.to_string()),
+                    name: row.try_get("name")?,
+                    category: row.try_get("category")?,
+                    color: row.try_get("color")?,
+                    aliases,
+                    item_count: row.try_get("item_count")?,
+                })
             })
-        })
-        .collect()
+            .collect()
+    })
+    .await
 }
 
 pub async fn create_tag(user: &User, input: CreateTagInput) -> laravel::Result<TagSummary> {
@@ -170,7 +174,7 @@ pub async fn create_tag(user: &User, input: CreateTagInput) -> laravel::Result<T
     let category = input.category.as_deref().map(validate_category).transpose()?;
     let color = input.color.as_deref().map(validate_color).transpose()?;
 
-    db::transaction(async |_| {
+    let tag = db::transaction(async |_| {
         catalog::lock_owner(owner).await?;
         if let Some(parent_id) = input.parent_id {
             validate_parent_and_depth(owner, None, parent_id).await?;
@@ -189,7 +193,9 @@ pub async fn create_tag(user: &User, input: CreateTagInput) -> laravel::Result<T
 
         load_tag(owner, id).await
     })
-    .await
+    .await?;
+    invalidate_tags(owner).await;
+    Ok(tag)
 }
 
 pub async fn update_tag(user: &User, id: i64, input: UpdateTagInput) -> laravel::Result<TagSummary> {
@@ -207,7 +213,7 @@ pub async fn update_tag(user: &User, id: i64, input: UpdateTagInput) -> laravel:
         None => None,
     };
 
-    db::transaction(async |_| {
+    let tag = db::transaction(async |_| {
         catalog::lock_owner(owner).await?;
         let existing = db::query!(
             "SELECT parent_id, name, category, color FROM discovery_tags WHERE user_id = {owner} AND id = {id}"
@@ -254,7 +260,9 @@ pub async fn update_tag(user: &User, id: i64, input: UpdateTagInput) -> laravel:
 
         load_tag(owner, id).await
     })
-    .await
+    .await?;
+    invalidate_tags(owner).await;
+    Ok(tag)
 }
 
 pub async fn delete_tag(user: &User, id: i64) -> laravel::Result<()> {
@@ -271,7 +279,9 @@ pub async fn delete_tag(user: &User, id: i64) -> laravel::Result<()> {
         }
         Ok(())
     })
-    .await
+    .await?;
+    invalidate_tags(owner).await;
+    Ok(())
 }
 
 pub async fn add_alias(user: &User, tag_id: i64, alias: &str) -> laravel::Result<TagSummary> {
@@ -279,7 +289,7 @@ pub async fn add_alias(user: &User, tag_id: i64, alias: &str) -> laravel::Result
     validate_positive(tag_id, "tag identifier")?;
     let alias = validate_alias(alias)?;
 
-    db::transaction(async |_| {
+    let tag = db::transaction(async |_| {
         catalog::lock_owner(owner).await?;
         let exists =
             db::query!("SELECT EXISTS(SELECT 1 FROM discovery_tags WHERE user_id = {owner} AND id = {tag_id})")
@@ -299,7 +309,9 @@ pub async fn add_alias(user: &User, tag_id: i64, alias: &str) -> laravel::Result
 
         load_tag(owner, tag_id).await
     })
-    .await
+    .await?;
+    invalidate_tags(owner).await;
+    Ok(tag)
 }
 
 pub async fn remove_alias(user: &User, tag_id: i64, alias: &str) -> laravel::Result<TagSummary> {
@@ -307,7 +319,7 @@ pub async fn remove_alias(user: &User, tag_id: i64, alias: &str) -> laravel::Res
     validate_positive(tag_id, "tag identifier")?;
     let alias = validate_alias(alias)?;
 
-    db::transaction(async |_| {
+    let tag = db::transaction(async |_| {
         catalog::lock_owner(owner).await?;
         let exists =
             db::query!("SELECT EXISTS(SELECT 1 FROM discovery_tags WHERE user_id = {owner} AND id = {tag_id})")
@@ -329,7 +341,9 @@ pub async fn remove_alias(user: &User, tag_id: i64, alias: &str) -> laravel::Res
 
         load_tag(owner, tag_id).await
     })
-    .await
+    .await?;
+    invalidate_tags(owner).await;
+    Ok(tag)
 }
 
 async fn merge_tag_locked(owner: i64, source_id: i64, target_id: i64) -> laravel::Result<(TagSummary, i64)> {
@@ -435,12 +449,14 @@ async fn merge_tag_locked(owner: i64, source_id: i64, target_id: i64) -> laravel
 
 pub async fn merge_tag(user: &User, source_id: i64, target_id: i64) -> laravel::Result<TagSummary> {
     let owner = identity::owner(user)?;
-    db::transaction(async |_| {
+    let summary = db::transaction(async |_| {
         catalog::lock_owner(owner).await?;
         let (summary, _) = merge_tag_locked(owner, source_id, target_id).await?;
         Ok(summary)
     })
-    .await
+    .await?;
+    invalidate_tags(owner).await;
+    Ok(summary)
 }
 
 pub async fn assign_tags(user: &User, input: BulkTagInput) -> laravel::Result<i64> {
@@ -455,7 +471,7 @@ pub async fn assign_tags(user: &User, input: BulkTagInput) -> laravel::Result<i6
         .into_iter()
         .collect();
 
-    db::transaction(async |_| {
+    let inserted = db::transaction(async |_| {
         catalog::lock_owner(owner).await?;
 
         let tags_json = serde_json::to_string(&unique_tags)?;
@@ -506,7 +522,9 @@ pub async fn assign_tags(user: &User, input: BulkTagInput) -> laravel::Result<i6
         }
         Ok(inserted)
     })
-    .await
+    .await?;
+    invalidate_tags(owner).await;
+    Ok(inserted)
 }
 
 pub async fn unassign_tags(user: &User, input: BulkTagInput) -> laravel::Result<i64> {
@@ -521,7 +539,7 @@ pub async fn unassign_tags(user: &User, input: BulkTagInput) -> laravel::Result<
         .into_iter()
         .collect();
 
-    db::transaction(async |_| {
+    let deleted = db::transaction(async |_| {
         catalog::lock_owner(owner).await?;
 
         let tags_json = serde_json::to_string(&unique_tags)?;
@@ -571,12 +589,14 @@ pub async fn unassign_tags(user: &User, input: BulkTagInput) -> laravel::Result<
         }
         Ok(deleted)
     })
-    .await
+    .await?;
+    invalidate_tags(owner).await;
+    Ok(deleted)
 }
 
 pub async fn cleanup_duplicate_tags(user: &User) -> laravel::Result<DuplicateCleanupResult> {
     let owner = identity::owner(user)?;
-    db::transaction(async |_| {
+    let result = db::transaction(async |_| {
         catalog::lock_owner(owner).await?;
         let mut merged_tags = 0_i64;
         let mut reassigned_items = 0_i64;
@@ -635,5 +655,7 @@ pub async fn cleanup_duplicate_tags(user: &User) -> laravel::Result<DuplicateCle
             reassigned_items,
         })
     })
-    .await
+    .await?;
+    invalidate_tags(owner).await;
+    Ok(result)
 }

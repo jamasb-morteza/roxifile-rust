@@ -93,6 +93,7 @@ pub fn routes(route: &mut Router) {
         route.get("/admin", super::administrators::dashboard);
         route.get("/admin/users", super::administrators::index);
         route.get("/admin/overview", super::administrators::overview);
+        route.get("/admin/metrics", super::administrators::metrics);
         route
             .get(
                 "/admin/mesh-qos",

@@ -164,9 +164,13 @@ impl Spool {
                 let replies=futures_util::future::join_all(offsets.into_iter().map(|start|{
                     let location=&remote.location;
                     async move{
+                        let chunk_started = std::time::Instant::now();
                         let bytes=crate::domains::telegram::rpc::record_error(b,async {
                             tokio::time::timeout(std::time::Duration::from_secs(30),transport.read_chunk(location,start)).await.map_err(|_|ProviderError::Unavailable)?
                         }.await).await;
+                        let chunk_ms = chunk_started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
+                        let chunk_len = bytes.as_ref().map_or(0, |v| v.len() as u64);
+                        crate::observability::metrics::record_download_chunk(chunk_len, chunk_ms, bytes.is_ok());
                         (start,bytes)
                     }
                 })).await;

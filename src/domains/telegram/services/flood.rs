@@ -4,11 +4,13 @@ use super::publication::RemoteReadError;
 use laravel::db;
 
 pub async fn record(user: i64, session: i64, seconds: u32) -> laravel::Result<()> {
-    let seconds = i64::from(seconds.max(1));
+    let seconds_u32 = seconds.max(1);
+    let seconds = i64::from(seconds_u32);
     let changed=db::query!("UPDATE telegram_sessions SET flood_until=GREATEST(flood_until,clock_timestamp()+make_interval(secs=>CAST({seconds} AS double precision))) WHERE id={session} AND user_id={user}").update().await?;
     if changed != 1 {
         return Err(super::provider::ProviderError::Unavailable.into());
     }
+    crate::observability::metrics::record_flood_wait(seconds_u32);
     Ok(())
 }
 

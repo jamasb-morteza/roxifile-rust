@@ -14,6 +14,10 @@ use crate::domains::{
     },
 };
 use crate::models::User;
+use crate::observability::cache::{
+    get_or_load, invalidate_media_chats, invalidate_music_stats, invalidate_tags, media_chats_key, media_ttl,
+    music_stats_key,
+};
 use laravel::db;
 
 fn map_chat(row: &laravel::db::Row) -> laravel::Result<MediaChatSummary> {
@@ -91,17 +95,20 @@ pub(crate) async fn load_track_for_owner(owner: i64, track_id: i64) -> laravel::
 
 pub async fn list_chats(user: &User) -> laravel::Result<Vec<MediaChatSummary>> {
     let owner = identity::owner(user)?;
-    let rows = db::query!(
-        "SELECT id, session_id, peer_kind, external_chat_id, title, username, last_synced_message_id, synced_track_count,
-            extract(epoch from last_synced_at)::bigint::text AS last_synced_at_unix
-         FROM media_chats
-         WHERE user_id = {owner}
-         ORDER BY id DESC"
-    )
-    .select()
-    .await?;
+    get_or_load(&media_chats_key(owner), media_ttl(), || async move {
+        let rows = db::query!(
+            "SELECT id, session_id, peer_kind, external_chat_id, title, username, last_synced_message_id, synced_track_count,
+                extract(epoch from last_synced_at)::bigint::text AS last_synced_at_unix
+             FROM media_chats
+             WHERE user_id = {owner}
+             ORDER BY id DESC"
+        )
+        .select()
+        .await?;
 
-    rows.iter().map(map_chat).collect()
+        rows.iter().map(map_chat).collect()
+    })
+    .await
 }
 
 pub async fn upsert_chat(user: &User, input: UpsertMediaChatInput) -> laravel::Result<MediaChatSummary> {
@@ -126,7 +133,7 @@ pub async fn upsert_chat(user: &User, input: UpsertMediaChatInput) -> laravel::R
         }
     }
 
-    db::transaction(async |_| {
+    let chat = db::transaction(async |_| {
         catalog::lock_owner(owner).await?;
         let row = db::query!(
             "INSERT INTO media_chats (user_id, session_id, peer_kind, external_chat_id, title, username)
@@ -145,7 +152,9 @@ pub async fn upsert_chat(user: &User, input: UpsertMediaChatInput) -> laravel::R
 
         map_chat(&row)
     })
-    .await
+    .await?;
+    invalidate_media_chats(owner).await;
+    Ok(chat)
 }
 
 pub async fn sync_chat_tracks(
@@ -176,7 +185,7 @@ pub async fn sync_chat_tracks(
         validate_mime_type(item.mime_type.as_deref())?;
     }
 
-    db::transaction(async |_| {
+    let result = db::transaction(async |_| {
         catalog::lock_owner(owner).await?;
         let chat_row = db::query!(
             "SELECT id, peer_kind, external_chat_id, last_synced_message_id
@@ -264,7 +273,9 @@ pub async fn sync_chat_tracks(
             skipped_before_cursor,
         })
     })
-    .await
+    .await?;
+    invalidate_media_chats(owner).await;
+    Ok(result)
 }
 
 pub async fn sync_chat_live(
@@ -379,7 +390,7 @@ pub async fn register_storage_track(user: &User, input: RegisterStorageTrackInpu
     let genre = validate_text_optional(input.genre.as_deref(), 128, "genre")?;
     let fp = validate_fingerprint(input.fingerprint.as_deref())?;
 
-    db::transaction(async |_| {
+    let track = db::transaction(async |_| {
         catalog::lock_owner(owner).await?;
         let file_id = input.file_id;
         let row = db::query!(
@@ -469,7 +480,9 @@ pub async fn register_storage_track(user: &User, input: RegisterStorageTrackInpu
         let track_id: i64 = id_row.try_get("id")?;
         load_track_for_owner(owner, track_id).await
     })
-    .await
+    .await?;
+    invalidate_music_stats(owner).await;
+    Ok(track)
 }
 
 pub async fn list_tracks(user: &User, query: TrackListQuery) -> laravel::Result<TrackListResponse> {
@@ -617,7 +630,7 @@ pub async fn update_track_preferences(
     };
     let fav_val = input.favorite;
 
-    db::transaction(async |_| {
+    let track = db::transaction(async |_| {
         catalog::lock_owner(owner).await?;
         let affected = db::query!(
             "UPDATE media_tracks
@@ -633,7 +646,9 @@ pub async fn update_track_preferences(
         }
         load_track_for_owner(owner, track_id).await
     })
-    .await
+    .await?;
+    invalidate_music_stats(owner).await;
+    Ok(track)
 }
 
 pub async fn assign_track_tags(user: &User, track_id: i64, tag_ids: Vec<i64>) -> laravel::Result<TrackSummary> {
@@ -643,7 +658,7 @@ pub async fn assign_track_tags(user: &User, track_id: i64, tag_ids: Vec<i64>) ->
     }
     let unique_tags = validate_tag_ids(&tag_ids)?;
 
-    db::transaction(async |_| {
+    let track = db::transaction(async |_| {
         catalog::lock_owner(owner).await?;
         let track_ok =
             db::query!("SELECT EXISTS(SELECT 1 FROM media_tracks WHERE user_id = {owner} AND id = {track_id})")
@@ -677,7 +692,10 @@ pub async fn assign_track_tags(user: &User, track_id: i64, tag_ids: Vec<i64>) ->
         }
         load_track_for_owner(owner, track_id).await
     })
-    .await
+    .await?;
+    invalidate_tags(owner).await;
+    invalidate_music_stats(owner).await;
+    Ok(track)
 }
 
 pub async fn unassign_track_tags(user: &User, track_id: i64, tag_ids: Vec<i64>) -> laravel::Result<TrackSummary> {
@@ -687,7 +705,7 @@ pub async fn unassign_track_tags(user: &User, track_id: i64, tag_ids: Vec<i64>) 
     }
     let unique_tags = validate_tag_ids(&tag_ids)?;
 
-    db::transaction(async |_| {
+    let track = db::transaction(async |_| {
         catalog::lock_owner(owner).await?;
         let track_ok =
             db::query!("SELECT EXISTS(SELECT 1 FROM media_tracks WHERE user_id = {owner} AND id = {track_id})")
@@ -707,7 +725,10 @@ pub async fn unassign_track_tags(user: &User, track_id: i64, tag_ids: Vec<i64>) 
         .await?;
         load_track_for_owner(owner, track_id).await
     })
-    .await
+    .await?;
+    invalidate_tags(owner).await;
+    invalidate_music_stats(owner).await;
+    Ok(track)
 }
 
 pub(crate) async fn record_playback_for_owner_locked(
@@ -782,100 +803,105 @@ pub async fn record_playback(user: &User, track_id: i64, input: RecordPlaybackIn
         ));
     }
 
-    db::transaction(async |_| {
+    let track = db::transaction(async |_| {
         catalog::lock_owner(owner).await?;
         record_playback_for_owner_locked(owner, Some(owner), track_id, None, false, &input).await
     })
-    .await
+    .await?;
+    invalidate_music_stats(owner).await;
+    Ok(track)
 }
 
 pub async fn listening_stats(user: &User) -> laravel::Result<ListeningStatsSummary> {
     let owner = identity::owner(user)?;
 
-    let agg = db::query!(
-        "SELECT
-            count(*)::bigint AS total_plays,
-            COALESCE(sum(listened_seconds), 0)::bigint AS total_listened_seconds,
-            count(DISTINCT track_id)::bigint AS unique_tracks_played,
-            count(*) FILTER (WHERE shared_playback)::bigint AS shared_plays,
-            COALESCE(sum(listened_seconds) FILTER (WHERE shared_playback), 0)::bigint AS shared_listened_seconds,
-            count(*) FILTER (WHERE completed)::bigint AS completed_plays,
-            count(*) FILTER (WHERE skipped)::bigint AS skipped_plays
-         FROM media_listening_events
-         WHERE owner_user_id = {owner}"
-    )
-    .select_one()
-    .await?
-    .ok_or_else(|| laravel::abort_with(500, "Listening statistics query failed."))?;
+    get_or_load(&music_stats_key(owner), media_ttl(), || async move {
+        let agg = db::query!(
+            "SELECT
+                count(*)::bigint AS total_plays,
+                COALESCE(sum(listened_seconds), 0)::bigint AS total_listened_seconds,
+                count(DISTINCT track_id)::bigint AS unique_tracks_played,
+                count(*) FILTER (WHERE shared_playback)::bigint AS shared_plays,
+                COALESCE(sum(listened_seconds) FILTER (WHERE shared_playback), 0)::bigint AS shared_listened_seconds,
+                count(*) FILTER (WHERE completed)::bigint AS completed_plays,
+                count(*) FILTER (WHERE skipped)::bigint AS skipped_plays
+             FROM media_listening_events
+             WHERE owner_user_id = {owner}"
+        )
+        .select_one()
+        .await?
+        .ok_or_else(|| laravel::abort_with(500, "Listening statistics query failed."))?;
 
-    let total_plays: i64 = agg.try_get("total_plays")?;
-    let completed_plays: i64 = agg.try_get("completed_plays")?;
-    let completion_rate_pct = if total_plays > 0 {
-        completed_plays.saturating_mul(100) / total_plays
-    } else {
-        0
-    };
+        let total_plays: i64 = agg.try_get("total_plays")?;
+        let completed_plays: i64 = agg.try_get("completed_plays")?;
+        let completion_rate_pct = if total_plays > 0 {
+            completed_plays.saturating_mul(100) / total_plays
+        } else {
+            0
+        };
 
-    let top_rows = db::query!(
-        "SELECT t.id, t.user_id, t.source_kind, t.file_id, t.telegram_document_id, t.media_chat_id, t.external_message_id,
-            t.copied_from_track_id, t.track_identity, t.title, t.artist, t.album, t.genre,
-            t.duration_seconds, t.size_bytes, t.mime_type, t.cover_file_id, t.favorite, t.rating,
-            t.play_count, t.total_listened_seconds, t.completed_count, t.skip_count,
-            extract(epoch from t.last_played_at)::bigint::text AS last_played_at_unix,
-            COALESCE((
-                SELECT jsonb_agg(dt.name ORDER BY dt.name, dt.id)
-                FROM discovery_tag_assignments dta
-                JOIN discovery_tags dt ON dt.user_id = dta.user_id AND dt.id = dta.tag_id
-                WHERE dta.user_id = t.user_id AND dta.target_kind = 'track' AND dta.target_id = t.id
-            ), '[]'::jsonb)::text AS tags
-         FROM media_tracks t
-         WHERE t.user_id = {owner} AND t.play_count > 0
-         ORDER BY t.play_count DESC, t.total_listened_seconds DESC, t.id DESC
-         LIMIT 10"
-    )
-    .select()
-    .await?;
-    let top_tracks = top_rows.iter().map(map_track).collect::<laravel::Result<Vec<_>>>()?;
+        let top_rows = db::query!(
+            "SELECT t.id, t.user_id, t.source_kind, t.file_id, t.telegram_document_id, t.media_chat_id, t.external_message_id,
+                t.copied_from_track_id, t.track_identity, t.title, t.artist, t.album, t.genre,
+                t.duration_seconds, t.size_bytes, t.mime_type, t.cover_file_id, t.favorite, t.rating,
+                t.play_count, t.total_listened_seconds, t.completed_count, t.skip_count,
+                extract(epoch from t.last_played_at)::bigint::text AS last_played_at_unix,
+                COALESCE((
+                    SELECT jsonb_agg(dt.name ORDER BY dt.name, dt.id)
+                    FROM discovery_tag_assignments dta
+                    JOIN discovery_tags dt ON dt.user_id = dta.user_id AND dt.id = dta.tag_id
+                    WHERE dta.user_id = t.user_id AND dta.target_kind = 'track' AND dta.target_id = t.id
+                ), '[]'::jsonb)::text AS tags
+             FROM media_tracks t
+             WHERE t.user_id = {owner} AND t.play_count > 0
+             ORDER BY t.play_count DESC, t.total_listened_seconds DESC, t.id DESC
+             LIMIT 10"
+        )
+        .select()
+        .await?;
+        let top_tracks = top_rows.iter().map(map_track).collect::<laravel::Result<Vec<_>>>()?;
 
-    let event_rows = db::query!(
-        "SELECT e.id, e.track_id, t.title AS track_title, e.playlist_id, e.listener_user_id,
-            e.shared_playback, e.listened_seconds, e.completed, e.skipped,
-            extract(epoch from e.played_at)::bigint::text AS played_at_unix
-         FROM media_listening_events e
-         JOIN media_tracks t ON t.id = e.track_id
-         WHERE e.owner_user_id = {owner}
-         ORDER BY e.played_at DESC, e.id DESC
-         LIMIT 20"
-    )
-    .select()
-    .await?;
+        let event_rows = db::query!(
+            "SELECT e.id, e.track_id, t.title AS track_title, e.playlist_id, e.listener_user_id,
+                e.shared_playback, e.listened_seconds, e.completed, e.skipped,
+                extract(epoch from e.played_at)::bigint::text AS played_at_unix
+             FROM media_listening_events e
+             JOIN media_tracks t ON t.id = e.track_id
+             WHERE e.owner_user_id = {owner}
+             ORDER BY e.played_at DESC, e.id DESC
+             LIMIT 20"
+        )
+        .select()
+        .await?;
 
-    let mut recent_events = Vec::with_capacity(event_rows.len());
-    for r in &event_rows {
-        recent_events.push(ListeningEventSummary {
-            id: r.try_get::<i64>("id")?.to_string(),
-            track_id: r.try_get::<i64>("track_id")?.to_string(),
-            track_title: r.try_get("track_title")?,
-            playlist_id: r.try_get::<Option<i64>>("playlist_id")?.map(|v| v.to_string()),
-            listener_user_id: r.try_get::<Option<i64>>("listener_user_id")?.map(|v| v.to_string()),
-            shared_playback: r.try_get("shared_playback")?,
-            listened_seconds: r.try_get("listened_seconds")?,
-            completed: r.try_get("completed")?,
-            skipped: r.try_get("skipped")?,
-            played_at_unix: r.try_get("played_at_unix")?,
-        });
-    }
+        let mut recent_events = Vec::with_capacity(event_rows.len());
+        for r in &event_rows {
+            recent_events.push(ListeningEventSummary {
+                id: r.try_get::<i64>("id")?.to_string(),
+                track_id: r.try_get::<i64>("track_id")?.to_string(),
+                track_title: r.try_get("track_title")?,
+                playlist_id: r.try_get::<Option<i64>>("playlist_id")?.map(|v| v.to_string()),
+                listener_user_id: r.try_get::<Option<i64>>("listener_user_id")?.map(|v| v.to_string()),
+                shared_playback: r.try_get("shared_playback")?,
+                listened_seconds: r.try_get("listened_seconds")?,
+                completed: r.try_get("completed")?,
+                skipped: r.try_get("skipped")?,
+                played_at_unix: r.try_get("played_at_unix")?,
+            });
+        }
 
-    Ok(ListeningStatsSummary {
-        total_plays,
-        total_listened_seconds: agg.try_get("total_listened_seconds")?,
-        unique_tracks_played: agg.try_get("unique_tracks_played")?,
-        shared_plays: agg.try_get("shared_plays")?,
-        shared_listened_seconds: agg.try_get("shared_listened_seconds")?,
-        completed_plays,
-        skipped_plays: agg.try_get("skipped_plays")?,
-        completion_rate_pct,
-        top_tracks,
-        recent_events,
+        Ok(ListeningStatsSummary {
+            total_plays,
+            total_listened_seconds: agg.try_get("total_listened_seconds")?,
+            unique_tracks_played: agg.try_get("unique_tracks_played")?,
+            shared_plays: agg.try_get("shared_plays")?,
+            shared_listened_seconds: agg.try_get("shared_listened_seconds")?,
+            completed_plays,
+            skipped_plays: agg.try_get("skipped_plays")?,
+            completion_rate_pct,
+            top_tracks,
+            recent_events,
+        })
     })
+    .await
 }

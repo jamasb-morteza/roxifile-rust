@@ -104,6 +104,14 @@ pub async fn overview(actor: Authenticated<User>) -> laravel::Result<Response> {
     json_response(data)
 }
 
+pub async fn metrics(actor: Authenticated<User>) -> laravel::Result<Response> {
+    let body = administrators::admin_prometheus_metrics(&actor).await?;
+    Ok(Response::new(body)
+        .with_status(StatusCode::OK)
+        .with_header("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+        .with_header("Cache-Control", "private, no-store"))
+}
+
 pub async fn audit_logs(actor: Authenticated<User>, Query(filters): Query<AuditFilters>) -> laravel::Result<Response> {
     let data = administrators::list_audit_logs(&actor, filters.limit.unwrap_or(50)).await?;
     json_response(serde_json::json!({ "data": data }))

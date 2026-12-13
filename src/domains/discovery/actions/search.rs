@@ -1,5 +1,6 @@
 //! Search only independently verified, owner-scoped logical entries.
 use crate::domains::discovery::dto::{Definition, Entry, SavedSearch, SearchPage, invalid};
+use crate::observability::cache::{get_or_load, invalidate_saved_searches, metadata_ttl, saved_searches_key};
 use crate::{
     domains::{catalog, identity},
     models::User,
@@ -103,17 +104,20 @@ pub async fn search(user: &User, d: Definition, cursor: Option<&str>) -> laravel
 
 pub async fn saved(user: &User) -> laravel::Result<Vec<SavedSearch>> {
     let owner = identity::owner(user)?;
-    let rows=db::query!("SELECT id,name,kind,definition::text AS definition FROM saved_file_searches WHERE user_id={owner} ORDER BY kind,name,id LIMIT 100").select().await?;
-    rows.into_iter()
-        .map(|r| {
-            Ok(SavedSearch {
-                id: r.try_get::<i64>("id")?.to_string(),
-                name: r.try_get("name")?,
-                kind: r.try_get("kind")?,
-                definition: Definition::parse(&r.try_get::<String>("definition")?)?,
+    get_or_load(&saved_searches_key(owner), metadata_ttl(), || async move {
+        let rows=db::query!("SELECT id,name,kind,definition::text AS definition FROM saved_file_searches WHERE user_id={owner} ORDER BY kind,name,id LIMIT 100").select().await?;
+        rows.into_iter()
+            .map(|r| {
+                Ok(SavedSearch {
+                    id: r.try_get::<i64>("id")?.to_string(),
+                    name: r.try_get("name")?,
+                    kind: r.try_get("kind")?,
+                    definition: Definition::parse(&r.try_get::<String>("definition")?)?,
+                })
             })
-        })
-        .collect()
+            .collect()
+    })
+    .await
 }
 pub async fn save(user: &User, id: Option<i64>, name: &str, kind: &str, mut d: Definition) -> laravel::Result<()> {
     if name.trim() != name
@@ -133,7 +137,7 @@ pub async fn save(user: &User, id: Option<i64>, name: &str, kind: &str, mut d: D
     d.validate()?;
     let owner = identity::owner(user)?;
     let spec = serde_json::to_string(&d)?;
-    db::transaction(async |_|{
+    let result = db::transaction(async |_|{
         catalog::lock_owner(owner).await?;
         if let Some(id)=d.directory { catalog::require_visible(owner,Some(id)).await?; }
         if let Some(id)=d.connection
@@ -157,7 +161,11 @@ pub async fn save(user: &User, id: Option<i64>, name: &str, kind: &str, mut d: D
             return Err(laravel::abort_with(409,"Saved view already exists."));
         }
         Ok(())
-    }).await
+    }).await;
+    if result.is_ok() {
+        invalidate_saved_searches(owner).await;
+    }
+    result
 }
 pub async fn delete(user: &User, id: i64) -> laravel::Result<()> {
     let owner = identity::owner(user)?;
@@ -171,6 +179,7 @@ pub async fn delete(user: &User, id: i64) -> laravel::Result<()> {
     {
         return Err(laravel::abort_with(404, "Saved view unavailable."));
     }
+    invalidate_saved_searches(owner).await;
     Ok(())
 }
 

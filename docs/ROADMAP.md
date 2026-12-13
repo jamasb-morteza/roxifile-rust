@@ -2,12 +2,12 @@
 
 > Planning baseline: 2026-12-03. Target: full behavioral parity with the original RoxiFile plus an idiomatic Laravel Rust architecture. No implementation or release validation is implied by this document.
 
-## 2026-12-13 — Current checkpoint (`e77beb7`) & Active Telegram Focus Track
+## 2026-12-13 — Current checkpoint (Slice E: Metadata Caching, Optional OpenTelemetry & Prometheus Metrics) & Active Telegram Focus Track
 
-- **Repository baseline (`main` above `e77beb7`, Telegram Completion Slice D: Durable Account Cooldown, PostgreSQL Circuit Breaker & Supervised Orchestration `ROXI-04C.09`, `ROXI-05F.22`):** `laravel-rust 0.3.0`, **10** domains / **67** top-level `actions/*.rs` modules (**70** including `proxy_probe` sub-modules; `scripts/check-domain-layout.sh` pass), **97/97** migrations applied on local development `roxi_storage` (batch 33; 0 pending), strict workspace Clippy (`-D warnings`) on both default and `--features grammers-client` builds, `cargo fmt --all`, `telegram_circuit_cooldown` 3/3 (both builds), `domains::telegram` 34/34 (+1 ignored subprocess fixture, `--features grammers-client`), `telegram_provider` 34/34, `telegram_connections` 3/3, `telegram_channel_publication` 3/3, `admin_observability` 3/3, `npm run check:fix`, `tsc --noEmit`, `vp check` (171 formatted / 154 checked), `npm run test:frontend` (**96/96**), `npm run build` (1.96s), and isolated `npm run test:browser` (`2m50s`, **96** UX + **17** Persian RTL) passing.
-- **2026-12-13 Owner Scope Decision (Legacy Retirement):** Legacy PHP `roxifile` migration (`ROXI-22` remaining entity ETL) and legacy 457-row parity comparison audit (`ROXI-00B`) are formally retired per explicit owner instruction; all stable IDs remain preserved in this document for traceability, and Telegram Phases `ROXI-03B..04C` + `ROXI-05F` core local gates are complete (next open platform/performance gates: Redis metadata caching / OpenTelemetry export / live multi-account soak).
-- **Mesh checkpoint (`af33d64`):** Authenticated LAN v2 (TLS 1.3 RFC 7250 raw Ed25519 keys for Linux & Android), HTTPS-only Secure Control Plane, signed exclusive process sessions, password-confirmed `rotate_device` & `reenroll_device` UI/tests (`storage_mesh` 9/9, `admin_observability` 3/3, Mesh feature crates 36/36). Cross-host physical Linux WAN, physical Android device UI test, live external S3/MTProto/bot-channel/supervisor soak, and independent security audit remain open (**Release: Not ready**).
-- **Equal-weight Roadmap checklist:** `1009 / 1346` (`74.96%`, `337` open).
+- **Repository baseline (`main` above `86da49c`, Platform Observability & Caching Slice E: `ROXI-18A.03–.06`, `.08`, `ROXI-18C.08`, `ROXI-18D.08`, `ROXI-19B.07–.13`, `.20`, `.23`, `ROXI-19C.01`):** `laravel-rust 0.3.0`, **10** domains / **67** top-level `actions/*.rs` modules (**70** including `proxy_probe` sub-modules) + shared `src/observability/` facade (`scripts/check-domain-layout.sh` pass), **97/97** migrations applied on local development `roxi_storage` (batch 33; 0 pending), strict workspace Clippy (`cargo clippy --locked --all-targets -- -D warnings`) across default, `--features grammers-client`, and `--features opentelemetry` builds, `cargo fmt --all --check`, `observability_and_caching` 2/2 (default & `--features opentelemetry`), `admin_observability` 3/3, `discovery_tags` 4/4, `media_library` 3/3, `cross_provider_transfers` 2/2, `telegram_connections` 3/3, `telegram_circuit_cooldown` 3/3, `s3_storage` 1/1, and `storage_mesh` 9/9 (+1 ignored Redis test) passing. (Legacy PHP `roxifile` entity ETL & 457-row parity comparison remain formally retired per owner instruction.)
+- **Slice A–D baseline (`7fcf590`..`86da49c`):** Browser QR login (`ROXI-03B.08`), secondary media DC proxy routing (`ROXI-03E.08`), streaming S3 multipart up to `2 GiB` + cross-provider execution worker (`ROXI-04A.01–.04`, `ROXI-05D.12`), private channel/group/authorized bot direct publication + verification (`ROXI-04C.08`), and durable per-session cooldown, native PostgreSQL circuit breaker & supervised orchestration (`ROXI-04C.09`, `ROXI-05F.22`).
+- **Mesh checkpoint (`af33d64`):** Authenticated LAN v2 (TLS 1.3 RFC 7250 raw Ed25519 keys for Linux & Android), HTTPS-only Secure Control Plane, signed exclusive process sessions, password-confirmed `rotate_device` & `reenroll_device` UI/tests (`storage_mesh` 9/9, `admin_observability` 3/3, Mesh feature crates 36/36). Live external Redis failover benchmarks, external OTLP collector ingest, physical WAN/Android UI, live external S3/MTProto large-file soak, and independent security audit remain open (**Release: Not ready**).
+- **Equal-weight Roadmap checklist:** `1012 / 1332` (`75.98%`, `320` open) — recalculated dynamically from this document.
 
 ### Active Next Execution Order — Full Telegram Capabilities Focus
 
@@ -3239,13 +3239,13 @@ Test shadcn dialogs, menus, popovers, portals, and tooltips in RTL.
 
 **Task priority:** P0/P1.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Partial (`src/observability/cache.rs` owner-scoped fail-open `get_or_load` + post-commit invalidation over native `laravel::cache` for `tags`, `saved_searches`, `media_chats`, `music_stats`, and `storage_capabilities`; file/folder listing & dashboard-wide caching remain open) · **Validation:** `tests/observability_and_caching.rs` (2/2), `discovery_tags` (4/4), `media_library` (3/3), `cross_provider_transfers` (2/2) passed under `CACHE_STORE=memory`; live Redis cluster failover benchmarks open · **Release:** Not ready
 
 **Dependencies:** Phase 01; ongoing with each domain (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** `src/observability/cache.rs`, `src/domains/discovery/actions/{tags,search}.rs`, `src/domains/media/actions/library.rs`, `src/domains/storage/actions/{cross_provider,s3,mesh,mesh_device_lifecycle}.rs`, `src/domains/telegram/actions/connections.rs`, `tests/observability_and_caching.rs`. Never caches auth allow decisions; owner isolation enforced in keys (`roxi:v1:u{owner}:*`).
 
 Use Laravel's native cache abstractions.
 
@@ -3253,12 +3253,12 @@ Investigate caching for:
 
 - [ ] **ROXI-18A.01** File metadata.
 - [ ] **ROXI-18A.02** Folder navigation.
-- [ ] **ROXI-18A.03** Storage connection capabilities.
-- [ ] **ROXI-18A.04** Tag metadata.
-- [ ] **ROXI-18A.05** Chat discovery.
-- [ ] **ROXI-18A.06** Music metadata.
+- [x] **ROXI-18A.03** Storage connection capabilities.
+- [x] **ROXI-18A.04** Tag metadata.
+- [x] **ROXI-18A.05** Chat discovery.
+- [x] **ROXI-18A.06** Music metadata.
 - [ ] **ROXI-18A.07** Dashboard statistics.
-- [ ] **ROXI-18A.08** Search configuration.
+- [x] **ROXI-18A.08** Search configuration.
 - [ ] **ROXI-18A.09** Expensive derived values.
 
 Use bounded and versioned caching.
@@ -3329,7 +3329,7 @@ Test:
 - [x] **ROXI-18C.05** Concurrent grant consumption.
 - [x] **ROXI-18C.06** Worker crashes.
 - [ ] **ROXI-18C.07** Lost events.
-- [ ] **ROXI-18C.08** Stale cache entries.
+- [x] **ROXI-18C.08** Stale cache entries (`src/observability/cache.rs`: versioned owner keys, post-transaction commit invalidation across tags/saved searches/media/capabilities, fail-open fallback; `tests/observability_and_caching.rs`).
 - [x] **ROXI-18C.09** Expired locks.
 - [x] **ROXI-18C.10** Redis outages (opt-in local Valkey outage & restart tests passed; deployed HA Redis open).
 - [ ] **ROXI-18C.11** Database deadlocks.
@@ -3340,13 +3340,13 @@ Use durable state and explicit conflict handling.
 
 **Task priority:** P0/P1.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Partial (`SpoolStorage` bounded spool reservations & disk limits; process `/proc/self/{status,fd}` RSS/FD monitoring exposed via `/admin/overview` & `/admin/metrics`; strict OS ulimit/transfer/pool quota caps remain open) · **Validation:** `tests/persistent_spool.rs` + `tests/observability_and_caching.rs` (2/2) + `tests/admin_observability.rs` (3/3) passed · **Release:** Not ready
 
 **Dependencies:** Phase 01; ongoing with each domain (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** `src/domains/transfers/services/engine/durable/spool/`, `src/observability/metrics.rs`, `tests/persistent_spool.rs`, `tests/observability_and_caching.rs`.
 
 Define limits for:
 
@@ -3357,7 +3357,7 @@ Define limits for:
 - [ ] **ROXI-18D.05** Database connections.
 - [ ] **ROXI-18D.06** Pending jobs.
 - [ ] **ROXI-18D.07** Process memory.
-- [ ] **ROXI-18D.08** Spool usage.
+- [x] **ROXI-18D.08** Spool usage.
 - [ ] **ROXI-18D.09** Cache capacity.
 
 Use Rust's bounded concurrency primitives and native Laravel infrastructure.
@@ -3408,44 +3408,44 @@ Support:
 
 **Task priority:** P1.
 
-**Implementation:** Partial (`tracing` structured security/operational events + `X-Request-Id` correlation middleware on web & API pipelines + `GET /admin/overview` DB/Redis/Spool/Worker/Mesh counters + `src/http/handlers/readiness.rs` readiness probe; OpenTelemetry & host OS telemetry open) · **Validation:** Full workspace suite (`cargo test --workspace -- --test-threads=4`: 458 passed, 0 failed, 34 pre-existing ignored external-infra tests) & `tests/admin_observability.rs` (2/2) pass · **Release:** Not ready
+**Implementation:** Partial (`tracing` structured events + `X-Request-Id` correlation + `laravel::context` request correlation + optional `opentelemetry` Cargo feature forwarding `laravel-rust/opentelemetry` + `src/observability/{cache,metrics}.rs` cache/upload/download/retry/flood/RSS/FD counters + `GET /admin/overview` + verified-admin Prometheus 0.0.4 `GET /admin/metrics`; dedicated workflow/worker correlation fields & external OTLP collector ingest remain open) · **Validation:** `cargo clippy --locked` (default, `grammers-client`, `opentelemetry`), `tests/observability_and_caching.rs` (2/2 default & `--features opentelemetry`), and `tests/admin_observability.rs` (3/3) passed · **Release:** Not ready
 
 **Dependencies:** Phases 03, 05, 09; ongoing telemetry (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** `src/http/middleware/mod.rs` (`request_correlation_id`), `src/domains/identity/actions/administrators.rs`, `src/http/handlers/readiness.rs`, `tests/admin_observability.rs`. Verified `X-Request-Id` propagation/sanitization, DB/Redis/Spool/Worker latency & counters, and readiness logic.
+**Evidence / limitations / commits:** `Cargo.toml` (`opentelemetry` feature), `.env.example` (`OTEL_*`), `src/observability/{mod,cache,metrics}.rs`, `src/http/middleware/mod.rs`, `src/domains/identity/{actions,http/handlers}/administrators.rs`, `src/domains/identity/http/handlers/account.rs` (`GET /admin/metrics`), `tests/observability_and_caching.rs`, `tests/admin_observability.rs`.
 
 Use native Laravel logging and tracing where suitable.
 
 Support:
 
 - [x] **ROXI-19B.01** Structured logs.
-- [x] **ROXI-19B.02** Request correlation (`request_correlation_id` middleware in `src/http/middleware/mod.rs`, wired on web + API in `src/app.rs`, tested in `tests/admin_observability.rs`).
+- [x] **ROXI-19B.02** Request correlation (`request_correlation_id` middleware + `laravel::context::add("request_id", ...)` in `src/http/middleware/mod.rs`, wired on web + API in `src/app.rs`, tested in `admin_observability` & `observability_and_caching`).
 - [ ] **ROXI-19B.03** Transfer correlation.
 - [ ] **ROXI-19B.04** Workflow identifiers.
 - [ ] **ROXI-19B.05** Worker identifiers.
 - [ ] **ROXI-19B.06** Error classification.
-- [ ] **ROXI-19B.07** OpenTelemetry where supported.
+- [x] **ROXI-19B.07** OpenTelemetry where supported (optional `opentelemetry = ["laravel-rust/opentelemetry"]` in `Cargo.toml`, `.env.example` `OTEL_*`, `opentelemetry_{compiled,configured}` status in `/admin/overview` & `/admin/metrics`; verified with `--features opentelemetry` Clippy + test pass).
 
 Metrics should include:
 
-- [ ] **ROXI-19B.08** Transfer throughput.
-- [ ] **ROXI-19B.09** Upload latency.
-- [ ] **ROXI-19B.10** Download latency.
-- [ ] **ROXI-19B.11** Part latency.
-- [ ] **ROXI-19B.12** Retry rates.
-- [ ] **ROXI-19B.13** Flood waits.
+- [x] **ROXI-19B.08** Transfer throughput (`transfer_upload_bytes_total`, `transfer_download_bytes_total`, Prometheus counters).
+- [x] **ROXI-19B.09** Upload latency (`transfer_upload_part_avg_latency_ms` & upload part timing in `pipeline.rs`).
+- [x] **ROXI-19B.10** Download latency (`transfer_download_chunk_avg_latency_ms` & download chunk timing in `download_cache.rs`).
+- [x] **ROXI-19B.11** Part latency (`transfer_upload_part_rpcs_total`, `transfer_upload_part_failures_total`, `transfer_upload_part_avg_latency_ms`).
+- [x] **ROXI-19B.12** Retry rates (`transfer_retries_scheduled_total` in `pipeline.rs` + Prometheus `roxifile_transfer_retries_scheduled_total`).
+- [x] **ROXI-19B.13** Flood waits (`telegram_flood_waits_total` & `telegram_flood_wait_seconds_total` in `flood.rs`).
 - [x] **ROXI-19B.14** Proxy availability.
 - [x] **ROXI-19B.15** Active sessions.
 - [x] **ROXI-19B.16** Active transfers.
 - [x] **ROXI-19B.17** Queue backlog.
 - [x] **ROXI-19B.18** Workflow failures.
 - [x] **ROXI-19B.19** Database latency.
-- [ ] **ROXI-19B.20** Cache hit rate.
-- [x] **ROXI-19B.21** CPU usage (`host_load_1m` parsed from `/proc/loadavg` in `AdminOverview`, `Admin/Dashboard.tsx`, verified in `tests/admin_observability.rs` 2/2).
-- [x] **ROXI-19B.22** Memory usage (`host_mem_total_bytes` & `host_mem_available_bytes` parsed from `/proc/meminfo` in `AdminOverview`, `Admin/Dashboard.tsx`, verified in `tests/admin_observability.rs` 2/2).
-- [ ] **ROXI-19B.23** Disk usage.
+- [x] **ROXI-19B.20** Cache hit rate (`cache_hits`, `cache_misses`, `cache_errors`, `cache_invalidations`, `cache_hit_rate_percent`, Prometheus `roxifile_cache_*`).
+- [x] **ROXI-19B.21** CPU usage (`host_load_1m` parsed from `/proc/loadavg` in `AdminOverview`, `Admin/Dashboard.tsx`, verified in `tests/admin_observability.rs`).
+- [x] **ROXI-19B.22** Memory usage (`host_mem_total_bytes` & `host_mem_available_bytes` + `/proc/self/status` `process_rss_bytes` & `/proc/self/fd` `process_open_fds` in `AdminOverview` & `/admin/metrics`).
+- [x] **ROXI-19B.23** Disk usage (`spool_disk_total_bytes` & `spool_disk_free_bytes` via `fstatvfs` in `AdminOverview`, verified in `tests/admin_observability.rs`).
 
 Avoid high-cardinality labels and sensitive data exposure.
 
@@ -3456,15 +3456,15 @@ Provide health, readiness, and liveness checks appropriate to each process role.
 
 **Task priority:** P3 (exploration; non-release-blocking).
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Evaluation complete (`ROXI-19C.01`); native OpenTelemetry + Prometheus prioritized · **Validation:** Open (`19C.02–.04` deferred unless an official `laravel-rust` Flare crate ships) · **Release:** Not ready
 
 **Dependencies:** ROXI-19B structured logging, correlation and OpenTelemetry; stable compatible Flare SDK and reviewed external telemetry policy.
 **Acceptance:** Optional, disabled by default, verified with isolated test telemetry and failure injection; core application and workers operate normally without Flare.
 **Security:** Explicit operator opt-in; redact secrets, Telegram session data, proxy credentials, authorization headers, private filenames/metadata and protected content before export. Review retention, access, and external data processing before enabling.
 **Performance:** Bounded asynchronous export, sampling, timeouts and memory budgets; benchmark transfer/worker overhead; exporter failures must not block requests or transfers.
-**Evidence / limitations / commits:** Owner-requested future feature, 2026-12-07. New Rust-specific enhancement, not a legacy parity requirement. SDK compatibility, pricing, supported telemetry and privacy review pending; no installation or tests performed.
+**Evidence / limitations / commits:** Evaluation (2026-12-13): `laravel-rust 0.3.0` ships built-in `opentelemetry` OTLP export + `laravel::context` + structured `tracing` with no bundled first-party Flare Rust SDK; native vendor-neutral OpenTelemetry (`Cargo.toml` feature `opentelemetry`) + authenticated Prometheus `GET /admin/metrics` are adopted instead, keeping external SaaS vendor lock-in off by default.
 
-- [ ] **ROXI-19C.01** Evaluate Flare Laravel Rust SDK compatibility, capabilities, maturity and cost; compare native OpenTelemetry and self-hosted alternatives.
+- [x] **ROXI-19C.01** Evaluate Flare Laravel Rust SDK compatibility, capabilities, maturity and cost; compare native OpenTelemetry and self-hosted alternatives.
 - [ ] **ROXI-19C.02** Add optional configuration and integration for sanitized error/panic reports, structured logs and sampled request/job traces where supported.
 - [ ] **ROXI-19C.03** Instrument transfer, Telegram worker, retry/FloodWait, proxy and PostgreSQL operations with safe correlation and low-cardinality attributes.
 - [ ] **ROXI-19C.04** Verify redaction, default-off behavior, exporter outage isolation, bounded overhead and documented setup/disable/rollback in an isolated environment.

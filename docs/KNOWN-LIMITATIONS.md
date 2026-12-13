@@ -12,7 +12,7 @@ Although all planned local domain architectures (`identity`, `catalog`, `storage
    - Webhook subscription SSRF guards, HMAC-SHA256 signing, delivery logs and local TCP retry lifecycle are historically tested; live background HTTP retry delivery against external TLS endpoints remains open.
    - Multi-browser Firefox/Safari/WebKit E2E and browser-restart OPFS/PWA offline reload tests (`ROXI-13-GATE`) remain open (only headless Chromium E2E runs locally).
 4. **Performance Benchmarks & Observability (`ROXI-19B`, `ROXI-25`)**:
-   - Host load and memory plus spool disk metrics exist locally; OpenTelemetry exporter, complete CPU/RSS/disk telemetry and paired PHP-vs-Rust same-hardware/same-network benchmarks (`200 MiB+`) remain open.
+   - **Slice E update (2026-12-13):** Fail-open owner-scoped read-through metadata caching (`tags`, `saved_searches`, `media_chats`, `music_stats`, `storage_capabilities`), optional `opentelemetry` Cargo feature forwarding `laravel-rust/opentelemetry`, transfer/part latency/retry/FloodWait/cache/RSS/FD metrics, and verified-admin Prometheus `0.0.4` `GET /admin/metrics` are implemented and locally tested (`observability_and_caching` 2/2 default & `--features opentelemetry`). External OTLP collector ingest, live Redis cluster failover benchmarks, worker/workflow ID correlation (`19B.03–.06`), and paired PHP-vs-Rust same-hardware/same-network benchmarks (`200 MiB+`) remain open (**Release: Not ready**).
 5. **Independent Security Review & Penetration Test (`ROXI-23`, `ROXI-27A.13`)**:
    - Independent cryptographic review of `ROXIF001`, device key rotation/recovery, encrypted grant consumption, and full web/API penetration testing have not yet been performed.
 

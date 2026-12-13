@@ -97,7 +97,9 @@ pub(crate) async fn revoke_device(user: &User, device_id: i64) -> laravel::Resul
         retire(owner, device_id).await?;
         Ok(())
     })
-    .await
+    .await?;
+    crate::observability::cache::invalidate_storage_capabilities(owner).await;
+    Ok(())
 }
 
 /// A lost/compromised key is never replaced in the old enrollment. Issue a new
@@ -111,7 +113,7 @@ pub(crate) async fn reenroll_device(
     if device_id <= 0 {
         return Err(laravel::abort_with(422, "Invalid device identifier."));
     }
-    db::transaction(async |_|{
+    let pairing = db::transaction(async |_|{
         confirm_password(user,owner,password).await?;
         super::mesh_admission::lock_admission().await?;
         let row=db::query!("SELECT name,platform,revoked_at IS NOT NULL AS revoked FROM mesh_devices WHERE id={device_id} AND user_id={owner} FOR UPDATE")
@@ -124,5 +126,7 @@ pub(crate) async fn reenroll_device(
         identity::record_audit_event(Some(owner),Some(owner),"mesh_device_reenrollment_issued","Mesh device replacement pairing issued",
             json!({"retired_device_id":device_id,"pairing_id":pairing.token.id})).await?;
         Ok(pairing)
-    }).await
+    }).await?;
+    crate::observability::cache::invalidate_storage_capabilities(owner).await;
+    Ok(pairing)
 }

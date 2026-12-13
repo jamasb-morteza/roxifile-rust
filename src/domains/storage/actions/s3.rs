@@ -78,6 +78,7 @@ pub(crate) async fn create_s3_connection(
     .await?
     .ok_or_else(|| laravel::abort_with(500, "Failed to save S3 connection."))?;
 
+    crate::observability::cache::invalidate_storage_capabilities(owner).await;
     map_s3_row(&row)
 }
 
@@ -121,6 +122,7 @@ pub(crate) async fn probe_s3_connection(user: &User, conn_id: i64) -> laravel::R
     .await?
     .ok_or_else(|| laravel::abort_with(404, "S3 connection not found."))?;
 
+    crate::observability::cache::invalidate_storage_capabilities(owner).await;
     map_s3_row(&updated)
 }
 
@@ -135,5 +137,6 @@ pub(crate) async fn delete_s3_connection(user: &User, conn_id: i64) -> laravel::
     if deleted == 0 {
         return Err(laravel::abort_with(404, "S3 connection not found."));
     }
+    crate::observability::cache::invalidate_storage_capabilities(owner).await;
     Ok(())
 }

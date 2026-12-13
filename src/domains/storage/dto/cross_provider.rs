@@ -2,9 +2,9 @@ use crate::domains::storage::{
     dto::{mesh::MeshDeviceSummary, s3::S3ConnectionSummary},
     services::providers::ProviderCapabilities,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TelegramTargetSummary {
     pub id: String,
     pub kind: String,
@@ -16,7 +16,7 @@ pub struct TelegramTargetSummary {
     pub max_upload_bytes: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ProviderCapabilitiesOverview {
     pub capabilities: Vec<ProviderCapabilities>,
     pub telegram_connections: Vec<TelegramTargetSummary>,

@@ -424,6 +424,7 @@ pub async fn create_connection(
     })
     .await?;
 
+    crate::observability::cache::invalidate_storage_capabilities(owner).await;
     load_connection_item(owner, session_id).await
 }
 
@@ -540,6 +541,7 @@ pub async fn update_connection(
     })
     .await?;
 
+    crate::observability::cache::invalidate_storage_capabilities(owner).await;
     load_connection_item(owner, session_id).await
 }
 
@@ -626,7 +628,9 @@ pub async fn disconnect_connection(actor: &User, session_id: i64, password: &Pas
         .await?;
         Ok(())
     })
-    .await
+    .await?;
+    crate::observability::cache::invalidate_storage_capabilities(owner).await;
+    Ok(())
 }
 
 async fn require_pending_auth_session(owner: i64, session_id: i64, expected_kind: &str) -> laravel::Result<()> {
@@ -675,6 +679,7 @@ async fn record_auth_outcome(owner: i64, session_id: i64, step: &BrowserAuthStep
             json!({ "session_id": session_id, "account_id": step.account_id }),
         )
         .await?;
+        crate::observability::cache::invalidate_storage_capabilities(owner).await;
     }
     Ok(())
 }
@@ -1060,5 +1065,6 @@ pub async fn reset_circuit(actor: &User, session_id: i64) -> laravel::Result<Tel
         }
         return Err(err);
     }
+    crate::observability::cache::invalidate_storage_capabilities(owner).await;
     load_connection_item(owner, session_id).await
 }

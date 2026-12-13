@@ -53,3 +53,4 @@ debug = false
 
 [features]
 grammers-client = ["dep:grammers-client", "dep:grammers-session", "dep:tokio-socks"]
+opentelemetry = ["laravel-rust/opentelemetry"]

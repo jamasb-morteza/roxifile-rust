@@ -203,6 +203,7 @@ pub(crate) async fn complete_pairing(
     .await?;
 
     let device = load_device_summary(device_id, owner_id).await?;
+    crate::observability::cache::invalidate_storage_capabilities(owner_id).await;
     Ok(CompletedMeshPairing { device, auth_token })
 }
 
@@ -413,6 +414,7 @@ pub(crate) async fn create_shared_root(
     .await?
     .ok_or_else(|| laravel::abort_with(500, "Failed to register shared root."))?;
 
+    crate::observability::cache::invalidate_storage_capabilities(owner).await;
     map_root(&row)
 }
 
@@ -442,6 +444,7 @@ pub(crate) async fn update_shared_root_grants(
     .await?
     .ok_or_else(|| laravel::abort_with(404, "Shared root unavailable."))?;
 
+    crate::observability::cache::invalidate_storage_capabilities(owner).await;
     map_root(&row)
 }
 
@@ -463,7 +466,9 @@ pub(crate) async fn delete_shared_root(user: &User, device_id: i64, root_id: i64
         }
         Ok(())
     })
-    .await
+    .await?;
+    crate::observability::cache::invalidate_storage_capabilities(owner).await;
+    Ok(())
 }
 
 pub(crate) async fn list_storage_network(user: &User) -> laravel::Result<StorageNetworkOverview> {

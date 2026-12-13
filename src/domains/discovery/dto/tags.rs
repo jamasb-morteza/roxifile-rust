@@ -1,10 +1,10 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 const TAG_COLORS: [&str; 10] = [
     "slate", "red", "orange", "amber", "emerald", "teal", "sky", "blue", "violet", "rose",
 ];
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TagSummary {
     pub id: String,
     pub parent_id: Option<String>,

@@ -549,6 +549,8 @@ async fn forward_batch(
     let mut other_failure = false;
     while let Some((claim, result, latency, length)) = calls.next().await {
         sample.max_latency = sample.max_latency.max(latency);
+        let latency_ms = latency.as_millis().min(u128::from(u64::MAX)) as u64;
+        crate::observability::metrics::record_upload_part(length, latency_ms, result.is_ok());
         match result {
             Ok(()) => {
                 if let Err(error) = confirm_checkpoint(|| acknowledge_part(&lease, claim, true)).await {
@@ -765,7 +767,10 @@ async fn forward_batch(
                     Ok(TickOutcome::ReviewRequired)
                 } else {
                     Ok(match schedule_retry(&lease, class, delay as i32).await? {
-                        RetrySchedule::Scheduled => TickOutcome::RetryScheduled,
+                        RetrySchedule::Scheduled => {
+                            crate::observability::metrics::record_retry_scheduled();
+                            TickOutcome::RetryScheduled
+                        }
                         RetrySchedule::Exhausted => TickOutcome::ReviewRequired,
                     })
                 }

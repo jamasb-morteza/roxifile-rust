@@ -51,7 +51,7 @@ pub struct CreatedMeshPairing {
     pub pairing_code: String,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MeshSharedRootSummary {
     pub id: String,
     pub device_id: String,
@@ -67,7 +67,7 @@ pub struct MeshSharedRootSummary {
     pub available: bool,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MeshDeviceSummary {
     pub id: String,
     pub name: String,

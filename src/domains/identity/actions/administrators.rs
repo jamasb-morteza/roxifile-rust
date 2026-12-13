@@ -201,6 +201,25 @@ pub(in crate::domains::identity) struct AdminOverview {
     host_load_1m: Option<f64>,
     host_mem_total_bytes: Option<i64>,
     host_mem_available_bytes: Option<i64>,
+    cache_hits: u64,
+    cache_misses: u64,
+    cache_errors: u64,
+    cache_invalidations: u64,
+    cache_hit_rate_percent: Option<f64>,
+    process_rss_bytes: Option<u64>,
+    process_open_fds: Option<u64>,
+    transfer_upload_bytes_total: u64,
+    transfer_upload_part_rpcs_total: u64,
+    transfer_upload_part_failures_total: u64,
+    transfer_upload_part_avg_latency_ms: Option<f64>,
+    transfer_download_bytes_total: u64,
+    transfer_download_chunks_total: u64,
+    transfer_download_chunk_avg_latency_ms: Option<f64>,
+    transfer_retries_scheduled_total: u64,
+    telegram_flood_waits_total: u64,
+    telegram_flood_wait_seconds_total: u64,
+    opentelemetry_compiled: bool,
+    opentelemetry_configured: bool,
     recent_security_events: Vec<SecurityAuditEntry>,
 }
 
@@ -562,6 +581,10 @@ pub(in crate::domains::identity) async fn admin_dashboard_overview(actor: &User)
         list_audit_logs(actor, 20)
     );
     let recent_security_events = recent_security_events?;
+    let cache_stats = crate::observability::cache::snapshot();
+    let transfer_stats = crate::observability::metrics::snapshot();
+    let proc_resources = crate::observability::metrics::probe_process_resources();
+    let (opentelemetry_compiled, opentelemetry_configured) = crate::observability::metrics::opentelemetry_status();
 
     Ok(AdminOverview {
         database_ok,
@@ -610,6 +633,259 @@ pub(in crate::domains::identity) async fn admin_dashboard_overview(actor: &User)
         host_load_1m,
         host_mem_total_bytes,
         host_mem_available_bytes,
+        cache_hits: cache_stats.hits,
+        cache_misses: cache_stats.misses,
+        cache_errors: cache_stats.errors,
+        cache_invalidations: cache_stats.invalidations,
+        cache_hit_rate_percent: cache_stats.hit_rate_percent,
+        process_rss_bytes: proc_resources.rss_bytes,
+        process_open_fds: proc_resources.open_fds,
+        transfer_upload_bytes_total: transfer_stats.upload_bytes_total,
+        transfer_upload_part_rpcs_total: transfer_stats.upload_part_rpcs_total,
+        transfer_upload_part_failures_total: transfer_stats.upload_part_failures_total,
+        transfer_upload_part_avg_latency_ms: transfer_stats.upload_part_avg_latency_ms,
+        transfer_download_bytes_total: transfer_stats.download_bytes_total,
+        transfer_download_chunks_total: transfer_stats.download_chunks_total,
+        transfer_download_chunk_avg_latency_ms: transfer_stats.download_chunk_avg_latency_ms,
+        transfer_retries_scheduled_total: transfer_stats.retries_scheduled_total,
+        telegram_flood_waits_total: transfer_stats.flood_waits_total,
+        telegram_flood_wait_seconds_total: transfer_stats.flood_wait_seconds_total,
+        opentelemetry_compiled,
+        opentelemetry_configured,
         recent_security_events,
     })
+}
+
+pub(in crate::domains::identity) async fn admin_prometheus_metrics(actor: &User) -> laravel::Result<String> {
+    use std::fmt::Write;
+
+    let o = admin_dashboard_overview(actor).await?;
+    let mut out = String::with_capacity(2048);
+
+    let bool_num = |v: bool| if v { 1_u8 } else { 0_u8 };
+    let _ = writeln!(
+        out,
+        "# HELP roxifile_db_up Database readiness check status (1 = up, 0 = down)."
+    );
+    let _ = writeln!(out, "# TYPE roxifile_db_up gauge");
+    let _ = writeln!(out, "roxifile_db_up {}", bool_num(o.database_ok));
+    let _ = writeln!(
+        out,
+        "# HELP roxifile_db_latency_ms Database probe latency in milliseconds."
+    );
+    let _ = writeln!(out, "# TYPE roxifile_db_latency_ms gauge");
+    let _ = writeln!(out, "roxifile_db_latency_ms {}", o.database_latency_ms);
+    let _ = writeln!(
+        out,
+        "# HELP roxifile_redis_configured Whether REDIS_URL is configured (1/0)."
+    );
+    let _ = writeln!(out, "# TYPE roxifile_redis_configured gauge");
+    let _ = writeln!(out, "roxifile_redis_configured {}", bool_num(o.redis_configured));
+    let _ = writeln!(out, "# HELP roxifile_redis_up Redis PING status (1 = up, 0 = down).");
+    let _ = writeln!(out, "# TYPE roxifile_redis_up gauge");
+    let _ = writeln!(out, "roxifile_redis_up {}", bool_num(o.redis_ok));
+    if let Some(ms) = o.redis_latency_ms {
+        let _ = writeln!(
+            out,
+            "# HELP roxifile_redis_latency_ms Redis PING latency in milliseconds."
+        );
+        let _ = writeln!(out, "# TYPE roxifile_redis_latency_ms gauge");
+        let _ = writeln!(out, "roxifile_redis_latency_ms {ms}");
+    }
+
+    let _ = writeln!(out, "# HELP roxifile_users_total Total user accounts.");
+    let _ = writeln!(out, "# TYPE roxifile_users_total gauge");
+    let _ = writeln!(out, "roxifile_users_total {}", o.users_total);
+    let _ = writeln!(
+        out,
+        "# HELP roxifile_telegram_sessions_authorized Authorized Telegram storage sessions."
+    );
+    let _ = writeln!(out, "# TYPE roxifile_telegram_sessions_authorized gauge");
+    let _ = writeln!(out, "roxifile_telegram_sessions_authorized {}", o.sessions_authorized);
+    let _ = writeln!(
+        out,
+        "# HELP roxifile_telegram_sessions_circuit_open Telegram sessions with open circuit breaker."
+    );
+    let _ = writeln!(out, "# TYPE roxifile_telegram_sessions_circuit_open gauge");
+    let _ = writeln!(
+        out,
+        "roxifile_telegram_sessions_circuit_open {}",
+        o.sessions_circuit_open
+    );
+    let _ = writeln!(
+        out,
+        "# HELP roxifile_telegram_sessions_cooling_down Telegram sessions currently cooling down."
+    );
+    let _ = writeln!(out, "# TYPE roxifile_telegram_sessions_cooling_down gauge");
+    let _ = writeln!(
+        out,
+        "roxifile_telegram_sessions_cooling_down {}",
+        o.sessions_cooling_down
+    );
+
+    let _ = writeln!(out, "# HELP roxifile_upload_transfers_active Active durable uploads.");
+    let _ = writeln!(out, "# TYPE roxifile_upload_transfers_active gauge");
+    let _ = writeln!(out, "roxifile_upload_transfers_active {}", o.upload_active);
+    let _ = writeln!(
+        out,
+        "# HELP roxifile_upload_transfers_retry_waiting Uploads waiting for retry."
+    );
+    let _ = writeln!(out, "# TYPE roxifile_upload_transfers_retry_waiting gauge");
+    let _ = writeln!(
+        out,
+        "roxifile_upload_transfers_retry_waiting {}",
+        o.upload_retry_waiting
+    );
+    let _ = writeln!(out, "# HELP roxifile_upload_transfers_failed Failed uploads.");
+    let _ = writeln!(out, "# TYPE roxifile_upload_transfers_failed gauge");
+    let _ = writeln!(out, "roxifile_upload_transfers_failed {}", o.upload_failed);
+    let _ = writeln!(out, "# HELP roxifile_download_cache_ready Ready cached objects.");
+    let _ = writeln!(out, "# TYPE roxifile_download_cache_ready gauge");
+    let _ = writeln!(out, "roxifile_download_cache_ready {}", o.download_ready);
+
+    let _ = writeln!(out, "# HELP roxifile_jobs_pending Pending queue jobs.");
+    let _ = writeln!(out, "# TYPE roxifile_jobs_pending gauge");
+    let _ = writeln!(out, "roxifile_jobs_pending {}", o.jobs_pending);
+    let _ = writeln!(out, "# HELP roxifile_jobs_failed Failed queue jobs.");
+    let _ = writeln!(out, "# TYPE roxifile_jobs_failed gauge");
+    let _ = writeln!(out, "roxifile_jobs_failed {}", o.jobs_failed);
+    let _ = writeln!(out, "# HELP roxifile_workflows_active Active durable workflows.");
+    let _ = writeln!(out, "# TYPE roxifile_workflows_active gauge");
+    let _ = writeln!(out, "roxifile_workflows_active {}", o.workflows_active);
+    let _ = writeln!(out, "# HELP roxifile_workflows_failed Failed durable workflows.");
+    let _ = writeln!(out, "# TYPE roxifile_workflows_failed gauge");
+    let _ = writeln!(out, "roxifile_workflows_failed {}", o.workflows_failed);
+
+    let _ = writeln!(out, "# HELP roxifile_cache_hits_total Metadata cache read hits.");
+    let _ = writeln!(out, "# TYPE roxifile_cache_hits_total counter");
+    let _ = writeln!(out, "roxifile_cache_hits_total {}", o.cache_hits);
+    let _ = writeln!(out, "# HELP roxifile_cache_misses_total Metadata cache read misses.");
+    let _ = writeln!(out, "# TYPE roxifile_cache_misses_total counter");
+    let _ = writeln!(out, "roxifile_cache_misses_total {}", o.cache_misses);
+    let _ = writeln!(out, "# HELP roxifile_cache_errors_total Fail-open cache errors.");
+    let _ = writeln!(out, "# TYPE roxifile_cache_errors_total counter");
+    let _ = writeln!(out, "roxifile_cache_errors_total {}", o.cache_errors);
+    let _ = writeln!(
+        out,
+        "# HELP roxifile_cache_invalidations_total Cache key invalidations."
+    );
+    let _ = writeln!(out, "# TYPE roxifile_cache_invalidations_total counter");
+    let _ = writeln!(out, "roxifile_cache_invalidations_total {}", o.cache_invalidations);
+
+    let _ = writeln!(
+        out,
+        "# HELP roxifile_transfer_upload_bytes_total Confirmed uploaded part bytes."
+    );
+    let _ = writeln!(out, "# TYPE roxifile_transfer_upload_bytes_total counter");
+    let _ = writeln!(
+        out,
+        "roxifile_transfer_upload_bytes_total {}",
+        o.transfer_upload_bytes_total
+    );
+    let _ = writeln!(
+        out,
+        "# HELP roxifile_transfer_upload_part_rpcs_total Upload part RPC calls attempted."
+    );
+    let _ = writeln!(out, "# TYPE roxifile_transfer_upload_part_rpcs_total counter");
+    let _ = writeln!(
+        out,
+        "roxifile_transfer_upload_part_rpcs_total {}",
+        o.transfer_upload_part_rpcs_total
+    );
+    let _ = writeln!(
+        out,
+        "# HELP roxifile_transfer_upload_part_failures_total Failed upload part RPC calls."
+    );
+    let _ = writeln!(out, "# TYPE roxifile_transfer_upload_part_failures_total counter");
+    let _ = writeln!(
+        out,
+        "roxifile_transfer_upload_part_failures_total {}",
+        o.transfer_upload_part_failures_total
+    );
+    let _ = writeln!(
+        out,
+        "# HELP roxifile_transfer_download_bytes_total Downloaded provider chunk bytes."
+    );
+    let _ = writeln!(out, "# TYPE roxifile_transfer_download_bytes_total counter");
+    let _ = writeln!(
+        out,
+        "roxifile_transfer_download_bytes_total {}",
+        o.transfer_download_bytes_total
+    );
+    let _ = writeln!(
+        out,
+        "# HELP roxifile_transfer_download_chunks_total Download chunk RPC calls attempted."
+    );
+    let _ = writeln!(out, "# TYPE roxifile_transfer_download_chunks_total counter");
+    let _ = writeln!(
+        out,
+        "roxifile_transfer_download_chunks_total {}",
+        o.transfer_download_chunks_total
+    );
+    let _ = writeln!(
+        out,
+        "# HELP roxifile_transfer_retries_scheduled_total Durable upload retries scheduled."
+    );
+    let _ = writeln!(out, "# TYPE roxifile_transfer_retries_scheduled_total counter");
+    let _ = writeln!(
+        out,
+        "roxifile_transfer_retries_scheduled_total {}",
+        o.transfer_retries_scheduled_total
+    );
+    let _ = writeln!(
+        out,
+        "# HELP roxifile_telegram_flood_waits_total Recorded Telegram FLOOD_WAIT events."
+    );
+    let _ = writeln!(out, "# TYPE roxifile_telegram_flood_waits_total counter");
+    let _ = writeln!(
+        out,
+        "roxifile_telegram_flood_waits_total {}",
+        o.telegram_flood_waits_total
+    );
+    let _ = writeln!(
+        out,
+        "# HELP roxifile_telegram_flood_wait_seconds_total Cumulative FLOOD_WAIT wait seconds."
+    );
+    let _ = writeln!(out, "# TYPE roxifile_telegram_flood_wait_seconds_total counter");
+    let _ = writeln!(
+        out,
+        "roxifile_telegram_flood_wait_seconds_total {}",
+        o.telegram_flood_wait_seconds_total
+    );
+
+    if let Some(rss) = o.process_rss_bytes {
+        let _ = writeln!(out, "# HELP roxifile_process_rss_bytes Resident set size bytes.");
+        let _ = writeln!(out, "# TYPE roxifile_process_rss_bytes gauge");
+        let _ = writeln!(out, "roxifile_process_rss_bytes {rss}");
+    }
+    if let Some(fds) = o.process_open_fds {
+        let _ = writeln!(
+            out,
+            "# HELP roxifile_process_open_fds Open file descriptors in current process."
+        );
+        let _ = writeln!(out, "# TYPE roxifile_process_open_fds gauge");
+        let _ = writeln!(out, "roxifile_process_open_fds {fds}");
+    }
+    let _ = writeln!(
+        out,
+        "# HELP roxifile_opentelemetry_compiled OpenTelemetry feature compiled into binary (1/0)."
+    );
+    let _ = writeln!(out, "# TYPE roxifile_opentelemetry_compiled gauge");
+    let _ = writeln!(
+        out,
+        "roxifile_opentelemetry_compiled {}",
+        bool_num(o.opentelemetry_compiled)
+    );
+    let _ = writeln!(
+        out,
+        "# HELP roxifile_opentelemetry_configured OpenTelemetry OTLP exporter enabled in environment (1/0)."
+    );
+    let _ = writeln!(out, "# TYPE roxifile_opentelemetry_configured gauge");
+    let _ = writeln!(
+        out,
+        "roxifile_opentelemetry_configured {}",
+        bool_num(o.opentelemetry_configured)
+    );
+
+    Ok(out)
 }

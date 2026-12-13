@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MediaChatSummary {
     pub id: String,
     pub session_id: Option<String>,
@@ -62,7 +62,7 @@ pub struct RegisterStorageTrackInput {
     pub fingerprint: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TrackSummary {
     pub id: String,
     pub owner_user_id: String,
@@ -128,7 +128,7 @@ pub struct RecordPlaybackInput {
     pub skipped: bool,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ListeningEventSummary {
     pub id: String,
     pub track_id: String,
@@ -142,7 +142,7 @@ pub struct ListeningEventSummary {
     pub played_at_unix: String,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ListeningStatsSummary {
     pub total_plays: i64,
     pub total_listened_seconds: i64,

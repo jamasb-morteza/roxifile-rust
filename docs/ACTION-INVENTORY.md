@@ -404,3 +404,14 @@ ROXI-21B.24D adds storage/actions/mesh_bandwidth.rs allocate and guard_budget_ch
 ROXI-21B.14A adds storage/actions/mesh_receipts.rs reconcile (destination-only historical publication acknowledgement), mesh HTTP receipt handler and API route; mesh_admission retains unresolved fenced holds. Core storage_lifecycle journal receipt discovery/acknowledgement and transfer_recovery normal-completion marker are used by Linux Agent maintenance.
 
 ROXI-21B.19 secure control plane: storage/actions/mesh_control_session.rs validates signed session possession, serializes claims and authorizes current session credentials; storage/actions/mesh_device_lifecycle.rs owns credential rotation, revocation, replacement pairing and transfer retirement. Mesh handlers and HTTPS route middleware remain adapters.
+
+## Observability & Read-Through Metadata Caching — shared facade & domain wiring (Slice E)
+
+| Component / Action | Implementation |
+| --- | --- |
+| `src/observability/cache.rs` | Fail-open owner-scoped read-through `get_or_load` and post-commit `invalidate_*` helpers over `laravel::cache`, plus atomic hit/miss/error/invalidation counters |
+| `src/observability/metrics.rs` | Transfer/part latency, upload/download byte throughput, scheduled retry, FloodWait counters, `/proc/self/{status,fd}` resource probe, and `opentelemetry_status()` |
+| `discovery/actions/{tags,search}.rs` | Cached `list_tags` and `saved` searches with post-transaction invalidation on every mutator |
+| `media/actions/library.rs` | Cached `list_chats` and `listening_stats` with post-commit invalidation on chat sync, track registration/preferences, track tags, and playback |
+| `storage/actions/{cross_provider,s3,mesh,mesh_device_lifecycle}.rs` & `telegram/actions/connections.rs` | Cached `capabilities_overview` invalidated after S3, Mesh device/root, and Telegram connection/authorization/circuit-reset mutations |
+| `identity/actions/administrators.rs` & `http/handlers/{administrators,account}.rs` | Extended `AdminOverview` with cache/transfer/FloodWait/RSS/FD/OTel fields and added `GET /admin/metrics` returning authenticated Prometheus `0.0.4` text exposition |

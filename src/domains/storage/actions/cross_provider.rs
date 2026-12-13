@@ -212,38 +212,46 @@ async fn enforce_telegram_session_limits(owner: i64, session_id: i64, add_bytes:
 
 pub async fn capabilities_overview(user: &User) -> laravel::Result<ProviderCapabilitiesOverview> {
     let owner = identity::owner(user)?;
-    let s3_connections = s3_actions::list_s3_for_owner(owner).await?;
-    let network = mesh::list_storage_network(user).await?;
-    let tg_rows = db::query!(
-        "SELECT id, kind, label, telegram_account_id, verified_home_dc, destination_kind, quota_bytes, max_upload_bytes
-         FROM telegram_sessions
-         WHERE user_id = {owner} AND state = 'authorized' AND invalid_session_at IS NULL
-         ORDER BY is_default DESC, id DESC
-         LIMIT 50"
+    let user_snapshot = user.clone();
+    crate::observability::cache::get_or_load(
+        &crate::observability::cache::storage_capabilities_key(owner),
+        crate::observability::cache::capabilities_ttl(),
+        || async move {
+            let s3_connections = s3_actions::list_s3_for_owner(owner).await?;
+            let network = mesh::list_storage_network(&user_snapshot).await?;
+            let tg_rows = db::query!(
+                "SELECT id, kind, label, telegram_account_id, verified_home_dc, destination_kind, quota_bytes, max_upload_bytes
+                 FROM telegram_sessions
+                 WHERE user_id = {owner} AND state = 'authorized' AND invalid_session_at IS NULL
+                 ORDER BY is_default DESC, id DESC
+                 LIMIT 50"
+            )
+            .select()
+            .await?;
+
+            let mut telegram_connections = Vec::with_capacity(tg_rows.len());
+            for r in &tg_rows {
+                telegram_connections.push(TelegramTargetSummary {
+                    id: r.try_get::<i64>("id")?.to_string(),
+                    kind: r.try_get("kind")?,
+                    label: r.try_get("label")?,
+                    account_id: r.try_get::<Option<i64>>("telegram_account_id")?.map(|v| v.to_string()),
+                    home_dc: r.try_get("verified_home_dc")?,
+                    destination_kind: r.try_get("destination_kind")?,
+                    quota_bytes: r.try_get::<Option<i64>>("quota_bytes")?.map(|v| v.to_string()),
+                    max_upload_bytes: r.try_get::<Option<i64>>("max_upload_bytes")?.map(|v| v.to_string()),
+                });
+            }
+
+            Ok(ProviderCapabilitiesOverview {
+                capabilities: capability_matrix(),
+                telegram_connections,
+                s3_connections,
+                mesh_devices: network.devices,
+            })
+        },
     )
-    .select()
-    .await?;
-
-    let mut telegram_connections = Vec::with_capacity(tg_rows.len());
-    for r in &tg_rows {
-        telegram_connections.push(TelegramTargetSummary {
-            id: r.try_get::<i64>("id")?.to_string(),
-            kind: r.try_get("kind")?,
-            label: r.try_get("label")?,
-            account_id: r.try_get::<Option<i64>>("telegram_account_id")?.map(|v| v.to_string()),
-            home_dc: r.try_get("verified_home_dc")?,
-            destination_kind: r.try_get("destination_kind")?,
-            quota_bytes: r.try_get::<Option<i64>>("quota_bytes")?.map(|v| v.to_string()),
-            max_upload_bytes: r.try_get::<Option<i64>>("max_upload_bytes")?.map(|v| v.to_string()),
-        });
-    }
-
-    Ok(ProviderCapabilitiesOverview {
-        capabilities: capability_matrix(),
-        telegram_connections,
-        s3_connections,
-        mesh_devices: network.devices,
-    })
+    .await
 }
 
 pub async fn list_cross_transfers(user: &User) -> laravel::Result<Vec<CrossProviderTransferSummary>> {

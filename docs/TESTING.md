@@ -395,3 +395,14 @@ python3 scripts/qa-mesh-quic-local.py --relay-mode forced --interrupt --root-rec
   - Regression suites (`--test-threads=1`): `telegram_provider` **34/34** (`31.86s`), `telegram_connections` **3/3** (`3.00s`), `telegram_channel_publication` **3/3** (`4.68s`), `admin_observability` **3/3** (`1.17s`).
   - Frontend: `npm run check:fix`, `npm run types:check`, `npm run check` (`171` formatted / `154` checked), `npm run test:frontend` (**96/96**), `npm run build` (`1.96s`), and isolated `npm run test:browser` (`2m50s`, **96** UX combinations + **17** Persian RTL menu/panel reviews) passed cleanly.
 - Open live gates: live multi-account MTProto supervisor soak, live external bot/channel soak, and hardware/HA failover QA remain open (**Release: Not ready**).
+
+## 2026-12-13 — Platform Observability & Caching Slice E: Read-Through Metadata Caching, Optional OpenTelemetry & Prometheus Metrics
+
+- Added `src/observability/{mod,cache,metrics}.rs`, exported `pub mod observability` in `src/lib.rs`, added optional `opentelemetry = ["laravel-rust/opentelemetry"]` in `Cargo.toml` (locked in `Cargo.lock`) plus `LOG_FORMAT` / `OTEL_*` config in `.env.example`, propagated `request_id` into `laravel::context`, wired fail-open `laravel::cache` read-through + post-commit invalidation across `tags`, `search::saved`, `media::library::{list_chats, listening_stats}`, and `storage::cross_provider::capabilities_overview` (plus S3/Mesh/Telegram invalidators), instrumented transfer/FloodWait metrics in `pipeline.rs`, `download_cache.rs`, and `flood.rs`, and exposed verified-admin Prometheus `0.0.4` `GET /admin/metrics` + expanded `AdminOverview` telemetry.
+- Final verification on local `main`:
+  - `bash scripts/check-domain-layout.sh` and `cargo fmt --all` passed.
+  - Strict `cargo clippy --locked --all-targets -- -D warnings` passed on default, `--features grammers-client`, and `--features opentelemetry` builds.
+  - `cargo test --test observability_and_caching -- --test-threads=1` (default): **2/2** passed (`0.75s`).
+  - `cargo test --locked --features opentelemetry --test observability_and_caching -- --test-threads=1`: **2/2** passed (`2.66s`).
+  - Sequential regression suites (`-- --test-threads=1`): `admin_observability` **3/3**, `discovery_tags` **4/4**, `search_discovery` **0 passed; 0 failed; 1 ignored** (`private_search_discovery`), `media_library` **3/3**, `cross_provider_transfers` **2/2**, `telegram_connections` **3/3**, `telegram_circuit_cooldown` **3/3**, `s3_storage` **1/1**, `storage_mesh` **9 passed; 0 failed; 1 ignored** (`mesh_heartbeat_propagates_owner_playback_pressure_and_expiry`).
+- Open live gates: live Redis failover benchmarks, external OTLP collector ingest, and worker/workflow trace attribute parity remain open (**Release: Not ready**).
