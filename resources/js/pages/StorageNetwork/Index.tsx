@@ -81,6 +81,7 @@ export type MeshPairingTokenSummary = {
 };
 
 export type MeshTransferSummary = {
+    priority: string;
     id: string;
     source_device_id: string;
     source_device_name: string;
@@ -96,6 +97,8 @@ export type MeshTransferSummary = {
     verified_sha256: string | null;
     transport_mode: string;
     status: string;
+    publication_authorized?: boolean;
+    lan_scoped?: boolean;
     error_message: string | null;
     expires_at_unix: string;
     created_at_unix: string;
@@ -155,6 +158,11 @@ export default function StorageNetworkIndex({ network }: { network: StorageNetwo
     const [pairingBusy, setPairingBusy] = useState(false);
     const [issuedPairingCode, setIssuedPairingCode] = useState<string | null>(null);
     const [rotatedToken, setRotatedToken] = useState<{ deviceId: string; token: string } | null>(null);
+    const [rotateDevice, setRotateDevice] = useState<string | null>(null);
+    const [rotatePassword, setRotatePassword] = useState('');
+    const [reenrollDevice, setReenrollDevice] = useState<string | null>(null);
+    const [reenrollPassword, setReenrollPassword] = useState('');
+
     const [actionError, setActionError] = useState<string | null>(null);
     const [copiedValue, setCopiedValue] = useState<string | null>(null);
 
@@ -185,7 +193,8 @@ export default function StorageNetworkIndex({ network }: { network: StorageNetwo
         writableRoots[0] ? `${writableRoots[0].device.id}:${writableRoots[0].root.id}` : '',
     );
     const [dstPath, setDstPath] = useState('');
-    const [transportMode, setTransportMode] = useState('lan_direct');
+    const [transportMode, setTransportMode] = useState('auto');
+    const [transferPriority, setTransferPriority] = useState('normal');
     const [clipboardBody, setClipboardBody] = useState('');
     const [clipboardTarget, setClipboardTarget] = useState('');
     const [clipboardTtl, setClipboardTtl] = useState('900');
@@ -239,6 +248,7 @@ export default function StorageNetworkIndex({ network }: { network: StorageNetwo
 
     function transportModeLabel(mode: string): string {
         const labels: Record<string, [string, string]> = {
+            auto: ['Automatic (direct)', 'خودکار (مستقیم)'],
             lan_direct: ['LAN Direct (E2EE)', 'شبکه محلی مستقیم (E2EE)'],
             iroh_p2p: ['Iroh QUIC P2P', 'مستقیم Iroh P2P'],
             webrtc: ['WebRTC DataChannel', 'WebRTC DataChannel'],
@@ -286,20 +296,49 @@ export default function StorageNetworkIndex({ network }: { network: StorageNetwo
         }
     }
 
-    async function handleRotate(deviceId: string) {
+    async function handleRotate(event: React.FormEvent, deviceId: string) {
+        event.preventDefault();
         setActionError(null);
         setBusyKey(`rotate-${deviceId}`);
         try {
             const res = await mutate<{ device_id: string; auth_token: string }>(
                 `/storage-network/devices/${deviceId}/rotate`,
                 'POST',
-                {},
+                {
+                    password: rotatePassword,
+                },
             );
             setRotatedToken({ deviceId: res.device_id, token: res.auth_token });
+            setRotateDevice(null);
             router.reload({ only: ['network'] });
         } catch (error) {
             setActionError(errorLabel(error, locale));
         } finally {
+            setRotatePassword('');
+            setBusyKey(null);
+        }
+    }
+
+    async function handleReenroll(event: React.FormEvent, deviceId: string) {
+        event.preventDefault();
+        setActionError(null);
+        setBusyKey(`reenroll-${deviceId}`);
+        try {
+            const res = await mutate<{ pairing_code: string }>(
+                `/storage-network/devices/${deviceId}/reenroll`,
+                'POST',
+                {
+                    password: reenrollPassword,
+                },
+            );
+            setIssuedPairingCode(res.pairing_code);
+            setReenrollDevice(null);
+            setRotatedToken(null);
+            router.reload({ only: ['network'] });
+        } catch (error) {
+            setActionError(errorLabel(error, locale));
+        } finally {
+            setReenrollPassword('');
             setBusyKey(null);
         }
     }
@@ -400,6 +439,7 @@ export default function StorageNetworkIndex({ network }: { network: StorageNetwo
                 dest_root_id: destRootId,
                 dest_path: dstPath,
                 transport_mode: transportMode,
+                priority: transferPriority,
             });
             setSrcPath('');
             setDstPath('');
@@ -835,11 +875,32 @@ export default function StorageNetworkIndex({ network }: { network: StorageNetwo
                                                     type="button"
                                                     variant="outline"
                                                     size="sm"
-                                                    disabled={busyKey === `rotate-${device.id}`}
-                                                    onClick={() => handleRotate(device.id)}
+                                                    onClick={() => {
+                                                        setRotatePassword('');
+                                                        setReenrollPassword('');
+                                                        setReenrollDevice(null);
+                                                        setRotateDevice((prev) =>
+                                                            prev === device.id ? null : device.id,
+                                                        );
+                                                    }}
                                                 >
                                                     <KeyRound className="size-3.5" aria-hidden="true" />
                                                     {t('Rotate token', 'چرخش توکن')}
+                                                </Button>
+                                                <Button
+                                                    type="button"
+                                                    variant="outline"
+                                                    size="sm"
+                                                    onClick={() => {
+                                                        setRotatePassword('');
+                                                        setRotateDevice(null);
+                                                        setReenrollPassword('');
+                                                        setReenrollDevice((prev) =>
+                                                            prev === device.id ? null : device.id,
+                                                        );
+                                                    }}
+                                                >
+                                                    {t('Replace identity', 'جایگزینی هویت')}
                                                 </Button>
                                                 <Button
                                                     type="button"
@@ -869,6 +930,97 @@ export default function StorageNetworkIndex({ network }: { network: StorageNetwo
                                         )}
                                     </div>
 
+                                    {rotateDevice === device.id && !device.revoked && (
+                                        <form
+                                            onSubmit={(event) => handleRotate(event, device.id)}
+                                            className="space-y-3 rounded-md border border-border p-3"
+                                        >
+                                            <p className="text-sm text-muted-foreground">
+                                                {t(
+                                                    'Rotate the bearer token while keeping the pinned device identity and shared root grants. Any active process session and pending transfer tickets are cleared immediately.',
+                                                    'توکن دسترسی دستگاه با حفظ هویت ثبت‌شده و دسترسی مسیرهای اشتراکی چرخش می‌یابد. نشست فعال پردازش و مجوزهای انتقال در حال اجرا بلافاصله باطل می‌شوند.',
+                                                )}
+                                            </p>
+                                            <div className="space-y-1">
+                                                <Label htmlFor={`rotate-password-${device.id}`}>
+                                                    {t('Current password', 'رمز عبور فعلی')}
+                                                </Label>
+                                                <Input
+                                                    id={`rotate-password-${device.id}`}
+                                                    type="password"
+                                                    autoComplete="current-password"
+                                                    value={rotatePassword}
+                                                    onChange={(event) => setRotatePassword(event.target.value)}
+                                                    required
+                                                />
+                                            </div>
+                                            <div className="flex flex-wrap gap-2">
+                                                <Button
+                                                    type="submit"
+                                                    disabled={!rotatePassword || busyKey === `rotate-${device.id}`}
+                                                >
+                                                    {t('Confirm token rotation', 'تأیید چرخش توکن')}
+                                                </Button>
+                                                <Button
+                                                    type="button"
+                                                    variant="outline"
+                                                    disabled={busyKey === `rotate-${device.id}`}
+                                                    onClick={() => {
+                                                        setRotatePassword('');
+                                                        setRotateDevice(null);
+                                                    }}
+                                                >
+                                                    {t('Cancel', 'انصراف')}
+                                                </Button>
+                                            </div>
+                                        </form>
+                                    )}
+                                    {reenrollDevice === device.id && !device.revoked && (
+                                        <form
+                                            onSubmit={(event) => handleReenroll(event, device.id)}
+                                            className="space-y-3 rounded-md border border-border p-3"
+                                        >
+                                            <p className="text-sm text-muted-foreground">
+                                                {t(
+                                                    'Retire this device and its active tickets, then issue a new pairing code. Root grants must be configured again. Published files are not deleted.',
+                                                    'دستگاه و مجوزهای انتقال فعال بازنشسته می‌شوند و کد جفت‌سازی جدید صادر خواهد شد. دسترسی مسیرها باید دوباره تنظیم شود. فایل‌های منتشرشده حذف نمی‌شوند.',
+                                                )}
+                                            </p>
+                                            <div className="space-y-1">
+                                                <Label htmlFor={`reenroll-password-${device.id}`}>
+                                                    {t('Current password', 'رمز عبور فعلی')}
+                                                </Label>
+                                                <Input
+                                                    id={`reenroll-password-${device.id}`}
+                                                    type="password"
+                                                    autoComplete="current-password"
+                                                    value={reenrollPassword}
+                                                    onChange={(event) => setReenrollPassword(event.target.value)}
+                                                    required
+                                                />
+                                            </div>
+                                            <div className="flex flex-wrap gap-2">
+                                                <Button
+                                                    variant="destructive"
+                                                    type="submit"
+                                                    disabled={!reenrollPassword || busyKey === `reenroll-${device.id}`}
+                                                >
+                                                    {t('Retire and re-enroll', 'بازنشستگی و ثبت مجدد')}
+                                                </Button>
+                                                <Button
+                                                    type="button"
+                                                    variant="outline"
+                                                    disabled={busyKey === `reenroll-${device.id}`}
+                                                    onClick={() => {
+                                                        setReenrollPassword('');
+                                                        setReenrollDevice(null);
+                                                    }}
+                                                >
+                                                    {t('Cancel', 'انصراف')}
+                                                </Button>
+                                            </div>
+                                        </form>
+                                    )}
                                     {rootFormDevice === device.id && !device.revoked && (
                                         <form
                                             onSubmit={(e) => handleCreateRoot(e, device.id)}
@@ -1190,10 +1342,24 @@ export default function StorageNetworkIndex({ network }: { network: StorageNetwo
                                         onChange={(e) => setTransportMode(e.target.value)}
                                         className="flex h-9 rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs"
                                     >
+                                        <option value="auto">{transportModeLabel('auto')}</option>
                                         <option value="lan_direct">{transportModeLabel('lan_direct')}</option>
                                         <option value="iroh_p2p">{transportModeLabel('iroh_p2p')}</option>
-                                        <option value="webrtc">{transportModeLabel('webrtc')}</option>
-                                        <option value="relay">{transportModeLabel('relay')}</option>
+                                    </select>
+                                </div>
+                                <div className="space-y-1">
+                                    <Label htmlFor="mesh-xfer-priority" className="text-xs">
+                                        {t('Priority', 'اولویت')}
+                                    </Label>
+                                    <select
+                                        id="mesh-xfer-priority"
+                                        value={transferPriority}
+                                        onChange={(e) => setTransferPriority(e.target.value)}
+                                        className="flex h-9 rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs"
+                                    >
+                                        <option value="low">{t('Low', 'کم')}</option>
+                                        <option value="normal">{t('Normal', 'عادی')}</option>
+                                        <option value="high">{t('High', 'زیاد')}</option>
                                     </select>
                                 </div>
                                 <Button type="submit" disabled={busyKey === 'transfer-create'}>
@@ -1215,6 +1381,8 @@ export default function StorageNetworkIndex({ network }: { network: StorageNetwo
                         <ul className="divide-y rounded-md border border-border/60">
                             {network.transfers.map((xfer) => {
                                 const isActive = xfer.status === 'pending' || xfer.status === 'in_progress';
+                                const isPublishing = isActive && xfer.publication_authorized;
+                                const needsReceipt = xfer.status === 'failed' && xfer.publication_authorized;
                                 return (
                                     <li
                                         key={xfer.id}
@@ -1234,11 +1402,24 @@ export default function StorageNetworkIndex({ network }: { network: StorageNetwo
                                                               : 'outline'
                                                     }
                                                 >
-                                                    {transferStatusLabel(xfer.status)}
+                                                    {isPublishing
+                                                        ? t('Publishing', 'در حال ثبت فایل')
+                                                        : needsReceipt
+                                                          ? t('Awaiting publication receipt', 'در انتظار تأیید انتشار')
+                                                          : transferStatusLabel(xfer.status)}
                                                 </Badge>
                                                 <Badge variant="outline">
-                                                    {transportModeLabel(xfer.transport_mode)}
+                                                    {xfer.lan_scoped
+                                                        ? t('Scoped LAN', 'شبکه محلی محافظت‌شده')
+                                                        : transportModeLabel(xfer.transport_mode)}
                                                 </Badge>
+                                                <span className="text-muted-foreground">
+                                                    {xfer.priority === 'high'
+                                                        ? t('High priority', 'اولویت زیاد')
+                                                        : xfer.priority === 'low'
+                                                          ? t('Low priority', 'اولویت کم')
+                                                          : t('Normal priority', 'اولویت عادی')}
+                                                </span>
                                             </div>
                                             <p dir="ltr" className="break-all font-mono text-muted-foreground">
                                                 {xfer.source_path} → {xfer.dest_path} ·{' '}
@@ -1252,7 +1433,7 @@ export default function StorageNetworkIndex({ network }: { network: StorageNetwo
                                                 <p className="text-danger-text">{xfer.error_message}</p>
                                             )}
                                         </div>
-                                        {isActive && (
+                                        {isActive && !isPublishing && (
                                             <Button
                                                 type="button"
                                                 variant="ghost"

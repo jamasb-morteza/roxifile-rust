@@ -34,7 +34,7 @@ class MeshTransferForegroundService : Service() {
                 val token = prefs.getString(MeshPowerWorker.KEY_AUTH_TOKEN, null)
                 if (server != null && token != null) {
                     val power = DevicePowerReader.snapshot(applicationContext)
-                    val res = NativeMeshBridge.syncCycle(server, token, power)
+                    val res = NativeMeshBridge.syncCycle(applicationContext, server, token, power)
                     if (!NativeMeshBridge.shouldHoldForeground(res.activeTransfers)) {
                         finishAndSleep()
                     }

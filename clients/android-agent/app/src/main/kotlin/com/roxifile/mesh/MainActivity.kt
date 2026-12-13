@@ -219,7 +219,7 @@ class MainActivity : AppCompatActivity() {
                 setBusy(true, "Running low-power sync cycle ...")
                 val power = refreshPowerSummary()
                 appendLog("Sync cycle (wifi=${power.onWifi}, battery=${power.batteryPercent}%, charging=${power.charging})")
-                val res = withContext(Dispatchers.IO) { NativeMeshBridge.syncCycle(srv, tok, power) }
+                val res = withContext(Dispatchers.IO) { NativeMeshBridge.syncCycle(applicationContext, srv, tok, power) }
                 setBusy(false)
                 if (res.ok) {
                     setBadge("Online", BadgeTone.OK)

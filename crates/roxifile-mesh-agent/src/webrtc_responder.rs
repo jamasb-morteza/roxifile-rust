@@ -21,6 +21,7 @@ pub struct WebRtcResponder {
     registry: RootRegistry,
     grants: Arc<RwLock<HashMap<i64, RootGrants>>>,
     peers: Arc<RwLock<HashMap<String, Arc<RTCPeerConnection>>>>,
+    qos: Option<roxifile_mesh_core::qos::LiveQos>,
 }
 
 impl WebRtcResponder {
@@ -29,7 +30,14 @@ impl WebRtcResponder {
             registry,
             grants: Arc::new(RwLock::new(HashMap::new())),
             peers: Arc::new(RwLock::new(HashMap::new())),
+            qos: None,
         }
+    }
+
+    #[cfg(all(feature = "iroh-transport", target_os = "linux"))]
+    pub fn with_qos(mut self, qos: Option<roxifile_mesh_core::qos::LiveQos>) -> Self {
+        self.qos = qos;
+        self
     }
 
     pub async fn refresh_grants(&self, roots: &[SharedRootManifest]) {
@@ -131,9 +139,11 @@ impl WebRtcResponder {
 
         let registry = self.registry.clone();
         let grants = self.grants.clone();
+        let qos = self.qos.clone();
         pc.on_data_channel(Box::new(move |dc: Arc<RTCDataChannel>| {
             let registry = registry.clone();
             let grants = grants.clone();
+            let qos = qos.clone();
             Box::pin(async move {
                 if dc.label() != "roxifile-mesh-dc/1" {
                     return;
@@ -143,8 +153,10 @@ impl WebRtcResponder {
                     let registry = registry.clone();
                     let grants = grants.clone();
                     let dc_send = dc_send.clone();
+                    let qos = qos.clone();
                     Box::pin(async move {
-                        let reply = dispatch_remote_fs_bytes(&registry, &grants, &msg.data).await;
+                        let reply =
+                            dispatch_remote_fs_bytes_with_qos(&registry, &grants, &msg.data, qos.as_ref()).await;
                         let _ = dc_send.send_text(reply).await;
                     })
                 }));
@@ -179,10 +191,20 @@ impl WebRtcResponder {
     }
 }
 
+#[cfg(test)]
 pub async fn dispatch_remote_fs_bytes(
     registry: &RootRegistry,
     grants_map: &RwLock<HashMap<i64, RootGrants>>,
     raw: &[u8],
+) -> String {
+    dispatch_remote_fs_bytes_with_qos(registry, grants_map, raw, None).await
+}
+
+async fn dispatch_remote_fs_bytes_with_qos(
+    registry: &RootRegistry,
+    grants_map: &RwLock<HashMap<i64, RootGrants>>,
+    raw: &[u8],
+    qos: Option<&roxifile_mesh_core::qos::LiveQos>,
 ) -> String {
     let req: RemoteFsRequest = match serde_json::from_slice(raw) {
         Ok(r) => r,
@@ -197,6 +219,11 @@ pub async fn dispatch_remote_fs_bytes(
     let grants = grants_map.read().await.get(&root_id).copied().unwrap_or_default();
     match execute_remote_fs_request(registry, grants, req).await {
         Ok(res) => {
+            if matches!(&res, roxifile_mesh_core::remote_fs::RemoteFsResponse::Chunk { bytes, .. } if !bytes.is_empty())
+                && let Some(qos) = qos
+            {
+                qos.note_interactive_read();
+            }
             serde_json::to_string(&res).unwrap_or_else(|e| serde_json::json!({ "error": e.to_string() }).to_string())
         }
         Err(err) => serde_json::json!({ "error": err.to_string() }).to_string(),
@@ -240,14 +267,39 @@ mod tests {
         assert!(list_reply.contains("\"kind\":\"entries\""), "{list_reply}");
         assert!(list_reply.contains("hello.txt"), "{list_reply}");
 
-        let chunk_reply = dispatch_remote_fs_bytes(
+        use roxifile_mesh_core::{
+            protocol::TransferLimits,
+            qos::{AgentQosPolicy, Direction, LiveQos},
+        };
+        let qos = LiveQos::new(TransferLimits::default());
+        qos.apply(AgentQosPolicy {
+            revision: 1,
+            upload_mib: 8,
+            download_mib: 8,
+            free_reserve_mib: 64,
+            adaptive_enabled: true,
+            fleet_mib: 0,
+        })
+        .unwrap();
+        let denied = dispatch_remote_fs_bytes_with_qos(
+            &responder.registry,
+            &responder.grants,
+            br#"{"op":"read_range","root_id":99,"rel_path":"hello.txt","offset":0,"len":9}"#,
+            Some(&qos),
+        )
+        .await;
+        assert!(denied.contains("denied"));
+        assert_eq!(qos.limits(Direction::Upload).unwrap().bytes_per_second, 8 * 1024 * 1024);
+        let chunk_reply = dispatch_remote_fs_bytes_with_qos(
             &responder.registry,
             &responder.grants,
             br#"{"op":"read_range","root_id":5,"rel_path":"hello.txt","offset":5,"len":9}"#,
+            Some(&qos),
         )
         .await;
         assert!(chunk_reply.contains("\"kind\":\"chunk\""), "{chunk_reply}");
 
+        assert_eq!(qos.limits(Direction::Upload).unwrap().bytes_per_second, 4 * 1024 * 1024);
         // Delete is denied when allow_delete is false.
         let del_reply = dispatch_remote_fs_bytes(
             &responder.registry,

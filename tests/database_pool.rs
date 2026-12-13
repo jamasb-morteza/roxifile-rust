@@ -1,10 +1,13 @@
 use laravel::db;
 
 #[tokio::test]
-async fn configured_postgres_pool_uses_development_limits() -> laravel::Result<()> {
-    // This is a normal configured application, not Laravel's test-pinned pool.
-    // It reads the local .env and must never execute write queries against the development DB.
-    let app = app::configure().create();
+async fn configured_postgres_pool_uses_runtime_limits_on_isolated_test_database() -> laravel::Result<()> {
+    // Exercise the normal (unpinned) pool without accessing the development DB.
+    // Do not register refresh_database: that intentionally pins the test pool to one connection.
+    let app = app::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_envs([("DB_MAX_CONNECTIONS", "10"), ("DB_TIME_PRECISION", "6")])
+        .create();
 
     app.scope(async || {
         let connection = db::connection("postgres")?;
@@ -23,8 +26,8 @@ async fn configured_postgres_pool_uses_development_limits() -> laravel::Result<(
         let role_name: String = identity.try_get("role_name")?;
         let timezone: String = identity.try_get("timezone")?;
 
-        assert_eq!(database_name, "roxi_storage");
-        assert_eq!(role_name, "roxifile_rust");
+        assert_eq!(database_name, "roxi_storage_test");
+        assert_eq!(role_name, "roxifile_rust_test");
         assert_eq!(timezone, "UTC");
 
         Ok::<(), laravel::Error>(())

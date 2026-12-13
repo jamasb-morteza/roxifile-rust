@@ -5,7 +5,33 @@ use std::sync::OnceLock;
 use roxifile_mesh_core::android_ffi::AndroidMeshAgentController;
 use roxifile_mesh_core::client::{HeartbeatRequest, MeshControlClient, PairRequest, TransferProgressUpdate};
 use roxifile_mesh_core::confined_fs::ConfinedRoot;
-use roxifile_mesh_core::protocol::{LanSendRequest, send_file_over_lan};
+use roxifile_mesh_core::lan_identity::LanIdentity;
+use roxifile_mesh_core::protocol::{LanSendRequest, send_file_over_authenticated_lan, send_file_over_lan};
+
+fn load_lan_identity(dir: &str, server: &str, device: &str) -> roxifile_mesh_core::MeshResult<LanIdentity> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        let path = std::path::Path::new(dir);
+        if !path.is_absolute() || !path.is_dir() {
+            return Err(roxifile_mesh_core::MeshError::Protocol(
+                "Private identity directory required".into(),
+            ));
+        }
+        // Serialize local creation when WorkManager and the foreground service overlap.
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = LOCK
+            .lock()
+            .map_err(|_| roxifile_mesh_core::MeshError::Protocol("Identity lock unavailable".into()))?;
+        LanIdentity::load_or_create(&LanIdentity::identity_path(&path.join("mesh"), server, device)?)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        let _ = (dir, server, device);
+        Err(roxifile_mesh_core::MeshError::Protocol(
+            "LAN identity storage unsupported".into(),
+        ))
+    }
+}
 use serde::Serialize;
 
 static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
@@ -171,6 +197,39 @@ pub unsafe extern "C" fn roxifile_mesh_sync_cycle(
     battery_percent: u8,
     charging: bool,
 ) -> *mut c_char {
+    sync_cycle(server_url, auth_token, on_wifi, battery_percent, charging, None)
+}
+
+/// Identity-aware sync. The directory is app-private, persistent and excluded from backup.
+/// # Safety
+/// All non-null pointer arguments must be valid NUL-terminated UTF-8 strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn roxifile_mesh_sync_cycle_v2(
+    server_url: *const c_char,
+    auth_token: *const c_char,
+    on_wifi: bool,
+    battery_percent: u8,
+    charging: bool,
+    identity_dir: *const c_char,
+) -> *mut c_char {
+    sync_cycle(
+        server_url,
+        auth_token,
+        on_wifi,
+        battery_percent,
+        charging,
+        Some(cstr_to_string(identity_dir).unwrap_or_default()),
+    )
+}
+
+fn sync_cycle(
+    server_url: *const c_char,
+    auth_token: *const c_char,
+    on_wifi: bool,
+    battery_percent: u8,
+    charging: bool,
+    identity_dir: Option<String>,
+) -> *mut c_char {
     #[derive(Serialize)]
     struct PendingTransferSummary {
         id: String,
@@ -225,11 +284,35 @@ pub unsafe extern "C" fn roxifile_mesh_sync_cycle(
     };
 
     let cycle_res = rt.block_on(async move {
-        let client = MeshControlClient::new(&server)?;
+        let client = if identity_dir.is_some() {
+            MeshControlClient::new_with_process_session(&server)?
+        } else {
+            MeshControlClient::new(&server)?
+        };
+        let identity = if let Some(dir) = identity_dir.as_deref() {
+            let id = client.identity_id(&token).await?;
+            Some((load_lan_identity(dir, &server, &id)?, id))
+        } else {
+            None
+        };
+        let (key, proof) = if let Some((identity, id)) = identity.as_ref() {
+            (
+                Some(identity.public_key().to_owned()),
+                Some(identity.enrollment_proof(id)?),
+            )
+        } else {
+            (None, None)
+        };
         let _dev = client
-            .heartbeat(
+            .heartbeat_with_identity(
                 &token,
                 &HeartbeatRequest {
+                    lan_protocol_version: Some(if key.is_some() { 2 } else { 0 }),
+                    lan_public_key: key,
+                    lan_key_proof: proof,
+                    qos_session: None,
+                    qos_sample: None,
+                    quic_protocol_version: None,
                     connection_type: if on_wifi { "lan" } else { "relay" }.to_owned(),
                     agent_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
                     iroh_node_id: None,
@@ -237,6 +320,7 @@ pub unsafe extern "C" fn roxifile_mesh_sync_cycle(
                     lan_addrs: vec![],
                     roots: vec![],
                 },
+                identity.as_ref().map(|(identity, id)| (identity, id.as_str())),
             )
             .await?;
         client.pending_transfers(&token).await
@@ -247,6 +331,7 @@ pub unsafe extern "C" fn roxifile_mesh_sync_cycle(
             let count = pending.len();
             let summaries = pending
                 .into_iter()
+                .filter(|t| t.transport_mode == "lan_direct")
                 .map(|t| PendingTransferSummary {
                     id: t.id,
                     role: t.role,
@@ -296,6 +381,68 @@ pub unsafe extern "C" fn roxifile_mesh_send_staged_file(
     dest_rel_path: *const c_char,
     expected_sha256: *const c_char,
 ) -> *mut c_char {
+    send_staged_file(
+        server_url,
+        auth_token,
+        transfer_id,
+        peer_addr,
+        ticket_secret,
+        staged_dir,
+        staged_filename,
+        dest_root_id,
+        dest_rel_path,
+        expected_sha256,
+        None,
+    )
+}
+
+/// Send with a registered LAN identity; a v2 transfer never falls back to legacy transport.
+/// # Safety
+/// All non-null pointer arguments must be valid NUL-terminated UTF-8 strings.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn roxifile_mesh_send_staged_file_v2(
+    server_url: *const c_char,
+    auth_token: *const c_char,
+    transfer_id: i64,
+    peer_addr: *const c_char,
+    ticket_secret: *const c_char,
+    staged_dir: *const c_char,
+    staged_filename: *const c_char,
+    dest_root_id: i64,
+    dest_rel_path: *const c_char,
+    expected_sha256: *const c_char,
+    identity_dir: *const c_char,
+) -> *mut c_char {
+    send_staged_file(
+        server_url,
+        auth_token,
+        transfer_id,
+        peer_addr,
+        ticket_secret,
+        staged_dir,
+        staged_filename,
+        dest_root_id,
+        dest_rel_path,
+        expected_sha256,
+        Some(cstr_to_string(identity_dir).unwrap_or_default()),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn send_staged_file(
+    server_url: *const c_char,
+    auth_token: *const c_char,
+    transfer_id: i64,
+    peer_addr: *const c_char,
+    ticket_secret: *const c_char,
+    staged_dir: *const c_char,
+    staged_filename: *const c_char,
+    dest_root_id: i64,
+    dest_rel_path: *const c_char,
+    expected_sha256: *const c_char,
+    identity_dir: Option<String>,
+) -> *mut c_char {
     #[derive(Serialize)]
     struct SendOut {
         ok: bool,
@@ -335,8 +482,65 @@ pub unsafe extern "C" fn roxifile_mesh_send_staged_file(
 
     let res = rt.block_on(async move {
         let source_root = ConfinedRoot::open(1, &dir)?;
-        let client = MeshControlClient::new(&server)?;
-        let _ = client
+        let client = if identity_dir.is_some() {
+            MeshControlClient::new_with_process_session(&server)?
+        } else {
+            MeshControlClient::new(&server)?
+        };
+        let job = client
+            .pending_transfers(&token)
+            .await?
+            .into_iter()
+            .find(|job| {
+                job.id.parse::<i64>() == Ok(transfer_id)
+                    && job.role == "source"
+                    && job.transport_mode == "lan_direct"
+                    && job.transfer_ticket == ticket
+                    && job.dest_root_id.parse::<i64>() == Ok(dest_root_id)
+                    && job.dest_path == dest_path
+                    && job
+                        .peer_lan_addrs
+                        .iter()
+                        .any(|addr| addr.parse::<SocketAddr>() == Ok(peer_sock))
+            })
+            .ok_or(roxifile_mesh_core::MeshError::UnauthorizedTicket)?;
+        let lan_identity = if job.lan_authenticated {
+            let dir = identity_dir
+                .as_deref()
+                .ok_or(roxifile_mesh_core::MeshError::UnauthorizedTicket)?;
+            let identity = load_lan_identity(dir, &server, &job.source_device_id)?;
+            if !job.lan_scoped
+                || job.local_lan_public_key.as_deref() != Some(identity.public_key())
+                || !job
+                    .peer_lan_public_key
+                    .as_deref()
+                    .is_some_and(roxifile_mesh_core::lan_identity::valid_public_key)
+            {
+                return Err(roxifile_mesh_core::MeshError::UnauthorizedTicket);
+            }
+            Some(identity)
+        } else {
+            // New app versions refuse old scoped-LAN destinations. Legacy ABI remains
+            // available only for legacy jobs negotiated by the control plane.
+            if identity_dir.is_some() && job.lan_scoped {
+                return Err(roxifile_mesh_core::MeshError::UnauthorizedTicket);
+            }
+            None
+        };
+        if expected
+            .as_deref()
+            .is_some_and(|hash| job.expected_sha256.as_deref() != Some(hash))
+        {
+            return Err(roxifile_mesh_core::MeshError::UnauthorizedTicket);
+        }
+        let path = source_root.resolve_existing(&filename).await?;
+        let meta = tokio::fs::metadata(path).await?;
+        if !meta.is_file() {
+            return Err(roxifile_mesh_core::MeshError::UnauthorizedTicket);
+        }
+        let size = i64::try_from(meta.len())
+            .map_err(|_| roxifile_mesh_core::MeshError::Protocol("invalid staged size".into()))?;
+        client
             .report_transfer_progress(
                 &token,
                 transfer_id,
@@ -344,14 +548,14 @@ pub unsafe extern "C" fn roxifile_mesh_send_staged_file(
                     status: "in_progress".to_owned(),
                     transport_mode: Some("lan_direct".to_owned()),
                     transferred_bytes: 0,
-                    size_bytes: None,
+                    size_bytes: Some(size),
                     verified_sha256: None,
                     error_message: None,
                 },
             )
-            .await;
+            .await?;
 
-        let outcome = send_file_over_lan(LanSendRequest {
+        let request = LanSendRequest {
             peer_addr: peer_sock,
             transfer_id,
             ticket_secret: &ticket,
@@ -359,9 +563,46 @@ pub unsafe extern "C" fn roxifile_mesh_send_staged_file(
             source_rel_path: &filename,
             dest_root_id,
             dest_rel_path: &dest_path,
-            expected_sha256: expected.as_deref(),
-        })
-        .await;
+            expected_sha256: job.expected_sha256.as_deref(),
+        };
+        let outcome = if job.lan_scoped {
+            let watch = async {
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                    let valid = client.pending_transfers(&token).await?.iter().any(|current| {
+                        current.id == job.id
+                            && current.role == "source"
+                            && current.lan_scoped
+                            && current.lan_authenticated == job.lan_authenticated
+                            && current.local_lan_public_key == job.local_lan_public_key
+                            && current.peer_lan_public_key == job.peer_lan_public_key
+                            && current.transport_mode == job.transport_mode
+                            && current.transfer_ticket == job.transfer_ticket
+                            && current.dest_path == job.dest_path
+                            && current.dest_root_id == job.dest_root_id
+                            && current.source_root_id == job.source_root_id
+                            && current.source_path == job.source_path
+                            && current
+                                .peer_lan_addrs
+                                .iter()
+                                .any(|addr| addr.parse::<SocketAddr>() == Ok(peer_sock))
+                    });
+                    if !valid {
+                        return Err(roxifile_mesh_core::MeshError::PeerNotReady);
+                    }
+                }
+            };
+            let send = async {
+                match (lan_identity.as_ref(), job.peer_lan_public_key.as_deref()) {
+                    (Some(identity), Some(peer)) => send_file_over_authenticated_lan(request, identity, peer).await,
+                    _ if !job.lan_authenticated => send_file_over_lan(request).await,
+                    _ => Err(roxifile_mesh_core::MeshError::UnauthorizedTicket),
+                }
+            };
+            tokio::select! { biased; result = watch => result, result = send => result }
+        } else {
+            send_file_over_lan(request).await
+        };
 
         match outcome {
             Ok(done) => {
@@ -388,7 +629,20 @@ pub unsafe extern "C" fn roxifile_mesh_send_staged_file(
                         &token,
                         transfer_id,
                         &TransferProgressUpdate {
-                            status: "failed".to_owned(),
+                            status: if job.lan_scoped
+                                && matches!(
+                                    &err,
+                                    roxifile_mesh_core::MeshError::PeerNotReady
+                                        | roxifile_mesh_core::MeshError::Io(_)
+                                        | roxifile_mesh_core::MeshError::Http(_)
+                                        | roxifile_mesh_core::MeshError::InsufficientCapacity
+                                        | roxifile_mesh_core::MeshError::RootUnavailable(_)
+                                ) {
+                                "pending"
+                            } else {
+                                "failed"
+                            }
+                            .to_owned(),
                             transport_mode: Some("lan_direct".to_owned()),
                             transferred_bytes: 0,
                             size_bytes: None,
@@ -469,53 +723,198 @@ mod tests {
         assert!(null_json.contains("\"ok\":false"));
         unsafe { roxifile_mesh_free_string(null_ptr) };
 
+        run_staged_ffi_fixture(false, false);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn staged_android_ffi_interoperates_with_scoped_linux_receiver() {
+        run_staged_ffi_fixture(true, false);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn staged_android_ffi_interoperates_with_authenticated_linux_receiver() {
+        run_staged_ffi_fixture(true, true);
+    }
+
+    fn run_staged_ffi_fixture(scoped: bool, authenticated: bool) {
+        use roxifile_mesh_core::protocol::{ActiveTickets, PublicationControl, ScopedTransferTicket};
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
         let src_dir = tempfile::tempdir().unwrap();
         let dst_dir = tempfile::tempdir().unwrap();
         let payload = b"android-saf-staged-payload-ok";
         std::fs::write(src_dir.path().join("staged.bin"), payload).unwrap();
-
-        let tickets = roxifile_mesh_core::protocol::ActiveTickets::new();
+        let tickets = ActiveTickets::new();
         let dst_reg = roxifile_mesh_core::confined_fs::RootRegistry::new();
         let rt = runtime().unwrap();
+        let (listener, server) = rt.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            (listener, url)
+        });
+        let identity_dir = tempfile::tempdir().unwrap();
+        let source_key = if authenticated {
+            Some(load_lan_identity(identity_dir.path().to_str().unwrap(), &server, "1").unwrap())
+        } else {
+            None
+        };
+        let dest_key = if authenticated {
+            Some(load_lan_identity(identity_dir.path().to_str().unwrap(), &server, "2").unwrap())
+        } else {
+            None
+        };
         let mut handle = rt.block_on(async {
             dst_reg.register(ConfinedRoot::open(2, dst_dir.path()).unwrap()).await;
-            tickets.insert(77, "android-secret-ticket".to_owned()).await;
-            roxifile_mesh_core::protocol::start_lan_receiver(
-                "127.0.0.1:0".parse().unwrap(),
-                dst_reg.clone(),
-                tickets.clone(),
-            )
-            .await
-            .unwrap()
+            if scoped {
+                let expiry = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs()
+                    + 120;
+                tickets
+                    .replace_scoped([ScopedTransferTicket {
+                        transfer_id: 77,
+                        secret: "android-secret-ticket".into(),
+                        peer_id: source_key
+                            .as_ref()
+                            .map(|k| format!("lan-key:{}", k.public_key()))
+                            .unwrap_or("lan-device:1".into()),
+                        dest_root_id: 2,
+                        dest_path: "from-phone/photo.bin".into(),
+                        size_bytes: Some(payload.len() as u64),
+                        expected_sha256: None,
+                        expires_at_unix: expiry,
+                    }])
+                    .await;
+                let control = PublicationControl {
+                    client: MeshControlClient::new(&server).unwrap(),
+                    bearer: "rxm_dest_fixture".into(),
+                };
+                if let Some(key) = dest_key.clone() {
+                    roxifile_mesh_core::protocol::start_authenticated_lan_receiver(
+                        "127.0.0.1:0".parse().unwrap(),
+                        dst_reg.clone(),
+                        tickets.clone(),
+                        control,
+                        key,
+                    )
+                    .await
+                    .unwrap()
+                } else {
+                    roxifile_mesh_core::protocol::start_scoped_lan_receiver(
+                        "127.0.0.1:0".parse().unwrap(),
+                        dst_reg.clone(),
+                        tickets.clone(),
+                        control,
+                    )
+                    .await
+                    .unwrap()
+                }
+            } else {
+                tickets.insert(77, "android-secret-ticket".into()).await;
+                roxifile_mesh_core::protocol::start_lan_receiver(
+                    "127.0.0.1:0".parse().unwrap(),
+                    dst_reg.clone(),
+                    tickets.clone(),
+                )
+                .await
+                .unwrap()
+            }
         });
-
-        let c_server = CString::new("http://127.0.0.1:9").unwrap();
+        let peer = handle.local_addr.to_string();
+        let mock=rt.spawn(async move {
+            let mut steps=vec![("pending","rxm_test_token"),("pending","rxm_test_token"),("in_progress","rxm_test_token")];
+            if scoped { steps.extend([("publishing","rxm_dest_fixture"),("completed","rxm_dest_fixture")]); }
+            steps.push(("completed","rxm_test_token"));
+            for (step,token) in steps {
+                let (stream,_) = listener.accept().await.unwrap();
+                let mut reader=BufReader::new(stream);
+                let mut first=String::new();reader.read_line(&mut first).await.unwrap();
+                let mut length=0usize;let mut authorized=false;
+                loop {
+                    let mut line=String::new();reader.read_line(&mut line).await.unwrap();
+                    if line=="\r\n" {break;}
+                    if let Some(value)=line.to_ascii_lowercase().strip_prefix("content-length:") {length=value.trim().parse().unwrap();}
+                    if line.to_ascii_lowercase().starts_with("authorization:") {
+                        authorized=line.trim().ends_with(&format!("Bearer {token}"));
+                    }
+                }
+                assert!(authorized);
+                let mut data=vec![0;length];reader.read_exact(&mut data).await.unwrap();
+                let body=if step=="pending" {
+                    assert!(first.contains("/api/v1/mesh/transfers/pending"));
+                    serde_json::json!({"data":[{
+                        "id":"77","role":"source","source_device_id":"1","source_root_id":"1","source_path":"photo.bin",
+                        "dest_device_id":"2","dest_root_id":"2","dest_path":"from-phone/photo.bin","peer_device_id":"2",
+                        "peer_lan_addrs":[peer],"transport_mode":"lan_direct","lan_scoped":scoped,"lan_authenticated":authenticated,
+                        "local_lan_public_key":source_key.as_ref().map(|k|k.public_key()),"peer_lan_public_key":dest_key.as_ref().map(|k|k.public_key()),"status":"pending","transfer_ticket":"android-secret-ticket"
+                    }]})
+                } else {
+                    assert!(first.contains("/api/v1/mesh/transfers/77/progress"));
+                    let data:serde_json::Value=serde_json::from_slice(&data).unwrap();
+                    assert_eq!(data["status"],step);
+                    assert_eq!(data["size_bytes"],payload.len());
+                    serde_json::json!({})
+                };
+                let body=body.to_string();
+                reader.get_mut().write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).as_bytes()).await.unwrap();
+            }
+        });
+        let c_server = CString::new(server).unwrap();
         let c_token = CString::new("rxm_test_token").unwrap();
         let c_peer = CString::new(handle.local_addr.to_string()).unwrap();
-        let c_ticket = CString::new("android-secret-ticket").unwrap();
         let c_dir = CString::new(src_dir.path().to_string_lossy().as_ref()).unwrap();
         let c_file = CString::new("staged.bin").unwrap();
         let c_dest = CString::new("from-phone/photo.bin").unwrap();
-
-        let out_ptr = unsafe {
-            roxifile_mesh_send_staged_file(
-                c_server.as_ptr(),
-                c_token.as_ptr(),
-                77,
-                c_peer.as_ptr(),
-                c_ticket.as_ptr(),
-                c_dir.as_ptr(),
-                c_file.as_ptr(),
-                2,
-                c_dest.as_ptr(),
-                std::ptr::null(),
-            )
+        let c_identity = CString::new(identity_dir.path().to_str().unwrap()).unwrap();
+        let run = |ticket: &str| {
+            let c_ticket = CString::new(ticket).unwrap();
+            let out = unsafe {
+                if authenticated {
+                    roxifile_mesh_send_staged_file_v2(
+                        c_server.as_ptr(),
+                        c_token.as_ptr(),
+                        77,
+                        c_peer.as_ptr(),
+                        c_ticket.as_ptr(),
+                        c_dir.as_ptr(),
+                        c_file.as_ptr(),
+                        2,
+                        c_dest.as_ptr(),
+                        std::ptr::null(),
+                        c_identity.as_ptr(),
+                    )
+                } else {
+                    roxifile_mesh_send_staged_file(
+                        c_server.as_ptr(),
+                        c_token.as_ptr(),
+                        77,
+                        c_peer.as_ptr(),
+                        c_ticket.as_ptr(),
+                        c_dir.as_ptr(),
+                        c_file.as_ptr(),
+                        2,
+                        c_dest.as_ptr(),
+                        std::ptr::null(),
+                    )
+                }
+            };
+            let json = unsafe { CStr::from_ptr(out) }.to_str().unwrap().to_owned();
+            unsafe { roxifile_mesh_free_string(out) };
+            json
         };
-        let out_json = unsafe { CStr::from_ptr(out_ptr) }.to_str().unwrap().to_owned();
-        unsafe { roxifile_mesh_free_string(out_ptr) };
+        assert!(run("wrong-ticket").contains("\"ok\":false"));
+        assert!(!dst_dir.path().join("from-phone/photo.bin").exists());
+        let out = run("android-secret-ticket");
+        assert!(out.contains("\"ok\":true"), "got: {out}");
+        rt.block_on(async {
+            tokio::time::timeout(std::time::Duration::from_secs(5), mock)
+                .await
+                .unwrap()
+                .unwrap()
+        });
         handle.shutdown();
-
-        assert!(out_json.contains("\"ok\":true"), "got: {out_json}");
         assert_eq!(
             std::fs::read(dst_dir.path().join("from-phone/photo.bin")).unwrap(),
             payload

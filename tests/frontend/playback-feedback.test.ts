@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { bufferedMs, watchPlayback, type PlaybackSample } from '../../resources/js/lib/playback-feedback.ts';
+import {
+    bufferedMs,
+    watchPlayback,
+    feedbackPath,
+    type PlaybackSample,
+} from '../../resources/js/lib/playback-feedback.ts';
 
 function media(ranges: [number, number][], currentTime: number, duration: number, playbackRate = 1) {
     return {
@@ -139,5 +144,22 @@ void test('measures waiting time, ignores buffered network stalls, ends seek wai
     } finally {
         if (savedWindow) Object.defineProperty(globalThis, 'window', savedWindow);
         else Reflect.deleteProperty(globalThis, 'window');
+    }
+});
+
+void test('feedback targets only a storage preview and preserves its version pin', () => {
+    assert.equal(
+        feedbackPath('/files/123/preview?version=2&object=99'),
+        '/files/123/playback-feedback?version=2&object=99',
+    );
+    for (const source of [
+        'https://outside.test/files/123/preview',
+        '//outside.test/files/123/preview',
+        'blob:abc',
+        '/files/0/preview',
+        '/files/2/download',
+        '/files/2/preview#other',
+    ]) {
+        assert.equal(feedbackPath(source), null);
     }
 });

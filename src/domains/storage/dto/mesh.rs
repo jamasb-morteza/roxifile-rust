@@ -97,6 +97,7 @@ pub struct RotatedMeshDeviceToken {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct MeshTransferSummary {
+    pub priority: String,
     pub id: String,
     pub source_device_id: String,
     pub source_device_name: String,
@@ -112,6 +113,8 @@ pub struct MeshTransferSummary {
     pub verified_sha256: Option<String>,
     pub transport_mode: String,
     pub status: String,
+    pub publication_authorized: bool,
+    pub lan_scoped: bool,
     pub error_message: Option<String>,
     pub expires_at_unix: String,
     pub created_at_unix: String,
@@ -120,6 +123,11 @@ pub struct MeshTransferSummary {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct AgentPendingTransfer {
+    pub lan_authenticated: bool,
+    pub local_lan_public_key: Option<String>,
+    pub peer_lan_public_key: Option<String>,
+    pub lan_scoped: bool,
+    pub priority: String,
     pub id: String,
     pub role: String,
     pub source_device_id: String,
@@ -131,6 +139,7 @@ pub struct AgentPendingTransfer {
     pub peer_device_id: String,
     pub peer_lan_addrs: Vec<String>,
     pub peer_iroh_node_id: Option<String>,
+    pub peer_relay_url: Option<String>,
     pub size_bytes: Option<String>,
     pub transferred_bytes: String,
     pub expected_sha256: Option<String>,
@@ -178,6 +187,17 @@ pub struct StorageNetworkOverview {
 pub struct AuthenticatedMeshDevice {
     pub device_id: i64,
     pub user_id: i64,
+    pub credential_digest: [u8; 32],
+    pub control_session_digest: Option<[u8; 32]>,
+}
+impl AuthenticatedMeshDevice {
+    pub fn credential_hash(&self) -> String {
+        self.credential_digest.iter().map(|b| format!("{b:02x}")).collect()
+    }
+    pub fn control_session_hash(&self) -> Option<String> {
+        self.control_session_digest
+            .map(|digest| digest.iter().map(|b| format!("{b:02x}")).collect())
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Validate)]
@@ -198,6 +218,14 @@ fn default_available() -> bool {
 }
 
 pub struct DeviceHeartbeatDto {
+    pub control_session_proof: Option<String>,
+    pub control_session_timestamp: Option<i64>,
+    pub lan_public_key: Option<String>,
+    pub lan_key_proof: Option<String>,
+    pub lan_protocol_version: Option<i32>,
+    pub qos_session: Option<String>,
+    pub qos_sample: Option<super::mesh_qos::AgentQosSample>,
+    pub quic_protocol_version: Option<i32>,
     pub connection_type: String,
     pub agent_version: Option<String>,
     pub iroh_node_id: Option<String>,
@@ -217,6 +245,7 @@ pub struct CreateSharedRootDto {
 }
 
 pub struct CreateMeshTransferDto {
+    pub priority: Option<String>,
     pub source_device_id: i64,
     pub source_root_id: i64,
     pub source_path: String,
@@ -370,6 +399,34 @@ pub fn validate_confined_relative_path(raw: &str) -> laravel::Result<String> {
 
 pub fn validate_confined_transfer_path(raw: &str) -> laravel::Result<String> {
     validate_confined_path_with_limit(raw, 512, "transfer path")
+}
+
+pub fn validate_relay_url(raw: Option<&str>) -> laravel::Result<Option<String>> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let url = url::Url::parse(raw.trim()).map_err(|_| laravel::abort_with(422, "Invalid mesh relay URL."))?;
+    let loopback = match url.host() {
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        _ => false,
+    };
+    if url.host().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || url.path() != "/"
+        || !(url.scheme() == "https" || (url.scheme() == "http" && loopback))
+        || url.port_or_known_default() == Some(0)
+        || url.as_str().len() > 255
+    {
+        return Err(laravel::abort_with(
+            422,
+            "Relay must be an HTTPS origin (HTTP only for loopback QA).",
+        ));
+    }
+    Ok(Some(url.to_string()))
 }
 
 pub fn validate_lan_addrs(addrs: &[String]) -> laravel::Result<Vec<String>> {

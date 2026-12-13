@@ -22,6 +22,7 @@ import { Input } from '@/components/ui/input';
 import { useNavigationGuard } from '@/layouts/navigation-guard';
 import { errorLabel, json, mutate, type FileEntry, type Page as CatalogPage } from '@/lib/catalog-ui';
 import { useLocale } from '@/lib/ui-preferences';
+import { watchStoragePlayback } from '@/lib/playback-feedback';
 
 export type TrackSummary = {
     id: string;
@@ -187,6 +188,12 @@ export default function MusicIndex() {
     useEffect(() => {
         if (audioRef.current) audioRef.current.volume = volume;
     }, [volume]);
+
+    const playbackFile = currentTrack?.file_id;
+    useEffect(() => {
+        if (!playbackFile || !audioRef.current) return;
+        return watchStoragePlayback(audioRef.current, `/files/${playbackFile}/preview`);
+    }, [playbackFile]);
 
     function startTrack(track: TrackSummary) {
         if (!track.file_id) {

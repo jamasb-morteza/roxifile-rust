@@ -1,5 +1,6 @@
 package com.roxifile.mesh
 
+import android.content.Context
 import com.sun.jna.Library
 import com.sun.jna.Native
 import com.sun.jna.Pointer
@@ -11,14 +12,15 @@ private interface RustMeshLib : Library {
     fun roxifile_mesh_doze_sleep_secs(onWifi: Boolean, batteryPercent: Byte, charging: Boolean, activeTransfers: Int): Long
     fun roxifile_mesh_should_hold_foreground(activeTransfers: Int): Boolean
     fun roxifile_mesh_pair(serverUrl: String, pairingCode: String, deviceName: String): Pointer?
-    fun roxifile_mesh_sync_cycle(
+    fun roxifile_mesh_sync_cycle_v2(
         serverUrl: String,
         authToken: String,
         onWifi: Boolean,
         batteryPercent: Byte,
         charging: Boolean,
+        identityDir: String,
     ): Pointer?
-    fun roxifile_mesh_send_staged_file(
+    fun roxifile_mesh_send_staged_file_v2(
         serverUrl: String,
         authToken: String,
         transferId: Long,
@@ -29,6 +31,7 @@ private interface RustMeshLib : Library {
         destRootId: Long,
         destRelPath: String,
         expectedSha256: String?,
+        identityDir: String,
     ): Pointer?
     fun roxifile_mesh_free_string(ptr: Pointer?)
 }
@@ -110,14 +113,15 @@ object NativeMeshBridge {
         )
     }
 
-    fun syncCycle(serverUrl: String, authToken: String, power: DevicePowerSnapshot): NativeSyncResult {
+    fun syncCycle(context: Context, serverUrl: String, authToken: String, power: DevicePowerSnapshot): NativeSyncResult {
         val raw = takeJson(
-            lib.roxifile_mesh_sync_cycle(
+            lib.roxifile_mesh_sync_cycle_v2(
                 serverUrl,
                 authToken,
                 power.onWifi,
                 power.batteryPercent.toByte(),
                 power.charging,
+                context.noBackupFilesDir.absolutePath,
             ),
         )
         val obj = JSONObject(raw)
@@ -160,6 +164,7 @@ object NativeMeshBridge {
     }
 
     fun sendStagedFile(
+        context: Context,
         serverUrl: String,
         authToken: String,
         transferId: Long,
@@ -172,7 +177,7 @@ object NativeMeshBridge {
         expectedSha256: String?,
     ): NativeSendResult {
         val raw = takeJson(
-            lib.roxifile_mesh_send_staged_file(
+            lib.roxifile_mesh_send_staged_file_v2(
                 serverUrl,
                 authToken,
                 transferId,
@@ -183,6 +188,7 @@ object NativeMeshBridge {
                 destRootId,
                 destRelPath,
                 expectedSha256,
+                context.noBackupFilesDir.absolutePath,
             ),
         )
         val obj = JSONObject(raw)

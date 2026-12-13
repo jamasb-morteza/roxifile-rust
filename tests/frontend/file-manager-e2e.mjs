@@ -153,6 +153,18 @@ try {
         JSON.stringify(label) +
         ')';
     async function button(label, scope = 'document') {
+        if (scope === 'document' && ['Properties', 'Preview', 'Bulk metadata'].includes(label)) {
+            const trigger = 'document.querySelector(\'button[aria-label="File tools"]\')';
+            await wait(trigger + ' !== null && !' + trigger + '.disabled');
+            await ev(trigger + '.click()');
+            const item =
+                'Array.from(document.querySelectorAll(\'[role="menuitem"]\')).find(item=>item.textContent.trim()===' +
+                JSON.stringify(label) +
+                ')';
+            await wait('!!(' + item + ') && ' + item + '.getAttribute("aria-disabled") !== "true"');
+            await ev(item + '.click()');
+            return;
+        }
         const exp = buttonExpr(label, scope);
         await wait('!!(' + scope + ') && !!' + exp + ' && !' + exp + '.disabled');
         await ev(exp + '.click()');
@@ -173,7 +185,14 @@ try {
         );
     }
     const clickRow = (key, ctrl = false) =>
-        ev(row(key) + '.cells[1].dispatchEvent(new MouseEvent("click",{bubbles:true,ctrlKey:' + ctrl + '}))');
+        wait(
+            '(()=>{const target=' +
+                row(key) +
+                ';if(!target?.cells[1] || target.closest("table")?.getAttribute("aria-busy")==="true")return false;' +
+                'target.cells[1].dispatchEvent(new MouseEvent("click",{bubbles:true,ctrlKey:' +
+                ctrl +
+                '}));return true;})()',
+        );
     const confirm = () => button('Confirm', 'document.querySelector("dialog")');
     const ready = async () =>
         wait('!document.querySelector("dialog[open]") && !document.querySelector("main [aria-busy=true]")');
@@ -196,7 +215,10 @@ try {
     }
     async function selectOnly(key) {
         await clickRow(key);
-        await wait(row(key) + '?.getAttribute("aria-selected")==="true"');
+        await wait(
+            row(key) +
+                '?.getAttribute("aria-selected")==="true" && document.querySelectorAll("tr[aria-selected=true]").length===1',
+        );
     }
     const dialog = 'document.querySelector("dialog")';
     const propPath = (key) => '/files/' + key.split(':')[1] + '/properties';

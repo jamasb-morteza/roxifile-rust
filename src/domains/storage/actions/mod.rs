@@ -1,6 +1,13 @@
 pub mod audit_history;
 pub mod deletion;
 pub(crate) mod mesh;
+mod mesh_admission;
+mod mesh_bandwidth;
+mod mesh_control_session;
+pub(crate) mod mesh_device_lifecycle;
+mod mesh_lan_identity;
+pub(crate) mod mesh_qos;
+pub(crate) mod mesh_receipts;
 pub mod migration;
 pub mod quota;
 pub mod reconciliation;

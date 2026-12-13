@@ -54,3 +54,11 @@ The local development example uses queue/lock database 14 and cache database 15 
 - The original `roxifile` database was not migrated or modified.
 
 The pg_trgm migration (2026_12_03_180000_enable_pg_trgm) runs under the existing database owner. The host extension must be available; see [DATABASE-CONTRACT.md](DATABASE-CONTRACT.md). The latest suite passed 33 Rust tests and 3 Node byte-unit tests.
+
+## Verified local state (2026-12-12)
+
+- Development database `roxi_storage`, owner/login `roxifile_rust`, PostgreSQL 18.7: 88 migration records applied through batch 26; no pending migration files.
+- The eight Mesh migrations `2026_12_11_000001`–`000008` were applied on 2026-12-12 after a verified custom-format backup. The QoS singleton has defaults revision 1, global/account/direction/peer limits 16/4/1/1, free-space floor 64 MiB, upload/download ceilings 8 MiB/s, adaptive disabled and fleet budget disabled. `mesh_bandwidth_leases` exists and is empty. Pre-migration Mesh device/transfer/root tables had zero rows.
+- Backup: `/home/jamasb/Backups/roxifile-rust/roxi_storage-before-mesh-migrations-20261212T053213Z.dump` (336 KiB). `pg_restore --list` parsed 691 entries; SHA-256 `930b14b8812518ef54c3ba0305451fbfa8e495a7942dc288839c4dd594c666c9`.
+- Post-migration local regression: 459 Rust tests passed, zero failed, 35 ignored; strict all-target Clippy and formatting passed. See [TESTING.md](TESTING.md) for the full evidence and logs.
+- This update applies only to the local development database. No production/staging or legacy `roxifile` database migration, no service restart and no Mesh agent rollout occurred. Migrations are forward-only; retain the backup for recovery planning.

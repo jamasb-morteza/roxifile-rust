@@ -36,7 +36,7 @@ class MeshPowerWorker(
             return@withContext Result.success()
         }
 
-        val sync = NativeMeshBridge.syncCycle(serverUrl, authToken, powerState)
+        val sync = NativeMeshBridge.syncCycle(applicationContext, serverUrl, authToken, powerState)
         if (NativeMeshBridge.shouldHoldForeground(sync.activeTransfers)) {
             MeshTransferForegroundService.startForActiveTransfers(applicationContext)
         }
@@ -54,6 +54,7 @@ class MeshPowerWorker(
                 try {
                     val parent = staged.parentFile ?: continue
                     NativeMeshBridge.sendStagedFile(
+                        context = applicationContext,
                         serverUrl = serverUrl,
                         authToken = authToken,
                         transferId = job.id,

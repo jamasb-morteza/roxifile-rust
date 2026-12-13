@@ -238,6 +238,12 @@ async fn two_devices_transfer_192kib_over_direct_encrypted_lan_with_zero_server_
         .heartbeat(
             &phone_pair.auth_token,
             &HeartbeatRequest {
+                lan_public_key: None,
+                lan_key_proof: None,
+                lan_protocol_version: None,
+                qos_session: None,
+                qos_sample: None,
+                quic_protocol_version: None,
                 connection_type: "lan".to_owned(),
                 agent_version: Some("0.1.0".to_owned()),
                 iroh_node_id: None,

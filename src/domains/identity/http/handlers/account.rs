@@ -93,6 +93,19 @@ pub fn routes(route: &mut Router) {
         route.get("/admin", super::administrators::dashboard);
         route.get("/admin/users", super::administrators::index);
         route.get("/admin/overview", super::administrators::overview);
+        route
+            .get(
+                "/admin/mesh-qos",
+                crate::domains::storage::http::handlers::mesh_qos::show,
+            )
+            .middleware(Throttle::per_minute(30).bucket("mesh-qos-monitor"));
+        route
+            .patch(
+                "/admin/mesh-qos",
+                crate::domains::storage::http::handlers::mesh_qos::update,
+            )
+            .middleware(Throttle::per_minute(10).bucket("mesh-qos-update"))
+            .middleware(LimitBody::bytes(2048));
         route.get("/admin/audit-logs", super::administrators::audit_logs);
         route
             .patch("/admin/users/{id}", super::administrators::update)

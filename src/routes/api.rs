@@ -39,25 +39,33 @@ pub fn routes(route: &mut Router) {
                 .delete("/v1/webhooks/{id}", api_v1::delete_webhook)
                 .middleware(LimitBody::bytes(0));
             route
-                .post("/v1/mesh/pair", mesh_api::agent_pair)
-                .middleware(Throttle::per_minute(5).bucket("mesh-pair"))
-                .middleware(LimitBody::bytes(4096));
-            route
-                .post("/v1/mesh/heartbeat", mesh_api::agent_heartbeat)
-                .middleware(LimitBody::bytes(16384));
-            route.get("/v1/mesh/manifest", mesh_api::agent_manifest);
-            route.get("/v1/mesh/transfers/pending", mesh_api::agent_pending_transfers);
-            route
-                .post("/v1/mesh/transfers/{id}/progress", mesh_api::agent_transfer_progress)
-                .middleware(LimitBody::bytes(4096));
-            route.get("/v1/mesh/signals", mesh_api::agent_poll_signals);
-            route
-                .post("/v1/mesh/signals", mesh_api::agent_send_signal)
-                .middleware(LimitBody::bytes(18432));
-            route.get("/v1/mesh/clipboard", mesh_api::agent_list_clipboard);
-            route
-                .post("/v1/mesh/clipboard", mesh_api::agent_create_clipboard)
-                .middleware(LimitBody::bytes(70000));
+                .middleware(crate::domains::storage::http::middleware::mesh_https::require_mesh_https)
+                .group(|route| {
+                    route
+                        .post("/v1/mesh/pair", mesh_api::agent_pair)
+                        .middleware(Throttle::per_minute(5).bucket("mesh-pair"))
+                        .middleware(LimitBody::bytes(4096));
+                    route
+                        .post("/v1/mesh/heartbeat", mesh_api::agent_heartbeat)
+                        .middleware(LimitBody::bytes(16384));
+                    route.get("/v1/mesh/identity", mesh_api::agent_identity);
+                    route.get("/v1/mesh/manifest", mesh_api::agent_manifest);
+                    route.get("/v1/mesh/transfers/pending", mesh_api::agent_pending_transfers);
+                    route
+                        .post("/v1/mesh/transfers/{id}/progress", mesh_api::agent_transfer_progress)
+                        .middleware(LimitBody::bytes(4096));
+                    route
+                        .post("/v1/mesh/transfers/{id}/receipt", mesh_api::agent_publication_receipt)
+                        .middleware(LimitBody::bytes(2048));
+                    route.get("/v1/mesh/signals", mesh_api::agent_poll_signals);
+                    route
+                        .post("/v1/mesh/signals", mesh_api::agent_send_signal)
+                        .middleware(LimitBody::bytes(18432));
+                    route.get("/v1/mesh/clipboard", mesh_api::agent_list_clipboard);
+                    route
+                        .post("/v1/mesh/clipboard", mesh_api::agent_create_clipboard)
+                        .middleware(LimitBody::bytes(70000));
+                });
         });
 
     route.fallback(async || laravel::abort(404));

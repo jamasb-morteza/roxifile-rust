@@ -106,6 +106,57 @@ for (const [id, p] of previews)
         current_version: 1,
     });
 const requests = [];
+const meshQosUpdates = [];
+let meshQosSnapshot = {
+    policy: {
+        revision: 1,
+        global_limit: 16,
+        account_limit: 4,
+        direction_limit: 1,
+        peer_limit: 1,
+        free_reserve_mib: 64,
+        upload_mib: 8,
+        download_mib: 8,
+        adaptive_enabled: false,
+        fleet_mib: 0,
+    },
+    sampled_at: Math.floor(Date.now() / 1000),
+    occupied: 3,
+    available: 13,
+    draining: 1,
+    queued: 2,
+    queued_high: 1,
+    queued_normal: 1,
+    queued_low: 0,
+    backpressure_agents: 1,
+    interactive_agents: 1,
+    fleet_agents: 0,
+    bandwidth_leases: 3,
+    lease_wait_agents: 1,
+    leased_upload_bps: '1048576',
+    leased_download_bps: '2097152',
+    music_agents: 1,
+    music_risk_agents: 0,
+    admitted: 3,
+    reserved_bytes: '10485760',
+    transferred_bytes: '5242880',
+    saturated_accounts: 0,
+    saturated_outgoing: 0,
+    saturated_incoming: 0,
+    saturated_peers: 0,
+    online_quic_agents: 2,
+    reporting_agents: 2,
+    outdated_agents: 0,
+    upload_bps: '4194304',
+    download_bps: '8388608',
+    min_upload_limit: 8388608,
+    max_upload_limit: 8388608,
+    min_download_limit: 8388608,
+    max_download_limit: 8388608,
+    paced_agents: 1,
+    locally_paced_agents: 1,
+    centrally_paced_agents: 0,
+};
 const playbackReports = [];
 let musicAware = false;
 const metadataById = new Map();
@@ -511,8 +562,33 @@ const server = createServer(async (req, res) => {
                                   proxies_recent_probe_failures: 0,
                                   jobs_pending: 0,
                                   jobs_failed: 0,
+                                  worker_reserved_jobs: 1,
+                                  worker_oldest_pending_age_secs: null,
                                   workflows_active: 0,
                                   workflows_failed: 0,
+                                  redis_configured: true,
+                                  redis_ok: true,
+                                  redis_latency_ms: 3,
+                                  spool_path: '/fixture/spool',
+                                  spool_reserved_bytes: '1048576',
+                                  spool_active_reservations: 2,
+                                  spool_disk_total_bytes: '1073741824',
+                                  spool_disk_free_bytes: '536870912',
+                                  mesh_devices_online: 2,
+                                  mesh_transfers_active: 1,
+                                  host_load_1m: 0.75,
+                                  host_mem_total_bytes: '8589934592',
+                                  host_mem_available_bytes: '4294967296',
+                                  ...(u.searchParams.get('telemetry') === 'missing'
+                                      ? {
+                                            host_load_1m: undefined,
+                                            host_mem_total_bytes: null,
+                                            host_mem_available_bytes: null,
+                                            redis_latency_ms: undefined,
+                                            worker_oldest_pending_age_secs: undefined,
+                                            spool_disk_free_bytes: undefined,
+                                        }
+                                      : {}),
                                   recent_security_events: [],
                               },
                               audit_logs: [
@@ -995,7 +1071,7 @@ const server = createServer(async (req, res) => {
         }
         if (u.pathname === '/files/14/playback-feedback' && req.method === 'POST') {
             assert.equal(req.headers['x-csrf-token'], 'fixture-token');
-            assert.equal(u.searchParams.get('version'), '1');
+            assert.ok([null, '1'].includes(u.searchParams.get('version')));
             let body = '';
             for await (const chunk of req) body += chunk;
             playbackReports.push(JSON.parse(body));
@@ -1085,6 +1161,10 @@ const server = createServer(async (req, res) => {
             return;
         }
         if (req.method === 'GET') {
+            if (u.pathname === '/admin/mesh-qos') {
+                send(res, 200, meshQosSnapshot, { 'Cache-Control': 'private, no-store' });
+                return;
+            }
             const propMatch = u.pathname.match(/^\/files\/(\d+)\/properties$/);
             if (propMatch) {
                 send(res, 200, properties(propMatch[1]));
@@ -1182,6 +1262,19 @@ const server = createServer(async (req, res) => {
             if (failNext) {
                 failNext = false;
                 send(res, 409, {});
+                return;
+            }
+            if (u.pathname === '/admin/mesh-qos' && req.method === 'PATCH') {
+                assert.equal(body.password, 'fixture-current-password');
+                assert.equal(body.revision, meshQosSnapshot.policy.revision);
+                const { password, ...policy } = body;
+                meshQosUpdates.push({ ...policy, password_present: Boolean(password) });
+                meshQosSnapshot = {
+                    ...meshQosSnapshot,
+                    sampled_at: Math.floor(Date.now() / 1000),
+                    policy: { ...policy, revision: policy.revision + 1 },
+                };
+                send(res, 200, meshQosSnapshot.policy);
                 return;
             }
             if (u.pathname === '/tags' && req.method === 'POST') {
@@ -2606,11 +2699,56 @@ try {
     await cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
     await cdp('Page.navigate', { url: base + '/admin' });
     await wait('location.pathname === "/admin" && !!document.querySelector("main table")');
+    await wait('document.body.innerText.includes("3 / 16")');
+    assert.equal(await evaluate('document.body.innerText.includes("8.0 MiB/s")'), true);
+    await button('ویرایش سیاست');
+    await wait('!!document.querySelector("form input[type=password]")');
+    assert.equal(await evaluate('document.querySelectorAll("form input[type=number]").length'), 8);
+    await evaluate(`(() => {
+        const values = [32, 8, 2, 2, 64, 64, 64, 128];
+        const fields = Array.from(document.querySelectorAll('form input[type="number"]'));
+        if (fields.length !== values.length) throw new Error('unexpected QoS numeric field count');
+        fields.forEach((field, index) => {
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, String(values[index]));
+            field.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        document.querySelector('form input[type="checkbox"]').click();
+    })()`);
+    await input('form input[type=password]', 'fixture-current-password');
+    await button('ذخیره');
+    await wait('document.body.innerText.includes("ذخیره شد")');
+    assert.equal(meshQosUpdates.length, 1);
+    assert.deepEqual(meshQosUpdates[0], {
+        revision: 1,
+        global_limit: 32,
+        account_limit: 8,
+        direction_limit: 2,
+        peer_limit: 2,
+        upload_mib: 64,
+        download_mib: 64,
+        fleet_mib: 64,
+        free_reserve_mib: 128,
+        adaptive_enabled: true,
+        password_present: true,
+    });
+    await wait('document.body.innerText.includes("3 / 32")');
+    assert.equal(await evaluate('document.body.innerText.includes("fixture-current-password")'), false);
+    console.log(
+        'PASS: Mesh QoS live snapshot, revisioned password-confirmed policy update, adaptive toggle and refresh.',
+    );
     assert.equal(await evaluate('document.querySelector("h1")?.textContent?.trim()'), 'نمای کلی سیستم');
     assert.equal(await evaluate('document.querySelectorAll("main table tbody tr").length'), 1);
+    assert.equal(await evaluate('document.body.innerText.includes("0.75")'), true);
+    assert.equal(await evaluate('document.body.innerText.includes("3 ms")'), true);
+    assert.equal(await evaluate('document.body.innerText.includes("undefined")'), false);
     assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true);
     assert.deepEqual(runtimeErrors, []);
-    console.log('PASS: admin dashboard metrics, audit log table and 390px RTL containment.');
+    await cdp('Page.navigate', { url: base + '/admin?telemetry=missing' });
+    await wait('location.search === "?telemetry=missing" && !!document.querySelector("main table")');
+    assert.equal(await evaluate('document.body.innerText.includes("undefined")'), false);
+    assert.equal(await evaluate('document.body.innerText.includes("NaN")'), false);
+    assert.deepEqual(runtimeErrors, []);
+    console.log('PASS: admin dashboard metrics, missing telemetry, audit log table and 390px RTL containment.');
     await cdp('Page.navigate', { url: base + '/sharing' });
     await wait('location.pathname === "/sharing" && document.body.innerText.includes("#7")');
     await button('اشتراک جدید');
@@ -2647,6 +2785,21 @@ try {
     await cdp('Page.navigate', { url: base + '/music' });
     await wait('location.pathname === "/music" && document.body.innerText.includes("Midnight Prelude")');
     assert.equal(await evaluate('!!document.querySelector("header select")'), true);
+    musicAware = true;
+    const musicReportsBefore = playbackReports.length;
+    await evaluate(
+        `document.querySelector('main audio').muted=true;document.querySelector('button[aria-label*="Midnight Prelude"]:not([aria-pressed])').click()`,
+        true,
+    );
+    await wait('document.querySelector("main audio")?.currentTime>0.15');
+    for (let i = 0; i < 60 && playbackReports.length === musicReportsBefore; i++) await sleep(100);
+    assert.ok(playbackReports.length > musicReportsBefore, 'production Music player emits native buffer feedback');
+    await evaluate('document.querySelector("main audio").pause()');
+    const musicPaused = playbackReports.length;
+    await sleep(4200);
+    assert.equal(playbackReports.length, musicPaused, 'paused Music player stops reporting');
+    musicAware = false;
+    console.log('PASS: production Music player native audio buffer reporting and pause cleanup.');
     await evaluate(`document.querySelector('button[aria-label*="Midnight Prelude"][aria-pressed]').click()`);
     await wait(`!!document.querySelector('button[aria-label*="Midnight Prelude"][aria-pressed="true"]')`);
     await evaluate(

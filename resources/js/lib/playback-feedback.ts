@@ -85,3 +85,43 @@ export function watchPlayback(
         for (const [name, handler] of events) media.removeEventListener(name, handler);
     };
 }
+
+/** Only same-origin storage previews may emit owner-scoped pressure. */
+export function feedbackPath(source: string): string | null {
+    if (!/^\/files\/[1-9][0-9]*\/preview(?:\?[^#]*)?$/.test(source)) return null;
+    return source.replace('/preview', '/playback-feedback');
+}
+
+export function watchStoragePlayback(media: HTMLAudioElement, source: string): () => void {
+    const path = feedbackPath(source);
+    if (!path) return () => {};
+    const controller = new AbortController();
+    let stop: (() => void) | undefined;
+    // The existing server opt-in header also confirms that the preview is authorized.
+    void fetch(source, { method: 'HEAD', credentials: 'same-origin', cache: 'no-store', signal: controller.signal })
+        .then((response) => {
+            if (
+                controller.signal.aborted ||
+                !response.ok ||
+                response.redirected ||
+                response.headers.get('X-Roxi-Music-Aware') !== '1'
+            )
+                return;
+            stop = watchPlayback(media, async (sample, signal) => {
+                const token = document.querySelector<HTMLMetaElement>('meta[name="csrf-token"]')?.content;
+                if (!token || new URL(source, window.location.origin).href !== media.src) return;
+                await fetch(path, {
+                    method: 'POST',
+                    credentials: 'same-origin',
+                    headers: { 'X-CSRF-TOKEN': token, 'Content-Type': 'application/json', Accept: 'application/json' },
+                    body: JSON.stringify(sample),
+                    signal,
+                });
+            });
+        })
+        .catch(() => undefined);
+    return () => {
+        controller.abort();
+        stop?.();
+    };
+}

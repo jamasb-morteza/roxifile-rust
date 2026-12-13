@@ -2,9 +2,14 @@ pub mod android_ffi;
 pub mod client;
 pub mod confined_fs;
 pub mod lan_discovery;
+pub mod lan_identity;
 pub mod power;
 pub mod protocol;
+pub mod qos;
 pub mod remote_fs;
+#[cfg(target_os = "linux")]
+pub mod storage_lifecycle;
+mod transfer_recovery;
 
 use thiserror::Error;
 
@@ -14,6 +19,10 @@ pub enum MeshError {
     PathViolation(String),
     #[error("root {0} is not registered or unavailable")]
     RootUnavailable(i64),
+    #[error("direct Mesh peer is not ready")]
+    PeerNotReady,
+    #[error("destination has insufficient free space for the transfer and reserved capacity")]
+    InsufficientCapacity,
     #[error("unauthorized or invalid transfer ticket")]
     UnauthorizedTicket,
     #[error("protocol error: {0}")]

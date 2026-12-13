@@ -2,7 +2,7 @@ use laravel::foundation::ApplicationBuilder;
 use laravel::{Application, inertia, model};
 
 use crate::config::{
-    GoogleOneTapConfig, MaintenanceQueue, SpoolStorage, StorageQuota, TelegramAuth, TelegramLogin,
+    GoogleOneTapConfig, MaintenanceQueue, MeshSecurity, SpoolStorage, StorageQuota, TelegramAuth, TelegramLogin,
     TelegramSystemMessaging, TusProtocol,
 };
 use crate::http::middleware::{HandleInertiaRequests, example_middleware, request_correlation_id};
@@ -22,6 +22,7 @@ pub fn configure() -> ApplicationBuilder {
             config.set(TelegramSystemMessaging::from_env(env));
             config.set(GoogleOneTapConfig::from_env(env));
             config.set(MaintenanceQueue::from_env(env));
+            config.set(MeshSecurity::from_env(env));
         })
         .with_ticks(|ticks, _| {
             use laravel::time::ToSpan;
@@ -47,7 +48,17 @@ pub fn configure() -> ApplicationBuilder {
             errors.dont_flash(["token", "code", "state"]);
             errors.respond(crate::domains::identity::http::handlers::account::preserve_protocol_unauthorized);
         })
-        .with_middleware(|middleware, _| {
+        .with_middleware(|middleware, config| {
+            // TLS termination may be trusted only at explicitly configured proxy IPs.
+            if let Some(security) = config.get::<MeshSecurity>() {
+                let raw = &security.trusted_proxy_ips;
+                let proxies: Vec<_> = raw.split(',').map(str::trim).filter(|v| !v.is_empty()).collect();
+                if !proxies.is_empty() && proxies.iter().all(|v| v.parse::<std::net::IpAddr>().is_ok()) {
+                    middleware.trust_proxies(proxies);
+                } else if !raw.trim().is_empty() {
+                    tracing::warn!("Invalid ROXIFILE_TRUSTED_PROXY_IPS; no explicit proxies trusted.");
+                }
+            }
             middleware
                 .web(|web| {
                     web.append(request_correlation_id)

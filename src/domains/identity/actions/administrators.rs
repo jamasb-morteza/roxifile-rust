@@ -288,7 +288,7 @@ async fn probe_host_telemetry() -> (Option<f64>, Option<i64>, Option<i64>) {
     .unwrap_or((None, None, None))
 }
 
-pub(in crate::domains::identity) async fn record_audit_event(
+pub(crate) async fn record_audit_event(
     actor_user_id: Option<i64>,
     target_user_id: Option<i64>,
     event_type: &str,

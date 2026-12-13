@@ -18,6 +18,10 @@ pub struct PairRequest {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DeviceSummary {
+    #[serde(default)]
+    pub qos_policy: Option<crate::qos::AgentQosPolicy>,
+    #[serde(default)]
+    pub qos_runtime: Option<crate::qos::RuntimeQos>,
     pub id: String,
     pub name: String,
     pub platform: String,
@@ -59,6 +63,14 @@ pub struct RootCapacityReport {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct HeartbeatRequest {
+    pub lan_public_key: Option<String>,
+    pub lan_key_proof: Option<String>,
+    pub lan_protocol_version: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub qos_session: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub qos_sample: Option<crate::qos::QosSample>,
+    pub quic_protocol_version: Option<i32>,
     pub connection_type: String,
     pub agent_version: Option<String>,
     pub iroh_node_id: Option<String>,
@@ -69,6 +81,12 @@ pub struct HeartbeatRequest {
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct PendingTransfer {
+    #[serde(default)]
+    pub lan_authenticated: bool,
+    pub local_lan_public_key: Option<String>,
+    pub peer_lan_public_key: Option<String>,
+    #[serde(default)]
+    pub lan_scoped: bool,
     pub id: String,
     pub role: String,
     pub source_device_id: String,
@@ -81,10 +99,23 @@ pub struct PendingTransfer {
     #[serde(default)]
     pub peer_lan_addrs: Vec<String>,
     pub peer_iroh_node_id: Option<String>,
+    pub peer_relay_url: Option<String>,
+    pub size_bytes: Option<String>,
+    pub expires_at_unix: Option<String>,
     pub expected_sha256: Option<String>,
     pub transport_mode: String,
     pub status: String,
     pub transfer_ticket: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PublicationReceipt {
+    pub transfer_id: i64,
+    pub root_id: i64,
+    pub root_identity: String,
+    pub ticket_fingerprint: String,
+    pub size_bytes: i64,
+    pub sha256: String,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -119,10 +150,32 @@ pub struct SendSignalRequest {
 pub struct MeshControlClient {
     base_url: String,
     http: Client,
+    session_hash: Option<String>,
 }
 
 impl MeshControlClient {
     pub fn new(base_url: impl AsRef<str>) -> MeshResult<Self> {
+        Self::build(base_url.as_ref(), None)
+    }
+
+    /// One secret per process (shared by Android's overlapping worker/service calls).
+    /// Only a digest is signed; the random credential is sent as a sensitive HTTPS header.
+    pub fn new_with_process_session(base_url: impl AsRef<str>) -> MeshResult<Self> {
+        use ring::rand::{SecureRandom, SystemRandom};
+        static SESSION: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+        let secret = SESSION
+            .get_or_init(|| {
+                let mut bytes = [0u8; 32];
+                SystemRandom::new().fill(&mut bytes).ok()?;
+                Some(crate::confined_fs::hex_lower(&bytes))
+            })
+            .as_deref()
+            .ok_or_else(|| MeshError::Protocol("Session randomness unavailable".into()))?;
+        Self::build(base_url.as_ref(), Some(secret))
+    }
+
+    fn build(base_url: &str, session: Option<&str>) -> MeshResult<Self> {
+        let base_url = control_plane_origin(base_url)?;
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let mut root_store = rustls::RootCertStore::empty();
         root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
@@ -132,16 +185,29 @@ impl MeshControlClient {
             .with_root_certificates(root_store)
             .with_no_client_auth();
 
-        let base_url = base_url.as_ref().trim_end_matches('/').to_owned();
         let mut builder = Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
             .timeout(std::time::Duration::from_secs(15))
             .tls_backend_preconfigured(tls_config);
         if is_direct_lan_or_loopback(&base_url) {
             builder = builder.no_proxy();
         }
+        let session_hash = if let Some(secret) = session {
+            use sha2::{Digest, Sha256};
+            let mut value = reqwest::header::HeaderValue::from_str(secret)
+                .map_err(|_| MeshError::Protocol("Invalid session credential".into()))?;
+            value.set_sensitive(true);
+            let mut headers = reqwest::header::HeaderMap::new();
+            headers.insert("x-roxifile-session", value);
+            builder = builder.default_headers(headers);
+            Some(crate::confined_fs::hex_lower(&Sha256::digest(secret.as_bytes())))
+        } else {
+            None
+        };
         Ok(Self {
             base_url,
             http: builder.build()?,
+            session_hash,
         })
     }
 
@@ -157,6 +223,33 @@ impl MeshControlClient {
     }
 
     pub async fn heartbeat(&self, bearer: &str, req: &HeartbeatRequest) -> MeshResult<DeviceSummary> {
+        self.heartbeat_with_identity(bearer, req, None).await
+    }
+
+    pub async fn heartbeat_with_identity(
+        &self,
+        bearer: &str,
+        req: &HeartbeatRequest,
+        identity: Option<(&crate::lan_identity::LanIdentity, &str)>,
+    ) -> MeshResult<DeviceSummary> {
+        let mut body = serde_json::to_value(req)?;
+        match (&self.session_hash, identity) {
+            (Some(session), Some((identity, device_id))) => {
+                let timestamp = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_err(|_| MeshError::Protocol("Invalid system clock".into()))?
+                    .as_secs() as i64;
+                body["control_session_timestamp"] = serde_json::json!(timestamp);
+                body["control_session_proof"] =
+                    serde_json::json!(identity.control_session_proof(device_id, session, timestamp)?);
+            }
+            (None, None) => {}
+            _ => {
+                return Err(MeshError::Protocol(
+                    "Mesh control session requires device identity".into(),
+                ));
+            }
+        }
         #[derive(Deserialize)]
         struct Wrap {
             device: DeviceSummary,
@@ -166,7 +259,7 @@ impl MeshControlClient {
             .post(format!("{}/api/v1/mesh/heartbeat", self.base_url))
             .bearer_auth(bearer)
             .header("content-type", "application/json")
-            .body(serde_json::to_vec(req)?)
+            .body(serde_json::to_vec(&body)?)
             .send()
             .await?;
         let wrap: Wrap = decode_json(resp).await?;
@@ -214,6 +307,45 @@ impl MeshControlClient {
             });
         }
         Ok(())
+    }
+
+    pub async fn report_publication_receipt(&self, bearer: &str, receipt: &PublicationReceipt) -> MeshResult<()> {
+        #[derive(Deserialize)]
+        struct Ack {
+            acknowledged: bool,
+        }
+        let response = self
+            .http
+            .post(format!(
+                "{}/api/v1/mesh/transfers/{}/receipt",
+                self.base_url, receipt.transfer_id
+            ))
+            .bearer_auth(bearer)
+            .header("content-type", "application/json")
+            .body(serde_json::to_vec(receipt)?)
+            .send()
+            .await?;
+        let ack: Ack = decode_json(response).await?;
+        if !ack.acknowledged {
+            return Err(MeshError::Protocol("publication receipt not acknowledged".into()));
+        }
+        Ok(())
+    }
+
+    /// Bootstrap only the device ID before obtaining a session; never expose root grants.
+    pub async fn identity_id(&self, bearer: &str) -> MeshResult<String> {
+        #[derive(Deserialize)]
+        struct Wrap {
+            device_id: String,
+        }
+        let response = self
+            .http
+            .get(format!("{}/api/v1/mesh/identity", self.base_url))
+            .bearer_auth(bearer)
+            .send()
+            .await?;
+        let wrap: Wrap = decode_json(response).await?;
+        Ok(wrap.device_id)
     }
 
     pub async fn manifest(&self, bearer: &str) -> MeshResult<DeviceSummary> {
@@ -294,9 +426,89 @@ fn is_direct_lan_or_loopback(base_url: &str) -> bool {
     }
 }
 
+/// Only HTTPS origins and literal loopback HTTP for local fixtures are supported.
+fn control_plane_origin(raw: &str) -> MeshResult<String> {
+    let bad = || {
+        MeshError::Protocol(
+            "Control Plane requires an HTTPS origin (literal loopback HTTP only for local development).".into(),
+        )
+    };
+    let url = Url::parse(raw).map_err(|_| bad())?;
+    if !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || url.path() != "/"
+        || url.port() == Some(0)
+    {
+        return Err(bad());
+    }
+    let loopback = match url.host() {
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        _ => false,
+    };
+    if url.host().is_none() || !(url.scheme() == "https" || (url.scheme() == "http" && loopback)) {
+        return Err(bad());
+    }
+    Ok(url.origin().ascii_serialization())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::is_direct_lan_or_loopback;
+    use super::{MeshControlClient, control_plane_origin, is_direct_lan_or_loopback};
+
+    #[test]
+    fn control_plane_rejects_plaintext_nonlocal_and_ambiguous_origins() {
+        for url in [
+            "http://example.test",
+            "http://192.168.1.1",
+            "http://localhost:8000",
+            "ftp://127.0.0.1",
+            "https://user:pass@example.test",
+            "https://example.test/path",
+            "https://example.test/?q=1",
+            "https://example.test/#fragment",
+            "https://example.test:0",
+        ] {
+            assert!(MeshControlClient::new(url).is_err(), "{url}");
+        }
+        for url in [
+            "https://example.test",
+            "https://192.168.1.1:8443",
+            "http://127.0.0.1:8000",
+            "http://[::1]:8000",
+        ] {
+            assert!(MeshControlClient::new(url).is_ok(), "{url}");
+        }
+        assert_eq!(
+            control_plane_origin("https://example.test/").unwrap(),
+            "https://example.test"
+        );
+    }
+
+    #[tokio::test]
+    async fn control_plane_never_follows_credentialed_redirects() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let first = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let other = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", first.local_addr().unwrap());
+        let target = format!("http://{}/api/v1/mesh/manifest", other.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = first.accept().await.unwrap();
+            let mut request = [0; 4096];
+            let _ = stream.read(&mut request).await.unwrap();
+            stream.write_all(format!("HTTP/1.1 307 Temporary Redirect\r\nLocation: {target}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
+        });
+        let client = MeshControlClient::new(url).unwrap();
+        assert!(client.manifest("rxm_disposable_fixture").await.is_err());
+        server.await.unwrap();
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(100), other.accept())
+                .await
+                .is_err()
+        );
+    }
 
     #[test]
     fn bypasses_proxy_for_loopback_and_private_lan_hosts() {

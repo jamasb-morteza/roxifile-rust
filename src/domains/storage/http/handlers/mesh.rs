@@ -53,6 +53,14 @@ pub struct AgentPairInput {
 #[laravel::input]
 #[validate(anyone)]
 pub struct AgentHeartbeatInput {
+    pub control_session_proof: Option<String>,
+    pub control_session_timestamp: Option<i64>,
+    pub lan_public_key: Option<String>,
+    pub lan_key_proof: Option<String>,
+    pub lan_protocol_version: Option<i32>,
+    qos_session: Option<String>,
+    qos_sample: Option<crate::domains::storage::dto::mesh_qos::AgentQosSample>,
+    quic_protocol_version: Option<i32>,
     #[validate(required, max_length(24))]
     connection_type: String,
     #[validate(max_length(32))]
@@ -70,6 +78,7 @@ pub struct AgentHeartbeatInput {
 #[laravel::input]
 #[validate(authenticated)]
 pub struct CreateMeshTransferInput {
+    priority: Option<String>,
     source_device_id: i64,
     source_root_id: i64,
     #[validate(required, max_length(512))]
@@ -160,15 +169,39 @@ pub async fn create_pairing(
     json_response(created, StatusCode::CREATED)
 }
 
-pub async fn rotate_device(user: Authenticated<User>, Params(id): Params<String>) -> laravel::Result<Response> {
+pub async fn rotate_device(
+    user: Authenticated<User>,
+    Params(id): Params<String>,
+    Valid(form): Valid<DeviceCredentialInput>,
+) -> laravel::Result<Response> {
     let device_id = parse_id(&id)?;
-    let rotated = actions::rotate_device_token(&user, device_id).await?;
+    let rotated =
+        crate::domains::storage::actions::mesh_device_lifecycle::rotate_device_token(&user, device_id, &form.password)
+            .await?;
     json_response(rotated, StatusCode::OK)
+}
+
+#[laravel::input]
+#[validate(authenticated)]
+pub struct DeviceCredentialInput {
+    #[validate(required)]
+    password: laravel::hash::Password,
+}
+
+pub async fn reenroll_device(
+    user: Authenticated<User>,
+    Params(id): Params<String>,
+    Valid(form): Valid<DeviceCredentialInput>,
+) -> laravel::Result<Response> {
+    let pairing =
+        crate::domains::storage::actions::mesh_device_lifecycle::reenroll_device(&user, parse_id(&id)?, &form.password)
+            .await?;
+    json_response(pairing, StatusCode::CREATED)
 }
 
 pub async fn revoke_device(user: Authenticated<User>, Params(id): Params<String>) -> laravel::Result<Response> {
     let device_id = parse_id(&id)?;
-    actions::revoke_device(&user, device_id).await?;
+    crate::domains::storage::actions::mesh_device_lifecycle::revoke_device(&user, device_id).await?;
     json_response(serde_json::json!({ "revoked": true }), StatusCode::OK)
 }
 
@@ -237,10 +270,23 @@ pub async fn agent_pair(Valid(form): Valid<AgentPairInput>) -> laravel::Result<R
 }
 
 pub async fn agent_heartbeat(form: ValidRequest<AgentHeartbeatInput>) -> laravel::Result<Response> {
-    let device = actions::authenticate_mesh_device(form.request().header("authorization")).await?;
+    let device = actions::authenticate_mesh_device(
+        form.request().header("authorization"),
+        form.request().header("x-roxifile-session"),
+        true,
+    )
+    .await?;
     let updated = actions::record_heartbeat(
         device,
         DeviceHeartbeatDto {
+            control_session_proof: form.control_session_proof.clone(),
+            control_session_timestamp: form.control_session_timestamp,
+            lan_protocol_version: form.lan_protocol_version,
+            lan_public_key: form.lan_public_key.clone(),
+            lan_key_proof: form.lan_key_proof.clone(),
+            qos_session: form.qos_session.clone(),
+            qos_sample: form.qos_sample.clone(),
+            quic_protocol_version: form.quic_protocol_version,
             connection_type: form.connection_type.clone(),
             agent_version: form.agent_version.clone(),
             iroh_node_id: form.iroh_node_id.clone(),
@@ -250,11 +296,34 @@ pub async fn agent_heartbeat(form: ValidRequest<AgentHeartbeatInput>) -> laravel
         },
     )
     .await?;
-    json_response(serde_json::json!({ "device": updated }), StatusCode::OK)
+    let mut response = serde_json::to_value(updated)?;
+    if form.quic_protocol_version == Some(3) {
+        let (policy, runtime) =
+            crate::domains::storage::actions::mesh_qos::runtime(device, form.qos_session.as_deref()).await?;
+        response["qos_policy"] = serde_json::json!({
+            "revision": policy.revision, "upload_mib": policy.upload_mib,
+            "download_mib": policy.download_mib, "free_reserve_mib": policy.free_reserve_mib, "adaptive_enabled": policy.adaptive_enabled, "fleet_mib": policy.fleet_mib
+        });
+        response["qos_runtime"] = runtime;
+    }
+    json_response(serde_json::json!({ "device": response }), StatusCode::OK)
+}
+
+pub async fn agent_identity(request: Request) -> laravel::Result<Response> {
+    let device = actions::authenticate_mesh_device(request.header("authorization"), None, true).await?;
+    json_response(
+        serde_json::json!({"device_id":device.device_id.to_string()}),
+        StatusCode::OK,
+    )
 }
 
 pub async fn agent_manifest(request: Request) -> laravel::Result<Response> {
-    let device = actions::authenticate_mesh_device(request.header("authorization")).await?;
+    let device = actions::authenticate_mesh_device(
+        request.header("authorization"),
+        request.header("x-roxifile-session"),
+        false,
+    )
+    .await?;
     let manifest = actions::get_device_manifest(device).await?;
     json_response(serde_json::json!({ "device": manifest }), StatusCode::OK)
 }
@@ -271,6 +340,7 @@ pub async fn create_transfer(
     let created = actions::create_mesh_transfer(
         &user,
         CreateMeshTransferDto {
+            priority: form.priority,
             source_device_id: form.source_device_id,
             source_root_id: form.source_root_id,
             source_path: form.source_path,
@@ -293,16 +363,62 @@ pub async fn cancel_transfer(user: Authenticated<User>, Params(id): Params<Strin
 }
 
 pub async fn agent_pending_transfers(request: Request) -> laravel::Result<Response> {
-    let device = actions::authenticate_mesh_device(request.header("authorization")).await?;
+    let device = actions::authenticate_mesh_device(
+        request.header("authorization"),
+        request.header("x-roxifile-session"),
+        false,
+    )
+    .await?;
     let transfers = actions::list_agent_pending_transfers(device).await?;
     json_response(serde_json::json!({ "data": transfers }), StatusCode::OK)
+}
+
+#[laravel::input]
+#[validate(anyone)]
+pub struct PublicationReceiptInput {
+    root_id: i64,
+    #[validate(required, max_length(255))]
+    root_identity: String,
+    #[validate(required, max_length(64))]
+    ticket_fingerprint: String,
+    size_bytes: i64,
+    #[validate(required, max_length(64))]
+    sha256: String,
+}
+
+pub async fn agent_publication_receipt(
+    Params(id): Params<String>,
+    form: ValidRequest<PublicationReceiptInput>,
+) -> laravel::Result<Response> {
+    let device = actions::authenticate_mesh_device(
+        form.request().header("authorization"),
+        form.request().header("x-roxifile-session"),
+        false,
+    )
+    .await?;
+    crate::domains::storage::actions::mesh_receipts::reconcile(
+        device,
+        parse_id(&id)?,
+        form.root_id,
+        &form.root_identity,
+        &form.ticket_fingerprint,
+        form.size_bytes,
+        &form.sha256,
+    )
+    .await?;
+    json_response(serde_json::json!({"acknowledged": true}), StatusCode::OK)
 }
 
 pub async fn agent_transfer_progress(
     Params(id): Params<String>,
     form: ValidRequest<UpdateMeshTransferProgressInput>,
 ) -> laravel::Result<Response> {
-    let device = actions::authenticate_mesh_device(form.request().header("authorization")).await?;
+    let device = actions::authenticate_mesh_device(
+        form.request().header("authorization"),
+        form.request().header("x-roxifile-session"),
+        false,
+    )
+    .await?;
     let transfer_id = parse_id(&id)?;
     let updated = actions::update_agent_transfer_progress(
         device,
@@ -343,7 +459,12 @@ pub async fn poll_web_signals(user: Authenticated<User>) -> laravel::Result<Resp
 }
 
 pub async fn agent_send_signal(form: ValidRequest<CreateMeshSignalInput>) -> laravel::Result<Response> {
-    let device = actions::authenticate_mesh_device(form.request().header("authorization")).await?;
+    let device = actions::authenticate_mesh_device(
+        form.request().header("authorization"),
+        form.request().header("x-roxifile-session"),
+        false,
+    )
+    .await?;
     let signal = actions::create_agent_signal(
         device,
         CreateMeshSignalDto {
@@ -358,7 +479,12 @@ pub async fn agent_send_signal(form: ValidRequest<CreateMeshSignalInput>) -> lar
 }
 
 pub async fn agent_poll_signals(request: Request) -> laravel::Result<Response> {
-    let device = actions::authenticate_mesh_device(request.header("authorization")).await?;
+    let device = actions::authenticate_mesh_device(
+        request.header("authorization"),
+        request.header("x-roxifile-session"),
+        false,
+    )
+    .await?;
     let signals = actions::poll_agent_signals(device).await?;
     json_response(serde_json::json!({ "data": signals }), StatusCode::OK)
 }
@@ -438,13 +564,23 @@ pub async fn delete_clipboard(user: Authenticated<User>, Params(id): Params<Stri
 }
 
 pub async fn agent_list_clipboard(request: Request) -> laravel::Result<Response> {
-    let device = actions::authenticate_mesh_device(request.header("authorization")).await?;
+    let device = actions::authenticate_mesh_device(
+        request.header("authorization"),
+        request.header("x-roxifile-session"),
+        false,
+    )
+    .await?;
     let items = actions::list_agent_clipboard_items(device).await?;
     json_response(serde_json::json!({ "data": items }), StatusCode::OK)
 }
 
 pub async fn agent_create_clipboard(form: ValidRequest<CreateMeshClipboardInput>) -> laravel::Result<Response> {
-    let device = actions::authenticate_mesh_device(form.request().header("authorization")).await?;
+    let device = actions::authenticate_mesh_device(
+        form.request().header("authorization"),
+        form.request().header("x-roxifile-session"),
+        false,
+    )
+    .await?;
     let item = actions::create_agent_clipboard_item(
         device,
         CreateMeshClipboardDto {

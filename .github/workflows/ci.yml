@@ -73,6 +73,29 @@ jobs:
               if: matrix.features == ''
               run: cargo test --locked -p roxifile-mesh-core -p roxifile-mesh-agent -p roxifile-mesh-android
 
+            - name: Test opt-in direct QUIC probe
+              if: matrix.features == ''
+              run: cargo test --locked -p roxifile-mesh-agent --features iroh-poc --example iroh_probe
+
+            - name: Test opt-in Linux QUIC transport
+              if: matrix.features == ''
+              run: |
+                  cargo test --locked -p roxifile-mesh-agent --features iroh-transport,iroh-relay-server
+                  cargo build --locked -p roxifile-mesh-agent --features iroh-transport,iroh-relay-server --bins
+                  python3 scripts/qa-mesh-quic-local.py
+                  python3 scripts/qa-mesh-quic-local.py --relay-mode forced
+                  python3 scripts/qa-mesh-quic-local.py --relay-mode adaptive
+                  python3 scripts/qa-mesh-quic-local.py --relay-mode forced --interrupt --root-reconnect
+                  python3 scripts/qa-mesh-quic-local.py --relay-mode forced --cancel
+                  python3 scripts/qa-mesh-quic-local.py --deny-publication
+                  python3 scripts/qa-mesh-quic-local.py --receipt-recovery
+                  python3 scripts/qa-mesh-quic-local.py --lan-scoped
+                  python3 scripts/qa-mesh-quic-local.py --lan-scoped --deny-publication
+                  python3 scripts/qa-mesh-quic-local.py --lan-scoped --receipt-recovery
+                  python3 scripts/qa-mesh-quic-local.py --qos
+                  python3 scripts/qa-mesh-quic-local.py --qos-reload
+                  python3 scripts/qa-mesh-quic-local.py --playback-qos
+
     frontend:
         name: Frontend
         runs-on: ubuntu-latest

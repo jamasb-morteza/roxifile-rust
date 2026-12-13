@@ -153,3 +153,73 @@ async fn admin_dashboard_inertia_page_enforces_verified_admin_and_returns_overvi
 
     Ok(())
 }
+
+#[laravel::test]
+async fn mesh_qos_policy_requires_admin_password_and_revision(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let ordinary = User::factory().create().await?;
+    let unverified = User::factory().unverified().create().await?;
+    let admin_id = i64::try_from(admin.id)?;
+    let unverified_id = i64::try_from(unverified.id)?;
+    db::query!("INSERT INTO account_administrators(user_id) VALUES ({admin_id}), ({unverified_id})")
+        .insert()
+        .await?;
+    let url = "/admin/mesh-qos";
+    app.get(url).await.assert_status(401);
+    app.get(url).acting_as(&ordinary).await.assert_status(403);
+    app.get(url).acting_as(&unverified).await.assert_status(403);
+    let initial = app.get(url).acting_as(&admin).await;
+    initial.assert_ok();
+    assert_eq!(initial.json()["policy"]["global_limit"], 16);
+    assert_eq!(initial.json()["occupied"], 0);
+    assert_eq!(initial.json()["available"], 16);
+    assert_eq!(initial.header("cache-control"), Some("private, no-store"));
+    let policy = json!({"revision":1,"global_limit":8,"account_limit":2,"direction_limit":1,"peer_limit":1,"free_reserve_mib":128,"password":"password"});
+    app.patch(url).json(policy.clone()).await.assert_status(401);
+    app.patch(url)
+        .acting_as(&ordinary)
+        .json(policy.clone())
+        .await
+        .assert_status(403);
+    app.patch(url)
+        .acting_as(&unverified)
+        .json(policy.clone())
+        .await
+        .assert_status(403);
+    let mut invalid = policy.clone();
+    invalid["password"] = json!("wrong");
+    app.patch(url).acting_as(&admin).json(invalid).await.assert_status(403);
+    let mut invalid = policy.clone();
+    invalid["free_reserve_mib"] = json!(63);
+    app.patch(url).acting_as(&admin).json(invalid).await.assert_status(422);
+    let mut invalid = policy.clone();
+    invalid["account_limit"] = json!(9);
+    app.patch(url).acting_as(&admin).json(invalid).await.assert_status(422);
+    let mut invalid = policy.clone();
+    invalid["upload_mib"] = json!(0);
+    app.patch(url).acting_as(&admin).json(invalid).await.assert_status(422);
+    let mut policy = policy;
+    policy["upload_mib"] = json!(2);
+    policy["download_mib"] = json!(4);
+    policy["adaptive_enabled"] = json!(true);
+    let mut invalid = policy.clone();
+    invalid["fleet_mib"] = json!(31);
+    app.patch(url).acting_as(&admin).json(invalid).await.assert_status(422);
+    policy["fleet_mib"] = json!(64);
+    let saved = app.patch(url).acting_as(&admin).json(policy.clone()).await;
+    saved.assert_ok();
+    assert_eq!(saved.json()["revision"], 2);
+    assert_eq!(saved.json()["free_reserve_mib"], 128);
+    assert_eq!(saved.json()["upload_mib"], 2);
+    assert_eq!(saved.json()["download_mib"], 4);
+    assert_eq!(saved.json()["adaptive_enabled"], true);
+    assert_eq!(saved.json()["fleet_mib"], 64);
+    app.patch(url).acting_as(&admin).json(policy).await.assert_status(409);
+    let updated = app.get(url).acting_as(&admin).await;
+    updated.assert_ok();
+    assert_eq!(updated.json()["policy"]["account_limit"], 2);
+    assert_eq!(updated.json()["available"], 8);
+    let count = db::query!("SELECT count(*) FROM account_security_audit_logs WHERE event_type = 'mesh_qos_policy_updated' AND actor_user_id = {admin_id}").scalar::<i64>().await?;
+    assert_eq!(count, Some(1));
+    Ok(())
+}

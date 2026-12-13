@@ -26,10 +26,88 @@ pub struct ConfinedFileEntry {
 pub struct ConfinedRoot {
     pub root_id: i64,
     canonical_root: PathBuf,
+    #[cfg(target_os = "linux")]
+    pin: RootPin,
+}
+
+/// Linux root identity is deliberately not rebound automatically on a changed mount.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RootPin {
+    configured_path: PathBuf,
+    canonical_path: PathBuf,
+    device: u64,
+    inode: u64,
+}
+
+#[cfg(target_os = "linux")]
+impl RootPin {
+    pub fn capture(path: &Path) -> MeshResult<Self> {
+        use std::os::unix::fs::MetadataExt;
+        let configured_path = std::path::absolute(path)?;
+        let canonical_path = std::fs::canonicalize(&configured_path)?;
+        let meta = std::fs::metadata(&canonical_path)?;
+        if !meta.is_dir() {
+            return Err(MeshError::PathViolation("root is not a directory".into()));
+        }
+        Ok(Self {
+            configured_path,
+            canonical_path,
+            device: meta.dev(),
+            inode: meta.ino(),
+        })
+    }
+
+    pub fn matches_path(&self, path: &Path) -> bool {
+        std::path::absolute(path).is_ok_and(|path| path == self.configured_path)
+    }
+
+    pub fn identity_label(&self) -> String {
+        format!("linux-dev-{}-ino-{}", self.device, self.inode)
+    }
+
+    pub fn matches_metadata(&self, meta: &std::fs::Metadata) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        meta.is_dir() && meta.dev() == self.device && meta.ino() == self.inode
+    }
 }
 
 impl ConfinedRoot {
+    #[cfg(target_os = "linux")]
+    pub fn from_pin(root_id: i64, pin: RootPin) -> Self {
+        Self {
+            root_id,
+            canonical_root: pin.canonical_path.clone(),
+            pin,
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn pin(&self) -> &RootPin {
+        &self.pin
+    }
+
+    pub fn ensure_available(&self) -> MeshResult<()> {
+        #[cfg(target_os = "linux")]
+        {
+            let actual = RootPin::capture(&self.pin.configured_path);
+            if actual.as_ref().ok() != Some(&self.pin) {
+                return Err(MeshError::RootUnavailable(self.root_id));
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        if !self.canonical_root.is_dir() {
+            return Err(MeshError::RootUnavailable(self.root_id));
+        }
+        Ok(())
+    }
+
     pub fn open(root_id: i64, host_path: impl AsRef<Path>) -> MeshResult<Self> {
+        #[cfg(target_os = "linux")]
+        let pin = RootPin::capture(host_path.as_ref())?;
+        #[cfg(target_os = "linux")]
+        let canonical_root = pin.canonical_path.clone();
+        #[cfg(not(target_os = "linux"))]
         let canonical_root = std::fs::canonicalize(host_path.as_ref())?;
         if !canonical_root.is_dir() {
             return Err(MeshError::PathViolation(
@@ -39,7 +117,31 @@ impl ConfinedRoot {
         Ok(Self {
             root_id,
             canonical_root,
+            #[cfg(target_os = "linux")]
+            pin,
         })
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn capacity_bytes(&self) -> MeshResult<(u64, u64)> {
+        use rustix::fs::{self, Mode, OFlags};
+        self.ensure_available()?;
+        let fd = std::fs::File::from(
+            fs::open(
+                &self.canonical_root,
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+            .map_err(std::io::Error::from)?,
+        );
+        if !self.pin.matches_metadata(&fd.metadata()?) {
+            return Err(MeshError::RootUnavailable(self.root_id));
+        }
+        let stat = fs::fstatvfs(&fd).map_err(std::io::Error::from)?;
+        Ok((
+            stat.f_blocks.saturating_mul(stat.f_frsize),
+            stat.f_bavail.saturating_mul(stat.f_frsize),
+        ))
     }
 
     pub fn canonical_root(&self) -> &Path {
@@ -60,6 +162,9 @@ impl ConfinedRoot {
         }
         let mut rel = PathBuf::new();
         for seg in trimmed.split('/').filter(|s| !s.is_empty()) {
+            if seg.starts_with(crate::transfer_recovery::RESERVED_PREFIX) || seg.ends_with(".roxifile.part") {
+                return Err(MeshError::PathViolation("internal transfer state path".into()));
+            }
             if seg == "." || seg == ".." {
                 return Err(MeshError::PathViolation("parent traversal segment rejected".to_owned()));
             }
@@ -80,6 +185,7 @@ impl ConfinedRoot {
 
     /// Resolves an existing file or directory strictly inside this root (blocks symlink escapes).
     pub async fn resolve_existing(&self, raw_rel: &str) -> MeshResult<PathBuf> {
+        self.ensure_available()?;
         let rel = Self::normalize_relative_path(raw_rel)?;
         let candidate = self.canonical_root.join(&rel);
         let canonical = fs::canonicalize(&candidate).await?;
@@ -88,12 +194,42 @@ impl ConfinedRoot {
                 "symlink or path escaped confined root".to_owned(),
             ));
         }
+        let relative = canonical
+            .strip_prefix(&self.canonical_root)
+            .map_err(|_| MeshError::PathViolation("escaped root".into()))?;
+        if relative.components().any(|c| {
+            c.as_os_str()
+                .to_string_lossy()
+                .starts_with(crate::transfer_recovery::RESERVED_PREFIX)
+        }) {
+            return Err(MeshError::PathViolation("internal transfer state path".into()));
+        }
         Ok(canonical)
     }
 
     /// Validates a destination write path, creating confined subdirectories safely after verifying
     /// each existing ancestor does not symlink outside `canonical_root`.
     pub async fn prepare_write_target(&self, raw_rel: &str) -> MeshResult<PathBuf> {
+        self.prepare_write_target_internal(raw_rel, false).await
+    }
+
+    pub(crate) fn verify_volume(&self, metadata: &std::fs::Metadata) -> MeshResult<()> {
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if metadata.dev() != self.pin.device {
+                return Err(MeshError::PathViolation(
+                    "destination crosses reserved storage volume".into(),
+                ));
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = metadata;
+        Ok(())
+    }
+
+    async fn prepare_write_target_internal(&self, raw_rel: &str, scoped: bool) -> MeshResult<PathBuf> {
+        self.ensure_available()?;
         let rel = Self::normalize_relative_path(raw_rel)?;
         let mut cur = self.canonical_root.clone();
         let components: Vec<_> = rel.components().collect();
@@ -103,6 +239,9 @@ impl ConfinedRoot {
             if !is_last {
                 match fs::symlink_metadata(&cur).await {
                     Ok(meta) => {
+                        if scoped {
+                            self.verify_volume(&meta)?;
+                        }
                         if meta.file_type().is_symlink() {
                             return Err(MeshError::PathViolation(
                                 "cannot traverse through symlink directory on write".to_owned(),
@@ -132,7 +271,17 @@ impl ConfinedRoot {
     }
 
     pub async fn part_file_path(&self, raw_rel: &str) -> MeshResult<(PathBuf, PathBuf)> {
-        let final_path = self.prepare_write_target(raw_rel).await?;
+        self.part_file_path_internal(raw_rel, false).await
+    }
+
+    pub(crate) async fn part_file_path_internal(&self, raw_rel: &str, scoped: bool) -> MeshResult<(PathBuf, PathBuf)> {
+        let final_path = self.prepare_write_target_internal(raw_rel, scoped).await?;
+        if scoped {
+            let parent = final_path
+                .parent()
+                .ok_or_else(|| MeshError::PathViolation("missing destination parent".into()))?;
+            self.verify_volume(&fs::metadata(parent).await?)?;
+        }
         let mut part_os = final_path.as_os_str().to_os_string();
         part_os.push(".roxifile.part");
         Ok((final_path, PathBuf::from(part_os)))
@@ -158,6 +307,7 @@ impl ConfinedRoot {
     }
 
     pub async fn list_dir(&self, raw_rel: Option<&str>) -> MeshResult<Vec<ConfinedFileEntry>> {
+        self.ensure_available()?;
         let base_dir = match raw_rel.map(str::trim).filter(|s| !s.is_empty() && *s != ".") {
             Some(rel) => self.resolve_existing(rel).await?,
             None => self.canonical_root.clone(),
@@ -167,7 +317,7 @@ impl ConfinedRoot {
         while let Some(entry) = entries.next_entry().await? {
             let file_name = entry.file_name();
             let name_str = file_name.to_string_lossy();
-            if name_str.ends_with(".roxifile.part") {
+            if name_str.ends_with(".roxifile.part") || name_str.starts_with(crate::transfer_recovery::RESERVED_PREFIX) {
                 continue;
             }
             let meta = entry.metadata().await?;
@@ -181,6 +331,12 @@ impl ConfinedRoot {
                 .strip_prefix(&self.canonical_root)
                 .map(|p| p.to_string_lossy().replace('\\', "/"))
                 .unwrap_or_default();
+            if rel_path
+                .split('/')
+                .any(|seg| seg.starts_with(crate::transfer_recovery::RESERVED_PREFIX))
+            {
+                continue;
+            }
             let modified_unix = meta
                 .modified()
                 .ok()
@@ -217,10 +373,11 @@ impl ConfinedRoot {
     }
 
     pub async fn sha256_file(&self, path: &Path) -> MeshResult<(String, u64)> {
+        self.ensure_available()?;
         let mut file = File::open(path).await?;
         let mut hasher = Sha256::new();
         let mut total = 0u64;
-        let mut buf = [0u8; 65536];
+        let mut buf = vec![0u8; 65536];
         loop {
             let n = file.read(&mut buf).await?;
             if n == 0 {
@@ -257,12 +414,15 @@ impl RootRegistry {
     }
 
     pub async fn get(&self, root_id: i64) -> MeshResult<ConfinedRoot> {
-        self.roots
+        let root = self
+            .roots
             .read()
             .await
             .get(&root_id)
             .cloned()
-            .ok_or(MeshError::RootUnavailable(root_id))
+            .ok_or(MeshError::RootUnavailable(root_id))?;
+        root.ensure_available()?;
+        Ok(root)
     }
 
     pub async fn registered_ids(&self) -> Vec<i64> {

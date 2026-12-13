@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { watchStoragePlayback } from '../../lib/playback-feedback';
 import { nextTrack, shuffleQueue, type MusicTrack, type RepeatMode } from './player-state';
 
 export function useMusicPlayer() {
@@ -18,6 +19,12 @@ export function useMusicPlayer() {
     const [shuffle, setShuffle] = useState(false);
     const [panel, setPanel] = useState<'queue' | 'player' | null>(null);
     const [analyser, setAnalyser] = useState<AnalyserNode | null>(null);
+
+    const source = track?.source;
+    useEffect(() => {
+        if (!source || !audio.current) return;
+        return watchStoragePlayback(audio.current, source);
+    }, [source]);
 
     const reset = useCallback(() => {
         sequence.current++;

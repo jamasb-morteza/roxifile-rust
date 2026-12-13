@@ -21,3 +21,9 @@ pub struct StorageQuota {
     #[env("ROXIFILE_STORAGE_DEFAULT_USER_LIMIT_BYTES", default = 10737418240)]
     pub default_user_limit_bytes: u64,
 }
+
+#[derive(Clone, laravel::config::Section)]
+pub struct MeshSecurity {
+    #[env("ROXIFILE_TRUSTED_PROXY_IPS", default = "")]
+    pub trusted_proxy_ips: String,
+}

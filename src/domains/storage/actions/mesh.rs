@@ -3,8 +3,8 @@ use crate::domains::storage::dto::mesh::{
     AgentPendingTransfer, AuthenticatedMeshDevice, CompletedMeshPairing, CreateMeshClipboardDto, CreateMeshSignalDto,
     CreateMeshTransferDto, CreateSharedRootDto, CreatedMeshPairing, DeviceHeartbeatDto, MeshClipboardItemSummary,
     MeshDeviceSummary, MeshPairingTokenSummary, MeshSharedRootSummary, MeshSignalSummary, MeshStreamTarget,
-    MeshTransferSummary, RotatedMeshDeviceToken, StorageNetworkOverview, StorageProviderDescriptor,
-    UpdateMeshTransferProgressDto, parse_lan_addrs_json, sha256_hex, validate_clipboard_body, validate_clipboard_kind,
+    MeshTransferSummary, StorageNetworkOverview, StorageProviderDescriptor, UpdateMeshTransferProgressDto,
+    parse_lan_addrs_json, sha256_hex, validate_clipboard_body, validate_clipboard_kind,
     validate_confined_relative_path, validate_confined_transfer_path, validate_connection_type, validate_label,
     validate_lan_addrs, validate_optional_sha256, validate_platform, validate_root_kind, validate_signal_kind,
     validate_transfer_status, validate_transport_mode,
@@ -16,9 +16,10 @@ use laravel::db;
 const PAIRING_TTL_SECONDS: i64 = 600;
 const DEVICE_ONLINE_THRESHOLD_SECONDS: i64 = 120;
 const TRANSFER_TICKET_TTL_SECONDS: i64 = 1800;
+const TRANSFER_MAX_LIFETIME_SECONDS: i64 = 86400;
 const SIGNAL_TTL_SECONDS: i64 = 180;
 
-fn random_prefixed_hex(prefix: &str, byte_len: usize) -> laravel::Result<String> {
+pub(super) fn random_prefixed_hex(prefix: &str, byte_len: usize) -> laravel::Result<String> {
     let mut bytes = vec![0u8; byte_len];
     getrandom::fill(&mut bytes).map_err(|_| laravel::abort_with(500, "Randomness unavailable."))?;
     let mut out = String::with_capacity(prefix.len() + byte_len * 2);
@@ -196,6 +197,7 @@ pub(crate) async fn complete_pairing(
         .await?
         .ok_or_else(|| laravel::abort_with(500, "Failed to register mesh device."))?;
 
+        identity::record_audit_event(Some(user_id),Some(user_id),"mesh_device_paired","Mesh device paired",serde_json::json!({"device_id":dev_id})).await?;
         Ok((dev_id, user_id))
     })
     .await?;
@@ -206,6 +208,8 @@ pub(crate) async fn complete_pairing(
 
 pub(crate) async fn authenticate_mesh_device(
     raw_auth_header: Option<&str>,
+    session_header: Option<&str>,
+    bootstrap: bool,
 ) -> laravel::Result<AuthenticatedMeshDevice> {
     let raw = raw_auth_header.unwrap_or("").trim();
     let Some(token) = raw.strip_prefix("Bearer ").map(str::trim) else {
@@ -216,7 +220,7 @@ pub(crate) async fn authenticate_mesh_device(
     }
     let token_hash = sha256_hex(token);
     let Some(row) = db::query!(
-        "SELECT d.id, d.user_id, u.suspended_at IS NOT NULL AS suspended
+        "SELECT d.id, d.user_id, u.suspended_at IS NOT NULL AS suspended, d.control_session_required, d.lan_public_key IS NOT NULL AS pinned
          FROM mesh_devices d
          JOIN users u ON u.id = d.user_id
          WHERE d.auth_token_hash = {token_hash}
@@ -234,10 +238,21 @@ pub(crate) async fn authenticate_mesh_device(
         return Err(laravel::abort_with(403, "Account is suspended."));
     }
 
-    Ok(AuthenticatedMeshDevice {
+    let device = AuthenticatedMeshDevice {
         device_id: row.try_get("id")?,
         user_id: row.try_get("user_id")?,
-    })
+        credential_digest: super::mesh_control_session::digest(token),
+        control_session_digest: super::mesh_control_session::session_digest(session_header)?,
+    };
+    if !bootstrap {
+        super::mesh_control_session::authorize(
+            &device,
+            row.try_get("control_session_required")?,
+            row.try_get("pinned")?,
+        )
+        .await?;
+    }
+    Ok(device)
 }
 
 pub(crate) async fn record_heartbeat(
@@ -247,26 +262,84 @@ pub(crate) async fn record_heartbeat(
     let conn_type = validate_connection_type(&dto.connection_type)?;
     let clean_version = clean_opt(dto.agent_version.as_deref(), 32);
     let clean_iroh = clean_opt(dto.iroh_node_id.as_deref(), 128);
-    let clean_relay = clean_opt(dto.relay_url.as_deref(), 255);
+    let protocol = match dto.quic_protocol_version {
+        None | Some(0) => 0,
+        Some(3)
+            if clean_iroh.as_ref().is_some_and(|id| {
+                id.len() == 64 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            }) =>
+        {
+            3
+        }
+        _ => return Err(laravel::abort_with(422, "Unsupported QUIC protocol capability.")),
+    };
+    let clean_relay = crate::domains::storage::dto::mesh::validate_relay_url(dto.relay_url.as_deref())?;
+    if clean_relay.is_some()
+        && clean_iroh
+            .as_ref()
+            .is_none_or(|key| key.len() != 64 || !key.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+    {
+        return Err(laravel::abort_with(
+            422,
+            "A relay requires a valid QUIC endpoint identity.",
+        ));
+    }
+    let qos_session = match dto.qos_session.as_deref() {
+        Some(s)
+            if protocol == 3
+                && s.len() == 64
+                && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) =>
+        {
+            Some(s)
+        }
+        Some(_) => return Err(laravel::abort_with(422, "Invalid Mesh QoS session.")),
+        None => None,
+    };
+    let qos_sample = match dto.qos_sample.as_ref() {
+        Some(sample) if protocol == 3 && sample.valid() => Some(serde_json::to_string(sample)?),
+        Some(_) => return Err(laravel::abort_with(422, "Invalid Mesh QoS telemetry.")),
+        None => None,
+    };
+    let (lan_protocol, lan_public_key) = super::mesh_lan_identity::validate(
+        device.device_id,
+        dto.lan_protocol_version,
+        dto.lan_public_key.as_deref(),
+        dto.lan_key_proof.as_deref(),
+    )?;
+    super::mesh_control_session::validate_proof(
+        &device,
+        lan_public_key.as_deref(),
+        dto.control_session_proof.as_deref(),
+        dto.control_session_timestamp,
+    )?;
     let lan_addrs = validate_lan_addrs(&dto.lan_addrs)?;
     let lan_addrs_json = serde_json::to_string(&lan_addrs)?;
 
     db::transaction(async |_| {
+        super::mesh_control_session::claim(&device,lan_public_key.as_deref()).await?;
         let updated = db::query!(
             "UPDATE mesh_devices
              SET connection_type = {conn_type},
                  agent_version = COALESCE({clean_version}, agent_version),
-                 iroh_node_id = COALESCE({clean_iroh}, iroh_node_id),
-                 relay_url = COALESCE({clean_relay}, relay_url),
+                 iroh_node_id = {clean_iroh},
+                 quic_protocol_version = {protocol},
+                 lan_protocol_version = {lan_protocol},
+                 lan_public_key = COALESCE(lan_public_key,{lan_public_key}),
+                 qos_session = {qos_session},
+                 qos_sample = CASE WHEN {protocol} = 3 THEN COALESCE(CAST({qos_sample} AS jsonb), qos_sample) ELSE NULL END,
+                 qos_sampled_at = CASE WHEN {protocol} <> 3 THEN NULL WHEN CAST({qos_sample} AS text) IS NOT NULL THEN clock_timestamp() ELSE qos_sampled_at END,
+                 relay_url = {clean_relay},
                  lan_addrs = {lan_addrs_json}::jsonb,
                  last_seen_at = clock_timestamp(),
                  updated_at = clock_timestamp()
-             WHERE id = {device.device_id} AND user_id = {device.user_id} AND revoked_at IS NULL"
+             WHERE id = {device.device_id} AND user_id = {device.user_id} AND revoked_at IS NULL
+               AND ({lan_public_key}::text IS NULL OR lan_public_key IS NULL OR lan_public_key = {lan_public_key})
+               AND ({lan_public_key}::text IS NULL OR NOT EXISTS(SELECT 1 FROM mesh_devices other WHERE other.lan_public_key={lan_public_key} AND other.id<>mesh_devices.id))"
         )
         .update()
         .await?;
         if updated == 0 {
-            return Err(laravel::abort_with(401, "Mesh device is revoked or unavailable."));
+            return Err(laravel::abort_with(409, "Mesh device identity changed or device unavailable; re-enrollment required."));
         }
 
         for report in dto.roots.iter().take(64) {
@@ -276,12 +349,18 @@ pub(crate) async fn record_heartbeat(
             let total_bytes = report.total_bytes.filter(|v| *v >= 0);
             let free_bytes = report.free_bytes.filter(|v| *v >= 0);
             let mount_id = clean_opt(report.mount_identity.as_deref(), 255);
+            let fresh_capacity = report.available
+                && mount_id.is_some()
+                && total_bytes
+                    .zip(free_bytes)
+                    .is_some_and(|(total, free)| total > 0 && free <= total);
             db::query!(
                 "UPDATE mesh_shared_roots
                  SET mount_identity = COALESCE({mount_id}, mount_identity),
                      total_bytes = COALESCE({total_bytes}, total_bytes),
                      free_bytes = COALESCE({free_bytes}, free_bytes),
                      available = {report.available},
+                     capacity_reported_at = CASE WHEN {fresh_capacity} THEN clock_timestamp() ELSE NULL END,
                      last_synced_at = clock_timestamp(),
                      updated_at = clock_timestamp()
                  WHERE id = {report.root_id} AND device_id = {device.device_id} AND user_id = {device.user_id}"
@@ -298,64 +377,6 @@ pub(crate) async fn record_heartbeat(
 
 pub(crate) async fn get_device_manifest(device: AuthenticatedMeshDevice) -> laravel::Result<MeshDeviceSummary> {
     load_device_summary(device.device_id, device.user_id).await
-}
-
-pub(crate) async fn rotate_device_token(user: &User, device_id: i64) -> laravel::Result<RotatedMeshDeviceToken> {
-    let owner = identity::owner(user)?;
-    if device_id <= 0 {
-        return Err(laravel::abort_with(422, "Invalid device identifier."));
-    }
-    let new_token = random_prefixed_hex("rxm_", 32)?;
-    let new_hash = sha256_hex(&new_token);
-
-    let row = db::query!(
-        "SELECT revoked_at IS NOT NULL AS revoked
-         FROM mesh_devices
-         WHERE id = {device_id} AND user_id = {owner}
-         LIMIT 1"
-    )
-    .select()
-    .await?
-    .into_iter()
-    .next()
-    .ok_or_else(|| laravel::abort_with(404, "Mesh device unavailable."))?;
-
-    if row.try_get::<bool>("revoked")? {
-        return Err(laravel::abort_with(409, "Cannot rotate token for a revoked device."));
-    }
-
-    db::query!(
-        "UPDATE mesh_devices
-         SET auth_token_hash = {new_hash}, updated_at = clock_timestamp()
-         WHERE id = {device_id} AND user_id = {owner} AND revoked_at IS NULL"
-    )
-    .update()
-    .await?;
-
-    Ok(RotatedMeshDeviceToken {
-        device_id: device_id.to_string(),
-        auth_token: new_token,
-    })
-}
-
-pub(crate) async fn revoke_device(user: &User, device_id: i64) -> laravel::Result<()> {
-    let owner = identity::owner(user)?;
-    if device_id <= 0 {
-        return Err(laravel::abort_with(422, "Invalid device identifier."));
-    }
-    let updated = db::query!(
-        "UPDATE mesh_devices
-         SET revoked_at = COALESCE(revoked_at, clock_timestamp()),
-             connection_type = 'offline',
-             updated_at = clock_timestamp()
-         WHERE id = {device_id} AND user_id = {owner}"
-    )
-    .update()
-    .await?;
-    if updated == 0 {
-        return Err(laravel::abort_with(404, "Mesh device unavailable."));
-    }
-    Ok(())
 }
 
 pub(crate) async fn create_shared_root(
@@ -429,15 +450,20 @@ pub(crate) async fn delete_shared_root(user: &User, device_id: i64, root_id: i64
     if device_id <= 0 || root_id <= 0 {
         return Err(laravel::abort_with(422, "Invalid identifier."));
     }
-    let deleted = db::query!(
-        "DELETE FROM mesh_shared_roots WHERE id = {root_id} AND device_id = {device_id} AND user_id = {owner}"
-    )
-    .delete()
-    .await?;
-    if deleted == 0 {
-        return Err(laravel::abort_with(404, "Shared root unavailable."));
-    }
-    Ok(())
+    db::transaction(async |_| {
+        super::mesh_admission::lock_admission().await?;
+        super::mesh_admission::ensure_root_not_reserved(owner, root_id).await?;
+        let deleted = db::query!(
+            "DELETE FROM mesh_shared_roots WHERE id = {root_id} AND device_id = {device_id} AND user_id = {owner}"
+        )
+        .delete()
+        .await?;
+        if deleted == 0 {
+            return Err(laravel::abort_with(404, "Shared root unavailable."));
+        }
+        Ok(())
+    })
+    .await
 }
 
 pub(crate) async fn list_storage_network(user: &User) -> laravel::Result<StorageNetworkOverview> {
@@ -565,6 +591,7 @@ pub(crate) async fn list_storage_network(user: &User) -> laravel::Result<Storage
 
 fn map_transfer_summary(row: &laravel::db::Row) -> laravel::Result<MeshTransferSummary> {
     Ok(MeshTransferSummary {
+        priority: row.try_get("priority")?,
         id: row.try_get::<i64>("id")?.to_string(),
         source_device_id: row.try_get::<i64>("source_device_id")?.to_string(),
         source_device_name: row.try_get("source_device_name")?,
@@ -584,6 +611,8 @@ fn map_transfer_summary(row: &laravel::db::Row) -> laravel::Result<MeshTransferS
             .map(|s| s.trim().to_owned()),
         transport_mode: row.try_get("transport_mode")?,
         status: row.try_get("status")?,
+        publication_authorized: row.try_get("publication_authorized")?,
+        lan_scoped: row.try_get("lan_scoped")?,
         error_message: row.try_get("error_message")?,
         expires_at_unix: row.try_get::<i64>("expires_at_unix")?.to_string(),
         created_at_unix: row.try_get::<i64>("created_at_unix")?.to_string(),
@@ -598,7 +627,7 @@ async fn load_transfer_summary(transfer_id: i64, owner_id: i64) -> laravel::Resu
         "SELECT t.id, t.source_device_id, sd.name AS source_device_name, t.source_root_id, t.source_path,
                 t.dest_device_id, dd.name AS dest_device_name, t.dest_root_id, t.dest_path,
                 t.size_bytes, t.transferred_bytes, t.expected_sha256, t.verified_sha256,
-                t.transport_mode, t.status, t.error_message,
+                t.transport_mode, t.lan_scoped, t.status, t.priority, t.error_message, t.publication_authorized_at IS NOT NULL AS publication_authorized,
                 floor(extract(epoch FROM t.expires_at))::bigint AS expires_at_unix,
                 floor(extract(epoch FROM t.created_at))::bigint AS created_at_unix,
                 floor(extract(epoch FROM t.completed_at))::bigint AS completed_at_unix
@@ -614,12 +643,33 @@ async fn load_transfer_summary(transfer_id: i64, owner_id: i64) -> laravel::Resu
     map_transfer_summary(&row)
 }
 
+/// Expired tickets are terminal even when neither device reconnects.
+pub(crate) async fn expire_due_mesh_transfers(owner_id: Option<i64>) -> laravel::Result<()> {
+    db::query!(
+        "UPDATE mesh_transfers
+         SET status = 'failed', ticket_secret = NULL,
+             error_message = CASE WHEN publication_authorized_at IS NOT NULL THEN 'Publication outcome unknown: reconciliation required.' ELSE 'Transfer ticket expired.' END,
+             completed_at = clock_timestamp(), updated_at = clock_timestamp()
+         WHERE id IN (
+             SELECT id FROM mesh_transfers
+             WHERE status IN ('pending', 'in_progress') AND expires_at <= clock_timestamp()
+               AND ({owner_id}::bigint IS NULL OR user_id = {owner_id})
+             ORDER BY expires_at, id
+             LIMIT 250 FOR UPDATE SKIP LOCKED
+         ) AND status IN ('pending', 'in_progress')"
+    )
+    .update()
+    .await?;
+    Ok(())
+}
+
 async fn list_mesh_transfers_for_owner(owner_id: i64) -> laravel::Result<Vec<MeshTransferSummary>> {
+    expire_due_mesh_transfers(Some(owner_id)).await?;
     let rows = db::query!(
         "SELECT t.id, t.source_device_id, sd.name AS source_device_name, t.source_root_id, t.source_path,
                 t.dest_device_id, dd.name AS dest_device_name, t.dest_root_id, t.dest_path,
                 t.size_bytes, t.transferred_bytes, t.expected_sha256, t.verified_sha256,
-                t.transport_mode, t.status, t.error_message,
+                t.transport_mode, t.lan_scoped, t.status, t.priority, t.error_message, t.publication_authorized_at IS NOT NULL AS publication_authorized,
                 floor(extract(epoch FROM t.expires_at))::bigint AS expires_at_unix,
                 floor(extract(epoch FROM t.created_at))::bigint AS created_at_unix,
                 floor(extract(epoch FROM t.completed_at))::bigint AS completed_at_unix
@@ -667,13 +717,23 @@ pub(crate) async fn create_mesh_transfer(
         other => other,
     };
     let expected_sha256 = validate_optional_sha256(dto.expected_sha256.as_deref())?;
-    let transport_mode = match dto.transport_mode.as_deref() {
-        Some(mode) => validate_transport_mode(mode)?,
-        None => "lan_direct".to_owned(),
+    let priority = dto.priority.as_deref().unwrap_or("normal");
+    if !matches!(priority, "low" | "normal" | "high") {
+        return Err(laravel::abort_with(422, "Invalid Mesh transfer priority."));
+    }
+    let requested_mode = dto.transport_mode.as_deref().map(str::trim).unwrap_or("lan_direct");
+    let explicit_mode = if requested_mode.eq_ignore_ascii_case("auto") {
+        None
+    } else {
+        Some(validate_transport_mode(requested_mode)?)
     };
 
     let src_row = db::query!(
-        "SELECT r.allow_read
+        "SELECT r.allow_read, d.lan_protocol_version, d.lan_public_key,
+                COALESCE(d.quic_protocol_version = 3 AND length(d.iroh_node_id) = 64 AND d.iroh_node_id ~ '^[0-9a-f]+$'
+                    AND d.last_seen_at >= clock_timestamp() - make_interval(secs => {DEVICE_ONLINE_THRESHOLD_SECONDS}::double precision)
+                    AND d.connection_type <> 'offline'
+                    AND jsonb_array_length(d.lan_addrs) > 0, false) AS direct_quic
          FROM mesh_shared_roots r
          JOIN mesh_devices d ON d.id = r.device_id
          WHERE r.id = {dto.source_root_id}
@@ -695,7 +755,11 @@ pub(crate) async fn create_mesh_transfer(
     }
 
     let dst_row = db::query!(
-        "SELECT r.allow_write
+        "SELECT r.allow_write, d.platform, d.lan_protocol_version, d.lan_public_key,
+                COALESCE(d.quic_protocol_version = 3 AND length(d.iroh_node_id) = 64 AND d.iroh_node_id ~ '^[0-9a-f]+$'
+                    AND d.last_seen_at >= clock_timestamp() - make_interval(secs => {DEVICE_ONLINE_THRESHOLD_SECONDS}::double precision)
+                    AND d.connection_type <> 'offline'
+                    AND jsonb_array_length(d.lan_addrs) > 0, false) AS direct_quic
          FROM mesh_shared_roots r
          JOIN mesh_devices d ON d.id = r.device_id
          WHERE r.id = {dto.dest_root_id}
@@ -716,16 +780,60 @@ pub(crate) async fn create_mesh_transfer(
         ));
     }
 
+    // Resolve automatic mode exactly once, before issuing the ticket. An admitted
+    // QUIC transfer cannot be downgraded by a progress request or failure.
+    let both_quic = dto.source_device_id != dto.dest_device_id
+        && src_row.try_get::<bool>("direct_quic")?
+        && dst_row.try_get::<bool>("direct_quic")?;
+    let transport_mode = match explicit_mode.as_deref() {
+        Some("iroh_p2p") if !both_quic => {
+            return Err(laravel::abort_with(
+                409,
+                "Both devices must be online with direct QUIC enabled.",
+            ));
+        }
+        Some("webrtc" | "relay") => {
+            return Err(laravel::abort_with(
+                422,
+                "This device-to-device transport is not available yet.",
+            ));
+        }
+        Some(mode) => mode.to_owned(),
+        None if both_quic => "iroh_p2p".to_owned(),
+        None => "lan_direct".to_owned(),
+    };
+    let dst_version = dst_row.try_get::<i32>("lan_protocol_version")?;
+    let dst_platform = dst_row.try_get::<String>("platform")?;
+    let dst_key = dst_row.try_get::<Option<String>>("lan_public_key")?;
+    let src_key = src_row.try_get::<Option<String>>("lan_public_key")?;
+    let lan_scoped = transport_mode == "lan_direct" && dst_platform == "linux" && matches!(dst_version, 1 | 2);
+    let (lan_source_key, lan_dest_key) = if transport_mode == "lan_direct" && dst_platform == "linux" {
+        if dst_version == 2 {
+            match (src_row.try_get::<i32>("lan_protocol_version")?, src_key, dst_key) {
+                (2, Some(src), Some(dst)) if src != dst => (Some(src), Some(dst)),
+                _ => return Err(laravel::abort_with(409, "Both endpoints need enrolled LAN identities.")),
+            }
+        } else if dst_version == 1 && dst_key.is_none() && src_key.is_none() {
+            (None, None)
+        } else {
+            return Err(laravel::abort_with(
+                409,
+                "Linux destination requires the enrolled LAN protocol; downgrade refused.",
+            ));
+        }
+    } else {
+        (None, None)
+    };
     let ticket_secret = random_prefixed_hex("rxt_", 24)?;
     let ticket_hash = sha256_hex(&ticket_secret);
 
     let transfer_id = db::query!(
         "INSERT INTO mesh_transfers
          (user_id, source_device_id, source_root_id, source_path, dest_device_id, dest_root_id, dest_path,
-          size_bytes, expected_sha256, ticket_secret, ticket_hash, transport_mode, status, expires_at)
+          size_bytes, expected_sha256, ticket_secret, ticket_hash, transport_mode, lan_scoped, lan_source_key, lan_dest_key, priority, status, expires_at)
          VALUES ({owner}, {dto.source_device_id}, {dto.source_root_id}, {source_path},
                  {dto.dest_device_id}, {dto.dest_root_id}, {dest_path},
-                 {size_bytes}, {expected_sha256}, {ticket_secret}, {ticket_hash}, {transport_mode},
+                 {size_bytes}, {expected_sha256}, {ticket_secret}, {ticket_hash}, {transport_mode}, {lan_scoped}, {lan_source_key}, {lan_dest_key}, {priority},
                  'pending', clock_timestamp() + make_interval(secs => {TRANSFER_TICKET_TTL_SECONDS}::double precision))
          RETURNING id"
     )
@@ -749,12 +857,22 @@ pub(crate) async fn cancel_mesh_transfer(user: &User, transfer_id: i64) -> larav
              updated_at = clock_timestamp()
          WHERE id = {transfer_id}
            AND user_id = {owner}
-           AND status IN ('pending', 'in_progress')"
+           AND status IN ('pending', 'in_progress') AND expires_at > clock_timestamp() AND publication_authorized_at IS NULL"
     )
     .update()
     .await?;
 
     if updated == 0 {
+        let existing = load_transfer_summary(transfer_id, owner).await?;
+        if existing.publication_authorized {
+            return Err(laravel::abort_with(
+                409,
+                "Publication has already been authorized; cancellation is no longer safe.",
+            ));
+        }
+        if existing.status == "cancelled" {
+            return Ok(existing);
+        }
         return Err(laravel::abort_with(404, "Active mesh transfer not found."));
     }
     load_transfer_summary(transfer_id, owner).await
@@ -765,26 +883,96 @@ pub(crate) async fn list_agent_pending_transfers(
 ) -> laravel::Result<Vec<AgentPendingTransfer>> {
     let dev_id = device.device_id;
     let owner_id = device.user_id;
+    let credential = device.credential_hash();
+    let session = device.control_session_hash();
+    expire_due_mesh_transfers(Some(owner_id)).await?;
+    // Only the active source can extend its own live scoped transfer, never a cancelled/expired ticket.
+    db::query!(
+        "UPDATE mesh_transfers t
+         SET expires_at = LEAST(t.created_at + make_interval(secs => {TRANSFER_MAX_LIFETIME_SECONDS}::double precision),
+                               clock_timestamp() + make_interval(secs => {TRANSFER_TICKET_TTL_SECONDS}::double precision))
+         WHERE t.user_id = {owner_id} AND t.source_device_id = {dev_id}
+           AND EXISTS(SELECT 1 FROM mesh_devices caller JOIN users u ON u.id=caller.user_id
+                 WHERE caller.id={dev_id} AND caller.user_id={owner_id} AND caller.revoked_at IS NULL AND u.suspended_at IS NULL
+                 AND caller.auth_token_hash={credential}
+                 AND ((NOT caller.control_session_required AND {session}::text IS NULL) OR
+                    (caller.control_session_required AND caller.control_session_hash={session} AND caller.control_session_expires_at>clock_timestamp())))
+           AND t.status = 'in_progress'
+           AND t.reserved_bytes IS NOT NULL
+           AND ((t.transport_mode = 'iroh_p2p'
+                AND EXISTS (SELECT 1 FROM mesh_devices d WHERE d.id = t.source_device_id AND d.quic_protocol_version = 3)
+                AND EXISTS (SELECT 1 FROM mesh_devices d WHERE d.id = t.dest_device_id AND d.quic_protocol_version = 3))
+             OR (t.lan_scoped AND EXISTS (SELECT 1 FROM mesh_devices dd JOIN mesh_devices sd ON sd.id=t.source_device_id
+                    WHERE dd.id=t.dest_device_id AND (
+                    (t.lan_source_key IS NULL AND dd.lan_protocol_version=1 AND dd.lan_public_key IS NULL AND sd.lan_public_key IS NULL)
+                    OR (t.lan_source_key IS NOT NULL AND dd.lan_protocol_version=2 AND sd.lan_protocol_version=2
+                        AND dd.lan_public_key=t.lan_dest_key AND sd.lan_public_key=t.lan_source_key)))
+                AND (SELECT fleet_mib FROM mesh_qos_policy WHERE id=1)=0))
+           AND t.ticket_secret IS NOT NULL AND t.expires_at > clock_timestamp()
+           AND t.expires_at < clock_timestamp() + interval '5 minutes'
+           AND t.expires_at < t.created_at + make_interval(secs => {TRANSFER_MAX_LIFETIME_SECONDS}::double precision)
+           AND EXISTS (SELECT 1 FROM mesh_devices d WHERE d.id = t.dest_device_id AND d.user_id = t.user_id AND d.revoked_at IS NULL AND d.last_seen_at > clock_timestamp() - interval '120 seconds'
+              AND (NOT d.control_session_required OR d.control_session_expires_at>clock_timestamp()))
+           AND EXISTS (SELECT 1 FROM mesh_shared_roots r WHERE r.id = t.source_root_id AND r.user_id = t.user_id AND r.device_id = t.source_device_id AND r.allow_read AND r.available)
+           AND EXISTS (SELECT 1 FROM mesh_shared_roots r WHERE r.id = t.dest_root_id AND r.user_id = t.user_id AND r.device_id = t.dest_device_id AND r.allow_write AND r.available AND r.mount_identity = t.reserved_root_identity)"
+    ).update().await?;
     let rows = db::query!(
-        "SELECT t.id, t.source_device_id, t.source_root_id, t.source_path,
+        "WITH eligible AS (SELECT t.id, t.source_device_id, t.source_root_id, t.source_path,
                 t.dest_device_id, t.dest_root_id, t.dest_path,
                 t.size_bytes, t.transferred_bytes, t.expected_sha256,
-                t.transport_mode, t.status, t.ticket_secret,
+                t.transport_mode, t.lan_scoped, t.lan_source_key, t.lan_dest_key, t.status, t.ticket_secret, t.priority,
+                LEAST(2, CASE t.priority WHEN 'high' THEN 2 WHEN 'normal' THEN 1 ELSE 0 END + floor(GREATEST(0,extract(epoch FROM statement_timestamp() - t.created_at))/120)) AS effective_priority,
                 floor(extract(epoch FROM t.expires_at))::bigint AS expires_at_unix,
-                sd.lan_addrs::text AS source_lan_addrs, sd.iroh_node_id AS source_iroh_node_id,
-                dd.lan_addrs::text AS dest_lan_addrs, dd.iroh_node_id AS dest_iroh_node_id
+                sd.lan_addrs::text AS source_lan_addrs, sd.iroh_node_id AS source_iroh_node_id, sd.relay_url AS source_relay_url,
+                dd.lan_addrs::text AS dest_lan_addrs, dd.iroh_node_id AS dest_iroh_node_id, dd.relay_url AS dest_relay_url,
+                t.created_at, t.reserved_bytes IS NOT NULL AS admitted,
+                row_number() OVER (PARTITION BY (t.source_device_id = {dev_id})
+                    ORDER BY CASE WHEN t.status = 'in_progress' OR t.reserved_bytes IS NOT NULL THEN 0 ELSE 1 END, LEAST(2, CASE t.priority WHEN 'high' THEN 2 WHEN 'normal' THEN 1 ELSE 0 END + floor(GREATEST(0,extract(epoch FROM statement_timestamp() - t.created_at))/120)) DESC, t.created_at, t.id) AS role_rank
          FROM mesh_transfers t
          JOIN mesh_devices sd ON sd.id = t.source_device_id
          JOIN mesh_devices dd ON dd.id = t.dest_device_id
          WHERE t.user_id = {owner_id}
+           AND EXISTS(SELECT 1 FROM mesh_devices caller JOIN users u ON u.id=caller.user_id
+                 WHERE caller.id={dev_id} AND caller.user_id={owner_id} AND caller.revoked_at IS NULL AND u.suspended_at IS NULL
+                 AND caller.auth_token_hash={credential}
+                 AND ((NOT caller.control_session_required AND {session}::text IS NULL) OR
+                    (caller.control_session_required AND caller.control_session_hash={session} AND caller.control_session_expires_at>clock_timestamp())))
            AND t.status IN ('pending', 'in_progress')
            AND t.expires_at > clock_timestamp()
            AND t.ticket_secret IS NOT NULL
            AND sd.revoked_at IS NULL
            AND dd.revoked_at IS NULL
+           AND (NOT sd.control_session_required OR sd.control_session_expires_at>clock_timestamp())
+           AND (NOT dd.control_session_required OR dd.control_session_expires_at>clock_timestamp())
+           AND (t.transport_mode <> 'lan_direct' OR t.lan_scoped OR dd.platform <> 'linux')
+           AND (NOT t.lan_scoped OR (((t.lan_source_key IS NULL AND dd.lan_protocol_version=1 AND dd.lan_public_key IS NULL AND sd.lan_public_key IS NULL)
+                     OR (t.lan_source_key IS NOT NULL AND dd.lan_protocol_version=2 AND sd.lan_protocol_version=2
+                        AND dd.lan_public_key=t.lan_dest_key AND sd.lan_public_key=t.lan_source_key))
+               AND (SELECT fleet_mib FROM mesh_qos_policy WHERE id=1)=0
+               AND (t.source_device_id = {dev_id} OR (t.reserved_bytes IS NOT NULL AND EXISTS (
+                   SELECT 1 FROM mesh_shared_roots r WHERE r.id=t.dest_root_id AND r.available
+                     AND r.mount_identity=t.reserved_root_identity)))))
+           AND (t.transport_mode <> 'iroh_p2p' OR (sd.quic_protocol_version = 3 AND dd.quic_protocol_version = 3
+                AND ((SELECT fleet_mib FROM mesh_qos_policy WHERE id=1)=0 OR (
+                    EXISTS(SELECT 1 FROM mesh_bandwidth_leases l WHERE l.device_id=sd.id AND l.outgoing AND l.session_id=sd.qos_session AND l.expires_at>clock_timestamp())
+                    AND EXISTS(SELECT 1 FROM mesh_bandwidth_leases l WHERE l.device_id=dd.id AND NOT l.outgoing AND l.session_id=dd.qos_session AND l.expires_at>clock_timestamp())))
+
+                AND (t.source_device_id = {dev_id} OR (t.reserved_bytes IS NOT NULL AND EXISTS (
+                    SELECT 1 FROM mesh_shared_roots r WHERE r.id = t.dest_root_id AND r.available
+                        AND r.mount_identity = t.reserved_root_identity)))))
+           AND EXISTS (
+               SELECT 1 FROM mesh_shared_roots sr
+               WHERE sr.id = t.source_root_id AND sr.device_id = t.source_device_id
+                 AND sr.user_id = t.user_id AND sr.allow_read
+           )
+           AND EXISTS (
+               SELECT 1 FROM mesh_shared_roots dr
+               WHERE dr.id = t.dest_root_id AND dr.device_id = t.dest_device_id
+                 AND dr.user_id = t.user_id AND dr.allow_write
+           )
            AND (t.source_device_id = {dev_id} OR t.dest_device_id = {dev_id})
-         ORDER BY t.created_at ASC, t.id ASC
-         LIMIT 20"
+         ) SELECT * FROM eligible WHERE role_rank <= 20
+         ORDER BY CASE WHEN status = 'in_progress' OR admitted THEN 0 ELSE 1 END, effective_priority DESC, created_at, id"
     )
     .select()
     .await?;
@@ -810,7 +998,18 @@ pub(crate) async fn list_agent_pending_transfers(
             continue;
         };
 
+        let source_key: Option<String> = row.try_get("lan_source_key")?;
+        let dest_key: Option<String> = row.try_get("lan_dest_key")?;
         out.push(AgentPendingTransfer {
+            lan_authenticated: source_key.is_some() && dest_key.is_some(),
+            local_lan_public_key: if is_source {
+                source_key.clone()
+            } else {
+                dest_key.clone()
+            },
+            peer_lan_public_key: if is_source { dest_key } else { source_key },
+            lan_scoped: row.try_get("lan_scoped")?,
+            priority: row.try_get("priority")?,
             id: row.try_get::<i64>("id")?.to_string(),
             role: if is_source { "source" } else { "dest" }.to_owned(),
             source_device_id: src_dev.to_string(),
@@ -822,6 +1021,11 @@ pub(crate) async fn list_agent_pending_transfers(
             peer_device_id: peer_device_id.to_string(),
             peer_lan_addrs: parse_lan_addrs_json(&peer_lan_json),
             peer_iroh_node_id: peer_iroh,
+            peer_relay_url: if is_source {
+                row.try_get("dest_relay_url")?
+            } else {
+                row.try_get("source_relay_url")?
+            },
             size_bytes: row.try_get::<Option<i64>>("size_bytes")?.map(|v| v.to_string()),
             transferred_bytes: row.try_get::<i64>("transferred_bytes")?.to_string(),
             expected_sha256: row
@@ -844,7 +1048,12 @@ pub(crate) async fn update_agent_transfer_progress(
     if transfer_id <= 0 {
         return Err(laravel::abort_with(422, "Invalid transfer identifier."));
     }
-    let next_status = validate_transfer_status(&dto.status)?;
+    let publication_request = dto.status == "publishing";
+    let next_status = if publication_request {
+        "in_progress".to_owned()
+    } else {
+        validate_transfer_status(&dto.status)?
+    };
     if dto.transferred_bytes < 0 {
         return Err(laravel::abort_with(422, "Transferred byte count cannot be negative."));
     }
@@ -862,46 +1071,174 @@ pub(crate) async fn update_agent_transfer_progress(
 
     let dev_id = device.device_id;
     let owner_id = device.user_id;
+    let credential = device.credential_hash();
+    let session = device.control_session_hash();
 
-    let updated = if is_terminal {
-        db::query!(
+    let scoped_lan = db::query!("SELECT lan_scoped FROM mesh_transfers WHERE id={transfer_id} AND user_id={owner_id} AND (source_device_id={dev_id} OR dest_device_id={dev_id})").scalar::<bool>().await?.unwrap_or(false);
+    let scoped_request =
+        next_mode.as_deref() == Some("iroh_p2p") || (scoped_lan && next_mode.as_deref() == Some("lan_direct"));
+    if next_status == "in_progress" && !publication_request && scoped_request {
+        if dto.transferred_bytes != 0 || verified_sha256.is_some() {
+            return Err(laravel::abort_with(
+                422,
+                "Scoped Mesh admission requires a source size, not a completion receipt.",
+            ));
+        }
+        super::mesh_admission::admit(&device, transfer_id, size_bytes, next_mode.as_deref().unwrap()).await?;
+        return load_transfer_summary(transfer_id, owner_id).await;
+    }
+
+    if publication_request {
+        let Some(digest) = verified_sha256.as_deref() else {
+            return Err(laravel::abort_with(422, "Publication requires a verified digest."));
+        };
+        let bytes = dto.transferred_bytes;
+        if size_bytes != Some(bytes) || !scoped_request {
+            return Err(laravel::abort_with(
+                422,
+                "Publication requires exact scoped Mesh file size.",
+            ));
+        }
+        let updated = db::query!(
+            "UPDATE mesh_transfers t
+             SET publication_authorized_at = COALESCE(t.publication_authorized_at, clock_timestamp()),
+                 status = 'in_progress', size_bytes = {bytes}, transferred_bytes = {bytes},
+                 verified_sha256 = {digest}, error_message = NULL, updated_at = clock_timestamp()
+             WHERE t.id = {transfer_id} AND t.user_id = {owner_id} AND t.dest_device_id = {dev_id}
+               AND EXISTS(SELECT 1 FROM mesh_devices caller JOIN users u ON u.id=caller.user_id
+                 WHERE caller.id={dev_id} AND caller.user_id={owner_id} AND caller.revoked_at IS NULL AND u.suspended_at IS NULL
+                 AND caller.auth_token_hash={credential}
+                 AND ((NOT caller.control_session_required AND {session}::text IS NULL) OR
+                    (caller.control_session_required AND caller.control_session_hash={session} AND caller.control_session_expires_at>clock_timestamp())))
+               AND t.transport_mode = {next_mode} AND t.status = 'in_progress'
+               AND ((t.transport_mode = 'iroh_p2p'
+                   AND EXISTS (SELECT 1 FROM mesh_devices d WHERE d.id = t.source_device_id AND d.quic_protocol_version = 3)
+                   AND EXISTS (SELECT 1 FROM mesh_devices d WHERE d.id = t.dest_device_id AND d.quic_protocol_version = 3))
+                 OR (t.lan_scoped AND EXISTS (SELECT 1 FROM mesh_devices dd JOIN mesh_devices sd ON sd.id=t.source_device_id
+                    WHERE dd.id=t.dest_device_id AND (
+                    (t.lan_source_key IS NULL AND dd.lan_protocol_version=1 AND dd.lan_public_key IS NULL AND sd.lan_public_key IS NULL)
+                    OR (t.lan_source_key IS NOT NULL AND dd.lan_protocol_version=2 AND sd.lan_protocol_version=2
+                        AND dd.lan_public_key=t.lan_dest_key AND sd.lan_public_key=t.lan_source_key)))
+                   AND (SELECT fleet_mib FROM mesh_qos_policy WHERE id=1)=0))
+               AND t.ticket_secret IS NOT NULL AND t.expires_at > clock_timestamp() + interval '30 seconds'
+               AND t.reserved_bytes = {bytes}
+               AND EXISTS (SELECT 1 FROM mesh_shared_roots r WHERE r.id = t.dest_root_id AND r.mount_identity = t.reserved_root_identity)
+               AND (t.size_bytes IS NULL OR t.size_bytes = {bytes}) AND t.transferred_bytes <= {bytes}
+               AND (t.expected_sha256 IS NULL OR trim(t.expected_sha256) = {digest})
+               AND (t.publication_authorized_at IS NULL OR trim(t.verified_sha256) = {digest})
+               AND EXISTS (SELECT 1 FROM mesh_devices d WHERE d.id = t.source_device_id AND d.user_id = t.user_id AND d.revoked_at IS NULL
+                   AND (NOT d.control_session_required OR d.control_session_expires_at>clock_timestamp()))
+               AND EXISTS (SELECT 1 FROM mesh_shared_roots r WHERE r.id = t.source_root_id AND r.user_id = t.user_id AND r.device_id = t.source_device_id AND r.allow_read AND r.available)
+               AND EXISTS (SELECT 1 FROM mesh_shared_roots r WHERE r.id = t.dest_root_id AND r.user_id = t.user_id AND r.device_id = t.dest_device_id AND r.allow_write AND r.available)"
+        ).update().await?;
+        if updated == 0 {
+            return Err(laravel::abort_with(409, "Publication authorization unavailable."));
+        }
+        return load_transfer_summary(transfer_id, owner_id).await;
+    }
+
+    // Only the destination can confirm a fenced, durably published QUIC file.
+    // Retry of an identical completed receipt from either endpoint is harmless.
+    let updated = db::query!(
             "UPDATE mesh_transfers
              SET status = {next_status},
                  transport_mode = COALESCE({next_mode}, transport_mode),
                  transferred_bytes = GREATEST(transferred_bytes, {dto.transferred_bytes}),
                  size_bytes = COALESCE({size_bytes}, size_bytes),
                  verified_sha256 = COALESCE({verified_sha256}, verified_sha256),
-                 error_message = COALESCE({error_message}, error_message),
-                 ticket_secret = NULL,
-                 completed_at = COALESCE(completed_at, clock_timestamp()),
+                 error_message = {error_message},
+                 ticket_secret = CASE WHEN {is_terminal} THEN NULL ELSE ticket_secret END,
+                 completed_at = CASE WHEN {is_terminal} THEN COALESCE(completed_at, clock_timestamp()) ELSE completed_at END,
                  updated_at = clock_timestamp()
              WHERE id = {transfer_id}
                AND user_id = {owner_id}
-               AND status IN ('pending', 'in_progress')
-               AND (source_device_id = {dev_id} OR dest_device_id = {dev_id})"
+               AND status IN ('pending', 'in_progress') AND expires_at > clock_timestamp()
+               AND (source_device_id = {dev_id} OR dest_device_id = {dev_id})
+               AND EXISTS(SELECT 1 FROM mesh_devices caller JOIN users u ON u.id=caller.user_id
+                 WHERE caller.id={dev_id} AND caller.user_id={owner_id} AND caller.revoked_at IS NULL AND u.suspended_at IS NULL
+                 AND caller.auth_token_hash={credential}
+                 AND ((NOT caller.control_session_required AND {session}::text IS NULL) OR
+                    (caller.control_session_required AND caller.control_session_hash={session} AND caller.control_session_expires_at>clock_timestamp())))
+               AND transport_mode = COALESCE({next_mode}, transport_mode)
+               AND ((transport_mode <> 'iroh_p2p' AND NOT lan_scoped
+                    AND (transport_mode <> 'lan_direct' OR (
+                        source_device_id={dev_id}
+                        AND EXISTS(SELECT 1 FROM mesh_devices d WHERE d.id=mesh_transfers.dest_device_id AND d.revoked_at IS NULL AND d.platform <> 'linux')
+                        AND EXISTS(SELECT 1 FROM mesh_shared_roots r WHERE r.id=mesh_transfers.source_root_id AND r.allow_read)
+                        AND EXISTS(SELECT 1 FROM mesh_shared_roots r WHERE r.id=mesh_transfers.dest_root_id AND r.allow_write)
+                        AND ({size_bytes}::bigint IS NULL OR size_bytes IS NULL OR {size_bytes}=size_bytes)
+                        AND (size_bytes IS NULL OR {dto.transferred_bytes}<=size_bytes)
+                        AND ({next_status}<>'completed' OR ({verified_sha256}::text IS NOT NULL
+                            AND (expected_sha256 IS NULL OR trim(expected_sha256)={verified_sha256})
+                            AND (size_bytes IS NULL OR size_bytes={dto.transferred_bytes})
+                            AND ({size_bytes}::bigint IS NULL OR {size_bytes}={dto.transferred_bytes})))
+                    ))) OR (
+                    reserved_bytes IS NOT NULL
+                    AND (({next_status} = 'completed' AND dest_device_id = {dev_id} AND publication_authorized_at IS NOT NULL)
+                     OR ({next_status} <> 'completed' AND source_device_id = {dev_id}
+                         AND (publication_authorized_at IS NULL OR {next_status} = 'in_progress')))
+                    AND expires_at > clock_timestamp()
+                    AND ((transport_mode='iroh_p2p'
+                        AND EXISTS (SELECT 1 FROM mesh_devices d WHERE d.id = mesh_transfers.source_device_id AND d.quic_protocol_version = 3)
+                        AND EXISTS (SELECT 1 FROM mesh_devices d WHERE d.id = mesh_transfers.dest_device_id AND d.quic_protocol_version = 3))
+                      OR (lan_scoped AND EXISTS (SELECT 1 FROM mesh_devices dd JOIN mesh_devices sd ON sd.id=mesh_transfers.source_device_id
+                         WHERE dd.id=mesh_transfers.dest_device_id AND (
+                            (mesh_transfers.lan_source_key IS NULL AND dd.lan_protocol_version=1 AND dd.lan_public_key IS NULL AND sd.lan_public_key IS NULL)
+                            OR (mesh_transfers.lan_source_key IS NOT NULL AND dd.lan_protocol_version=2 AND sd.lan_protocol_version=2
+                            AND dd.lan_public_key=mesh_transfers.lan_dest_key AND sd.lan_public_key=mesh_transfers.lan_source_key)))))
+                    AND (publication_authorized_at IS NULL OR {verified_sha256}::text IS NULL OR trim(verified_sha256) = {verified_sha256})
+                    AND ({size_bytes}::bigint IS NULL OR size_bytes IS NULL OR {size_bytes} = size_bytes)
+                    AND (size_bytes IS NULL OR {dto.transferred_bytes} <= size_bytes)
+                    AND ({size_bytes}::bigint IS NULL OR {dto.transferred_bytes} <= {size_bytes})
+                    AND ({next_status} <> 'completed' OR transferred_bytes <= {dto.transferred_bytes})
+                    AND EXISTS (
+                        SELECT 1 FROM mesh_devices d
+                        WHERE d.id = mesh_transfers.dest_device_id AND d.user_id = {owner_id}
+                          AND d.revoked_at IS NULL
+                    )
+                    AND EXISTS (
+                        SELECT 1 FROM mesh_shared_roots r
+                        WHERE r.id = mesh_transfers.source_root_id AND r.user_id = {owner_id}
+                          AND r.device_id = mesh_transfers.source_device_id AND r.allow_read
+                    )
+                    AND EXISTS (
+                        SELECT 1 FROM mesh_shared_roots r
+                        WHERE r.id = mesh_transfers.dest_root_id AND r.user_id = {owner_id}
+                          AND r.device_id = mesh_transfers.dest_device_id AND r.allow_write
+                    )
+                    AND ({next_status} <> 'completed' OR (
+                        {verified_sha256}::text IS NOT NULL
+                        AND (expected_sha256 IS NULL OR trim(expected_sha256) = {verified_sha256})
+                        AND (size_bytes IS NULL OR size_bytes = {dto.transferred_bytes})
+                        AND ({size_bytes}::bigint IS NULL OR {size_bytes} = {dto.transferred_bytes})
+                    ))
+               ))"
         )
         .update()
-        .await?
-    } else {
-        db::query!(
-            "UPDATE mesh_transfers
-             SET status = {next_status},
-                 transport_mode = COALESCE({next_mode}, transport_mode),
-                 transferred_bytes = GREATEST(transferred_bytes, {dto.transferred_bytes}),
-                 size_bytes = COALESCE({size_bytes}, size_bytes),
-                 verified_sha256 = COALESCE({verified_sha256}, verified_sha256),
-                 error_message = COALESCE({error_message}, error_message),
-                 updated_at = clock_timestamp()
-             WHERE id = {transfer_id}
-               AND user_id = {owner_id}
-               AND status IN ('pending', 'in_progress')
-               AND (source_device_id = {dev_id} OR dest_device_id = {dev_id})"
-        )
-        .update()
-        .await?
-    };
+        .await?;
 
     if updated == 0 {
+        if next_status == "completed" && scoped_request {
+            let bytes = dto.transferred_bytes;
+            let same = db::query!(
+                "SELECT EXISTS(SELECT 1 FROM mesh_transfers WHERE id = {transfer_id} AND user_id = {owner_id}
+                   AND (source_device_id = {dev_id} OR dest_device_id = {dev_id})
+                   AND EXISTS(SELECT 1 FROM mesh_devices caller JOIN users u ON u.id=caller.user_id
+                 WHERE caller.id={dev_id} AND caller.user_id={owner_id} AND caller.revoked_at IS NULL AND u.suspended_at IS NULL
+                 AND caller.auth_token_hash={credential}
+                 AND ((NOT caller.control_session_required AND {session}::text IS NULL) OR
+                    (caller.control_session_required AND caller.control_session_hash={session} AND caller.control_session_expires_at>clock_timestamp())))
+                   AND transport_mode = {next_mode} AND (transport_mode = 'iroh_p2p' OR lan_scoped) AND status = 'completed'
+                   AND publication_authorized_at IS NOT NULL AND size_bytes = {bytes}
+                   AND transferred_bytes = {bytes} AND trim(verified_sha256) = {verified_sha256})"
+            )
+            .scalar::<bool>()
+            .await?
+                == Some(true);
+            if same {
+                return load_transfer_summary(transfer_id, owner_id).await;
+            }
+        }
         return Err(laravel::abort_with(
             404,
             "Active mesh transfer unavailable for this device.",

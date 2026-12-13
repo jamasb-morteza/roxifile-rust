@@ -13,6 +13,7 @@ fn schedule(schedule: &mut Schedule) {
         .call(crate::domains::networking::proxy_probe::scheduled)
         .every_minute();
     schedule.call(webhooks_dispatch).every_minute();
+    schedule.call(mesh_transfer_expiry).every_minute();
 }
 
 async fn webhooks_dispatch() -> laravel::Result<()> {
@@ -28,4 +29,8 @@ async fn transfer_maintenance(
     config: laravel::config::Section<crate::config::SpoolStorage>,
 ) -> laravel::Result<()> {
     crate::domains::transfers::jobs::maintenance::dispatch_maintenance(&config, queue.enabled).await
+}
+
+async fn mesh_transfer_expiry() -> laravel::Result<()> {
+    crate::domains::storage::actions::mesh::expire_due_mesh_transfers(None).await
 }

@@ -374,3 +374,26 @@ ROXI-REF-03: catalog now owns existing cohesive operations and models, listing a
 
 
 REF-10 canonical ownership review: retired `src/support` and obsolete cross-domain aliases after migrating source and integration-test consumers. Native model/job/workflow export facades are intentional. Existing QA fixture SQL, reservation and verification are grouped in `telegram/actions/qa.rs`; operator confirmation, bounded fixture orchestration and logging remain at CLI. Adapter SQL is forbidden by the architecture guard except the readiness dependency probe. See ARCHITECTURE.md for reviewed reciprocal transaction boundaries.
+
+## Storage Mesh admission QoS — storage (ROXI-21B.24)
+
+| Action | Implementation |
+| --- | --- |
+| mesh_qos::policy | Load constrained revisioned policy for new admission under shared transaction lock |
+| mesh_qos::snapshot | Verified-admin aggregate live reservation and queue metrics |
+| mesh_qos::update | Password-confirmed, revision-fenced policy update and security audit in same transaction |
+| mesh_admission::admit | Existing exact-size reservation with persisted concurrency and free-space policy |
+
+DTO: storage/dto/mesh_qos.rs; adapter: storage/http/handlers/mesh_qos.rs.
+
+ROXI-21B.24A extends storage/actions/mesh_qos.rs policy/snapshot/update with rate ceilings and fresh aggregate agent telemetry, and storage/actions/mesh.rs record_heartbeat with device-scoped sample validation and persistence. Linux QUIC runtime policy/counters live in roxifile-mesh-core/src/qos.rs, consumed by the agent and shared protocol; no payload stored by Control Plane.
+
+ROXI-21B.24B extends storage/actions/mesh.rs create/list pending with validated priority and aging, storage/actions/mesh_qos.rs policy/snapshot/update with adaptive opt-in and reason counts; bounded source attempt selection in agent main.rs, shared lane controller in core qos.rs, protocol frame/file write observation and authorized WebRTC read protection in webrtc_responder.rs.
+
+ROXI-21B.24C extends storage/actions/mesh_qos.rs policy/snapshot/update with fleet budget and runtime(device, policy) with owner-scoped Redis playback state and account/device lane share. Existing transfers playback service remains authoritative for ephemeral pressure; browser watchStoragePlayback reuses the existing authenticated preview feedback endpoint; mesh heartbeat returns runtime separately from the durable policy revision. Linux core qos.rs applies fresh runtime caps and reasons. No new playback endpoint or durable listening records.
+
+ROXI-21B.24D adds storage/actions/mesh_bandwidth.rs allocate and guard_budget_change under the shared mesh_admission lock, extends mesh_qos.rs runtime and snapshot with durable bandwidth grants, mesh.rs authenticated heartbeat session and pending ticket gates, and mesh_admission.rs claim gate. Linux core qos.rs LeaseClock, per-direction lease expiry and protocol frame deadlines enforce cooperative payload grants; admin card shows held grant counts/rates and ungranted lanes.
+
+ROXI-21B.14A adds storage/actions/mesh_receipts.rs reconcile (destination-only historical publication acknowledgement), mesh HTTP receipt handler and API route; mesh_admission retains unresolved fenced holds. Core storage_lifecycle journal receipt discovery/acknowledgement and transfer_recovery normal-completion marker are used by Linux Agent maintenance.
+
+ROXI-21B.19 secure control plane: storage/actions/mesh_control_session.rs validates signed session possession, serializes claims and authorizes current session credentials; storage/actions/mesh_device_lifecycle.rs owns credential rotation, revocation, replacement pairing and transfer retirement. Mesh handlers and HTTPS route middleware remain adapters.

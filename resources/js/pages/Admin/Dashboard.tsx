@@ -2,6 +2,7 @@ import { Head, Link, router } from '@inertiajs/react';
 import { RefreshCw } from 'lucide-react';
 import { useState } from 'react';
 import { AccountField, useAccountText } from '@/components/account/AccountFields';
+import MeshQosCard from '@/components/admin/MeshQosCard';
 import { Badge } from '@/components/ui/badge';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { errorLabel, mutate } from '@/lib/catalog-ui';
@@ -85,7 +86,8 @@ export type AdminOverview = {
     recent_security_events: SecurityAuditEntry[];
 };
 
-function formatStorageBytes(value: number | string): string {
+function formatStorageBytes(value: number | string | null | undefined): string {
+    if (value == null) return '—';
     try {
         const big = typeof value === 'string' ? BigInt(value) : BigInt(Math.max(0, Math.trunc(value)));
         return storageSize(big < 0n ? 0n : big);
@@ -105,7 +107,7 @@ function MetricRow({ label, value, ltr = false }: { label: string; value: string
         <div className="flex items-center justify-between gap-2 text-xs">
             <dt className="text-muted-foreground">{label}</dt>
             <dd dir={ltr ? 'ltr' : undefined} className="font-medium tabular-nums">
-                {value}
+                {value ?? '—'}
             </dd>
         </div>
     );
@@ -437,21 +439,21 @@ export default function Dashboard({
                                 </Badge>
                             </dd>
                         </div>
-                        {overview.redis_latency_ms !== null && (
+                        {overview.redis_latency_ms != null && (
                             <MetricRow
                                 label={t('Redis latency', 'تاخیر ردیس')}
                                 value={`${overview.redis_latency_ms} ms`}
                                 ltr
                             />
                         )}
-                        {overview.host_load_1m !== null && (
+                        {typeof overview.host_load_1m === 'number' && Number.isFinite(overview.host_load_1m) && (
                             <MetricRow
                                 label={t('Host CPU load (1m)', 'بار پردازنده (۱د)')}
                                 value={overview.host_load_1m.toFixed(2)}
                                 ltr
                             />
                         )}
-                        {overview.host_mem_total_bytes !== null && overview.host_mem_available_bytes !== null && (
+                        {overview.host_mem_total_bytes != null && overview.host_mem_available_bytes != null && (
                             <MetricRow
                                 label={t('Host RAM free', 'حافظه آزاد میزبان')}
                                 value={`${formatStorageBytes(overview.host_mem_available_bytes)} / ${formatStorageBytes(overview.host_mem_total_bytes)}`}
@@ -522,7 +524,7 @@ export default function Dashboard({
                         <MetricRow
                             label={t('Oldest queued age', 'سن قدیمی‌ترین کار')}
                             value={
-                                overview.worker_oldest_pending_age_secs !== null
+                                overview.worker_oldest_pending_age_secs != null
                                     ? `${overview.worker_oldest_pending_age_secs} s`
                                     : '—'
                             }
@@ -549,7 +551,7 @@ export default function Dashboard({
                         <MetricRow
                             label={t('Spool disk free', 'فضای آزاد دیسک اسپول')}
                             value={
-                                overview.spool_disk_free_bytes !== null
+                                overview.spool_disk_free_bytes != null
                                     ? formatStorageBytes(overview.spool_disk_free_bytes)
                                     : '—'
                             }
@@ -565,6 +567,8 @@ export default function Dashboard({
                         />
                     </MetricCard>
                 </div>
+
+                <MeshQosCard />
 
                 {telegram_messaging && <TelegramMessagingCard settings={telegram_messaging} />}
 

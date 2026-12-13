@@ -26,13 +26,22 @@ pub fn routes(route: &mut Router) {
             "/storage-network/pairings",
             crate::domains::storage::http::handlers::mesh::create_pairing,
         )
+        .middleware(crate::domains::storage::http::middleware::mesh_https::require_mesh_https)
         .middleware(LimitBody::bytes(2048));
     route
         .post(
             "/storage-network/devices/{id}/rotate",
             crate::domains::storage::http::handlers::mesh::rotate_device,
         )
-        .middleware(LimitBody::bytes(0));
+        .middleware(crate::domains::storage::http::middleware::mesh_https::require_mesh_https)
+        .middleware(LimitBody::bytes(2048));
+    route
+        .post(
+            "/storage-network/devices/{id}/reenroll",
+            crate::domains::storage::http::handlers::mesh::reenroll_device,
+        )
+        .middleware(crate::domains::storage::http::middleware::mesh_https::require_mesh_https)
+        .middleware(LimitBody::bytes(2048));
     route
         .delete(
             "/storage-network/devices/{id}",
