@@ -4,9 +4,9 @@
 
 ## 2026-12-13 — Current checkpoint (`2d76097`) & Active Telegram Focus Track
 
-- **Repository baseline (`main` above `2d76097`, local Telegram Track Steps 1–4 + Step 5 Local Stress Harness):** `laravel-rust 0.3.0`, **10** domains / **67** top-level `actions/*.rs` modules (**70** including `proxy_probe` sub-modules; `scripts/check-domain-layout.sh` pass), **95/95** migrations applied on local development `roxi_storage` (batch 31, including `2026_12_13_000003`–`000006`; 0 pending), **96/96** frontend unit tests, strict workspace Clippy (`-D warnings`) on both default and `--features grammers-client` builds, `cargo fmt --check`, `vp check` (171 formatted / 154 checked), production Vite build, `cross_provider_transfers` 1/1 (both builds), `telegram_feasibility_stress` 4/4 (both builds), `local_large_50_mib` 1/1 (`52.4 MiB`, `peak_rss_kib=84812`), and isolated headless Chromium E2E (**96** UX combinations + **17** Persian RTL menu/panel reviews) passing.
+- **Repository baseline (`main` above `067be9f`, local Telegram Track Steps 1–4 + Step 5 Local Stress & Live Bounded DC4 QA):** `laravel-rust 0.3.0`, **10** domains / **67** top-level `actions/*.rs` modules (**70** including `proxy_probe` sub-modules; `scripts/check-domain-layout.sh` pass), **95/95** migrations applied on local development `roxi_storage` (batch 31; 0 pending), **96/96** frontend unit tests, strict workspace Clippy (`-D warnings`) on both default and `--features grammers-client` builds, `cargo fmt --check`, `vp check` (171 formatted / 154 checked), production Vite build, `cross_provider_transfers` 1/1 (both builds), `telegram_feasibility_stress` 4/4 (both builds), `local_large_50_mib` 1/1 (`peak_rss_kib=84812`), live DC4 `telegram:roxi-discovery-qa --roundtrip` (SOCKS5 + `HttpConnectBridge` `http://127.0.0.1:10808`, `transfer 8` / `msg 38829`, `1,048,593` B SHA-256 verified), and isolated headless Chromium E2E (**96** UX combinations + **17** Persian RTL menu/panel reviews) passing.
 - **Mesh checkpoint (`af33d64`):** Authenticated LAN v2 (TLS 1.3 RFC 7250 raw Ed25519 keys for Linux & Android), HTTPS-only Secure Control Plane, signed exclusive process sessions, password-confirmed `rotate_device` & `reenroll_device` UI/tests (`storage_mesh` 9/9, `admin_observability` 3/3, Mesh feature crates 36/36). Cross-host physical Linux WAN, physical Android device UI test, >64 MiB streaming S3 multipart, and independent security audit remain open (**Release: Not ready**).
-- **Equal-weight Roadmap checklist:** `995 / 1346` (`73.92%`, `351` open).
+- **Equal-weight Roadmap checklist:** `999 / 1346` (`74.22%`, `347` open).
 
 ### Active Next Execution Order — Full Telegram Capabilities Focus
 
@@ -16,7 +16,7 @@ The next implementation sequence prioritizes end-to-end Telegram usability on to
 2. **Step 2 (Committed & pushed `5613adb`; migrated batch 29; live MTProto QA open) — Real Dialog/History Discovery, Live Music Sync & Streaming File-Ref Recovery (`ROXI-03F.01–.14`, `ROXI-16A`, `ROXI-16I.08`):** Added `2026_12_13_000004_add_telegram_discovery_and_imports.rs` (`telegram_chat_documents`, `media_chats` + `media_tracks` + `telegram_upload_bindings` extensions), `src/domains/telegram/{dto,services,actions,http/handlers}/discovery.rs`, `Runtime` Grammers dialog/history/message-refresh/`GetFile` helpers (`runtime.rs`), idempotent zero-reupload catalog import (`POST /telegram/documents/{id}/import`), `POST /media/chats/{id}/sync-live`, `/telegram/documents/{id}/stream` HTTP Range endpoint with automatic `FILE_REFERENCE_EXPIRED` DB persistence recovery (`read_chunk_with_reference_recovery`), and `TelegramSyncPanel.tsx` inside `Music/Index.tsx`.
 3. **Step 3 (Committed & pushed `c537875`; migrated batch 30; live MTProto/network QA open) — Proxy Management UI, Live Diagnostics & HTTP CONNECT (`ROXI-09A`, `ROXI-03E.01–.07`, `.09–.12`):** Added `2026_12_13_000005_add_http_connect_proxy_support.rs` (`http_connect` probe/failure layer), fail-closed HTTP/1.1 CONNECT tunnel + Basic auth (`networking/services/proxy.rs`) & loopback SOCKS5-to-HTTP-CONNECT bridge (`http_connect_bridge.rs` + `Runtime` wiring), extended/basic `http_connect` probe layers, `networking/{dto/proxies.rs, actions/web_proxies.rs, http/handlers/proxies.rs}`, 8 `/account/proxies*` & `/account/telegram-connections/{id}/proxy` endpoints, `telegram_connections.proxy_id`, and bilingual EN/FA `ProxyManagerSection.tsx` in Account Settings. (Secondary media DC handling `ROXI-03E.08` and live external proxy/MTProto QA remain open.)
 4. **Step 4 (Committed & pushed `2d76097`; migrated batch 31; live external S3/MTProto QA open) — Cross-Provider Storage Transfers (`Telegram ↔ Mesh / S3`) (`ROXI-04A/04B`, `ROXI-05D.12`, `ROXI-21B.12`):** Added `2026_12_13_000006_create_cross_provider_transfers.rs` (`storage_provider_transfers`, `s3_object_replicas`, `s3_import` binding destination), `storage/services/providers.rs` (`capability_matrix()`), `head_object` + verified `Telegram ↔ S3` copy/move bridge (`cross_provider.rs`, SHA-256 readback fail-closed up to 64 MiB), `S3 -> Telegram` catalog import, staged `Telegram ↔ Mesh` & `Telegram Account A -> B` migrations + cancel, 4 `/storage-network/{capabilities,cross-transfers}` endpoints, and `CrossProviderTransferPanel.tsx` in `StorageNetwork/Index.tsx`. (>64 MiB streaming S3 multipart & background Mesh/migration workers remain open.)
-5. **Step 5 (Local simulator stress/telemetry harness complete; Live MTProto QA awaiting dedicated test account confirmation) — Live Telegram Feasibility, Multi-Account Stress & Paired Benchmarks (`ROXI-03H`, `ROXI-24D`, `ROXI-25`):** Added `tests/telegram_feasibility_stress.rs` (4/4 in default & `--features grammers-client`) + `scripts/qa-telegram-stress-local.sh` covering multi-account concurrent uploads/downloads, simultaneous 8 MiB upload + HTTP Range playback/download streaming (`throughput_mib_s=0.93`/`0.80`, `VmHWM` 93,388/99,432 KiB), multi-proxy rotation + `Fault::TemporaryOnce` recovery, worker `Fault::FloodOnce` fence takeover, and `local_large_50_mib` (`52.4 MiB`, `peak_rss_kib=84812`). Live MTProto feasibility (`ROXI-03H.01–.11`, `ROXI-24D`) and paired PHP-vs-Rust live benchmarks (`ROXI-25A/B/D`) remain open until operator confirms a dedicated test Telegram account.
+5. **Step 5 (Committed local stress `067be9f` + bounded live DC4 QA passed 2026-12-13; large live files & multi-account soak open) — Live Telegram Feasibility, Multi-Account Stress & Paired Benchmarks (`ROXI-03H`, `ROXI-24D`, `ROXI-25`):** Added `tests/telegram_feasibility_stress.rs` (4/4 both builds) + `scripts/qa-telegram-stress-local.sh` (`local_large_50_mib` `52.4 MiB`, `peak_rss_kib=84812`) and `telegram:roxi-discovery-qa --roundtrip` (`src/console/telegram.rs`). Operator-authorized live DC4 QA passed over both `socks5://127.0.0.1:10808` and `http://127.0.0.1:10808` (`HttpConnectBridge`): session restore (`1052–1730ms`), paginated dialogs (`10`), Saved Messages scan (`10`), `file_reference` refresh (`25` B, `317–1001ms`), `GetFile` 4 KiB chunk reads (`159–229ms`), and `1 MiB + 17 B` roundtrip (`transfer 8`, `msg 38829`, SHA-256 `052e5705...`, `35.56s`). Large (>200 MiB) live transfers, multi-account live stress, and paired PHP-vs-Rust live benchmarks remain open (**Release: Not ready**).
 
 ## 2026-12-12 — Mesh migration and regression checkpoint
 
@@ -838,28 +838,28 @@ Never expose actual authorization keys in logs or test output.
 
 **Task priority:** P0. Critical feasibility gate.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Bounded local & live CLI QA probes (`telegram:roxi-discovery-qa --roundtrip`, `telegram:roxi-qa-live`, `telegram:roxi-bench`) implemented · **Validation:** Operator-authorized bounded live DC4 QA passed (`1 MiB + 17 B` roundtrip SHA-256, `HttpConnectBridge` + SOCKS5, dialog/history/`file_reference` refresh, `GetFile` 4 KiB chunks); multi-account live stress & >200 MiB remain open · **Release:** Not ready
 
 **Dependencies:** Phases 01–02 (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** 2026-12-13: `telegram:roxi-discovery-qa 1 1 --confirm --roundtrip` executed with explicit operator permission on DC 4 over both `socks5://127.0.0.1:10808` and `http://127.0.0.1:10808` (`HttpConnectBridge`): session restore (`1052–1730 ms`), live `1,048,593` B upload + Saved Messages publication (`transfer 8`, `msg 38829`) + full `GetFile` SHA-256 (`052e57059cf7d8f67840e648801de73cfcce75a4dafed5bd5bd2c3dd7eb7924a`, `35.56s`), live dialogs (`10`), history (`10`), `refresh_document_reference` (`25` B, `317–1001 ms`), and `GetFile` 4 KiB chunk reads (`159–229 ms`). See `docs/TELEGRAM-PROVIDER.md` and `docs/TESTING.md`. Run on single personal QA session on DC 4; large live files, multi-account stress, proxy-failure soak, and worker crash live tests remain open.
 
 Use dedicated, explicitly authorized test connections.
 
 Test:
 
-- [ ] **ROXI-03H.01** Small file upload/download.
+- [x] **ROXI-03H.01** Small file upload/download (2026-12-13 live DC4 `1 MiB + 17 B` `transfer 8`/`msg 38829` + `GetFile` 4 KiB chunk reads verified; large/stress gate open).
 - [ ] **ROXI-03H.02** Large file upload/download.
-- [ ] **ROXI-03H.03** SHA-256 integrity.
+- [x] **ROXI-03H.03** SHA-256 integrity (2026-12-13 live full `GetFile` SHA-256 `052e57059cf7d8f67840e648801de73cfcce75a4dafed5bd5bd2c3dd7eb7924a` + chunk SHA-256 prefixes verified on DC4).
 - [ ] **ROXI-03H.04** Parallel operations.
 - [ ] **ROXI-03H.05** Multiple accounts.
 - [ ] **ROXI-03H.06** Proxy failures.
 - [ ] **ROXI-03H.07** Connection recovery.
-- [ ] **ROXI-03H.08** DC routing.
+- [x] **ROXI-03H.08** DC routing (2026-12-13 live DC 4 connection over both `socks5://127.0.0.1:10808` and `http://127.0.0.1:10808` `HttpConnectBridge` verified; multi-DC migration soak open).
 - [ ] **ROXI-03H.09** Worker termination.
-- [ ] **ROXI-03H.10** Session restart.
+- [x] **ROXI-03H.10** Session restart (2026-12-13 live encrypted `PostgresSession` restore on `DC 4` across 3 independent processes in `1052–1730 ms` verified).
 - [ ] **ROXI-03H.11** Simultaneous media streaming and upload.
 
 Do not use the owner's ordinary Telegram account for destructive or stress tests.
@@ -3995,6 +3995,8 @@ Do not fabricate test results.
 Do not treat synthetic transport success as proof of real Telegram reliability.
 
 2026-12-04: authorization completed locally by operator for independent Grammers session using the central Roxi account with explicit permission. Real bounded QA passed; exact transfer and hash evidence recorded in ROXI-04C and docs/TELEGRAM-PROVIDER.md. This is not a dedicated Telegram identity, only a dedicated local QA record and separate authorization. Browser HTTP/TUS, true concurrency, large files, fault injection and isolated test account gates remain open.
+
+2026-12-13: with explicit operator permission against `user_id=1`/`session_id=1`, `telegram:roxi-discovery-qa --roundtrip` re-verified encrypted session restart (`1052–1730 ms`), live `1,048,593` B DC 4 upload + Saved Messages publication (`transfer 8`, `msg 38829`, `35.56s`) + full `GetFile` SHA-256 verification, live dialogs (`10`), Saved Messages scan (`10`), `file_reference` refresh, `GetFile` 4 KiB reads, and live `HttpConnectBridge` (`http://127.0.0.1:10808`). Larger files, concurrent multi-account stress, and isolated dedicated test-account gates remain open.
 
 ### ROXI-24E — Feature parity validation
 

@@ -334,3 +334,11 @@ python3 scripts/qa-mesh-quic-local.py --relay-mode forced --interrupt --root-rec
   - `--features grammers-client` `telegram_feasibility_stress` (**4/4**, `27.80s`): `local_8mib_concurrent_stream` `elapsed_ms=9959.33`, `throughput_mib_s=0.80`, `proc_vm_hwm_kib=99432`.
   - `scripts/qa-telegram-local.sh --large` (`local_large_50_mib`, **1/1**, `55.48s`): `52,428,817` bytes (`101` parts, width `8`), `upload_ms=12909`, `total_ms=41089`, `verified=true`, `peak_rss_kib=84812`.
 - Limits & open gates: live MTProto QA (`ROXI-03H.01–.11`, `ROXI-24D`) and paired live PHP-vs-Rust benchmarks (`ROXI-25A/B/D`) remain open and require explicit operator confirmation of a dedicated disposable test Telegram account (**Release: Not ready**).
+
+## 2026-12-13 — Live Telegram DC4 Bounded QA (`--features grammers-client`)
+
+- Added non-destructive `telegram:roxi-discovery-qa` command (`src/console/telegram.rs`) with `--roundtrip` option; strict Clippy (`-D warnings`) on both default & `--features grammers-client` builds, `cargo fmt --all`, and `scripts/check-domain-layout.sh` passed.
+- Executed with explicit operator authorization against local session `1` (`user_id = 1`, `DC 4`, `Saved Messages`; local `roxi_storage.upload_spool_budget.root_identity` re-anchored from `54:18732755` to `55:18732755` after Btrfs host reboot `st_dev` shift with same inode):
+  - `TELEGRAM_PROXY_URL=socks5://127.0.0.1:10808 cargo run --locked --offline --features grammers-client -- telegram:roxi-discovery-qa 1 1 --confirm`: passed (`home_dc=4`, `restore_ms=1730`, `dialogs=10`, `saved_messages_scanned=10`, `refresh_ms=1001`, `chunk_msg_id=38779`, `read_ms=229`).
+  - `TELEGRAM_PROXY_URL=http://127.0.0.1:10808 cargo run --locked --offline --features grammers-client -- telegram:roxi-discovery-qa 1 1 --confirm --roundtrip`: passed live via `HttpConnectBridge` (`transfer 8`, `message 38829`, `1048593` bytes, SHA-256 `052e57059cf7d8f67840e648801de73cfcce75a4dafed5bd5bd2c3dd7eb7924a`, `elapsed 35.56s`, `restore_ms=1052`, `dialogs=10`, `refresh_ms=368`, `read_ms=159`).
+- Limits & open gates: large live files (`ROXI-03H.02`), live multi-account/proxy-failure/SIGKILL soak (`ROXI-03H.04–.07`, `.09`, `.11`), and paired PHP-vs-Rust benchmarks (`ROXI-25A/B/D`) remain open (**Release: Not ready**).

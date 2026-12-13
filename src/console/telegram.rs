@@ -797,6 +797,102 @@ async fn run_live_fixture(
     Ok(())
 }
 
+/// Non-destructive live dialog/history discovery, file_reference refresh, and GetFile chunk read QA.
+#[command("telegram:roxi-discovery-qa")]
+pub async fn roxi_discovery_qa(
+    user_id: i64,
+    session_id: i64,
+    #[arg(long)] confirm: bool,
+    #[arg(long)] allow_direct: bool,
+    #[arg(long)] roundtrip: bool,
+    login: laravel::config::Section<crate::config::TelegramLogin>,
+    spool_config: laravel::config::Section<crate::config::SpoolStorage>,
+    console: &mut Console,
+) -> laravel::Result<()> {
+    qa::require_qa_database().await?;
+    let info = registry::info(user_id, session_id).await?;
+    if !confirm || info.state != registry::SessionState::Authorized {
+        return Err(laravel::abort_with(
+            403,
+            "Explicit --confirm and an already authorized QA session are required.",
+        ));
+    }
+    let spool = spool_config.open()?;
+    let proxy = (!allow_direct).then(|| login.proxy_url.clone());
+    let restore_started = std::time::Instant::now();
+    let mut runtime = Runtime::start(user_id, session_id, login.api_id, proxy, allow_direct).await?;
+    let result = async {
+        if !matches!(runtime.restore().await?, AuthOutcome::Authorized(_)) {
+            return Err(SessionError::Identity.into());
+        }
+        let restore_ms = restore_started.elapsed().as_millis();
+        let home_dc = runtime.forwarding_dc().unwrap_or(0);
+
+        if roundtrip {
+            run_live_fixture(&mut runtime, &spool, user_id, session_id, console).await?;
+        }
+
+        let dialogs_started = std::time::Instant::now();
+        let dialogs = runtime
+            .list_dialogs(10, 0, None)
+            .await
+            .map_err(|e| e.into_laravel_error())?;
+        let dialogs_ms = dialogs_started.elapsed().as_millis();
+
+        let history_started = std::time::Instant::now();
+        let history = runtime
+            .list_messages("saved_messages", "me", 10, None, None)
+            .await
+            .map_err(|e| e.into_laravel_error())?;
+        let history_ms = history_started.elapsed().as_millis();
+        let doc_count = history.messages.iter().filter(|m| m.raw_locator.is_some()).count();
+
+        let mut summary = format!(
+            "LIVE discovery QA passed (home_dc={home_dc}, restore_ms={restore_ms}): dialogs={}, has_more={}, dialogs_ms={dialogs_ms}; saved_messages_scanned={}, doc_messages={doc_count}, history_ms={history_ms}",
+            dialogs.data.len(),
+            dialogs.has_more,
+            history.messages.len(),
+        );
+
+        if let Some(mut loc) = history.messages.iter().find_map(|m| m.raw_locator.clone()) {
+            let ref_started = std::time::Instant::now();
+            let refreshed = runtime
+                .refresh_document_reference("saved_messages", "me", loc.message_id, loc.document_id)
+                .await
+                .map_err(|e| e.into_laravel_error())?;
+            let refresh_ms = ref_started.elapsed().as_millis();
+            loc.file_reference = refreshed.file_reference;
+            loc.access_hash = refreshed.access_hash;
+            loc.dc_id = refreshed.dc_id;
+
+            let read_started = std::time::Instant::now();
+            let chunk = runtime
+                .read_document_chunk(&loc, 0, 4096)
+                .await
+                .map_err(|e| e.into_laravel_error())?;
+            let read_ms = read_started.elapsed().as_millis();
+            let chunk_sha = {
+                use sha2::{Digest, Sha256};
+                let digest = Sha256::digest(&chunk);
+                digest.iter().take(6).map(|b| format!("{b:02x}")).collect::<String>()
+            };
+            summary.push_str(&format!(
+                "; refresh_ref_bytes={}, refresh_ms={refresh_ms}; chunk_msg_id={}, chunk_dc={}, chunk_bytes={}, chunk_sha256_prefix={chunk_sha}, read_ms={read_ms}",
+                loc.file_reference.len(),
+                loc.message_id,
+                loc.dc_id,
+                chunk.len(),
+            ));
+        }
+
+        console.success(summary);
+        Ok::<(), laravel::Error>(())
+    }
+    .await;
+    runtime.shutdown().await?;
+    result
+}
+
 /// Authenticate the configured Roxi account in a separate local Grammers session.
 #[command("telegram:roxi-auth")]
 pub async fn roxi_auth(
