@@ -61,9 +61,11 @@ RoxiFile is powered by **Rust** (`laravel-rust`), **PostgreSQL**, **Redis**, and
 Detailed engineering and operations guides live under `docs/`:
 - [Deployment Runbook](docs/DEPLOYMENT.md) — running the web server with PostgreSQL, Redis, and systemd/Docker
 - [Release & Cross-Platform Packaging](docs/RELEASE-PACKAGING.md) — building server, desktop agents, and Android APK
-- [Testing Guide](docs/TESTING.md) — running Rust, frontend unit, and Playwright tests
-- [Architecture](docs/ARCHITECTURE.md) & [Roadmap](docs/ROADMAP.md) — domain layout and task checklist
+- [Testing Guide](docs/TESTING.md) — running Rust, frontend unit, and headless Chromium browser tests
+- [Architecture](docs/ARCHITECTURE.md), [Data Model](docs/DATA-MODEL.md) & [Roadmap](docs/ROADMAP.md) — domain layout, database tables, active Telegram focus track, and task checklist
+- [Storage Mesh Relay](docs/MESH-RELAY.md) — opt-in Linux self-hosted relay, LAN v2 TLS keys, and control session lifecycle
 - [Legacy Data Import](docs/LEGACY-IMPORT.md) — migrating users and folders from the earlier PHP edition
+- [Known Limitations](docs/KNOWN-LIMITATIONS.md) — open live Telegram, physical Mesh, benchmark, and security gates before `v1.0`
 - [Agent & Contributor Rules](AGENTS.md) — repository conventions and boundaries
 
 ## License

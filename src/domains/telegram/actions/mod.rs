@@ -1,4 +1,5 @@
 use super::rpc;
+pub mod connections;
 pub mod deletion;
 pub mod orchestration;
 pub mod provider;

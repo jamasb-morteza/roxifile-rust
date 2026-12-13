@@ -59,21 +59,36 @@ pub(crate) async fn list_connections_for_user(
     actor: &crate::models::User,
 ) -> laravel::Result<Vec<TelegramConnectionSummary>> {
     let owner = i64::try_from(actor.id)?;
-    db::query!("SELECT id,kind,CASE WHEN invalid_session_at IS NOT NULL AND state<>'invalidated' THEN 'invalid_session' ELSE state END AS state,telegram_account_id,verified_home_dc,owner_token IS NOT NULL AS in_use FROM telegram_sessions WHERE user_id={owner} ORDER BY id DESC LIMIT 50")
-        .select()
-        .await?
-        .into_iter()
-        .map(|row| {
-            Ok::<_, laravel::Error>(TelegramConnectionSummary {
-                id: row.try_get::<i64>("id")?.to_string(),
-                kind: row.try_get("kind")?,
-                state: row.try_get("state")?,
-                account_id: row.try_get::<Option<i64>>("telegram_account_id")?.map(|id| id.to_string()),
-                home_dc: row.try_get("verified_home_dc")?,
-                in_use: row.try_get("in_use")?,
-            })
+    db::query!(
+        "SELECT id, kind, label,
+                CASE WHEN invalid_session_at IS NOT NULL AND state <> 'invalidated' THEN 'invalid_session' ELSE state END AS state,
+                telegram_account_id, verified_home_dc, (owner_token IS NOT NULL) AS in_use,
+                is_default, destination_kind, destination_title, quota_bytes, shared_enabled
+         FROM telegram_sessions
+         WHERE user_id={owner}
+         ORDER BY is_default DESC, id DESC
+         LIMIT 50"
+    )
+    .select()
+    .await?
+    .into_iter()
+    .map(|row| {
+        Ok::<_, laravel::Error>(TelegramConnectionSummary {
+            id: row.try_get::<i64>("id")?.to_string(),
+            kind: row.try_get("kind")?,
+            label: row.try_get("label")?,
+            state: row.try_get("state")?,
+            account_id: row.try_get::<Option<i64>>("telegram_account_id")?.map(|id| id.to_string()),
+            home_dc: row.try_get("verified_home_dc")?,
+            in_use: row.try_get("in_use")?,
+            is_default: row.try_get("is_default")?,
+            destination_kind: row.try_get("destination_kind")?,
+            destination_title: row.try_get("destination_title")?,
+            quota_bytes: row.try_get::<Option<i64>>("quota_bytes")?.map(|b| b.to_string()),
+            shared_enabled: row.try_get("shared_enabled")?,
         })
-        .collect::<laravel::Result<Vec<_>>>()
+    })
+    .collect::<laravel::Result<Vec<_>>>()
 }
 
 pub(crate) async fn update_profile(dto: UpdateProfileDto<'_>) -> laravel::Result<()> {

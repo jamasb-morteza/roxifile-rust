@@ -1,0 +1,560 @@
+use crate::domains::telegram::dto::connections::BrowserAuthStep;
+
+#[cfg(feature = "grammers-client")]
+mod live {
+    use super::BrowserAuthStep;
+    use crate::config::{TelegramLogin, TelegramSystemMessaging};
+    use crate::domains::networking::proxy_registry;
+    use crate::domains::telegram::services::runtime::{AuthOutcome, Runtime};
+    use ring::rand::{SecureRandom, SystemRandom};
+    use std::{
+        collections::HashMap,
+        sync::{Mutex, OnceLock},
+        time::{Duration, Instant},
+    };
+    use tokio::sync::{mpsc, oneshot};
+
+    const CHALLENGE_TTL: Duration = Duration::from_secs(300);
+    const MAX_ACTIVE_FLOWS: usize = 16;
+
+    enum AuthCommand {
+        SubmitCode {
+            code: String,
+            reply: oneshot::Sender<laravel::Result<AuthOutcome>>,
+        },
+        SubmitPassword {
+            password: Vec<u8>,
+            reply: oneshot::Sender<laravel::Result<AuthOutcome>>,
+        },
+        Cancel {
+            reply: oneshot::Sender<()>,
+        },
+    }
+
+    struct ChallengeHandle {
+        owner: i64,
+        session_id: i64,
+        expires_at: Instant,
+        tx: mpsc::Sender<AuthCommand>,
+    }
+
+    struct Coordinator {
+        flows: Mutex<HashMap<String, ChallengeHandle>>,
+    }
+
+    static COORDINATOR: OnceLock<Coordinator> = OnceLock::new();
+
+    fn coordinator() -> &'static Coordinator {
+        COORDINATOR.get_or_init(|| Coordinator {
+            flows: Mutex::new(HashMap::new()),
+        })
+    }
+
+    fn random_challenge_id() -> laravel::Result<String> {
+        let mut bytes = [0u8; 16];
+        SystemRandom::new()
+            .fill(&mut bytes)
+            .map_err(|_| laravel::abort_with(500, "Failed to generate authorization challenge."))?;
+        let mut hex = String::with_capacity(11 + bytes.len() * 2);
+        hex.push_str("rxtg_auth_");
+        for byte in bytes {
+            use std::fmt::Write;
+            let _ = write!(&mut hex, "{byte:02x}");
+        }
+        Ok(hex)
+    }
+
+    async fn resolve_runtime_params(
+        owner: i64,
+        session_id: i64,
+    ) -> laravel::Result<(i32, String, Option<String>, bool)> {
+        let login = laravel::config().section::<TelegramLogin>().clone();
+        let messaging = laravel::config().section::<TelegramSystemMessaging>().clone();
+        if login.api_id <= 0 || login.api_hash.trim().is_empty() {
+            return Err(laravel::abort_with(
+                503,
+                "Telegram application credentials (TELEGRAM_APP_ID / TELEGRAM_API_HASH) are not configured.",
+            ));
+        }
+        let proxy_url = match proxy_registry::assigned(owner, session_id).await {
+            Ok(assigned) => Some(assigned.route.into_url()),
+            Err(_) if messaging.allow_direct => None,
+            Err(_) => {
+                return Err(laravel::abort_with(
+                    422,
+                    "Assign a proxy route to this Telegram connection (or enable direct connections) first.",
+                ));
+            }
+        };
+        Ok((login.api_id, login.api_hash, proxy_url, messaging.allow_direct))
+    }
+
+    fn map_outcome(outcome: AuthOutcome, challenge_id: Option<&str>) -> laravel::Result<BrowserAuthStep> {
+        match outcome {
+            AuthOutcome::CodeRequired => Ok(BrowserAuthStep {
+                status: "code_required",
+                challenge_id: challenge_id.map(str::to_owned),
+                account_id: None,
+            }),
+            AuthOutcome::PasswordRequired => Ok(BrowserAuthStep {
+                status: "password_required",
+                challenge_id: challenge_id.map(str::to_owned),
+                account_id: None,
+            }),
+            AuthOutcome::InvalidCode => Ok(BrowserAuthStep {
+                status: "invalid_code",
+                challenge_id: challenge_id.map(str::to_owned),
+                account_id: None,
+            }),
+            AuthOutcome::InvalidPassword => Ok(BrowserAuthStep {
+                status: "invalid_password",
+                challenge_id: challenge_id.map(str::to_owned),
+                account_id: None,
+            }),
+            AuthOutcome::Authorized(account) => Ok(BrowserAuthStep {
+                status: "authorized",
+                challenge_id: None,
+                account_id: Some(account.to_string()),
+            }),
+            AuthOutcome::SignUpRequired => Ok(BrowserAuthStep {
+                status: "sign_up_required",
+                challenge_id: None,
+                account_id: None,
+            }),
+            AuthOutcome::NotAuthorized => Err(laravel::abort_with(409, "Telegram session is not authorized.")),
+        }
+    }
+
+    pub async fn start_phone_login(owner: i64, session_id: i64, phone: String) -> laravel::Result<BrowserAuthStep> {
+        {
+            let mut guard = coordinator()
+                .flows
+                .lock()
+                .map_err(|_| laravel::abort_with(500, "Telegram auth coordinator poisoned."))?;
+            let now = Instant::now();
+            guard.retain(|_, handle| handle.expires_at > now && !handle.tx.is_closed());
+            if guard.values().any(|handle| handle.owner == owner) {
+                return Err(laravel::abort_with(
+                    409,
+                    "Another Telegram authorization is already in progress. Complete or cancel it first.",
+                ));
+            }
+            if guard.len() >= MAX_ACTIVE_FLOWS {
+                return Err(laravel::abort_with(
+                    503,
+                    "Too many concurrent Telegram authorizations in progress. Try again shortly.",
+                ));
+            }
+        }
+
+        let (api_id, api_hash, proxy_url, allow_direct) = resolve_runtime_params(owner, session_id).await?;
+        let challenge_id = random_challenge_id()?;
+        let (tx, mut rx) = mpsc::channel::<AuthCommand>(4);
+        let (init_tx, init_rx) = oneshot::channel::<laravel::Result<AuthOutcome>>();
+
+        let cid_for_task = challenge_id.clone();
+        let expires_at = Instant::now() + CHALLENGE_TTL;
+        {
+            let mut guard = coordinator()
+                .flows
+                .lock()
+                .map_err(|_| laravel::abort_with(500, "Telegram auth coordinator poisoned."))?;
+            if guard.values().any(|handle| handle.owner == owner) {
+                return Err(laravel::abort_with(
+                    409,
+                    "Another Telegram authorization is already in progress. Complete or cancel it first.",
+                ));
+            }
+            guard.insert(
+                challenge_id.clone(),
+                ChallengeHandle {
+                    owner,
+                    session_id,
+                    expires_at,
+                    tx: tx.clone(),
+                },
+            );
+        }
+
+        if let Err(error) = laravel::task::background(async move {
+            let mut runtime =
+                match Runtime::start_for_browser_auth(owner, session_id, api_id, proxy_url, allow_direct).await {
+                    Ok(rt) => rt,
+                    Err(error) => {
+                        let _ = init_tx.send(Err(error));
+                        if let Ok(mut guard) = coordinator().flows.lock() {
+                            guard.remove(&cid_for_task);
+                        }
+                        return Ok(());
+                    }
+                };
+
+            let initial = match runtime.restore().await {
+                Ok(AuthOutcome::Authorized(account)) => Ok(AuthOutcome::Authorized(account)),
+                Ok(AuthOutcome::NotAuthorized) => runtime.request_code(&phone, &api_hash).await,
+                Ok(other) => Ok(other),
+                Err(error) => Err(error),
+            };
+            let keep_open = matches!(initial, Ok(AuthOutcome::CodeRequired));
+            let _ = init_tx.send(initial);
+
+            if keep_open {
+                let deadline = tokio::time::Instant::from_std(expires_at);
+                loop {
+                    tokio::select! {
+                        _ = tokio::time::sleep_until(deadline) => break,
+                        cmd = rx.recv() => {
+                            match cmd {
+                                Some(AuthCommand::SubmitCode { code, reply }) => {
+                                    let outcome = runtime.submit_code(&code).await;
+                                    let terminal = !matches!(
+                                        outcome,
+                                        Ok(AuthOutcome::PasswordRequired | AuthOutcome::InvalidCode)
+                                    );
+                                    let _ = reply.send(outcome);
+                                    if terminal {
+                                        break;
+                                    }
+                                }
+                                Some(AuthCommand::SubmitPassword { password, reply }) => {
+                                    let outcome = runtime.submit_password(&password).await;
+                                    let terminal = !matches!(outcome, Ok(AuthOutcome::InvalidPassword));
+                                    let _ = reply.send(outcome);
+                                    if terminal {
+                                        break;
+                                    }
+                                }
+                                Some(AuthCommand::Cancel { reply }) => {
+                                    let _ = reply.send(());
+                                    break;
+                                }
+                                None => break,
+                            }
+                        }
+                    }
+                }
+            }
+
+            if let Ok(mut guard) = coordinator().flows.lock() {
+                guard.remove(&cid_for_task);
+            }
+            if let Err(error) = runtime.shutdown().await {
+                tracing::warn!(session_id, "Telegram browser auth runtime shutdown error: {error}");
+            }
+            Ok(())
+        }) {
+            if let Ok(mut guard) = coordinator().flows.lock() {
+                guard.remove(&challenge_id);
+            }
+            return Err(error);
+        }
+
+        let outcome = init_rx
+            .await
+            .map_err(|_| laravel::abort_with(502, "Telegram authorization task terminated unexpectedly."))??;
+        map_outcome(outcome, Some(&challenge_id))
+    }
+
+    pub async fn submit_code(
+        owner: i64,
+        session_id: i64,
+        challenge_id: &str,
+        code: String,
+    ) -> laravel::Result<BrowserAuthStep> {
+        let tx = lookup_sender(owner, session_id, challenge_id)?;
+        let (reply_tx, reply_rx) = oneshot::channel();
+        tx.send(AuthCommand::SubmitCode { code, reply: reply_tx })
+            .await
+            .map_err(|_| laravel::abort_with(410, "Telegram authorization challenge expired. Start again."))?;
+        let outcome = reply_rx
+            .await
+            .map_err(|_| laravel::abort_with(410, "Telegram authorization challenge ended."))??;
+        map_outcome(outcome, Some(challenge_id))
+    }
+
+    pub async fn submit_password(
+        owner: i64,
+        session_id: i64,
+        challenge_id: &str,
+        password: Vec<u8>,
+    ) -> laravel::Result<BrowserAuthStep> {
+        let tx = lookup_sender(owner, session_id, challenge_id)?;
+        let (reply_tx, reply_rx) = oneshot::channel();
+        tx.send(AuthCommand::SubmitPassword {
+            password,
+            reply: reply_tx,
+        })
+        .await
+        .map_err(|_| laravel::abort_with(410, "Telegram authorization challenge expired. Start again."))?;
+        let outcome = reply_rx
+            .await
+            .map_err(|_| laravel::abort_with(410, "Telegram authorization challenge ended."))??;
+        map_outcome(outcome, Some(challenge_id))
+    }
+
+    pub async fn cancel_challenge(owner: i64, session_id: i64, challenge_id: &str) -> laravel::Result<()> {
+        let tx = {
+            let mut guard = coordinator()
+                .flows
+                .lock()
+                .map_err(|_| laravel::abort_with(500, "Telegram auth coordinator poisoned."))?;
+            let Some(handle) = guard.get(challenge_id) else {
+                return Ok(());
+            };
+            if handle.owner != owner || handle.session_id != session_id {
+                return Err(laravel::abort(404));
+            }
+            guard.remove(challenge_id).map(|h| h.tx)
+        };
+        if let Some(tx) = tx {
+            let (reply_tx, reply_rx) = oneshot::channel();
+            if tx.send(AuthCommand::Cancel { reply: reply_tx }).await.is_ok() {
+                let _ = reply_rx.await;
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn sign_in_bot(owner: i64, session_id: i64, token: String) -> laravel::Result<BrowserAuthStep> {
+        let (api_id, api_hash, proxy_url, allow_direct) = resolve_runtime_params(owner, session_id).await?;
+        let (done_tx, done_rx) = oneshot::channel::<laravel::Result<AuthOutcome>>();
+        laravel::task::background(async move {
+            let outcome = async {
+                let mut runtime =
+                    Runtime::start_for_browser_auth(owner, session_id, api_id, proxy_url, allow_direct).await?;
+                let result = match runtime.restore().await {
+                    Ok(AuthOutcome::Authorized(account)) => Ok(AuthOutcome::Authorized(account)),
+                    Ok(AuthOutcome::NotAuthorized) => runtime.sign_in_bot(&token, &api_hash).await,
+                    Ok(other) => Ok(other),
+                    Err(error) => Err(error),
+                };
+                let shutdown_res = runtime.shutdown().await;
+                let outcome = result?;
+                shutdown_res?;
+                Ok::<_, laravel::Error>(outcome)
+            }
+            .await;
+            let _ = done_tx.send(outcome);
+            Ok(())
+        })?;
+        let outcome = done_rx
+            .await
+            .map_err(|_| laravel::abort_with(500, "Telegram bot auth task panicked."))??;
+        map_outcome(outcome, None)
+    }
+
+    pub async fn logout_session(owner: i64, session_id: i64) -> laravel::Result<bool> {
+        let (api_id, _api_hash, proxy_url, allow_direct) = match resolve_runtime_params(owner, session_id).await {
+            Ok(params) => params,
+            Err(_) => return Ok(false),
+        };
+        let (done_tx, done_rx) = oneshot::channel::<laravel::Result<bool>>();
+        laravel::task::background(async move {
+            let res = async {
+                let mut runtime =
+                    Runtime::start_for_browser_auth(owner, session_id, api_id, proxy_url, allow_direct).await?;
+                match runtime.restore().await {
+                    Ok(AuthOutcome::Authorized(_)) => {
+                        runtime.logout().await?;
+                        Ok(true)
+                    }
+                    Ok(_) => {
+                        let _ = runtime.shutdown().await;
+                        Ok(false)
+                    }
+                    Err(error) => {
+                        let _ = runtime.shutdown().await;
+                        Err(error)
+                    }
+                }
+            }
+            .await;
+            let _ = done_tx.send(res);
+            Ok(())
+        })?;
+        done_rx
+            .await
+            .map_err(|_| laravel::abort_with(500, "Telegram logout task panicked."))?
+    }
+
+    fn lookup_sender(owner: i64, session_id: i64, challenge_id: &str) -> laravel::Result<mpsc::Sender<AuthCommand>> {
+        let mut guard = coordinator()
+            .flows
+            .lock()
+            .map_err(|_| laravel::abort_with(500, "Telegram auth coordinator poisoned."))?;
+        let now = Instant::now();
+        guard.retain(|_, handle| handle.expires_at > now && !handle.tx.is_closed());
+        let handle = guard
+            .get(challenge_id)
+            .ok_or_else(|| laravel::abort_with(410, "Telegram authorization challenge expired or unknown."))?;
+        if handle.owner != owner || handle.session_id != session_id {
+            return Err(laravel::abort(404));
+        }
+        Ok(handle.tx.clone())
+    }
+}
+
+#[cfg(not(feature = "grammers-client"))]
+mod stub {
+    use super::BrowserAuthStep;
+
+    pub async fn start_phone_login(_owner: i64, _session_id: i64, _phone: String) -> laravel::Result<BrowserAuthStep> {
+        Err(laravel::abort_with(
+            503,
+            "Live MTProto authentication requires compiling with the `grammers-client` feature.",
+        ))
+    }
+
+    pub async fn submit_code(
+        _owner: i64,
+        _session_id: i64,
+        _challenge_id: &str,
+        _code: String,
+    ) -> laravel::Result<BrowserAuthStep> {
+        Err(laravel::abort_with(
+            503,
+            "Live MTProto authentication requires compiling with the `grammers-client` feature.",
+        ))
+    }
+
+    pub async fn submit_password(
+        _owner: i64,
+        _session_id: i64,
+        _challenge_id: &str,
+        _password: Vec<u8>,
+    ) -> laravel::Result<BrowserAuthStep> {
+        Err(laravel::abort_with(
+            503,
+            "Live MTProto authentication requires compiling with the `grammers-client` feature.",
+        ))
+    }
+
+    pub async fn sign_in_bot(_owner: i64, _session_id: i64, _token: String) -> laravel::Result<BrowserAuthStep> {
+        Err(laravel::abort_with(
+            503,
+            "Live MTProto authentication requires compiling with the `grammers-client` feature.",
+        ))
+    }
+
+    pub async fn cancel_challenge(_owner: i64, _session_id: i64, _challenge_id: &str) -> laravel::Result<()> {
+        Ok(())
+    }
+
+    pub async fn logout_session(_owner: i64, _session_id: i64) -> laravel::Result<bool> {
+        Ok(false)
+    }
+}
+
+pub fn is_live_engine_enabled() -> bool {
+    cfg!(feature = "grammers-client")
+}
+
+pub fn valid_phone_format(value: &str) -> bool {
+    value
+        .strip_prefix('+')
+        .is_some_and(|digits| (7..=15).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit()))
+}
+
+pub fn valid_bot_token_format(value: &str) -> bool {
+    let trimmed = value.trim();
+    !trimmed.is_empty() && trimmed.len() <= 512 && trimmed.contains(':') && !trimmed.chars().any(char::is_whitespace)
+}
+
+pub async fn start_phone_login(owner: i64, session_id: i64, phone: String) -> laravel::Result<BrowserAuthStep> {
+    if !valid_phone_format(&phone) {
+        return Err(laravel::abort_with(
+            422,
+            "Phone number must use international E.164 format (e.g. +989121234567).",
+        ));
+    }
+    #[cfg(feature = "grammers-client")]
+    {
+        live::start_phone_login(owner, session_id, phone).await
+    }
+    #[cfg(not(feature = "grammers-client"))]
+    {
+        stub::start_phone_login(owner, session_id, phone).await
+    }
+}
+
+pub async fn submit_code(
+    owner: i64,
+    session_id: i64,
+    challenge_id: &str,
+    code: String,
+) -> laravel::Result<BrowserAuthStep> {
+    let clean_code = code.trim().to_owned();
+    if clean_code.is_empty() || clean_code.len() > 12 || !clean_code.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(laravel::abort_with(422, "Verification code must be 1 to 12 digits."));
+    }
+    if challenge_id.trim().is_empty() {
+        return Err(laravel::abort_with(422, "Challenge identifier is required."));
+    }
+    #[cfg(feature = "grammers-client")]
+    {
+        live::submit_code(owner, session_id, challenge_id.trim(), clean_code).await
+    }
+    #[cfg(not(feature = "grammers-client"))]
+    {
+        stub::submit_code(owner, session_id, challenge_id.trim(), clean_code).await
+    }
+}
+
+pub async fn submit_password(
+    owner: i64,
+    session_id: i64,
+    challenge_id: &str,
+    password: Vec<u8>,
+) -> laravel::Result<BrowserAuthStep> {
+    if password.is_empty() || password.len() > 1024 {
+        return Err(laravel::abort_with(422, "Two-step password is required."));
+    }
+    if challenge_id.trim().is_empty() {
+        return Err(laravel::abort_with(422, "Challenge identifier is required."));
+    }
+    #[cfg(feature = "grammers-client")]
+    {
+        live::submit_password(owner, session_id, challenge_id.trim(), password).await
+    }
+    #[cfg(not(feature = "grammers-client"))]
+    {
+        stub::submit_password(owner, session_id, challenge_id.trim(), password).await
+    }
+}
+
+pub async fn sign_in_bot(owner: i64, session_id: i64, token: String) -> laravel::Result<BrowserAuthStep> {
+    let clean = token.trim().to_owned();
+    if !valid_bot_token_format(&clean) {
+        return Err(laravel::abort_with(422, "Bot token format is invalid."));
+    }
+    #[cfg(feature = "grammers-client")]
+    {
+        live::sign_in_bot(owner, session_id, clean).await
+    }
+    #[cfg(not(feature = "grammers-client"))]
+    {
+        stub::sign_in_bot(owner, session_id, clean).await
+    }
+}
+
+pub async fn cancel_challenge(owner: i64, session_id: i64, challenge_id: &str) -> laravel::Result<()> {
+    #[cfg(feature = "grammers-client")]
+    {
+        live::cancel_challenge(owner, session_id, challenge_id.trim()).await
+    }
+    #[cfg(not(feature = "grammers-client"))]
+    {
+        stub::cancel_challenge(owner, session_id, challenge_id.trim()).await
+    }
+}
+
+pub async fn logout_session(owner: i64, session_id: i64) -> laravel::Result<bool> {
+    #[cfg(feature = "grammers-client")]
+    {
+        live::logout_session(owner, session_id).await
+    }
+    #[cfg(not(feature = "grammers-client"))]
+    {
+        stub::logout_session(owner, session_id).await
+    }
+}

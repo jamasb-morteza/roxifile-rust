@@ -69,6 +69,27 @@ impl Runtime {
         proxy_url: Option<String>,
         allow_direct: bool,
     ) -> laravel::Result<Self> {
+        Self::start_inner(user_id, id, api_id, proxy_url, allow_direct, false).await
+    }
+
+    pub(in crate::domains::telegram) async fn start_for_browser_auth(
+        user_id: i64,
+        id: i64,
+        api_id: i32,
+        proxy_url: Option<String>,
+        allow_direct: bool,
+    ) -> laravel::Result<Self> {
+        Self::start_inner(user_id, id, api_id, proxy_url, allow_direct, true).await
+    }
+
+    async fn start_inner(
+        user_id: i64,
+        id: i64,
+        api_id: i32,
+        proxy_url: Option<String>,
+        allow_direct: bool,
+        allow_request_context: bool,
+    ) -> laravel::Result<Self> {
         if api_id <= 0 || (!allow_direct && proxy_url.is_none()) {
             return Err(SessionError::Unavailable.into());
         }
@@ -78,7 +99,7 @@ impl Runtime {
             .transpose()?
             .map(ProxyRoute::into_url);
         let context = laravel::context::Context::current().ok_or(SessionError::Unavailable)?;
-        if context.is_request() {
+        if !allow_request_context && context.is_request() {
             return Err(SessionError::Unavailable.into());
         }
         let spool = laravel::config().section::<crate::config::SpoolStorage>().open()?;

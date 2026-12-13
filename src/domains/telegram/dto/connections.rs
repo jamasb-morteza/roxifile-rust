@@ -1,0 +1,111 @@
+use serde::Serialize;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TelegramConnectionsPayload {
+    pub live_auth_enabled: bool,
+    pub is_admin: bool,
+    pub connections: Vec<TelegramConnectionItem>,
+    pub shared_with_me: Vec<SharedTelegramConnectionItem>,
+    pub invites: Vec<TelegramConnectionInviteItem>,
+    pub grants: Vec<TelegramConnectionGrantItem>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TelegramConnectionItem {
+    pub id: String,
+    pub kind: String,
+    pub label: String,
+    pub state: String,
+    pub account_id: Option<String>,
+    pub home_dc: Option<i32>,
+    pub in_use: bool,
+    pub is_default: bool,
+    pub destination_kind: String,
+    pub destination_chat_id: Option<String>,
+    pub destination_title: Option<String>,
+    pub quota_bytes: Option<String>,
+    pub used_bytes: String,
+    pub max_upload_bytes: Option<String>,
+    pub shared_enabled: bool,
+    pub authentication_required: bool,
+    pub dc_migration_required: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SharedTelegramConnectionItem {
+    pub grant_id: String,
+    pub session_id: String,
+    pub kind: String,
+    pub label: String,
+    pub owner_email: String,
+    pub grant_kind: String,
+    pub destination_kind: String,
+    pub destination_title: Option<String>,
+    pub quota_bytes: Option<String>,
+    pub home_dc: Option<i32>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TelegramConnectionInviteItem {
+    pub id: String,
+    pub session_id: String,
+    pub invited_email: String,
+    pub quota_bytes: Option<String>,
+    pub status: String,
+    pub expires_at: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CreatedTelegramInvite {
+    pub invite: TelegramConnectionInviteItem,
+    pub invite_token: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TelegramConnectionGrantItem {
+    pub id: String,
+    pub session_id: String,
+    pub grantee_user_id: String,
+    pub grantee_email: String,
+    pub grant_kind: String,
+    pub quota_bytes: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BrowserAuthStep {
+    pub status: &'static str,
+    pub challenge_id: Option<String>,
+    pub account_id: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CreateTelegramConnectionDto {
+    pub kind: String,
+    pub label: String,
+    pub destination_kind: String,
+    pub destination_chat_id: Option<i64>,
+    pub destination_title: Option<String>,
+    pub quota_bytes: Option<i64>,
+    pub max_upload_bytes: Option<i64>,
+    pub is_default: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct UpdateTelegramConnectionDto {
+    pub label: Option<String>,
+    pub destination_kind: Option<String>,
+    pub destination_chat_id: Option<i64>,
+    pub destination_title: Option<String>,
+    pub quota_bytes: Option<Option<i64>>,
+    pub max_upload_bytes: Option<Option<i64>>,
+    pub is_default: Option<bool>,
+    pub shared_enabled: Option<bool>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CreateInviteDto {
+    pub invited_email: String,
+    pub quota_bytes: Option<i64>,
+}

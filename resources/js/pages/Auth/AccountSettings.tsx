@@ -3,10 +3,11 @@ import { VaultSection } from '@/components/account/VaultSection';
 import { PasskeysSection } from '@/components/account/PasskeysSection';
 import { TelegramLoginWidget, TelegramOtpLinkForm } from '@/components/account/SocialAuthSection';
 import { StorageUsage, AdvancedSettings } from '@/components/account/StorageSettings';
+import { TelegramConnectionsSection } from '@/components/account/TelegramConnectionsSection';
 import { TwoFactorSection } from '@/components/account/TwoFactorSection';
 import { SlidersHorizontal, Database, Fingerprint } from 'lucide-react';
-import { Button, buttonVariants } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
+import { Button, buttonVariants } from '@/components/ui/button';
 import { AccountField, AccountStatus, useAccountText } from '@/components/account/AccountFields';
 import { Head, Form, Link, usePage } from '@inertiajs/react';
 import { KeyRound, Laptop, LockKeyhole, ShieldCheck, UserRound, HardDrive } from 'lucide-react';
@@ -23,10 +24,16 @@ interface WebSession {
 interface TelegramConnection {
     id: string;
     kind: string;
+    label?: string;
     state: string;
     account_id: string | null;
     home_dc: number | null;
     in_use: boolean;
+    is_default?: boolean;
+    destination_kind?: string;
+    destination_title?: string | null;
+    quota_bytes?: string | null;
+    shared_enabled?: boolean;
 }
 interface TelegramIdentity {
     telegram_user_id: string | null;
@@ -166,15 +173,6 @@ export default function AccountSettings({
     ] as const;
     const selected = sections.find((item) => item.id === section)!;
     const passwordLabel = t('Current password', 'رمز عبور فعلی');
-    function connectionState(state: string) {
-        const labels: Record<string, [string, string]> = {
-            pending: ['Pending', 'در انتظار'],
-            authorized: ['Authorized', 'مجاز'],
-            invalidated: ['Invalidated', 'باطل‌شده'],
-            invalid_session: ['Invalid session', 'نشست نامعتبر'],
-        };
-        return labels[state] ? t(...labels[state]) : state;
-    }
 
     return (
         <main lang={locale} dir={locale === 'fa' ? 'rtl' : 'ltr'} className="min-h-full">
@@ -479,106 +477,11 @@ export default function AccountSettings({
                             {section === 'storage' && <StorageUsage />}
                             {section === 'advanced' && <AdvancedSettings />}
                             {section === 'connections' && (
-                                <>
-                                    <p className="text-sm text-muted-foreground">
-                                        {t(
-                                            'Add a personal connection here. After the server operator authorizes it, choose it in Files → Upload → Storage connection.',
-                                            'اتصال شخصی را اینجا اضافه کنید. پس از تأیید آن توسط مدیر سرور، از فایل‌ها ← بارگذاری ← اتصال ذخیره‌سازی آن را انتخاب کنید.',
-                                        )}
-                                    </p>
-                                    {verified &&
-                                        !telegram_connections.some(
-                                            (connection) =>
-                                                connection.kind === 'personal' && connection.state === 'pending',
-                                        ) && (
-                                            <Form action="/account/connections" method="post" {...lifecycle}>
-                                                {({ processing }) => (
-                                                    <Button type="submit" disabled={processing || pending}>
-                                                        {t('Add personal connection', 'افزودن اتصال شخصی')}
-                                                    </Button>
-                                                )}
-                                            </Form>
-                                        )}
-                                    {!verified && (
-                                        <p className="text-sm">
-                                            {t('Verify your email first.', 'ابتدا ایمیل خود را تأیید کنید.')}
-                                        </p>
-                                    )}
-                                    {telegram_connections.length === 0 ? (
-                                        <p className="text-sm text-muted-foreground">
-                                            {t('No connections are linked.', 'اتصالی ثبت نشده است.')}
-                                        </p>
-                                    ) : (
-                                        <ul className="divide-y rounded-md border">
-                                            {telegram_connections.map((connection) => (
-                                                <li key={connection.id} className="min-w-0 space-y-2 p-3 text-sm">
-                                                    <div className="flex flex-wrap items-center gap-2">
-                                                        <span className="font-medium">
-                                                            {connection.kind === 'personal'
-                                                                ? t('Personal account', 'حساب شخصی')
-                                                                : t('Bot connection', 'اتصال ربات')}{' '}
-                                                            <bdi>#{connection.id}</bdi>
-                                                        </span>
-                                                        <Badge variant="secondary">
-                                                            {connectionState(connection.state)}
-                                                        </Badge>
-                                                        {connection.in_use && (
-                                                            <Badge variant="outline">
-                                                                {t('In use', 'در حال استفاده')}
-                                                            </Badge>
-                                                        )}
-                                                    </div>
-                                                    {connection.state === 'pending' && owner_id && (
-                                                        <div className="space-y-2 rounded-md border p-3">
-                                                            <p className="text-muted-foreground">
-                                                                {t(
-                                                                    'Run this command on the RoxiFile server using the configured Telegram credentials and assigned proxy. Enter your phone, code and optional two-step password privately.',
-                                                                    'این دستور را روی سرور RoxiFile اجرا کنید. اعتبارنامه برنامه و پروکسی تخصیص‌یافته استفاده می‌شود. شماره، کد و رمز دومرحله‌ای را محرمانه وارد کنید.',
-                                                                )}
-                                                            </p>
-                                                            <pre
-                                                                dir="ltr"
-                                                                className="overflow-x-auto whitespace-pre-wrap break-all rounded bg-muted p-2 text-xs"
-                                                            >
-                                                                {`./target/debug/roxifile-rust telegram:connect ${owner_id} ${connection.id}`}
-                                                            </pre>
-                                                            <Link
-                                                                href="/account"
-                                                                preserveState
-                                                                className={buttonVariants({
-                                                                    variant: 'outline',
-                                                                    size: 'sm',
-                                                                })}
-                                                            >
-                                                                {t(
-                                                                    'Refresh connection status',
-                                                                    'به‌روزرسانی وضعیت اتصال',
-                                                                )}
-                                                            </Link>
-                                                        </div>
-                                                    )}
-                                                    <details className="text-muted-foreground">
-                                                        <summary className="cursor-pointer">
-                                                            {t('Connection details', 'جزئیات اتصال')}
-                                                        </summary>
-                                                        {connection.account_id && (
-                                                            <p className="mt-2 break-all">
-                                                                {t('Telegram account', 'حساب تلگرام')}:{' '}
-                                                                <bdi>{connection.account_id}</bdi>
-                                                            </p>
-                                                        )}
-                                                        {connection.home_dc !== null && (
-                                                            <p>
-                                                                {t('Verified home DC', 'دیتاسنتر تأییدشده')}:{' '}
-                                                                {connection.home_dc}
-                                                            </p>
-                                                        )}
-                                                    </details>
-                                                </li>
-                                            ))}
-                                        </ul>
-                                    )}
-                                </>
+                                <TelegramConnectionsSection
+                                    verified={verified}
+                                    ownerId={owner_id}
+                                    initialConnections={telegram_connections}
+                                />
                             )}
                         </div>
                     </section>

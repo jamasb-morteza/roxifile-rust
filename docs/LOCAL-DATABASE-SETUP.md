@@ -62,3 +62,10 @@ The pg_trgm migration (2026_12_03_180000_enable_pg_trgm) runs under the existing
 - Backup: `/home/jamasb/Backups/roxifile-rust/roxi_storage-before-mesh-migrations-20261212T053213Z.dump` (336 KiB). `pg_restore --list` parsed 691 entries; SHA-256 `930b14b8812518ef54c3ba0305451fbfa8e495a7942dc288839c4dd594c666c9`.
 - Post-migration local regression: 459 Rust tests passed, zero failed, 35 ignored; strict all-target Clippy and formatting passed. See [TESTING.md](TESTING.md) for the full evidence and logs.
 - This update applies only to the local development database. No production/staging or legacy `roxifile` database migration, no service restart and no Mesh agent rollout occurred. Migrations are forward-only; retain the backup for recovery planning.
+
+## Verified local state (2026-12-13)
+
+- Development database `roxi_storage`, owner/login `roxifile_rust`: **91/91** migration records applied through batch 27; zero pending migration files.
+- Applied `2026_12_12_000001_add_mesh_lan_scope`, `2026_12_13_000001_add_mesh_lan_identity`, and `2026_12_13_000002_add_mesh_control_sessions` on 2026-12-13 after verifying zero active sessions and zero rows in `mesh_devices`, `mesh_transfers`, and `mesh_shared_roots`.
+- Backup: `/home/jamasb/Backups/roxifile-rust/roxi_storage-before-lan-v2-sessions-20261213T091724Z.dump` (350,974 bytes). `pg_restore --list` parsed 686 entries; SHA-256 `4e65b40eeff64362d11b7fa3bd5c8e22704e76d29b4dc62e19e675feaca20eda`.
+- Verified `storage_mesh` 9/9 (1 Redis ignored), `admin_observability` 3/3, Mesh feature crates 36/36, workspace Clippy `-D warnings`, `vp check`, `test:frontend` 96/96, Vite build, and headless Chromium `test:browser` pass at baseline `af33d64`.

@@ -1,5 +1,5 @@
 use laravel::http::Method;
-use laravel::http::middleware::{LimitBody, PreventRequestForgery};
+use laravel::http::middleware::{LimitBody, PreventRequestForgery, Throttle};
 use laravel::prelude::*;
 
 use crate::domains::catalog::http::handlers::files;
@@ -212,6 +212,101 @@ pub fn routes(route: &mut Router) {
             crate::domains::discovery::http::handlers::tags::merge,
         )
         .middleware(LimitBody::bytes(1024));
+    route.get(
+        "/account/telegram-connections",
+        crate::domains::telegram::http::handlers::connections::index,
+    );
+    route
+        .post(
+            "/account/telegram-connections",
+            crate::domains::telegram::http::handlers::connections::store,
+        )
+        .middleware(Throttle::per_minute(10).bucket("telegram-conn-create"))
+        .middleware(LimitBody::bytes(4096));
+    route
+        .patch(
+            "/account/telegram-connections/{id}",
+            crate::domains::telegram::http::handlers::connections::update,
+        )
+        .middleware(Throttle::per_minute(20).bucket("telegram-conn-update"))
+        .middleware(LimitBody::bytes(4096));
+    route
+        .post(
+            "/account/telegram-connections/{id}/disconnect",
+            crate::domains::telegram::http::handlers::connections::disconnect,
+        )
+        .middleware(Throttle::per_minute(5).bucket("telegram-conn-disconnect"))
+        .middleware(LimitBody::bytes(2048));
+    route
+        .post(
+            "/account/telegram-connections/{id}/auth/phone",
+            crate::domains::telegram::http::handlers::connections::auth_phone,
+        )
+        .middleware(Throttle::per_minute(5).bucket("telegram-conn-auth-phone"))
+        .middleware(LimitBody::bytes(1024));
+    route
+        .post(
+            "/account/telegram-connections/{id}/auth/code",
+            crate::domains::telegram::http::handlers::connections::auth_code,
+        )
+        .middleware(Throttle::per_minute(10).bucket("telegram-conn-auth-code"))
+        .middleware(LimitBody::bytes(1024));
+    route
+        .post(
+            "/account/telegram-connections/{id}/auth/password",
+            crate::domains::telegram::http::handlers::connections::auth_password,
+        )
+        .middleware(Throttle::per_minute(5).bucket("telegram-conn-auth-password"))
+        .middleware(LimitBody::bytes(2048));
+    route
+        .post(
+            "/account/telegram-connections/{id}/auth/bot",
+            crate::domains::telegram::http::handlers::connections::auth_bot,
+        )
+        .middleware(Throttle::per_minute(5).bucket("telegram-conn-auth-bot"))
+        .middleware(LimitBody::bytes(2048));
+    route
+        .post(
+            "/account/telegram-connections/{id}/auth/cancel",
+            crate::domains::telegram::http::handlers::connections::auth_cancel,
+        )
+        .middleware(Throttle::per_minute(10).bucket("telegram-conn-auth-cancel"))
+        .middleware(LimitBody::bytes(1024));
+    route
+        .post(
+            "/account/telegram-connections/{id}/invites",
+            crate::domains::telegram::http::handlers::connections::create_invite,
+        )
+        .middleware(Throttle::per_minute(10).bucket("telegram-conn-invite-create"))
+        .middleware(LimitBody::bytes(2048));
+    route
+        .post(
+            "/account/telegram-connections/invites/accept",
+            crate::domains::telegram::http::handlers::connections::accept_invite,
+        )
+        .middleware(Throttle::per_minute(10).bucket("telegram-conn-invite-accept"))
+        .middleware(LimitBody::bytes(2048));
+    route
+        .delete(
+            "/account/telegram-connections/invites/{id}",
+            crate::domains::telegram::http::handlers::connections::revoke_invite,
+        )
+        .middleware(Throttle::per_minute(10).bucket("telegram-conn-invite-revoke"))
+        .middleware(LimitBody::bytes(0));
+    route
+        .post(
+            "/account/telegram-connections/{id}/grants",
+            crate::domains::telegram::http::handlers::connections::grant_shared,
+        )
+        .middleware(Throttle::per_minute(10).bucket("telegram-conn-grant-create"))
+        .middleware(LimitBody::bytes(2048));
+    route
+        .delete(
+            "/account/telegram-connections/grants/{id}",
+            crate::domains::telegram::http::handlers::connections::revoke_grant,
+        )
+        .middleware(Throttle::per_minute(10).bucket("telegram-conn-grant-revoke"))
+        .middleware(LimitBody::bytes(0));
     route.get(
         "/protection/devices",
         crate::domains::protection::http::handlers::devices::index_devices,

@@ -37,8 +37,14 @@ pub(crate) struct WebSession {
 pub(crate) struct TelegramConnectionSummary {
     pub(crate) id: String,
     pub(crate) kind: String,
+    pub(crate) label: String,
     pub(crate) state: String,
     pub(crate) account_id: Option<String>,
     pub(crate) home_dc: Option<i32>,
     pub(crate) in_use: bool,
+    pub(crate) is_default: bool,
+    pub(crate) destination_kind: String,
+    pub(crate) destination_title: Option<String>,
+    pub(crate) quota_bytes: Option<String>,
+    pub(crate) shared_enabled: bool,
 }

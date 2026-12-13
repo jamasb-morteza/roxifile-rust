@@ -1,0 +1,1005 @@
+use crate::domains::{
+    identity,
+    networking::{proxy::ProxyRoute, proxy_registry},
+    telegram::{
+        actions::registry::{self, ConnectionKind},
+        dto::connections::{
+            BrowserAuthStep, CreateInviteDto, CreateTelegramConnectionDto, CreatedTelegramInvite,
+            SharedTelegramConnectionItem, TelegramConnectionGrantItem, TelegramConnectionInviteItem,
+            TelegramConnectionItem, TelegramConnectionsPayload, UpdateTelegramConnectionDto,
+        },
+        services::browser_auth,
+    },
+};
+use crate::models::User;
+use laravel::{db, hash::Password};
+use ring::rand::{SecureRandom, SystemRandom};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+
+const MAX_CONNECTIONS_PER_USER: i64 = 10;
+const INVITE_TTL_DAYS: i32 = 7;
+
+fn random_invite_token() -> laravel::Result<String> {
+    let mut bytes = [0u8; 24];
+    SystemRandom::new()
+        .fill(&mut bytes)
+        .map_err(|_| laravel::abort_with(500, "Failed to generate invite token."))?;
+    let mut token = String::with_capacity(5 + bytes.len() * 2);
+    token.push_str("rxtg_");
+    for b in bytes {
+        use std::fmt::Write;
+        let _ = write!(&mut token, "{b:02x}");
+    }
+    Ok(token)
+}
+
+fn sha256_hex(value: &str) -> String {
+    let digest = Sha256::digest(value.as_bytes());
+    let mut out = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
+}
+
+fn validate_label(raw: &str) -> laravel::Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.chars().count() > 120 {
+        return Err(laravel::abort_with(
+            422,
+            "Connection label must be at most 120 characters.",
+        ));
+    }
+    Ok(trimmed.to_owned())
+}
+
+fn validate_positive_opt(value: Option<i64>, label: &str) -> laravel::Result<Option<i64>> {
+    if let Some(v) = value
+        && v <= 0
+    {
+        return Err(laravel::abort_with(422, format!("{label} must be positive.")));
+    }
+    Ok(value)
+}
+
+fn validate_destination(
+    kind: &str,
+    dest_kind: &str,
+    chat_id: Option<i64>,
+    title: Option<&str>,
+) -> laravel::Result<(String, Option<i64>, Option<String>)> {
+    let clean_kind = dest_kind.trim();
+    if !matches!(clean_kind, "saved_messages" | "channel" | "group") {
+        return Err(laravel::abort_with(
+            422,
+            "Destination kind must be saved_messages, channel, or group.",
+        ));
+    }
+    if kind == "bot" && clean_kind == "saved_messages" {
+        return Err(laravel::abort_with(
+            422,
+            "Bot connections must target a channel or group chat ID instead of Saved Messages.",
+        ));
+    }
+    if clean_kind == "saved_messages" {
+        if chat_id.is_some() {
+            return Err(laravel::abort_with(
+                422,
+                "Saved Messages destination must not specify a chat ID.",
+            ));
+        }
+        return Ok(("saved_messages".to_owned(), None, None));
+    }
+    let id = chat_id
+        .filter(|id| *id != 0)
+        .ok_or_else(|| laravel::abort_with(422, "Channel or group destination requires a non-zero chat ID."))?;
+    let clean_title = title
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(|t| {
+            if t.chars().count() > 200 {
+                Err(laravel::abort_with(
+                    422,
+                    "Destination title must be at most 200 characters.",
+                ))
+            } else {
+                Ok(t.to_owned())
+            }
+        })
+        .transpose()?;
+    Ok((clean_kind.to_owned(), Some(id), clean_title))
+}
+
+fn map_connection_row(row: &laravel::db::Row) -> laravel::Result<TelegramConnectionItem> {
+    Ok(TelegramConnectionItem {
+        id: row.try_get::<i64>("id")?.to_string(),
+        kind: row.try_get("kind")?,
+        label: row.try_get("label")?,
+        state: row.try_get("state")?,
+        account_id: row
+            .try_get::<Option<i64>>("telegram_account_id")?
+            .map(|id| id.to_string()),
+        home_dc: row.try_get("verified_home_dc")?,
+        in_use: row.try_get("in_use")?,
+        is_default: row.try_get("is_default")?,
+        destination_kind: row.try_get("destination_kind")?,
+        destination_chat_id: row
+            .try_get::<Option<i64>>("destination_chat_id")?
+            .map(|id| id.to_string()),
+        destination_title: row.try_get("destination_title")?,
+        quota_bytes: row.try_get::<Option<i64>>("quota_bytes")?.map(|b| b.to_string()),
+        used_bytes: row.try_get::<i64>("used_bytes")?.to_string(),
+        max_upload_bytes: row.try_get::<Option<i64>>("max_upload_bytes")?.map(|b| b.to_string()),
+        shared_enabled: row.try_get("shared_enabled")?,
+        authentication_required: row.try_get("authentication_required")?,
+        dc_migration_required: row.try_get("dc_migration_required")?,
+    })
+}
+
+async fn load_connection_item(owner: i64, session_id: i64) -> laravel::Result<TelegramConnectionItem> {
+    let row = db::query!(
+        "SELECT s.id, s.kind, s.label,
+            CASE WHEN s.invalid_session_at IS NOT NULL AND s.state <> 'invalidated' THEN 'invalid_session' ELSE s.state END AS state,
+            s.telegram_account_id, s.verified_home_dc, (s.owner_token IS NOT NULL) AS in_use,
+            s.is_default, s.destination_kind, s.destination_chat_id, s.destination_title,
+            s.quota_bytes, s.max_upload_bytes, s.shared_enabled,
+            (s.authentication_required_at IS NOT NULL) AS authentication_required,
+            (s.dc_migration_required_at IS NOT NULL) AS dc_migration_required,
+            COALESCE((
+                SELECT SUM(t.total_bytes)::bigint
+                FROM telegram_upload_bindings b
+                JOIN upload_transfers t ON t.id = b.transfer_id AND t.user_id = b.user_id
+                WHERE b.session_id = s.id
+                  AND b.user_id = s.user_id
+                  AND t.tus_terminated_at IS NULL
+                  AND t.state IN ('queued','uploading','finalizing','completed')
+            ), 0)::bigint AS used_bytes
+         FROM telegram_sessions s
+         WHERE s.id = {session_id} AND s.user_id = {owner}"
+    )
+    .select_one()
+    .await?
+    .ok_or_else(|| laravel::abort(404))?;
+    map_connection_row(&row)
+}
+
+async fn require_verified_owner(actor: &User) -> laravel::Result<i64> {
+    let owner = identity::owner(actor)?;
+    let verified = db::query!("SELECT email_verified_at IS NOT NULL FROM users WHERE id={owner}")
+        .scalar::<bool>()
+        .await?
+        == Some(true);
+    if !verified {
+        return Err(laravel::abort_with(403, "Verified email address required."));
+    }
+    Ok(owner)
+}
+
+pub async fn list_connections(actor: &User) -> laravel::Result<TelegramConnectionsPayload> {
+    let owner = identity::owner(actor)?;
+    let is_admin = identity::is_administrator(actor).await?;
+
+    let rows = db::query!(
+        "SELECT s.id, s.kind, s.label,
+            CASE WHEN s.invalid_session_at IS NOT NULL AND s.state <> 'invalidated' THEN 'invalid_session' ELSE s.state END AS state,
+            s.telegram_account_id, s.verified_home_dc, (s.owner_token IS NOT NULL) AS in_use,
+            s.is_default, s.destination_kind, s.destination_chat_id, s.destination_title,
+            s.quota_bytes, s.max_upload_bytes, s.shared_enabled,
+            (s.authentication_required_at IS NOT NULL) AS authentication_required,
+            (s.dc_migration_required_at IS NOT NULL) AS dc_migration_required,
+            COALESCE((
+                SELECT SUM(t.total_bytes)::bigint
+                FROM telegram_upload_bindings b
+                JOIN upload_transfers t ON t.id = b.transfer_id AND t.user_id = b.user_id
+                WHERE b.session_id = s.id
+                  AND b.user_id = s.user_id
+                  AND t.tus_terminated_at IS NULL
+                  AND t.state IN ('queued','uploading','finalizing','completed')
+            ), 0)::bigint AS used_bytes
+         FROM telegram_sessions s
+         WHERE s.user_id = {owner}
+         ORDER BY s.is_default DESC, s.id DESC
+         LIMIT 50"
+    )
+    .select()
+    .await?;
+
+    let connections = rows
+        .iter()
+        .map(map_connection_row)
+        .collect::<laravel::Result<Vec<_>>>()?;
+
+    let shared_rows = db::query!(
+        "SELECT g.id AS grant_id, s.id AS session_id, s.kind, s.label, u.email AS owner_email,
+                g.grant_kind, s.destination_kind, s.destination_title, g.quota_bytes, s.verified_home_dc
+         FROM telegram_connection_grants g
+         JOIN telegram_sessions s ON s.id = g.session_id
+         JOIN users u ON u.id = g.owner_user_id
+         WHERE g.grantee_user_id = {owner}
+           AND g.revoked_at IS NULL
+           AND s.state = 'authorized'
+           AND s.invalid_session_at IS NULL
+         ORDER BY g.id DESC
+         LIMIT 50"
+    )
+    .select()
+    .await?;
+
+    let shared_with_me = shared_rows
+        .iter()
+        .map(|row| {
+            Ok(SharedTelegramConnectionItem {
+                grant_id: row.try_get::<i64>("grant_id")?.to_string(),
+                session_id: row.try_get::<i64>("session_id")?.to_string(),
+                kind: row.try_get("kind")?,
+                label: row.try_get("label")?,
+                owner_email: row.try_get("owner_email")?,
+                grant_kind: row.try_get("grant_kind")?,
+                destination_kind: row.try_get("destination_kind")?,
+                destination_title: row.try_get("destination_title")?,
+                quota_bytes: row.try_get::<Option<i64>>("quota_bytes")?.map(|b| b.to_string()),
+                home_dc: row.try_get("verified_home_dc")?,
+            })
+        })
+        .collect::<laravel::Result<Vec<_>>>()?;
+
+    let invite_rows = db::query!(
+        "SELECT id, session_id, invited_email, quota_bytes,
+            CASE
+                WHEN revoked_at IS NOT NULL THEN 'revoked'
+                WHEN accepted_at IS NOT NULL THEN 'accepted'
+                WHEN expires_at <= clock_timestamp() THEN 'expired'
+                ELSE 'pending'
+            END AS status,
+            to_char(expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS expires_at,
+            to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS created_at
+         FROM telegram_connection_invites
+         WHERE owner_user_id = {owner}
+         ORDER BY id DESC
+         LIMIT 50"
+    )
+    .select()
+    .await?;
+
+    let invites = invite_rows
+        .iter()
+        .map(|row| {
+            Ok(TelegramConnectionInviteItem {
+                id: row.try_get::<i64>("id")?.to_string(),
+                session_id: row.try_get::<i64>("session_id")?.to_string(),
+                invited_email: row.try_get("invited_email")?,
+                quota_bytes: row.try_get::<Option<i64>>("quota_bytes")?.map(|b| b.to_string()),
+                status: row.try_get("status")?,
+                expires_at: row.try_get("expires_at")?,
+                created_at: row.try_get("created_at")?,
+            })
+        })
+        .collect::<laravel::Result<Vec<_>>>()?;
+
+    let grant_rows = db::query!(
+        "SELECT g.id, g.session_id, g.grantee_user_id, u.email AS grantee_email, g.grant_kind, g.quota_bytes,
+            to_char(g.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS created_at
+         FROM telegram_connection_grants g
+         JOIN users u ON u.id = g.grantee_user_id
+         WHERE g.owner_user_id = {owner} AND g.revoked_at IS NULL
+         ORDER BY g.id DESC
+         LIMIT 50"
+    )
+    .select()
+    .await?;
+
+    let grants = grant_rows
+        .iter()
+        .map(|row| {
+            Ok(TelegramConnectionGrantItem {
+                id: row.try_get::<i64>("id")?.to_string(),
+                session_id: row.try_get::<i64>("session_id")?.to_string(),
+                grantee_user_id: row.try_get::<i64>("grantee_user_id")?.to_string(),
+                grantee_email: row.try_get("grantee_email")?,
+                grant_kind: row.try_get("grant_kind")?,
+                quota_bytes: row.try_get::<Option<i64>>("quota_bytes")?.map(|b| b.to_string()),
+                created_at: row.try_get("created_at")?,
+            })
+        })
+        .collect::<laravel::Result<Vec<_>>>()?;
+
+    Ok(TelegramConnectionsPayload {
+        live_auth_enabled: browser_auth::is_live_engine_enabled(),
+        is_admin,
+        connections,
+        shared_with_me,
+        invites,
+        grants,
+    })
+}
+
+pub async fn create_connection(
+    actor: &User,
+    dto: CreateTelegramConnectionDto,
+) -> laravel::Result<TelegramConnectionItem> {
+    let owner = require_verified_owner(actor).await?;
+    let kind_str = dto.kind.trim();
+    let kind = match kind_str {
+        "personal" => ConnectionKind::Personal,
+        "bot" => ConnectionKind::Bot,
+        _ => {
+            return Err(laravel::abort_with(422, "Connection kind must be 'personal' or 'bot'."));
+        }
+    };
+    let label = validate_label(&dto.label)?;
+    let quota_bytes = validate_positive_opt(dto.quota_bytes, "Quota bytes")?;
+    let max_upload_bytes = validate_positive_opt(dto.max_upload_bytes, "Max upload bytes")?;
+    if let (Some(quota), Some(max_up)) = (quota_bytes, max_upload_bytes)
+        && max_up > quota
+    {
+        return Err(laravel::abort_with(
+            422,
+            "Maximum upload size cannot exceed connection quota.",
+        ));
+    }
+    let (dest_kind, dest_chat_id, dest_title) = validate_destination(
+        kind_str,
+        &dto.destination_kind,
+        dto.destination_chat_id,
+        dto.destination_title.as_deref(),
+    )?;
+
+    let session_id = db::transaction(async |_| {
+        db::query!("SELECT id FROM users WHERE id={owner} FOR UPDATE")
+            .scalar::<i64>()
+            .await?
+            .ok_or_else(|| laravel::abort(403))?;
+        let count =
+            db::query!("SELECT count(*) FROM telegram_sessions WHERE user_id={owner} AND state <> 'invalidated'")
+                .scalar::<i64>()
+                .await?
+                .unwrap_or(0);
+        if count >= MAX_CONNECTIONS_PER_USER {
+            return Err(laravel::abort_with(409, "Connection limit reached."));
+        }
+        let id = registry::create(owner, kind).await?;
+        if dto.is_default {
+            db::query!("UPDATE telegram_sessions SET is_default=FALSE WHERE user_id={owner} AND is_default")
+                .update()
+                .await?;
+        }
+        let is_default = dto.is_default;
+        db::query!(
+            "UPDATE telegram_sessions
+             SET label={label}, is_default={is_default}, destination_kind={dest_kind},
+                 destination_chat_id={dest_chat_id}, destination_title={dest_title},
+                 quota_bytes={quota_bytes}, max_upload_bytes={max_upload_bytes}, updated_at=clock_timestamp()
+             WHERE id={id} AND user_id={owner}"
+        )
+        .update()
+        .await?;
+
+        if laravel::config().app.env.is_local() {
+            let app_config = laravel::config();
+            let config = app_config.section::<crate::config::TelegramLogin>();
+            let route = ProxyRoute::parse(&config.proxy_url)?;
+            let proxy = proxy_registry::create(owner, "Local storage route", &route).await?;
+            proxy_registry::assign(owner, id, Some(proxy)).await?;
+        }
+
+        identity::record_audit_event(
+            Some(owner),
+            Some(owner),
+            "telegram_connection_created",
+            "Telegram storage connection created",
+            json!({
+                "session_id": id,
+                "kind": kind_str,
+                "destination_kind": dest_kind,
+            }),
+        )
+        .await?;
+        Ok(id)
+    })
+    .await?;
+
+    load_connection_item(owner, session_id).await
+}
+
+pub async fn update_connection(
+    actor: &User,
+    session_id: i64,
+    dto: UpdateTelegramConnectionDto,
+) -> laravel::Result<TelegramConnectionItem> {
+    let owner = require_verified_owner(actor).await?;
+    if session_id <= 0 {
+        return Err(laravel::abort_with(422, "Invalid connection identifier."));
+    }
+    let is_admin = identity::is_administrator(actor).await?;
+
+    db::transaction(async |_| {
+        let row = db::query!(
+            "SELECT kind, state, label, is_default, destination_kind, destination_chat_id, destination_title,
+                    quota_bytes, max_upload_bytes, shared_enabled
+             FROM telegram_sessions
+             WHERE id={session_id} AND user_id={owner}
+             FOR UPDATE"
+        )
+        .select_one()
+        .await?
+        .ok_or_else(|| laravel::abort(404))?;
+
+        let state: String = row.try_get("state")?;
+        if state == "invalidated" {
+            return Err(laravel::abort_with(
+                409,
+                "Cannot modify an invalidated Telegram connection.",
+            ));
+        }
+        let kind: String = row.try_get("kind")?;
+        let label = match dto.label {
+            Some(ref raw) => validate_label(raw)?,
+            None => row.try_get("label")?,
+        };
+        let next_quota = match dto.quota_bytes {
+            Some(opt) => validate_positive_opt(opt, "Quota bytes")?,
+            None => row.try_get("quota_bytes")?,
+        };
+        let next_max_upload = match dto.max_upload_bytes {
+            Some(opt) => validate_positive_opt(opt, "Max upload bytes")?,
+            None => row.try_get("max_upload_bytes")?,
+        };
+        if let (Some(quota), Some(max_up)) = (next_quota, next_max_upload)
+            && max_up > quota
+        {
+            return Err(laravel::abort_with(
+                422,
+                "Maximum upload size cannot exceed connection quota.",
+            ));
+        }
+
+        let current_dest_kind: String = row.try_get("destination_kind")?;
+        let current_dest_chat_id: Option<i64> = row.try_get("destination_chat_id")?;
+        let current_dest_title: Option<String> = row.try_get("destination_title")?;
+        let (dest_kind, dest_chat_id, dest_title) = if dto.destination_kind.is_some()
+            || dto.destination_chat_id.is_some()
+            || dto.destination_title.is_some()
+        {
+            let dk = dto.destination_kind.as_deref().unwrap_or(&current_dest_kind);
+            let dc = if dk == "saved_messages" {
+                None
+            } else {
+                dto.destination_chat_id.or(current_dest_chat_id)
+            };
+            let dt = if dto.destination_title.is_some() {
+                dto.destination_title.as_deref()
+            } else {
+                current_dest_title.as_deref()
+            };
+            validate_destination(&kind, dk, dc, dt)?
+        } else {
+            (current_dest_kind, current_dest_chat_id, current_dest_title)
+        };
+
+        let next_shared = match dto.shared_enabled {
+            Some(true) => {
+                if !is_admin {
+                    return Err(laravel::abort_with(
+                        403,
+                        "Only administrators may enable shared Roxi storage connections.",
+                    ));
+                }
+                true
+            }
+            Some(false) => false,
+            None => row.try_get("shared_enabled")?,
+        };
+
+        let next_default = dto.is_default.unwrap_or(row.try_get("is_default")?);
+        if next_default {
+            db::query!(
+                "UPDATE telegram_sessions SET is_default=FALSE WHERE user_id={owner} AND id <> {session_id} AND is_default"
+            )
+            .update()
+            .await?;
+        }
+
+        db::query!(
+            "UPDATE telegram_sessions
+             SET label={label}, is_default={next_default}, destination_kind={dest_kind},
+                 destination_chat_id={dest_chat_id}, destination_title={dest_title},
+                 quota_bytes={next_quota}, max_upload_bytes={next_max_upload},
+                 shared_enabled={next_shared}, updated_at=clock_timestamp()
+             WHERE id={session_id} AND user_id={owner}"
+        )
+        .update()
+        .await?;
+
+        Ok(())
+    })
+    .await?;
+
+    load_connection_item(owner, session_id).await
+}
+
+pub async fn disconnect_connection(actor: &User, session_id: i64, password: &Password) -> laravel::Result<()> {
+    let owner = identity::owner(actor)?;
+    if session_id <= 0 {
+        return Err(laravel::abort_with(422, "Invalid connection identifier."));
+    }
+    if !laravel::hash::check(password, &actor.password).await {
+        return Err(laravel::abort_with(403, "Current password required."));
+    }
+
+    let state = db::transaction(async |_| {
+        let acct_pw = db::query!("SELECT password FROM users WHERE id={owner} AND suspended_at IS NULL FOR SHARE")
+            .scalar::<String>()
+            .await?
+            .ok_or_else(|| laravel::abort(403))?;
+        if acct_pw != actor.password.as_str() {
+            return Err(laravel::abort_with(403, "Password changed; try again."));
+        }
+        let row = db::query!(
+            "SELECT state, owner_token IS NOT NULL AS in_use
+             FROM telegram_sessions WHERE id={session_id} AND user_id={owner} FOR UPDATE"
+        )
+        .select_one()
+        .await?
+        .ok_or_else(|| laravel::abort(404))?;
+        let state: String = row.try_get("state")?;
+        let in_use: bool = row.try_get("in_use")?;
+        if state == "invalidated" {
+            return Err(laravel::abort_with(409, "Connection is already disconnected."));
+        }
+        if in_use {
+            return Err(laravel::abort_with(
+                409,
+                "Connection is currently in use. Wait for transfers to finish before disconnecting.",
+            ));
+        }
+        Ok(state)
+    })
+    .await?;
+
+    if state == "authorized"
+        && let Err(error) = browser_auth::logout_session(owner, session_id).await
+    {
+        tracing::warn!(
+            session_id,
+            "Best-effort remote Telegram sign_out skipped during disconnect: {error}"
+        );
+    }
+
+    db::transaction(async |_| {
+        db::query!(
+            "UPDATE telegram_sessions
+             SET state='invalidated', encrypted_snapshot=NULL, verified_home_dc=NULL,
+                 is_default=FALSE, shared_enabled=FALSE, owner_token=NULL,
+                 owner_guard_identity=NULL, acquired_at=NULL, last_heartbeat_at=NULL,
+                 fence=fence+1, updated_at=clock_timestamp()
+             WHERE id={session_id} AND user_id={owner}"
+        )
+        .update()
+        .await?;
+        db::query!(
+            "UPDATE telegram_connection_invites
+             SET revoked_at=clock_timestamp()
+             WHERE session_id={session_id} AND owner_user_id={owner} AND revoked_at IS NULL AND accepted_at IS NULL"
+        )
+        .update()
+        .await?;
+        db::query!(
+            "UPDATE telegram_connection_grants
+             SET revoked_at=clock_timestamp()
+             WHERE session_id={session_id} AND owner_user_id={owner} AND revoked_at IS NULL"
+        )
+        .update()
+        .await?;
+        identity::record_audit_event(
+            Some(owner),
+            Some(owner),
+            "telegram_connection_disconnected",
+            "Telegram storage connection disconnected",
+            json!({ "session_id": session_id }),
+        )
+        .await?;
+        Ok(())
+    })
+    .await
+}
+
+async fn require_pending_auth_session(owner: i64, session_id: i64, expected_kind: &str) -> laravel::Result<()> {
+    if session_id <= 0 {
+        return Err(laravel::abort_with(422, "Invalid connection identifier."));
+    }
+    let row = db::query!(
+        "SELECT kind, state, owner_token IS NOT NULL AS in_use, invalid_session_at IS NOT NULL AS invalid
+         FROM telegram_sessions WHERE id={session_id} AND user_id={owner}"
+    )
+    .select_one()
+    .await?
+    .ok_or_else(|| laravel::abort(404))?;
+    let kind: String = row.try_get("kind")?;
+    let state: String = row.try_get("state")?;
+    let in_use: bool = row.try_get("in_use")?;
+    let invalid: bool = row.try_get("invalid")?;
+    if kind != expected_kind {
+        return Err(laravel::abort_with(
+            422,
+            format!("This connection requires a {kind} authorization flow."),
+        ));
+    }
+    if state != "pending" || invalid {
+        return Err(laravel::abort_with(
+            409,
+            "Only pending Telegram connections can be authorized.",
+        ));
+    }
+    if in_use {
+        return Err(laravel::abort_with(
+            409,
+            "Telegram connection is currently busy in another process.",
+        ));
+    }
+    Ok(())
+}
+
+async fn record_auth_outcome(owner: i64, session_id: i64, step: &BrowserAuthStep) -> laravel::Result<()> {
+    if step.status == "authorized" {
+        identity::record_audit_event(
+            Some(owner),
+            Some(owner),
+            "telegram_connection_authorized",
+            "Telegram storage connection authorized via browser",
+            json!({ "session_id": session_id, "account_id": step.account_id }),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+pub async fn start_phone_auth(actor: &User, session_id: i64, phone: String) -> laravel::Result<BrowserAuthStep> {
+    let owner = require_verified_owner(actor).await?;
+    require_pending_auth_session(owner, session_id, "personal").await?;
+    let step = browser_auth::start_phone_login(owner, session_id, phone).await?;
+    record_auth_outcome(owner, session_id, &step).await?;
+    Ok(step)
+}
+
+pub async fn submit_phone_code(
+    actor: &User,
+    session_id: i64,
+    challenge_id: String,
+    code: String,
+) -> laravel::Result<BrowserAuthStep> {
+    let owner = require_verified_owner(actor).await?;
+    require_pending_auth_session(owner, session_id, "personal").await?;
+    let step = browser_auth::submit_code(owner, session_id, &challenge_id, code).await?;
+    record_auth_outcome(owner, session_id, &step).await?;
+    Ok(step)
+}
+
+pub async fn submit_2fa_password(
+    actor: &User,
+    session_id: i64,
+    challenge_id: String,
+    password: Vec<u8>,
+) -> laravel::Result<BrowserAuthStep> {
+    let owner = require_verified_owner(actor).await?;
+    require_pending_auth_session(owner, session_id, "personal").await?;
+    let step = browser_auth::submit_password(owner, session_id, &challenge_id, password).await?;
+    record_auth_outcome(owner, session_id, &step).await?;
+    Ok(step)
+}
+
+pub async fn sign_in_bot(actor: &User, session_id: i64, bot_token: String) -> laravel::Result<BrowserAuthStep> {
+    let owner = require_verified_owner(actor).await?;
+    require_pending_auth_session(owner, session_id, "bot").await?;
+    let step = browser_auth::sign_in_bot(owner, session_id, bot_token).await?;
+    record_auth_outcome(owner, session_id, &step).await?;
+    Ok(step)
+}
+
+pub async fn cancel_auth(actor: &User, session_id: i64, challenge_id: String) -> laravel::Result<()> {
+    let owner = require_verified_owner(actor).await?;
+    if session_id <= 0 {
+        return Err(laravel::abort_with(422, "Invalid connection identifier."));
+    }
+    browser_auth::cancel_challenge(owner, session_id, &challenge_id).await
+}
+
+pub async fn create_invite(
+    actor: &User,
+    session_id: i64,
+    dto: CreateInviteDto,
+) -> laravel::Result<CreatedTelegramInvite> {
+    let owner = require_verified_owner(actor).await?;
+    if session_id <= 0 {
+        return Err(laravel::abort_with(422, "Invalid connection identifier."));
+    }
+    let email = dto.invited_email.trim().to_ascii_lowercase();
+    if email.len() < 3 || email.len() > 255 || !email.contains('@') {
+        return Err(laravel::abort_with(422, "Valid recipient email address is required."));
+    }
+    if email == actor.email.to_ascii_lowercase() {
+        return Err(laravel::abort_with(
+            422,
+            "Cannot invite yourself to your own connection.",
+        ));
+    }
+    let quota_bytes = validate_positive_opt(dto.quota_bytes, "Invite quota bytes")?;
+    let token = random_invite_token()?;
+    let token_hash = sha256_hex(&token);
+
+    let invite = db::transaction(async |_| {
+        let state =
+            db::query!("SELECT state FROM telegram_sessions WHERE id={session_id} AND user_id={owner} FOR SHARE")
+                .scalar::<String>()
+                .await?
+                .ok_or_else(|| laravel::abort(404))?;
+        if state != "authorized" {
+            return Err(laravel::abort_with(
+                409,
+                "Only authorized Telegram connections can issue invites.",
+            ));
+        }
+
+        let row = db::query!(
+            "INSERT INTO telegram_connection_invites
+             (session_id, owner_user_id, invited_email, token_hash, quota_bytes, expires_at)
+             VALUES ({session_id}, {owner}, {email}, {token_hash}, {quota_bytes},
+                     clock_timestamp() + make_interval(days => {INVITE_TTL_DAYS}))
+             RETURNING id,
+                to_char(expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS expires_at,
+                to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS created_at"
+        )
+        .insert_returning()
+        .await?
+        .ok_or_else(|| laravel::abort(500))?;
+
+        identity::record_audit_event(
+            Some(owner),
+            Some(owner),
+            "telegram_connection_invite_created",
+            "Telegram storage invite issued",
+            json!({ "session_id": session_id, "invited_email": email }),
+        )
+        .await?;
+
+        Ok(TelegramConnectionInviteItem {
+            id: row.try_get::<i64>("id")?.to_string(),
+            session_id: session_id.to_string(),
+            invited_email: email,
+            quota_bytes: quota_bytes.map(|b| b.to_string()),
+            status: "pending".to_owned(),
+            expires_at: row.try_get("expires_at")?,
+            created_at: row.try_get("created_at")?,
+        })
+    })
+    .await?;
+
+    Ok(CreatedTelegramInvite {
+        invite,
+        invite_token: token,
+    })
+}
+
+pub async fn accept_invite(actor: &User, token: &str) -> laravel::Result<SharedTelegramConnectionItem> {
+    let grantee = require_verified_owner(actor).await?;
+    let trimmed = token.trim();
+    if trimmed.is_empty() || trimmed.len() > 256 {
+        return Err(laravel::abort_with(422, "Invite token is required."));
+    }
+    let token_hash = sha256_hex(trimmed);
+
+    db::transaction(async |_| {
+        let inv = db::query!(
+            "SELECT i.id, i.session_id, i.owner_user_id, i.invited_email, i.quota_bytes,
+                    (i.accepted_at IS NOT NULL) AS is_accepted,
+                    (i.revoked_at IS NOT NULL) AS is_revoked,
+                    (i.expires_at <= clock_timestamp()) AS expired,
+                    s.kind, s.label, s.state, s.destination_kind, s.destination_title, s.verified_home_dc,
+                    u.email AS owner_email
+             FROM telegram_connection_invites i
+             JOIN telegram_sessions s ON s.id = i.session_id
+             JOIN users u ON u.id = i.owner_user_id
+             WHERE i.token_hash = {token_hash}
+             FOR UPDATE"
+        )
+        .select_one()
+        .await?
+        .ok_or_else(|| laravel::abort_with(404, "Telegram connection invite not found."))?;
+
+        if inv.try_get::<bool>("is_revoked")? || inv.try_get::<bool>("expired")? {
+            return Err(laravel::abort_with(409, "Telegram connection invite has expired or been revoked."));
+        }
+        if inv.try_get::<bool>("is_accepted")? {
+            return Err(laravel::abort_with(409, "Telegram connection invite was already used."));
+        }
+        let invite_id: i64 = inv.try_get("id")?;
+        let session_id: i64 = inv.try_get("session_id")?;
+        let owner_user_id: i64 = inv.try_get("owner_user_id")?;
+        if owner_user_id == grantee {
+            return Err(laravel::abort_with(422, "Cannot accept your own connection invite."));
+        }
+        let invited_email: String = inv.try_get("invited_email")?;
+        if !invited_email.eq_ignore_ascii_case(&actor.email) {
+            return Err(laravel::abort_with(
+                403,
+                "Invite email does not match the signed-in verified account.",
+            ));
+        }
+        let state: String = inv.try_get("state")?;
+        if state != "authorized" {
+            return Err(laravel::abort_with(
+                409,
+                "Target Telegram connection is no longer authorized.",
+            ));
+        }
+        let quota_bytes: Option<i64> = inv.try_get("quota_bytes")?;
+
+        db::query!(
+            "UPDATE telegram_connection_invites
+             SET accepted_by_user_id = {grantee}, accepted_at = clock_timestamp()
+             WHERE id = {invite_id}"
+        )
+        .update()
+        .await?;
+
+        let grant_id = db::query!(
+            "INSERT INTO telegram_connection_grants (session_id, owner_user_id, grantee_user_id, grant_kind, quota_bytes, revoked_at)
+             VALUES ({session_id}, {owner_user_id}, {grantee}, 'invite', {quota_bytes}, NULL)
+             ON CONFLICT (session_id, grantee_user_id)
+             DO UPDATE SET grant_kind = 'invite', quota_bytes = COALESCE(EXCLUDED.quota_bytes, telegram_connection_grants.quota_bytes), revoked_at = NULL
+             RETURNING id"
+        )
+        .scalar::<i64>()
+        .await?
+        .ok_or_else(|| laravel::abort(500))?;
+
+        identity::record_audit_event(
+            Some(grantee),
+            Some(owner_user_id),
+            "telegram_connection_invite_accepted",
+            "Telegram storage invite accepted",
+            json!({ "session_id": session_id, "grant_id": grant_id }),
+        )
+        .await?;
+
+        Ok(SharedTelegramConnectionItem {
+            grant_id: grant_id.to_string(),
+            session_id: session_id.to_string(),
+            kind: inv.try_get("kind")?,
+            label: inv.try_get("label")?,
+            owner_email: inv.try_get("owner_email")?,
+            grant_kind: "invite".to_owned(),
+            destination_kind: inv.try_get("destination_kind")?,
+            destination_title: inv.try_get("destination_title")?,
+            quota_bytes: quota_bytes.map(|b| b.to_string()),
+            home_dc: inv.try_get("verified_home_dc")?,
+        })
+    })
+    .await
+}
+
+pub async fn revoke_invite(actor: &User, invite_id: i64) -> laravel::Result<()> {
+    let owner = require_verified_owner(actor).await?;
+    if invite_id <= 0 {
+        return Err(laravel::abort_with(422, "Invalid invite identifier."));
+    }
+    let changed = db::query!(
+        "UPDATE telegram_connection_invites
+         SET revoked_at = clock_timestamp()
+         WHERE id = {invite_id} AND owner_user_id = {owner} AND revoked_at IS NULL AND accepted_at IS NULL"
+    )
+    .update()
+    .await?;
+    if changed != 1 {
+        return Err(laravel::abort(404));
+    }
+    Ok(())
+}
+
+pub async fn grant_shared_access(
+    actor: &User,
+    session_id: i64,
+    grantee_email: &str,
+    quota_bytes: Option<i64>,
+) -> laravel::Result<TelegramConnectionGrantItem> {
+    let owner = require_verified_owner(actor).await?;
+    if !identity::is_administrator(actor).await? {
+        return Err(laravel::abort_with(
+            403,
+            "Only administrators may grant shared Roxi storage access.",
+        ));
+    }
+    if session_id <= 0 {
+        return Err(laravel::abort_with(422, "Invalid connection identifier."));
+    }
+    let email = grantee_email.trim().to_ascii_lowercase();
+    if email.len() < 3 || email.len() > 255 || !email.contains('@') {
+        return Err(laravel::abort_with(422, "Valid recipient email address is required."));
+    }
+    let quota_bytes = validate_positive_opt(quota_bytes, "Grant quota bytes")?;
+
+    db::transaction(async |_| {
+        let sess = db::query!(
+            "SELECT state, shared_enabled FROM telegram_sessions WHERE id={session_id} AND user_id={owner} FOR SHARE"
+        )
+        .select_one()
+        .await?
+        .ok_or_else(|| laravel::abort(404))?;
+        let state: String = sess.try_get("state")?;
+        let shared_enabled: bool = sess.try_get("shared_enabled")?;
+        if state != "authorized" || !shared_enabled {
+            return Err(laravel::abort_with(
+                409,
+                "Enable shared storage on this authorized connection first.",
+            ));
+        }
+
+        let target = db::query!(
+            "SELECT id, email, email_verified_at IS NOT NULL AS verified
+             FROM users WHERE lower(email) = {email} AND suspended_at IS NULL LIMIT 1"
+        )
+        .select_one()
+        .await?
+        .ok_or_else(|| laravel::abort_with(404, "Target user not found."))?;
+        let grantee_id: i64 = target.try_get("id")?;
+        let verified: bool = target.try_get("verified")?;
+        if !verified {
+            return Err(laravel::abort_with(422, "Recipient user must have a verified email."));
+        }
+        if grantee_id == owner {
+            return Err(laravel::abort_with(422, "Cannot share a connection with yourself."));
+        }
+        let target_email: String = target.try_get("email")?;
+
+        let row = db::query!(
+            "INSERT INTO telegram_connection_grants (session_id, owner_user_id, grantee_user_id, grant_kind, quota_bytes, revoked_at)
+             VALUES ({session_id}, {owner}, {grantee_id}, 'shared', {quota_bytes}, NULL)
+             ON CONFLICT (session_id, grantee_user_id)
+             DO UPDATE SET grant_kind = 'shared', quota_bytes = EXCLUDED.quota_bytes, revoked_at = NULL
+             RETURNING id, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS created_at"
+        )
+        .insert_returning()
+        .await?
+        .ok_or_else(|| laravel::abort(500))?;
+
+        let grant_id: i64 = row.try_get("id")?;
+        identity::record_audit_event(
+            Some(owner),
+            Some(grantee_id),
+            "telegram_connection_shared_granted",
+            "Shared Telegram storage access granted",
+            json!({ "session_id": session_id, "grant_id": grant_id }),
+        )
+        .await?;
+
+        Ok(TelegramConnectionGrantItem {
+            id: grant_id.to_string(),
+            session_id: session_id.to_string(),
+            grantee_user_id: grantee_id.to_string(),
+            grantee_email: target_email,
+            grant_kind: "shared".to_owned(),
+            quota_bytes: quota_bytes.map(|b| b.to_string()),
+            created_at: row.try_get("created_at")?,
+        })
+    })
+    .await
+}
+
+pub async fn revoke_grant(actor: &User, grant_id: i64) -> laravel::Result<()> {
+    let owner = require_verified_owner(actor).await?;
+    if grant_id <= 0 {
+        return Err(laravel::abort_with(422, "Invalid grant identifier."));
+    }
+    let changed = db::query!(
+        "UPDATE telegram_connection_grants
+         SET revoked_at = clock_timestamp()
+         WHERE id = {grant_id} AND (owner_user_id = {owner} OR grantee_user_id = {owner}) AND revoked_at IS NULL"
+    )
+    .update()
+    .await?;
+    if changed != 1 {
+        return Err(laravel::abort(404));
+    }
+    Ok(())
+}

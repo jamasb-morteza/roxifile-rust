@@ -2,6 +2,22 @@
 
 > Planning baseline: 2026-12-03. Target: full behavioral parity with the original RoxiFile plus an idiomatic Laravel Rust architecture. No implementation or release validation is implied by this document.
 
+## 2026-12-13 — Current checkpoint (`af33d64`) & Active Telegram Focus Track
+
+- **Repository baseline (`main` above `af33d64`, local Telegram Track Step 1):** `laravel-rust 0.3.0`, **10** domains / **64** top-level `actions/*.rs` modules (**67** including `proxy_probe` sub-modules; `scripts/check-domain-layout.sh` pass), **92/92** migrations applied on local development `roxi_storage` (batch 28, including `2026_12_13_000003_extend_telegram_connections.rs`; 0 pending), **96/96** frontend unit tests, strict workspace Clippy (`-D warnings`) on both default and `--features grammers-client` builds, `cargo fmt --check`, `vp check` (168 formatted / 151 checked), production Vite build, `telegram_connections` 3/3 (both builds), `account_security` 23/23, `telegram_provider` 34/34, `telegram_sessions` 7/7, and isolated headless Chromium E2E (**96** UX combinations + **17** Persian RTL menu/panel reviews + Account Settings connection details) passing.
+- **Mesh checkpoint (`af33d64`):** Authenticated LAN v2 (TLS 1.3 RFC 7250 raw Ed25519 keys for Linux & Android), HTTPS-only Secure Control Plane, signed exclusive process sessions, password-confirmed `rotate_device` & `reenroll_device` UI/tests (`storage_mesh` 9/9, `admin_observability` 3/3, Mesh feature crates 36/36). Cross-host physical Linux WAN, physical Android device UI test, S3 byte transport, and independent security audit remain open (**Release: Not ready**).
+- **Equal-weight Roadmap checklist:** `944 / 1346` (`70.13%`, `402` open).
+
+### Active Next Execution Order — Full Telegram Capabilities Focus
+
+The next implementation sequence prioritizes end-to-end Telegram usability on top of the existing `telegram::Runtime`, encrypted PostgreSQL session store, and multipart transfer engine, mapping strictly to existing stable IDs:
+
+1. **Step 1 (Implemented locally & migrated 2026-12-13; live MTProto QA open) — Browser Telegram Auth Wizard & Connection/Destination Management (`ROXI-03B.01–.07`, `.09`, `ROXI-03C.01–.06`, `ROXI-04C.08` partial):** Added `2026_12_13_000003_extend_telegram_connections.rs` (applied on local `roxi_storage`, batch 28), `src/domains/telegram/{dto,actions,http/handlers}/connections.rs`, `src/domains/telegram/services/browser_auth.rs` (phone/OTP/2FA/bot runtime wizard + `503` guard when `grammers-client` is disabled), 14 `/account/telegram-connections*` endpoints, multi-account defaults, `Personal`/`Bot`/`Shared`/`Invite` connection types & grants, per-connection `quota_bytes`/`max_upload_bytes` TUS admission enforcement, selectable destination fields (`saved_messages` / `private_channel` / `private_group`), and bilingual EN/FA `TelegramConnectionsSection.tsx` inside Account Settings. (QR auth `03B.08` and live MTProto OTP/2FA/bot QA remain open.)
+2. **Step 2 (Next immediate) — Real Dialog/History Discovery, Live Music Sync & Streaming File-Ref Recovery (`ROXI-03F.01–.12`, `ROXI-16A`, `ROXI-16I.08`):** Add Grammers `list_dialogs` and `scan_chat_media` to `src/domains/telegram`, connect `POST /media/chats/{id}/sync` and `Music/Index.tsx` to live MTProto channels/chats, allow importing existing Telegram chat documents into the file catalog without re-upload, and trigger automatic `FILE_REFERENCE_EXPIRED` refresh during streaming/downloads.
+3. **Step 3 — Proxy Management UI, Live Diagnostics & HTTP CONNECT (`ROXI-09A`, `ROXI-03E.01–.12`):** Expose `src/domains/networking` via authenticated HTTP handlers and Settings/Admin UI (proxy CRUD, per-connection assignment, on-demand probes, history, controlled `reconnect_proxy` switching) and add fail-closed HTTP CONNECT support (`ROXI-03E.12`).
+4. **Step 4 — Cross-Provider Storage Transfers (`Telegram ↔ Mesh / S3`) (`ROXI-04A/04B`, `ROXI-05D.12`, `ROXI-21B.12`):** Enable SHA-256-verified copy/move transfers between Telegram storage and paired Mesh devices or S3 buckets, plus automatic cross-account/channel byte migration.
+5. **Step 5 — Live Telegram Feasibility, Multi-Account Stress & Paired Benchmarks (`ROXI-03H`, `ROXI-24D`, `ROXI-25`):** Execute authorized live `--features grammers-client` browser-to-Telegram QA (50–200 MiB uploads/downloads, concurrent music playback, proxy switching, `FILE_REFERENCE_EXPIRED`, and paired throughput/RSS baselines).
+
 ## 2026-12-12 — Mesh migration and regression checkpoint
 
 Scope: local `main` working tree on `morteza-omarchi`; this is local development validation only. Before applying migrations, the target was verified as `roxi_storage` / `roxifile_rust` on PostgreSQL 18.7 (14 MiB), with 80 migrations applied, exactly eight pending, no active target-database sessions and zero rows in `mesh_devices`, `mesh_transfers` and `mesh_shared_roots`. No Mesh QUIC agent was running on this host; the active `roxi-agent.service` is the separate Roxi Remote Commander agent. Legacy `roxifile` services were left running and untouched.
@@ -227,36 +243,36 @@ Priority P0 for discovery documents; remaining documents accompany their relevan
 
 ## Phase index
 
-| Phase | Scope | Current local status (2026-12-07) |
+| Phase | Scope | Current local status (2026-12-13, baseline `af33d64`) |
 | --- | --- | --- |
-| 00 | Discovery, Planning and Architectural Validation | In progress locally (`ROXI-REF` 10/10 complete; legacy audit open) |
-| 01 | Laravel Rust Application Foundation | Partial locally (`PG`, `ROXI-01D` UX baseline complete; live Redis/HA open) |
-| 02 | Authentication, Identity and Application Security | Partial locally (suspension & durable audit logs done; Passkeys/2FA/live OAuth/SMTP open) |
-| 03 | Native Rust Telegram Engine | In progress locally (encrypted Grammers sessions & CLI auth; live multi-account QA open) |
-| 04 | Storage Provider Architecture | In progress locally (bounded Telegram upload/delete/reconcile; live gates open) |
-| 05 | Advanced Transfer Engine | Local baseline complete (21/22 retry/failure tasks checked; circuit breaker planned; live MTProto gates open) |
+| 00 | Discovery, Planning and Architectural Validation | In progress locally (`ROXI-REF` 10/10 complete; per-`LEG-*` legacy audit open) |
+| 01 | Laravel Rust Application Foundation | Partial locally (`laravel-rust 0.3.0`, 91 migrations, `ROXI-01D` production workspaces; live Redis/HA open) |
+| 02 | Authentication, Identity and Application Security | Partial locally (TOTP 2FA, ES256 Passkeys, Google One Tap, Telegram Widget/Bot/bot-less OTP, suspension, audit logs; live OAuth/SMTP/real authenticator open) |
+| 03 | Native Rust Telegram Engine | Active focus (**Telegram Track Steps 1–3 & 5**; encrypted Grammers session & CLI auth exist; browser wizard, dialog sync, HTTP CONNECT, live QA open) |
+| 04 | Storage Provider Architecture | Partial locally (Telegram bounded upload/delete/reconcile + S3 registry/probe; **Telegram Track Step 4**, channel/bot destinations, S3 bytes open) |
+| 05 | Advanced Transfer Engine | Local baseline complete (21/22 retry/failure tasks checked; circuit breaker planned; **Step 4** auto byte migration & live MTProto open) |
 | 06 | Native TUS Resumable Upload | Local candidate complete (44/44 checked; live provider & production gates open) |
 | 07 | Parallel and Adaptive Telegram Transfers | Local candidate complete (46/47 checked; live A/B playback benchmark open) |
 | 08 | Recovery, Finalization and Destination Verification | Local candidate complete (35/39 checked; live MTProto reconnect/settlement open) |
-| 09 | Proxy Monitoring and Network Diagnostics | Local candidate complete (25/25 checked; live network & deployed scheduler open) |
-| 10 | Core File Manager | Local candidate complete (50/52 checked; cross-browser & sharing integration open) |
+| 09 | Proxy Monitoring and Network Diagnostics | Local CLI/probe candidate complete (25/25 checked; **Telegram Track Step 3** browser UI & live scheduler open) |
+| 10 | Core File Manager | Local candidate complete (50/52 checked; cross-browser & sharing UI wired in `bd2bec9`/`961f222`) |
 | 11 | Transfer Manager UI | Local candidate complete (40/40 checked; deployed Reverb/live validation open) |
-| 12 | Tags, Smart Folders and Search | Local candidate complete (30/30 checked; Release: Not ready) |
+| 12 | Tags, Smart Folders and Search | Local candidate complete (30/30 checked; SHA-256 duplicate detector added in `e9fbd2f`; Release: Not ready) |
 | 13 | Offline Storage and Browser Filesystem | Local candidate complete for `13A–13D`; large-file `13E` & restart/Firefox QA open |
-| 14 | Client-Side Encryption and Protected Storage | Local crypto, spec & `protection` domain complete (37/39 checked; `14F.10/.11` open) |
-| 15 | Sharing, Grants and Workspaces | Local backend & UI fixtures complete (41/41 checked; live encrypted UI/audit open) |
-| 16 | Music Player, Media and Playlists | Local backend, engine, offline store & range tests complete (80/81 checked; `16I.08` open) |
-| 17 | Frontend Architecture and Complete React Migration | Partial locally (design system, shell, state engines, EN/FA RTL verified; TanStack Table/Virtual & WCAG audit open) |
+| 14 | Client-Side Encryption and Protected Storage | Local crypto, spec, `protection` devices/vaults UI (`5357b5a`, `98839a7`) complete (37/39 checked; `14F.10/.11` open) |
+| 15 | Sharing, Grants and Workspaces | Local backend & production React pages (`bd2bec9`, `961f222`) complete (41/41 checked; live encrypted UI/audit open) |
+| 16 | Music Player, Media and Playlists | Local backend, engine, offline store, range tests, Music & Gallery UI (`c00fe86`, `269bbf0`) complete (80/81 checked; **Step 2** `16I.08` & live chat sync open) |
+| 17 | Frontend Architecture and Complete React Migration | Partial locally (design system, shell, state engines, EN/FA RTL, 96 UX combinations; TanStack Table/Virtual & WCAG audit open) |
 | 18 | Caching, Database Optimization and Concurrency | Partial locally (schema indexes, PG/simulator/Valkey consistency verified; caching/deadlock/HA open) |
-| 19 | Administrative Dashboard and Observability | Partial locally (admin overview, suspension, durable audit logs done; OTel & metrics UI open) |
-| 20 | REST API, PWA and External Integrations | Local candidate complete (33/34 checked; live outbound HTTPS webhook delivery open) |
-| 21 | Multi-Storage, Mesh and Future Capabilities | Planned (unstarted) |
-| 22 | Database and Application Migration Compatibility | Partial locally (`DATA-MODEL.md` & `ROXIF001` parity documented; ETL migration unstarted) |
+| 19 | Administrative Dashboard and Observability | Partial locally (Admin Dashboard + Mesh QoS + Redis/spool/worker + `X-Request-Id` + CPU/RAM; OTel export open) |
+| 20 | REST API, PWA and External Integrations | Local candidate complete (33/34 checked; `webhooks:dispatch` worker added in `3e4aa4a`; live remote TLS soak open) |
+| 21 | Multi-Storage, Mesh and Future Capabilities | `ROXI-21B` Storage Mesh pushed (`af33d64`, QUIC v3, TLS relay, admission/QoS leases, LAN v2, Linux/Android); `21A` S3 probe; `21C/21D` Planned |
+| 22 | Database and Application Migration Compatibility | Partial locally (`DATA-MODEL.md` & `legacy:import` users/folders dry-run CLI `2de56af`; broader entity ETL & rehearsal open) |
 | 23 | Security Review | Local internal review & docs complete (`SECURITY.md`/`THREAT-MODEL.md`; independent audit open) |
-| 24 | Comprehensive Testing | Local Rust/Node/Chromium/fault suites passing; sustained live Telegram QA open |
-| 25 | Performance and Stress Testing | In progress (initial baseline recorded; 200 MiB+ paired benchmarks open) |
-| 26 | Deployment and Operational Readiness | Partial (deployment/ops/backup runbooks documented; live provisioning & restore drill open) |
-| 27 | Final Feature Parity and Release Validation | Implementation complete locally (**Release: Not ready**; external gates tracked in `KNOWN-LIMITATIONS.md`) |
+| 24 | Comprehensive Testing | Local Rust/Node/Chromium/Mesh/fault suites passing (`TESTING.md`); sustained live Telegram QA (**Step 5**) open |
+| 25 | Performance and Stress Testing | In progress (initial baseline recorded; **Step 5** 200 MiB+ paired benchmarks open) |
+| 26 | Deployment and Operational Readiness | Partial (deployment/ops/backup runbooks + Linux/Windows/macOS/Android release packaging `ff5bbc2`/`31e7ebb`; live staging/signing open) |
+| 27 | Final Feature Parity and Release Validation | **Release: Not ready** — external/live Telegram, physical Mesh hosts, benchmarks, and external pentest open in `KNOWN-LIMITATIONS.md` |
 
 ## Phase 0 — Discovery, Planning and Architectural Validation
 
@@ -650,49 +666,49 @@ Pin and document the evaluated dependency versions.
 
 ### ROXI-03B — Telegram authentication
 
-**Task priority:** P0 (owner requested immediate usable browser connection setup; remaining OTP/2FA browser flow is next). Critical feasibility gate.
+**Task priority:** P0 (Step 1 browser auth wizard & multi-connection management implemented locally; live MTProto OTP/2FA/bot QA remains next gate). Critical feasibility gate.
 
-**Implementation:** Internal phone/OTP/2FA/bot login, restore and logout runtime plus local CLI candidate · **Validation:** Compile-checked; input validation and local sender lifecycle tested; live authentication not run · **Release:** Not ready
+**Implementation:** Browser phone/OTP/2FA/bot auth wizard (`src/domains/telegram/services/browser_auth.rs`, `actions/connections.rs`, `http/handlers/connections.rs`, `TelegramConnectionsSection.tsx`), restore and password-confirmed disconnect/logout alongside local CLI · **Validation:** Isolated PostgreSQL integration (`telegram_connections` 3/3 both builds, `account_security` 23/23, `telegram_sessions` 7/7), strict Clippy (`default` & `--features grammers-client`), frontend 96/96 & isolated Chromium E2E pass; live MTProto OTP/2FA/bot QA not run · **Release:** Not ready
 
 **Dependencies:** Phases 01–02 (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** 2026-12-04: Runtime and hidden-input operator CLI implemented for personal/bot auth, OTP, 2FA, restore/get_me and explicit logout. Account settings now display at most 50 owner-scoped Telegram sessions with kind, state, account ID, verified home DC and runtime ownership; encrypted snapshots and owner tokens are never serialized. `account_settings_lists_only_owned_telegram_connections_without_secrets` passes with synthetic personal/bot/foreign records. CLI remains the connection setup path; HTTP OTP/bot flows, temporary challenge persistence, upstream unusual SentCode/SRP panic branches, durable rate limiting and QR remain open. See docs/TELEGRAM-SESSIONS.md. No commit.
+**Evidence / limitations / commits:** 2026-12-04: Runtime and hidden-input operator CLI implemented for personal/bot auth, OTP, 2FA, restore/get_me and explicit logout; `account_settings_lists_only_owned_telegram_connections_without_secrets` passes with synthetic personal/bot/foreign records. 2026-12-13 (Telegram Track Step 1): added `src/domains/telegram/services/browser_auth.rs` (bounded in-memory challenge flow with `laravel::task::background`, 1 active flow/user, 16 global max, 5-minute TTL, `503` when `grammers-client` feature is off), `src/domains/telegram/actions/connections.rs`, 14 `/account/telegram-connections*` endpoints, password-confirmed disconnect/logout (`POST /account/telegram-connections/{id}/disconnect`), and bilingual EN/FA `TelegramConnectionsSection.tsx` inside Account Settings. `tests/telegram_connections.rs` (3/3 in both default and `--features grammers-client`), `tests/account_security.rs` (23/23), `tests/telegram_sessions.rs` (7/7), strict Clippy both builds, `vp check` (168/151), frontend 96/96 and isolated Chromium E2E pass. QR auth (`03B.08`), persistent multi-pod challenge storage across restarts, live MTProto OTP/2FA/bot sign-in QA and upstream edge branches remain open. See docs/TELEGRAM-SESSIONS.md. No commit.
 
 Implement:
 
-- [ ] **ROXI-03B.01** Phone number login.
-- [ ] **ROXI-03B.02** OTP submission.
-- [ ] **ROXI-03B.03** Telegram two-factor authentication.
+- [x] **ROXI-03B.01** Phone number login (browser wizard + `browser_auth::start_phone_auth` + `/account/telegram-connections/{id}/auth/phone`, compiled with `grammers-client`; live MTProto QA open).
+- [x] **ROXI-03B.02** OTP submission (browser OTP form + `submit_phone_code`, compiled with `grammers-client`; live MTProto QA open).
+- [x] **ROXI-03B.03** Telegram two-factor authentication (browser 2FA password step + `submit_2fa_password`, compiled with `grammers-client`; live MTProto SRP QA open).
 - [x] **ROXI-03B.04** Authorization status (account settings show owner-scoped personal/bot state and verified DC; no credential material).
-- [x] **ROXI-03B.04a** Create one pending owner-scoped personal connection through Account Settings (verified email, throttle, serialized owner admission, up to 10 active connections; local operator-configured SOCKS5 route assigned atomically). Complete login through interactive telegram:connect USER SESSION with configured app credentials and assigned proxy. Browser OTP/2FA remains open.
-- [ ] **ROXI-03B.05** Session restoration.
-- [ ] **ROXI-03B.06** Session logout.
-- [ ] **ROXI-03B.07** Bot authentication.
+- [x] **ROXI-03B.04a** Create one pending owner-scoped personal connection through Account Settings (verified email, throttle, serialized owner admission, up to 10 active connections; local operator-configured SOCKS5 route assigned atomically). Complete login through interactive telegram:connect USER SESSION with configured app credentials and assigned proxy (plus browser auth endpoints landed in Step 1).
+- [x] **ROXI-03B.05** Session restoration (encrypted PostgreSQL session restoration + runtime ownership verified locally via `telegram_sessions` 7/7; live multi-account soak open).
+- [x] **ROXI-03B.06** Session logout (password-confirmed `POST /account/telegram-connections/{id}/disconnect` verified in `telegram_connections` 3/3).
+- [x] **ROXI-03B.07** Bot authentication (`POST /account/telegram-connections/{id}/auth/bot` implemented & compiled with `grammers-client`; live bot token MTProto QA open).
 - [ ] **ROXI-03B.08** Existing QR authentication if supported by the original application.
-- [ ] **ROXI-03B.09** Multiple Telegram accounts.
+- [x] **ROXI-03B.09** Multiple Telegram accounts (per-user multi-account registry, `is_default` promotion, labels, and browser switching verified in `telegram_connections` 3/3).
 
 ### ROXI-03C — Connection types
 
 **Task priority:** P0. Critical feasibility gate.
 
-**Implementation:** Owner-scoped personal/bot registry; shared/invite and quotas pending · **Validation:** PostgreSQL registry tests with synthetic identities · **Release:** Not ready
+**Implementation:** Owner-scoped Personal, Bot, Shared, and Invite storage connections, multi-connection defaults, destination selection, and per-connection `quota_bytes`/`max_upload_bytes` limits · **Validation:** Isolated PostgreSQL integration (`telegram_connections` 3/3 default & `--features grammers-client`, `telegram_provider` 34/34) and frontend/Chromium E2E pass; live MTProto account QA open · **Release:** Not ready
 
 **Dependencies:** Phases 01–02 (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** 2026-12-04: registry supports multiple personal/bot records per app user and unique verified authorized account ownership. Actual connection use and shared/invite grants/quotas remain open. No live account connected. No commit.
+**Evidence / limitations / commits:** 2026-12-04: registry supports multiple personal/bot records per app user and unique verified authorized account ownership. 2026-12-13 (Telegram Track Step 1): added migration `2026_12_13_000003_extend_telegram_connections.rs` (`label`, `is_default`, `destination_kind`, `destination_chat_id`, `destination_title`, `quota_bytes`, `max_upload_bytes`, `shared_enabled` + `telegram_connection_invites` + `telegram_connection_grants`), `telegram/dto/connections.rs`, `telegram/actions/connections.rs`, TUS `bind_with_mode` enforcement in `telegram/actions/provider.rs`, and Account Settings UI (`TelegramConnectionsSection.tsx`). `tests/telegram_connections.rs` verifies CRUD/defaults/destinations, admin-only shared publishing, cryptographic invite create/accept/revoke + email matching, explicit grants, password-confirmed disconnect, and TUS `413`/`507` limit enforcement. Migration `2026_12_13_000003_extend_telegram_connections.rs` verified in isolated PostgreSQL and applied on local `roxi_storage` (batch 28, 92/92). No live account connected via browser wizard yet.
 
 Preserve support for the original connection models:
 
-- [ ] **ROXI-03C.01** Personal Telegram connections.
-- [ ] **ROXI-03C.02** Bot connections.
-- [ ] **ROXI-03C.03** Shared Roxi storage connections.
-- [ ] **ROXI-03C.04** Invite-based storage connections.
+- [x] **ROXI-03C.01** Personal Telegram connections (verified in `telegram_connections` 3/3 & `account_security` 23/23; live browser MTProto QA open).
+- [x] **ROXI-03C.02** Bot connections (verified CRUD, destination settings & `auth/bot` dispatch guard in `telegram_connections` 3/3; live bot MTProto QA open).
+- [x] **ROXI-03C.03** Shared Roxi storage connections (`shared_enabled` admin restriction + `telegram_connection_grants` verified in `telegram_connections` 3/3).
+- [x] **ROXI-03C.04** Invite-based storage connections (`telegram_connection_invites` single-use hashed token create/accept/revoke & verified-email matching verified in `telegram_connections` 3/3).
 - [x] **ROXI-03C.05** Multiple storage connections.
-- [ ] **ROXI-03C.06** Connection-specific quotas and limits.
+- [x] **ROXI-03C.06** Connection-specific quotas and limits (per-connection `quota_bytes` & `max_upload_bytes` PATCH clear/set + TUS admission enforcement verified in `telegram_connections` 3/3).
 
 ### ROXI-03D — Session management
 
@@ -959,6 +975,8 @@ Keep Telegram-specific message identifiers, file references, DC information, and
 2026-12-04 update: source spool rehash against active-generation ACK digests, durable random_id intent, raw SendMedia/InputFile/InputFileBig, typed message locator, full streamed GetFile SHA-256 verification, no automatic republish, and read-only operator reconciliation implemented. Seven new simulated-provider PostgreSQL tests and one Grammers response-mapping unit test passed. Full suites: 84 Grammers-enabled tests and 78 default tests passed; both strict all-target Clippy runs, rustfmt and git diff checks passed. Both updated CLI help pages verified without network. See docs/TELEGRAM-PROVIDER.md. Live RPC/part expiry/cross-DC/CDN and crash-process gates remain open. No new migration or commit.
 
 2026-12-04 live evidence: operator explicitly authorized a separate Grammers session for the existing central Roxi account; no legacy MTProto keys imported and PHP worker remained active. Restored session 1, verified actual home DC4, executed telegram:roxi-qa-live 1 1 --confirm over configured SOCKS5. Transfer 1: first ACK at ingress=confirmed=524288 before ingress completed; all three parts (524288, 524288, 17 bytes) acknowledged; Saved Messages message [redacted] published and fully downloaded; independent source and verified SHA-256 both 052e57059cf7d8f67840e648801de73cfcce75a4dafed5bd5bd2c3dd7eb7924a; elapsed 13.08 s. PostgreSQL independently confirmed completed, 1048593 verified bytes, retained spool and released leases. Build and strict feature-enabled Clippy passed. Not a throughput benchmark, browser HTTP concurrency test, large-file test or production release gate. No commit.
+
+2026-12-13 update (Telegram Track Step 1): extended `telegram_sessions` with destination selection (`destination_kind`, `destination_chat_id`, `destination_title`), per-connection `quota_bytes`/`max_upload_bytes`, `is_default`, `shared_enabled`, plus `telegram_connection_invites` and `telegram_connection_grants` (`2026_12_13_000003_extend_telegram_connections.rs`). `telegram/actions/provider.rs` (`bind_with_mode`) now enforces connection `max_upload_bytes` and cumulative `quota_bytes` (`tests/telegram_connections.rs` 3/3). Download/range operations and live channel/bot publication routing remain open (`ROXI-04C.08`). No live Telegram upload re-run; no commit.
 
 ### ROXI-04D — Local and S3 storage
 

@@ -62,18 +62,43 @@ async fn bind_with_mode(
         if size<=0 || !(1024..=524288).contains(&part) || part%1024!=0 || 524288%part!=0 || !(1..=4000).contains(&count) {
             return Err(ProviderError::Unsupported.into());
         }
-        let session=db::query!("SELECT telegram_account_id,verified_home_dc,protected_upload_mode FROM telegram_sessions WHERE id={session_id} AND user_id={user_id} AND kind='personal' AND state='authorized' AND invalid_session_at IS NULL AND authentication_required_at IS NULL AND dc_migration_required_at IS NULL AND verified_home_dc IS NOT NULL FOR SHARE").select_one().await?.ok_or(ProviderError::Unavailable)?;
+        let session=db::query!("SELECT telegram_account_id,verified_home_dc,protected_upload_mode,quota_bytes,max_upload_bytes FROM telegram_sessions WHERE id={session_id} AND user_id={user_id} AND kind='personal' AND state='authorized' AND invalid_session_at IS NULL AND authentication_required_at IS NULL AND dc_migration_required_at IS NULL AND verified_home_dc IS NOT NULL FOR SHARE").select_one().await?.ok_or(ProviderError::Unavailable)?;
         if session.try_get::<Option<String>>("protected_upload_mode")?.as_deref()!=mode{
             return Err(ProviderError::ScopeMismatch.into());
         }
         let account_id:i64=session.try_get("telegram_account_id")?;
         let dc_id:i32=session.try_get("verified_home_dc")?;
+        let max_upload_bytes:Option<i64>=session.try_get("max_upload_bytes")?;
+        let quota_bytes:Option<i64>=session.try_get("quota_bytes")?;
         // A replay of this exact binding consumes no second reservation.
         if let Some(binding)=read(user_id,transfer).await? {
             if binding.session_id!=session_id || binding.account_id!=account_id || binding.dc_id!=dc_id {
                 return Err(ProviderError::ScopeMismatch.into());
             }
             return Ok(binding);
+        }
+        if let Some(max_up) = max_upload_bytes
+            && size > max_up
+        {
+            return Err(ProviderError::Unsupported.into());
+        }
+        if let Some(limit) = quota_bytes {
+            let used = db::query!(
+                "SELECT COALESCE(SUM(t.total_bytes), 0)::bigint
+                 FROM telegram_upload_bindings b
+                 JOIN upload_transfers t ON t.id = b.transfer_id AND t.user_id = b.user_id
+                 WHERE b.session_id = {session_id}
+                   AND b.user_id = {user_id}
+                   AND t.id <> {id}
+                   AND t.tus_terminated_at IS NULL
+                   AND t.state IN ('queued','uploading','finalizing','completed')"
+            )
+            .scalar::<i64>()
+            .await?
+            .unwrap_or(0);
+            if used.saturating_add(size) > limit {
+                return Err(ProviderError::Unavailable.into());
+            }
         }
         crate::domains::storage::quota::admit(user_id,size).await?;
         db::query!("INSERT INTO telegram_upload_bindings (transfer_id,user_id,session_id,account_id,dc_id) VALUES ({id},{user_id},{session_id},{account_id},{dc_id}) ON CONFLICT (transfer_id) DO NOTHING").insert().await?;
