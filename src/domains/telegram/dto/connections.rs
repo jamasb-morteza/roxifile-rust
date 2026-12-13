@@ -30,6 +30,11 @@ pub struct TelegramConnectionItem {
     pub proxy_id: Option<String>,
     pub authentication_required: bool,
     pub dc_migration_required: bool,
+    pub circuit_state: String,
+    pub circuit_failure_count: i32,
+    pub cooldown_remaining_ms: Option<i64>,
+    pub cooldown_reason: Option<String>,
+    pub flood_remaining_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize)]

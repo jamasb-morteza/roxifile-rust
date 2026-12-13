@@ -381,3 +381,17 @@ python3 scripts/qa-mesh-quic-local.py --relay-mode forced --interrupt --root-rec
   - `cargo test --lib domains::transfers::services::engine::durable::spool -- --test-threads=1`: **12 passed; 0 failed; 1 ignored** (`quarantine_unlink_child`).
   - Regression suites (`--test-threads=1`): `telegram_provider` **34/34**, `telegram_connections` **3/3**, `telegram_sessions` **3/3**, `telegram_discovery` **4/4**, `cross_provider_transfers` **2/2**, `tus_http` (`protected_metadata_policy_prevents_plaintext_and_envelope_downgrades`) **1/1**, `account_security` (`telegram` filter) **1/1** passed.
 - Open live gates: live external MTProto bot-token / private-channel / private-group soak, cross-user shared-grant upload delegation, and `ROXI-04C.09` cooldown/orchestration (**Release: Not ready**).
+
+## 2026-12-13 — Telegram Completion Slice D: Durable Account Cooldown, PostgreSQL Circuit Breaker & Supervised Orchestration (`ROXI-04C.09`, `ROXI-05F.22`)
+
+- Evaluated Laravel Fuse (`laravel-fuse` PHP package) as incompatible with `laravel-rust 0.3.0` and Rust/PostgreSQL lease & FloodWait fences; implemented idiomatic native PostgreSQL per-session circuit breaker and durable cooldown in `src/domains/telegram/services/circuit.rs` plus additive migration `database/migrations/2026_12_13_000008_add_telegram_session_circuit_cooldown.rs` applied on local `roxi_storage` (batch 33, **97/97** ran, `0` pending).
+- Wired `orchestration.rs` (`candidates`, `is_ready`), `worker.rs` (`supervise_transfers` atomic single-probe admission & shutdown settlement), `console/telegram.rs` (`telegram:session-status`, `telegram:session-circuit-reset`), `POST /account/telegram-connections/{id}/circuit/reset` (`TelegramConnectionItem` fields), `AdminOverview` circuit/cooldown counts, and bilingual EN/FA `TelegramConnectionsSection.tsx` controls.
+- Final verification on local `main`:
+  - `bash scripts/check-domain-layout.sh` and `cargo fmt --all` passed.
+  - Strict `cargo clippy --all-targets -- -D warnings` passed on both default and `--features grammers-client` builds.
+  - `cargo test --test telegram_circuit_cooldown -- --test-threads=1` (default): **3/3** passed (`2.93s`).
+  - `cargo test --test telegram_circuit_cooldown --features grammers-client -- --test-threads=1`: **3/3** passed (`3.22s`).
+  - `cargo test --lib --features grammers-client domains::telegram -- --test-threads=1`: **34 passed; 0 failed; 1 ignored** (`session_guard_subprocess_fixture`).
+  - Regression suites (`--test-threads=1`): `telegram_provider` **34/34** (`31.86s`), `telegram_connections` **3/3** (`3.00s`), `telegram_channel_publication` **3/3** (`4.68s`), `admin_observability` **3/3** (`1.17s`).
+  - Frontend: `npm run check:fix`, `npm run types:check`, `npm run check` (`171` formatted / `154` checked), `npm run test:frontend` (**96/96**), `npm run build` (`1.96s`), and isolated `npm run test:browser` (`2m50s`, **96** UX combinations + **17** Persian RTL menu/panel reviews) passed cleanly.
+- Open live gates: live multi-account MTProto supervisor soak, live external bot/channel soak, and hardware/HA failover QA remain open (**Release: Not ready**).

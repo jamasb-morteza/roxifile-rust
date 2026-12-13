@@ -346,3 +346,8 @@ pub async fn revoke_grant(actor: Authenticated<User>, Params(id): Params<String>
     connections::revoke_grant(&actor, parse_id(&id)?).await?;
     json_response(serde_json::json!({ "revoked": true }), StatusCode::OK)
 }
+
+pub async fn reset_circuit(actor: Authenticated<User>, Params(id): Params<String>) -> laravel::Result<Response> {
+    let item = connections::reset_circuit(&actor, parse_id(&id)?).await?;
+    json_response(item, StatusCode::OK)
+}

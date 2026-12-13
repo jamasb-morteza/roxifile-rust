@@ -136,6 +136,11 @@ fn map_connection_row(row: &laravel::db::Row) -> laravel::Result<TelegramConnect
         proxy_id: row.try_get::<Option<i64>>("proxy_id")?.map(|id| id.to_string()),
         authentication_required: row.try_get("authentication_required")?,
         dc_migration_required: row.try_get("dc_migration_required")?,
+        circuit_state: row.try_get("circuit_state")?,
+        circuit_failure_count: row.try_get("circuit_failure_count")?,
+        cooldown_remaining_ms: row.try_get("cooldown_remaining_ms")?,
+        cooldown_reason: row.try_get("cooldown_reason")?,
+        flood_remaining_ms: row.try_get("flood_remaining_ms")?,
     })
 }
 
@@ -148,6 +153,15 @@ async fn load_connection_item(owner: i64, session_id: i64) -> laravel::Result<Te
             s.quota_bytes, s.max_upload_bytes, s.shared_enabled, s.proxy_id,
             (s.authentication_required_at IS NOT NULL) AS authentication_required,
             (s.dc_migration_required_at IS NOT NULL) AS dc_migration_required,
+            s.circuit_state,
+            s.circuit_failure_count,
+            CASE WHEN s.cooldown_until IS NOT NULL AND s.cooldown_until > statement_timestamp()
+                 THEN GREATEST(1, CEIL(EXTRACT(EPOCH FROM (s.cooldown_until - statement_timestamp())) * 1000))::bigint
+                 ELSE NULL::bigint END AS cooldown_remaining_ms,
+            s.cooldown_reason,
+            CASE WHEN s.flood_until IS NOT NULL AND s.flood_until > statement_timestamp()
+                 THEN GREATEST(1, CEIL(EXTRACT(EPOCH FROM (s.flood_until - statement_timestamp())) * 1000))::bigint
+                 ELSE NULL::bigint END AS flood_remaining_ms,
             COALESCE((
                 SELECT SUM(t.total_bytes)::bigint
                 FROM telegram_upload_bindings b
@@ -190,6 +204,15 @@ pub async fn list_connections(actor: &User) -> laravel::Result<TelegramConnectio
             s.quota_bytes, s.max_upload_bytes, s.shared_enabled, s.proxy_id,
             (s.authentication_required_at IS NOT NULL) AS authentication_required,
             (s.dc_migration_required_at IS NOT NULL) AS dc_migration_required,
+            s.circuit_state,
+            s.circuit_failure_count,
+            CASE WHEN s.cooldown_until IS NOT NULL AND s.cooldown_until > statement_timestamp()
+                 THEN GREATEST(1, CEIL(EXTRACT(EPOCH FROM (s.cooldown_until - statement_timestamp())) * 1000))::bigint
+                 ELSE NULL::bigint END AS cooldown_remaining_ms,
+            s.cooldown_reason,
+            CASE WHEN s.flood_until IS NOT NULL AND s.flood_until > statement_timestamp()
+                 THEN GREATEST(1, CEIL(EXTRACT(EPOCH FROM (s.flood_until - statement_timestamp())) * 1000))::bigint
+                 ELSE NULL::bigint END AS flood_remaining_ms,
             COALESCE((
                 SELECT SUM(t.total_bytes)::bigint
                 FROM telegram_upload_bindings b
@@ -1019,4 +1042,23 @@ pub async fn revoke_grant(actor: &User, grant_id: i64) -> laravel::Result<()> {
         return Err(laravel::abort(404));
     }
     Ok(())
+}
+
+pub async fn reset_circuit(actor: &User, session_id: i64) -> laravel::Result<TelegramConnectionItem> {
+    let owner = require_verified_owner(actor).await?;
+    if session_id <= 0 {
+        return Err(laravel::abort_with(422, "Invalid connection identifier."));
+    }
+    if let Err(err) =
+        crate::domains::telegram::circuit::manual_reset(owner, session_id, owner, Some("account_settings")).await
+    {
+        if err
+            .downcast_ref::<crate::domains::telegram::provider::ProviderError>()
+            .is_some()
+        {
+            return Err(laravel::abort(404));
+        }
+        return Err(err);
+    }
+    load_connection_item(owner, session_id).await
 }

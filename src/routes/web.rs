@@ -268,6 +268,13 @@ pub fn routes(route: &mut Router) {
         .middleware(LimitBody::bytes(2048));
     route
         .post(
+            "/account/telegram-connections/{id}/circuit/reset",
+            crate::domains::telegram::http::handlers::connections::reset_circuit,
+        )
+        .middleware(Throttle::per_minute(10).bucket("telegram-conn-circuit-reset"))
+        .middleware(LimitBody::bytes(512));
+    route
+        .post(
             "/account/telegram-connections/{id}/auth/phone",
             crate::domains::telegram::http::handlers::connections::auth_phone,
         )

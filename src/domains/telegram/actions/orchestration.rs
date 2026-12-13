@@ -19,6 +19,11 @@ pub async fn candidates(after: i64) -> laravel::Result<Vec<SessionCandidate>> {
         WHERE s.id>{after} AND s.state='authorized' AND s.kind IN ('personal','bot')
         AND s.owner_token IS NULL AND s.verified_home_dc IS NOT NULL
         AND s.invalid_session_at IS NULL AND s.authentication_required_at IS NULL AND s.dc_migration_required_at IS NULL AND (s.flood_until IS NULL OR s.flood_until<=clock_timestamp())
+        AND (
+            (s.circuit_state='closed' AND (s.cooldown_until IS NULL OR s.cooldown_until<=clock_timestamp()))
+            OR (s.circuit_state='open' AND s.cooldown_until<=clock_timestamp())
+            OR (s.circuit_state='half_open' AND s.circuit_probe_expires_at<=clock_timestamp())
+        )
         AND EXISTS(SELECT 1 FROM telegram_upload_bindings b
             JOIN upload_transfers t ON t.id=b.transfer_id AND t.user_id=b.user_id
             LEFT JOIN download_cache c ON c.object_id=t.id AND c.user_id=t.user_id
@@ -61,7 +66,12 @@ pub async fn is_ready(candidate: SessionCandidate, download: bool) -> laravel::R
         AND (s.kind='personal' OR (s.destination_kind IN ('channel','group') AND s.destination_chat_id IS NOT NULL))
         AND s.owner_token IS NULL
         AND s.invalid_session_at IS NULL AND s.authentication_required_at IS NULL
-        AND s.dc_migration_required_at IS NULL AND (s.flood_until IS NULL OR s.flood_until<=clock_timestamp()))"
+        AND s.dc_migration_required_at IS NULL AND (s.flood_until IS NULL OR s.flood_until<=clock_timestamp())
+        AND (
+            (s.circuit_state='closed' AND (s.cooldown_until IS NULL OR s.cooldown_until<=clock_timestamp()))
+            OR (s.circuit_state='open' AND s.cooldown_until<=clock_timestamp())
+            OR (s.circuit_state='half_open' AND s.circuit_probe_expires_at<=clock_timestamp())
+        ))"
     )
     .scalar::<bool>()
     .await?
@@ -95,6 +105,11 @@ pub async fn is_ready(candidate: SessionCandidate, download: bool) -> laravel::R
         AND (s.kind='personal' OR b.destination IN ('channel','group'))
         AND s.verified_home_dc=b.dc_id
         AND s.invalid_session_at IS NULL AND s.authentication_required_at IS NULL AND s.dc_migration_required_at IS NULL AND (s.flood_until IS NULL OR s.flood_until<=clock_timestamp())
+        AND (
+            (s.circuit_state='closed' AND (s.cooldown_until IS NULL OR s.cooldown_until<=clock_timestamp()))
+            OR (s.circuit_state='open' AND s.cooldown_until<=clock_timestamp())
+            OR (s.circuit_state='half_open' AND s.circuit_probe_expires_at<=clock_timestamp())
+        )
         AND t.state IN ('transferring','ready_to_publish','publishing','verifying','needs_review')
         AND t.lease_owner IS NOT NULL AND t.lease_expires_at<=clock_timestamp()
         AND t.spool_state='retained' AND t.spool_key IS NOT NULL)"

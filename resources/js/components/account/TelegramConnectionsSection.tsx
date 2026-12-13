@@ -58,6 +58,11 @@ export interface TelegramConnectionItem {
     proxy_id?: string | null;
     authentication_required: boolean;
     dc_migration_required: boolean;
+    circuit_state?: string;
+    circuit_failure_count?: number;
+    cooldown_remaining_ms?: number | null;
+    cooldown_reason?: string | null;
+    flood_remaining_ms?: number | null;
 }
 
 export interface SharedTelegramConnectionItem {
@@ -763,6 +768,21 @@ export function TelegramConnectionsSection({
         }
     }
 
+    async function handleResetCircuit(connectionId: string) {
+        setActionError(null);
+        setStatusMessage(null);
+        setBusyKey(`circuit-reset-${connectionId}`);
+        try {
+            await mutate(`/account/telegram-connections/${connectionId}/circuit/reset`, 'POST', {});
+            setStatusMessage(t('Connection circuit reset.', 'مدار اتصال بازنشانی شد.'));
+            await loadConnections(true);
+        } catch (err) {
+            setActionError(errorLabel(err, locale));
+        } finally {
+            setBusyKey(null);
+        }
+    }
+
     const authorizedConnections = connections.filter((c) => c.state === 'authorized');
     const sharedEnabledConnections = authorizedConnections.filter((c) => c.shared_enabled);
 
@@ -983,6 +1003,27 @@ export function TelegramConnectionsSection({
                                         {connection.in_use && (
                                             <Badge variant="outline">{t('In use', 'در حال استفاده')}</Badge>
                                         )}
+                                        {((connection.circuit_state && connection.circuit_state !== 'closed') ||
+                                            (connection.cooldown_remaining_ms ?? 0) > 0) && (
+                                            <Badge variant="destructive">
+                                                {connection.circuit_state === 'open'
+                                                    ? t('Circuit open', 'مدار باز')
+                                                    : connection.circuit_state === 'half_open'
+                                                      ? t('Probing', 'در حال آزمون')
+                                                      : t('Cooling down', 'در استراحت')}
+                                                {(connection.cooldown_remaining_ms ?? 0) > 0
+                                                    ? ` (${Math.ceil((connection.cooldown_remaining_ms ?? 0) / 1000)}s)`
+                                                    : ''}
+                                            </Badge>
+                                        )}
+                                        {(connection.flood_remaining_ms ?? 0) > 0 && (
+                                            <Badge variant="outline">
+                                                {t(
+                                                    `FloodWait ${Math.ceil((connection.flood_remaining_ms ?? 0) / 1000)}s`,
+                                                    `محدودیت سرعت ${Math.ceil((connection.flood_remaining_ms ?? 0) / 1000)}ث`,
+                                                )}
+                                            </Badge>
+                                        )}
                                         <span className="text-xs text-muted-foreground">
                                             {destinationLabel(connection)}
                                             {connection.quota_bytes
@@ -992,6 +1033,19 @@ export function TelegramConnectionsSection({
                                     </div>
                                     {connection.state !== 'invalidated' && (
                                         <div className="flex flex-wrap gap-1.5">
+                                            {((connection.circuit_state && connection.circuit_state !== 'closed') ||
+                                                (connection.cooldown_remaining_ms ?? 0) > 0) && (
+                                                <Button
+                                                    type="button"
+                                                    variant="outline"
+                                                    size="sm"
+                                                    disabled={busyKey === `circuit-reset-${connection.id}`}
+                                                    onClick={() => void handleResetCircuit(connection.id)}
+                                                >
+                                                    <RefreshCw className="size-3.5" aria-hidden="true" />
+                                                    {t('Reset Circuit', 'ریست مدار')}
+                                                </Button>
+                                            )}
                                             <Button
                                                 type="button"
                                                 variant="outline"

@@ -265,6 +265,27 @@ pub(crate) fn supervisor_cooldown(result: &laravel::Result<()>) -> u64 {
     }
 }
 
+async fn settle_circuit_outcome(
+    user_id: i64,
+    session_id: i64,
+    probe_token: Option<&str>,
+    result: &laravel::Result<()>,
+) {
+    use crate::domains::telegram::circuit;
+    match result {
+        Ok(()) => {
+            let _ = circuit::record_success(user_id, session_id, probe_token).await;
+        }
+        Err(error) => {
+            if let Some(reason) = circuit::classify_failure(error) {
+                let _ = circuit::record_failure(user_id, session_id, reason, probe_token).await;
+            } else if let Some(token) = probe_token {
+                let _ = circuit::release_probe(user_id, session_id, token).await;
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn supervise_transfers(
     spool: &crate::domains::transfers::durable::spool::Spool,
@@ -276,7 +297,13 @@ pub(crate) async fn supervise_transfers(
     adaptive: bool,
     mut log: impl FnMut(&'static str),
 ) -> laravel::Result<()> {
-    use crate::domains::{networking::proxy_registry, telegram::orchestration};
+    use crate::domains::{
+        networking::proxy_registry,
+        telegram::{
+            circuit::{self, CircuitAdmission, CircuitFailureReason},
+            orchestration,
+        },
+    };
     use futures_util::{StreamExt, stream::FuturesUnordered};
     use std::{
         collections::{HashMap, HashSet},
@@ -314,18 +341,34 @@ pub(crate) async fn supervise_transfers(
                         let route = match proxy_registry::assigned(candidate.user_id, candidate.session_id).await {
                             Ok(snapshot) => snapshot.route,
                             Err(_) => {
+                                let _ = circuit::record_failure(
+                                    candidate.user_id,
+                                    candidate.session_id,
+                                    CircuitFailureReason::ProxyUnavailable,
+                                    None,
+                                )
+                                .await;
                                 cooldown.insert(cursor, Instant::now() + Duration::from_secs(30));
                                 tracing::warn!(session_id = cursor, "Assigned route unavailable");
+                                continue;
+                            }
+                        };
+                        let probe_token = match circuit::try_admit(candidate.user_id, candidate.session_id).await? {
+                            CircuitAdmission::Allowed { probe_token } => probe_token,
+                            CircuitAdmission::Deferred { remaining_ms, .. } => {
+                                let defer_ms = u64::try_from(remaining_ms).unwrap_or(30_000).clamp(1_000, 30_000);
+                                cooldown.insert(cursor, Instant::now() + Duration::from_millis(defer_ms));
                                 continue;
                             }
                         };
                         running.insert(cursor);
                         let stop = &stop;
                         active.push(async move {
+                            let user_id = candidate.user_id;
                             let session_id = candidate.session_id;
                             let result = run_forward_session(
                                 ForwardRun {
-                                    user_id: candidate.user_id,
+                                    user_id,
                                     session_id,
                                     api_id,
                                     direct: false,
@@ -348,7 +391,7 @@ pub(crate) async fn supervise_transfers(
                                 |message| tracing::info!(session_id, "{message}"),
                             )
                             .await;
-                            (session_id, result)
+                            (user_id, session_id, probe_token, result)
                         });
                     }
                 }
@@ -356,8 +399,9 @@ pub(crate) async fn supervise_transfers(
             }
             tokio::select! {
                 _ = shutdown.wait() => break,
-                Some((session_id, result)) = active.next(), if !active.is_empty() => {
+                Some((user_id, session_id, probe_token, result)) = active.next(), if !active.is_empty() => {
                     running.remove(&session_id);
+                    settle_circuit_outcome(user_id, session_id, probe_token.as_deref(), &result).await;
                     // A persisted FloodWait is normal deferral, not an
                     // unknown transport failure. Do not add a 30s penalty
                     // or occupy a worker while the session is cooling down.
@@ -377,7 +421,8 @@ pub(crate) async fn supervise_transfers(
 
     // Never drop in-flight runtime futures on graceful stop or discovery failure.
     stop.store(true, Ordering::Relaxed);
-    while let Some((session_id, result)) = active.next().await {
+    while let Some((user_id, session_id, probe_token, result)) = active.next().await {
+        settle_circuit_outcome(user_id, session_id, probe_token.as_deref(), &result).await;
         if result.is_err() {
             tracing::warn!(
                 session_id,

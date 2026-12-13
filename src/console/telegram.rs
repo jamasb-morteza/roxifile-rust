@@ -43,8 +43,9 @@ pub async fn create_session(
 #[command("telegram:session-status")]
 pub async fn session_status(user_id: i64, session_id: i64, console: &mut Console) -> laravel::Result<()> {
     let info = registry::info(user_id, session_id).await?;
+    let circuit = crate::domains::telegram::circuit::inspect(user_id, session_id).await?;
     console.line(format!(
-        "Session {}: {:?}, {:?}, owned={}, heartbeat={:?}, fence={}, authentication_required={}, invalid_session={}, dc_migration_required={}, migration_target_dc={:?}",
+        "Session {}: {:?}, {:?}, owned={}, heartbeat={:?}, fence={}, authentication_required={}, invalid_session={}, dc_migration_required={}, migration_target_dc={:?}, circuit={:?}, failures={}, cooldown_ms={}, cooldown_reason={:?}, flood_ms={}",
         info.id,
         info.kind,
         info.state,
@@ -54,7 +55,31 @@ pub async fn session_status(user_id: i64, session_id: i64, console: &mut Console
         info.authentication_required,
         info.invalid_session,
         info.dc_migration_required,
-        info.migration_target_dc
+        info.migration_target_dc,
+        circuit.state,
+        circuit.failure_count,
+        circuit.cooldown_remaining_ms,
+        circuit.cooldown_reason,
+        circuit.flood_remaining_ms
+    ));
+    Ok(())
+}
+
+/// Explicitly reset a session's circuit breaker without bypassing FloodWait or quarantine gates.
+#[command("telegram:session-circuit-reset")]
+async fn reset_session_circuit(
+    user_id: i64,
+    session_id: i64,
+    #[arg(long)] confirm: bool,
+    console: &mut Console,
+) -> laravel::Result<()> {
+    if !confirm {
+        return Err(laravel::abort_with(400, "Pass --confirm to reset the session circuit."));
+    }
+    let status = crate::domains::telegram::circuit::manual_reset(user_id, session_id, user_id, Some("cli")).await?;
+    console.success(format!(
+        "Session {} circuit reset: state={:?}, flood_remaining_ms={}",
+        session_id, status.state, status.flood_remaining_ms
     ));
     Ok(())
 }
