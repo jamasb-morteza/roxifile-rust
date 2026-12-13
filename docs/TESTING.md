@@ -323,3 +323,14 @@ python3 scripts/qa-mesh-quic-local.py --relay-mode forced --interrupt --root-rec
   - Frontend: `npm run check:fix`, `npm run types:check`, `npm run check` (`171` formatted / `154` checked, `0` warnings/errors), `npm run test:frontend` (**96/96**), `npm run build` (`3.47s`) passed.
   - Isolated Playwright/Chromium E2E (`npm run test:browser`, run alone): passed completely, including **96** UX combinations and **17** Persian RTL menu/panel reviews.
 - Limits & open gates: >64 MiB streaming S3 multipart copy, background worker execution for staged `Telegram ↔ Mesh` / `Telegram Account A -> B` migrations, live external S3/R2/MinIO & MTProto QA, and Step 5 live feasibility benchmarks remain open (**Release: Not ready**).
+
+## 2026-12-13 — Telegram Focus Track Step 5 (Local): Multi-Account Stress, Range Streaming Conflict & Local Throughput/RSS Harness
+
+- Added `tests/telegram_feasibility_stress.rs` and `scripts/qa-telegram-stress-local.sh` (zero external network / zero unapproved ordinary Telegram account traffic).
+- Final verification on local `main` (post all Step 5 edits):
+  - `bash scripts/check-domain-layout.sh` and `cargo fmt --all --check` passed.
+  - Strict `cargo clippy --locked --offline --all-targets -- -D warnings` passed on both default and `--features grammers-client` builds.
+  - Default `telegram_feasibility_stress` (**4/4**, `24.65s`): `local_8mib_concurrent_stream` `elapsed_ms=8627.57`, `throughput_mib_s=0.93`, `proc_vm_hwm_kib=93388`.
+  - `--features grammers-client` `telegram_feasibility_stress` (**4/4**, `27.80s`): `local_8mib_concurrent_stream` `elapsed_ms=9959.33`, `throughput_mib_s=0.80`, `proc_vm_hwm_kib=99432`.
+  - `scripts/qa-telegram-local.sh --large` (`local_large_50_mib`, **1/1**, `55.48s`): `52,428,817` bytes (`101` parts, width `8`), `upload_ms=12909`, `total_ms=41089`, `verified=true`, `peak_rss_kib=84812`.
+- Limits & open gates: live MTProto QA (`ROXI-03H.01–.11`, `ROXI-24D`) and paired live PHP-vs-Rust benchmarks (`ROXI-25A/B/D`) remain open and require explicit operator confirmation of a dedicated disposable test Telegram account (**Release: Not ready**).
