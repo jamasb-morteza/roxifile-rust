@@ -247,8 +247,8 @@ pub fn normalize_pagination(page: Option<i64>, per_page: Option<i64>) -> laravel
     if p < 1 {
         return Err(laravel::abort_with(422, "Page must be at least 1."));
     }
-    if !(1..=100).contains(&pp) {
-        return Err(laravel::abort_with(422, "per_page must be between 1 and 100."));
+    if !(1..=200).contains(&pp) {
+        return Err(laravel::abort_with(422, "per_page must be between 1 and 200."));
     }
     let offset = (p - 1).saturating_mul(pp);
     Ok((p, pp, offset))

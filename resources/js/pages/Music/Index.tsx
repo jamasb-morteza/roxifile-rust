@@ -21,8 +21,16 @@ import { TelegramSyncPanel } from '@/components/music/TelegramSyncPanel';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { PaginationBar } from '@/components/ui/PaginationBar';
 import { useNavigationGuard } from '@/layouts/navigation-guard';
-import { errorLabel, json, mutate, type FileEntry, type Page as CatalogPage } from '@/lib/catalog-ui';
+import {
+    errorLabel,
+    json,
+    mutate,
+    type FileEntry,
+    type Page as CatalogPage,
+    type PageSizeOption,
+} from '@/lib/catalog-ui';
 import { useLocale } from '@/lib/ui-preferences';
 import { watchStoragePlayback } from '@/lib/playback-feedback';
 
@@ -128,6 +136,8 @@ export default function MusicIndex() {
 
     const [search, setSearch] = useState('');
     const [sort, setSort] = useState<'recent' | 'title' | 'artist' | 'plays' | 'rating'>('recent');
+    const [page, setPage] = useState(1);
+    const [perPage, setPerPage] = useState<PageSizeOption>(50);
 
     // Register storage track & Telegram sync forms
     const [registerOpen, setRegisterOpen] = useState(false);
@@ -165,7 +175,8 @@ export default function MusicIndex() {
             if (search.trim()) params.set('q', search.trim());
             if (view === 'favorites') params.set('favorite', 'true');
             params.set('sort', sort);
-            params.set('per_page', '50');
+            params.set('page', String(page));
+            params.set('per_page', String(perPage));
 
             const [tracksRes, playlistsRes, statsRes, filesRes] = await Promise.all([
                 json<TrackListResponse>(`/media/tracks?${params.toString()}`),
@@ -183,7 +194,7 @@ export default function MusicIndex() {
         } finally {
             setLoading(false);
         }
-    }, [locale, search, sort, view]);
+    }, [locale, page, perPage, search, sort, view]);
 
     useEffect(() => {
         void loadData();
@@ -665,13 +676,19 @@ export default function MusicIndex() {
                                 aria-label={t('Search music library', 'جست‌وجو در کتابخانه موسیقی')}
                                 placeholder={t('Search title, artist, album…', 'جست‌وجوی عنوان، هنرمند، آلبوم…')}
                                 value={search}
-                                onChange={(e) => setSearch(e.target.value)}
+                                onChange={(e) => {
+                                    setSearch(e.target.value);
+                                    setPage(1);
+                                }}
                             />
                             <select
                                 aria-label={t('Sort tracks', 'مرتب‌سازی قطعات')}
                                 className="h-9 rounded-md border border-input bg-background px-2 text-sm"
                                 value={sort}
-                                onChange={(e) => setSort(e.target.value as typeof sort)}
+                                onChange={(e) => {
+                                    setSort(e.target.value as typeof sort);
+                                    setPage(1);
+                                }}
                             >
                                 <option value="recent">{t('Recent', 'اخیر')}</option>
                                 <option value="title">{t('Title', 'عنوان')}</option>
@@ -756,6 +773,22 @@ export default function MusicIndex() {
                                         </article>
                                     );
                                 })}
+                            </div>
+                        )}
+                        {(tracks.length > 0 || page > 1) && (
+                            <div className="overflow-hidden rounded-lg border">
+                                <PaginationBar
+                                    total={totalTracks}
+                                    page={page}
+                                    perPage={perPage}
+                                    disabled={loading || busy}
+                                    locale={locale}
+                                    onPageChange={(next) => setPage(next)}
+                                    onPerPageChange={(next) => {
+                                        setPerPage(next);
+                                        setPage(1);
+                                    }}
+                                />
                             </div>
                         )}
                     </section>
@@ -938,6 +971,22 @@ export default function MusicIndex() {
                                         ))}
                                     </ul>
                                 )}
+                            </div>
+                        )}
+                        {(tracks.length > 0 || page > 1) && (
+                            <div className="overflow-hidden rounded-lg border">
+                                <PaginationBar
+                                    total={totalTracks}
+                                    page={page}
+                                    perPage={perPage}
+                                    disabled={loading || busy}
+                                    locale={locale}
+                                    onPageChange={(next) => setPage(next)}
+                                    onPerPageChange={(next) => {
+                                        setPerPage(next);
+                                        setPage(1);
+                                    }}
+                                />
                             </div>
                         )}
                     </section>

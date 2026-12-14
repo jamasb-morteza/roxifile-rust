@@ -1217,18 +1217,33 @@ const server = createServer(async (req, res) => {
                           )
                         : files.filter((f) => f.directory_id === parent && f.trashed === trash);
                 const before = u.searchParams.get('before');
-                const ordered = globalTrash
-                    ? data
-                          .filter((f) => !before || BigInt(f.id) < BigInt(before))
-                          .sort((a, b) => (BigInt(a.id) > BigInt(b.id) ? -1 : 1))
-                    : data;
-                const visible = globalTrash ? ordered.slice(0, 50) : ordered;
+                const perPage = Number(u.searchParams.get('per_page') || '50') || 50;
+                const pageParam = u.searchParams.get('page');
+                const page = pageParam ? Number(pageParam) : null;
+                const ordered =
+                    globalTrash || page !== null || perPage !== 50
+                        ? data
+                              .filter((f) => !before || BigInt(f.id) < BigInt(before))
+                              .sort((a, b) => (BigInt(a.id) > BigInt(b.id) ? -1 : 1))
+                        : data;
+                const total = ordered.length;
+                const start = page !== null && page >= 1 ? (page - 1) * perPage : 0;
+                const visible =
+                    page !== null && page >= 1
+                        ? ordered.slice(start, start + perPage)
+                        : globalTrash || perPage !== 50
+                          ? ordered.slice(0, perPage)
+                          : ordered;
+                const moreCursor = start + visible.length < total ? (visible.at(-1)?.id ?? null) : null;
                 send(res, 200, {
                     data:
                         u.pathname === '/files/verified'
                             ? visible.map((f) => ({ ...f, metadata_revision: properties(f.id).metadata_revision }))
                             : visible,
-                    next_cursor: globalTrash && ordered.length > 50 ? visible.at(-1).id : null,
+                    next_cursor: page === null && (globalTrash || perPage !== 50) ? moreCursor : null,
+                    total,
+                    per_page: perPage,
+                    ...(page !== null ? { page } : {}),
                 });
                 return;
             }
@@ -1671,7 +1686,9 @@ try {
         'window.shellTransfer = document.querySelector("[data-transfer-slot] aside"); window.shellContent = document.querySelector("[data-shell-content]"); void 0;',
     );
     await evaluate('document.querySelector(\'aside a[href="/search"]\').click()');
-    await wait('location.pathname === "/search" && document.body.innerText.includes("File discovery")');
+    await wait(
+        'location.pathname === "/search" && !!document.body && document.body.innerText.includes("File discovery")',
+    );
     assert.equal(await evaluate('window.shellTransfer === document.querySelector("[data-transfer-slot] aside")'), true);
     assert.equal(await evaluate('window.shellContent === document.querySelector("[data-shell-content]")'), true);
     await wait('document.body.innerText.includes("Results on this page: 2")');
@@ -1792,7 +1809,9 @@ try {
         'PASS: Search debounced query, keyboard focus, cursor pagination, exact bigint link, advanced filters, AND/OR, saved smart-folder create/edit/cancel/delete, load/reset, empty/error/retry and RTL mobile.',
     );
     await evaluate('document.querySelector(\'aside a[href="/tags/explorer"]\').click()');
-    await wait('location.pathname === "/tags/explorer" && document.body.innerText.includes("Projects")');
+    await wait(
+        'location.pathname === "/tags/explorer" && !!document.body && document.body.innerText.includes("Projects")',
+    );
     assert.equal(await evaluate('window.shellTransfer === document.querySelector("[data-transfer-slot] aside")'), true);
     await button('New tag');
     await wait('!!document.querySelector("main input[aria-label=\\"Tag name\\"]")');
@@ -1836,7 +1855,9 @@ try {
     await evaluate(
         `Array.from(document.querySelectorAll('[role="menuitem"]')).find(item=>item.textContent.trim()==='Account settings').click()`,
     );
-    await wait('location.pathname === "/account" && document.body.innerText.includes("Account settings")');
+    await wait(
+        'location.pathname === "/account" && !!document.body && document.body.innerText.includes("Account settings")',
+    );
     assert.equal(await evaluate('window.shellTransfer === document.querySelector("[data-transfer-slot] aside")'), true);
     assert.equal(await evaluate('document.querySelector("label[for=profile-name]").control.name'), 'name');
     await button('Password');
@@ -2750,7 +2771,7 @@ try {
     assert.deepEqual(runtimeErrors, []);
     console.log('PASS: admin dashboard metrics, missing telemetry, audit log table and 390px RTL containment.');
     await cdp('Page.navigate', { url: base + '/sharing' });
-    await wait('location.pathname === "/sharing" && document.body.innerText.includes("#7")');
+    await wait('location.pathname === "/sharing" && !!document.body && document.body.innerText.includes("#7")');
     await button('اشتراک جدید');
     await wait('!!document.querySelector("#share-target-id")');
     await input('#share-target-id', '7');
@@ -2768,7 +2789,9 @@ try {
     assert.deepEqual(runtimeErrors, []);
     console.log('PASS: production sharing page (links, incoming, file requests) and 390px RTL containment.');
     await cdp('Page.navigate', { url: base + '/sharing/workspaces' });
-    await wait('location.pathname === "/sharing/workspaces" && document.body.innerText.includes("Team Vault")');
+    await wait(
+        'location.pathname === "/sharing/workspaces" && !!document.body && document.body.innerText.includes("Team Vault")',
+    );
     await button('باز کردن');
     await wait('document.body.innerText.includes("Notes.txt")');
     await evaluate(
@@ -2783,7 +2806,9 @@ try {
     assert.deepEqual(runtimeErrors, []);
     console.log('PASS: production workspaces page (files, comments, activity) and 390px RTL containment.');
     await cdp('Page.navigate', { url: base + '/music' });
-    await wait('location.pathname === "/music" && document.body.innerText.includes("Midnight Prelude")');
+    await wait(
+        'location.pathname === "/music" && !!document.body && document.body.innerText.includes("Midnight Prelude")',
+    );
     assert.equal(await evaluate('!!document.querySelector("header select")'), true);
     musicAware = true;
     const musicReportsBefore = playbackReports.length;
@@ -2810,7 +2835,7 @@ try {
     assert.deepEqual(runtimeErrors, []);
     console.log('PASS: production Music workspace (library, favorites, playlists) and 390px RTL containment.');
     await cdp('Page.navigate', { url: base + '/gallery' });
-    await wait('location.pathname === "/gallery" && document.body.innerText.includes("Pixel.png")');
+    await wait('location.pathname === "/gallery" && !!document.body && document.body.innerText.includes("Pixel.png")');
     assert.equal(await evaluate('document.querySelectorAll("[data-gallery-item]").length'), 2);
     await evaluate(`document.querySelector('[data-gallery-item="13"] button').click()`);
     await wait('!!document.querySelector("[role=dialog]")');
@@ -2820,6 +2845,45 @@ try {
     assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true);
     assert.deepEqual(runtimeErrors, []);
     console.log('PASS: production Gallery workspace (grid, viewer, close) and 390px RTL containment.');
+    const savedFiles = files.slice();
+    files.length = 0;
+    for (let i = 0; i < 150; i++) {
+        const fid = String(90000 + i);
+        const fname = 'Large-' + String(i).padStart(3, '0') + '.bin';
+        files.push(file(fid, fname, null, false));
+    }
+    await cdp('Page.navigate', { url: base + '/files' });
+    await wait('location.pathname === "/files" && !!document.querySelector("[data-testid=page-size-select]")');
+    await evaluate(`(() => {
+        const sel = document.querySelector('[data-testid="page-size-select"]');
+        const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set;
+        setter.call(sel, '200');
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+    await wait('document.querySelector("[data-virtualized=true]") !== null');
+    const virtualizedDomRows = await evaluate('document.querySelectorAll("tr[data-entry]").length');
+    assert.ok(
+        virtualizedDomRows >= 5 && virtualizedDomRows < 80,
+        'virtualized table bounds DOM rows: ' + virtualizedDomRows,
+    );
+    await evaluate(`(() => {
+        const sel = document.querySelector('[data-testid="page-size-select"]');
+        const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set;
+        setter.call(sel, '25');
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+    await wait('document.querySelectorAll("tr[data-entry^=\\"file:\\"]").length === 25');
+    await input('[data-testid="goto-page-input"]', '3');
+    await evaluate('document.querySelector("[data-testid=goto-page-submit]").click()');
+    await wait(
+        'document.querySelectorAll("tr[data-entry]").length === 25 && !!document.body && document.body.innerText.includes("Large-099.bin")',
+    );
+    await evaluate('localStorage.removeItem("roxifile.files.per_page")');
+    files.length = 0;
+    files.push(...savedFiles);
+    console.log(
+        'PASS: TanStack Table/Virtual bounded DOM rows, configurable page size (25/200), and go-to-page navigation.',
+    );
     await runProductionUXAudit({ cdp, evaluate, wait, base, temp, sleep });
     await runMenuUXAudit({ cdp, evaluate, wait, base, temp, sleep });
     await evaluate(`document.querySelector('aside button[aria-haspopup="menu"]').click()`);

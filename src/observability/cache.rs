@@ -10,6 +10,7 @@ static CACHE_HITS: AtomicU64 = AtomicU64::new(0);
 static CACHE_MISSES: AtomicU64 = AtomicU64::new(0);
 static CACHE_ERRORS: AtomicU64 = AtomicU64::new(0);
 static CACHE_INVALIDATIONS: AtomicU64 = AtomicU64::new(0);
+static CATALOG_EPOCH_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct CacheMetricsSnapshot {
@@ -61,6 +62,30 @@ pub fn storage_capabilities_key(owner: i64) -> String {
     format!("roxi:v1:u{owner}:storage_caps")
 }
 
+pub fn catalog_epoch_key(owner: i64) -> String {
+    format!("roxi:v1:u{owner}:cat_epoch")
+}
+
+pub fn catalog_files_key(owner: i64, epoch: u64, fp: &str, scope: &str) -> String {
+    format!("roxi:v1:u{owner}:e{epoch}:fp{fp}:files:{scope}")
+}
+
+pub fn catalog_dirs_key(owner: i64, epoch: u64, fp: &str, scope: &str) -> String {
+    format!("roxi:v1:u{owner}:e{epoch}:fp{fp}:dirs:{scope}")
+}
+
+pub fn catalog_breadcrumbs_key(owner: i64, epoch: u64, fp: &str, dir_id: i64) -> String {
+    format!("roxi:v1:u{owner}:e{epoch}:fp{fp}:crumbs:{dir_id}")
+}
+
+pub fn file_properties_key(owner: i64, epoch: u64, fp: &str, file_id: i64) -> String {
+    format!("roxi:v1:u{owner}:e{epoch}:fp{fp}:props:{file_id}")
+}
+
+pub fn storage_quota_key(owner: i64, epoch: u64, fp: &str) -> String {
+    format!("roxi:v1:u{owner}:e{epoch}:fp{fp}:quota")
+}
+
 pub fn metadata_ttl() -> laravel::time::Span {
     60.seconds()
 }
@@ -70,6 +95,14 @@ pub fn media_ttl() -> laravel::time::Span {
 }
 
 pub fn capabilities_ttl() -> laravel::time::Span {
+    30.seconds()
+}
+
+pub fn catalog_ttl() -> laravel::time::Span {
+    30.seconds()
+}
+
+pub fn quota_ttl() -> laravel::time::Span {
     30.seconds()
 }
 
@@ -128,4 +161,27 @@ pub async fn invalidate_music_stats(owner: i64) {
 
 pub async fn invalidate_storage_capabilities(owner: i64) {
     forget(&storage_capabilities_key(owner)).await;
+}
+
+pub async fn catalog_epoch(owner: i64) -> u64 {
+    match cache::get::<u64>(&catalog_epoch_key(owner)).await {
+        Ok(Some(v)) => v,
+        Ok(None) => 0,
+        Err(_) => {
+            CACHE_ERRORS.fetch_add(1, Ordering::Relaxed);
+            0
+        }
+    }
+}
+
+pub async fn bump_catalog_epoch(owner: i64) {
+    let next = CATALOG_EPOCH_SEQ.fetch_add(1, Ordering::Relaxed);
+    match cache::put(&catalog_epoch_key(owner), &next, 3600.seconds()).await {
+        Ok(_) => {
+            CACHE_INVALIDATIONS.fetch_add(1, Ordering::Relaxed);
+        }
+        Err(_) => {
+            CACHE_ERRORS.fetch_add(1, Ordering::Relaxed);
+        }
+    }
 }

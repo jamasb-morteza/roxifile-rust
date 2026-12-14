@@ -1,11 +1,12 @@
 //! Owner-scoped, bounded metadata. Never expose provider credentials or locators.
 use super::*;
-use serde::Serialize;
+use crate::observability::cache::{bump_catalog_epoch, catalog_epoch, catalog_ttl, file_properties_key, get_or_load};
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub type Metadata = BTreeMap<String, String>;
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Properties {
     pub id: String,
     pub name: String,
@@ -19,11 +20,11 @@ pub struct Properties {
     pub created_at_unix: String,
     pub updated_at_unix: String,
     pub verified_at_unix: String,
-    pub provider: &'static str,
+    pub provider: String,
     pub connection_id: String,
     pub connection_state: String,
     pub connection_kind: String,
-    pub encryption_status: &'static str,
+    pub encryption_status: String,
     pub trashed: bool,
     pub favorite: bool,
     pub tags: Vec<String>,
@@ -98,11 +99,11 @@ async fn read_locked(user: &User, id: i64) -> laravel::Result<Properties> {
         created_at_unix: row.try_get::<i64>("created_at")?.to_string(),
         updated_at_unix: row.try_get::<i64>("updated_at")?.to_string(),
         verified_at_unix: row.try_get::<i64>("verified_at")?.to_string(),
-        provider: "telegram",
+        provider: "telegram".to_owned(),
         connection_id: row.try_get::<i64>("session_id")?.to_string(),
         connection_kind: row.try_get("kind")?,
         connection_state: row.try_get("state")?,
-        encryption_status: "not_managed",
+        encryption_status: "not_managed".to_owned(),
         trashed: row.try_get("trashed")?,
         favorite: row.try_get("favorite")?,
         tags: parse_tags(metadata.get("tags").map(String::as_str)),
@@ -113,9 +114,16 @@ async fn read_locked(user: &User, id: i64) -> laravel::Result<Properties> {
 
 pub async fn properties(user: &User, id: i64) -> laravel::Result<Properties> {
     let owner = owner(user)?;
-    db::transaction(async |_| {
-        lock_owner(owner).await?;
-        read_locked(user, id).await
+    let epoch = catalog_epoch(owner).await;
+    let fp = super::listing::owner_catalog_fingerprint(owner).await?;
+    let key = file_properties_key(owner, epoch, &fp, id);
+    let user_snapshot = user.clone();
+    get_or_load(&key, catalog_ttl(), || async move {
+        db::transaction(async |_| {
+            lock_owner(owner).await?;
+            read_locked(&user_snapshot, id).await
+        })
+        .await
     })
     .await
 }
@@ -123,7 +131,7 @@ pub async fn replace_metadata(user: &User, id: i64, revision: i64, metadata: &Me
     validate_metadata(metadata)?;
     let owner = owner(user)?;
     let encoded = serde_json::to_string(metadata)?;
-    db::transaction(async |_|{
+    let updated = db::transaction(async |_|{
         lock_owner(owner).await?;
         let current=read_locked(user,id).await?;
         if current.trashed{return Err(laravel::abort_with(404,"File unavailable."));}
@@ -132,20 +140,22 @@ pub async fn replace_metadata(user: &User, id: i64, revision: i64, metadata: &Me
             return Err(laravel::abort_with(409,"Metadata changed. Reload properties."));
         }
         read_locked(user,id).await
-    }).await
+    }).await?;
+    bump_catalog_epoch(owner).await;
+    Ok(updated)
 }
 
 /// Personal catalog marker, independent of immutable content and copy metadata.
 pub async fn set_favorite(user: &User, id: i64, favorite: bool) -> laravel::Result<Properties> {
     let owner = owner(user)?;
-    db::transaction(async |_| {
+    let updated = db::transaction(async |_| {
         lock_owner(owner).await?;
         let current = read_locked(user, id).await?;
         if current.trashed {
             return Err(laravel::abort_with(404, "File unavailable."));
         }
         let count =
-            db::query!("UPDATE files SET favorite={favorite} WHERE user_id={owner} AND id={id} AND deleted_at IS NULL")
+            db::query!("UPDATE files SET favorite={favorite}, updated_at=clock_timestamp() WHERE user_id={owner} AND id={id} AND deleted_at IS NULL")
                 .update()
                 .await?;
         if count != 1 {
@@ -153,7 +163,9 @@ pub async fn set_favorite(user: &User, id: i64, favorite: bool) -> laravel::Resu
         }
         read_locked(user, id).await
     })
-    .await
+    .await?;
+    bump_catalog_epoch(owner).await;
+    Ok(updated)
 }
 
 /// Merge or remove one metadata field across a bounded selection, atomically.
@@ -180,7 +192,7 @@ pub async fn bulk_metadata(
         key.to_owned(),
         value.unwrap_or_default().to_owned(),
     )]))?;
-    db::transaction(async |_| {
+    let count = db::transaction(async |_| {
         lock_owner(owner).await?;
         let mut updates = Vec::with_capacity(items.len());
         // Preflight every target before changing anything.
@@ -203,7 +215,9 @@ pub async fn bulk_metadata(
             }
         }
         Ok(items.len())
-    }).await
+    }).await?;
+    bump_catalog_epoch(owner).await;
+    Ok(count)
 }
 
 #[cfg(test)]

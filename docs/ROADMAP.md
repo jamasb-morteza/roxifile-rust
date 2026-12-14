@@ -2,12 +2,12 @@
 
 > Planning baseline: 2026-12-03. Target: full behavioral parity with the original RoxiFile plus an idiomatic Laravel Rust architecture. No implementation or release validation is implied by this document.
 
-## 2026-12-13 — Current checkpoint (Slice E: Metadata Caching, Optional OpenTelemetry & Prometheus Metrics) & Active Telegram Focus Track
+## 2026-12-14 — Current checkpoint (Slice F: TanStack Table/Virtual Large Lists & Revision-Based Catalog Caching) & Active Focus Track
 
-- **Repository baseline (`main` above `86da49c`, Platform Observability & Caching Slice E: `ROXI-18A.03–.06`, `.08`, `ROXI-18C.08`, `ROXI-18D.08`, `ROXI-19B.07–.13`, `.20`, `.23`, `ROXI-19C.01`):** `laravel-rust 0.3.0`, **10** domains / **67** top-level `actions/*.rs` modules (**70** including `proxy_probe` sub-modules) + shared `src/observability/` facade (`scripts/check-domain-layout.sh` pass), **97/97** migrations applied on local development `roxi_storage` (batch 33; 0 pending), strict workspace Clippy (`cargo clippy --locked --all-targets -- -D warnings`) across default, `--features grammers-client`, and `--features opentelemetry` builds, `cargo fmt --all --check`, `observability_and_caching` 2/2 (default & `--features opentelemetry`), `admin_observability` 3/3, `discovery_tags` 4/4, `media_library` 3/3, `cross_provider_transfers` 2/2, `telegram_connections` 3/3, `telegram_circuit_cooldown` 3/3, `s3_storage` 1/1, and `storage_mesh` 9/9 (+1 ignored Redis test) passing. (Legacy PHP `roxifile` entity ETL & 457-row parity comparison remain formally retired per owner instruction.)
-- **Slice A–D baseline (`7fcf590`..`86da49c`):** Browser QR login (`ROXI-03B.08`), secondary media DC proxy routing (`ROXI-03E.08`), streaming S3 multipart up to `2 GiB` + cross-provider execution worker (`ROXI-04A.01–.04`, `ROXI-05D.12`), private channel/group/authorized bot direct publication + verification (`ROXI-04C.08`), and durable per-session cooldown, native PostgreSQL circuit breaker & supervised orchestration (`ROXI-04C.09`, `ROXI-05F.22`).
+- **Repository baseline (`main` above `c5b83d5`, Large-List Pagination & Catalog Caching Slice F: `ROXI-17D.01`, `.02`, `.07`, `.08`, `ROXI-18A.01`, `.02`, `.09`):** `laravel-rust 0.3.0`, **10** domains / **67** top-level `actions/*.rs` modules (**70** including `proxy_probe` sub-modules) + shared `src/observability/` facade (`scripts/check-domain-layout.sh` pass), **97/97** migrations applied on local development `roxi_storage` (batch 33; 0 pending), `@tanstack/react-table` (`9.3.1`) + `@tanstack/react-virtual` (`3.14.34`) + `PaginationBar` (`25/50/100/200` + Go-to-page) in `Files/Index.tsx` & `Music/Index.tsx`, strict workspace Clippy (`cargo clippy --locked --all-targets -- -D warnings`) across default, `--features grammers-client`, and `--features opentelemetry` builds, `cargo fmt --all --check`, `domains::catalog` `4/4`, `observability_and_caching` `3/3`, `file_catalog` `14/14`, `api_v1_and_webhooks` `3/3`, `media_library` `3/3`, `discovery_tags` `4/4`, `admin_observability` `3/3`, `telegram_simulator quota` `3/3` (+1 ignored private cluster test), `npm run check` (`173` formatted / `156` checked), `npm run types:check`, `npm run test:frontend` (**100/100**), `npm run build` (`5.61s`), and Chromium E2E `npm run test:browser` (`150`-file virtualization DOM cap + page size `25`/`200` + go-to-page `3`, **96** UX combinations, **17** Persian RTL checks) passing. (Legacy PHP `roxifile` entity ETL & 457-row parity comparison remain formally retired per owner instruction.)
+- **Slice A–E baseline (`7fcf590`..`c5b83d5`):** Browser QR login (`ROXI-03B.08`), secondary media DC proxy routing (`ROXI-03E.08`), streaming S3 multipart up to `2 GiB` + cross-provider execution worker (`ROXI-04A.01–.04`, `ROXI-05D.12`), private channel/group/authorized bot direct publication + verification (`ROXI-04C.08`), durable per-session cooldown, native PostgreSQL circuit breaker & supervised orchestration (`ROXI-04C.09`, `ROXI-05F.22`), fail-open read-through metadata caching, optional `opentelemetry` Cargo feature, and verified-admin Prometheus `0.0.4` `/admin/metrics` (`ROXI-18A.03–.06`, `.08`, `ROXI-18C.08`, `ROXI-18D.08`, `ROXI-19B.07–.13`, `.20`, `.23`, `ROXI-19C.01`).
 - **Mesh checkpoint (`af33d64`):** Authenticated LAN v2 (TLS 1.3 RFC 7250 raw Ed25519 keys for Linux & Android), HTTPS-only Secure Control Plane, signed exclusive process sessions, password-confirmed `rotate_device` & `reenroll_device` UI/tests (`storage_mesh` 9/9, `admin_observability` 3/3, Mesh feature crates 36/36). Live external Redis failover benchmarks, external OTLP collector ingest, physical WAN/Android UI, live external S3/MTProto large-file soak, and independent security audit remain open (**Release: Not ready**).
-- **Equal-weight Roadmap checklist:** `1012 / 1332` (`75.98%`, `320` open) — recalculated dynamically from this document.
+- **Equal-weight Roadmap checklist:** `1019 / 1332` (`76.50%`, `313` open) — recalculated dynamically from this document.
 
 ### Active Next Execution Order — Full Telegram Capabilities Focus
 
@@ -3161,24 +3161,24 @@ Avoid duplicate authoritative state between Inertia, Zustand, and TanStack Query
 
 **Task priority:** Continuous across all phases.
 
-**Implementation:** Partial — server-side pagination, keyset/cursor pagination (`/files`, `/search`, `/api/v1/sync/changes`, `/admin/audit-logs`), efficient bounded selection, and atomic bulk actions implemented; `@tanstack/react-table`, `@tanstack/react-virtual`, configurable page sizes, and go-to-page controls remain open · **Validation:** `file_catalog` (14/14), `discovery_tags` (4/4), `api_v1_and_webhooks` (2/2), and `file-selection.test.ts` passed · **Release:** Not ready
+**Implementation:** Local candidate complete (`@tanstack/react-table` v9 `useTable`, `@tanstack/react-virtual` `useVirtualizer` at `>= 100` rows, server-side pagination `per_page` 1..=200 & `page`, keyset/cursor pagination, configurable `25/50/100/200` page sizes + `PaginationBar` go-to-page controls in Files & Music, bounded selection, and atomic bulk actions) · **Validation:** `file_catalog` (14/14), `discovery_tags` (4/4), `api_v1_and_webhooks` (3/3), `observability_and_caching` (3/3), `media_library` (3/3), `npm run test:frontend` (100/100 including `large-list-pagination.test.ts`), and `npm run test:browser` (150-file virtualization + page-size/go-to-page E2E) passed · **Release:** Not ready
 
 **Dependencies:** ROXI-01D; ongoing with feature phases (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** `tests/file_catalog.rs`, `tests/discovery_tags.rs`, `tests/api_v1_and_webhooks.rs`, `resources/js/lib/file-selection.ts`. `@tanstack/react-table` and `@tanstack/react-virtual` are not installed in `package.json`.
+**Evidence / limitations / commits:** `package.json`, `src/domains/catalog/{dto,actions}/listing.rs`, `src/domains/media/dto/library.rs`, `resources/js/lib/catalog-ui.ts`, `resources/js/components/ui/PaginationBar.tsx`, `resources/js/pages/{Files,Music}/Index.tsx`, `tests/frontend/large-list-pagination.test.ts`, `tests/frontend/file-manager-browser.mjs`, `tests/observability_and_caching.rs`. Sustained 10k-row memory/FPS benchmarks remain open.
 
 Use:
 
-- [ ] **ROXI-17D.01** TanStack Table.
-- [ ] **ROXI-17D.02** TanStack Virtual.
+- [x] **ROXI-17D.01** TanStack Table (`@tanstack/react-table` v9 `useTable` wired in `resources/js/pages/Files/Index.tsx`).
+- [x] **ROXI-17D.02** TanStack Virtual (`@tanstack/react-virtual` `useVirtualizer` active when `>= 100` rows, verified in Chromium E2E with 150 files).
 - [x] **ROXI-17D.03** Server-side pagination.
 - [x] **ROXI-17D.04** Cursor pagination where appropriate.
 - [x] **ROXI-17D.05** Efficient selection.
 - [x] **ROXI-17D.06** Bulk actions.
-- [ ] **ROXI-17D.07** Configurable page sizes.
-- [ ] **ROXI-17D.08** Go-to-page controls.
+- [x] **ROXI-17D.07** Configurable page sizes (`25/50/100/200` selector persisted in `localStorage` in Files + `PaginationBar` in Music; backend validated `1..=200`).
+- [x] **ROXI-17D.08** Go-to-page controls (`PaginationBar` numeric page jump + Prev/Next + `?page=...` server query).
 
 Measure unnecessary renders and memory consumption.
 
@@ -3239,27 +3239,27 @@ Test shadcn dialogs, menus, popovers, portals, and tooltips in RTL.
 
 **Task priority:** P0/P1.
 
-**Implementation:** Partial (`src/observability/cache.rs` owner-scoped fail-open `get_or_load` + post-commit invalidation over native `laravel::cache` for `tags`, `saved_searches`, `media_chats`, `music_stats`, and `storage_capabilities`; file/folder listing & dashboard-wide caching remain open) · **Validation:** `tests/observability_and_caching.rs` (2/2), `discovery_tags` (4/4), `media_library` (3/3), `cross_provider_transfers` (2/2) passed under `CACHE_STORE=memory`; live Redis cluster failover benchmarks open · **Release:** Not ready
+**Implementation:** Partial (`src/observability/cache.rs` owner-scoped fail-open `get_or_load` + post-commit invalidation for `tags`, `saved_searches`, `media_chats`, `music_stats`, `storage_capabilities`, plus revision/fingerprint-keyed caching for `list_files`, `list_directories`, `breadcrumbs`, `properties`, and `storage::quota::usage`; admin `ROXI-18A.07` dashboard stats caching remains open) · **Validation:** `observability_and_caching` (3/3), `file_catalog` (14/14), `discovery_tags` (4/4), `media_library` (3/3), `telegram_simulator quota` (3/3 + 1 ignored private cluster test) passed under `CACHE_STORE=memory`; live Redis cluster failover benchmarks open · **Release:** Not ready
 
 **Dependencies:** Phase 01; ongoing with each domain (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** `src/observability/cache.rs`, `src/domains/discovery/actions/{tags,search}.rs`, `src/domains/media/actions/library.rs`, `src/domains/storage/actions/{cross_provider,s3,mesh,mesh_device_lifecycle}.rs`, `src/domains/telegram/actions/connections.rs`, `tests/observability_and_caching.rs`. Never caches auth allow decisions; owner isolation enforced in keys (`roxi:v1:u{owner}:*`).
+**Evidence / limitations / commits:** `src/observability/cache.rs` (`catalog_epoch`, `bump_catalog_epoch`), `src/domains/catalog/{dto,actions}/listing.rs`, `src/domains/catalog/actions/{properties,entries,bulk,purge,versions,copy_workflow}.rs`, `src/domains/storage/actions/quota.rs`, `tests/observability_and_caching.rs`. Never caches auth allow decisions; owner isolation enforced in keys (`roxi:v1:u{owner}:*`).
 
 Use Laravel's native cache abstractions.
 
 Investigate caching for:
 
-- [ ] **ROXI-18A.01** File metadata.
-- [ ] **ROXI-18A.02** Folder navigation.
+- [x] **ROXI-18A.01** File metadata (`list_files` + `properties` cached via owner epoch & state fingerprint).
+- [x] **ROXI-18A.02** Folder navigation (`list_directories` + `breadcrumbs` cached via owner epoch & state fingerprint).
 - [x] **ROXI-18A.03** Storage connection capabilities.
 - [x] **ROXI-18A.04** Tag metadata.
 - [x] **ROXI-18A.05** Chat discovery.
 - [x] **ROXI-18A.06** Music metadata.
 - [ ] **ROXI-18A.07** Dashboard statistics.
 - [x] **ROXI-18A.08** Search configuration.
-- [ ] **ROXI-18A.09** Expensive derived values.
+- [x] **ROXI-18A.09** Expensive derived values (`storage::quota::usage` 3-CTE aggregate cached via epoch + table state digest).
 
 Use bounded and versioned caching.
 

@@ -223,3 +223,214 @@ async fn admin_prometheus_metrics_and_overview_expose_live_counters_and_enforce_
 
     Ok(())
 }
+
+async fn seed_verified_file(owner: i64, dir_id: Option<i64>, name: &str, seq: i64) -> laravel::Result<i64> {
+    let session = match db::query!(
+        "SELECT id FROM telegram_sessions WHERE user_id = {owner} AND telegram_account_id = {owner} LIMIT 1"
+    )
+    .scalar::<i64>()
+    .await?
+    {
+        Some(id) => id,
+        None => db::query!(
+            "INSERT INTO telegram_sessions(user_id,kind,state,telegram_account_id,encrypted_snapshot)
+             VALUES({owner},'personal','authorized',{owner},'synthetic')
+             RETURNING id"
+        )
+        .insert_returning()
+        .await?
+        .unwrap()
+        .try_get::<i64>("id")?,
+    };
+
+    let pub_key = format!("obs-cat-{owner}-{seq}");
+    let transfer = db::query!(
+        "INSERT INTO upload_transfers(user_id,total_bytes,ingress_bytes,confirmed_bytes,part_size,part_count,window_width,state,publication_key,destination_key,source_digest,verified_digest,verified_bytes,destination_verified_at,file_identifier)
+         VALUES({owner},256,256,256,256,1,1,'completed',{pub_key},'synthetic',decode(repeat('11',32),'hex'),decode(repeat('11',32),'hex'),256,clock_timestamp(),'synthetic')
+         RETURNING id"
+    )
+    .insert_returning()
+    .await?
+    .unwrap()
+    .try_get::<i64>("id")?;
+
+    db::query!(
+        "INSERT INTO telegram_upload_bindings(transfer_id,user_id,session_id,account_id,dc_id)
+         VALUES({transfer},{owner},{session},{owner},2)"
+    )
+    .insert()
+    .await?;
+
+    db::query!(
+        "INSERT INTO storage_objects(id,user_id,original_name,size_bytes,sha256,verified_at,mime_type)
+         SELECT id,user_id,{name},total_bytes,verified_digest,destination_verified_at,'text/plain'
+         FROM upload_transfers WHERE id={transfer}"
+    )
+    .insert()
+    .await?;
+
+    let file_id = db::query!(
+        "INSERT INTO files(user_id,object_id,directory_id,name)
+         VALUES({owner},{transfer},{dir_id},{name})
+         RETURNING id"
+    )
+    .insert_returning()
+    .await?
+    .unwrap()
+    .try_get::<i64>("id")?;
+
+    Ok(file_id)
+}
+
+#[laravel::test]
+async fn catalog_pagination_and_revision_based_caching_invalidate_and_isolate(app: Application) -> laravel::Result<()> {
+    cache::reset_metrics();
+
+    let alice = User::factory().create().await?;
+    let bob = User::factory().create().await?;
+    let alice_id = i64::try_from(alice.id)?;
+
+    let f1 = seed_verified_file(alice_id, None, "Alpha.txt", 1).await?;
+    let _f2 = seed_verified_file(alice_id, None, "Beta.txt", 2).await?;
+    let f3 = seed_verified_file(alice_id, None, "Gamma.txt", 3).await?;
+
+    let d1 = app
+        .post("/directories")
+        .acting_as(&alice)
+        .json(json!({ "name": "Projects" }))
+        .await;
+    d1.assert_created();
+    let d1_id = d1.json()["id"].as_str().unwrap().to_owned();
+    app.post("/directories")
+        .acting_as(&alice)
+        .json(json!({ "name": "Archive" }))
+        .await
+        .assert_created();
+    app.post("/directories")
+        .acting_as(&alice)
+        .json(json!({ "name": "Notes" }))
+        .await
+        .assert_created();
+    let child = app
+        .post("/directories")
+        .acting_as(&alice)
+        .json(json!({ "name": "Q4", "parent_id": d1_id }))
+        .await;
+    child.assert_created();
+    let child_id = child.json()["id"].as_str().unwrap().to_owned();
+
+    // Invalid pagination bounds & before+page conflict fail closed with 400.
+    app.get("/files/verified?per_page=0")
+        .acting_as(&alice)
+        .await
+        .assert_status(400);
+    app.get("/files/verified?per_page=201")
+        .acting_as(&alice)
+        .await
+        .assert_status(400);
+    app.get("/files/verified?page=0")
+        .acting_as(&alice)
+        .await
+        .assert_status(400);
+    app.get("/files/verified?before=10&page=2")
+        .acting_as(&alice)
+        .await
+        .assert_status(400);
+
+    // Page & per_page pagination on files & directories.
+    let fp1 = app.get("/files/verified?per_page=2&page=1").acting_as(&alice).await;
+    fp1.assert_ok();
+    assert_eq!(fp1.json()["data"].as_array().map(Vec::len), Some(2));
+    assert_eq!(fp1.json()["total"].as_i64(), Some(3));
+    assert_eq!(fp1.json()["page"].as_i64(), Some(1));
+    assert_eq!(fp1.json()["per_page"].as_i64(), Some(2));
+    assert_eq!(fp1.json()["data"][0]["name"].as_str(), Some("Gamma.txt"));
+
+    let fp2 = app.get("/files/verified?per_page=2&page=2").acting_as(&alice).await;
+    fp2.assert_ok();
+    assert_eq!(fp2.json()["data"].as_array().map(Vec::len), Some(1));
+    assert_eq!(fp2.json()["total"].as_i64(), Some(3));
+    assert_eq!(fp2.json()["page"].as_i64(), Some(2));
+    assert!(fp2.json()["next_cursor"].is_null());
+    assert_eq!(fp2.json()["data"][0]["name"].as_str(), Some("Alpha.txt"));
+
+    let dp2 = app.get("/directories?per_page=2&page=2").acting_as(&alice).await;
+    dp2.assert_ok();
+    assert_eq!(dp2.json()["data"].as_array().map(Vec::len), Some(1));
+    assert_eq!(dp2.json()["total"].as_i64(), Some(3));
+    assert_eq!(dp2.json()["page"].as_i64(), Some(2));
+
+    // Read-through hits for files, directories, breadcrumbs, properties, and quota.
+    let hits_before_files = cache::snapshot().hits;
+    app.get("/files/verified?per_page=2&page=2")
+        .acting_as(&alice)
+        .await
+        .assert_ok();
+    assert_eq!(cache::snapshot().hits, hits_before_files + 1);
+
+    let hits_before_dirs = cache::snapshot().hits;
+    app.get("/directories?per_page=2&page=2")
+        .acting_as(&alice)
+        .await
+        .assert_ok();
+    assert_eq!(cache::snapshot().hits, hits_before_dirs + 1);
+
+    let bc1 = app
+        .get(format!("/directories/{child_id}/breadcrumbs"))
+        .acting_as(&alice)
+        .await;
+    bc1.assert_ok();
+    let hits_before_bc = cache::snapshot().hits;
+    app.get(format!("/directories/{child_id}/breadcrumbs"))
+        .acting_as(&alice)
+        .await
+        .assert_ok();
+    assert_eq!(cache::snapshot().hits, hits_before_bc + 1);
+
+    let prop1 = app.get(format!("/files/{f3}/properties")).acting_as(&alice).await;
+    prop1.assert_ok();
+    let hits_before_prop = cache::snapshot().hits;
+    app.get(format!("/files/{f3}/properties"))
+        .acting_as(&alice)
+        .await
+        .assert_ok();
+    assert_eq!(cache::snapshot().hits, hits_before_prop + 1);
+
+    let q1 = app.get("/files/quota").acting_as(&alice).await;
+    q1.assert_ok();
+    assert_eq!(q1.json()["logical_file_count"].as_str(), Some("3"));
+    let hits_before_q = cache::snapshot().hits;
+    app.get("/files/quota").acting_as(&alice).await.assert_ok();
+    assert_eq!(cache::snapshot().hits, hits_before_q + 1);
+
+    // Owner mutation bumps catalog epoch and invalidates cached listing/properties.
+    let inv_before = cache::snapshot().invalidations;
+    app.patch(format!("/files/{f3}"))
+        .acting_as(&alice)
+        .json(json!({ "action": "rename", "name": "GammaRenamed.txt" }))
+        .await
+        .assert_status(204);
+    assert!(cache::snapshot().invalidations > inv_before);
+
+    let prop_after = app.get(format!("/files/{f3}/properties")).acting_as(&alice).await;
+    prop_after.assert_ok();
+    assert_eq!(prop_after.json()["name"].as_str(), Some("GammaRenamed.txt"));
+
+    // Direct SQL mutation changes fingerprint so stale cache entries are never served.
+    db::query!("UPDATE files SET name = 'DirectSql.txt' WHERE id = {f1} AND user_id = {alice_id}")
+        .update()
+        .await?;
+    let fp2_after_sql = app.get("/files/verified?per_page=2&page=2").acting_as(&alice).await;
+    fp2_after_sql.assert_ok();
+    assert_eq!(fp2_after_sql.json()["data"][0]["name"].as_str(), Some("DirectSql.txt"));
+
+    // Cross-owner isolation: Bob's listing & quota never hit Alice's cache keys.
+    let bob_files = app.get("/files/verified?per_page=2&page=1").acting_as(&bob).await;
+    bob_files.assert_ok();
+    assert_eq!(bob_files.json()["total"].as_i64(), Some(0));
+    let bob_quota = app.get("/files/quota").acting_as(&bob).await;
+    bob_quota.assert_ok();
+    assert_eq!(bob_quota.json()["logical_file_count"].as_str(), Some("0"));
+
+    Ok(())
+}

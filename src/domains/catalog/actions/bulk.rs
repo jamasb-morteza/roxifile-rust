@@ -82,7 +82,7 @@ pub async fn bulk_edit(user: &User, items: &[BulkItem], action: BulkAction) -> l
         .map(|i| i.id)
         .collect::<BTreeSet<_>>();
     let owner = owner(user)?;
-    db::transaction(async |_| {
+    let results = db::transaction(async |_| {
         lock_owner(owner).await?;
         // Authorize every root in the pre-mutation tree. The existing policy,
         // visibility and name/depth checks also apply during execution.
@@ -127,7 +127,9 @@ pub async fn bulk_edit(user: &User, items: &[BulkItem], action: BulkAction) -> l
         }
         Ok(results)
     })
-    .await
+    .await?;
+    crate::observability::cache::bump_catalog_epoch(owner).await;
+    Ok(results)
 }
 
 fn spend(budget: &mut usize) -> laravel::Result<()> {

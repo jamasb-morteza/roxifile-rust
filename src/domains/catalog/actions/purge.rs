@@ -29,7 +29,7 @@ pub async fn purge(user: &User, items: &[BulkItem]) -> laravel::Result<PurgeRepo
         return Err(invalid("Select between 1 and 100 distinct entries."));
     }
     let owner = owner(user)?;
-    db::transaction(async |_|{
+    let report = db::transaction(async |_|{
         lock_owner(owner).await?;
         let mut dirs=Vec::new();
         let mut files=BTreeSet::new();
@@ -123,7 +123,9 @@ pub async fn purge(user: &User, items: &[BulkItem]) -> laravel::Result<PurgeRepo
             pending+=result.rows_affected() as usize;
         }
         Ok(PurgeReport{files:files.len(),directories:dirs.len(),objects_pending:pending})
-    }).await
+    }).await?;
+    crate::observability::cache::bump_catalog_epoch(owner).await;
+    Ok(report)
 }
 
 /// Redacted owner-scoped pending deletion intents. No remote identifiers.

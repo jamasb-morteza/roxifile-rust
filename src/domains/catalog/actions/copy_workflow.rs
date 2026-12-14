@@ -27,7 +27,7 @@ pub async fn copy_once(
 ) -> laravel::Result<i64> {
     validate_request(request_id, source, target, name)?;
     let owner = owner(user)?;
-    db::transaction(async |_| {
+    let id = db::transaction(async |_| {
         lock_owner(owner).await?;
         if let Some(row) = db::query!("SELECT source_file_id,target_directory_id,target_name,result_file_id
             FROM catalog_copy_receipts WHERE user_id={owner} AND request_id=CAST({request_id} AS uuid)").select_one().await? {
@@ -42,5 +42,7 @@ pub async fn copy_once(
         db::query!("INSERT INTO catalog_copy_receipts(user_id,request_id,source_file_id,target_directory_id,target_name,result_file_id)
             VALUES({owner},CAST({request_id} AS uuid),{source},{target},{name},{result})").insert().await?;
         Ok(result)
-    }).await
+    }).await?;
+    crate::observability::cache::bump_catalog_epoch(owner).await;
+    Ok(id)
 }

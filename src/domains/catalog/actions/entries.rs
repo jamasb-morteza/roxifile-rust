@@ -110,7 +110,7 @@ pub(super) async fn placement(user: i64, parent: Option<i64>, moving: Option<i64
 pub async fn create_directory(user: &User, parent: Option<i64>, name: &str) -> laravel::Result<i64> {
     validate_name(name)?;
     let owner = owner(user)?;
-    db::transaction(async |_| {
+    let id = db::transaction(async |_| {
         lock_owner(owner).await?;
         placement(owner, parent, None).await?;
         unique_name(owner, parent, name, 0).await?;
@@ -121,7 +121,9 @@ pub async fn create_directory(user: &User, parent: Option<i64>, name: &str) -> l
                 .ok_or_else(|| laravel::abort_with(500, "Directory creation failed."))?;
         row.try_get("id")
     })
-    .await
+    .await?;
+    crate::observability::cache::bump_catalog_epoch(owner).await;
+    Ok(id)
 }
 #[derive(Clone, Copy)]
 pub enum Edit<'a> {
@@ -136,7 +138,9 @@ pub async fn edit_directory(user: &User, id: i64, edit: Edit<'_>) -> laravel::Re
         lock_owner(owner).await?;
         edit_directory_locked(user, id, edit).await
     })
-    .await
+    .await?;
+    crate::observability::cache::bump_catalog_epoch(owner).await;
+    Ok(())
 }
 pub(super) async fn edit_directory_locked(user: &User, id: i64, edit: Edit<'_>) -> laravel::Result<()> {
     let owner = owner(user)?;
@@ -182,7 +186,9 @@ pub async fn edit_file(user: &User, id: i64, edit: Edit<'_>) -> laravel::Result<
         lock_owner(owner).await?;
         edit_file_locked(user, id, edit).await
     })
-    .await
+    .await?;
+    crate::observability::cache::bump_catalog_epoch(owner).await;
+    Ok(())
 }
 pub(super) async fn edit_file_locked(user: &User, id: i64, edit: Edit<'_>) -> laravel::Result<()> {
     let owner = owner(user)?;
@@ -314,11 +320,13 @@ pub(crate) async fn set_upload_directory(user: i64, id: i64, directory: Option<i
 
 pub async fn copy_file(user: &User, id: i64, directory: Option<i64>, name: Option<&str>) -> laravel::Result<i64> {
     let owner = owner(user)?;
-    db::transaction(async |_| {
+    let copied = db::transaction(async |_| {
         lock_owner(owner).await?;
         copy_file_locked(user, id, directory, name).await
     })
-    .await
+    .await?;
+    crate::observability::cache::bump_catalog_epoch(owner).await;
+    Ok(copied)
 }
 pub(super) async fn copy_file_locked(
     user: &User,
@@ -365,5 +373,6 @@ pub(crate) async fn materialize_verified(user: i64, id: i64, content: ContentTyp
     if count.rows_affected() != 1 {
         return Err(laravel::abort_with(500, "Catalog materialization failed."));
     }
+    crate::observability::cache::bump_catalog_epoch(user).await;
     Ok(())
 }

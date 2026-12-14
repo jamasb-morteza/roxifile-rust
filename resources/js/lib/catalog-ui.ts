@@ -21,7 +21,50 @@ export type FileEntry = {
     metadata_revision?: string;
     current_version?: number;
 };
-export type Page<T> = { data: T[]; next_cursor: string | null };
+export type Page<T> = {
+    data: T[];
+    next_cursor: string | null;
+    total?: number;
+    page?: number;
+    per_page?: number;
+};
+export const PAGE_SIZE_OPTIONS = [25, 50, 100, 200] as const;
+export type PageSizeOption = (typeof PAGE_SIZE_OPTIONS)[number];
+export const VIRTUALIZE_THRESHOLD = 100;
+
+export function normalizePageSize(value: unknown, fallback: PageSizeOption = 50): PageSizeOption {
+    const num = typeof value === 'number' ? value : Number(value);
+    return (PAGE_SIZE_OPTIONS as readonly number[]).includes(num) ? (num as PageSizeOption) : fallback;
+}
+
+export function computePagination(total: number, page: number, perPage: number) {
+    const safePerPage = Math.max(1, Math.floor(perPage));
+    const safeTotal = Math.max(0, Math.floor(total));
+    const totalPages = Math.max(1, Math.ceil(safeTotal / safePerPage));
+    const currentPage = Math.min(totalPages, Math.max(1, Math.floor(page)));
+    const start = safeTotal === 0 ? 0 : (currentPage - 1) * safePerPage + 1;
+    const end = Math.min(safeTotal, currentPage * safePerPage);
+    return {
+        total: safeTotal,
+        perPage: safePerPage,
+        totalPages,
+        currentPage,
+        hasPrev: currentPage > 1,
+        hasNext: currentPage < totalPages,
+        start,
+        end,
+    };
+}
+
+export function parsePageInput(raw: string, totalPages: number): number | null {
+    const trimmed = raw.trim();
+    if (!/^\d+$/.test(trimmed)) return null;
+    const parsed = Number(trimmed);
+    const max = Math.max(1, Math.floor(totalPages));
+    if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > max) return null;
+    return parsed;
+}
+
 export type Crumb = Pick<Folder, 'id' | 'name'>;
 export type DownloadStatus = {
     state: 'local' | 'missing' | 'queued' | 'retry_waiting' | 'paused' | 'removing' | 'ready' | 'failed';
@@ -31,18 +74,30 @@ export type DownloadStatus = {
 export type Locale = 'en' | 'fa';
 export const button =
     'rounded-md border border-zinc-300 px-3 py-1.5 text-sm font-medium hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:hover:bg-zinc-800 focus-visible:outline-2 focus-visible:outline-sky-500';
-export const empty = <T>(): Page<T> => ({ data: [], next_cursor: null });
-export function url(path: string, directory: string | null, trash = false, before?: string, globalTrash = false) {
+export const empty = <T>(): Page<T> => ({ data: [], next_cursor: null, total: 0 });
+export function url(
+    path: string,
+    directory: string | null,
+    trash = false,
+    before?: string,
+    globalTrash = false,
+    perPage?: number,
+    page?: number,
+) {
     const query = new URLSearchParams();
     if (directory) query.set('directory', directory);
     if (trash) query.set('trash', '1');
     if (globalTrash) query.set('trash_scope', 'all');
     if (before) query.set('before', before);
+    else if (page !== undefined && page > 1) query.set('page', String(page));
+    if (perPage !== undefined && perPage !== 50) query.set('per_page', String(perPage));
     return query.size ? path + '?' + query.toString() : path;
 }
 export class RequestError extends Error {
-    constructor(public readonly status: number) {
+    readonly status: number;
+    constructor(status: number) {
         super('HTTP ' + status);
+        this.status = status;
     }
 }
 export async function json<T>(path: string, init?: RequestInit): Promise<T> {

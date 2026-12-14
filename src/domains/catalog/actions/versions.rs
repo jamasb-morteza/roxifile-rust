@@ -70,7 +70,7 @@ pub enum Source {
 
 pub async fn append(user: &User, id: i64, expected: i32, source: Source) -> laravel::Result<History> {
     let owner = owner(user)?;
-    db::transaction(async |_|{
+    let history = db::transaction(async |_|{
         lock_owner(owner).await?;
         let target=file(user,id).await?;
         require_visible(owner,target.directory_id).await?;
@@ -108,5 +108,7 @@ pub async fn append(user: &User, id: i64, expected: i32, source: Source) -> lara
             return Err(laravel::abort_with(409,"Version changed."));
         }
         read_history(user,id).await
-    }).await
+    }).await?;
+    crate::observability::cache::bump_catalog_epoch(owner).await;
+    Ok(history)
 }

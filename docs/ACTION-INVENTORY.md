@@ -415,3 +415,12 @@ ROXI-21B.19 secure control plane: storage/actions/mesh_control_session.rs valida
 | `media/actions/library.rs` | Cached `list_chats` and `listening_stats` with post-commit invalidation on chat sync, track registration/preferences, track tags, and playback |
 | `storage/actions/{cross_provider,s3,mesh,mesh_device_lifecycle}.rs` & `telegram/actions/connections.rs` | Cached `capabilities_overview` invalidated after S3, Mesh device/root, and Telegram connection/authorization/circuit-reset mutations |
 | `identity/actions/administrators.rs` & `http/handlers/{administrators,account}.rs` | Extended `AdminOverview` with cache/transfer/FloodWait/RSS/FD/OTel fields and added `GET /admin/metrics` returning authenticated Prometheus `0.0.4` text exposition |
+
+## Large-List Pagination & Revision-Based Catalog/Quota Caching — catalog, storage & frontend (Slice F)
+
+| Component / Action | Implementation |
+| --- | --- |
+| `src/observability/cache.rs` (`catalog_epoch`, `bump_catalog_epoch`, `catalog_*_key`, `storage_quota_key`) | Epoch + DB-fingerprint versioned fail-open cache keys preventing stale reads across both domain mutations and direct SQL updates |
+| `catalog/dto/listing.rs` & `catalog/actions/{listing,properties,entries,bulk,purge,versions,copy_workflow}.rs` | `Page<T>` (`total`, `page`, `per_page`), validated `per_page` (`1..=200`) / `page` (`1..=100_000`) / `before+page` conflict guard, cached `list_files` / `list_directories` / `breadcrumbs` / `properties`, and post-commit `bump_catalog_epoch` |
+| `storage/actions/quota.rs` (`usage`) | Cached 3-CTE quota aggregate keyed by `catalog_epoch` + table state digest |
+| `resources/js/pages/{Files,Music}/Index.tsx` & `resources/js/components/ui/PaginationBar.tsx` | `@tanstack/react-table` v9 `useTable`, `@tanstack/react-virtual` `useVirtualizer` (`>= 100` rows), persistent `25/50/100/200` page-size selector, and accessible go-to-page navigation |
