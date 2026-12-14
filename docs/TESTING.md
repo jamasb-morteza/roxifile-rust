@@ -439,3 +439,14 @@ python3 scripts/qa-mesh-quic-local.py --relay-mode forced --interrupt --root-rec
   - `npm run test:frontend`: **115/115** passed (`0` failed).
   - `npm run build` (`2.39s`) and headless Chromium `npm run test:browser` (route announcer, modal `aria-labelledby`, menu `End`/`Home`/`Escape`, gallery viewer focus restore, **96** UX combinations across 13 contrast pairs & AXTree, **17** Persian RTL menu/panel reviews) passed cleanly.
 - Open release gates: manual NVDA/VoiceOver assistive-tech walkthrough, external WCAG certification, and Phase 18–26 work remain open (**Release: Not ready**).
+
+## 2026-12-14 — Slice I: Phase 18 Completion (`ROXI-18A.07`, `ROXI-18C.07`, `ROXI-18C.11`, `ROXI-18D.01–.07`, `ROXI-18D.09`)
+
+- Added `src/config/budgets.rs` (`ResourceBudgets` registered in `src/config/mod.rs` and `src/app.rs`), `src/observability/budgets.rs` (`InFlightPartGuard` CAS slots + `evaluate_budgets` over 9 resources), and `src/observability/db_retry.rs` (`retry_on_deadlock` for PostgreSQL SQLSTATE `40P01` & `40001`).
+- Extended `src/observability/cache.rs` with `get_or_load_bounded` (`max_cache_value_bytes` skip guard & `oversized_skips`/`estimated_entries` metrics) plus `admin_dashboard_epoch`/`bump_admin_dashboard_epoch`, and wired `AdminDashboardDbStats` caching, `update_user`/`set_user_suspension` invalidation, `resource_budgets` reporting, and Prometheus budget/retry gauges into `src/domains/identity/actions/administrators.rs`.
+- Added `tests/distributed_consistency.rs` and extended `tests/observability_and_caching.rs`.
+- Final verification on local `main`:
+  - `cargo fmt --all --check`, `bash scripts/check-domain-layout.sh`, and `git diff --check` passed.
+  - Strict `cargo clippy --locked --all-targets -- -D warnings` passed across default, `--features grammers-client`, and `--features opentelemetry` builds.
+  - Sequential Rust integration suites (`-- --test-threads=1`): `distributed_consistency` **3/3**, `observability_and_caching` **5/5** (default) and **5/5** (`--features opentelemetry`), `admin_observability` **3/3**, and `file_catalog` **14/14** passed cleanly.
+- Open live gates: deployed multi-host HA Redis failover soak, sustained OS/host load benchmarks, and Phase 19 (`ROXI-19A.11`, `ROXI-19B.03–.06`) remain open (**Release: Not ready**).

@@ -434,3 +434,83 @@ async fn catalog_pagination_and_revision_based_caching_invalidate_and_isolate(ap
 
     Ok(())
 }
+
+#[laravel::test]
+async fn admin_dashboard_statistics_cache_hits_invalidates_and_exposes_budgets(
+    app: Application,
+) -> laravel::Result<()> {
+    cache::reset_metrics();
+
+    let admin = User::factory().create().await?;
+    let ordinary = User::factory().create().await?;
+    let admin_id = i64::try_from(admin.id)?;
+    db::query!("INSERT INTO account_administrators(user_id) VALUES ({admin_id})")
+        .insert()
+        .await?;
+
+    // Auth check stays uncached and fails closed for ordinary users.
+    app.get("/admin/overview").acting_as(&ordinary).await.assert_status(403);
+
+    let first = app.get("/admin/overview").acting_as(&admin).await;
+    first.assert_ok();
+    let hits_after_first = cache::snapshot().hits;
+    let first_json = first.json();
+    assert_eq!(first_json["users_suspended"].as_i64(), Some(0));
+    assert_eq!(
+        first_json["resource_budgets"]["checks"].as_array().map(Vec::len),
+        Some(9)
+    );
+    assert_eq!(first_json["resource_budgets"]["any_exceeded"].as_bool(), Some(false));
+
+    let second = app.get("/admin/overview").acting_as(&admin).await;
+    second.assert_ok();
+    assert_eq!(cache::snapshot().hits, hits_after_first + 1);
+
+    let metrics_res = app.get("/admin/metrics").acting_as(&admin).await;
+    metrics_res.assert_ok();
+    let body = metrics_res.text();
+    assert!(body.contains("roxifile_budget_limit{resource=\"active_transfers\"}"));
+    assert!(body.contains("roxifile_cache_oversized_skips_total"));
+    assert!(body.contains("roxifile_db_deadlock_retries_total"));
+
+    // Suspending an ordinary user invalidates dashboard stats and reflects immediately.
+    let inv_before = cache::snapshot().invalidations;
+    app.patch(format!("/admin/users/{}/suspension", ordinary.id))
+        .acting_as(&admin)
+        .json(json!({ "suspend": true, "reason": "cache invalidation check", "password": "password" }))
+        .await
+        .assert_ok();
+    assert!(cache::snapshot().invalidations > inv_before);
+
+    let after_suspend = app.get("/admin/overview").acting_as(&admin).await;
+    after_suspend.assert_ok();
+    assert_eq!(after_suspend.json()["users_suspended"].as_i64(), Some(1));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn cache_capacity_guard_skips_oversized_payloads(_app: Application) -> laravel::Result<()> {
+    cache::reset_metrics();
+
+    let skips_before = cache::snapshot().oversized_skips;
+    let mut loader_calls = 0_u64;
+
+    for _ in 0..2 {
+        let value = cache::get_or_load_bounded(
+            "roxi:v1:test:oversized-guard",
+            laravel::time::ToSpan::seconds(30),
+            32,
+            || async {
+                loader_calls += 1;
+                Ok("payload-exceeding-thirty-two-bytes-serialized-limit".to_owned())
+            },
+        )
+        .await?;
+        assert_eq!(value, "payload-exceeding-thirty-two-bytes-serialized-limit");
+    }
+
+    assert_eq!(loader_calls, 2);
+    assert_eq!(cache::snapshot().oversized_skips, skips_before + 2);
+    Ok(())
+}

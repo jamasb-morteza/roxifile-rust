@@ -1,6 +1,6 @@
 use crate::models::User;
 use laravel::{db, hash::Password, model::create, validation::Validate};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -205,7 +205,9 @@ pub(in crate::domains::identity) struct AdminOverview {
     cache_misses: u64,
     cache_errors: u64,
     cache_invalidations: u64,
+    cache_oversized_skips: u64,
     cache_hit_rate_percent: Option<f64>,
+    db_deadlock_retries_total: u64,
     process_rss_bytes: Option<u64>,
     process_open_fds: Option<u64>,
     transfer_upload_bytes_total: u64,
@@ -220,7 +222,47 @@ pub(in crate::domains::identity) struct AdminOverview {
     telegram_flood_wait_seconds_total: u64,
     opentelemetry_compiled: bool,
     opentelemetry_configured: bool,
+    resource_budgets: crate::observability::budgets::ResourceBudgetReport,
     recent_security_events: Vec<SecurityAuditEntry>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct AdminDashboardDbStats {
+    users_total: i64,
+    users_verified: i64,
+    users_administrators: i64,
+    users_suspended: i64,
+    sessions_total: i64,
+    sessions_authorized: i64,
+    sessions_pending: i64,
+    sessions_invalidated: i64,
+    sessions_circuit_open: i64,
+    sessions_circuit_half_open: i64,
+    sessions_cooling_down: i64,
+    upload_queued: i64,
+    upload_active: i64,
+    upload_retry_waiting: i64,
+    upload_failed: i64,
+    upload_completed: i64,
+    download_queued: i64,
+    download_ready: i64,
+    download_failed: i64,
+    storage_verified_objects: i64,
+    storage_total_bytes: i64,
+    storage_active_files: i64,
+    proxies_total: i64,
+    proxies_enabled: i64,
+    proxies_recent_probe_failures: i64,
+    jobs_pending: i64,
+    jobs_failed: i64,
+    worker_reserved_jobs: i64,
+    worker_oldest_pending_age_secs: Option<i64>,
+    workflows_active: i64,
+    workflows_failed: i64,
+    spool_reserved_bytes: i64,
+    spool_active_reservations: i64,
+    mesh_devices_online: i64,
+    mesh_transfers_active: i64,
 }
 
 async fn probe_redis_health() -> (bool, bool, Option<u64>) {
@@ -401,6 +443,7 @@ pub(in crate::domains::identity) async fn update_user(
         event = "administrator_user_updated",
         "Account security event"
     );
+    crate::observability::cache::bump_admin_dashboard_epoch();
     Ok(())
 }
 
@@ -482,6 +525,7 @@ pub(in crate::domains::identity) async fn set_user_suspension(
         Ok::<_, laravel::Error>(())
     })
     .await?;
+    crate::observability::cache::bump_admin_dashboard_epoch();
     Ok(suspend)
 }
 
@@ -517,15 +561,48 @@ pub(in crate::domains::identity) async fn list_audit_logs(
     Ok(out)
 }
 
-pub(in crate::domains::identity) async fn admin_dashboard_overview(actor: &User) -> laravel::Result<AdminOverview> {
-    if !is_administrator(actor).await? {
-        return Err(laravel::abort(403));
-    }
+async fn admin_dashboard_fingerprint() -> laravel::Result<String> {
+    let row = db::query!(
+        "SELECT
+            current_database()::text AS db_name,
+            (SELECT count(*)::bigint FROM users) AS u_n,
+            (SELECT count(*)::bigint FROM users WHERE suspended_at IS NOT NULL) AS u_susp,
+            (SELECT count(*)::bigint FROM users WHERE email_verified_at IS NOT NULL) AS u_ver,
+            (SELECT count(*)::bigint FROM account_administrators) AS a_n,
+            (SELECT count(*)::bigint FROM telegram_sessions) AS ts_n,
+            (SELECT count(*)::bigint FROM upload_transfers) AS ut_n,
+            (SELECT count(*)::bigint FROM download_cache) AS dc_n,
+            (SELECT count(*)::bigint FROM files WHERE deleted_at IS NULL) AS f_n,
+            (SELECT count(*)::bigint FROM jobs) AS j_n,
+            (SELECT count(*)::bigint FROM failed_jobs) AS fj_n,
+            (SELECT count(*)::bigint FROM workflow_runs) AS wr_n,
+            (SELECT count(*)::bigint FROM mesh_devices) AS md_n,
+            (SELECT count(*)::bigint FROM mesh_transfers) AS mt_n"
+    )
+    .select_one()
+    .await?
+    .ok_or_else(|| laravel::abort_with(500, "Admin metrics unavailable."))?;
 
-    let db_start = Instant::now();
-    let database_ok = db::query!("SELECT 1").select_one().await?.is_some();
-    let database_latency_ms = u64::try_from(db_start.elapsed().as_millis()).unwrap_or(u64::MAX);
+    Ok(format!(
+        "{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}",
+        row.try_get::<String>("db_name")?,
+        row.try_get::<i64>("u_n")?,
+        row.try_get::<i64>("u_susp")?,
+        row.try_get::<i64>("u_ver")?,
+        row.try_get::<i64>("a_n")?,
+        row.try_get::<i64>("ts_n")?,
+        row.try_get::<i64>("ut_n")?,
+        row.try_get::<i64>("dc_n")?,
+        row.try_get::<i64>("f_n")?,
+        row.try_get::<i64>("j_n")?,
+        row.try_get::<i64>("fj_n")?,
+        row.try_get::<i64>("wr_n")?,
+        row.try_get::<i64>("md_n")?,
+        row.try_get::<i64>("mt_n")?,
+    ))
+}
 
+async fn load_admin_dashboard_db_stats() -> laravel::Result<AdminDashboardDbStats> {
     let row = db::query!(
         "SELECT
             (SELECT count(*)::bigint FROM users) AS users_total,
@@ -568,27 +645,7 @@ pub(in crate::domains::identity) async fn admin_dashboard_overview(actor: &User)
     .await?
     .ok_or_else(|| laravel::abort_with(500, "Admin metrics unavailable."))?;
 
-    let spool_path = laravel::config().section::<crate::config::SpoolStorage>().path.clone();
-    let (
-        (redis_configured, redis_ok, redis_latency_ms),
-        (spool_disk_total_bytes, spool_disk_free_bytes),
-        (host_load_1m, host_mem_total_bytes, host_mem_available_bytes),
-        recent_security_events,
-    ) = tokio::join!(
-        probe_redis_health(),
-        probe_spool_disk(&spool_path),
-        probe_host_telemetry(),
-        list_audit_logs(actor, 20)
-    );
-    let recent_security_events = recent_security_events?;
-    let cache_stats = crate::observability::cache::snapshot();
-    let transfer_stats = crate::observability::metrics::snapshot();
-    let proc_resources = crate::observability::metrics::probe_process_resources();
-    let (opentelemetry_compiled, opentelemetry_configured) = crate::observability::metrics::opentelemetry_status();
-
-    Ok(AdminOverview {
-        database_ok,
-        database_latency_ms,
+    Ok(AdminDashboardDbStats {
         users_total: row.try_get("users_total")?,
         users_verified: row.try_get("users_verified")?,
         users_administrators: row.try_get("users_administrators")?,
@@ -620,16 +677,115 @@ pub(in crate::domains::identity) async fn admin_dashboard_overview(actor: &User)
         worker_oldest_pending_age_secs: row.try_get("worker_oldest_pending_age_secs")?,
         workflows_active: row.try_get("workflows_active")?,
         workflows_failed: row.try_get("workflows_failed")?,
+        spool_reserved_bytes: row.try_get("spool_reserved_bytes")?,
+        spool_active_reservations: row.try_get("spool_active_reservations")?,
+        mesh_devices_online: row.try_get("mesh_devices_online")?,
+        mesh_transfers_active: row.try_get("mesh_transfers_active")?,
+    })
+}
+
+pub(in crate::domains::identity) async fn admin_dashboard_overview(actor: &User) -> laravel::Result<AdminOverview> {
+    if !is_administrator(actor).await? {
+        return Err(laravel::abort(403));
+    }
+
+    let db_start = Instant::now();
+    let database_ok = db::query!("SELECT 1").select_one().await?.is_some();
+    let database_latency_ms = u64::try_from(db_start.elapsed().as_millis()).unwrap_or(u64::MAX);
+
+    let fp = admin_dashboard_fingerprint().await?;
+    let epoch = crate::observability::cache::admin_dashboard_epoch();
+    let cache_key = crate::observability::cache::admin_dashboard_stats_key(epoch, &fp);
+    let stats = crate::observability::cache::get_or_load(
+        &cache_key,
+        crate::observability::cache::admin_dashboard_ttl(),
+        load_admin_dashboard_db_stats,
+    )
+    .await?;
+
+    let spool_cfg = laravel::config().section::<crate::config::SpoolStorage>().clone();
+    let spool_path = spool_cfg.path.clone();
+    let budgets_cfg = laravel::config()
+        .get::<crate::config::ResourceBudgets>()
+        .cloned()
+        .unwrap_or_default();
+    let (
+        (redis_configured, redis_ok, redis_latency_ms),
+        (spool_disk_total_bytes, spool_disk_free_bytes),
+        (host_load_1m, host_mem_total_bytes, host_mem_available_bytes),
+        recent_security_events,
+    ) = tokio::join!(
+        probe_redis_health(),
+        probe_spool_disk(&spool_path),
+        probe_host_telemetry(),
+        list_audit_logs(actor, 20)
+    );
+    let recent_security_events = recent_security_events?;
+    let cache_stats = crate::observability::cache::snapshot();
+    let transfer_stats = crate::observability::metrics::snapshot();
+    let proc_resources = crate::observability::metrics::probe_process_resources();
+    let (opentelemetry_compiled, opentelemetry_configured) = crate::observability::metrics::opentelemetry_status();
+    let db_deadlock_retries_total = crate::observability::db_retry::deadlock_retries_total();
+    let resource_budgets = crate::observability::budgets::evaluate_budgets(
+        &budgets_cfg,
+        crate::observability::budgets::ResourceBudgetObserved {
+            active_transfers: u64::try_from(stats.upload_active + stats.upload_queued).unwrap_or(0),
+            active_telegram_sessions: u64::try_from(stats.sessions_authorized).unwrap_or(0),
+            in_flight_parts: crate::observability::budgets::current_in_flight_parts(),
+            open_fds: proc_resources.open_fds,
+            db_connections_in_use: None,
+            pending_jobs: u64::try_from(stats.jobs_pending).unwrap_or(0),
+            process_memory_bytes: proc_resources.rss_bytes,
+            spool_bytes: u64::try_from(stats.spool_reserved_bytes).unwrap_or(0),
+            spool_limit_bytes: spool_cfg.global_limit_bytes,
+            cache_entries: cache_stats.estimated_entries,
+        },
+    );
+
+    Ok(AdminOverview {
+        database_ok,
+        database_latency_ms,
+        users_total: stats.users_total,
+        users_verified: stats.users_verified,
+        users_administrators: stats.users_administrators,
+        users_suspended: stats.users_suspended,
+        sessions_total: stats.sessions_total,
+        sessions_authorized: stats.sessions_authorized,
+        sessions_pending: stats.sessions_pending,
+        sessions_invalidated: stats.sessions_invalidated,
+        sessions_circuit_open: stats.sessions_circuit_open,
+        sessions_circuit_half_open: stats.sessions_circuit_half_open,
+        sessions_cooling_down: stats.sessions_cooling_down,
+        upload_queued: stats.upload_queued,
+        upload_active: stats.upload_active,
+        upload_retry_waiting: stats.upload_retry_waiting,
+        upload_failed: stats.upload_failed,
+        upload_completed: stats.upload_completed,
+        download_queued: stats.download_queued,
+        download_ready: stats.download_ready,
+        download_failed: stats.download_failed,
+        storage_verified_objects: stats.storage_verified_objects,
+        storage_total_bytes: stats.storage_total_bytes,
+        storage_active_files: stats.storage_active_files,
+        proxies_total: stats.proxies_total,
+        proxies_enabled: stats.proxies_enabled,
+        proxies_recent_probe_failures: stats.proxies_recent_probe_failures,
+        jobs_pending: stats.jobs_pending,
+        jobs_failed: stats.jobs_failed,
+        worker_reserved_jobs: stats.worker_reserved_jobs,
+        worker_oldest_pending_age_secs: stats.worker_oldest_pending_age_secs,
+        workflows_active: stats.workflows_active,
+        workflows_failed: stats.workflows_failed,
         redis_configured,
         redis_ok,
         redis_latency_ms,
         spool_path,
-        spool_reserved_bytes: row.try_get("spool_reserved_bytes")?,
-        spool_active_reservations: row.try_get("spool_active_reservations")?,
+        spool_reserved_bytes: stats.spool_reserved_bytes,
+        spool_active_reservations: stats.spool_active_reservations,
         spool_disk_total_bytes,
         spool_disk_free_bytes,
-        mesh_devices_online: row.try_get("mesh_devices_online")?,
-        mesh_transfers_active: row.try_get("mesh_transfers_active")?,
+        mesh_devices_online: stats.mesh_devices_online,
+        mesh_transfers_active: stats.mesh_transfers_active,
         host_load_1m,
         host_mem_total_bytes,
         host_mem_available_bytes,
@@ -637,7 +793,9 @@ pub(in crate::domains::identity) async fn admin_dashboard_overview(actor: &User)
         cache_misses: cache_stats.misses,
         cache_errors: cache_stats.errors,
         cache_invalidations: cache_stats.invalidations,
+        cache_oversized_skips: cache_stats.oversized_skips,
         cache_hit_rate_percent: cache_stats.hit_rate_percent,
+        db_deadlock_retries_total,
         process_rss_bytes: proc_resources.rss_bytes,
         process_open_fds: proc_resources.open_fds,
         transfer_upload_bytes_total: transfer_stats.upload_bytes_total,
@@ -652,6 +810,7 @@ pub(in crate::domains::identity) async fn admin_dashboard_overview(actor: &User)
         telegram_flood_wait_seconds_total: transfer_stats.flood_wait_seconds_total,
         opentelemetry_compiled,
         opentelemetry_configured,
+        resource_budgets,
         recent_security_events,
     })
 }
@@ -771,6 +930,45 @@ pub(in crate::domains::identity) async fn admin_prometheus_metrics(actor: &User)
     );
     let _ = writeln!(out, "# TYPE roxifile_cache_invalidations_total counter");
     let _ = writeln!(out, "roxifile_cache_invalidations_total {}", o.cache_invalidations);
+    let _ = writeln!(
+        out,
+        "# HELP roxifile_cache_oversized_skips_total Cache writes skipped because payload exceeded max value budget."
+    );
+    let _ = writeln!(out, "# TYPE roxifile_cache_oversized_skips_total counter");
+    let _ = writeln!(out, "roxifile_cache_oversized_skips_total {}", o.cache_oversized_skips);
+    let _ = writeln!(
+        out,
+        "# HELP roxifile_db_deadlock_retries_total Bounded retries executed for retryable PostgreSQL deadlock/serialization conflicts."
+    );
+    let _ = writeln!(out, "# TYPE roxifile_db_deadlock_retries_total counter");
+    let _ = writeln!(
+        out,
+        "roxifile_db_deadlock_retries_total {}",
+        o.db_deadlock_retries_total
+    );
+    let _ = writeln!(
+        out,
+        "# HELP roxifile_budget_limit Configured upper budget per resource."
+    );
+    let _ = writeln!(out, "# TYPE roxifile_budget_limit gauge");
+    let _ = writeln!(
+        out,
+        "# HELP roxifile_budget_exceeded Whether a resource budget is currently exceeded (1/0)."
+    );
+    let _ = writeln!(out, "# TYPE roxifile_budget_exceeded gauge");
+    for check in &o.resource_budgets.checks {
+        let _ = writeln!(
+            out,
+            "roxifile_budget_limit{{resource=\"{}\"}} {}",
+            check.resource, check.limit
+        );
+        let _ = writeln!(
+            out,
+            "roxifile_budget_exceeded{{resource=\"{}\"}} {}",
+            check.resource,
+            bool_num(check.exceeded)
+        );
+    }
 
     let _ = writeln!(
         out,

@@ -2,12 +2,12 @@
 
 > Planning baseline: 2026-12-03. Target: full behavioral parity with the original RoxiFile plus an idiomatic Laravel Rust architecture. No implementation or release validation is implied by this document.
 
-## 2026-12-14 — Current checkpoint (Slice H: Phase 17 Accessibility Completion) & Active Focus Track
+## 2026-12-14 — Current checkpoint (Slice I: Phase 18 Dashboard Caching, Deadlock Retry & Resource Budgets) & Active Focus Track
 
-- **Repository baseline (`main` above `04ff3fc`, Accessibility Slice H: `ROXI-17F.01–.06`, `.08`):** `laravel-rust 0.3.0`, **10** domains / **67** top-level `actions/*.rs` modules (**70** including `proxy_probe` sub-modules) + shared `src/observability/` facade (`scripts/check-domain-layout.sh` pass), **97/97** migrations applied on local development `roxi_storage` (batch 33; 0 pending), accessibility helpers (`a11y.ts`), polite route live region (`AppShell.tsx`), accessible `Modal` + vertical `[role="menu"]` keyboard navigation (`Files/Index.tsx`), viewer focus trap & restore (`Gallery/Index.tsx`), expanded 13-pair semantic WCAG AA contrast audit (`ux-audit-browser.mjs`), `npm run check` (`181` formatted / `164` checked), `npm run types:check`, `npm run test:frontend` (**115/115** including `a11y.test.ts` & `reduced-motion.test.ts`), `npm run build` (`2.39s`), and headless Chromium `npm run test:browser` (announcer, modal/menu/viewer focus, **96** UX combinations across 13 contrast pairs & AXTree, **17** Persian RTL checks) passing. (Legacy PHP `roxifile` entity ETL & 457-row parity comparison remain formally retired per owner instruction.)
-- **Slice A–G baseline (`7fcf590`..`04ff3fc`):** Browser QR login (`ROXI-03B.08`), secondary media DC proxy routing (`ROXI-03E.08`), streaming S3 multipart up to `2 GiB` + cross-provider execution worker (`ROXI-04A.01–.04`, `ROXI-05D.12`), private channel/group/authorized bot direct publication + verification (`ROXI-04C.08`), durable per-session cooldown, native PostgreSQL circuit breaker & supervised orchestration (`ROXI-04C.09`, `ROXI-05F.22`), fail-open read-through metadata caching, optional `opentelemetry` Cargo feature, verified-admin Prometheus `0.0.4` `/admin/metrics`, `@tanstack/react-table` v9 + `@tanstack/react-virtual` pagination, epoch/fingerprint-keyed catalog & quota caching, desktop resizable sidebar, catalog Copy/Cut/Paste clipboard, and localized EN/FA validation & HTTP error translation (`ROXI-17B.04`, `ROXI-17C.07`, `ROXI-17D.01/.02/.07/.08`, `ROXI-17E.05/.06`, `ROXI-18A.01–.06`, `.08–.09`, `ROXI-18C.08`, `ROXI-18D.08`, `ROXI-19B.07–.13`, `.20`, `.23`, `ROXI-19C.01`).
-- **Mesh checkpoint (`af33d64`):** Authenticated LAN v2 (TLS 1.3 RFC 7250 raw Ed25519 keys for Linux & Android), HTTPS-only Secure Control Plane, signed exclusive process sessions, password-confirmed `rotate_device` & `reenroll_device` UI/tests (`storage_mesh` 9/9, `admin_observability` 3/3, Mesh feature crates 36/36). Manual NVDA/VoiceOver assistive-tech walkthrough & external WCAG certification, live external Redis failover benchmarks, external OTLP collector ingest, physical WAN/Android UI, live external S3/MTProto large-file soak, and independent security audit remain open (**Release: Not ready**).
-- **Equal-weight Roadmap checklist:** `1044 / 1346` (`77.56%`, `302` open) — recalculated dynamically from this document outside fenced code blocks.
+- **Repository baseline (`main` above `fd65a5b`, Phase 18 Completion Slice I: `ROXI-18A.07`, `ROXI-18C.07`, `ROXI-18C.11`, `ROXI-18D.01–.07`, `ROXI-18D.09`):** `laravel-rust 0.3.0`, **10** domains / **67** top-level `actions/*.rs` modules (**70** including `proxy_probe` sub-modules) + shared `src/observability/` facade (`budgets.rs`, `cache.rs`, `db_retry.rs`, `metrics.rs`; `scripts/check-domain-layout.sh` pass), **97/97** migrations applied on local development `roxi_storage` (batch 33; 0 pending), configurable `ResourceBudgets` (`src/config/budgets.rs`) + `InFlightPartGuard` + `get_or_load_bounded` max-value-bytes guard, `retry_on_deadlock` for PostgreSQL SQLSTATE `40P01`/`40001`, `AdminDashboardDbStats` fingerprint + epoch cache with `update_user`/`set_user_suspension` invalidation & `resource_budgets` report, strict Clippy (`--locked --all-targets -- -D warnings`) across default/`grammers-client`/`opentelemetry`, `distributed_consistency` (**3/3**), `observability_and_caching` (**5/5** default & `--features opentelemetry`), `admin_observability` (**3/3**), and `file_catalog` (**14/14**) passing. (Legacy PHP `roxifile` entity ETL & 457-row parity comparison remain formally retired per owner instruction.)
+- **Slice A–H baseline (`7fcf590`..`fd65a5b`):** Browser QR login (`ROXI-03B.08`), secondary media DC proxy routing (`ROXI-03E.08`), streaming S3 multipart up to `2 GiB` + cross-provider execution worker (`ROXI-04A.01–.04`, `ROXI-05D.12`), private channel/group/authorized bot direct publication + verification (`ROXI-04C.08`), durable per-session cooldown, native PostgreSQL circuit breaker & supervised orchestration (`ROXI-04C.09`, `ROXI-05F.22`), fail-open read-through metadata caching, optional `opentelemetry` Cargo feature, verified-admin Prometheus `0.0.4` `/admin/metrics`, `@tanstack/react-table` v9 + `@tanstack/react-virtual` pagination, epoch/fingerprint-keyed catalog & quota caching, desktop resizable sidebar, catalog Copy/Cut/Paste clipboard, localized EN/FA validation & HTTP error translation, and keyboard/focus/ARIA/menu/dialog/13-pair contrast accessibility (`ROXI-17B..17F`).
+- **Mesh checkpoint (`af33d64`):** Authenticated LAN v2 (TLS 1.3 RFC 7250 raw Ed25519 keys for Linux & Android), HTTPS-only Secure Control Plane, signed exclusive process sessions, password-confirmed `rotate_device` & `reenroll_device` UI/tests (`storage_mesh` 9/9, `admin_observability` 3/3, Mesh feature crates 36/36). Phase 19 (`ROXI-19A.11`, `ROXI-19B.03–.06`), manual NVDA/VoiceOver assistive-tech walkthrough & external WCAG certification, live external Redis failover benchmarks, external OTLP collector ingest, physical WAN/Android UI, live external S3/MTProto large-file soak, and independent security audit remain open (**Release: Not ready**).
+- **Equal-weight Roadmap checklist:** `1055 / 1346` (`78.38%`, `291` open) — recalculated dynamically from this document outside fenced code blocks.
 
 ### Active Next Execution Order — Full Telegram Capabilities Focus
 
@@ -3239,13 +3239,13 @@ Test shadcn dialogs, menus, popovers, portals, and tooltips in RTL.
 
 **Task priority:** P0/P1.
 
-**Implementation:** Partial (`src/observability/cache.rs` owner-scoped fail-open `get_or_load` + post-commit invalidation for `tags`, `saved_searches`, `media_chats`, `music_stats`, `storage_capabilities`, plus revision/fingerprint-keyed caching for `list_files`, `list_directories`, `breadcrumbs`, `properties`, and `storage::quota::usage`; admin `ROXI-18A.07` dashboard stats caching remains open) · **Validation:** `observability_and_caching` (3/3), `file_catalog` (14/14), `discovery_tags` (4/4), `media_library` (3/3), `telegram_simulator quota` (3/3 + 1 ignored private cluster test) passed under `CACHE_STORE=memory`; live Redis cluster failover benchmarks open · **Release:** Not ready
+**Implementation:** Local candidate complete (`src/observability/cache.rs` owner-scoped fail-open `get_or_load_bounded` + post-commit invalidation for `tags`, `saved_searches`, `media_chats`, `music_stats`, `storage_capabilities`, revision/fingerprint-keyed catalog & `storage::quota::usage` caching, and `ROXI-18A.07` `AdminDashboardDbStats` fingerprint + epoch cache with `update_user`/`set_user_suspension` invalidation) · **Validation:** `observability_and_caching` (**5/5** both default & `--features opentelemetry`), `distributed_consistency` (**3/3**), `file_catalog` (**14/14**), `admin_observability` (**3/3**), `discovery_tags` (**4/4**), `media_library` (**3/3**), `telegram_simulator quota` (**3/3** + 1 ignored private cluster test) under `CACHE_STORE=memory`; live Redis cluster failover benchmarks open · **Release:** Not ready
 
 **Dependencies:** Phase 01; ongoing with each domain (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** `src/observability/cache.rs` (`catalog_epoch`, `bump_catalog_epoch`), `src/domains/catalog/{dto,actions}/listing.rs`, `src/domains/catalog/actions/{properties,entries,bulk,purge,versions,copy_workflow}.rs`, `src/domains/storage/actions/quota.rs`, `tests/observability_and_caching.rs`. Never caches auth allow decisions; owner isolation enforced in keys (`roxi:v1:u{owner}:*`).
+**Evidence / limitations / commits:** `src/observability/cache.rs` (`catalog_epoch`, `admin_dashboard_epoch`, `get_or_load_bounded`), `src/domains/catalog/{dto,actions}/listing.rs`, `src/domains/identity/actions/administrators.rs`, `src/domains/storage/actions/quota.rs`, `tests/observability_and_caching.rs`, `tests/distributed_consistency.rs`. Never caches auth allow decisions; owner isolation enforced in keys (`roxi:v1:u{owner}:*`).
 
 Use Laravel's native cache abstractions.
 
@@ -3257,7 +3257,7 @@ Investigate caching for:
 - [x] **ROXI-18A.04** Tag metadata.
 - [x] **ROXI-18A.05** Chat discovery.
 - [x] **ROXI-18A.06** Music metadata.
-- [ ] **ROXI-18A.07** Dashboard statistics.
+- [x] **ROXI-18A.07** Dashboard statistics (`AdminDashboardDbStats` fingerprint + `admin_dashboard_epoch` cached via `get_or_load` in `administrators.rs`; invalidated post-commit in `update_user`/`set_user_suspension`; auth/live probes stay uncached; verified in `observability_and_caching` 5/5).
 - [x] **ROXI-18A.08** Search configuration.
 - [x] **ROXI-18A.09** Expensive derived values (`storage::quota::usage` 3-CTE aggregate cached via epoch + table state digest).
 
@@ -3312,13 +3312,13 @@ Avoid N+1 queries.
 
 **Task priority:** P0/P1.
 
-**Implementation:** Partial — PostgreSQL owner/row locks, durable lease/fence tokens, monotonic ACK ledgers, atomic sharing counters, and Redis-independent recovery fallbacks implemented locally; multi-host HA & cache invalidation open · **Validation:** Local multi-connection PostgreSQL races (`file_catalog`, `tus_http`, `sharing_grants`, `durable_upload`), SIGKILL worker crashes, and opt-in Valkey outage tests passed · **Release:** Not ready
+**Implementation:** Local candidate complete — PostgreSQL owner/row locks, durable lease/fence tokens, monotonic ACK ledgers, atomic sharing counters, fingerprint/epoch durable-state recovery on lost invalidation/broadcast events (`ROXI-18C.07`), bounded PostgreSQL `40P01`/`40001` deadlock/serialization retry (`src/observability/db_retry.rs`, `ROXI-18C.11`), and Redis-independent recovery fallbacks implemented locally; multi-host production HA soak open · **Validation:** `tests/distributed_consistency.rs` (**3/3**), `tests/observability_and_caching.rs` (**5/5**), local PostgreSQL races (`file_catalog`, `tus_http`, `sharing_grants`, `durable_upload`), SIGKILL worker crashes, and opt-in Valkey outage tests passed · **Release:** Not ready
 
 **Dependencies:** Phase 01; ongoing with each domain (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** Verified across Phase 5–10 & 15 tests (`ROXI-05E/F`, `ROXI-06E`, `ROXI-08A`, `sharing_grants`). Multi-host distributed HA, lost/stale cache events, and deadlock soak remain open.
+**Evidence / limitations / commits:** Verified across Phase 5–10 & 15 tests (`ROXI-05E/F`, `ROXI-06E`, `ROXI-08A`, `sharing_grants`), `src/observability/db_retry.rs`, `src/domains/catalog/actions/listing.rs`, `tests/distributed_consistency.rs` (`3/3`), and `tests/observability_and_caching.rs` (`5/5`). Deployed multi-host HA cluster chaos remains open.
 
 Test:
 
@@ -3328,11 +3328,11 @@ Test:
 - [x] **ROXI-18C.04** Concurrent sharing changes.
 - [x] **ROXI-18C.05** Concurrent grant consumption.
 - [x] **ROXI-18C.06** Worker crashes.
-- [ ] **ROXI-18C.07** Lost events.
-- [x] **ROXI-18C.08** Stale cache entries (`src/observability/cache.rs`: versioned owner keys, post-transaction commit invalidation across tags/saved searches/media/capabilities, fail-open fallback; `tests/observability_and_caching.rs`).
+- [x] **ROXI-18C.07** Lost events (`tests/distributed_consistency.rs`: out-of-band DB commit without `bump_catalog_epoch` recovers via `owner_catalog_fingerprint`, and unbroadcast active transfer row surfaces directly via `/transfers/status`).
+- [x] **ROXI-18C.08** Stale cache entries (`src/observability/cache.rs`: versioned owner keys, post-transaction commit invalidation across tags/saved searches/media/capabilities/admin, fail-open fallback; `tests/observability_and_caching.rs`).
 - [x] **ROXI-18C.09** Expired locks.
 - [x] **ROXI-18C.10** Redis outages (opt-in local Valkey outage & restart tests passed; deployed HA Redis open).
-- [ ] **ROXI-18C.11** Database deadlocks.
+- [x] **ROXI-18C.11** Database deadlocks (`src/observability/db_retry.rs` `retry_on_deadlock` recovering PostgreSQL SQLSTATE `40P01` & `40001` with telemetry counter; verified in `tests/distributed_consistency.rs`).
 
 Use durable state and explicit conflict handling.
 
@@ -3340,25 +3340,25 @@ Use durable state and explicit conflict handling.
 
 **Task priority:** P0/P1.
 
-**Implementation:** Partial (`SpoolStorage` bounded spool reservations & disk limits; process `/proc/self/{status,fd}` RSS/FD monitoring exposed via `/admin/overview` & `/admin/metrics`; strict OS ulimit/transfer/pool quota caps remain open) · **Validation:** `tests/persistent_spool.rs` + `tests/observability_and_caching.rs` (2/2) + `tests/admin_observability.rs` (3/3) passed · **Release:** Not ready
+**Implementation:** Local candidate complete (`src/config/budgets.rs` `ResourceBudgets`, `src/observability/budgets.rs` `InFlightPartGuard` & `evaluate_budgets`, `src/observability/cache.rs` `get_or_load_bounded` max-value-bytes guard, `SpoolStorage` bounded spool limits, `/proc/self/{status,fd}` probes, `AdminOverview` `resource_budgets` report + `/admin/metrics` Prometheus gauges) · **Validation:** `tests/distributed_consistency.rs` (**3/3**), `tests/observability_and_caching.rs` (**5/5** default & `--features opentelemetry`), `tests/admin_observability.rs` (**3/3**), and `tests/persistent_spool.rs` passed · **Release:** Not ready
 
 **Dependencies:** Phase 01; ongoing with each domain (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** `src/domains/transfers/services/engine/durable/spool/`, `src/observability/metrics.rs`, `tests/persistent_spool.rs`, `tests/observability_and_caching.rs`.
+**Evidence / limitations / commits:** `src/config/budgets.rs`, `src/observability/{budgets,cache,metrics}.rs`, `src/domains/identity/actions/administrators.rs`, `src/domains/transfers/services/engine/durable/spool/`, `tests/{distributed_consistency,observability_and_caching,admin_observability,persistent_spool}.rs`. Production OS cgroup/ulimit & sustained host soak remain open.
 
 Define limits for:
 
-- [ ] **ROXI-18D.01** Active transfers.
-- [ ] **ROXI-18D.02** Active Telegram sessions.
-- [ ] **ROXI-18D.03** In-flight parts.
-- [ ] **ROXI-18D.04** Open file descriptors.
-- [ ] **ROXI-18D.05** Database connections.
-- [ ] **ROXI-18D.06** Pending jobs.
-- [ ] **ROXI-18D.07** Process memory.
+- [x] **ROXI-18D.01** Active transfers (`ResourceBudgets::max_active_transfers` + `evaluate_budgets` check & Prometheus gauge).
+- [x] **ROXI-18D.02** Active Telegram sessions (`ResourceBudgets::max_active_telegram_sessions` + `evaluate_budgets` check).
+- [x] **ROXI-18D.03** In-flight parts (`ResourceBudgets::max_in_flight_parts` + atomic `try_acquire_in_flight_part` / `InFlightPartGuard`).
+- [x] **ROXI-18D.04** Open file descriptors (`ResourceBudgets::max_open_fds` + `/proc/self/fd` `evaluate_budgets` check).
+- [x] **ROXI-18D.05** Database connections (`DB_MAX_CONNECTIONS` / `ResourceBudgets::max_db_connections` configured pool limit & `evaluate_budgets` check).
+- [x] **ROXI-18D.06** Pending jobs (`ResourceBudgets::max_pending_jobs` + `evaluate_budgets` check).
+- [x] **ROXI-18D.07** Process memory (`ResourceBudgets::max_process_memory_bytes` + `/proc/self/status` `VmRSS` `evaluate_budgets` check).
 - [x] **ROXI-18D.08** Spool usage.
-- [ ] **ROXI-18D.09** Cache capacity.
+- [x] **ROXI-18D.09** Cache capacity (`ResourceBudgets::{max_cache_entries, max_cache_value_bytes}` + `get_or_load_bounded` oversized-payload skip guard).
 
 Use Rust's bounded concurrency primitives and native Laravel infrastructure.
 
