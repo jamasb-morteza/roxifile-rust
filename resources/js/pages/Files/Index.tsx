@@ -1,9 +1,13 @@
 import { Button, buttonVariants } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
+import { Checkbox } from '@/components/ui/checkbox';
 import { IconBadge } from '@/components/ui/icon-badge';
 import { Input } from '@/components/ui/input';
+import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { Skeleton } from '@/components/ui/skeleton';
 import { IconButton } from '@/components/ui/icon-button';
+import { toast } from '@ui-sdk/react/toast';
 import { useLoadingIndicator } from '@/hooks/use-loading-indicator';
 import { Breadcrumb, BreadcrumbList, BreadcrumbItem } from '@/components/ui/breadcrumb';
 import {
@@ -16,7 +20,10 @@ import {
 import {
     ArrowUp,
     ArrowLeft,
+    Cloud,
     FolderPlus,
+    LayoutGrid,
+    List as ListIcon,
     Upload,
     RefreshCw,
     FolderOpen,
@@ -320,6 +327,15 @@ function FileManager({
             return 50;
         }
     });
+    const FILES_VIEW_MODE_KEY = 'roxifile.files.view-mode';
+    const [viewMode, setViewMode] = useState<'list' | 'grid'>(() => {
+        try {
+            return localStorage.getItem(FILES_VIEW_MODE_KEY) === 'grid' ? 'grid' : 'list';
+        } catch {
+            return 'list';
+        }
+    });
+    const [inspectorItem, setInspectorItem] = useState<Entry | null>(null);
     const [filePage, setFilePage] = useState(1);
     const [folders, setFolders] = useState<Page<Folder>>(empty);
     const [files, setFiles] = useState<Page<FileEntry>>(empty);
@@ -349,6 +365,14 @@ function FileManager({
     const scrollRef = useRef<HTMLDivElement>(null);
     const mainRef = useRef<HTMLElement>(null);
     const headerCheck = useRef<HTMLInputElement>(null);
+    const handleViewModeChange = useCallback((next: 'list' | 'grid') => {
+        setViewMode(next);
+        try {
+            localStorage.setItem(FILES_VIEW_MODE_KEY, next);
+        } catch {
+            // Storage may be unavailable in private windows.
+        }
+    }, []);
     const handlePerPageChange = useCallback((next: PageSizeOption) => {
         try {
             localStorage.setItem(FILES_PER_PAGE_KEY, String(next));
@@ -530,6 +554,32 @@ function FileManager({
         }
     }
     useEffect(() => {
+        function onQuickUpload() {
+            if (!trash && !collection && !unavailable) {
+                window.dispatchEvent(new Event('roxifile:open-upload'));
+            }
+        }
+        function onQuickNewFolder() {
+            if (!trash && !collection && !unavailable) {
+                begin({ kind: 'create' });
+            }
+        }
+        window.addEventListener('roxifile:quick-upload', onQuickUpload);
+        window.addEventListener('roxifile:quick-new-folder', onQuickNewFolder);
+        if (typeof window !== 'undefined') {
+            const act = new URLSearchParams(window.location.search).get('action');
+            if (act === 'upload' && !trash && !collection && !unavailable) {
+                window.setTimeout(() => window.dispatchEvent(new Event('roxifile:open-upload')), 80);
+            } else if (act === 'new-folder' && !trash && !collection && !unavailable) {
+                window.setTimeout(() => begin({ kind: 'create' }), 80);
+            }
+        }
+        return () => {
+            window.removeEventListener('roxifile:quick-upload', onQuickUpload);
+            window.removeEventListener('roxifile:quick-new-folder', onQuickNewFolder);
+        };
+    }, [trash, collection, unavailable]);
+    useEffect(() => {
         function published(event: Event) {
             const detail = (event as CustomEvent<{ directory: string | null }>).detail;
             if (!trash && !collection && detail?.directory === directory && !locked.current) {
@@ -589,7 +639,11 @@ function FileManager({
                 void pasteClipboard();
             } else if (e.key === 'Escape') {
                 e.preventDefault();
-                clearSelection();
+                if (inspectorItem) setInspectorItem(null);
+                else clearSelection();
+            } else if (e.key === ' ' && !interactive(target) && selection.length === 1) {
+                e.preventDefault();
+                setInspectorItem((prev) => (prev && itemKey(prev) === itemKey(selection[0]) ? null : selection[0]));
             } else if (e.key === 'F2' && !trash && selection.length === 1) {
                 e.preventDefault();
                 begin({ kind: 'rename', item: selection[0] });
@@ -702,6 +756,11 @@ function FileManager({
                     setSelected(new Set());
                     setAnchor(null);
                 }
+                toast.success(
+                    result.favorite
+                        ? t('Added to favorites.', 'به علاقه‌مندی‌ها اضافه شد.')
+                        : t('Removed from favorites.', 'از علاقه‌مندی‌ها حذف شد.'),
+                );
             }
         });
     }
@@ -759,6 +818,26 @@ function FileManager({
                 setNotice(message);
                 setAction(null);
                 setRevision((n) => n + 1);
+                window.dispatchEvent(new Event('roxifile:quota-refresh'));
+                if (action.kind === 'trash') {
+                    const trashedItems = action.items.map(identity);
+                    toast.success(t('Moved to Trash.', 'به سطل زباله منتقل شد.'), {
+                        action: {
+                            label: t('Undo', 'بازگردانی'),
+                            onAction: () =>
+                                mutate('/files/bulk', 'POST', {
+                                    action: 'restore',
+                                    items: trashedItems,
+                                }).then(() => {
+                                    toast.success(t('Restored from Trash.', 'از سطل زباله بازیابی شد.'));
+                                    setRevision((n) => n + 1);
+                                    window.dispatchEvent(new Event('roxifile:quota-refresh'));
+                                }),
+                        },
+                    });
+                } else {
+                    toast.success(message);
+                }
             }
         });
     }
@@ -1409,7 +1488,7 @@ function FileManager({
                 onKeyDown={(e) => {
                     if (e.target === e.currentTarget && e.key === ' ') {
                         e.preventDefault();
-                        choose(entry, true, e.shiftKey);
+                        setInspectorItem((prev) => (prev && itemKey(prev) === key ? null : entry));
                     } else if (
                         e.target === e.currentTarget &&
                         (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10'))
@@ -1568,13 +1647,44 @@ function FileManager({
                                 onClick={() => bulk('purge')}
                             />
                         )}
-                        <IconButton
-                            label={t('Refresh', 'تازه‌سازی')}
-                            icon={RefreshCw}
-                            className="ms-auto"
-                            disabled={busy || !!action}
-                            onClick={refresh}
-                        />
+                        <div className="ms-auto flex items-center gap-1">
+                            <SegmentedControl
+                                aria-label={t('View mode', 'حالت نمایش')}
+                                value={viewMode}
+                                onValueChange={(next) => {
+                                    if (next === 'list' || next === 'grid') handleViewModeChange(next);
+                                }}
+                                className="hidden sm:inline-flex"
+                            >
+                                <SegmentedControlItem
+                                    value="list"
+                                    aria-label={t('List view', 'نمای جدولی')}
+                                    className="px-2 py-0.5"
+                                >
+                                    <ListIcon className="size-3.5" aria-hidden="true" />
+                                </SegmentedControlItem>
+                                <SegmentedControlItem
+                                    value="grid"
+                                    aria-label={t('Grid view', 'نمای کارتی')}
+                                    className="px-2 py-0.5"
+                                >
+                                    <LayoutGrid className="size-3.5" aria-hidden="true" />
+                                </SegmentedControlItem>
+                            </SegmentedControl>
+                            <IconButton
+                                label={t('Quick inspect (Space)', 'پیش‌نمایش و جزئیات (Space)')}
+                                icon={Info}
+                                className="hidden sm:inline-flex"
+                                disabled={unavailable || selection.length !== 1}
+                                onClick={() => setInspectorItem(selection[0] ?? null)}
+                            />
+                            <IconButton
+                                label={t('Refresh', 'تازه‌سازی')}
+                                icon={RefreshCw}
+                                disabled={busy || !!action}
+                                onClick={refresh}
+                            />
+                        </div>
                         <DropdownMenu>
                             <DropdownMenuTrigger
                                 render={<Button type="button" variant="ghost" size="icon" />}
@@ -1586,6 +1696,28 @@ function FileManager({
                                 <Ellipsis aria-hidden="true" />
                             </DropdownMenuTrigger>
                             <DropdownMenuContent align="end">
+                                <DropdownMenuItem
+                                    className="sm:hidden"
+                                    onSelect={() => handleViewModeChange(viewMode === 'list' ? 'grid' : 'list')}
+                                >
+                                    {viewMode === 'list' ? (
+                                        <LayoutGrid aria-hidden="true" />
+                                    ) : (
+                                        <ListIcon aria-hidden="true" />
+                                    )}
+                                    {viewMode === 'list' ? t('Grid view', 'نمای کارتی') : t('List view', 'نمای جدولی')}
+                                </DropdownMenuItem>
+                                {selection.length === 1 && (
+                                    <DropdownMenuItem
+                                        className="sm:hidden"
+                                        disabled={unavailable}
+                                        onSelect={() => setInspectorItem(selection[0] ?? null)}
+                                    >
+                                        <Info aria-hidden="true" />
+                                        {t('Quick inspect', 'پیش‌نمایش و جزئیات')}
+                                    </DropdownMenuItem>
+                                )}
+                                <DropdownMenuSeparator className="sm:hidden" />
                                 {selection.length > 0 && (
                                     <>
                                         {operationButtons(selection)}
@@ -1722,143 +1854,305 @@ function FileManager({
                             (shouldVirtualize ? 'max-h-[70vh] overflow-auto' : 'overflow-x-auto')
                         }
                     >
-                        <table
-                            ref={listRef}
-                            className="w-full table-fixed text-start text-sm"
-                            aria-busy={loading || showLoading}
-                        >
-                            <thead className="sticky top-0 z-10 border-b border-border/75 bg-muted/75 text-xs font-medium text-muted-foreground backdrop-blur-xs">
-                                {table.getHeaderGroups().map((headerGroup) => (
-                                    <tr key={headerGroup.id}>
-                                        {headerGroup.headers.map((header) => (
-                                            <th key={header.id} scope="col" className={headerClass(header.column.id)}>
-                                                {header.isPlaceholder
-                                                    ? null
-                                                    : flexRender(header.column.columnDef.header, header.getContext())}
-                                            </th>
-                                        ))}
-                                    </tr>
-                                ))}
-                            </thead>
-                            <tbody
+                        {viewMode === 'grid' && entries.length > 0 && !showLoading ? (
+                            <div
                                 data-updating={loading && !showLoading}
-                                className="divide-y divide-border/60 transition-opacity duration-200 data-[updating=true]:opacity-60"
+                                className="grid grid-cols-2 gap-3 p-3.5 transition-opacity duration-200 data-[updating=true]:opacity-60 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5"
                             >
-                                {showLoading &&
-                                    Array.from({ length: 5 }, (_, index) => {
-                                        const nameWidths = ['w-3/5', 'w-1/2', 'w-2/3', 'w-2/5', 'w-3/4'];
-                                        const subWidths = ['w-1/4', 'w-1/3', 'w-1/5', 'w-2/5', 'w-1/4'];
-                                        const sizeWidths = ['w-10', 'w-12', 'w-14', 'w-9', 'w-12'];
-                                        const typeWidths = ['w-14', 'w-20', 'w-16', 'w-24', 'w-14'];
-                                        return (
-                                            <tr
-                                                key={'loading-' + index}
-                                                aria-hidden="true"
-                                                className="h-11 border-b border-border/60 last:border-b-0"
-                                            >
-                                                <td className="px-2.5 py-1.5">
-                                                    <Skeleton className="size-3.5" />
-                                                </td>
-                                                <td className="px-2.5 py-1.5">
-                                                    <div className="flex items-center gap-2.5">
-                                                        <Skeleton className="size-7 shrink-0 rounded-md" />
-                                                        <div className="w-full space-y-1.5">
-                                                            <Skeleton className={'h-3 ' + nameWidths[index]} />
-                                                            <Skeleton className={'h-2 xl:hidden ' + subWidths[index]} />
-                                                        </div>
-                                                    </div>
-                                                </td>
-                                                <td className="hidden px-2.5 py-1.5 xl:table-cell">
-                                                    <Skeleton className={'h-3 ' + sizeWidths[index]} />
-                                                </td>
-                                                <td className="hidden px-2.5 py-1.5 xl:table-cell">
-                                                    <Skeleton className={'h-3 ' + typeWidths[index]} />
-                                                </td>
-                                                <td className="px-2 py-1.5">
-                                                    <Skeleton className="ms-auto size-7 rounded-md" />
-                                                </td>
-                                            </tr>
-                                        );
-                                    })}
-                                {topSpacerPx > 0 && (
-                                    <tr aria-hidden="true">
-                                        <td colSpan={5} style={{ height: topSpacerPx, padding: 0 }} />
-                                    </tr>
-                                )}
-                                {!showLoading && visibleTableRows.map((row) => renderEntryRow(row))}
-                                {bottomSpacerPx > 0 && (
-                                    <tr aria-hidden="true">
-                                        <td colSpan={5} style={{ height: bottomSpacerPx, padding: 0 }} />
-                                    </tr>
-                                )}
-                                {!loading && !showLoading && !entries.length && (
-                                    <tr>
-                                        <td
-                                            colSpan={5}
-                                            className="content-arrive px-4 py-12 text-center text-muted-foreground"
+                                {entries.map((entry) => {
+                                    const key = itemKey(entry);
+                                    const checked = selected.has(key);
+                                    const isImage = entry.kind === 'file' && entry.mime_type.startsWith('image/');
+                                    return (
+                                        <div
+                                            key={key}
+                                            data-entry={key}
+                                            tabIndex={0}
+                                            onClick={(e) => {
+                                                if (!interactive(e.target)) {
+                                                    choose(entry, e.ctrlKey || e.metaKey, e.shiftKey);
+                                                }
+                                            }}
+                                            onDoubleClick={(e) => {
+                                                if (!interactive(e.target) && !trash) {
+                                                    if (entry.kind === 'directory') go(entry.id, false);
+                                                    else begin({ kind: 'preview', item: entry });
+                                                }
+                                            }}
+                                            onContextMenu={(e) => openMenu(e, entry)}
+                                            className={
+                                                'interactive-card group relative flex flex-col justify-between gap-2 rounded-xl border p-3 outline-none focus-visible:ring-2 focus-visible:ring-ring ' +
+                                                (checked
+                                                    ? 'border-primary bg-primary/[0.06] ring-2 ring-primary/25 dark:bg-primary/[0.12]'
+                                                    : 'border-border/75 bg-card/85 hover:border-primary/40')
+                                            }
                                         >
-                                            <div className="mx-auto flex max-w-sm flex-col items-center gap-3">
-                                                <IconBadge
-                                                    icon={trash ? Trash2 : FolderOpen}
-                                                    tone={trash ? 'rose' : 'amber'}
-                                                    size="lg"
+                                            <div className="flex items-center justify-between gap-1">
+                                                <Checkbox
+                                                    checked={checked}
+                                                    disabled={
+                                                        unavailable || (!checked && selection.length >= MAX_SELECTION)
+                                                    }
+                                                    aria-label={t('Select ', 'انتخاب ') + entry.name}
+                                                    onCheckedChange={() => choose(entry, true)}
                                                 />
-                                                <div className="space-y-1">
-                                                    <p className="text-sm font-medium text-foreground">
-                                                        {error
-                                                            ? t(
-                                                                  'Unable to load entries.',
-                                                                  'بارگذاری آیتم‌ها ناموفق بود.',
-                                                              )
-                                                            : trash
-                                                              ? t('Trash is empty.', 'سطل زباله خالی است.')
-                                                              : collection
-                                                                ? t('No matching entries', 'نتیجه‌ای یافت نشد')
-                                                                : t('This folder is empty.', 'این پوشه خالی است.')}
-                                                    </p>
-                                                    {!error && !trash && !collection && (
-                                                        <p className="text-xs text-muted-foreground">
-                                                            {t(
-                                                                'Drag files here to upload, or create a folder to organize your space.',
-                                                                'فایل‌ها را اینجا بکشید و رها کنید یا برای نظم‌دهی یک پوشه بسازید.',
-                                                            )}
-                                                        </p>
-                                                    )}
-                                                </div>
-                                                {!error && !trash && !collection && (
-                                                    <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-                                                        <Button
-                                                            type="button"
-                                                            size="sm"
-                                                            disabled={unavailable || !!action}
-                                                            onClick={() =>
-                                                                window.dispatchEvent(new Event('roxifile:open-upload'))
+                                                <div className="flex items-center gap-0.5">
+                                                    {!trash && entry.kind === 'file' && (
+                                                        <IconButton
+                                                            icon={Star}
+                                                            className={
+                                                                'size-7 ' +
+                                                                (entry.favorite
+                                                                    ? 'text-amber-500 [&_svg]:fill-current'
+                                                                    : 'text-muted-foreground opacity-70 group-hover:opacity-100')
                                                             }
-                                                        >
-                                                            <Upload className="size-3.5" aria-hidden="true" />
-                                                            {t('Upload files', 'بارگذاری فایل')}
-                                                        </Button>
-                                                        <Button
-                                                            type="button"
-                                                            size="sm"
-                                                            variant="outline"
-                                                            disabled={unavailable || !!action}
-                                                            onClick={() => begin({ kind: 'create' })}
-                                                        >
-                                                            <FolderPlus
-                                                                className="size-3.5 text-amber-600 dark:text-amber-300"
-                                                                aria-hidden="true"
-                                                            />
-                                                            {label('create')}
-                                                        </Button>
-                                                    </div>
+                                                            aria-pressed={!!entry.favorite}
+                                                            label={t('Toggle favorite', 'علاقه‌مندی')}
+                                                            onClick={() => void toggleFavorite(entry)}
+                                                        />
+                                                    )}
+                                                    <IconButton
+                                                        icon={Info}
+                                                        className="size-7 text-muted-foreground opacity-70 group-hover:opacity-100"
+                                                        label={t('Inspect', 'جزئیات')}
+                                                        onClick={() => setInspectorItem(entry)}
+                                                    />
+                                                </div>
+                                            </div>
+                                            <div className="flex h-20 items-center justify-center overflow-hidden rounded-lg bg-muted/45">
+                                                {isImage ? (
+                                                    <img
+                                                        src={`/files/${entry.id}/preview`}
+                                                        alt={entry.name}
+                                                        loading="lazy"
+                                                        className="h-full w-full object-cover"
+                                                    />
+                                                ) : (
+                                                    <CatalogIcon
+                                                        kind={entry.kind}
+                                                        mime={entry.kind === 'file' ? entry.mime_type : null}
+                                                    />
                                                 )}
                                             </div>
-                                        </td>
-                                    </tr>
-                                )}
-                            </tbody>
-                        </table>
+                                            <div className="min-w-0 space-y-0.5">
+                                                {entry.kind === 'directory' && !trash ? (
+                                                    <Link
+                                                        href={url('/files', entry.id)}
+                                                        className="block truncate text-xs font-medium hover:underline"
+                                                    >
+                                                        {entry.name}
+                                                    </Link>
+                                                ) : (
+                                                    <p className="truncate text-xs font-medium">{entry.name}</p>
+                                                )}
+                                                <p className="truncate text-[11px] text-muted-foreground" dir="ltr">
+                                                    {entry.kind === 'file'
+                                                        ? sizeLabel(entry.size_bytes)
+                                                        : t('Folder', 'پوشه')}
+                                                </p>
+                                            </div>
+                                        </div>
+                                    );
+                                })}
+                            </div>
+                        ) : (
+                            <table
+                                ref={listRef}
+                                className="w-full table-fixed text-start text-sm"
+                                aria-busy={loading || showLoading}
+                            >
+                                <thead className="sticky top-0 z-10 border-b border-border/75 bg-muted/75 text-xs font-medium text-muted-foreground backdrop-blur-xs">
+                                    {table.getHeaderGroups().map((headerGroup) => (
+                                        <tr key={headerGroup.id}>
+                                            {headerGroup.headers.map((header) => (
+                                                <th
+                                                    key={header.id}
+                                                    scope="col"
+                                                    className={headerClass(header.column.id)}
+                                                >
+                                                    {header.isPlaceholder
+                                                        ? null
+                                                        : flexRender(
+                                                              header.column.columnDef.header,
+                                                              header.getContext(),
+                                                          )}
+                                                </th>
+                                            ))}
+                                        </tr>
+                                    ))}
+                                </thead>
+                                <tbody
+                                    data-updating={loading && !showLoading}
+                                    className="divide-y divide-border/60 transition-opacity duration-200 data-[updating=true]:opacity-60"
+                                >
+                                    {showLoading &&
+                                        Array.from({ length: 5 }, (_, index) => {
+                                            const nameWidths = ['w-3/5', 'w-1/2', 'w-2/3', 'w-2/5', 'w-3/4'];
+                                            const subWidths = ['w-1/4', 'w-1/3', 'w-1/5', 'w-2/5', 'w-1/4'];
+                                            const sizeWidths = ['w-10', 'w-12', 'w-14', 'w-9', 'w-12'];
+                                            const typeWidths = ['w-14', 'w-20', 'w-16', 'w-24', 'w-14'];
+                                            return (
+                                                <tr
+                                                    key={'loading-' + index}
+                                                    aria-hidden="true"
+                                                    className="h-11 border-b border-border/60 last:border-b-0"
+                                                >
+                                                    <td className="px-2.5 py-1.5">
+                                                        <Skeleton className="size-3.5" />
+                                                    </td>
+                                                    <td className="px-2.5 py-1.5">
+                                                        <div className="flex items-center gap-2.5">
+                                                            <Skeleton className="size-7 shrink-0 rounded-md" />
+                                                            <div className="w-full space-y-1.5">
+                                                                <Skeleton className={'h-3 ' + nameWidths[index]} />
+                                                                <Skeleton
+                                                                    className={'h-2 xl:hidden ' + subWidths[index]}
+                                                                />
+                                                            </div>
+                                                        </div>
+                                                    </td>
+                                                    <td className="hidden px-2.5 py-1.5 xl:table-cell">
+                                                        <Skeleton className={'h-3 ' + sizeWidths[index]} />
+                                                    </td>
+                                                    <td className="hidden px-2.5 py-1.5 xl:table-cell">
+                                                        <Skeleton className={'h-3 ' + typeWidths[index]} />
+                                                    </td>
+                                                    <td className="px-2 py-1.5">
+                                                        <Skeleton className="ms-auto size-7 rounded-md" />
+                                                    </td>
+                                                </tr>
+                                            );
+                                        })}
+                                    {topSpacerPx > 0 && (
+                                        <tr aria-hidden="true">
+                                            <td colSpan={5} style={{ height: topSpacerPx, padding: 0 }} />
+                                        </tr>
+                                    )}
+                                    {!showLoading && visibleTableRows.map((row) => renderEntryRow(row))}
+                                    {bottomSpacerPx > 0 && (
+                                        <tr aria-hidden="true">
+                                            <td colSpan={5} style={{ height: bottomSpacerPx, padding: 0 }} />
+                                        </tr>
+                                    )}
+                                    {!loading && !showLoading && !entries.length && (
+                                        <tr>
+                                            <td
+                                                colSpan={5}
+                                                className="content-arrive px-4 py-10 text-center text-muted-foreground"
+                                            >
+                                                <div className="mx-auto flex max-w-md flex-col items-center gap-3">
+                                                    <IconBadge
+                                                        icon={trash ? Trash2 : FolderOpen}
+                                                        tone={trash ? 'rose' : 'amber'}
+                                                        size="lg"
+                                                    />
+                                                    <div className="space-y-1">
+                                                        <p className="text-sm font-medium text-foreground">
+                                                            {error
+                                                                ? t(
+                                                                      'Unable to load entries.',
+                                                                      'بارگذاری آیتم‌ها ناموفق بود.',
+                                                                  )
+                                                                : trash
+                                                                  ? t('Trash is empty.', 'سطل زباله خالی است.')
+                                                                  : collection
+                                                                    ? t('No matching entries', 'نتیجه‌ای یافت نشد')
+                                                                    : t('This folder is empty.', 'این پوشه خالی است.')}
+                                                        </p>
+                                                        {!error && !trash && !collection && (
+                                                            <p className="text-xs text-muted-foreground">
+                                                                {t(
+                                                                    'Drag files here to upload, or create a folder to organize your space.',
+                                                                    'فایل‌ها را اینجا بکشید و رها کنید یا برای نظم‌دهی یک پوشه بسازید.',
+                                                                )}
+                                                            </p>
+                                                        )}
+                                                    </div>
+                                                    {!error && !trash && !collection && (
+                                                        <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                                                            <Button
+                                                                type="button"
+                                                                size="sm"
+                                                                disabled={unavailable || !!action}
+                                                                onClick={() =>
+                                                                    window.dispatchEvent(
+                                                                        new Event('roxifile:open-upload'),
+                                                                    )
+                                                                }
+                                                            >
+                                                                <Upload className="size-3.5" aria-hidden="true" />
+                                                                {t('Upload files', 'بارگذاری فایل')}
+                                                            </Button>
+                                                            <Button
+                                                                type="button"
+                                                                size="sm"
+                                                                variant="outline"
+                                                                disabled={unavailable || !!action}
+                                                                onClick={() => begin({ kind: 'create' })}
+                                                            >
+                                                                <FolderPlus
+                                                                    className="size-3.5 text-amber-600 dark:text-amber-300"
+                                                                    aria-hidden="true"
+                                                                />
+                                                                {label('create')}
+                                                            </Button>
+                                                        </div>
+                                                    )}
+                                                    {!error && !trash && !collection && !directory && (
+                                                        <div className="mt-2 grid w-full gap-2 rounded-xl border border-border/70 bg-muted/25 p-3 text-start text-xs sm:grid-cols-2">
+                                                            <Link
+                                                                href="/account?section=connections"
+                                                                className="interactive-card flex items-start gap-2 rounded-lg border border-border/60 bg-card/85 p-2.5 hover:border-primary/40"
+                                                            >
+                                                                <IconBadge icon={Cloud} tone="sky" size="xs" />
+                                                                <div className="min-w-0">
+                                                                    <p className="font-medium text-foreground">
+                                                                        {t(
+                                                                            '1. Connect cloud storage',
+                                                                            '۱. اتصال فضای ذخیره',
+                                                                        )}
+                                                                    </p>
+                                                                    <p className="text-[11px] text-muted-foreground">
+                                                                        {t(
+                                                                            'Link Telegram or S3 in settings',
+                                                                            'تلگرام یا S3 را در تنظیمات متصل کنید',
+                                                                        )}
+                                                                    </p>
+                                                                </div>
+                                                            </Link>
+                                                            <Link
+                                                                href="/storage-network"
+                                                                className="interactive-card flex items-start gap-2 rounded-lg border border-border/60 bg-card/85 p-2.5 hover:border-primary/40"
+                                                            >
+                                                                <IconBadge
+                                                                    icon={HardDriveDownload}
+                                                                    tone="emerald"
+                                                                    size="xs"
+                                                                />
+                                                                <div className="min-w-0">
+                                                                    <p className="font-medium text-foreground">
+                                                                        {t(
+                                                                            '2. Pair your devices',
+                                                                            '۲. جفت‌سازی دستگاه‌ها',
+                                                                        )}
+                                                                    </p>
+                                                                    <p className="text-[11px] text-muted-foreground">
+                                                                        {t(
+                                                                            'Scan QR to sync phone & desktop',
+                                                                            'با اسکن QR گوشی و دسکتاپ را متصل کنید',
+                                                                        )}
+                                                                    </p>
+                                                                </div>
+                                                            </Link>
+                                                        </div>
+                                                    )}
+                                                </div>
+                                            </td>
+                                        </tr>
+                                    )}
+                                </tbody>
+                            </table>
+                        )}
                         {(folders.next_cursor || files.next_cursor) && (
                             <div className="flex gap-2 p-3">
                                 {folders.next_cursor && (
@@ -1895,6 +2189,149 @@ function FileManager({
                     </div>
                 }
                 {trash && <DeletionRequests locale={locale} revision={revision} />}
+                <Sheet
+                    side={locale === 'fa' ? 'left' : 'right'}
+                    open={!!inspectorItem}
+                    onOpenChange={(next) => {
+                        if (!next) setInspectorItem(null);
+                    }}
+                >
+                    <SheetContent className="p-0">
+                        {inspectorItem && (
+                            <div className="flex h-full flex-col overflow-auto p-4">
+                                <SheetHeader className="border-b border-border/60 p-0 pb-3 pe-8">
+                                    <SheetTitle className="flex items-center gap-2 text-sm">
+                                        <CatalogIcon
+                                            kind={inspectorItem.kind}
+                                            mime={inspectorItem.kind === 'file' ? inspectorItem.mime_type : null}
+                                        />
+                                        <span className="truncate" dir="auto">
+                                            {inspectorItem.name}
+                                        </span>
+                                    </SheetTitle>
+                                    <SheetDescription className="text-xs">
+                                        {inspectorItem.kind === 'file'
+                                            ? `${inspectorItem.mime_type} · ${sizeLabel(inspectorItem.size_bytes)}`
+                                            : t('Directory', 'پوشه')}
+                                    </SheetDescription>
+                                </SheetHeader>
+                                <div className="mt-4 space-y-4">
+                                    <div className="flex min-h-36 items-center justify-center overflow-hidden rounded-xl border border-border/75 bg-muted/35 p-2">
+                                        {inspectorItem.kind === 'file' &&
+                                        inspectorItem.mime_type.startsWith('image/') ? (
+                                            <img
+                                                src={`/files/${inspectorItem.id}/preview`}
+                                                alt={inspectorItem.name}
+                                                className="max-h-56 w-full rounded-lg object-contain"
+                                            />
+                                        ) : inspectorItem.kind === 'file' &&
+                                          inspectorItem.mime_type.startsWith('audio/') ? (
+                                            <audio
+                                                controls
+                                                src={`/files/${inspectorItem.id}/preview`}
+                                                className="w-full"
+                                            />
+                                        ) : inspectorItem.kind === 'file' &&
+                                          inspectorItem.mime_type.startsWith('video/') ? (
+                                            <video
+                                                controls
+                                                src={`/files/${inspectorItem.id}/preview`}
+                                                className="max-h-56 w-full rounded-lg"
+                                            />
+                                        ) : (
+                                            <CatalogIcon
+                                                kind={inspectorItem.kind}
+                                                mime={inspectorItem.kind === 'file' ? inspectorItem.mime_type : null}
+                                            />
+                                        )}
+                                    </div>
+                                    <dl className="space-y-2 rounded-xl border border-border/75 bg-muted/20 p-3 text-xs">
+                                        <div className="flex justify-between gap-2">
+                                            <dt className="text-muted-foreground">{t('Kind', 'نوع')}</dt>
+                                            <dd className="font-medium">
+                                                {inspectorItem.kind === 'file'
+                                                    ? inspectorItem.mime_type
+                                                    : t('Folder', 'پوشه')}
+                                            </dd>
+                                        </div>
+                                        {inspectorItem.kind === 'file' && (
+                                            <div className="flex justify-between gap-2">
+                                                <dt className="text-muted-foreground">{t('Size', 'حجم')}</dt>
+                                                <dd dir="ltr" className="font-mono font-medium">
+                                                    {sizeLabel(inspectorItem.size_bytes)}
+                                                </dd>
+                                            </div>
+                                        )}
+                                    </dl>
+                                    <div className="grid grid-cols-2 gap-2">
+                                        {inspectorItem.kind === 'file' && !trash && (
+                                            <Button
+                                                type="button"
+                                                size="sm"
+                                                variant="outline"
+                                                onClick={() => {
+                                                    const current = inspectorItem;
+                                                    setInspectorItem(null);
+                                                    begin({ kind: 'preview', item: current });
+                                                }}
+                                            >
+                                                <Eye className="size-3.5" aria-hidden="true" />
+                                                {t('Full preview', 'پیش‌نمایش کامل')}
+                                            </Button>
+                                        )}
+                                        {inspectorItem.kind === 'file' && !trash && (
+                                            <Button
+                                                type="button"
+                                                size="sm"
+                                                variant="outline"
+                                                onClick={() => {
+                                                    const current = inspectorItem;
+                                                    setInspectorItem(null);
+                                                    begin({ kind: 'properties', item: current });
+                                                }}
+                                            >
+                                                <Info className="size-3.5" aria-hidden="true" />
+                                                {t('Properties', 'مشخصات')}
+                                            </Button>
+                                        )}
+                                        {!trash && (
+                                            <Button
+                                                type="button"
+                                                size="sm"
+                                                variant="outline"
+                                                onClick={() => {
+                                                    const current = inspectorItem;
+                                                    setInspectorItem(null);
+                                                    begin({ kind: 'rename', item: current });
+                                                }}
+                                            >
+                                                <Pencil className="size-3.5" aria-hidden="true" />
+                                                {t('Rename', 'تغییر نام')}
+                                            </Button>
+                                        )}
+                                        <Button
+                                            type="button"
+                                            size="sm"
+                                            variant={trash ? 'outline' : 'destructive'}
+                                            onClick={() => {
+                                                const current = inspectorItem;
+                                                setInspectorItem(null);
+                                                bulk(trash ? 'restore' : 'trash', [current]);
+                                            }}
+                                        >
+                                            {trash ? (
+                                                <RotateCcw className="size-3.5" aria-hidden="true" />
+                                            ) : (
+                                                <Trash2 className="size-3.5" aria-hidden="true" />
+                                            )}
+                                            {label(trash ? 'restore' : 'trash')}
+                                        </Button>
+                                    </div>
+                                </div>
+                            </div>
+                        )}
+                    </SheetContent>
+                </Sheet>
                 <details className="text-xs text-muted-foreground">
                     <summary className="cursor-pointer py-2">
                         {t('Keyboard shortcuts & download help', 'میان‌برها و راهنمای دانلود')}

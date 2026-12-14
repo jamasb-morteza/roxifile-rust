@@ -58,7 +58,7 @@ export function ChoiceCard({
             data-selected={selected ? 'true' : undefined}
             onClick={onSelect}
             className={cn(
-                'group relative flex min-w-0 items-start gap-3 rounded-xl border p-3.5 text-start transition-all outline-none',
+                'interactive-card group relative flex min-w-0 items-start gap-3 rounded-xl border p-3.5 text-start transition-all outline-none',
                 'focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50',
                 'disabled:pointer-events-none disabled:opacity-50',
                 selected

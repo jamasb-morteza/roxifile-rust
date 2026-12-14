@@ -7,9 +7,11 @@ import { StorageUsage, AdvancedSettings } from '@/components/account/StorageSett
 import { TelegramConnectionsSection } from '@/components/account/TelegramConnectionsSection';
 import { TwoFactorSection } from '@/components/account/TwoFactorSection';
 import { SlidersHorizontal, Database, Fingerprint } from 'lucide-react';
+import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { IconBadge, type IconTone } from '@/components/ui/icon-badge';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { AccountField, AccountStatus, useAccountText } from '@/components/account/AccountFields';
 import { Head, Form, Link, usePage } from '@inertiajs/react';
 import { KeyRound, Laptop, LockKeyhole, ShieldCheck, UserRound, HardDrive } from 'lucide-react';
@@ -54,17 +56,69 @@ interface Props {
     telegram_code_enabled?: boolean;
     owner_id?: string;
 }
-type Section =
-    | 'profile'
-    | 'password'
-    | 'two_factor'
-    | 'confirmation'
-    | 'sessions'
-    | 'device_keys'
-    | 'vault'
-    | 'connections'
-    | 'storage'
-    | 'advanced';
+type Section = 'profile' | 'security' | 'connections' | 'encryption' | 'storage';
+type SecurityTab = 'password' | 'two_factor' | 'confirmation' | 'sessions';
+type EncryptionTab = 'device_keys' | 'vault';
+type StorageTab = 'usage' | 'advanced';
+
+function resolveInitialNavigation(url: string): {
+    section: Section;
+    securityTab: SecurityTab;
+    encryptionTab: EncryptionTab;
+    storageTab: StorageTab;
+} {
+    const raw = new URLSearchParams(url.split('?')[1]).get('section') ?? 'profile';
+    switch (raw) {
+        case 'password':
+            return { section: 'security', securityTab: 'password', encryptionTab: 'device_keys', storageTab: 'usage' };
+        case 'two_factor':
+            return {
+                section: 'security',
+                securityTab: 'two_factor',
+                encryptionTab: 'device_keys',
+                storageTab: 'usage',
+            };
+        case 'confirmation':
+            return {
+                section: 'security',
+                securityTab: 'confirmation',
+                encryptionTab: 'device_keys',
+                storageTab: 'usage',
+            };
+        case 'sessions':
+            return { section: 'security', securityTab: 'sessions', encryptionTab: 'device_keys', storageTab: 'usage' };
+        case 'security':
+            return { section: 'security', securityTab: 'password', encryptionTab: 'device_keys', storageTab: 'usage' };
+        case 'device_keys':
+        case 'encryption':
+            return {
+                section: 'encryption',
+                securityTab: 'password',
+                encryptionTab: 'device_keys',
+                storageTab: 'usage',
+            };
+        case 'vault':
+            return { section: 'encryption', securityTab: 'password', encryptionTab: 'vault', storageTab: 'usage' };
+        case 'storage':
+            return { section: 'storage', securityTab: 'password', encryptionTab: 'device_keys', storageTab: 'usage' };
+        case 'advanced':
+            return {
+                section: 'storage',
+                securityTab: 'password',
+                encryptionTab: 'device_keys',
+                storageTab: 'advanced',
+            };
+        case 'connections':
+            return {
+                section: 'connections',
+                securityTab: 'password',
+                encryptionTab: 'device_keys',
+                storageTab: 'usage',
+            };
+        default:
+            return { section: 'profile', securityTab: 'password', encryptionTab: 'device_keys', storageTab: 'usage' };
+    }
+}
 
 export default function AccountSettings({
     name,
@@ -84,9 +138,11 @@ export default function AccountSettings({
     } = usePage();
     const t = useAccountText();
     const locale = useLocale();
-    const [section, setSection] = useState<Section>(() =>
-        new URLSearchParams(url.split('?')[1]).get('section') === 'connections' ? 'connections' : 'profile',
-    );
+    const [initialNav] = useState(() => resolveInitialNavigation(url));
+    const [section, setSection] = useState<Section>(initialNav.section);
+    const [securityTab, setSecurityTab] = useState<SecurityTab>(initialNav.securityTab);
+    const [encryptionTab, setEncryptionTab] = useState<EncryptionTab>(initialNav.encryptionTab);
+    const [storageTab, setStorageTab] = useState<StorageTab>(initialNav.storageTab);
     const [pending, setPending] = useState(false);
     useNavigationGuard(pending);
     const lifecycle = { onStart: () => setPending(true), onFinish: () => setPending(false) };
@@ -96,90 +152,49 @@ export default function AccountSettings({
             title: t('Profile', 'پروفایل'),
             icon: UserRound,
             tone: 'sky' as IconTone,
-            description: t('Manage your name and email verification.', 'نام و تأیید ایمیل حساب خود را مدیریت کنید.'),
+            description: t(
+                'Manage your name, email verification and Telegram identity.',
+                'مدیریت نام، تأیید ایمیل و هویت تلگرام.',
+            ),
         },
         {
-            id: 'password',
-            title: t('Password', 'رمز عبور'),
+            id: 'security',
+            title: t('Security & sessions', 'امنیت و نشست‌ها'),
             icon: KeyRound,
             tone: 'indigo' as IconTone,
             description: t(
-                'Change your password and protect your account.',
-                'رمز عبور را تغییر دهید و از حساب خود محافظت کنید.',
+                'Password, two-factor authenticator, passkeys and active devices.',
+                'رمز عبور، تایید دومرحله‌ای، Passkey و نشست‌های فعال.',
             ),
         },
         {
-            id: 'two_factor',
-            title: t('Two-factor auth', 'تایید دومرحله‌ای'),
-            icon: ShieldCheck,
+            id: 'connections',
+            title: t('Telegram & proxies', 'تلگرام و پروکسی'),
+            icon: HardDrive,
             tone: 'emerald' as IconTone,
             description: t(
-                'Authenticator app (TOTP) and single-use recovery codes.',
-                'برنامه Authenticator و کدهای بازیابی یک‌بارمصرف.',
+                'Connect Telegram accounts, manage storage channels and network proxies.',
+                'اتصال حساب‌های تلگرام، کانال‌های ذخیره و مدیریت پروکسی‌ها.',
             ),
         },
         {
-            id: 'confirmation',
-            title: t('Sensitive operations', 'عملیات حساس'),
-            icon: ShieldCheck,
-            tone: 'amber' as IconTone,
-            description: t('Confirm your password for five minutes.', 'رمز عبور را برای پنج دقیقه تأیید کنید.'),
-        },
-        {
-            id: 'sessions',
-            title: t('Devices & sessions', 'دستگاه‌ها و نشست‌ها'),
-            icon: Laptop,
-            tone: 'teal' as IconTone,
-            description: t(
-                'Review recent sessions and sign out other devices.',
-                'نشست‌های اخیر را بررسی و دستگاه‌های دیگر را خارج کنید.',
-            ),
-        },
-        {
-            id: 'device_keys',
-            title: t('Device keys', 'کلیدهای دستگاه'),
+            id: 'encryption',
+            title: t('Encryption & vault', 'رمزنگاری و گاوصندوق'),
             icon: Fingerprint,
             tone: 'violet' as IconTone,
             description: t(
-                'Manage encryption device keys and trusted recipients.',
-                'مدیریت کلیدهای رمزنگاری دستگاه و گیرندگان مورد اعتماد.',
-            ),
-        },
-        {
-            id: 'vault',
-            title: t('Encrypted vault', 'Vault رمزنگاری‌شده'),
-            icon: LockKeyhole,
-            tone: 'orange' as IconTone,
-            description: t(
-                'Create, unlock and recover your client-side encryption vault.',
-                'ساخت، باز کردن و بازیابی Vault رمزنگاری سمت کاربر.',
+                'Manage E2EE device keys, trusted recipients and your encrypted vault.',
+                'کلیدهای رمزنگاری دستگاه‌ها، گیرندگان مورد اعتماد و گاوصندوق رمزنگاری‌شده.',
             ),
         },
         {
             id: 'storage',
-            title: t('Storage usage', 'مصرف فضای ذخیره‌سازی'),
-            icon: Database,
-            tone: 'sky' as IconTone,
-            description: t('Review your quota and reserved storage.', 'سهمیه و فضای رزروشده را بررسی کنید.'),
-        },
-        {
-            id: 'connections',
-            title: t('Telegram connections', 'اتصال‌های تلگرام'),
-            icon: HardDrive,
-            tone: 'indigo' as IconTone,
-            description: t(
-                'Connect Telegram accounts, pick or auto-create channels and groups, and manage routes.',
-                'اتصال حساب‌های تلگرام، ساخت خودکار کانال یا گروه و مدیریت مسیر ذخیره‌سازی.',
-            ),
-        },
-        {
-            id: 'advanced',
-            title: t('Advanced settings', 'تنظیمات پیشرفته'),
+            title: t('Storage & appearance', 'فضا و ظاهر'),
             icon: SlidersHorizontal,
-            tone: 'violet' as IconTone,
+            tone: 'amber' as IconTone,
             description: t(
-                'Color themes, display mode, language and offline storage preferences.',
-                'انتخاب تم رنگی، حالت نمایش، زبان و تنظیمات فضای آفلاین.',
+                'Storage quota, color palette, display mode, language and offline cache.',
+                'سهمیه فضا، پالت رنگی، حالت نمایش، زبان و تنظیمات آفلاین.',
             ),
         },
     ] as const;
@@ -242,12 +257,11 @@ export default function AccountSettings({
                                 <>
                                     <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/75 bg-muted/25 p-3.5">
                                         <div className="flex min-w-0 items-center gap-3">
-                                            <span
-                                                aria-hidden="true"
-                                                className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-primary/15 text-sm font-semibold text-primary ring-1 ring-primary/25"
-                                            >
-                                                {profileInitial || <UserRound className="size-4" />}
-                                            </span>
+                                            <Avatar className="size-10 rounded-xl ring-1 ring-primary/25">
+                                                <AvatarFallback className="rounded-xl bg-primary/15 text-sm font-semibold text-primary">
+                                                    {profileInitial || <UserRound className="size-4" />}
+                                                </AvatarFallback>
+                                            </Avatar>
                                             <div className="min-w-0 space-y-0.5">
                                                 <p className="truncate text-sm font-semibold">{name}</p>
                                                 <p
@@ -342,160 +356,83 @@ export default function AccountSettings({
                                     </Form>
                                 </>
                             )}
-                            {section === 'password' && (
-                                <Form action="/account/password" method="put" resetOnSuccess {...lifecycle}>
-                                    {({ errors, processing }) => (
-                                        <div className="max-w-sm space-y-4">
-                                            <AccountField
-                                                id="change-current"
-                                                label={passwordLabel}
-                                                name="current_password"
-                                                type="password"
-                                                autoComplete="current-password"
-                                                required
-                                                error={errors.current_password}
-                                            />
-                                            <AccountField
-                                                id="change-new"
-                                                label={t('New password', 'رمز عبور جدید')}
-                                                name="password"
-                                                type="password"
-                                                autoComplete="new-password"
-                                                required
-                                                error={errors.password}
-                                            />
-                                            <AccountField
-                                                id="change-confirm"
-                                                label={t('Confirm new password', 'تکرار رمز عبور جدید')}
-                                                name="password_confirmation"
-                                                type="password"
-                                                autoComplete="new-password"
-                                                required
-                                                error={errors.password_confirmation}
-                                            />
-                                            <p className="text-sm text-muted-foreground">
-                                                {t(
-                                                    'Changing your password signs out other devices.',
-                                                    'تغییر رمز عبور باعث خروج دستگاه‌های دیگر می‌شود.',
-                                                )}
-                                            </p>
-                                            <Button type="submit" disabled={processing}>
-                                                {t('Change password', 'تغییر رمز عبور')}
-                                            </Button>
-                                        </div>
-                                    )}
-                                </Form>
-                            )}
-                            {section === 'two_factor' && (
-                                <div className="space-y-6">
-                                    <TwoFactorSection onPendingChange={setPending} />
-                                    <PasskeysSection onPendingChange={setPending} />
-                                </div>
-                            )}
-                            {section === 'confirmation' && (
-                                <Form action="/account/confirm-password" method="post" resetOnSuccess {...lifecycle}>
-                                    {({ errors, processing }) => (
-                                        <div className="max-w-sm space-y-4">
-                                            <AccountField
-                                                id="step-up-password"
-                                                label={passwordLabel}
-                                                name="password"
-                                                type="password"
-                                                autoComplete="current-password"
-                                                required
-                                                error={errors.password}
-                                            />
-                                            <Button type="submit" disabled={processing}>
-                                                <LockKeyhole aria-hidden="true" />
-                                                {t('Confirm for five minutes', 'تأیید برای پنج دقیقه')}
-                                            </Button>
-                                        </div>
-                                    )}
-                                </Form>
-                            )}
-                            {section === 'sessions' && (
-                                <>
-                                    <div className="space-y-3">
-                                        {session_inventory_supported ? (
-                                            <p className="text-sm text-muted-foreground">
-                                                {t(
-                                                    'Showing up to 25 recent sessions.',
-                                                    'حداکثر ۲۵ نشست اخیر نمایش داده می‌شود.',
-                                                )}
-                                            </p>
-                                        ) : (
-                                            <p className="text-sm text-muted-foreground">
-                                                {t(
-                                                    'Session details are available with the default database session table.',
-                                                    'جزئیات نشست‌ها با جدول پیش‌فرض نشست دیتابیس در دسترس است.',
-                                                )}
-                                            </p>
-                                        )}
-                                        {session_inventory_supported &&
-                                            (sessions.length === 0 ? (
-                                                <p className="text-sm text-muted-foreground">
-                                                    {t('No active sessions found.', 'نشست فعالی یافت نشد.')}
-                                                </p>
-                                            ) : (
-                                                <ul className="space-y-2">
-                                                    {sessions.map((session, index) => (
-                                                        <li
-                                                            key={session.last_activity_unix + '-' + index}
-                                                            className="flex min-w-0 items-start gap-3 rounded-xl border border-border/75 bg-muted/20 p-3.5"
-                                                        >
-                                                            <IconBadge
-                                                                icon={Laptop}
-                                                                tone={session.current ? 'emerald' : 'slate'}
-                                                                size="sm"
-                                                                className="mt-0.5"
-                                                            />
-                                                            <div className="min-w-0 flex-1 space-y-1 text-sm">
-                                                                <div className="flex flex-wrap items-center gap-2">
-                                                                    <p className="font-medium">
-                                                                        {session.current
-                                                                            ? t('Current device', 'دستگاه فعلی')
-                                                                            : t('Other device', 'دستگاه دیگر')}
-                                                                    </p>
-                                                                    {session.current && (
-                                                                        <Badge className="border-emerald-500/25 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300">
-                                                                            {t('Active now', 'فعال')}
-                                                                        </Badge>
-                                                                    )}
-                                                                </div>
-                                                                <p
-                                                                    className="break-all text-xs text-muted-foreground"
-                                                                    dir="auto"
-                                                                >
-                                                                    {session.user_agent ||
-                                                                        t('Unknown browser', 'مرورگر نامشخص')}{' '}
-                                                                    ·{' '}
-                                                                    {session.ip_address ||
-                                                                        t('Unknown address', 'آدرس نامشخص')}
-                                                                </p>
-                                                                <p className="text-xs text-muted-foreground">
-                                                                    {t('Last active', 'آخرین فعالیت')}{' '}
-                                                                    {new Date(
-                                                                        Number(session.last_activity_unix) * 1000,
-                                                                    ).toLocaleString(locale === 'fa' ? 'fa-IR' : 'en')}
-                                                                </p>
-                                                            </div>
-                                                        </li>
-                                                    ))}
-                                                </ul>
-                                            ))}
-                                    </div>
-                                    <div className="space-y-4 border-t pt-4">
-                                        <h3 className="font-medium">
-                                            {t('Sign out other devices', 'خروج از دستگاه‌های دیگر')}
-                                        </h3>
-                                        <p className="text-sm text-muted-foreground">
-                                            {t(
-                                                'This invalidates other sessions and remembered logins. Your current session stays active.',
-                                                'نشست‌ها و ورودهای ذخیره‌شده دیگر باطل می‌شوند. نشست فعلی فعال می‌ماند.',
+                            {section === 'security' && (
+                                <Tabs
+                                    value={securityTab}
+                                    onValueChange={(v) => v && setSecurityTab(v as SecurityTab)}
+                                    className="space-y-4"
+                                >
+                                    <TabsList aria-label={t('Security sections', 'زیربخش‌های امنیت')}>
+                                        <TabsTrigger value="password">
+                                            <KeyRound className="size-3.5" aria-hidden="true" />
+                                            {t('Password', 'رمز عبور')}
+                                        </TabsTrigger>
+                                        <TabsTrigger value="two_factor">
+                                            <ShieldCheck className="size-3.5" aria-hidden="true" />
+                                            {t('Two-factor & Passkeys', 'دومرحله‌ای و Passkey')}
+                                        </TabsTrigger>
+                                        <TabsTrigger value="confirmation">
+                                            <LockKeyhole className="size-3.5" aria-hidden="true" />
+                                            {t('Sensitive operations', 'عملیات حساس')}
+                                        </TabsTrigger>
+                                        <TabsTrigger value="sessions">
+                                            <Laptop className="size-3.5" aria-hidden="true" />
+                                            {t('Devices & sessions', 'دستگاه‌ها و نشست‌ها')}
+                                        </TabsTrigger>
+                                    </TabsList>
+                                    <TabsContent value="password">
+                                        <Form action="/account/password" method="put" resetOnSuccess {...lifecycle}>
+                                            {({ errors, processing }) => (
+                                                <div className="max-w-sm space-y-4">
+                                                    <AccountField
+                                                        id="change-current"
+                                                        label={passwordLabel}
+                                                        name="current_password"
+                                                        type="password"
+                                                        autoComplete="current-password"
+                                                        required
+                                                        error={errors.current_password}
+                                                    />
+                                                    <AccountField
+                                                        id="change-new"
+                                                        label={t('New password', 'رمز عبور جدید')}
+                                                        name="password"
+                                                        type="password"
+                                                        autoComplete="new-password"
+                                                        required
+                                                        error={errors.password}
+                                                    />
+                                                    <AccountField
+                                                        id="change-confirm"
+                                                        label={t('Confirm new password', 'تکرار رمز عبور جدید')}
+                                                        name="password_confirmation"
+                                                        type="password"
+                                                        autoComplete="new-password"
+                                                        required
+                                                        error={errors.password_confirmation}
+                                                    />
+                                                    <p className="text-sm text-muted-foreground">
+                                                        {t(
+                                                            'Changing your password signs out other devices.',
+                                                            'تغییر رمز عبور باعث خروج دستگاه‌های دیگر می‌شود.',
+                                                        )}
+                                                    </p>
+                                                    <Button type="submit" disabled={processing}>
+                                                        {t('Change password', 'تغییر رمز عبور')}
+                                                    </Button>
+                                                </div>
                                             )}
-                                        </p>
+                                        </Form>
+                                    </TabsContent>
+                                    <TabsContent value="two_factor">
+                                        <div className="space-y-6">
+                                            <TwoFactorSection onPendingChange={setPending} />
+                                            <PasskeysSection onPendingChange={setPending} />
+                                        </div>
+                                    </TabsContent>
+                                    <TabsContent value="confirmation">
                                         <Form
-                                            action="/account/revoke-other-sessions"
+                                            action="/account/confirm-password"
                                             method="post"
                                             resetOnSuccess
                                             {...lifecycle}
@@ -503,7 +440,7 @@ export default function AccountSettings({
                                             {({ errors, processing }) => (
                                                 <div className="max-w-sm space-y-4">
                                                     <AccountField
-                                                        id="revoke-password"
+                                                        id="step-up-password"
                                                         label={passwordLabel}
                                                         name="password"
                                                         type="password"
@@ -511,19 +448,175 @@ export default function AccountSettings({
                                                         required
                                                         error={errors.password}
                                                     />
-                                                    <Button type="submit" variant="destructive" disabled={processing}>
-                                                        {t('Sign out other devices', 'خروج از دستگاه‌های دیگر')}
+                                                    <Button type="submit" disabled={processing}>
+                                                        <LockKeyhole aria-hidden="true" />
+                                                        {t('Confirm for five minutes', 'تأیید برای پنج دقیقه')}
                                                     </Button>
                                                 </div>
                                             )}
                                         </Form>
-                                    </div>
-                                </>
+                                    </TabsContent>
+                                    <TabsContent value="sessions" className="space-y-4">
+                                        <div className="space-y-3">
+                                            {session_inventory_supported ? (
+                                                <p className="text-sm text-muted-foreground">
+                                                    {t(
+                                                        'Showing up to 25 recent sessions.',
+                                                        'حداکثر ۲۵ نشست اخیر نمایش داده می‌شود.',
+                                                    )}
+                                                </p>
+                                            ) : (
+                                                <p className="text-sm text-muted-foreground">
+                                                    {t(
+                                                        'Session details are available with the default database session table.',
+                                                        'جزئیات نشست‌ها با جدول پیش‌فرض نشست دیتابیس در دسترس است.',
+                                                    )}
+                                                </p>
+                                            )}
+                                            {session_inventory_supported &&
+                                                (sessions.length === 0 ? (
+                                                    <p className="text-sm text-muted-foreground">
+                                                        {t('No active sessions found.', 'نشست فعالی یافت نشد.')}
+                                                    </p>
+                                                ) : (
+                                                    <ul className="space-y-2">
+                                                        {sessions.map((session, index) => (
+                                                            <li
+                                                                key={session.last_activity_unix + '-' + index}
+                                                                className="flex min-w-0 items-start gap-3 rounded-xl border border-border/75 bg-muted/20 p-3.5"
+                                                            >
+                                                                <IconBadge
+                                                                    icon={Laptop}
+                                                                    tone={session.current ? 'emerald' : 'slate'}
+                                                                    size="sm"
+                                                                    className="mt-0.5"
+                                                                />
+                                                                <div className="min-w-0 flex-1 space-y-1 text-sm">
+                                                                    <div className="flex flex-wrap items-center gap-2">
+                                                                        <p className="font-medium">
+                                                                            {session.current
+                                                                                ? t('Current device', 'دستگاه فعلی')
+                                                                                : t('Other device', 'دستگاه دیگر')}
+                                                                        </p>
+                                                                        {session.current && (
+                                                                            <Badge className="border-emerald-500/25 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300">
+                                                                                {t('Active now', 'فعال')}
+                                                                            </Badge>
+                                                                        )}
+                                                                    </div>
+                                                                    <p
+                                                                        className="break-all text-xs text-muted-foreground"
+                                                                        dir="auto"
+                                                                    >
+                                                                        {session.user_agent ||
+                                                                            t('Unknown browser', 'مرورگر نامشخص')}{' '}
+                                                                        ·{' '}
+                                                                        {session.ip_address ||
+                                                                            t('Unknown address', 'آدرس نامشخص')}
+                                                                    </p>
+                                                                    <p className="text-xs text-muted-foreground">
+                                                                        {t('Last active', 'آخرین فعالیت')}{' '}
+                                                                        {new Date(
+                                                                            Number(session.last_activity_unix) * 1000,
+                                                                        ).toLocaleString(
+                                                                            locale === 'fa' ? 'fa-IR' : 'en',
+                                                                        )}
+                                                                    </p>
+                                                                </div>
+                                                            </li>
+                                                        ))}
+                                                    </ul>
+                                                ))}
+                                        </div>
+                                        <div className="space-y-4 border-t pt-4">
+                                            <h3 className="font-medium">
+                                                {t('Sign out other devices', 'خروج از دستگاه‌های دیگر')}
+                                            </h3>
+                                            <p className="text-sm text-muted-foreground">
+                                                {t(
+                                                    'This invalidates other sessions and remembered logins. Your current session stays active.',
+                                                    'نشست‌ها و ورودهای ذخیره‌شده دیگر باطل می‌شوند. نشست فعلی فعال می‌ماند.',
+                                                )}
+                                            </p>
+                                            <Form
+                                                action="/account/revoke-other-sessions"
+                                                method="post"
+                                                resetOnSuccess
+                                                {...lifecycle}
+                                            >
+                                                {({ errors, processing }) => (
+                                                    <div className="max-w-sm space-y-4">
+                                                        <AccountField
+                                                            id="revoke-password"
+                                                            label={passwordLabel}
+                                                            name="password"
+                                                            type="password"
+                                                            autoComplete="current-password"
+                                                            required
+                                                            error={errors.password}
+                                                        />
+                                                        <Button
+                                                            type="submit"
+                                                            variant="destructive"
+                                                            disabled={processing}
+                                                        >
+                                                            {t('Sign out other devices', 'خروج از دستگاه‌های دیگر')}
+                                                        </Button>
+                                                    </div>
+                                                )}
+                                            </Form>
+                                        </div>
+                                    </TabsContent>
+                                </Tabs>
                             )}
-                            {section === 'device_keys' && <DeviceKeysSection ownerId={owner_id} />}
-                            {section === 'vault' && <VaultSection ownerId={owner_id} />}
-                            {section === 'storage' && <StorageUsage />}
-                            {section === 'advanced' && <AdvancedSettings />}
+                            {section === 'encryption' && (
+                                <Tabs
+                                    value={encryptionTab}
+                                    onValueChange={(v) => v && setEncryptionTab(v as EncryptionTab)}
+                                    className="space-y-4"
+                                >
+                                    <TabsList aria-label={t('Encryption sections', 'زیربخش‌های رمزنگاری')}>
+                                        <TabsTrigger value="device_keys">
+                                            <Fingerprint className="size-3.5" aria-hidden="true" />
+                                            {t('Device keys', 'کلیدهای دستگاه')}
+                                        </TabsTrigger>
+                                        <TabsTrigger value="vault">
+                                            <LockKeyhole className="size-3.5" aria-hidden="true" />
+                                            {t('Encrypted vault', 'Vault رمزنگاری‌شده')}
+                                        </TabsTrigger>
+                                    </TabsList>
+                                    <TabsContent value="device_keys">
+                                        <DeviceKeysSection ownerId={owner_id} />
+                                    </TabsContent>
+                                    <TabsContent value="vault">
+                                        <VaultSection ownerId={owner_id} />
+                                    </TabsContent>
+                                </Tabs>
+                            )}
+                            {section === 'storage' && (
+                                <Tabs
+                                    value={storageTab}
+                                    onValueChange={(v) => v && setStorageTab(v as StorageTab)}
+                                    className="space-y-4"
+                                >
+                                    <TabsList aria-label={t('Storage & appearance sections', 'زیربخش‌های فضا و ظاهر')}>
+                                        <TabsTrigger value="usage">
+                                            <Database className="size-3.5" aria-hidden="true" />
+                                            {t('Storage usage', 'مصرف فضا')}
+                                        </TabsTrigger>
+                                        <TabsTrigger value="advanced">
+                                            <SlidersHorizontal className="size-3.5" aria-hidden="true" />
+                                            {t('Appearance & offline', 'ظاهر و آفلاین')}
+                                        </TabsTrigger>
+                                    </TabsList>
+                                    <TabsContent value="usage">
+                                        <StorageUsage />
+                                    </TabsContent>
+                                    <TabsContent value="advanced">
+                                        <AdvancedSettings />
+                                    </TabsContent>
+                                </Tabs>
+                            )}
                             {section === 'connections' && (
                                 <div className="space-y-6">
                                     <TelegramConnectionsSection

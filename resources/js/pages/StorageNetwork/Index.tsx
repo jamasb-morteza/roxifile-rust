@@ -228,6 +228,9 @@ export default function StorageNetworkIndex({ network }: { network: StorageNetwo
     const [s3Prefix, setS3Prefix] = useState('');
     const [s3AccessKey, setS3AccessKey] = useState('');
     const [s3SecretKey, setS3SecretKey] = useState('');
+    const [pairDialogOpen, setPairDialogOpen] = useState(
+        () => typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('action') === 'pair',
+    );
     const [s3DialogOpen, setS3DialogOpen] = useState(false);
     const [activeTab, setActiveTab] = useState('devices');
     const [webrtcStates, setWebrtcStates] = useState<Record<string, WebRtcConnectionState>>({});
@@ -313,9 +316,13 @@ export default function StorageNetworkIndex({ network }: { network: StorageNetwo
             });
             setIssuedPairingCode(res.pairing_code);
             setLabel('');
+            setPairDialogOpen(false);
+            toast.success(t('Pairing code generated.', 'کد جفت‌سازی ساخته شد.'));
             router.reload({ only: ['network'] });
         } catch (error) {
-            setActionError(errorLabel(error, locale));
+            const msg = errorLabel(error, locale);
+            setActionError(msg);
+            toast.error(msg);
         } finally {
             setPairingBusy(false);
         }
@@ -768,77 +775,79 @@ export default function StorageNetworkIndex({ network }: { network: StorageNetwo
                     </TabsList>
 
                     <TabsContent value="devices" className="space-y-5">
-                        <section
-                            aria-label={t('Pair new device', 'جفت‌سازی دستگاه جدید')}
-                            className="space-y-4 rounded-xl border border-border/75 bg-card p-4 shadow-xs"
-                        >
-                            <div className="flex items-center gap-2.5">
-                                <IconBadge icon={Laptop} tone="teal" size="sm" />
-                                <div>
-                                    <h2 className="text-sm font-semibold">
-                                        {t('Pair a new device', 'جفت‌سازی دستگاه جدید')}
-                                    </h2>
-                                    <p className="text-xs text-muted-foreground">
-                                        {t(
-                                            'Choose a platform and name your device to generate a quick pairing code.',
-                                            'پلتفرم را انتخاب کنید و نامی برای دستگاه بنویسید تا کد اتصال ساخته شود.',
-                                        )}
-                                    </p>
-                                </div>
-                            </div>
-                            <form onSubmit={handleCreatePairing} className="space-y-3.5">
-                                <div className="space-y-1.5">
-                                    <p className="text-xs font-medium text-muted-foreground">
-                                        {t('Platform', 'پلتفرم')}
-                                    </p>
-                                    <ChoiceCardGroup label={t('Platform', 'پلتفرم')} columns={3}>
-                                        {(
-                                            [
-                                                ['linux', Server, 'amber' as IconTone],
-                                                ['windows', Monitor, 'sky' as IconTone],
-                                                ['macos', Laptop, 'slate' as IconTone],
-                                                ['android', Smartphone, 'emerald' as IconTone],
-                                                ['ios', Smartphone, 'indigo' as IconTone],
-                                                ['nas', HardDrive, 'violet' as IconTone],
-                                            ] as const
-                                        ).map(([value, PlatformIcon, tone]) => (
-                                            <ChoiceCard
-                                                key={value}
-                                                selected={platform === value}
-                                                onSelect={() => setPlatform(value)}
-                                                title={platformLabel(value)}
-                                                icon={PlatformIcon}
-                                                tone={tone}
-                                            />
-                                        ))}
-                                    </ChoiceCardGroup>
-                                </div>
-                                <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
-                                    <div className="flex-1 space-y-1.5">
-                                        <Label htmlFor="mesh-device-label" className="text-xs">
-                                            {t('Device label', 'نام دستگاه')}
-                                        </Label>
-                                        <Input
-                                            id="mesh-device-label"
-                                            value={label}
-                                            onChange={(e) => setLabel(e.target.value)}
-                                            placeholder={t('Home Linux NAS', 'مثلاً لپتاپ یا سرور خانگی')}
-                                            required
-                                            maxLength={100}
-                                        />
-                                    </div>
-                                    <Button type="submit" disabled={pairingBusy}>
-                                        <Plus className="size-4" aria-hidden="true" />
-                                        {t('Generate pairing code', 'تولید کد جفت‌سازی')}
-                                    </Button>
-                                </div>
-                            </form>
-                        </section>
-
                         <section aria-label={t('Mesh devices', 'دستگاه‌های متصل')} className="space-y-3">
-                            <h2 className="text-sm font-semibold">
-                                {t('Paired devices & shared roots', 'دستگاه‌ها و مسیرهای اشتراکی')}
-                            </h2>
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                <h2 className="text-sm font-semibold">
+                                    {t('Paired devices & shared roots', 'دستگاه‌ها و مسیرهای اشتراکی')}
+                                </h2>
+                                <Dialog open={pairDialogOpen} onOpenChange={setPairDialogOpen}>
+                                    <DialogTrigger render={<Button type="button" size="sm" />}>
+                                        <Plus className="size-3.5" aria-hidden="true" />
+                                        {t('Pair new device', 'جفت‌سازی دستگاه جدید')}
+                                    </DialogTrigger>
+                                    <DialogContent className="max-w-xl">
+                                        <DialogHeader>
+                                            <DialogTitle className="flex items-center gap-2">
+                                                <IconBadge icon={Laptop} tone="teal" size="sm" />
+                                                {t('Pair a new device', 'جفت‌سازی دستگاه جدید')}
+                                            </DialogTitle>
+                                            <DialogDescription>
+                                                {t(
+                                                    'Choose a platform and name your device to generate a quick pairing code or QR.',
+                                                    'پلتفرم را انتخاب کنید و نامی برای دستگاه بنویسید تا کد و QR جفت‌سازی ساخته شود.',
+                                                )}
+                                            </DialogDescription>
+                                        </DialogHeader>
+                                        <form onSubmit={handleCreatePairing} className="space-y-3.5">
+                                            <div className="space-y-1.5">
+                                                <p className="text-xs font-medium text-muted-foreground">
+                                                    {t('Platform', 'پلتفرم')}
+                                                </p>
+                                                <ChoiceCardGroup label={t('Platform', 'پلتفرم')} columns={3}>
+                                                    {(
+                                                        [
+                                                            ['linux', Server, 'amber' as IconTone],
+                                                            ['windows', Monitor, 'sky' as IconTone],
+                                                            ['macos', Laptop, 'slate' as IconTone],
+                                                            ['android', Smartphone, 'emerald' as IconTone],
+                                                            ['ios', Smartphone, 'indigo' as IconTone],
+                                                            ['nas', HardDrive, 'violet' as IconTone],
+                                                        ] as const
+                                                    ).map(([value, PlatformIcon, tone]) => (
+                                                        <ChoiceCard
+                                                            key={value}
+                                                            selected={platform === value}
+                                                            onSelect={() => setPlatform(value)}
+                                                            title={platformLabel(value)}
+                                                            icon={PlatformIcon}
+                                                            tone={tone}
+                                                        />
+                                                    ))}
+                                                </ChoiceCardGroup>
+                                            </div>
+                                            <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
+                                                <div className="flex-1 space-y-1.5">
+                                                    <Label htmlFor="mesh-device-label" className="text-xs">
+                                                        {t('Device label', 'نام دستگاه')}
+                                                    </Label>
+                                                    <Input
+                                                        id="mesh-device-label"
+                                                        value={label}
+                                                        onChange={(e) => setLabel(e.target.value)}
+                                                        placeholder={t('Home Linux NAS', 'مثلاً لپتاپ یا سرور خانگی')}
+                                                        required
+                                                        maxLength={100}
+                                                    />
+                                                </div>
+                                                <Button type="submit" disabled={pairingBusy}>
+                                                    <Plus className="size-4" aria-hidden="true" />
+                                                    {t('Generate pairing code', 'تولید کد جفت‌سازی')}
+                                                </Button>
+                                            </div>
+                                        </form>
+                                    </DialogContent>
+                                </Dialog>
+                            </div>
                             {network.devices.length === 0 ? (
                                 <p className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground">
                                     {t(

@@ -444,6 +444,26 @@ progress::-moz-progress-bar {
 .content-arrive {
     animation: content-arrive 180ms ease-out both;
 }
+[data-slot='tabs-content'],
+.tab-panel-arrive {
+    animation: tab-arrive 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.interactive-card {
+    transition:
+        transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
+        box-shadow 180ms cubic-bezier(0.22, 1, 0.36, 1),
+        border-color 180ms ease,
+        background-color 180ms ease;
+}
+@media (hover: hover) {
+    .interactive-card:hover:not(:disabled) {
+        transform: translateY(-2px);
+    }
+}
+.interactive-card:active:not(:disabled),
+button[data-slot='button']:active:not(:disabled) {
+    transform: scale(0.985);
+}
 .menu-arrive {
     transform-origin: top start;
     animation: menu-arrive 150ms cubic-bezier(0.22, 1, 0.36, 1) both;
@@ -533,6 +553,16 @@ dialog::backdrop {
         opacity: 1;
     }
 }
+@keyframes tab-arrive {
+    from {
+        opacity: 0;
+        transform: translateY(4px);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
 @keyframes modal-arrive {
     from {
         opacity: 0;
@@ -560,6 +590,11 @@ dialog::backdrop {
     }
     .skeleton-surface {
         background-image: none;
+    }
+    .interactive-card:hover,
+    .interactive-card:active,
+    button[data-slot='button']:active {
+        transform: none !important;
     }
     *,
     *::before,

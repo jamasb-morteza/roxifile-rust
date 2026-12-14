@@ -1,21 +1,25 @@
+import { Badge } from '@/components/ui/badge';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { ChoiceCard, ChoiceCardGroup } from '@/components/ui/choice-card';
 import { IconBadge, iconToneClass } from '@/components/ui/icon-badge';
 import { Input } from '@/components/ui/input';
-import { Badge } from '@/components/ui/badge';
+import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
+import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
 import { useLoadingIndicator } from '@/hooks/use-loading-indicator';
 import { toast } from '@ui-sdk/react/toast';
 import {
-    Search as SearchIcon,
-    SlidersHorizontal,
     Bookmark,
-    FolderSearch,
     ChevronRight,
     FileText,
     Folder,
+    FolderSearch,
+    Image as ImageIcon,
+    Music as MusicIcon,
     RotateCcw,
+    Search as SearchIcon,
+    SlidersHorizontal,
     Sparkles,
     Star,
     Tag,
@@ -77,6 +81,14 @@ const button = buttonVariants({ variant: 'outline', size: 'sm' });
 const field =
     'h-8 w-full min-w-0 rounded-md border border-input bg-background px-2.5 py-1 text-[13px] focus-visible:outline-2 focus-visible:outline-ring';
 const emptyPage: Page<Entry> = { data: [], next_cursor: null };
+const imageRule: Rule = { op: 'all', rules: [{ op: 'text', field: 'mime', mode: 'prefix', value: 'image/' }] };
+const audioRule: Rule = { op: 'all', rules: [{ op: 'text', field: 'mime', mode: 'prefix', value: 'audio/' }] };
+
+function isMimePreset(rule: Rule | undefined, prefix: string): boolean {
+    if (!rule || (rule.op !== 'all' && rule.op !== 'any') || rule.rules.length !== 1) return false;
+    const child = rule.rules[0];
+    return child.op === 'text' && child.field === 'mime' && child.mode === 'prefix' && child.value === prefix;
+}
 
 function parseTagList(raw: string): string[] | undefined {
     const out: string[] = [];
@@ -116,6 +128,7 @@ export default function Search() {
     const [savedLoading, setSavedLoading] = useState(true);
     const [savedRevision, setSavedRevision] = useState(0);
     const [savedOpen, setSavedOpen] = useState(false);
+    const [filtersOpen, setFiltersOpen] = useState(false);
     const [aiOpen, setAiOpen] = useState(false);
     const [conditionReset, setConditionReset] = useState(0);
     const [confirmId, setConfirmId] = useState<string | null>(null);
@@ -132,6 +145,30 @@ export default function Search() {
     const queryRef = useRef<HTMLInputElement>(null);
     const resultRef = useRef<HTMLUListElement>(null);
     const t = (en: string, fa: string) => (locale === 'fa' ? fa : en);
+    const isPhotoActive = isMimePreset(definition.conditions, 'image/');
+    const isAudioActive = isMimePreset(definition.conditions, 'audio/');
+    const activeFilterEntries = Object.entries(definition).filter(
+        ([key, value]) =>
+            !['version', 'q', 'sort', 'direction', 'mode', 'tag_mode'].includes(key) &&
+            value !== undefined &&
+            value !== false &&
+            value !== '' &&
+            (!Array.isArray(value) || value.length > 0),
+    );
+    const activeFilterCount =
+        activeFilterEntries.length +
+        (definition.favorite === false ? 1 : 0) +
+        (definition.mode && definition.mode !== 'contains' ? 1 : 0) +
+        (definition.sort && definition.sort !== 'updated' ? 1 : 0) +
+        (definition.direction && definition.direction !== 'desc' ? 1 : 0);
+    function resetAllFilters() {
+        change(initial);
+        setIncludeTagsText('');
+        setExcludeTagsText('');
+        setConditionReset((v) => v + 1);
+        setEditing(null);
+        setName('');
+    }
     function change(next: Definition) {
         setDefinition({ ...next });
         setCursor(null);
@@ -338,44 +375,68 @@ export default function Search() {
                             <Bookmark aria-hidden="true" />
                             {t('Saved views', 'نماهای ذخیره‌شده')}
                         </Button>
-                        <Button
-                            variant={aiOpen ? 'secondary' : 'outline'}
-                            size="sm"
-                            aria-expanded={aiOpen}
-                            onClick={() => setAiOpen((v) => !v)}
-                        >
-                            <Sparkles aria-hidden="true" />
-                            {t('AI Assistant', 'دستیار هوشمند')}
-                        </Button>
                     </div>
                 </header>
                 <div className="space-y-3 rounded-xl border border-border/75 bg-card p-3.5 shadow-xs">
-                    <label className="block space-y-1.5">
-                        <span className="text-xs font-medium text-muted-foreground">
-                            {t('Search names and metadata', 'جست‌وجوی نام و فراداده')}
-                        </span>
-                        <div className="relative">
-                            <SearchIcon
-                                className="pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2 text-primary"
-                                aria-hidden="true"
-                            />
-                            <Input
-                                ref={queryRef}
-                                type="search"
-                                maxLength={256}
-                                className="h-9 ps-9 text-sm"
-                                placeholder={t('Search your library…', 'جست‌وجو در کتابخانه…')}
-                                value={definition.q ?? ''}
-                                onChange={(e) => put('q', e.target.value || undefined)}
-                                onKeyDown={(e) => {
-                                    if (e.key === 'ArrowDown') {
-                                        e.preventDefault();
-                                        resultRef.current?.querySelector('a')?.focus();
-                                    }
-                                }}
-                            />
+                    <div className="flex flex-wrap items-end justify-between gap-2.5">
+                        <label className="min-w-[14rem] flex-1 space-y-1.5">
+                            <span className="text-xs font-medium text-muted-foreground">
+                                {t('Search names and metadata', 'جست‌وجوی نام و فراداده')}
+                            </span>
+                            <div className="relative">
+                                <SearchIcon
+                                    className="pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2 text-primary"
+                                    aria-hidden="true"
+                                />
+                                <Input
+                                    ref={queryRef}
+                                    type="search"
+                                    maxLength={256}
+                                    className="h-9 ps-9 text-sm"
+                                    placeholder={t('Search your library…', 'جست‌وجو در کتابخانه…')}
+                                    value={definition.q ?? ''}
+                                    onChange={(e) => put('q', e.target.value || undefined)}
+                                    onKeyDown={(e) => {
+                                        if (e.key === 'ArrowDown') {
+                                            e.preventDefault();
+                                            resultRef.current?.querySelector('a')?.focus();
+                                        }
+                                    }}
+                                />
+                            </div>
+                        </label>
+                        <div className="flex flex-wrap items-center gap-2">
+                            <SegmentedControl
+                                aria-label={t('Search mode', 'حالت جست‌وجو')}
+                                value={aiOpen ? 'ai' : 'standard'}
+                                onValueChange={(next) => setAiOpen(next === 'ai')}
+                            >
+                                <SegmentedControlItem value="standard">
+                                    <SearchIcon className="size-3.5" aria-hidden="true" />
+                                    {t('Standard', 'عادی')}
+                                </SegmentedControlItem>
+                                <SegmentedControlItem value="ai">
+                                    <Sparkles className="size-3.5" aria-hidden="true" />
+                                    {t('Smart AI', 'هوشمند AI')}
+                                </SegmentedControlItem>
+                            </SegmentedControl>
+                            <Button
+                                type="button"
+                                size="sm"
+                                variant={filtersOpen || activeFilterCount > 0 ? 'secondary' : 'outline'}
+                                aria-expanded={filtersOpen}
+                                onClick={() => setFiltersOpen(true)}
+                            >
+                                <SlidersHorizontal className="size-3.5" aria-hidden="true" />
+                                <span>{t('Filters', 'فیلترها')}</span>
+                                {activeFilterCount > 0 && (
+                                    <Badge variant="default" className="h-4 min-w-4 px-1 text-[10px] tabular-nums">
+                                        {activeFilterCount}
+                                    </Badge>
+                                )}
+                            </Button>
                         </div>
-                    </label>
+                    </div>
                     <div
                         className="flex flex-wrap items-center gap-1.5"
                         role="group"
@@ -384,9 +445,22 @@ export default function Search() {
                         <Button
                             type="button"
                             size="sm"
-                            variant={!definition.kind && definition.favorite !== true ? 'secondary' : 'outline'}
-                            aria-pressed={!definition.kind && definition.favorite !== true}
-                            onClick={() => change({ ...definition, kind: undefined, favorite: undefined })}
+                            variant={
+                                !definition.kind && definition.favorite !== true && !isPhotoActive && !isAudioActive
+                                    ? 'secondary'
+                                    : 'outline'
+                            }
+                            aria-pressed={
+                                !definition.kind && definition.favorite !== true && !isPhotoActive && !isAudioActive
+                            }
+                            onClick={() =>
+                                change({
+                                    ...definition,
+                                    kind: undefined,
+                                    favorite: undefined,
+                                    conditions: isPhotoActive || isAudioActive ? undefined : definition.conditions,
+                                })
+                            }
                         >
                             <Sparkles className={`size-3.5 ${iconToneClass('primary')}`} aria-hidden="true" />
                             {t('All', 'همه')}
@@ -394,9 +468,20 @@ export default function Search() {
                         <Button
                             type="button"
                             size="sm"
-                            variant={definition.kind === 'file' ? 'secondary' : 'outline'}
-                            aria-pressed={definition.kind === 'file'}
-                            onClick={() => put('kind', definition.kind === 'file' ? undefined : 'file')}
+                            variant={
+                                definition.kind === 'file' && !isPhotoActive && !isAudioActive ? 'secondary' : 'outline'
+                            }
+                            aria-pressed={definition.kind === 'file' && !isPhotoActive && !isAudioActive}
+                            onClick={() =>
+                                change({
+                                    ...definition,
+                                    kind:
+                                        definition.kind === 'file' && !isPhotoActive && !isAudioActive
+                                            ? undefined
+                                            : 'file',
+                                    conditions: isPhotoActive || isAudioActive ? undefined : definition.conditions,
+                                })
+                            }
                         >
                             <FileText className={`size-3.5 ${iconToneClass('sky')}`} aria-hidden="true" />
                             {t('Files', 'فایل‌ها')}
@@ -406,10 +491,48 @@ export default function Search() {
                             size="sm"
                             variant={definition.kind === 'directory' ? 'secondary' : 'outline'}
                             aria-pressed={definition.kind === 'directory'}
-                            onClick={() => put('kind', definition.kind === 'directory' ? undefined : 'directory')}
+                            onClick={() =>
+                                change({
+                                    ...definition,
+                                    kind: definition.kind === 'directory' ? undefined : 'directory',
+                                    conditions: isPhotoActive || isAudioActive ? undefined : definition.conditions,
+                                })
+                            }
                         >
                             <Folder className={`size-3.5 ${iconToneClass('amber')}`} aria-hidden="true" />
                             {t('Folders', 'پوشه‌ها')}
+                        </Button>
+                        <Button
+                            type="button"
+                            size="sm"
+                            variant={isPhotoActive ? 'secondary' : 'outline'}
+                            aria-pressed={isPhotoActive}
+                            onClick={() =>
+                                change(
+                                    isPhotoActive
+                                        ? { ...definition, kind: undefined, conditions: undefined }
+                                        : { ...definition, kind: 'file', conditions: imageRule },
+                                )
+                            }
+                        >
+                            <ImageIcon className={`size-3.5 ${iconToneClass('emerald')}`} aria-hidden="true" />
+                            {t('Photos', 'تصاویر')}
+                        </Button>
+                        <Button
+                            type="button"
+                            size="sm"
+                            variant={isAudioActive ? 'secondary' : 'outline'}
+                            aria-pressed={isAudioActive}
+                            onClick={() =>
+                                change(
+                                    isAudioActive
+                                        ? { ...definition, kind: undefined, conditions: undefined }
+                                        : { ...definition, kind: 'file', conditions: audioRule },
+                                )
+                            }
+                        >
+                            <MusicIcon className={`size-3.5 ${iconToneClass('indigo')}`} aria-hidden="true" />
+                            {t('Audio', 'صوت')}
                         </Button>
                         <Button
                             type="button"
@@ -422,192 +545,10 @@ export default function Search() {
                             {t('Favorites', 'علاقه‌مندی‌ها')}
                         </Button>
                     </div>
-                    <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
-                        {select(t('Match', 'تطبیق'), 'mode', [
-                            ['contains', t('Contains', 'شامل')],
-                            ['exact', t('Exact', 'دقیق')],
-                            ['prefix', t('Prefix', 'پیشوند')],
-                            ['fuzzy', t('Fuzzy', 'تقریبی')],
-                            ['fulltext', t('Full text', 'تمام‌متن')],
-                        ])}
-                        {select(t('Entry type', 'نوع آیتم'), 'kind', [
-                            ['', t('All', 'همه')],
-                            ['file', t('File', 'فایل')],
-                            ['directory', t('Folder', 'پوشه')],
-                        ])}
-                        {select(t('Sort', 'مرتب‌سازی'), 'sort', [
-                            ['updated', t('Updated', 'ویرایش')],
-                            ['created', t('Created', 'ایجاد')],
-                            ['name', t('Name', 'نام')],
-                            ['size', t('Size', 'حجم')],
-                            ['id', 'ID'],
-                        ])}
-                        {select(t('Direction', 'ترتیب'), 'direction', [
-                            ['desc', t('Descending', 'نزولی')],
-                            ['asc', t('Ascending', 'صعودی')],
-                        ])}
-                    </div>
-                    <details className="min-w-0 rounded-lg border border-border/75 bg-card/60 px-3 py-2">
-                        <summary className="flex cursor-pointer list-none items-center gap-2 text-sm font-medium">
-                            <SlidersHorizontal className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-                            <span>{t('Advanced filters', 'فیلترهای پیشرفته')}</span>
-                        </summary>
-                        <div className="mt-3 space-y-3 border-t border-border/60 pt-3">
-                            <div className="space-y-2">
-                                <p className="text-[11px] font-medium tracking-wide text-muted-foreground">
-                                    {t('File & content', 'فایل و محتوا')}
-                                </p>
-                                <div className="grid gap-2.5 sm:grid-cols-2 md:grid-cols-4">
-                                    {input(t('Extension', 'پسوند'), 'extension')}
-                                    {input('MIME', 'mime')}
-                                    {input(t('Description', 'توضیحات'), 'description')}
-                                    <label className="block min-w-0 space-y-1 text-xs">
-                                        <span className="font-medium text-muted-foreground">
-                                            {t('Favorites', 'علاقه‌مندی‌ها')}
-                                        </span>
-                                        <select
-                                            className={field}
-                                            value={definition.favorite == null ? '' : String(definition.favorite)}
-                                            onChange={(e) =>
-                                                put(
-                                                    'favorite',
-                                                    e.target.value === '' ? undefined : e.target.value === 'true',
-                                                )
-                                            }
-                                        >
-                                            <option value="">{t('Any', 'همه')}</option>
-                                            <option value="true">{t('Favorites only', 'فقط علاقه‌مندی‌ها')}</option>
-                                            <option value="false">{t('Not favorites', 'غیرعلاقه‌مندی‌ها')}</option>
-                                        </select>
-                                    </label>
-                                </div>
-                            </div>
-
-                            <div className="space-y-2 border-t border-border/50 pt-2.5">
-                                <p className="text-[11px] font-medium tracking-wide text-muted-foreground">
-                                    {t('Size & dates', 'حجم و تاریخ')}
-                                </p>
-                                <div className="grid gap-2.5 sm:grid-cols-2 md:grid-cols-3">
-                                    {numeric(t('Min bytes', 'حداقل بایت'), 'min_size')}
-                                    {numeric(t('Max bytes', 'حداکثر بایت'), 'max_size')}
-                                    {date(t('Created from (UTC)', 'ایجاد از (UTC)'), 'created_after')}
-                                    {date(t('Created through (UTC)', 'ایجاد تا (UTC)'), 'created_before')}
-                                    {date(t('Updated from (UTC)', 'ویرایش از (UTC)'), 'updated_after')}
-                                    {date(t('Updated through (UTC)', 'ویرایش تا (UTC)'), 'updated_before')}
-                                </div>
-                            </div>
-
-                            <div className="space-y-2 border-t border-border/50 pt-2.5">
-                                <p className="text-[11px] font-medium tracking-wide text-muted-foreground">
-                                    {t('Location & metadata', 'مکان و فراداده')}
-                                </p>
-                                <div className="grid gap-2.5 sm:grid-cols-2 md:grid-cols-3">
-                                    {numeric(t('Folder ID', 'شناسه پوشه'), 'directory')}
-                                    {numeric(t('Connection ID', 'شناسه اتصال'), 'connection')}
-                                    {select(t('Provider', 'ارائه‌دهنده'), 'provider', [
-                                        ['', t('Any', 'همه')],
-                                        ['telegram', 'Telegram'],
-                                    ])}
-                                    {select(t('Encryption', 'رمزنگاری'), 'encryption', [
-                                        ['', t('Any', 'همه')],
-                                        ['not_managed', t('Not managed', 'مدیریت‌نشده')],
-                                    ])}
-                                    {input(t('Metadata key', 'کلید فراداده'), 'metadata_key')}
-                                    {input(t('Metadata value', 'مقدار فراداده'), 'metadata_value')}
-                                </div>
-                                <div className="flex flex-wrap items-center gap-5 pt-1 text-xs">
-                                    <label className="flex cursor-pointer items-center gap-2">
-                                        <Switch
-                                            checked={definition.subtree ?? false}
-                                            onCheckedChange={(checked) => put('subtree', Boolean(checked))}
-                                            aria-label={t('Include subfolders', 'شامل زیرپوشه‌ها')}
-                                        />
-                                        {t('Include subfolders', 'شامل زیرپوشه‌ها')}
-                                    </label>
-                                    <label className="flex cursor-pointer items-center gap-2">
-                                        <Switch
-                                            checked={definition.trash ?? false}
-                                            onCheckedChange={(checked) => put('trash', Boolean(checked))}
-                                            aria-label={t('Trash only', 'فقط زباله‌دان')}
-                                        />
-                                        {t('Trash only', 'فقط زباله‌دان')}
-                                    </label>
-                                </div>
-                            </div>
-
-                            <div className="space-y-2 border-t border-border/50 pt-2.5">
-                                <p className="text-[11px] font-medium tracking-wide text-muted-foreground">
-                                    {t('Tags', 'برچسب‌ها')}
-                                </p>
-                                <div className="grid gap-2.5 sm:grid-cols-2 md:grid-cols-3">
-                                    <label className="block min-w-0 space-y-1 text-xs">
-                                        <span className="font-medium text-muted-foreground">
-                                            {t('Include tags', 'برچسب‌های شامل')}
-                                        </span>
-                                        <Input
-                                            className="h-8 text-[13px]"
-                                            aria-label={t('Include tags', 'برچسب‌های شامل')}
-                                            placeholder={t('tag1, tag2…', 'برچسب۱، برچسب۲…')}
-                                            value={includeTagsText}
-                                            onChange={(e) => {
-                                                const raw = e.target.value;
-                                                setIncludeTagsText(raw);
-                                                put('tags', parseTagList(raw));
-                                            }}
-                                        />
-                                    </label>
-                                    <label className="block min-w-0 space-y-1 text-xs">
-                                        <span className="font-medium text-muted-foreground">
-                                            {t('Tag match', 'تطبیق برچسب')}
-                                        </span>
-                                        <select
-                                            className={field}
-                                            aria-label={t('Tag match logic', 'منطق تطبیق برچسب')}
-                                            value={definition.tag_mode ?? 'all'}
-                                            onChange={(e) => put('tag_mode', e.target.value === 'any' ? 'any' : 'all')}
-                                        >
-                                            <option value="all">{t('All tags (AND)', 'همه برچسب‌ها (AND)')}</option>
-                                            <option value="any">{t('Any tag (OR)', 'هر برچسب (OR)')}</option>
-                                        </select>
-                                    </label>
-                                    <label className="block min-w-0 space-y-1 text-xs">
-                                        <span className="font-medium text-muted-foreground">
-                                            {t('Exclude tags', 'برچسب‌های مستثنا')}
-                                        </span>
-                                        <Input
-                                            className="h-8 text-[13px]"
-                                            aria-label={t('Exclude tags', 'برچسب‌های مستثنا')}
-                                            placeholder={t('archive, draft…', 'بایگانی، پیش‌نویس…')}
-                                            value={excludeTagsText}
-                                            onChange={(e) => {
-                                                const raw = e.target.value;
-                                                setExcludeTagsText(raw);
-                                                put('exclude_tags', parseTagList(raw));
-                                            }}
-                                        />
-                                    </label>
-                                </div>
-                            </div>
-                        </div>
-                    </details>
-                    <ConditionEditor
-                        key={conditionReset}
-                        value={definition.conditions}
-                        onApply={(value) => put('conditions', value)}
-                        locale={locale}
-                    />
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex flex-wrap gap-1">
-                            {Object.entries(definition)
-                                .filter(
-                                    ([key, value]) =>
-                                        !['version', 'q', 'sort', 'direction', 'mode', 'tag_mode'].includes(key) &&
-                                        value !== undefined &&
-                                        value !== false &&
-                                        value !== '' &&
-                                        (!Array.isArray(value) || value.length > 0),
-                                )
-                                .map(([key]) => {
+                    {(activeFilterCount > 0 || definition.q) && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2.5">
+                            <div className="flex flex-wrap gap-1">
+                                {activeFilterEntries.map(([key]) => {
                                     const labels: Record<string, [string, string]> = {
                                         kind: ['Type', 'نوع'],
                                         mime: ['MIME', 'MIME'],
@@ -638,28 +579,238 @@ export default function Search() {
                                         </Badge>
                                     );
                                 })}
-                            {definition.favorite === false && (
-                                <Badge variant="secondary">{t('Not favorites', 'غیرعلاقه‌مندی‌ها')}</Badge>
-                            )}
+                                {definition.favorite === false && (
+                                    <Badge variant="secondary">{t('Not favorites', 'غیرعلاقه‌مندی‌ها')}</Badge>
+                                )}
+                            </div>
+                            <Button type="button" variant="ghost" size="sm" onClick={resetAllFilters}>
+                                <RotateCcw aria-hidden="true" />
+                                {t('Reset filters', 'پاک کردن فیلترها')}
+                            </Button>
                         </div>
-                        <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => {
-                                change(initial);
-                                setIncludeTagsText('');
-                                setExcludeTagsText('');
-                                setConditionReset((v) => v + 1);
-                                setEditing(null);
-                                setName('');
-                            }}
-                        >
-                            <RotateCcw aria-hidden="true" />
-                            {t('Reset filters', 'پاک کردن فیلترها')}
-                        </Button>
-                    </div>
+                    )}
                 </div>
+                <Sheet side={locale === 'fa' ? 'left' : 'right'} open={filtersOpen} onOpenChange={setFiltersOpen}>
+                    <SheetContent className="flex w-[min(94vw,38rem)] max-w-none flex-col overflow-hidden p-0">
+                        <SheetHeader className="border-b border-border/70 px-4 py-3.5">
+                            <SheetTitle className="flex items-center gap-2 text-base">
+                                <SlidersHorizontal className="size-4 text-primary" aria-hidden="true" />
+                                <span>{t('Search filters & rules', 'فیلترها و شروط پیشرفته')}</span>
+                                {activeFilterCount > 0 && (
+                                    <Badge variant="secondary" className="tabular-nums">
+                                        {activeFilterCount}
+                                    </Badge>
+                                )}
+                            </SheetTitle>
+                            <SheetDescription>
+                                {t(
+                                    'Refine match mode, size, dates, metadata, tags, and AND/OR rules.',
+                                    'تنظیم دقیق تطبیق، حجم، تاریخ، فراداده، برچسب‌ها و شروط منطقی AND/OR.',
+                                )}
+                            </SheetDescription>
+                        </SheetHeader>
+                        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4">
+                            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                                {select(t('Match', 'تطبیق'), 'mode', [
+                                    ['contains', t('Contains', 'شامل')],
+                                    ['exact', t('Exact', 'دقیق')],
+                                    ['prefix', t('Prefix', 'پیشوند')],
+                                    ['fuzzy', t('Fuzzy', 'تقریبی')],
+                                    ['fulltext', t('Full text', 'تمام‌متن')],
+                                ])}
+                                {select(t('Entry type', 'نوع آیتم'), 'kind', [
+                                    ['', t('All', 'همه')],
+                                    ['file', t('File', 'فایل')],
+                                    ['directory', t('Folder', 'پوشه')],
+                                ])}
+                                {select(t('Sort', 'مرتب‌سازی'), 'sort', [
+                                    ['updated', t('Updated', 'ویرایش')],
+                                    ['created', t('Created', 'ایجاد')],
+                                    ['name', t('Name', 'نام')],
+                                    ['size', t('Size', 'حجم')],
+                                    ['id', 'ID'],
+                                ])}
+                                {select(t('Direction', 'ترتیب'), 'direction', [
+                                    ['desc', t('Descending', 'نزولی')],
+                                    ['asc', t('Ascending', 'صعودی')],
+                                ])}
+                            </div>
+
+                            <details open className="min-w-0 rounded-lg border border-border/75 bg-card/60 px-3 py-2">
+                                <summary className="flex cursor-pointer list-none items-center gap-2 text-sm font-medium">
+                                    <SlidersHorizontal
+                                        className="size-4 shrink-0 text-muted-foreground"
+                                        aria-hidden="true"
+                                    />
+                                    <span>{t('Advanced filters', 'فیلترهای پیشرفته')}</span>
+                                </summary>
+                                <div className="mt-3 space-y-3 border-t border-border/60 pt-3">
+                                    <div className="space-y-2">
+                                        <p className="text-[11px] font-medium tracking-wide text-muted-foreground">
+                                            {t('File & content', 'فایل و محتوا')}
+                                        </p>
+                                        <div className="grid gap-2.5 sm:grid-cols-2">
+                                            {input(t('Extension', 'پسوند'), 'extension')}
+                                            {input('MIME', 'mime')}
+                                            {input(t('Description', 'توضیحات'), 'description')}
+                                            <label className="block min-w-0 space-y-1 text-xs">
+                                                <span className="font-medium text-muted-foreground">
+                                                    {t('Favorites', 'علاقه‌مندی‌ها')}
+                                                </span>
+                                                <select
+                                                    className={field}
+                                                    value={
+                                                        definition.favorite == null ? '' : String(definition.favorite)
+                                                    }
+                                                    onChange={(e) =>
+                                                        put(
+                                                            'favorite',
+                                                            e.target.value === ''
+                                                                ? undefined
+                                                                : e.target.value === 'true',
+                                                        )
+                                                    }
+                                                >
+                                                    <option value="">{t('Any', 'همه')}</option>
+                                                    <option value="true">
+                                                        {t('Favorites only', 'فقط علاقه‌مندی‌ها')}
+                                                    </option>
+                                                    <option value="false">{t('Not favorites', 'غیرعلاقه‌مندی‌ها')}</option>
+                                                </select>
+                                            </label>
+                                        </div>
+                                    </div>
+
+                                    <div className="space-y-2 border-t border-border/50 pt-2.5">
+                                        <p className="text-[11px] font-medium tracking-wide text-muted-foreground">
+                                            {t('Size & dates', 'حجم و تاریخ')}
+                                        </p>
+                                        <div className="grid gap-2.5 sm:grid-cols-2">
+                                            {numeric(t('Min bytes', 'حداقل بایت'), 'min_size')}
+                                            {numeric(t('Max bytes', 'حداکثر بایت'), 'max_size')}
+                                            {date(t('Created from (UTC)', 'ایجاد از (UTC)'), 'created_after')}
+                                            {date(t('Created through (UTC)', 'ایجاد تا (UTC)'), 'created_before')}
+                                            {date(t('Updated from (UTC)', 'ویرایش از (UTC)'), 'updated_after')}
+                                            {date(t('Updated through (UTC)', 'ویرایش تا (UTC)'), 'updated_before')}
+                                        </div>
+                                    </div>
+
+                                    <div className="space-y-2 border-t border-border/50 pt-2.5">
+                                        <p className="text-[11px] font-medium tracking-wide text-muted-foreground">
+                                            {t('Location & metadata', 'مکان و فراداده')}
+                                        </p>
+                                        <div className="grid gap-2.5 sm:grid-cols-2">
+                                            {numeric(t('Folder ID', 'شناسه پوشه'), 'directory')}
+                                            {numeric(t('Connection ID', 'شناسه اتصال'), 'connection')}
+                                            {select(t('Provider', 'ارائه‌دهنده'), 'provider', [
+                                                ['', t('Any', 'همه')],
+                                                ['telegram', 'Telegram'],
+                                            ])}
+                                            {select(t('Encryption', 'رمزنگاری'), 'encryption', [
+                                                ['', t('Any', 'همه')],
+                                                ['not_managed', t('Not managed', 'مدیریت‌نشده')],
+                                            ])}
+                                            {input(t('Metadata key', 'کلید فراداده'), 'metadata_key')}
+                                            {input(t('Metadata value', 'مقدار فراداده'), 'metadata_value')}
+                                        </div>
+                                        <div className="flex flex-wrap items-center gap-5 pt-1 text-xs">
+                                            <label className="flex cursor-pointer items-center gap-2">
+                                                <Switch
+                                                    checked={definition.subtree ?? false}
+                                                    onCheckedChange={(checked) => put('subtree', Boolean(checked))}
+                                                    aria-label={t('Include subfolders', 'شامل زیرپوشه‌ها')}
+                                                />
+                                                {t('Include subfolders', 'شامل زیرپوشه‌ها')}
+                                            </label>
+                                            <label className="flex cursor-pointer items-center gap-2">
+                                                <Switch
+                                                    checked={definition.trash ?? false}
+                                                    onCheckedChange={(checked) => put('trash', Boolean(checked))}
+                                                    aria-label={t('Trash only', 'فقط زباله‌دان')}
+                                                />
+                                                {t('Trash only', 'فقط زباله‌دان')}
+                                            </label>
+                                        </div>
+                                    </div>
+
+                                    <div className="space-y-2 border-t border-border/50 pt-2.5">
+                                        <p className="text-[11px] font-medium tracking-wide text-muted-foreground">
+                                            {t('Tags', 'برچسب‌ها')}
+                                        </p>
+                                        <div className="grid gap-2.5 sm:grid-cols-2">
+                                            <label className="block min-w-0 space-y-1 text-xs">
+                                                <span className="font-medium text-muted-foreground">
+                                                    {t('Include tags', 'برچسب‌های شامل')}
+                                                </span>
+                                                <Input
+                                                    className="h-8 text-[13px]"
+                                                    aria-label={t('Include tags', 'برچسب‌های شامل')}
+                                                    placeholder={t('tag1, tag2…', 'برچسب۱، برچسب۲…')}
+                                                    value={includeTagsText}
+                                                    onChange={(e) => {
+                                                        const raw = e.target.value;
+                                                        setIncludeTagsText(raw);
+                                                        put('tags', parseTagList(raw));
+                                                    }}
+                                                />
+                                            </label>
+                                            <label className="block min-w-0 space-y-1 text-xs">
+                                                <span className="font-medium text-muted-foreground">
+                                                    {t('Tag match', 'تطبیق برچسب')}
+                                                </span>
+                                                <select
+                                                    className={field}
+                                                    aria-label={t('Tag match logic', 'منطق تطبیق برچسب')}
+                                                    value={definition.tag_mode ?? 'all'}
+                                                    onChange={(e) =>
+                                                        put('tag_mode', e.target.value === 'any' ? 'any' : 'all')
+                                                    }
+                                                >
+                                                    <option value="all">
+                                                        {t('All tags (AND)', 'همه برچسب‌ها (AND)')}
+                                                    </option>
+                                                    <option value="any">{t('Any tag (OR)', 'هر برچسب (OR)')}</option>
+                                                </select>
+                                            </label>
+                                            <label className="block min-w-0 space-y-1 text-xs sm:col-span-2">
+                                                <span className="font-medium text-muted-foreground">
+                                                    {t('Exclude tags', 'برچسب‌های مستثنا')}
+                                                </span>
+                                                <Input
+                                                    className="h-8 text-[13px]"
+                                                    aria-label={t('Exclude tags', 'برچسب‌های مستثنا')}
+                                                    placeholder={t('archive, draft…', 'بایگانی، پیش‌نویس…')}
+                                                    value={excludeTagsText}
+                                                    onChange={(e) => {
+                                                        const raw = e.target.value;
+                                                        setExcludeTagsText(raw);
+                                                        put('exclude_tags', parseTagList(raw));
+                                                    }}
+                                                />
+                                            </label>
+                                        </div>
+                                    </div>
+                                </div>
+                            </details>
+
+                            <ConditionEditor
+                                key={conditionReset}
+                                value={definition.conditions}
+                                onApply={(value) => put('conditions', value)}
+                                locale={locale}
+                            />
+                        </div>
+                        <SheetFooter className="flex-row items-center justify-between gap-2 border-t border-border/70 px-4 py-3">
+                            <Button type="button" variant="ghost" size="sm" onClick={resetAllFilters}>
+                                <RotateCcw aria-hidden="true" />
+                                {t('Reset filters', 'پاک کردن فیلترها')}
+                            </Button>
+                            <Button type="button" size="sm" onClick={() => setFiltersOpen(false)}>
+                                {t('Done', 'انجام شد')}
+                            </Button>
+                        </SheetFooter>
+                    </SheetContent>
+                </Sheet>
                 {aiOpen && <AiOrganizationPanel onOrganized={() => setRevision((v) => v + 1)} />}
                 {savedOpen && (
                     <section

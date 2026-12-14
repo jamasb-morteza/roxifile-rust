@@ -13,24 +13,40 @@ import {
 import {
     Clock,
     Folder,
+    FolderPlus,
     HardDrive,
     Images,
     Languages,
     Moon,
     Music,
     Search,
+    Send,
     Settings,
     Share2,
     ShieldCheck,
+    Smartphone,
     Star,
     Sun,
     Tag,
     Trash2,
+    Upload,
     Users,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import CatalogIcon from '@/components/file-manager/CatalogIcon';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
+import { json, type Page } from '@/lib/catalog-ui';
 import { setLocale, setTheme, useLocale, useTheme } from '@/lib/ui-preferences';
+
+type QuickEntry = {
+    id: string;
+    kind: 'file' | 'directory';
+    name: string;
+    directory_id: string | null;
+    size_bytes: string | null;
+    mime_type: string | null;
+    trashed: boolean;
+};
 
 export function CommandPalette({
     open,
@@ -46,6 +62,7 @@ export function CommandPalette({
     const locale = useLocale();
     const theme = useTheme();
     const [query, setQuery] = useState('');
+    const [liveHits, setLiveHits] = useState<QuickEntry[]>([]);
     const t = (en: string, fa: string) => (locale === 'fa' ? fa : en);
 
     useEffect(() => {
@@ -61,18 +78,82 @@ export function CommandPalette({
     }, [open, onOpenChange, disabled]);
 
     useEffect(() => {
-        if (!open) setQuery('');
-    }, [open]);
+        if (!open) {
+            setQuery('');
+            setLiveHits([]);
+            return;
+        }
+        const q = query.trim();
+        if (q.length < 2) {
+            setLiveHits([]);
+            return;
+        }
+        const controller = new AbortController();
+        const timer = window.setTimeout(async () => {
+            try {
+                const spec = JSON.stringify({
+                    version: 1,
+                    q,
+                    mode: 'contains',
+                    sort: 'updated',
+                    direction: 'desc',
+                });
+                const res = await json<Page<QuickEntry>>('/search/results?spec=' + encodeURIComponent(spec), {
+                    signal: controller.signal,
+                    redirect: 'error',
+                });
+                if (!controller.signal.aborted) {
+                    setLiveHits(res.data.slice(0, 6));
+                }
+            } catch {
+                if (!controller.signal.aborted) setLiveHits([]);
+            }
+        }, 220);
+        return () => {
+            controller.abort();
+            window.clearTimeout(timer);
+        };
+    }, [open, query]);
 
     function runAction(value: string) {
         onOpenChange(false);
+        if (value === 'action:upload') {
+            if (typeof window !== 'undefined' && window.location.pathname === '/files') {
+                window.dispatchEvent(new CustomEvent('roxifile:quick-upload'));
+            } else {
+                router.visit('/files?action=upload');
+            }
+            return;
+        }
+        if (value === 'action:new-folder') {
+            if (typeof window !== 'undefined' && window.location.pathname === '/files') {
+                window.dispatchEvent(new CustomEvent('roxifile:quick-new-folder'));
+            } else {
+                router.visit('/files?action=new-folder');
+            }
+            return;
+        }
+        if (value === 'action:pair-device') {
+            router.visit('/storage-network?action=pair');
+            return;
+        }
+        if (value === 'action:connect-telegram') {
+            router.visit('/account?section=connections&action=connect');
+            return;
+        }
         if (value === 'action:toggle-locale') {
             setLocale(locale === 'fa' ? 'en' : 'fa');
             return;
         }
         if (value === 'action:toggle-theme') {
-            const next = theme === 'dark' ? 'light' : 'dark';
-            setTheme(next);
+            setTheme(theme === 'dark' ? 'light' : 'dark');
+            return;
+        }
+        if (value.startsWith('hit:')) {
+            const payload = value.slice(4);
+            const [kind, id, dirId] = payload.split(':');
+            const folder = kind === 'directory' ? id : dirId;
+            router.visit('/files' + (folder ? `?directory=${encodeURIComponent(folder)}` : ''));
             return;
         }
         if (value.startsWith('search:')) {
@@ -178,8 +259,8 @@ export function CommandPalette({
                 <DialogTitle className="sr-only">{t('Quick command palette', 'جستجو و دسترسی سریع')}</DialogTitle>
                 <DialogDescription className="sr-only">
                     {t(
-                        'Jump to workspaces, settings, or search your files.',
-                        'جابه‌جایی سریع بین بخش‌ها و جستجوی فایل‌ها',
+                        'Jump to workspaces, settings, actions, or search your files.',
+                        'جابه‌جایی سریع بین بخش‌ها، اکشن‌ها و جستجوی فوری فایل‌ها',
                     )}
                 </DialogDescription>
                 <Command
@@ -193,47 +274,88 @@ export function CommandPalette({
                         <Search className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
                         <CommandInput
                             autoFocus
-                            aria-label={t('Type a command or search...', 'عبارت یا نام بخش را بنویسید...')}
+                            aria-label={t('Type a command or file name...', 'عبارت، اکشن یا نام فایل را بنویسید...')}
                             placeholder={t(
-                                'Jump to section, toggle theme, or search...',
-                                'پرش به بخش‌ها، تغییر تم یا جستجو...',
+                                'Search files, upload, create folder, pair device…',
+                                'جستجوی فایل، آپلود، ساخت پوشه، جفت‌سازی گوشی…',
                             )}
                             className="h-11 w-full bg-transparent text-sm outline-none placeholder:text-muted-foreground"
                         />
                     </div>
-                    <CommandList className="max-h-80 overflow-y-auto p-2">
-                        <CommandGroup>
-                            <CommandGroupLabel className="px-2 py-1 text-[11px] font-medium text-muted-foreground">
-                                {t('Navigation', 'مسیرها و فضاهای کاری')}
-                            </CommandGroupLabel>
-                            {navItems.map((item) => {
-                                const Icon = item.icon;
-                                return (
+                    <CommandList className="max-h-88 overflow-y-auto p-2">
+                        {liveHits.length > 0 && (
+                            <CommandGroup className="mb-1 border-b border-border/60 pb-1">
+                                <CommandGroupLabel className="px-2 py-1 text-[11px] font-medium text-muted-foreground">
+                                    {t('Matching files & folders', 'فایل‌ها و پوشه‌های مطابق')}
+                                </CommandGroupLabel>
+                                {liveHits.map((hit) => (
                                     <CommandItem
-                                        key={item.value}
-                                        value={item.value}
-                                        label={item.label}
-                                        keywords={item.keywords}
+                                        key={`hit:${hit.kind}:${hit.id}`}
+                                        value={`hit:${hit.kind}:${hit.id}:${hit.directory_id ?? ''}`}
+                                        label={hit.name}
+                                        keywords={[hit.name, query.trim()]}
                                         className={itemClass}
                                     >
-                                        <CommandItemIcon className="flex size-5 items-center justify-center text-muted-foreground">
-                                            <Icon className="size-4" aria-hidden="true" />
-                                        </CommandItemIcon>
+                                        <CatalogIcon kind={hit.kind} mime={hit.mime_type} />
                                         <CommandItemText className="flex-1 truncate" />
                                     </CommandItem>
-                                );
-                            })}
-                        </CommandGroup>
-                        <CommandGroup className="mt-1 border-t border-border/60 pt-1">
+                                ))}
+                            </CommandGroup>
+                        )}
+                        <CommandGroup>
                             <CommandGroupLabel className="px-2 py-1 text-[11px] font-medium text-muted-foreground">
-                                {t('Quick actions', 'تنظیمات سریع')}
+                                {t('Quick actions', 'عملیات سریع')}
                             </CommandGroupLabel>
+                            <CommandItem
+                                value="action:upload"
+                                label={t('Upload files', 'آپلود فایل')}
+                                keywords={['upload', 'add', 'آپلود', 'بارگذاری', 'فایل']}
+                                className={itemClass}
+                            >
+                                <CommandItemIcon className="flex size-5 items-center justify-center text-primary">
+                                    <Upload className="size-4" aria-hidden="true" />
+                                </CommandItemIcon>
+                                <CommandItemText className="flex-1 truncate" />
+                            </CommandItem>
+                            <CommandItem
+                                value="action:new-folder"
+                                label={t('Create new folder', 'ساخت پوشه جدید')}
+                                keywords={['folder', 'mkdir', 'پوشه', 'جدید']}
+                                className={itemClass}
+                            >
+                                <CommandItemIcon className="flex size-5 items-center justify-center text-amber-600 dark:text-amber-400">
+                                    <FolderPlus className="size-4" aria-hidden="true" />
+                                </CommandItemIcon>
+                                <CommandItemText className="flex-1 truncate" />
+                            </CommandItem>
+                            <CommandItem
+                                value="action:pair-device"
+                                label={t('Pair phone or device (QR)', 'جفت‌سازی گوشی یا دستگاه (QR)')}
+                                keywords={['pair', 'qr', 'phone', 'android', 'جفت‌سازی', 'گوشی']}
+                                className={itemClass}
+                            >
+                                <CommandItemIcon className="flex size-5 items-center justify-center text-emerald-600 dark:text-emerald-400">
+                                    <Smartphone className="size-4" aria-hidden="true" />
+                                </CommandItemIcon>
+                                <CommandItemText className="flex-1 truncate" />
+                            </CommandItem>
+                            <CommandItem
+                                value="action:connect-telegram"
+                                label={t('Connect Telegram account', 'اتصال تلگرام جدید')}
+                                keywords={['telegram', 'connect', 'bot', 'تلگرام', 'اتصال']}
+                                className={itemClass}
+                            >
+                                <CommandItemIcon className="flex size-5 items-center justify-center text-sky-600 dark:text-sky-400">
+                                    <Send className="size-4" aria-hidden="true" />
+                                </CommandItemIcon>
+                                <CommandItemText className="flex-1 truncate" />
+                            </CommandItem>
                             {query.trim().length > 0 && (
                                 <CommandItem
                                     value={`search:${query}`}
                                     label={t(
-                                        `Search files for "${query.trim()}"`,
-                                        `جستجوی فایل‌ها برای «${query.trim()}»`,
+                                        `Open full search for "${query.trim()}"`,
+                                        `باز کردن جستجوی کامل برای «${query.trim()}»`,
                                     )}
                                     keywords={[query.trim()]}
                                     className={itemClass}
@@ -275,9 +397,31 @@ export function CommandPalette({
                                 <CommandItemText className="flex-1 truncate" />
                             </CommandItem>
                         </CommandGroup>
+                        <CommandGroup className="mt-1 border-t border-border/60 pt-1">
+                            <CommandGroupLabel className="px-2 py-1 text-[11px] font-medium text-muted-foreground">
+                                {t('Navigation', 'مسیرها و فضاهای کاری')}
+                            </CommandGroupLabel>
+                            {navItems.map((item) => {
+                                const Icon = item.icon;
+                                return (
+                                    <CommandItem
+                                        key={item.value}
+                                        value={item.value}
+                                        label={item.label}
+                                        keywords={item.keywords}
+                                        className={itemClass}
+                                    >
+                                        <CommandItemIcon className="flex size-5 items-center justify-center text-muted-foreground">
+                                            <Icon className="size-4" aria-hidden="true" />
+                                        </CommandItemIcon>
+                                        <CommandItemText className="flex-1 truncate" />
+                                    </CommandItem>
+                                );
+                            })}
+                        </CommandGroup>
                     </CommandList>
                     <CommandEmpty className="px-4 py-6 text-center text-xs text-muted-foreground">
-                        {t('No matching commands found.', 'موردی پیدا نشد.')}
+                        {t('No matching commands or files found.', 'موردی پیدا نشد.')}
                     </CommandEmpty>
                 </Command>
             </DialogContent>

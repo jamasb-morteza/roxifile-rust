@@ -11,6 +11,7 @@ import {
     LogOut,
     Menu,
     Music,
+    Plus,
     Search,
     Settings,
     Share2,
@@ -41,6 +42,7 @@ import { useLocale } from '../lib/ui-preferences';
 import AppearanceControls from '../components/account/AppearanceControls';
 import BrandMark from '../components/account/BrandMark';
 import { CommandPalette } from '../components/navigation/CommandPalette';
+import { SidebarStorageMeter } from '../components/navigation/SidebarStorageMeter';
 import { Avatar, AvatarFallback } from '../components/ui/avatar';
 import { IconBadge, type IconTone } from '../components/ui/icon-badge';
 import { SegmentedControl, SegmentedControlItem } from '../components/ui/segmented-control';
@@ -436,7 +438,10 @@ export default function AppShell({
                     </Link>
                 </div>
                 <div className="min-h-0 flex-1 overflow-auto p-2">{navigation()}</div>
-                <div className="px-2 pb-2">{profileMenu()}</div>
+                <div className="px-2 pb-2">
+                    <SidebarStorageMeter disabled={navigationBlocked} />
+                    {profileMenu()}
+                </div>
             </aside>
             <div
                 role="separator"
@@ -605,47 +610,61 @@ export default function AppShell({
                     aria-label={t('Mobile quick navigation', 'ناوبری سریع موبایل')}
                     className="flex shrink-0 items-center justify-around border-t border-border/75 bg-background/95 px-2 py-1 lg:hidden"
                 >
-                    {[
-                        {
-                            href: '/files',
-                            label: t('Files', 'فایل‌ها'),
-                            icon: Folder,
-                            active: inFiles && !page.props.trash,
-                        },
-                        {
-                            href: '/search',
-                            label: t('Search', 'جستجو'),
-                            icon: Search,
-                            active: page.component === 'Search/Index',
-                        },
-                        {
-                            href: '/gallery',
-                            label: t('Gallery', 'گالری'),
-                            icon: Images,
-                            active: page.component === 'Gallery/Index',
-                        },
-                        {
-                            href: '/music',
-                            label: t('Music', 'موزیک'),
-                            icon: Music,
-                            active: page.component === 'Music/Index',
-                        },
-                    ].map((item) => {
-                        const NavIcon = item.icon;
-                        return (
-                            <Link
-                                key={item.href}
-                                href={item.href}
-                                aria-current={item.active ? 'page' : undefined}
-                                aria-disabled={navigationBlocked || undefined}
-                                onClick={guardNavigation}
-                                className="flex min-w-0 flex-1 flex-col items-center gap-0.5 rounded-lg px-1 py-1 text-[11px] font-medium text-muted-foreground transition-colors aria-[current=page]:text-primary"
-                            >
-                                <NavIcon className="size-4" aria-hidden="true" />
-                                <span className="truncate">{item.label}</span>
-                            </Link>
-                        );
-                    })}
+                    <Link
+                        href="/files"
+                        aria-current={inFiles && !page.props.trash ? 'page' : undefined}
+                        aria-disabled={navigationBlocked || undefined}
+                        onClick={guardNavigation}
+                        className="flex min-w-0 flex-1 flex-col items-center gap-0.5 rounded-lg px-1 py-1 text-[11px] font-medium text-muted-foreground transition-colors aria-[current=page]:text-primary"
+                    >
+                        <Folder className="size-4" aria-hidden="true" />
+                        <span className="truncate">{t('Files', 'فایل‌ها')}</span>
+                    </Link>
+                    <Link
+                        href="/search"
+                        aria-current={page.component === 'Search/Index' ? 'page' : undefined}
+                        aria-disabled={navigationBlocked || undefined}
+                        onClick={guardNavigation}
+                        className="flex min-w-0 flex-1 flex-col items-center gap-0.5 rounded-lg px-1 py-1 text-[11px] font-medium text-muted-foreground transition-colors aria-[current=page]:text-primary"
+                    >
+                        <Search className="size-4" aria-hidden="true" />
+                        <span className="truncate">{t('Search', 'جستجو')}</span>
+                    </Link>
+                    <button
+                        type="button"
+                        disabled={navigationBlocked}
+                        aria-label={t('Quick upload', 'آپلود سریع')}
+                        onClick={() => {
+                            if (typeof window !== 'undefined' && window.location.pathname === '/files') {
+                                window.dispatchEvent(new CustomEvent('roxifile:quick-upload'));
+                            } else {
+                                router.visit('/files?action=upload');
+                            }
+                        }}
+                        className="flex size-10 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-sm transition-transform active:scale-95 disabled:opacity-50"
+                    >
+                        <Plus className="size-5" aria-hidden="true" />
+                    </button>
+                    <Link
+                        href="/gallery"
+                        aria-current={page.component === 'Gallery/Index' ? 'page' : undefined}
+                        aria-disabled={navigationBlocked || undefined}
+                        onClick={guardNavigation}
+                        className="flex min-w-0 flex-1 flex-col items-center gap-0.5 rounded-lg px-1 py-1 text-[11px] font-medium text-muted-foreground transition-colors aria-[current=page]:text-primary"
+                    >
+                        <Images className="size-4" aria-hidden="true" />
+                        <span className="truncate">{t('Gallery', 'گالری')}</span>
+                    </Link>
+                    <Link
+                        href="/music"
+                        aria-current={page.component === 'Music/Index' ? 'page' : undefined}
+                        aria-disabled={navigationBlocked || undefined}
+                        onClick={guardNavigation}
+                        className="flex min-w-0 flex-1 flex-col items-center gap-0.5 rounded-lg px-1 py-1 text-[11px] font-medium text-muted-foreground transition-colors aria-[current=page]:text-primary"
+                    >
+                        <Music className="size-4" aria-hidden="true" />
+                        <span className="truncate">{t('Music', 'موزیک')}</span>
+                    </Link>
                 </nav>
             </div>
             <CommandPalette
@@ -688,6 +707,7 @@ export default function AppShell({
                     </div>
                     <div className="flex min-h-0 flex-1 flex-col gap-2">
                         <div className="min-h-0 flex-1 overflow-auto">{navigation(true)}</div>
+                        <SidebarStorageMeter disabled={navigationBlocked} onNavigate={() => nav.current?.close()} />
                         {profileMenu(true)}
                     </div>
                 </dialog>

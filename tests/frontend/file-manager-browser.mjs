@@ -1728,20 +1728,25 @@ try {
     );
     await button('Previous');
     await wait('document.body.innerText.includes("Notes.txt")');
-    await evaluate('document.querySelector("main details summary").click()');
-    await evaluate('document.querySelector("main details input[type=number]").focus()');
-    await input('main details input[type=number]', '100');
+    await evaluate(
+        'Array.from(document.querySelectorAll("main button")).find(b=>b.textContent.includes("Filters")).click()',
+    );
+    await wait('!!document.querySelector("[role=dialog] input[type=number]")');
+    await evaluate('document.querySelector("[role=dialog] input[type=number]").focus()');
+    await input('[role="dialog"] input[type=number]', '100');
     await wait('document.body.innerText.includes("Results on this page: 2")');
     assert.equal(searchRequests.at(-1).spec.min_size, 100);
     await evaluate(
-        'Array.from(document.querySelectorAll("main summary")).find(s=>s.textContent.includes("AND/OR")).click()',
+        'Array.from(document.querySelectorAll("[role=dialog] summary")).find(s=>s.textContent.includes("AND/OR")).click()',
     );
-    await input('main input[aria-label=Value]', 'Notes');
+    await input('[role="dialog"] input[aria-label=Value]', 'Notes');
     await button('Apply conditions');
     await wait(
         'document.body.innerText.includes("Conditions are active.") && document.body.innerText.includes("Results on this page: 2")',
     );
     assert.equal(searchRequests.at(-1).spec.conditions.rules[0].value, 'Notes');
+    await button('Done');
+    await wait('!document.querySelector("[role=dialog]")');
     await button('Saved views');
     await wait('document.body.innerText.includes("Initial view")');
     await input('main input[aria-label="Saved view name"]', 'QA smart folder');
@@ -1782,8 +1787,6 @@ try {
     await wait(
         'document.querySelector("main input[type=search]").value === "" && document.body.innerText.includes("Results on this page: 2")',
     );
-    await button('Reset filters');
-    await wait('document.body.innerText.includes("Results on this page: 2")');
     await input('main input[type=search]', 'none');
     await wait('document.body.innerText.includes("No matching entries")');
     searchFailure = true;
@@ -1841,21 +1844,27 @@ try {
     await wait('document.body.innerText.includes("Results on this page: 2")');
     assert.deepEqual(searchRequests.at(-1).spec.tags, ['Finance']);
     await evaluate(
-        'Array.from(document.querySelectorAll("main summary")).find(s=>s.textContent.includes("AND/OR")).click()',
+        'Array.from(document.querySelectorAll("main button")).find(b=>b.textContent.includes("Filters")).click()',
+    );
+    await wait('!!document.querySelector("[role=dialog]")');
+    await evaluate(
+        'Array.from(document.querySelectorAll("[role=dialog] summary")).find(s=>s.textContent.includes("AND/OR")).click()',
     );
     await evaluate(
-        '(()=>{const e=document.querySelector("main select[aria-label=Field]");e.value="tag:tag";e.dispatchEvent(new Event("change",{bubbles:true}));})()',
+        '(()=>{const e=document.querySelector("[role=dialog] select[aria-label=Field]");e.value="tag:tag";e.dispatchEvent(new Event("change",{bubbles:true}));})()',
     );
-    await wait('!!document.querySelector("main select[aria-label=\\"Tag match\\"]")');
+    await wait('!!document.querySelector("[role=dialog] select[aria-label=\\"Tag match\\"]")');
     await evaluate(
-        '(()=>{const e=document.querySelector("main select[aria-label=\\"Tag match\\"]");e.value="exclude";e.dispatchEvent(new Event("change",{bubbles:true}));})()',
+        '(()=>{const e=document.querySelector("[role=dialog] select[aria-label=\\"Tag match\\"]");e.value="exclude";e.dispatchEvent(new Event("change",{bubbles:true}));})()',
     );
-    await input('main input[aria-label="Tag value"]', 'draft');
+    await input('[role="dialog"] input[aria-label="Tag value"]', 'draft');
     await button('Apply conditions');
     await wait(
         'document.body.innerText.includes("Conditions are active.") && document.body.innerText.includes("Results on this page: 2")',
     );
     assert.deepEqual(searchRequests.at(-1).spec.conditions.rules[0], { op: 'tag', value: 'draft', negate: true });
+    await button('Done');
+    await wait('!document.querySelector("[role=dialog]")');
     console.log('PASS: Tag Explorer creation/aliases, search handoff and ConditionEditor tag NOT rule.');
     await evaluate(`document.querySelector('aside button[aria-label="Profile menu"]').click()`);
     await wait(
@@ -1869,7 +1878,7 @@ try {
     );
     assert.equal(await evaluate('window.shellTransfer === document.querySelector("[data-transfer-slot] aside")'), true);
     assert.equal(await evaluate('document.querySelector("label[for=profile-name]").control.name'), 'name');
-    await button('Password');
+    await button('Security & sessions');
     await wait('!!document.querySelector("#change-current")');
     assert.deepEqual(await evaluate('Array.from(new FormData(document.querySelector("main form")).keys())'), [
         'current_password',
@@ -1886,7 +1895,7 @@ try {
     assert.deepEqual(await evaluate('Array.from(new FormData(document.querySelector("main form")).keys())'), [
         'password',
     ]);
-    await button('Device keys');
+    await button('Encryption & vault');
     await wait(
         'document.body.innerText.includes("Existing desktop") && document.body.innerText.includes("Alice laptop")',
     );
@@ -1895,8 +1904,9 @@ try {
     await wait(
         'document.body.innerText.includes("Chromium Test Key") && document.body.innerText.includes("In this browser")',
     );
+    const quotaBefore = quotaRequests;
     quotaFailure = true;
-    await button('Storage usage');
+    await button('Storage & appearance');
     await wait('document.body.innerText.includes("Storage usage is unavailable.")');
     await button('Refresh usage');
     await wait('document.querySelector("main [role=progressbar]")?.getAttribute("aria-valuenow") === "50"');
@@ -1924,7 +1934,7 @@ try {
     assert.equal(await evaluate('!!document.querySelector("main [role=progressbar]")'), false);
     await button('Refresh usage');
     await wait('document.querySelector("main [role=progressbar]")?.getAttribute("aria-valuenow") === "50"');
-    assert.equal(quotaRequests, 4);
+    assert.equal(quotaRequests - quotaBefore, 4);
     await writeFile(
         join(temp, 'storage-desktop.png'),
         Buffer.from((await cdp('Page.captureScreenshot', { format: 'png' })).data, 'base64'),
@@ -1948,7 +1958,7 @@ try {
     await button('English');
     await cdp('Emulation.clearDeviceMetricsOverride');
     await wait('innerWidth > 1024');
-    await button('Advanced settings');
+    await button('Appearance & offline');
     await wait(
         'document.body.innerText.includes("Offline storage on this device") && document.body.innerText.includes("64.0 MiB")',
     );
@@ -1980,13 +1990,13 @@ try {
     console.log(
         'PASS: real quota contract display, exact aggregate bytes, malformed/error recovery, RTL mobile, offline capability/limits and shared theme preferences.',
     );
-    await button('Telegram connections');
+    await button('Telegram & proxies');
     await wait('document.body.innerText.includes("Personal account")');
     assert.equal(await evaluate('document.querySelector("main details").open'), false);
     await evaluate('document.querySelector("main details summary").click()');
     await wait('document.querySelector("main details").open && document.body.innerText.includes("12345")');
     await button('فارسی');
-    await wait('document.querySelector("main").dir === "rtl" && document.body.innerText.includes("اتصال‌های تلگرام")');
+    await wait('document.querySelector("main").dir === "rtl" && document.body.innerText.includes("تلگرام و پروکسی")');
     await cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
     await wait('innerWidth === 390');
     assert.equal(
@@ -2824,7 +2834,7 @@ try {
     await wait(
         'location.pathname === "/music" && !!document.body && document.body.innerText.includes("Midnight Prelude")',
     );
-    assert.equal(await evaluate('!!document.querySelector("header select")'), true);
+    assert.equal(await evaluate('!!document.querySelector("header [data-slot=\\"segmented-control\\"]")'), true);
     musicAware = true;
     const musicReportsBefore = playbackReports.length;
     await evaluate(
@@ -2975,7 +2985,7 @@ try {
     await wait('location.pathname === "/account" && !!document.querySelector("main nav button")');
     await chooseLocale({ evaluate, wait }, 'fa');
     await evaluate(
-        `Array.from(document.querySelectorAll('main nav button')).find(b => b.textContent.includes('رمز عبور')).click()`,
+        `Array.from(document.querySelectorAll('main nav button')).find(b => b.textContent.includes('امنیت و نشست‌ها')).click()`,
     );
     await wait('!!document.querySelector("#change-current")');
     await input('#change-current', 'wrong-current-pass');

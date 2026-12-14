@@ -239,16 +239,14 @@ export async function runProductionUXAudit({ cdp, evaluate, wait, base, temp, sl
     await cdp('Page.navigate', { url: base + '/account' });
     await wait('!!document.querySelector("main nav")');
     for (const [english, persian] of [
-        ['Password', 'رمز عبور'],
-        ['Sensitive operations', 'عملیات حساس'],
-        ['Devices & sessions', 'دستگاه‌ها و نشست‌ها'],
-        ['Device keys', 'کلیدهای دستگاه'],
-        ['Storage usage', 'مصرف فضای ذخیره‌سازی'],
-        ['Telegram connections', 'اتصال‌های تلگرام'],
-        ['Advanced settings', 'تنظیمات پیشرفته'],
+        ['Profile', 'پروفایل'],
+        ['Security & sessions', 'امنیت و نشست‌ها'],
+        ['Telegram & proxies', 'تلگرام و پروکسی'],
+        ['Encryption & vault', 'رمزنگاری و گاوصندوق'],
+        ['Storage & appearance', 'فضا و ظاهر'],
     ]) {
         await evaluate(`Array.from(document.querySelectorAll('main nav button')).find(button =>
-            [${JSON.stringify(english)}, ${JSON.stringify(persian)}].includes(button.textContent.trim())).click()`);
+            [${JSON.stringify(english)}, ${JSON.stringify(persian)}].some(t => button.textContent.includes(t))).click()`);
         const name = 'account-' + english.toLowerCase().replaceAll(/[^a-z]+/g, '-');
         for (const mode of modes) checks.push(await inspectUX({ cdp, evaluate, wait, sleep }, name, mode));
         await writeFile(
@@ -269,7 +267,7 @@ export async function runProductionUXAudit({ cdp, evaluate, wait, base, temp, sl
     await wait('document.activeElement?.id==="shell-content"');
     assert.ok(
         await evaluate(
-            '["files","music","gallery"].every(v => Array.from(document.querySelectorAll("header select option")).some(o=>o.value===v))',
+            '["Files","Music","Gallery","فایل‌ها","موسیقی","گالری"].filter(t => Array.from(document.querySelectorAll("header [data-slot=\\"segmented-control-item\\"]")).some(el => el.textContent?.trim() === t)).length === 3',
         ),
         'production workspace switcher exposes Files, Music and Gallery',
     );
@@ -396,8 +394,13 @@ export async function runMenuUXAudit({ cdp, evaluate, wait, base, temp, sleep })
         await cdp('Page.navigate', { url: base + '/search' });
         await wait('location.pathname === "/search" && !!document.querySelector("main input[type=search]")');
         await click('نماهای ذخیره‌شده', 'document.querySelector("main header")');
-        await evaluate('document.querySelector("main details").open = true');
         await capture('search-panels-' + suffix, 'main label');
+        await evaluate(
+            `Array.from(document.querySelectorAll('main button')).find(button => button.textContent.includes('فیلترها')).click()`,
+        );
+        await capture('search-filters-' + suffix, '[role="dialog"]', true);
+        await click('انجام شد', 'document.querySelector("[role=dialog]")');
+        await wait('!document.querySelector("[role=dialog]")');
 
         await cdp('Page.navigate', { url: base + '/admin/users' });
         await wait('location.pathname === "/admin/users" && !!document.querySelector("main article")');

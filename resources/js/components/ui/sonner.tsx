@@ -25,7 +25,7 @@ function Toaster({
             side="bottom"
             align="end"
             className={cn(
-                'toaster group right-6 bottom-6 h-(--toast-front-height) w-[356px] data-expanded:h-[calc(var(--toast-stack-height)+(var(--toast-count)-1)*14px)] max-sm:right-4 max-sm:bottom-4 max-sm:left-4 max-sm:w-auto',
+                'toaster group end-6 bottom-6 h-(--toast-front-height) w-[356px] data-expanded:h-[calc(var(--toast-stack-height)+(var(--toast-count)-1)*14px)] max-sm:inset-x-4 max-sm:bottom-4 max-sm:w-auto',
                 className,
             )}
             {...props}

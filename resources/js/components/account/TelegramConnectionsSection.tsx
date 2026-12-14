@@ -1,3 +1,4 @@
+import { toast } from '@ui-sdk/react/toast';
 import {
     Bookmark,
     Bot,
@@ -25,9 +26,11 @@ import { useAccountText } from '@/components/account/AccountFields';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { ChoiceCard, ChoiceCardGroup } from '@/components/ui/choice-card';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { IconBadge } from '@/components/ui/icon-badge';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { Switch } from '@/components/ui/switch';
 import { useNavigationGuard } from '@/layouts/navigation-guard';
 import { errorLabel, json, mutate } from '@/lib/catalog-ui';
 import { storageSize } from '@/lib/storage-usage';
@@ -234,7 +237,13 @@ export function TelegramConnectionsSection({
     const [statusMessage, setStatusMessage] = useState<string | null>(null);
     const [actionError, setActionError] = useState<string | null>(null);
 
-    const [showCreateForm, setShowCreateForm] = useState(false);
+    const [showCreateForm, setShowCreateForm] = useState(
+        () =>
+            typeof window !== 'undefined' &&
+            verified &&
+            new URLSearchParams(window.location.search).get('action') === 'connect',
+    );
+    const [createStep, setCreateStep] = useState<1 | 2 | 3>(1);
     const [createKind, setCreateKind] = useState<'personal' | 'bot'>('personal');
     const [createLabel, setCreateLabel] = useState('');
     const [createDestKind, setCreateDestKind] = useState<'saved_messages' | 'channel' | 'group'>('saved_messages');
@@ -398,22 +407,25 @@ export function TelegramConnectionsSection({
             };
             const created = await mutate<TelegramConnectionItem>('/account/telegram-connections', 'POST', payload);
             setShowCreateForm(false);
+            setCreateStep(1);
             setCreateLabel('');
             setCreateChatId('');
             setCreateDestTitle('');
             setCreateQuotaMib('');
             setCreateMaxUploadMib('');
             setCreateIsDefault(false);
-            setStatusMessage(
-                t(
-                    `Connection #${created.id} added. Finish signing in below to start storing files.`,
-                    `اتصال #${created.id} ساخته شد. برای شروع ذخیره‌سازی، ورود به تلگرام را در کارت زیر کامل کنید.`,
-                ),
+            const msg = t(
+                `Connection #${created.id} added. Finish signing in below to start storing files.`,
+                `اتصال #${created.id} ساخته شد. برای شروع ذخیره‌سازی، ورود به تلگرام را در کارت زیر کامل کنید.`,
             );
+            setStatusMessage(msg);
+            toast.success(msg);
             await loadConnections(true);
             notifyConnectionsChanged();
         } catch (err) {
-            setActionError(errorLabel(err, locale));
+            const msg = errorLabel(err, locale);
+            setActionError(msg);
+            toast.error(msg);
         } finally {
             setBusyKey(null);
         }
@@ -546,11 +558,15 @@ export function TelegramConnectionsSection({
             });
             setDisconnectId(null);
             setAutoCreateId(null);
-            setStatusMessage(t('Telegram connection disconnected.', 'اتصال تلگرام با موفقیت قطع شد.'));
+            const msg = t('Telegram connection disconnected.', 'اتصال تلگرام با موفقیت قطع شد.');
+            setStatusMessage(msg);
+            toast.success(msg);
             await loadConnections(true);
             notifyConnectionsChanged();
         } catch (err) {
-            setActionError(errorLabel(err, locale));
+            const msg = errorLabel(err, locale);
+            setActionError(msg);
+            toast.error(msg);
         } finally {
             setDisconnectPassword('');
             setBusyKey(null);
@@ -594,11 +610,15 @@ export function TelegramConnectionsSection({
         setBusyKey(`delete-${id}`);
         try {
             await mutate(`/account/telegram-connections/${id}`, 'DELETE');
-            setStatusMessage(t('Disconnected Telegram connection removed.', 'اتصال قطع‌شده از لیست حذف شد.'));
+            const msg = t('Disconnected Telegram connection removed.', 'اتصال قطع‌شده از لیست حذف شد.');
+            setStatusMessage(msg);
+            toast.success(msg);
             await loadConnections(true);
             notifyConnectionsChanged();
         } catch (err) {
-            setActionError(errorLabel(err, locale));
+            const msg = errorLabel(err, locale);
+            setActionError(msg);
+            toast.error(msg);
         } finally {
             setBusyKey(null);
         }
@@ -1001,11 +1021,12 @@ export function TelegramConnectionsSection({
                             onClick={() => {
                                 setCreateKind('personal');
                                 setCreateDestKind('saved_messages');
-                                setShowCreateForm((prev) => !prev);
+                                setCreateStep(1);
+                                setShowCreateForm(true);
                             }}
                         >
                             <Plus className="size-3.5" aria-hidden="true" />
-                            {t('Add connection', 'افزودن اتصال')}
+                            {t('Connect Telegram', 'اتصال تلگرام جدید')}
                         </Button>
                     )}
                     <Button
@@ -1052,189 +1073,259 @@ export function TelegramConnectionsSection({
                 </div>
             )}
 
-            {showCreateForm && verified && (
-                <form
-                    onSubmit={handleCreateConnection}
-                    className="space-y-4 rounded-xl border border-primary/25 bg-card p-4 text-sm shadow-xs"
-                >
-                    <div className="space-y-1.5">
-                        <Label className="text-xs font-medium text-muted-foreground">
-                            {t('1. Choose connection type', '۱. نوع اتصال را انتخاب کنید')}
-                        </Label>
-                        <ChoiceCardGroup label={t('Connection type', 'نوع اتصال')} columns={2}>
-                            <ChoiceCard
-                                selected={createKind === 'personal'}
-                                onSelect={() => setCreateKind('personal')}
-                                title={t('Personal account', 'حساب شخصی')}
-                                badge={t('Recommended', 'پیشنهادی')}
-                                description={t(
-                                    'Supports Saved Messages and one-click auto-creation of private channels or groups.',
-                                    'پشتیبانی از پیام‌های ذخیره‌شده و ساخت خودکار کانال یا گروه خصوصی.',
-                                )}
-                                icon={UserRound}
-                                tone="sky"
-                            />
-                            <ChoiceCard
-                                selected={createKind === 'bot'}
-                                onSelect={() => {
-                                    setCreateKind('bot');
-                                    if (createDestKind === 'saved_messages') {
-                                        setCreateDestKind('channel');
-                                    }
-                                }}
-                                title={t('Bot connection', 'اتصال ربات')}
-                                description={t(
-                                    'Uses a @BotFather token to upload to an existing channel or group you manage.',
-                                    'مناسب برای آپلود با توکن ربات در یک کانال یا گروه موجود.',
-                                )}
-                                icon={Bot}
-                                tone="violet"
-                            />
-                        </ChoiceCardGroup>
-                    </div>
-
-                    <div className="space-y-1.5">
-                        <Label className="text-xs font-medium text-muted-foreground">
-                            {t('2. Where should files be stored?', '۲. فایل‌ها کجا ذخیره شوند؟')}
-                        </Label>
-                        <ChoiceCardGroup
-                            label={t('Storage destination', 'مقصد ذخیره‌سازی')}
-                            columns={createKind === 'personal' ? 3 : 2}
-                        >
-                            {createKind === 'personal' && (
-                                <ChoiceCard
-                                    selected={createDestKind === 'saved_messages'}
-                                    onSelect={() => setCreateDestKind('saved_messages')}
-                                    title={t('Saved Messages', 'پیام‌های ذخیره‌شده')}
-                                    badge={t('Fastest', 'سریع‌ترین')}
-                                    description={t(
-                                        'Ready right away — you can switch or auto-create a channel later.',
-                                        'آماده بلافاصله پس از ورود؛ بعداً هم می‌توانید کانال خودکار بسازید.',
-                                    )}
-                                    icon={Bookmark}
-                                    tone="amber"
-                                />
+            <Dialog
+                open={showCreateForm && verified}
+                onOpenChange={(next) => {
+                    setShowCreateForm(next);
+                    if (!next) setCreateStep(1);
+                }}
+            >
+                <DialogContent className="max-w-xl">
+                    <DialogHeader>
+                        <DialogTitle>{t('Connect Telegram storage', 'اتصال فضای ذخیره‌سازی تلگرام')}</DialogTitle>
+                        <DialogDescription>
+                            {t(
+                                `Step ${createStep} of 3 — configure your account type, destination, and optional limits.`,
+                                `مرحله ${createStep} از ۳ — نوع حساب، مقصد ذخیره و محدودیت‌های اختیاری را مشخص کنید.`,
                             )}
-                            <ChoiceCard
-                                selected={createDestKind === 'channel'}
-                                onSelect={() => setCreateDestKind('channel')}
-                                title={t('Private channel', 'کانال خصوصی')}
-                                description={t(
-                                    'Dedicated private archive channel with an existing chat ID.',
-                                    'کانال خصوصی با شناسه عددی مشخص برای آرشیو منظم فایل‌ها.',
-                                )}
-                                icon={Radio}
-                                tone="sky"
+                        </DialogDescription>
+                    </DialogHeader>
+                    <div className="flex items-center gap-1.5" aria-label={t('Wizard steps', 'مراحل ویزارد')}>
+                        {([1, 2, 3] as const).map((step) => (
+                            <button
+                                key={step}
+                                type="button"
+                                onClick={() => setCreateStep(step)}
+                                className={
+                                    'h-1.5 flex-1 rounded-full transition-colors ' +
+                                    (createStep >= step ? 'bg-primary' : 'bg-muted')
+                                }
+                                aria-label={t(`Step ${step}`, `مرحله ${step}`)}
                             />
-                            <ChoiceCard
-                                selected={createDestKind === 'group'}
-                                onSelect={() => setCreateDestKind('group')}
-                                title={t('Private group', 'گروه خصوصی')}
-                                description={t(
-                                    'Private supergroup with an existing chat ID.',
-                                    'گروه خصوصی با شناسه عددی مشخص.',
-                                )}
-                                icon={Users}
-                                tone="emerald"
-                            />
-                        </ChoiceCardGroup>
+                        ))}
                     </div>
-
-                    <div className="grid gap-3 sm:grid-cols-2">
-                        <div className="space-y-1">
-                            <Label htmlFor="tg-create-label">
-                                {t('Friendly name (optional)', 'نام دلخواه (اختیاری)')}
-                            </Label>
-                            <Input
-                                id="tg-create-label"
-                                value={createLabel}
-                                onChange={(e) => setCreateLabel(e.target.value)}
-                                placeholder={t('e.g. My Cloud Drive', 'مثلاً فضای ابری من')}
-                                maxLength={120}
-                            />
-                        </div>
-                        {createDestKind !== 'saved_messages' && (
-                            <>
-                                <div className="space-y-1">
-                                    <Label htmlFor="tg-create-chat-id">{t('Target chat ID', 'شناسه عددی چت')}</Label>
-                                    <Input
-                                        id="tg-create-chat-id"
-                                        dir="ltr"
-                                        value={createChatId}
-                                        onChange={(e) => setCreateChatId(e.target.value)}
-                                        placeholder="-1001234567890"
-                                        required
-                                    />
-                                </div>
-                                <div className="space-y-1 sm:col-span-2">
-                                    <Label htmlFor="tg-create-dest-title">
-                                        {t('Channel or group title (optional)', 'عنوان کانال یا گروه (اختیاری)')}
+                    <form onSubmit={handleCreateConnection} className="space-y-4 text-sm">
+                        {createStep === 1 && (
+                            <div className="space-y-4 tab-panel-arrive">
+                                <div className="space-y-1.5">
+                                    <Label className="text-xs font-medium text-muted-foreground">
+                                        {t('1. Choose connection type', '۱. نوع اتصال را انتخاب کنید')}
                                     </Label>
-                                    <Input
-                                        id="tg-create-dest-title"
-                                        value={createDestTitle}
-                                        onChange={(e) => setCreateDestTitle(e.target.value)}
-                                        maxLength={200}
+                                    <ChoiceCardGroup label={t('Connection type', 'نوع اتصال')} columns={2}>
+                                        <ChoiceCard
+                                            selected={createKind === 'personal'}
+                                            onSelect={() => setCreateKind('personal')}
+                                            title={t('Personal account', 'حساب شخصی')}
+                                            badge={t('Recommended', 'پیشنهادی')}
+                                            description={t(
+                                                'Supports Saved Messages and one-click auto-creation of private channels or groups.',
+                                                'پشتیبانی از پیام‌های ذخیره‌شده و ساخت خودکار کانال یا گروه خصوصی.',
+                                            )}
+                                            icon={UserRound}
+                                            tone="sky"
+                                        />
+                                        <ChoiceCard
+                                            selected={createKind === 'bot'}
+                                            onSelect={() => {
+                                                setCreateKind('bot');
+                                                if (createDestKind === 'saved_messages') {
+                                                    setCreateDestKind('channel');
+                                                }
+                                            }}
+                                            title={t('Bot connection', 'اتصال ربات')}
+                                            description={t(
+                                                'Uses a @BotFather token to upload to an existing channel or group you manage.',
+                                                'مناسب برای آپلود با توکن ربات در یک کانال یا گروه موجود.',
+                                            )}
+                                            icon={Bot}
+                                            tone="violet"
+                                        />
+                                    </ChoiceCardGroup>
+                                </div>
+                                <div className="flex justify-end gap-2">
+                                    <Button
+                                        type="button"
+                                        variant="ghost"
+                                        size="sm"
+                                        onClick={() => setShowCreateForm(false)}
+                                    >
+                                        {t('Cancel', 'انصراف')}
+                                    </Button>
+                                    <Button type="button" size="sm" onClick={() => setCreateStep(2)}>
+                                        {t('Next: Destination', 'بعدی: انتخاب مقصد')}
+                                    </Button>
+                                </div>
+                            </div>
+                        )}
+
+                        {createStep === 2 && (
+                            <div className="space-y-4 tab-panel-arrive">
+                                <div className="space-y-1.5">
+                                    <Label className="text-xs font-medium text-muted-foreground">
+                                        {t('2. Where should files be stored?', '۲. فایل‌ها کجا ذخیره شوند؟')}
+                                    </Label>
+                                    <ChoiceCardGroup
+                                        label={t('Storage destination', 'مقصد ذخیره‌سازی')}
+                                        columns={createKind === 'personal' ? 3 : 2}
+                                    >
+                                        {createKind === 'personal' && (
+                                            <ChoiceCard
+                                                selected={createDestKind === 'saved_messages'}
+                                                onSelect={() => setCreateDestKind('saved_messages')}
+                                                title={t('Saved Messages', 'پیام‌های ذخیره‌شده')}
+                                                badge={t('Fastest', 'سریع‌ترین')}
+                                                description={t(
+                                                    'Ready right away — you can switch or auto-create a channel later.',
+                                                    'آماده بلافاصله پس از ورود؛ بعداً هم می‌توانید کانال خودکار بسازید.',
+                                                )}
+                                                icon={Bookmark}
+                                                tone="amber"
+                                            />
+                                        )}
+                                        <ChoiceCard
+                                            selected={createDestKind === 'channel'}
+                                            onSelect={() => setCreateDestKind('channel')}
+                                            title={t('Private channel', 'کانال خصوصی')}
+                                            description={t(
+                                                'Dedicated private archive channel with an existing chat ID.',
+                                                'کانال خصوصی با شناسه عددی مشخص برای آرشیو منظم فایل‌ها.',
+                                            )}
+                                            icon={Radio}
+                                            tone="sky"
+                                        />
+                                        <ChoiceCard
+                                            selected={createDestKind === 'group'}
+                                            onSelect={() => setCreateDestKind('group')}
+                                            title={t('Private group', 'گروه خصوصی')}
+                                            description={t(
+                                                'Private supergroup with an existing chat ID.',
+                                                'گروه خصوصی با شناسه عددی مشخص.',
+                                            )}
+                                            icon={Users}
+                                            tone="emerald"
+                                        />
+                                    </ChoiceCardGroup>
+                                </div>
+                                <div className="grid gap-3 sm:grid-cols-2">
+                                    <div className="space-y-1">
+                                        <Label htmlFor="tg-create-label">
+                                            {t('Friendly name (optional)', 'نام دلخواه (اختیاری)')}
+                                        </Label>
+                                        <Input
+                                            id="tg-create-label"
+                                            value={createLabel}
+                                            onChange={(e) => setCreateLabel(e.target.value)}
+                                            placeholder={t('e.g. My Cloud Drive', 'مثلاً فضای ابری من')}
+                                            maxLength={120}
+                                        />
+                                    </div>
+                                    {createDestKind !== 'saved_messages' && (
+                                        <>
+                                            <div className="space-y-1">
+                                                <Label htmlFor="tg-create-chat-id">
+                                                    {t('Target chat ID', 'شناسه عددی چت')}
+                                                </Label>
+                                                <Input
+                                                    id="tg-create-chat-id"
+                                                    dir="ltr"
+                                                    value={createChatId}
+                                                    onChange={(e) => setCreateChatId(e.target.value)}
+                                                    placeholder="-1001234567890"
+                                                    required
+                                                />
+                                            </div>
+                                            <div className="space-y-1 sm:col-span-2">
+                                                <Label htmlFor="tg-create-dest-title">
+                                                    {t(
+                                                        'Channel or group title (optional)',
+                                                        'عنوان کانال یا گروه (اختیاری)',
+                                                    )}
+                                                </Label>
+                                                <Input
+                                                    id="tg-create-dest-title"
+                                                    value={createDestTitle}
+                                                    onChange={(e) => setCreateDestTitle(e.target.value)}
+                                                    maxLength={200}
+                                                />
+                                            </div>
+                                        </>
+                                    )}
+                                </div>
+                                <div className="flex justify-between gap-2">
+                                    <Button type="button" variant="outline" size="sm" onClick={() => setCreateStep(1)}>
+                                        {t('Back', 'قبلی')}
+                                    </Button>
+                                    <Button
+                                        type="button"
+                                        size="sm"
+                                        disabled={createDestKind !== 'saved_messages' && !createChatId.trim()}
+                                        onClick={() => setCreateStep(3)}
+                                    >
+                                        {t('Next: Options', 'بعدی: گزینه‌ها')}
+                                    </Button>
+                                </div>
+                            </div>
+                        )}
+
+                        {createStep === 3 && (
+                            <div className="space-y-4 tab-panel-arrive">
+                                <div className="grid gap-3 sm:grid-cols-2">
+                                    <div className="space-y-1">
+                                        <Label htmlFor="tg-create-quota">
+                                            {t('Connection quota (MiB, optional)', 'سهمیه اتصال (مگابایت، اختیاری)')}
+                                        </Label>
+                                        <Input
+                                            id="tg-create-quota"
+                                            dir="ltr"
+                                            type="number"
+                                            min="1"
+                                            value={createQuotaMib}
+                                            onChange={(e) => setCreateQuotaMib(e.target.value)}
+                                            placeholder="5120"
+                                        />
+                                    </div>
+                                    <div className="space-y-1">
+                                        <Label htmlFor="tg-create-max-up">
+                                            {t('Max file size (MiB, optional)', 'حداکثر حجم فایل (مگابایت)')}
+                                        </Label>
+                                        <Input
+                                            id="tg-create-max-up"
+                                            dir="ltr"
+                                            type="number"
+                                            min="1"
+                                            value={createMaxUploadMib}
+                                            onChange={(e) => setCreateMaxUploadMib(e.target.value)}
+                                            placeholder="2000"
+                                        />
+                                    </div>
+                                </div>
+                                <div className="flex items-center justify-between gap-3 rounded-xl border border-border/75 bg-muted/20 px-3 py-2.5">
+                                    <span className="text-xs font-medium">
+                                        {t('Use as default storage connection', 'تنظیم به‌عنوان اتصال پیش‌فرض')}
+                                    </span>
+                                    <Switch
+                                        checked={createIsDefault}
+                                        onCheckedChange={(v) => setCreateIsDefault(Boolean(v))}
+                                        aria-label={t(
+                                            'Use as default storage connection',
+                                            'تنظیم به‌عنوان اتصال پیش‌فرض',
+                                        )}
                                     />
                                 </div>
-                            </>
+                                <div className="flex justify-between gap-2">
+                                    <Button type="button" variant="outline" size="sm" onClick={() => setCreateStep(2)}>
+                                        {t('Back', 'قبلی')}
+                                    </Button>
+                                    <Button type="submit" size="sm" disabled={busyKey === 'create'}>
+                                        <Plus className="size-3.5" aria-hidden="true" />
+                                        {t('Create connection', 'ایجاد اتصال')}
+                                    </Button>
+                                </div>
+                            </div>
                         )}
-                    </div>
-
-                    <details className="rounded-xl border border-border/75 bg-muted/15 p-3 text-xs">
-                        <summary className="cursor-pointer font-medium text-muted-foreground">
-                            {t('Optional limits & default setting', 'تنظیمات پیش‌فرض و محدودیت‌های اختیاری')}
-                        </summary>
-                        <div className="mt-3 grid gap-3 sm:grid-cols-2">
-                            <div className="space-y-1">
-                                <Label htmlFor="tg-create-quota">
-                                    {t('Connection quota (MiB, optional)', 'سهمیه اتصال (مگابایت، اختیاری)')}
-                                </Label>
-                                <Input
-                                    id="tg-create-quota"
-                                    dir="ltr"
-                                    type="number"
-                                    min="1"
-                                    value={createQuotaMib}
-                                    onChange={(e) => setCreateQuotaMib(e.target.value)}
-                                    placeholder="5120"
-                                />
-                            </div>
-                            <div className="space-y-1">
-                                <Label htmlFor="tg-create-max-up">
-                                    {t('Max file size (MiB, optional)', 'حداکثر حجم فایل (مگابایت)')}
-                                </Label>
-                                <Input
-                                    id="tg-create-max-up"
-                                    dir="ltr"
-                                    type="number"
-                                    min="1"
-                                    value={createMaxUploadMib}
-                                    onChange={(e) => setCreateMaxUploadMib(e.target.value)}
-                                    placeholder="2000"
-                                />
-                            </div>
-                        </div>
-                        <label className="mt-3 flex items-center gap-2 text-sm">
-                            <input
-                                type="checkbox"
-                                checked={createIsDefault}
-                                onChange={(e) => setCreateIsDefault(e.target.checked)}
-                            />
-                            {t('Use as default storage connection', 'تنظیم به‌عنوان اتصال پیش‌فرض')}
-                        </label>
-                    </details>
-
-                    <div className="flex flex-wrap gap-2">
-                        <Button type="submit" size="sm" disabled={busyKey === 'create'}>
-                            {t('Create connection', 'ایجاد اتصال')}
-                        </Button>
-                        <Button type="button" variant="outline" size="sm" onClick={() => setShowCreateForm(false)}>
-                            {t('Cancel', 'انصراف')}
-                        </Button>
-                    </div>
-                </form>
-            )}
+                    </form>
+                </DialogContent>
+            </Dialog>
 
             {connections.length === 0 ? (
                 <div className="flex flex-col items-center gap-2 rounded-xl border border-dashed bg-muted/15 px-4 py-8 text-center">
