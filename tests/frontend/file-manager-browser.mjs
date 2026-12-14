@@ -2848,7 +2848,9 @@ try {
     await cdp('Page.navigate', { url: base + '/gallery' });
     await wait('location.pathname === "/gallery" && !!document.body && document.body.innerText.includes("Pixel.png")');
     assert.equal(await evaluate('document.querySelectorAll("[data-gallery-item]").length'), 2);
-    await evaluate(`document.querySelector('[data-gallery-item="13"] button').click()`);
+    await evaluate(
+        `(() => { const b = document.querySelector('[data-gallery-item="13"] button'); b.focus(); b.click(); })()`,
+    );
     await wait('!!document.querySelector("[role=dialog]")');
     assert.equal(await evaluate('!!document.querySelector("[role=dialog] img")'), true);
     await evaluate(`document.querySelector('[role="dialog"] button[aria-label="بستن نمایشگر"]').click()`);
@@ -2983,6 +2985,61 @@ try {
     );
     console.log(
         'PASS: desktop resizable sidebar persistence, catalog clipboard Copy/Cut/Paste, and Persian localized validation.',
+    );
+    await cdp('Page.navigate', { url: base + '/files' });
+    await wait('location.pathname === "/files" && !!document.querySelector("[data-testid=route-announcer]")');
+    assert.equal(
+        await evaluate(
+            '(() => { const el = document.querySelector("[data-testid=route-announcer]"); return el.getAttribute("role") === "status" && el.getAttribute("aria-live") === "polite" && el.textContent.trim().length > 0; })()',
+        ),
+        true,
+    );
+    await button('پوشه جدید');
+    await wait('!!document.querySelector("dialog[open][aria-modal=true][aria-labelledby]")');
+    assert.equal(
+        await evaluate(
+            '(() => { const d = document.querySelector("dialog[open]"); const h = document.getElementById(d.getAttribute("aria-labelledby")); return !!h && h.textContent.trim().length > 0; })()',
+        ),
+        true,
+    );
+    await evaluate('document.querySelector("dialog[open]").dispatchEvent(new Event("cancel", { cancelable: true }))');
+    await wait('!document.querySelector("dialog[open]")');
+    await wait('!!document.querySelector("tr[data-entry] button[aria-label^=\\"عملیات \\"]")');
+    await evaluate('document.querySelector("tr[data-entry] button[aria-label^=\\"عملیات \\"]").click()');
+    await wait('!!document.querySelector("[role=menu] [role=menuitem]")');
+    const firstMenuText = await evaluate('document.activeElement?.textContent?.trim()');
+    await evaluate(
+        'document.querySelector("[role=menu]").dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true, cancelable: true }))',
+    );
+    const lastMenuText = await evaluate('document.activeElement?.textContent?.trim()');
+    assert.notEqual(lastMenuText, firstMenuText);
+    await evaluate(
+        'document.querySelector("[role=menu]").dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true, cancelable: true }))',
+    );
+    assert.equal(await evaluate('document.activeElement?.textContent?.trim()'), firstMenuText);
+    await evaluate(
+        'document.querySelector("[role=menu]").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))',
+    );
+    await wait('!document.querySelector("[role=menu]")');
+    await cdp('Page.navigate', { url: base + '/gallery' });
+    await wait('location.pathname === "/gallery" && !!document.querySelector(\'[data-gallery-item="13"] button\')');
+    await evaluate(
+        `(() => { const b = document.querySelector('[data-gallery-item="13"] button'); b.focus(); b.click(); })()`,
+    );
+    await wait(
+        '!!document.querySelector(\'[role="dialog"][aria-modal="true"][aria-labelledby="gallery-viewer-heading"]\')',
+    );
+    assert.equal(await evaluate('document.querySelector("[role=dialog]").contains(document.activeElement)'), true);
+    await evaluate(
+        'window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))',
+    );
+    await wait('!document.querySelector("[role=dialog]")');
+    assert.equal(
+        await evaluate('document.activeElement === document.querySelector(\'[data-gallery-item="13"] button\')'),
+        true,
+    );
+    console.log(
+        'PASS: route announcer, modal aria-modal/aria-labelledby, menu arrow/Home/End/Escape navigation, and gallery focus restore.',
     );
     await runProductionUXAudit({ cdp, evaluate, wait, base, temp, sleep });
     await runMenuUXAudit({ cdp, evaluate, wait, base, temp, sleep });

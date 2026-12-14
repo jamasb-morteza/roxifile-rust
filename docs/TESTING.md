@@ -428,3 +428,14 @@ python3 scripts/qa-mesh-quic-local.py --relay-mode forced --interrupt --root-rec
   - `npm run test:frontend`: **111/111** passed (`0` failed, including `panel-resize.test.ts`, `catalog-clipboard.test.ts`, and `localized-errors.test.ts`).
   - `npm run build` (`3.46s`) and headless Chromium `npm run test:browser` (desktop sidebar resize & reload persistence, catalog Copy/Cut/Paste across folder navigation, Persian `/account/password` validation alert, **96** UX combinations, **17** Persian RTL menu/panel reviews) passed cleanly.
 - Open cross-browser & live gates: Safari/Firefox QA, accessibility audit (`ROXI-17F`), live external S3/MTProto/physical Mesh QA, and sustained production benchmarks remain open (**Release: Not ready**).
+
+## 2026-12-14 — Slice H: Phase 17 Accessibility Completion (`ROXI-17F.01–.06`, `.08`)
+
+- Added `resources/js/lib/a11y.ts` (`nextMenuFocusIndex`, `nextTrappedFocusIndex`, WCAG 2.1 `relativeLuminance`/`contrastRatio`/`meetsWcagAA`, `formatRouteAnnouncement`) and `tests/frontend/a11y.test.ts`.
+- Added polite route live announcer (`[data-testid="route-announcer"]`) and explicit `aria-modal="true"` on mobile drawer in `AppShell.tsx`; upgraded `Files/Index.tsx` `Modal` to `aria-modal="true"` + `aria-labelledby` and context menu to `role="menu"` / `role="menuitem"` with `ArrowDown`/`ArrowUp`/`Home`/`End`/`Escape`/`Tab` navigation; added focus trap, `Tab` wrapping, `Escape` trigger focus restoration, `aria-labelledby`, and polite viewer live region in `Gallery/Index.tsx`.
+- Expanded `tests/frontend/ux-audit-browser.mjs` WCAG AA contrast checks to 13 semantic pairs across all 96 EN/FA light/dark desktop/mobile combinations (`text`, `card`, `popover`, `primary`, `secondary`, `muted`, `mutedSurface`, `accent`, `danger`, `sidebar`, `sidebarAccent` >= 4.5:1; `ring`, `input` >= 3.0:1) plus `Accessibility.getFullAXTree` unnamed-control checks and extended `tests/frontend/file-manager-browser.mjs` E2E.
+- Final verification on local `main`:
+  - `npm run check:fix`, `npm run types:check`, `npm run check` (**181** files formatted, **164** checked, 0 warnings/errors).
+  - `npm run test:frontend`: **115/115** passed (`0` failed).
+  - `npm run build` (`2.39s`) and headless Chromium `npm run test:browser` (route announcer, modal `aria-labelledby`, menu `End`/`Home`/`Escape`, gallery viewer focus restore, **96** UX combinations across 13 contrast pairs & AXTree, **17** Persian RTL menu/panel reviews) passed cleanly.
+- Open release gates: manual NVDA/VoiceOver assistive-tech walkthrough, external WCAG certification, and Phase 18–26 work remain open (**Release: Not ready**).

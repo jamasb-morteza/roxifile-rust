@@ -44,6 +44,7 @@ import { Head, Link, router } from '@inertiajs/react';
 import {
     useCallback,
     useEffect,
+    useId,
     useMemo,
     useRef,
     useState,
@@ -51,6 +52,7 @@ import {
     type MouseEvent,
     type ReactNode,
 } from 'react';
+import { nextMenuFocusIndex } from '../../lib/a11y';
 import { parseByteCount } from '../../lib/byte-units';
 import {
     allLoaded,
@@ -225,6 +227,7 @@ function Modal({
     onClose: () => void;
 }) {
     const ref = useRef<HTMLDialogElement>(null);
+    const titleId = useId();
     useEffect(() => {
         const dialog = ref.current;
         const previous = document.activeElement;
@@ -237,14 +240,17 @@ function Modal({
     return (
         <dialog
             ref={ref}
-            aria-label={title}
+            aria-modal="true"
+            aria-labelledby={titleId}
             onCancel={(e) => {
                 e.preventDefault();
                 if (!busy) onClose();
             }}
             className="m-auto max-h-[85dvh] w-[min(94vw,34rem)] overflow-auto rounded-xl border border-border/80 bg-background p-5 text-foreground shadow-xl backdrop:bg-black/45"
         >
-            <h2 className="mb-3 text-base font-semibold tracking-tight">{title}</h2>
+            <h2 id={titleId} className="mb-3 text-base font-semibold tracking-tight">
+                {title}
+            </h2>
             {children}
         </dialog>
     );
@@ -951,7 +957,8 @@ function FileManager({
                 return (
                     <button
                         key={kind}
-                        className="flex w-full items-center gap-2 rounded-md px-3 py-2 text-start text-sm hover:bg-accent disabled:opacity-50"
+                        role="menuitem"
+                        className="flex w-full items-center gap-2 rounded-md px-3 py-2 text-start text-sm hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
                         disabled={unavailable}
                         onClick={onSelect}
                     >
@@ -985,7 +992,8 @@ function FileManager({
                         <>
                             <button
                                 key="clip-copy"
-                                className="flex w-full items-center gap-2 rounded-md px-3 py-2 text-start text-sm hover:bg-accent disabled:opacity-50"
+                                role="menuitem"
+                                className="flex w-full items-center gap-2 rounded-md px-3 py-2 text-start text-sm hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
                                 disabled={unavailable}
                                 onClick={() => {
                                     closeMenu();
@@ -998,7 +1006,8 @@ function FileManager({
                             {!collection && (
                                 <button
                                     key="clip-cut"
-                                    className="flex w-full items-center gap-2 rounded-md px-3 py-2 text-start text-sm hover:bg-accent disabled:opacity-50"
+                                    role="menuitem"
+                                    className="flex w-full items-center gap-2 rounded-md px-3 py-2 text-start text-sm hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
                                     disabled={unavailable}
                                     onClick={() => {
                                         closeMenu();
@@ -1840,8 +1849,8 @@ function FileManager({
                     </summary>
                     <p className="mt-2">
                         {t(
-                            'Ctrl/⌘ + A: select loaded · Shift: range · F2: rename · Delete: trash · Shift+Delete in trash: permanent deletion · Alt+↑: parent · Esc: clear',
-                            'Ctrl/⌘ + A: انتخاب · Shift: انتخاب بازه · F2: تغییر نام · Delete: سطل زباله · Shift+Delete در سطل زباله: حذف دائمی · Alt+↑: پوشه والد · Esc: لغو انتخاب',
+                            'Ctrl/⌘ + A: select loaded · Ctrl/⌘ + C/X/V: copy/cut/paste · Shift: range · F2: rename · Delete: trash · Shift+Delete in trash: permanent deletion · Alt+↑: parent · Esc: clear',
+                            'Ctrl/⌘ + A: انتخاب · Ctrl/⌘ + C/X/V: کپی/برش/جای‌گذاری · Shift: انتخاب بازه · F2: تغییر نام · Delete: سطل زباله · Shift+Delete در سطل زباله: حذف دائمی · Alt+↑: پوشه والد · Esc: لغو انتخاب',
                         )}
                     </p>
                     <p className="mt-2">
@@ -1855,8 +1864,29 @@ function FileManager({
             {menu && (
                 <div
                     ref={menuRef}
-                    role="group"
+                    role="menu"
+                    aria-orientation="vertical"
                     aria-label={t('Entry actions', 'عملیات آیتم')}
+                    onKeyDown={(e) => {
+                        if (e.key === 'Escape') {
+                            e.preventDefault();
+                            closeMenu();
+                            return;
+                        }
+                        if (e.key === 'Tab') {
+                            closeMenu();
+                            return;
+                        }
+                        const items = Array.from(
+                            e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not([disabled])'),
+                        );
+                        const idx = items.indexOf(document.activeElement as HTMLButtonElement);
+                        const next = nextMenuFocusIndex(idx, items.length, e.key);
+                        if (next !== null) {
+                            e.preventDefault();
+                            items[next]?.focus();
+                        }
+                    }}
                     className="menu-arrive fixed z-30 w-52 max-w-[calc(100vw-16px)] max-h-[min(80dvh,250px)] overflow-auto rounded-md border bg-popover text-popover-foreground p-1 shadow-md"
                     style={{ left: menu.x, top: menu.y }}
                 >
@@ -1865,6 +1895,7 @@ function FileManager({
                     </p>
                     {operationButtons(menu.items, true)}
                     <button
+                        role="menuitem"
                         className="block w-full rounded-md px-3 py-2 text-start text-sm hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
                         onClick={closeMenu}
                     >

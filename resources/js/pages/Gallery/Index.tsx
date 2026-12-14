@@ -11,7 +11,8 @@ import {
     Video,
     X,
 } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { FOCUSABLE_SELECTOR, nextTrappedFocusIndex } from '@/lib/a11y';
 import { useAccountText } from '@/components/account/AccountFields';
 import { Badge } from '@/components/ui/badge';
 import { Button, buttonVariants } from '@/components/ui/button';
@@ -71,6 +72,7 @@ export default function GalleryIndex() {
     const [search, setSearch] = useState('');
     const [viewerIndex, setViewerIndex] = useState<number | null>(null);
     const [showMetadata, setShowMetadata] = useState(false);
+    const viewerRef = useRef<HTMLDivElement>(null);
 
     useNavigationGuard(busy);
 
@@ -99,21 +101,48 @@ export default function GalleryIndex() {
 
     const viewerItem =
         viewerIndex !== null && viewerIndex >= 0 && viewerIndex < items.length ? items[viewerIndex] : null;
+    const isViewerOpen = viewerIndex !== null;
 
     useEffect(() => {
-        if (viewerIndex === null) return;
+        if (!isViewerOpen) return;
+        const previous = document.activeElement;
+        const focusFirst = () => {
+            const target = viewerRef.current?.querySelector<HTMLElement>('[data-gallery-close], ' + FOCUSABLE_SELECTOR);
+            target?.focus();
+        };
+        focusFirst();
         const onKey = (event: KeyboardEvent) => {
             if (event.key === 'Escape') {
+                event.preventDefault();
                 setViewerIndex(null);
             } else if (event.key === 'ArrowRight') {
-                setViewerIndex((i) => (i === null ? null : Math.min(items.length - 1, i + (locale === 'fa' ? -1 : 1))));
+                event.preventDefault();
+                setViewerIndex((i) =>
+                    i === null ? null : Math.max(0, Math.min(items.length - 1, i + (locale === 'fa' ? -1 : 1))),
+                );
             } else if (event.key === 'ArrowLeft') {
-                setViewerIndex((i) => (i === null ? null : Math.max(0, i + (locale === 'fa' ? 1 : -1))));
+                event.preventDefault();
+                setViewerIndex((i) =>
+                    i === null ? null : Math.max(0, Math.min(items.length - 1, i + (locale === 'fa' ? 1 : -1))),
+                );
+            } else if (event.key === 'Tab' && viewerRef.current) {
+                const focusables = Array.from(viewerRef.current.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
+                const idx = focusables.indexOf(document.activeElement as HTMLElement);
+                const next = nextTrappedFocusIndex(idx, focusables.length, event.shiftKey);
+                if (next !== null) {
+                    event.preventDefault();
+                    focusables[next]?.focus();
+                }
             }
         };
         window.addEventListener('keydown', onKey);
-        return () => window.removeEventListener('keydown', onKey);
-    }, [items.length, locale, viewerIndex]);
+        return () => {
+            window.removeEventListener('keydown', onKey);
+            if (previous instanceof HTMLElement && previous.isConnected) {
+                previous.focus();
+            }
+        };
+    }, [isViewerOpen, items.length, locale]);
 
     async function handleToggleFavorite(item: GalleryItemSummary) {
         setBusy(true);
@@ -304,13 +333,19 @@ export default function GalleryIndex() {
 
             {viewerItem && (
                 <div
+                    ref={viewerRef}
                     role="dialog"
                     aria-modal="true"
-                    aria-label={viewerItem.name}
+                    aria-labelledby="gallery-viewer-heading"
                     className="fixed inset-0 z-50 flex flex-col bg-background/95 p-3 sm:p-5"
                 >
+                    <span className="sr-only" aria-live="polite">
+                        {(viewerIndex ?? 0) + 1} / {items.length}: {viewerItem.name}
+                    </span>
                     <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-2.5">
-                        <p className="min-w-0 flex-1 truncate text-sm font-semibold">{viewerItem.name}</p>
+                        <h2 id="gallery-viewer-heading" className="min-w-0 flex-1 truncate text-sm font-semibold">
+                            {viewerItem.name}
+                        </h2>
                         <div className="flex flex-wrap items-center gap-1.5">
                             <Button
                                 type="button"
@@ -355,6 +390,7 @@ export default function GalleryIndex() {
                                 type="button"
                                 size="icon"
                                 variant="outline"
+                                data-gallery-close
                                 aria-label={t('Close viewer', 'بستن نمایشگر')}
                                 onClick={() => setViewerIndex(null)}
                             >

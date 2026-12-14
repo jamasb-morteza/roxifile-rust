@@ -40,6 +40,7 @@ import { workspaces, type Workspace } from './workspaces';
 import { useLocale } from '../lib/ui-preferences';
 import AppearanceControls from '../components/account/AppearanceControls';
 import BrandMark from '../components/account/BrandMark';
+import { formatRouteAnnouncement } from '../lib/a11y';
 import { clearCatalogClipboard } from '../lib/catalog-clipboard';
 import {
     computeResizedSidebarWidth,
@@ -354,6 +355,9 @@ export default function AppShell({
             >
                 {t('Skip to content', 'رفتن به محتوا')}
             </a>
+            <div role="status" aria-live="polite" aria-atomic="true" data-testid="route-announcer" className="sr-only">
+                {formatRouteAnnouncement(currentLabel, t(...workspace.label), locale)}
+            </div>
             <aside
                 style={{ width: `${sidebarWidth}px` }}
                 className="hidden min-h-0 shrink-0 flex-col border-e border-sidebar-border bg-sidebar text-sidebar-foreground lg:flex"
@@ -517,6 +521,7 @@ export default function AppShell({
                 <dialog
                     ref={setDrawer}
                     data-mobile-drawer
+                    aria-modal="true"
                     aria-labelledby="shell-navigation-title"
                     onClose={() => {
                         setMobileOpen(false);

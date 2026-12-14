@@ -81,7 +81,7 @@ export async function inspectUX({ cdp, evaluate, wait, sleep }, name, { locale, 
             function lum(v){ctx.fillStyle=css.getPropertyValue(v).trim();ctx.fillRect(0,0,1,1);const c=Array.from(ctx.getImageData(0,0,1,1).data).slice(0,3).map(n=>n/255).map(n=>n<=.04045?n/12.92:((n+.055)/1.055)**2.4);return c[0]*.2126+c[1]*.7152+c[2]*.0722;}
             const x=lum(a),y=lum(b);return (Math.max(x,y)+.05)/(Math.min(x,y)+.05);
         };
-        return {overflow:root.scrollWidth-innerWidth,rootOverflow:content?root.scrollHeight-innerHeight:0,contentOverflow:content?content.scrollWidth-content.clientWidth:0,fit,h1:h1.length,main:mains.length,contrast:{text:ratio('--foreground','--background'),muted:ratio('--muted-foreground','--background'),danger:ratio('--destructive-foreground','--background'),ring:ratio('--ring','--background'),input:ratio('--input','--background')}};
+        return {overflow:root.scrollWidth-innerWidth,rootOverflow:content?root.scrollHeight-innerHeight:0,contentOverflow:content?content.scrollWidth-content.clientWidth:0,fit,h1:h1.length,main:mains.length,contrast:{text:ratio('--foreground','--background'),card:ratio('--card-foreground','--card'),popover:ratio('--popover-foreground','--popover'),primary:ratio('--primary-foreground','--primary'),secondary:ratio('--secondary-foreground','--secondary'),muted:ratio('--muted-foreground','--background'),mutedSurface:ratio('--muted-foreground','--muted'),accent:ratio('--accent-foreground','--accent'),danger:ratio('--destructive-foreground','--background'),sidebar:ratio('--sidebar-foreground','--sidebar'),sidebarAccent:ratio('--sidebar-accent-foreground','--sidebar-accent'),ring:ratio('--ring','--background'),input:ratio('--input','--background')}};
     })()`);
     const tag = name + ' ' + locale + ' ' + theme + ' ' + width + 'x' + height;
     assert.ok(
@@ -93,7 +93,19 @@ export async function inspectUX({ cdp, evaluate, wait, sleep }, name, { locale, 
     assert.equal(layout.main, 1, tag + ' main landmark');
     // Existing Files uses contextual title, all other views should expose a single H1.
     assert.ok(layout.h1 <= 1, tag + ' duplicate visible H1');
-    for (const k of ['text', 'muted', 'danger'])
+    for (const k of [
+        'text',
+        'card',
+        'popover',
+        'primary',
+        'secondary',
+        'muted',
+        'mutedSurface',
+        'accent',
+        'danger',
+        'sidebar',
+        'sidebarAccent',
+    ])
         assert.ok(layout.contrast[k] >= 4.5, tag + ' contrast ' + k + ' ' + layout.contrast[k]);
     for (const k of ['ring', 'input'])
         assert.ok(layout.contrast[k] >= 3, tag + ' contrast ' + k + ' ' + layout.contrast[k]);
