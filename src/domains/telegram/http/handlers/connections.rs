@@ -382,6 +382,11 @@ pub async fn reset_circuit(actor: Authenticated<User>, Params(id): Params<String
     json_response(item, StatusCode::OK)
 }
 
+pub async fn release_lock(actor: Authenticated<User>, Params(id): Params<String>) -> laravel::Result<Response> {
+    let item = connections::release_session_lock(&actor, parse_id(&id)?).await?;
+    json_response(item, StatusCode::OK)
+}
+
 pub async fn create_destination(
     actor: Authenticated<User>,
     Params(id): Params<String>,

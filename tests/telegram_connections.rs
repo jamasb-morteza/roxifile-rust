@@ -697,3 +697,135 @@ async fn telegram_auto_create_destination_enforces_ownership_kind_state_and_vali
 
     Ok(())
 }
+
+#[laravel::test]
+async fn stale_session_lock_is_reclaimed_while_active_lock_still_rejects(app: Application) -> laravel::Result<()> {
+    let owner = User::factory().create().await?;
+    let owner_id = i64::try_from(owner.id)?;
+
+    let created = app
+        .post("/account/telegram-connections")
+        .acting_as(&owner)
+        .json(json!({ "kind": "personal", "label": "Stale Lock Node", "is_default": true }))
+        .await;
+    created.assert_created();
+    let sid_str = created.json()["id"].as_str().unwrap().to_owned();
+    let sid: i64 = sid_str.parse().unwrap();
+
+    // Mark the pending session with a stale lock (>2 minutes since last heartbeat).
+    db::query!(
+        "UPDATE telegram_sessions
+         SET owner_token=gen_random_uuid(),
+             acquired_at=clock_timestamp() - interval '10 minutes',
+             last_heartbeat_at=clock_timestamp() - interval '5 minutes',
+             fence=fence+1
+         WHERE id={sid} AND user_id={owner_id}"
+    )
+    .update()
+    .await?;
+
+    // Disconnecting reclaims the stale lock instead of returning 409.
+    let disconnected = app
+        .post(format!("/account/telegram-connections/{sid_str}/disconnect"))
+        .acting_as(&owner)
+        .json(json!({ "password": "password" }))
+        .await;
+    disconnected.assert_ok();
+
+    let reconnected = app
+        .post(format!("/account/telegram-connections/{sid_str}/reconnect"))
+        .acting_as(&owner)
+        .await;
+    reconnected.assert_ok();
+    assert_eq!(reconnected.json()["state"], "pending");
+    assert_eq!(reconnected.json()["in_use"], false);
+
+    // An actively heartbeated lock (updated within 2 minutes) still blocks conflicting mutations with 409.
+    db::query!(
+        "UPDATE telegram_sessions
+         SET owner_token=gen_random_uuid(),
+             acquired_at=clock_timestamp() - interval '10 minutes',
+             last_heartbeat_at=clock_timestamp(),
+             fence=fence+1
+         WHERE id={sid} AND user_id={owner_id}"
+    )
+    .update()
+    .await?;
+    app.post(format!("/account/telegram-connections/{sid_str}/disconnect"))
+        .acting_as(&owner)
+        .json(json!({ "password": "password" }))
+        .await
+        .assert_status(409);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn release_session_lock_clears_active_lock_and_audits(app: Application) -> laravel::Result<()> {
+    let owner = User::factory().create().await?;
+    let other = User::factory().create().await?;
+    let owner_id = i64::try_from(owner.id)?;
+
+    let created = app
+        .post("/account/telegram-connections")
+        .acting_as(&owner)
+        .json(json!({ "kind": "personal", "label": "Manual Release Node", "is_default": true }))
+        .await;
+    created.assert_created();
+    let sid_str = created.json()["id"].as_str().unwrap().to_owned();
+    let sid: i64 = sid_str.parse().unwrap();
+
+    db::query!(
+        "UPDATE telegram_sessions
+         SET owner_token=gen_random_uuid(),
+             owner_guard_identity=repeat('a', 64),
+             acquired_at=clock_timestamp(),
+             last_heartbeat_at=clock_timestamp(),
+             fence=fence+1
+         WHERE id={sid} AND user_id={owner_id}"
+    )
+    .update()
+    .await?;
+
+    let initial_fence: i64 = db::query!("SELECT fence FROM telegram_sessions WHERE id={sid} AND user_id={owner_id}")
+        .scalar::<i64>()
+        .await?
+        .unwrap();
+
+    // Unrelated user cannot release another user's lock -> 404.
+    app.post(format!("/account/telegram-connections/{sid_str}/release-lock"))
+        .acting_as(&other)
+        .await
+        .assert_status(404);
+
+    // Owner explicitly releases the active lock -> 200 OK, lock cleared, fence incremented, audited.
+    let released = app
+        .post(format!("/account/telegram-connections/{sid_str}/release-lock"))
+        .acting_as(&owner)
+        .await;
+    released.assert_ok();
+    assert_eq!(released.json()["in_use"], false);
+
+    let row = db::query!(
+        "SELECT owner_token IS NOT NULL AS locked, fence
+         FROM telegram_sessions WHERE id={sid} AND user_id={owner_id}"
+    )
+    .select_one()
+    .await?
+    .unwrap();
+    let locked: bool = row.try_get("locked")?;
+    let next_fence: i64 = row.try_get("fence")?;
+    assert!(!locked);
+    assert_eq!(next_fence, initial_fence + 1);
+
+    let audit_count = db::query!(
+        "SELECT count(*) FROM account_security_audit_logs
+         WHERE target_user_id={owner_id} AND event_type='telegram_session_lock_released'"
+    )
+    .scalar::<i64>()
+    .await?
+    .unwrap_or(0);
+    assert_eq!(audit_count, 1);
+
+    Ok(())
+}

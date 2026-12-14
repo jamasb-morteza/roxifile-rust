@@ -532,6 +532,30 @@ mod live {
         Ok(())
     }
 
+    pub async fn cancel_session_challenges(owner: i64, session_id: i64) -> laravel::Result<()> {
+        let senders: Vec<mpsc::Sender<AuthCommand>> = {
+            let mut guard = coordinator()
+                .flows
+                .lock()
+                .map_err(|_| laravel::abort_with(500, "Telegram auth coordinator poisoned."))?;
+            let keys: Vec<String> = guard
+                .iter()
+                .filter(|(_, handle)| handle.owner == owner && handle.session_id == session_id)
+                .map(|(key, _)| key.clone())
+                .collect();
+            keys.into_iter()
+                .filter_map(|key| guard.remove(&key).map(|h| h.tx))
+                .collect()
+        };
+        for tx in senders {
+            let (reply_tx, reply_rx) = oneshot::channel();
+            if tx.send(AuthCommand::Cancel { reply: reply_tx }).await.is_ok() {
+                let _ = reply_rx.await;
+            }
+        }
+        Ok(())
+    }
+
     pub async fn sign_in_bot(owner: i64, session_id: i64, token: String) -> laravel::Result<BrowserAuthStep> {
         let (api_id, api_hash, proxy_url, allow_direct) = resolve_runtime_params(owner, session_id).await?;
         let (done_tx, done_rx) = oneshot::channel::<laravel::Result<AuthOutcome>>();
@@ -736,6 +760,10 @@ mod stub {
         Ok(())
     }
 
+    pub async fn cancel_session_challenges(_owner: i64, _session_id: i64) -> laravel::Result<()> {
+        Ok(())
+    }
+
     pub async fn logout_session(_owner: i64, _session_id: i64) -> laravel::Result<bool> {
         Ok(false)
     }
@@ -881,6 +909,17 @@ pub async fn cancel_challenge(owner: i64, session_id: i64, challenge_id: &str) -
     #[cfg(not(feature = "grammers-client"))]
     {
         stub::cancel_challenge(owner, session_id, challenge_id.trim()).await
+    }
+}
+
+pub async fn cancel_session_challenges(owner: i64, session_id: i64) -> laravel::Result<()> {
+    #[cfg(feature = "grammers-client")]
+    {
+        live::cancel_session_challenges(owner, session_id).await
+    }
+    #[cfg(not(feature = "grammers-client"))]
+    {
+        stub::cancel_session_challenges(owner, session_id).await
     }
 }
 

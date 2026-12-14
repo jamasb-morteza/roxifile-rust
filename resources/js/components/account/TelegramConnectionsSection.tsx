@@ -18,6 +18,7 @@ import {
     Sparkles,
     Terminal,
     Trash2,
+    Unlock,
     UserRound,
     Users,
 } from 'lucide-react';
@@ -1001,6 +1002,35 @@ export function TelegramConnectionsSection({
         }
     }
 
+    async function handleReleaseLock(connectionId: string) {
+        setActionError(null);
+        setStatusMessage(null);
+        setBusyKey(`release-lock-${connectionId}`);
+        try {
+            const updated = await mutate<TelegramConnectionItem>(
+                `/account/telegram-connections/${connectionId}/release-lock`,
+                'POST',
+            );
+            setConnections((prev) => prev.map((item) => (item.id === connectionId ? updated : item)));
+            setWizards((prev) => {
+                if (!(connectionId in prev)) return prev;
+                const next = { ...prev };
+                delete next[connectionId];
+                return next;
+            });
+            notifyConnectionsChanged();
+            const msg = t('Session lock released.', 'قفل نشست آزاد شد.');
+            setStatusMessage(msg);
+            toast.success(msg);
+        } catch (err) {
+            const msg = errorLabel(err, locale);
+            setActionError(msg);
+            toast.error(msg);
+        } finally {
+            setBusyKey(null);
+        }
+    }
+
     const authorizedConnections = connections.filter((c) => c.state === 'authorized');
     const sharedEnabledConnections = authorizedConnections.filter((c) => c.shared_enabled);
 
@@ -1437,6 +1467,21 @@ export function TelegramConnectionsSection({
                                     </div>
                                     {connection.state === 'invalidated' ? (
                                         <div className="flex flex-wrap gap-1.5">
+                                            {connection.in_use && (
+                                                <Button
+                                                    type="button"
+                                                    variant="outline"
+                                                    size="sm"
+                                                    disabled={busyKey === `release-lock-${connection.id}`}
+                                                    onClick={() => void handleReleaseLock(connection.id)}
+                                                >
+                                                    <Unlock
+                                                        className="size-3.5 text-amber-600 dark:text-amber-300"
+                                                        aria-hidden="true"
+                                                    />
+                                                    {t('Release lock', 'لغو و آزادسازی نشست')}
+                                                </Button>
+                                            )}
                                             <Button
                                                 type="button"
                                                 variant="outline"
@@ -1463,6 +1508,21 @@ export function TelegramConnectionsSection({
                                         </div>
                                     ) : (
                                         <div className="flex flex-wrap gap-1.5">
+                                            {connection.in_use && (
+                                                <Button
+                                                    type="button"
+                                                    variant="outline"
+                                                    size="sm"
+                                                    disabled={busyKey === `release-lock-${connection.id}`}
+                                                    onClick={() => void handleReleaseLock(connection.id)}
+                                                >
+                                                    <Unlock
+                                                        className="size-3.5 text-amber-600 dark:text-amber-300"
+                                                        aria-hidden="true"
+                                                    />
+                                                    {t('Release lock', 'لغو و آزادسازی نشست')}
+                                                </Button>
+                                            )}
                                             {isAuthorizedPersonal && (
                                                 <Button
                                                     type="button"

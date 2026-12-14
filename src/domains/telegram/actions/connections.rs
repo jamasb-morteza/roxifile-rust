@@ -549,6 +549,28 @@ pub async fn update_connection(
     load_connection_item(owner, session_id).await
 }
 
+async fn reclaim_stale_session_lock(owner: i64, session_id: i64) -> laravel::Result<bool> {
+    let changed = db::query!(
+        "UPDATE telegram_sessions
+         SET owner_token=NULL,
+             owner_guard_identity=NULL,
+             acquired_at=NULL,
+             last_heartbeat_at=NULL,
+             fence=fence+1,
+             updated_at=clock_timestamp()
+         WHERE id={session_id}
+           AND user_id={owner}
+           AND owner_token IS NOT NULL
+           AND (
+               COALESCE(last_heartbeat_at, acquired_at) IS NULL
+               OR COALESCE(last_heartbeat_at, acquired_at) < clock_timestamp() - interval '2 minutes'
+           )"
+    )
+    .update()
+    .await?;
+    Ok(changed > 0)
+}
+
 pub async fn disconnect_connection(actor: &User, session_id: i64, password: &Password) -> laravel::Result<()> {
     let owner = identity::owner(actor)?;
     if session_id <= 0 {
@@ -578,7 +600,7 @@ pub async fn disconnect_connection(actor: &User, session_id: i64, password: &Pas
         if state == "invalidated" {
             return Err(laravel::abort_with(409, "Connection is already disconnected."));
         }
-        if in_use {
+        if in_use && !reclaim_stale_session_lock(owner, session_id).await? {
             return Err(laravel::abort_with(
                 409,
                 "Connection is currently in use. Wait for transfers to finish before disconnecting.",
@@ -671,7 +693,7 @@ pub async fn reconnect_connection(actor: &User, session_id: i64) -> laravel::Res
                 "Only disconnected Telegram connections can be reconnected.",
             ));
         }
-        if in_use {
+        if in_use && !reclaim_stale_session_lock(owner, session_id).await? {
             return Err(laravel::abort_with(
                 409,
                 "Telegram connection is currently busy in another process.",
@@ -765,7 +787,7 @@ pub async fn create_destination_with_creator<C: TelegramDestinationCreator>(
             "Authorize this Telegram connection before creating a channel or group.",
         ));
     }
-    if in_use {
+    if in_use && !reclaim_stale_session_lock(owner, session_id).await? {
         return Err(laravel::abort_with(
             409,
             "Telegram connection is currently busy in another process.",
@@ -866,7 +888,7 @@ pub async fn delete_connection(actor: &User, session_id: i64) -> laravel::Result
                 "Disconnect this Telegram connection before deleting it.",
             ));
         }
-        if in_use {
+        if in_use && !reclaim_stale_session_lock(owner, session_id).await? {
             return Err(laravel::abort_with(
                 409,
                 "Telegram connection is currently busy in another process.",
@@ -950,7 +972,7 @@ async fn require_pending_auth_session(
     }
     let held_by_current_challenge =
         active_challenge_id.is_some_and(|cid| browser_auth::has_active_challenge(owner, session_id, cid));
-    if in_use && !held_by_current_challenge {
+    if in_use && !held_by_current_challenge && !reclaim_stale_session_lock(owner, session_id).await? {
         return Err(laravel::abort_with(
             409,
             "Telegram connection is currently busy in another process.",
@@ -1394,6 +1416,45 @@ pub async fn reset_circuit(actor: &User, session_id: i64) -> laravel::Result<Tel
         }
         return Err(err);
     }
+    crate::observability::cache::invalidate_storage_capabilities(owner).await;
+    load_connection_item(owner, session_id).await
+}
+
+pub async fn release_session_lock(actor: &User, session_id: i64) -> laravel::Result<TelegramConnectionItem> {
+    let owner = require_verified_owner(actor).await?;
+    if session_id <= 0 {
+        return Err(laravel::abort_with(422, "Invalid connection identifier."));
+    }
+    browser_auth::cancel_session_challenges(owner, session_id).await?;
+
+    db::transaction(async |_| {
+        let updated = db::query!(
+            "UPDATE telegram_sessions
+             SET owner_token=NULL,
+                 owner_guard_identity=NULL,
+                 acquired_at=NULL,
+                 last_heartbeat_at=NULL,
+                 fence=fence+1,
+                 updated_at=clock_timestamp()
+             WHERE id={session_id} AND user_id={owner}"
+        )
+        .update()
+        .await?;
+        if updated == 0 {
+            return Err(laravel::abort(404));
+        }
+        identity::record_audit_event(
+            Some(owner),
+            Some(owner),
+            "telegram_session_lock_released",
+            "Telegram session lock manually released",
+            json!({ "session_id": session_id }),
+        )
+        .await?;
+        Ok(())
+    })
+    .await?;
+
     crate::observability::cache::invalidate_storage_capabilities(owner).await;
     load_connection_item(owner, session_id).await
 }

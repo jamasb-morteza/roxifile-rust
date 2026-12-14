@@ -421,6 +421,13 @@ pub fn routes(route: &mut Router) {
         .middleware(LimitBody::bytes(512));
     route
         .post(
+            "/account/telegram-connections/{id}/release-lock",
+            crate::domains::telegram::http::handlers::connections::release_lock,
+        )
+        .middleware(Throttle::per_minute(10).bucket("telegram-conn-release-lock"))
+        .middleware(LimitBody::bytes(0));
+    route
+        .post(
             "/account/telegram-connections/{id}/destinations/create",
             crate::domains::telegram::http::handlers::connections::create_destination,
         )
