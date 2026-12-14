@@ -16,6 +16,7 @@ import { FOCUSABLE_SELECTOR, nextTrappedFocusIndex } from '@/lib/a11y';
 import { useAccountText } from '@/components/account/AccountFields';
 import { Badge } from '@/components/ui/badge';
 import { Button, buttonVariants } from '@/components/ui/button';
+import { IconBadge } from '@/components/ui/icon-badge';
 import { Input } from '@/components/ui/input';
 import { useNavigationGuard } from '@/layouts/navigation-guard';
 import { errorLabel, json, mutate } from '@/lib/catalog-ui';
@@ -259,11 +260,14 @@ export default function GalleryIndex() {
                             {t('Loading media…', 'در حال بارگذاری رسانه‌ها…')}
                         </p>
                     ) : items.length === 0 ? (
-                        <div className="rounded-lg border p-6 text-center text-sm text-muted-foreground">
-                            {t(
-                                'No photos or videos match this filter yet.',
-                                'هنوز تصویر یا ویدیویی با این فیلتر یافت نشد.',
-                            )}
+                        <div className="rounded-xl border border-border/75 bg-card p-6 text-center text-sm text-muted-foreground shadow-xs">
+                            <IconBadge icon={Images} tone="emerald" size="lg" className="mx-auto mb-2.5" />
+                            <p>
+                                {t(
+                                    'No photos or videos match this filter yet.',
+                                    'هنوز تصویر یا ویدیویی با این فیلتر یافت نشد.',
+                                )}
+                            </p>
                         </div>
                     ) : (
                         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
@@ -273,7 +277,7 @@ export default function GalleryIndex() {
                                     <article
                                         key={item.id}
                                         data-gallery-item={item.id}
-                                        className="group relative overflow-hidden rounded-lg border bg-card"
+                                        className="group relative overflow-hidden rounded-xl border border-border/75 bg-card shadow-xs transition-all hover:border-primary/40 hover:shadow-sm"
                                     >
                                         <button
                                             type="button"
@@ -285,8 +289,8 @@ export default function GalleryIndex() {
                                             }}
                                         >
                                             {isVideo ? (
-                                                <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 p-2 text-muted-foreground">
-                                                    <Video className="size-8" aria-hidden="true" />
+                                                <div className="flex h-full w-full flex-col items-center justify-center gap-2 p-2 text-muted-foreground">
+                                                    <IconBadge icon={Video} tone="rose" size="lg" />
                                                     <span className="max-w-full truncate text-[11px]">{item.name}</span>
                                                 </div>
                                             ) : (
@@ -318,7 +322,7 @@ export default function GalleryIndex() {
                                                 onClick={() => void handleToggleFavorite(item)}
                                             >
                                                 <Heart
-                                                    className={`size-3.5 ${item.favorite ? 'fill-current text-foreground' : 'text-muted-foreground'}`}
+                                                    className={`size-3.5 ${item.favorite ? 'fill-rose-500 text-rose-500' : 'text-muted-foreground'}`}
                                                     aria-hidden="true"
                                                 />
                                             </Button>

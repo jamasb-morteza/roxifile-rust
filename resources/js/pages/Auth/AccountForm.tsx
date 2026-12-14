@@ -1,6 +1,8 @@
 import { Button, buttonVariants } from '@/components/ui/button';
+import { IconBadge, type IconTone } from '@/components/ui/icon-badge';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { KeyRound, LockKeyhole, MailCheck, ShieldAlert, UserPlus } from 'lucide-react';
 import { clearOfflineOwner } from '../../lib/offline-pins';
 import { useEffect } from 'react';
 import { AccountStatus, useAccountText } from '@/components/account/AccountFields';
@@ -38,6 +40,18 @@ const paths: Record<Mode, string> = {
     verify: '/verify-email',
     expired: '/forgot-password',
 };
+const modeIcons: Record<Mode, [typeof KeyRound, IconTone, [string, string]]> = {
+    login: [KeyRound, 'primary', ['Sign in to your RoxiFile account.', 'برای دسترسی به فایل‌هایتان وارد حساب شوید.']],
+    register: [UserPlus, 'emerald', ['Create your private cloud account.', 'حساب شخصی خود را بسازید و شروع کنید.']],
+    forgot: [LockKeyhole, 'amber', ['Reset your password or recover via Telegram.', 'رمز عبور خود را بازیابی کنید.']],
+    reset: [LockKeyhole, 'indigo', ['Choose a new strong password.', 'یک رمز عبور جدید برای حساب خود انتخاب کنید.']],
+    verify: [
+        MailCheck,
+        'sky',
+        ['Verify your email to unlock Telegram & sharing.', 'ایمیل خود را تأیید کنید تا اتصال تلگرام فعال شود.'],
+    ],
+    expired: [ShieldAlert, 'rose', ['This recovery link is no longer active.', 'این پیوند بازیابی دیگر معتبر نیست.']],
+};
 
 export default function AccountForm({
     mode,
@@ -67,14 +81,13 @@ export default function AccountForm({
             </div>
             <PublicHeader />
             <main className="page-gutter flex flex-1 items-center justify-center py-6 sm:py-10">
-                <div className="w-full max-w-[23.5rem] space-y-5 rounded-xl border border-border/80 bg-card/95 p-6 shadow-sm sm:p-7">
-                    <header className="space-y-1">
-                        <h1 className="text-xl font-semibold tracking-tight">{t(...titles[mode])}</h1>
-                        {mode === 'login' && (
-                            <p className="text-xs text-muted-foreground">
-                                {t('Sign in to your RoxiFile account.', 'به حساب RoxiFile خود وارد شوید.')}
-                            </p>
-                        )}
+                <div className="w-full max-w-[24.5rem] space-y-5 overflow-hidden rounded-2xl border border-border/80 bg-card/95 p-6 shadow-md sm:p-7">
+                    <header className="flex items-start gap-3">
+                        <IconBadge icon={modeIcons[mode][0]} tone={modeIcons[mode][1]} size="md" className="mt-0.5" />
+                        <div className="min-w-0 space-y-1">
+                            <h1 className="text-xl font-semibold tracking-tight">{t(...titles[mode])}</h1>
+                            <p className="text-xs leading-relaxed text-muted-foreground">{t(...modeIcons[mode][2])}</p>
+                        </div>
                     </header>
                     <AccountStatus status={status} />
                     {mode === 'expired' ? (

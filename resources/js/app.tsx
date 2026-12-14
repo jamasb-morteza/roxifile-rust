@@ -10,7 +10,7 @@ void createInertiaApp({
     serverHead: true,
     layout: (name) => (usesAppShell(name) ? AppShell : undefined),
     progress: {
-        color: 'var(--foreground)',
+        color: 'var(--primary)',
         delay: 120,
         showSpinner: false,
     },

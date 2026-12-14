@@ -16,9 +16,10 @@ mod live {
     use tokio::sync::{mpsc, oneshot};
 
     const CHALLENGE_TTL: Duration = Duration::from_secs(300);
+    const INITIAL_AUTH_TIMEOUT: Duration = Duration::from_secs(50);
     const MAX_ACTIVE_FLOWS: usize = 16;
 
-    enum AuthCommand {
+    pub(crate) enum AuthCommand {
         SubmitCode {
             code: String,
             reply: oneshot::Sender<laravel::Result<AuthOutcome>>,
@@ -172,6 +173,7 @@ mod live {
         let challenge_id = random_challenge_id()?;
         let (tx, mut rx) = mpsc::channel::<AuthCommand>(4);
         let (init_tx, init_rx) = oneshot::channel::<laravel::Result<AuthOutcome>>();
+        let (abort_tx, abort_rx) = oneshot::channel::<()>();
 
         let cid_for_task = challenge_id.clone();
         let expires_at = Instant::now() + CHALLENGE_TTL;
@@ -210,16 +212,31 @@ mod live {
                     }
                 };
 
-            let initial = match runtime.restore().await {
-                Ok(AuthOutcome::Authorized(account)) => Ok(AuthOutcome::Authorized(account)),
-                Ok(AuthOutcome::NotAuthorized) => runtime.request_code(&phone, &api_hash).await,
-                Ok(other) => Ok(other),
-                Err(error) => Err(error),
+            let initial_fut = async {
+                if runtime.has_persisted_checkpoint() {
+                    match runtime.restore().await {
+                        Ok(AuthOutcome::Authorized(account)) => Ok(AuthOutcome::Authorized(account)),
+                        Ok(AuthOutcome::NotAuthorized) => runtime.request_code(&phone, &api_hash).await,
+                        Ok(other) => Ok(other),
+                        Err(error) => Err(error),
+                    }
+                } else {
+                    runtime.request_code(&phone, &api_hash).await
+                }
             };
-            let keep_open = matches!(initial, Ok(AuthOutcome::CodeRequired));
-            let _ = init_tx.send(initial);
+            let initial = tokio::select! {
+                _ = abort_rx => None,
+                res = initial_fut => Some(res),
+            };
+            let (keep_open, delivered) = match initial {
+                Some(res) => {
+                    let keep = matches!(res, Ok(AuthOutcome::CodeRequired));
+                    (keep, init_tx.send(res).is_ok())
+                }
+                None => (false, false),
+            };
 
-            if keep_open {
+            if keep_open && delivered {
                 let deadline = tokio::time::Instant::from_std(expires_at);
                 loop {
                     tokio::select! {
@@ -265,7 +282,7 @@ mod live {
             if let Ok(mut guard) = coordinator().flows.lock() {
                 guard.remove(&cid_for_task);
             }
-            if let Err(error) = runtime.shutdown().await {
+            if let Err(error) = runtime.shutdown_browser_auth().await {
                 tracing::warn!(session_id, "Telegram browser auth runtime shutdown error: {error}");
             }
             Ok(())
@@ -276,9 +293,25 @@ mod live {
             return Err(error);
         }
 
-        let outcome = init_rx
-            .await
-            .map_err(|_| laravel::abort_with(502, "Telegram authorization task terminated unexpectedly."))??;
+        let outcome = match tokio::time::timeout(INITIAL_AUTH_TIMEOUT, init_rx).await {
+            Ok(Ok(res)) => res?,
+            Ok(Err(_)) => {
+                return Err(laravel::abort_with(
+                    502,
+                    "Telegram authorization task terminated unexpectedly.",
+                ));
+            }
+            Err(_) => {
+                let _ = abort_tx.send(());
+                if let Ok(mut guard) = coordinator().flows.lock() {
+                    guard.remove(&challenge_id);
+                }
+                return Err(laravel::abort_with(
+                    504,
+                    "Timed out connecting to Telegram through the assigned proxy route. Check proxy diagnostics and try again.",
+                ));
+            }
+        };
         map_outcome(outcome, Some(&challenge_id))
     }
 
@@ -288,6 +321,7 @@ mod live {
         let challenge_id = random_challenge_id()?;
         let (tx, mut rx) = mpsc::channel::<AuthCommand>(4);
         let (init_tx, init_rx) = oneshot::channel::<laravel::Result<QrLoginOutcome>>();
+        let (abort_tx, abort_rx) = oneshot::channel::<()>();
 
         let cid_for_task = challenge_id.clone();
         let expires_at = Instant::now() + CHALLENGE_TTL;
@@ -326,19 +360,31 @@ mod live {
                     }
                 };
 
-            let initial = match runtime.restore().await {
-                Ok(AuthOutcome::Authorized(account)) => Ok(QrLoginOutcome::Authorized(account)),
-                Ok(AuthOutcome::NotAuthorized) => runtime.export_qr_login(&api_hash).await,
-                Ok(_) => Err(laravel::abort_with(409, "Unexpected Telegram session restore outcome.")),
-                Err(error) => Err(error),
+            let initial_fut = async {
+                if runtime.has_persisted_checkpoint() {
+                    match runtime.restore().await {
+                        Ok(AuthOutcome::Authorized(account)) => Ok(QrLoginOutcome::Authorized(account)),
+                        Ok(AuthOutcome::NotAuthorized) => runtime.export_qr_login(&api_hash).await,
+                        Ok(_) => Err(laravel::abort_with(409, "Unexpected Telegram session restore outcome.")),
+                        Err(error) => Err(error),
+                    }
+                } else {
+                    runtime.export_qr_login(&api_hash).await
+                }
             };
-            let keep_open = matches!(
-                initial,
-                Ok(QrLoginOutcome::Token { .. } | QrLoginOutcome::PasswordRequired)
-            );
-            let _ = init_tx.send(initial);
+            let initial = tokio::select! {
+                _ = abort_rx => None,
+                res = initial_fut => Some(res),
+            };
+            let (keep_open, delivered) = match initial {
+                Some(res) => {
+                    let keep = matches!(res, Ok(QrLoginOutcome::Token { .. } | QrLoginOutcome::PasswordRequired));
+                    (keep, init_tx.send(res).is_ok())
+                }
+                None => (false, false),
+            };
 
-            if keep_open {
+            if keep_open && delivered {
                 let deadline = tokio::time::Instant::from_std(expires_at);
                 loop {
                     tokio::select! {
@@ -381,7 +427,7 @@ mod live {
             if let Ok(mut guard) = coordinator().flows.lock() {
                 guard.remove(&cid_for_task);
             }
-            if let Err(error) = runtime.shutdown().await {
+            if let Err(error) = runtime.shutdown_browser_auth().await {
                 tracing::warn!(session_id, "Telegram QR auth runtime shutdown error: {error}");
             }
             Ok(())
@@ -392,9 +438,25 @@ mod live {
             return Err(error);
         }
 
-        let outcome = init_rx
-            .await
-            .map_err(|_| laravel::abort_with(502, "Telegram QR authorization task terminated unexpectedly."))??;
+        let outcome = match tokio::time::timeout(INITIAL_AUTH_TIMEOUT, init_rx).await {
+            Ok(Ok(res)) => res?,
+            Ok(Err(_)) => {
+                return Err(laravel::abort_with(
+                    502,
+                    "Telegram QR authorization task terminated unexpectedly.",
+                ));
+            }
+            Err(_) => {
+                let _ = abort_tx.send(());
+                if let Ok(mut guard) = coordinator().flows.lock() {
+                    guard.remove(&challenge_id);
+                }
+                return Err(laravel::abort_with(
+                    504,
+                    "Timed out connecting to Telegram through the assigned proxy route. Check proxy diagnostics and try again.",
+                ));
+            }
+        };
         Ok(map_qr_outcome(outcome, &challenge_id))
     }
 
@@ -473,28 +535,52 @@ mod live {
     pub async fn sign_in_bot(owner: i64, session_id: i64, token: String) -> laravel::Result<BrowserAuthStep> {
         let (api_id, api_hash, proxy_url, allow_direct) = resolve_runtime_params(owner, session_id).await?;
         let (done_tx, done_rx) = oneshot::channel::<laravel::Result<AuthOutcome>>();
+        let (abort_tx, abort_rx) = oneshot::channel::<()>();
         laravel::task::background(async move {
-            let outcome = async {
-                let mut runtime =
-                    Runtime::start_for_browser_auth(owner, session_id, api_id, proxy_url, allow_direct).await?;
-                let result = match runtime.restore().await {
-                    Ok(AuthOutcome::Authorized(account)) => Ok(AuthOutcome::Authorized(account)),
-                    Ok(AuthOutcome::NotAuthorized) => runtime.sign_in_bot(&token, &api_hash).await,
-                    Ok(other) => Ok(other),
-                    Err(error) => Err(error),
+            let mut runtime =
+                match Runtime::start_for_browser_auth(owner, session_id, api_id, proxy_url, allow_direct).await {
+                    Ok(rt) => rt,
+                    Err(error) => {
+                        let _ = done_tx.send(Err(error));
+                        return Ok(());
+                    }
                 };
-                let shutdown_res = runtime.shutdown().await;
-                let outcome = result?;
-                shutdown_res?;
-                Ok::<_, laravel::Error>(outcome)
+            let result = tokio::select! {
+                _ = abort_rx => None,
+                res = async {
+                    if runtime.has_persisted_checkpoint() {
+                        match runtime.restore().await {
+                            Ok(AuthOutcome::Authorized(account)) => Ok(AuthOutcome::Authorized(account)),
+                            Ok(AuthOutcome::NotAuthorized) => runtime.sign_in_bot(&token, &api_hash).await,
+                            Ok(other) => Ok(other),
+                            Err(error) => Err(error),
+                        }
+                    } else {
+                        runtime.sign_in_bot(&token, &api_hash).await
+                    }
+                } => Some(res),
+            };
+            let shutdown_res = runtime.shutdown_browser_auth().await;
+            if let Some(res) = result {
+                let outcome = match res {
+                    Ok(v) => shutdown_res.map(|()| v),
+                    Err(e) => Err(e),
+                };
+                let _ = done_tx.send(outcome);
             }
-            .await;
-            let _ = done_tx.send(outcome);
             Ok(())
         })?;
-        let outcome = done_rx
-            .await
-            .map_err(|_| laravel::abort_with(500, "Telegram bot auth task panicked."))??;
+        let outcome = match tokio::time::timeout(INITIAL_AUTH_TIMEOUT, done_rx).await {
+            Ok(Ok(res)) => res?,
+            Ok(Err(_)) => return Err(laravel::abort_with(500, "Telegram bot auth task panicked.")),
+            Err(_) => {
+                let _ = abort_tx.send(());
+                return Err(laravel::abort_with(
+                    504,
+                    "Timed out connecting to Telegram through the assigned proxy route. Check proxy diagnostics and try again.",
+                ));
+            }
+        };
         map_outcome(outcome, None)
     }
 
@@ -546,6 +632,47 @@ mod live {
             return Err(laravel::abort(404));
         }
         Ok(handle.tx.clone())
+    }
+
+    pub fn has_active_challenge(owner: i64, session_id: i64, challenge_id: &str) -> bool {
+        let trimmed = challenge_id.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let Ok(mut guard) = coordinator().flows.lock() else {
+            return false;
+        };
+        let now = Instant::now();
+        guard.retain(|_, handle| handle.expires_at > now && !handle.tx.is_closed());
+        guard
+            .get(trimmed)
+            .is_some_and(|handle| handle.owner == owner && handle.session_id == session_id)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn insert_test_challenge(
+        owner: i64,
+        session_id: i64,
+        challenge_id: &str,
+        tx: mpsc::Sender<AuthCommand>,
+    ) {
+        let mut guard = coordinator().flows.lock().unwrap();
+        guard.insert(
+            challenge_id.to_owned(),
+            ChallengeHandle {
+                owner,
+                session_id,
+                expires_at: Instant::now() + CHALLENGE_TTL,
+                tx,
+            },
+        );
+    }
+
+    #[cfg(test)]
+    pub(crate) fn remove_test_challenge(challenge_id: &str) {
+        if let Ok(mut guard) = coordinator().flows.lock() {
+            guard.remove(challenge_id);
+        }
     }
 }
 
@@ -612,10 +739,25 @@ mod stub {
     pub async fn logout_session(_owner: i64, _session_id: i64) -> laravel::Result<bool> {
         Ok(false)
     }
+
+    pub fn has_active_challenge(_owner: i64, _session_id: i64, _challenge_id: &str) -> bool {
+        false
+    }
 }
 
 pub fn is_live_engine_enabled() -> bool {
     cfg!(feature = "grammers-client")
+}
+
+pub fn has_active_challenge(owner: i64, session_id: i64, challenge_id: &str) -> bool {
+    #[cfg(feature = "grammers-client")]
+    {
+        live::has_active_challenge(owner, session_id, challenge_id)
+    }
+    #[cfg(not(feature = "grammers-client"))]
+    {
+        stub::has_active_challenge(owner, session_id, challenge_id)
+    }
 }
 
 pub fn valid_phone_format(value: &str) -> bool {
@@ -755,3 +897,6 @@ pub async fn logout_session(owner: i64, session_id: i64) -> laravel::Result<bool
 
 #[cfg(feature = "grammers-client")]
 pub(crate) use live::resolve_runtime_params;
+
+#[cfg(all(test, feature = "grammers-client"))]
+pub(crate) use live::{AuthCommand, insert_test_challenge, remove_test_challenge};

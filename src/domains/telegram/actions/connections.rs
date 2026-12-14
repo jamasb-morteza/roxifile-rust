@@ -4,11 +4,15 @@ use crate::domains::{
     telegram::{
         actions::registry::{self, ConnectionKind},
         dto::connections::{
-            BrowserAuthStep, CreateInviteDto, CreateTelegramConnectionDto, CreatedTelegramInvite,
+            BrowserAuthStep, CreateInviteDto, CreateTelegramConnectionDto, CreateTelegramDestinationDto,
+            CreateTelegramDestinationResult, CreatedTelegramDestination, CreatedTelegramInvite,
             SharedTelegramConnectionItem, TelegramConnectionGrantItem, TelegramConnectionInviteItem,
             TelegramConnectionItem, TelegramConnectionsPayload, UpdateTelegramConnectionDto,
         },
-        services::browser_auth,
+        services::{
+            browser_auth,
+            discovery::{LiveDestinationCreator, TelegramDestinationCreator},
+        },
     },
 };
 use crate::models::User;
@@ -633,7 +637,291 @@ pub async fn disconnect_connection(actor: &User, session_id: i64, password: &Pas
     Ok(())
 }
 
-async fn require_pending_auth_session(owner: i64, session_id: i64, expected_kind: &str) -> laravel::Result<()> {
+pub async fn reconnect_connection(actor: &User, session_id: i64) -> laravel::Result<TelegramConnectionItem> {
+    let owner = require_verified_owner(actor).await?;
+    if session_id <= 0 {
+        return Err(laravel::abort_with(422, "Invalid connection identifier."));
+    }
+
+    db::transaction(async |_| {
+        db::query!("SELECT id FROM users WHERE id={owner} FOR UPDATE")
+            .scalar::<i64>()
+            .await?
+            .ok_or_else(|| laravel::abort(403))?;
+        let active_count =
+            db::query!("SELECT count(*) FROM telegram_sessions WHERE user_id={owner} AND state <> 'invalidated'")
+                .scalar::<i64>()
+                .await?
+                .unwrap_or(0);
+        if active_count >= MAX_CONNECTIONS_PER_USER {
+            return Err(laravel::abort_with(409, "Connection limit reached."));
+        }
+        let row = db::query!(
+            "SELECT state, owner_token IS NOT NULL AS in_use
+             FROM telegram_sessions WHERE id={session_id} AND user_id={owner} FOR UPDATE"
+        )
+        .select_one()
+        .await?
+        .ok_or_else(|| laravel::abort(404))?;
+        let state: String = row.try_get("state")?;
+        let in_use: bool = row.try_get("in_use")?;
+        if state != "invalidated" {
+            return Err(laravel::abort_with(
+                409,
+                "Only disconnected Telegram connections can be reconnected.",
+            ));
+        }
+        if in_use {
+            return Err(laravel::abort_with(
+                409,
+                "Telegram connection is currently busy in another process.",
+            ));
+        }
+
+        db::query!(
+            "UPDATE telegram_sessions
+             SET state='pending', encrypted_snapshot=NULL, verified_home_dc=NULL,
+                 authentication_required_at=NULL, invalid_session_at=NULL,
+                 dc_migration_required_at=NULL, migration_target_dc=NULL,
+                 circuit_state='closed', circuit_failure_count=0,
+                 cooldown_until=NULL, cooldown_reason=NULL, circuit_probe_token=NULL,
+                 flood_until=NULL, owner_token=NULL, owner_guard_identity=NULL,
+                 acquired_at=NULL, last_heartbeat_at=NULL,
+                 fence=fence+1, updated_at=clock_timestamp()
+             WHERE id={session_id} AND user_id={owner}"
+        )
+        .update()
+        .await?;
+        identity::record_audit_event(
+            Some(owner),
+            Some(owner),
+            "telegram_connection_reconnected",
+            "Telegram storage connection reset for reconnection",
+            json!({ "session_id": session_id }),
+        )
+        .await?;
+        Ok(())
+    })
+    .await?;
+
+    crate::observability::cache::invalidate_storage_capabilities(owner).await;
+    load_connection_item(owner, session_id).await
+}
+
+pub async fn create_destination(
+    actor: &User,
+    session_id: i64,
+    dto: CreateTelegramDestinationDto,
+) -> laravel::Result<CreateTelegramDestinationResult> {
+    create_destination_with_creator(actor, session_id, dto, &LiveDestinationCreator).await
+}
+
+pub async fn create_destination_with_creator<C: TelegramDestinationCreator>(
+    actor: &User,
+    session_id: i64,
+    dto: CreateTelegramDestinationDto,
+    creator: &C,
+) -> laravel::Result<CreateTelegramDestinationResult> {
+    let owner = require_verified_owner(actor).await?;
+    if session_id <= 0 {
+        return Err(laravel::abort_with(422, "Invalid connection identifier."));
+    }
+    let clean_kind = dto.destination_kind.trim();
+    if !matches!(clean_kind, "channel" | "group") {
+        return Err(laravel::abort_with(422, "Destination kind must be channel or group."));
+    }
+    let clean_title = dto.title.trim();
+    if clean_title.is_empty() || clean_title.chars().count() > 128 {
+        return Err(laravel::abort_with(
+            422,
+            "Channel or group title must be between 1 and 128 characters.",
+        ));
+    }
+    let clean_about = dto.about.trim();
+    if clean_about.chars().count() > 255 {
+        return Err(laravel::abort_with(422, "Description must be at most 255 characters."));
+    }
+
+    let row = db::query!(
+        "SELECT kind, state, owner_token IS NOT NULL AS in_use, invalid_session_at IS NOT NULL AS invalid
+         FROM telegram_sessions WHERE id={session_id} AND user_id={owner}"
+    )
+    .select_one()
+    .await?
+    .ok_or_else(|| laravel::abort(404))?;
+    let kind: String = row.try_get("kind")?;
+    let state: String = row.try_get("state")?;
+    let in_use: bool = row.try_get("in_use")?;
+    let invalid: bool = row.try_get("invalid")?;
+    if kind != "personal" {
+        return Err(laravel::abort_with(
+            422,
+            "Only personal Telegram accounts can create channels or groups automatically.",
+        ));
+    }
+    if state != "authorized" || invalid {
+        return Err(laravel::abort_with(
+            409,
+            "Authorize this Telegram connection before creating a channel or group.",
+        ));
+    }
+    if in_use {
+        return Err(laravel::abort_with(
+            409,
+            "Telegram connection is currently busy in another process.",
+        ));
+    }
+
+    let created = creator
+        .create_destination(owner, session_id, clean_kind, clean_title, clean_about)
+        .await
+        .map_err(|err| {
+            let mapped = map_auth_error(err);
+            if let Some(session_err) = mapped.downcast_ref::<registry::SessionError>() {
+                match session_err {
+                    registry::SessionError::Unavailable => {
+                        return laravel::abort_with(409, "Telegram connection is currently busy in another process.");
+                    }
+                    registry::SessionError::Corrupt => {
+                        return laravel::abort_with(409, "Telegram session data is invalid; please reconnect.");
+                    }
+                    _ => {}
+                }
+            }
+            mapped
+        })?;
+
+    let dest_kind = created.destination_kind.clone();
+    let chat_id = created.chat_id;
+    let dest_title = created.title.clone();
+    let bind = dto.bind_as_destination;
+
+    db::transaction(async |_| {
+        if bind {
+            let updated = db::query!(
+                "UPDATE telegram_sessions
+                 SET destination_kind={dest_kind}, destination_chat_id={chat_id},
+                     destination_title={dest_title}, updated_at=clock_timestamp()
+                 WHERE id={session_id} AND user_id={owner} AND state='authorized' AND invalid_session_at IS NULL"
+            )
+            .update()
+            .await?;
+            if updated != 1 {
+                return Err(laravel::abort_with(
+                    409,
+                    "Telegram connection is no longer authorized to bind the destination.",
+                ));
+            }
+        }
+        identity::record_audit_event(
+            Some(owner),
+            Some(owner),
+            "telegram_destination_created",
+            "Telegram storage channel or group created automatically",
+            json!({
+                "session_id": session_id,
+                "destination_kind": created.destination_kind,
+                "destination_chat_id": created.chat_id,
+                "bound": bind,
+            }),
+        )
+        .await?;
+        Ok(())
+    })
+    .await?;
+
+    crate::observability::cache::invalidate_storage_capabilities(owner).await;
+    let connection = load_connection_item(owner, session_id).await?;
+    Ok(CreateTelegramDestinationResult {
+        destination: CreatedTelegramDestination {
+            destination_kind: created.destination_kind,
+            chat_id: created.chat_id.to_string(),
+            bare_id: created.bare_id.to_string(),
+            title: created.title,
+            bound: bind,
+        },
+        connection,
+    })
+}
+
+pub async fn delete_connection(actor: &User, session_id: i64) -> laravel::Result<()> {
+    let owner = require_verified_owner(actor).await?;
+    if session_id <= 0 {
+        return Err(laravel::abort_with(422, "Invalid connection identifier."));
+    }
+
+    db::transaction(async |_| {
+        let row = db::query!(
+            "SELECT state, owner_token IS NOT NULL AS in_use
+             FROM telegram_sessions WHERE id={session_id} AND user_id={owner} FOR UPDATE"
+        )
+        .select_one()
+        .await?
+        .ok_or_else(|| laravel::abort(404))?;
+        let state: String = row.try_get("state")?;
+        let in_use: bool = row.try_get("in_use")?;
+        if state != "invalidated" {
+            return Err(laravel::abort_with(
+                409,
+                "Disconnect this Telegram connection before deleting it.",
+            ));
+        }
+        if in_use {
+            return Err(laravel::abort_with(
+                409,
+                "Telegram connection is currently busy in another process.",
+            ));
+        }
+
+        let has_bindings =
+            db::query!("SELECT EXISTS(SELECT 1 FROM telegram_upload_bindings WHERE session_id={session_id})")
+                .scalar::<bool>()
+                .await?
+                .unwrap_or(false);
+        if has_bindings {
+            return Err(laravel::abort_with(
+                409,
+                "Cannot delete a disconnected connection that still has uploaded file bindings. Reconnect it instead.",
+            ));
+        }
+
+        let has_receipts =
+            db::query!("SELECT EXISTS(SELECT 1 FROM telegram_session_recovery_receipts WHERE session_id={session_id})")
+                .scalar::<bool>()
+                .await?
+                .unwrap_or(false);
+        if has_receipts {
+            return Err(laravel::abort_with(
+                409,
+                "Cannot delete a disconnected connection with crash-recovery audit receipts. Reconnect it instead.",
+            ));
+        }
+
+        db::query!("DELETE FROM telegram_sessions WHERE id={session_id} AND user_id={owner}")
+            .delete()
+            .await?;
+        identity::record_audit_event(
+            Some(owner),
+            Some(owner),
+            "telegram_connection_deleted",
+            "Disconnected Telegram storage connection deleted",
+            json!({ "session_id": session_id }),
+        )
+        .await?;
+        Ok(())
+    })
+    .await?;
+
+    crate::observability::cache::invalidate_storage_capabilities(owner).await;
+    Ok(())
+}
+
+async fn require_pending_auth_session(
+    owner: i64,
+    session_id: i64,
+    expected_kind: &str,
+    active_challenge_id: Option<&str>,
+) -> laravel::Result<()> {
     if session_id <= 0 {
         return Err(laravel::abort_with(422, "Invalid connection identifier."));
     }
@@ -660,7 +948,9 @@ async fn require_pending_auth_session(owner: i64, session_id: i64, expected_kind
             "Only pending Telegram connections can be authorized.",
         ));
     }
-    if in_use {
+    let held_by_current_challenge =
+        active_challenge_id.is_some_and(|cid| browser_auth::has_active_challenge(owner, session_id, cid));
+    if in_use && !held_by_current_challenge {
         return Err(laravel::abort_with(
             409,
             "Telegram connection is currently busy in another process.",
@@ -684,10 +974,39 @@ async fn record_auth_outcome(owner: i64, session_id: i64, step: &BrowserAuthStep
     Ok(())
 }
 
+fn map_auth_error(err: laravel::Error) -> laravel::Error {
+    if let Some(session_err) = err.downcast_ref::<registry::SessionError>() {
+        match session_err {
+            registry::SessionError::Identity => {
+                return laravel::abort_with(
+                    409,
+                    "This connection belongs to a different Telegram account. Add a new connection to link another account.",
+                );
+            }
+            registry::SessionError::ProxyBeforeDispatch => {
+                return laravel::abort_with(
+                    502,
+                    "Could not connect to Telegram through the assigned proxy route. Check proxy diagnostics and try again.",
+                );
+            }
+            registry::SessionError::Remote => {
+                return laravel::abort_with(
+                    504,
+                    "Telegram did not respond in time over the assigned route. Check proxy diagnostics and try again.",
+                );
+            }
+            _ => {}
+        }
+    }
+    err
+}
+
 pub async fn start_phone_auth(actor: &User, session_id: i64, phone: String) -> laravel::Result<BrowserAuthStep> {
     let owner = require_verified_owner(actor).await?;
-    require_pending_auth_session(owner, session_id, "personal").await?;
-    let step = browser_auth::start_phone_login(owner, session_id, phone).await?;
+    require_pending_auth_session(owner, session_id, "personal", None).await?;
+    let step = browser_auth::start_phone_login(owner, session_id, phone)
+        .await
+        .map_err(map_auth_error)?;
     record_auth_outcome(owner, session_id, &step).await?;
     Ok(step)
 }
@@ -699,8 +1018,10 @@ pub async fn submit_phone_code(
     code: String,
 ) -> laravel::Result<BrowserAuthStep> {
     let owner = require_verified_owner(actor).await?;
-    require_pending_auth_session(owner, session_id, "personal").await?;
-    let step = browser_auth::submit_code(owner, session_id, &challenge_id, code).await?;
+    require_pending_auth_session(owner, session_id, "personal", Some(&challenge_id)).await?;
+    let step = browser_auth::submit_code(owner, session_id, &challenge_id, code)
+        .await
+        .map_err(map_auth_error)?;
     record_auth_outcome(owner, session_id, &step).await?;
     Ok(step)
 }
@@ -712,32 +1033,40 @@ pub async fn submit_2fa_password(
     password: Vec<u8>,
 ) -> laravel::Result<BrowserAuthStep> {
     let owner = require_verified_owner(actor).await?;
-    require_pending_auth_session(owner, session_id, "personal").await?;
-    let step = browser_auth::submit_password(owner, session_id, &challenge_id, password).await?;
+    require_pending_auth_session(owner, session_id, "personal", Some(&challenge_id)).await?;
+    let step = browser_auth::submit_password(owner, session_id, &challenge_id, password)
+        .await
+        .map_err(map_auth_error)?;
     record_auth_outcome(owner, session_id, &step).await?;
     Ok(step)
 }
 
 pub async fn start_qr_auth(actor: &User, session_id: i64) -> laravel::Result<BrowserAuthStep> {
     let owner = require_verified_owner(actor).await?;
-    require_pending_auth_session(owner, session_id, "personal").await?;
-    let step = browser_auth::start_qr_login(owner, session_id).await?;
+    require_pending_auth_session(owner, session_id, "personal", None).await?;
+    let step = browser_auth::start_qr_login(owner, session_id)
+        .await
+        .map_err(map_auth_error)?;
     record_auth_outcome(owner, session_id, &step).await?;
     Ok(step)
 }
 
 pub async fn poll_qr_auth(actor: &User, session_id: i64, challenge_id: String) -> laravel::Result<BrowserAuthStep> {
     let owner = require_verified_owner(actor).await?;
-    require_pending_auth_session(owner, session_id, "personal").await?;
-    let step = browser_auth::poll_qr_login(owner, session_id, &challenge_id).await?;
+    require_pending_auth_session(owner, session_id, "personal", Some(&challenge_id)).await?;
+    let step = browser_auth::poll_qr_login(owner, session_id, &challenge_id)
+        .await
+        .map_err(map_auth_error)?;
     record_auth_outcome(owner, session_id, &step).await?;
     Ok(step)
 }
 
 pub async fn sign_in_bot(actor: &User, session_id: i64, bot_token: String) -> laravel::Result<BrowserAuthStep> {
     let owner = require_verified_owner(actor).await?;
-    require_pending_auth_session(owner, session_id, "bot").await?;
-    let step = browser_auth::sign_in_bot(owner, session_id, bot_token).await?;
+    require_pending_auth_session(owner, session_id, "bot", None).await?;
+    let step = browser_auth::sign_in_bot(owner, session_id, bot_token)
+        .await
+        .map_err(map_auth_error)?;
     record_auth_outcome(owner, session_id, &step).await?;
     Ok(step)
 }
@@ -1067,4 +1396,301 @@ pub async fn reset_circuit(actor: &User, session_id: i64) -> laravel::Result<Tel
     }
     crate::observability::cache::invalidate_storage_capabilities(owner).await;
     load_connection_item(owner, session_id).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use laravel::testing::prelude::*;
+
+    fn test_app() -> laravel::Application {
+        crate::testing::configure().create()
+    }
+
+    #[laravel::test(app = test_app)]
+    async fn active_challenge_allows_in_use_session_for_code_password_and_qr_poll(
+        _app: Application,
+    ) -> laravel::Result<()> {
+        let user = User::factory().create().await?;
+        let owner = i64::try_from(user.id)?;
+        let item = create_connection(
+            &user,
+            CreateTelegramConnectionDto {
+                kind: "personal".to_owned(),
+                label: "Phone Auth".to_owned(),
+                destination_kind: "saved_messages".to_owned(),
+                destination_chat_id: None,
+                destination_title: None,
+                quota_bytes: None,
+                max_upload_bytes: None,
+                is_default: true,
+            },
+        )
+        .await?;
+        let session_id: i64 = item.id.parse().unwrap();
+
+        db::query!(
+            "UPDATE telegram_sessions
+             SET owner_token=gen_random_uuid(), fence=fence+1, acquired_at=clock_timestamp()
+             WHERE id={session_id} AND user_id={owner}"
+        )
+        .update()
+        .await?;
+
+        // Starting a brand-new flow or using an unknown challenge ID while in_use is still blocked with 409.
+        let err = start_phone_auth(&user, session_id, "+989121234567".to_owned())
+            .await
+            .unwrap_err();
+        assert_eq!(err.status().as_u16(), 409);
+
+        let err = submit_phone_code(&user, session_id, "rxtg_auth_other".to_owned(), "12345".to_owned())
+            .await
+            .unwrap_err();
+        assert_eq!(err.status().as_u16(), 409);
+
+        #[cfg(feature = "grammers-client")]
+        {
+            use crate::domains::telegram::services::runtime::{AuthOutcome, QrLoginOutcome};
+            use tokio::sync::mpsc;
+
+            let cid = "rxtg_auth_test_active_1";
+            let (tx, mut rx) = mpsc::channel(4);
+            browser_auth::insert_test_challenge(owner, session_id, cid, tx);
+
+            let worker = tokio::spawn(async move {
+                while let Some(cmd) = rx.recv().await {
+                    match cmd {
+                        browser_auth::AuthCommand::SubmitCode { reply, .. } => {
+                            let _ = reply.send(Ok(AuthOutcome::PasswordRequired));
+                        }
+                        browser_auth::AuthCommand::SubmitPassword { reply, .. } => {
+                            let _ = reply.send(Ok(AuthOutcome::Authorized(991122)));
+                        }
+                        browser_auth::AuthCommand::PollQr { reply } => {
+                            let _ = reply.send(Ok(QrLoginOutcome::PasswordRequired));
+                        }
+                        browser_auth::AuthCommand::Cancel { reply } => {
+                            let _ = reply.send(());
+                            break;
+                        }
+                    }
+                }
+            });
+
+            let code_step = submit_phone_code(&user, session_id, cid.to_owned(), "12345".to_owned()).await?;
+            assert_eq!(code_step.status, "password_required");
+
+            let qr_step = poll_qr_auth(&user, session_id, cid.to_owned()).await?;
+            assert_eq!(qr_step.status, "password_required");
+
+            let pw_step = submit_2fa_password(&user, session_id, cid.to_owned(), b"secret".to_vec()).await?;
+            assert_eq!(pw_step.status, "authorized");
+            assert_eq!(pw_step.account_id.as_deref(), Some("991122"));
+
+            browser_auth::remove_test_challenge(cid);
+            drop(worker);
+        }
+
+        Ok(())
+    }
+
+    struct FakeDestinationCreator {
+        destination_kind: &'static str,
+        chat_id: i64,
+        bare_id: i64,
+    }
+
+    impl TelegramDestinationCreator for FakeDestinationCreator {
+        async fn create_destination(
+            &self,
+            _owner: i64,
+            _session_id: i64,
+            destination_kind: &str,
+            title: &str,
+            _about: &str,
+        ) -> Result<crate::domains::telegram::services::discovery::CreatedRemoteDestination, laravel::Error> {
+            assert_eq!(destination_kind, self.destination_kind);
+            Ok(
+                crate::domains::telegram::services::discovery::CreatedRemoteDestination {
+                    destination_kind: destination_kind.to_owned(),
+                    chat_id: self.chat_id,
+                    bare_id: self.bare_id,
+                    title: title.to_owned(),
+                },
+            )
+        }
+    }
+
+    #[laravel::test(app = test_app)]
+    async fn create_destination_validates_state_binds_destination_and_records_audit(
+        _app: Application,
+    ) -> laravel::Result<()> {
+        let user = User::factory().create().await?;
+        let owner = i64::try_from(user.id)?;
+
+        let personal = create_connection(
+            &user,
+            CreateTelegramConnectionDto {
+                kind: "personal".to_owned(),
+                label: "Personal Drive".to_owned(),
+                destination_kind: "saved_messages".to_owned(),
+                destination_chat_id: None,
+                destination_title: None,
+                quota_bytes: None,
+                max_upload_bytes: None,
+                is_default: true,
+            },
+        )
+        .await?;
+        let personal_id: i64 = personal.id.parse().unwrap();
+
+        let bot = create_connection(
+            &user,
+            CreateTelegramConnectionDto {
+                kind: "bot".to_owned(),
+                label: "Bot Drive".to_owned(),
+                destination_kind: "channel".to_owned(),
+                destination_chat_id: Some(-100111222333),
+                destination_title: Some("Existing".to_owned()),
+                quota_bytes: None,
+                max_upload_bytes: None,
+                is_default: false,
+            },
+        )
+        .await?;
+        let bot_id: i64 = bot.id.parse().unwrap();
+
+        let channel_creator = FakeDestinationCreator {
+            destination_kind: "channel",
+            chat_id: -100777888999,
+            bare_id: 777888999,
+        };
+
+        // Pending personal session -> 409.
+        let err = create_destination_with_creator(
+            &user,
+            personal_id,
+            CreateTelegramDestinationDto {
+                destination_kind: "channel".to_owned(),
+                title: "My Cloud".to_owned(),
+                about: "".to_owned(),
+                bind_as_destination: true,
+            },
+            &channel_creator,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.status().as_u16(), 409);
+
+        // Authorize both sessions synthetically with distinct Telegram account IDs.
+        db::query!(
+            "UPDATE telegram_sessions
+             SET state='authorized', telegram_account_id=123456, verified_home_dc=2, encrypted_snapshot='fixture'
+             WHERE id={personal_id} AND user_id={owner}"
+        )
+        .update()
+        .await?;
+        db::query!(
+            "UPDATE telegram_sessions
+             SET state='authorized', telegram_account_id=123457, verified_home_dc=2, encrypted_snapshot='fixture'
+             WHERE id={bot_id} AND user_id={owner}"
+        )
+        .update()
+        .await?;
+
+        // Bot connection cannot auto-create channel/group -> 422.
+        let err = create_destination_with_creator(
+            &user,
+            bot_id,
+            CreateTelegramDestinationDto {
+                destination_kind: "channel".to_owned(),
+                title: "Bot Cloud".to_owned(),
+                about: "".to_owned(),
+                bind_as_destination: true,
+            },
+            &channel_creator,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.status().as_u16(), 422);
+
+        // In-use session -> 409.
+        db::query!(
+            "UPDATE telegram_sessions SET owner_token=gen_random_uuid(), fence=fence+1, acquired_at=clock_timestamp() WHERE id={personal_id}"
+        )
+        .update()
+        .await?;
+        let err = create_destination_with_creator(
+            &user,
+            personal_id,
+            CreateTelegramDestinationDto {
+                destination_kind: "channel".to_owned(),
+                title: "Busy Cloud".to_owned(),
+                about: "".to_owned(),
+                bind_as_destination: true,
+            },
+            &channel_creator,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.status().as_u16(), 409);
+        db::query!("UPDATE telegram_sessions SET owner_token=NULL, acquired_at=NULL WHERE id={personal_id}")
+            .update()
+            .await?;
+
+        // Auto-create and bind channel.
+        let res = create_destination_with_creator(
+            &user,
+            personal_id,
+            CreateTelegramDestinationDto {
+                destination_kind: "channel".to_owned(),
+                title: "My Cloud Archive".to_owned(),
+                about: "Private RoxiFile storage".to_owned(),
+                bind_as_destination: true,
+            },
+            &channel_creator,
+        )
+        .await?;
+        assert_eq!(res.destination.destination_kind, "channel");
+        assert_eq!(res.destination.chat_id, "-100777888999");
+        assert_eq!(res.destination.bare_id, "777888999");
+        assert_eq!(res.destination.title, "My Cloud Archive");
+        assert!(res.destination.bound);
+        assert_eq!(res.connection.destination_kind, "channel");
+        assert_eq!(res.connection.destination_chat_id.as_deref(), Some("-100777888999"));
+        assert_eq!(res.connection.destination_title.as_deref(), Some("My Cloud Archive"));
+
+        // Auto-create group without rebinding preserves the existing channel binding.
+        let group_creator = FakeDestinationCreator {
+            destination_kind: "group",
+            chat_id: -100444555666,
+            bare_id: 444555666,
+        };
+        let res2 = create_destination_with_creator(
+            &user,
+            personal_id,
+            CreateTelegramDestinationDto {
+                destination_kind: "group".to_owned(),
+                title: "Extra Group".to_owned(),
+                about: "".to_owned(),
+                bind_as_destination: false,
+            },
+            &group_creator,
+        )
+        .await?;
+        assert!(!res2.destination.bound);
+        assert_eq!(res2.destination.chat_id, "-100444555666");
+        assert_eq!(res2.connection.destination_kind, "channel");
+        assert_eq!(res2.connection.destination_chat_id.as_deref(), Some("-100777888999"));
+
+        let audits = db::query!(
+            "SELECT count(*) FROM account_security_audit_logs
+             WHERE target_user_id={owner} AND event_type='telegram_destination_created'"
+        )
+        .scalar::<i64>()
+        .await?;
+        assert_eq!(audits, Some(2));
+
+        Ok(())
+    }
 }

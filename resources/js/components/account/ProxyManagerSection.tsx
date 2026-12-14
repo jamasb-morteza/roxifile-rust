@@ -1,9 +1,11 @@
-import { Activity, Plus, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react';
+import { Activity, Globe, LockKeyhole, Plus, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { useAccountText } from '@/components/account/AccountFields';
 import type { TelegramConnectionItem } from '@/components/account/TelegramConnectionsSection';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { ChoiceCard, ChoiceCardGroup } from '@/components/ui/choice-card';
+import { IconBadge } from '@/components/ui/icon-badge';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { errorLabel, json, mutate } from '@/lib/catalog-ui';
@@ -102,6 +104,11 @@ export function ProxyManagerSection() {
 
     useEffect(() => {
         void loadAll();
+        const onChanged = () => {
+            void loadAll();
+        };
+        window.addEventListener('roxifile:telegram-connections-changed', onChanged);
+        return () => window.removeEventListener('roxifile:telegram-connections-changed', onChanged);
     }, [loadAll]);
 
     async function handleCreateProxy(event: React.FormEvent) {
@@ -205,7 +212,7 @@ export function ProxyManagerSection() {
         setError(null);
         setNotice(null);
         try {
-            await mutate(`/account/proxies/${proxy.id}`, 'DELETE', {});
+            await mutate(`/account/proxies/${proxy.id}`, 'DELETE');
             if (selectedDetail?.proxy.id === proxy.id) {
                 setSelectedDetail(null);
             }
@@ -236,18 +243,22 @@ export function ProxyManagerSection() {
     }
 
     return (
-        <section aria-label={t('Telegram proxy management', 'مدیریت پروکسی تلگرام')} className="space-y-4">
+        <section
+            aria-label={t('Telegram proxy management', 'مدیریت پروکسی تلگرام')}
+            className="space-y-4 rounded-xl border border-border/75 bg-muted/15 p-4"
+        >
             <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="min-w-0">
-                    <h3 className="text-base font-medium">
-                        {t('Proxy routes & diagnostics', 'مسیرهای پروکسی و عیب‌یابی')}
-                    </h3>
-                    <p className="text-xs text-muted-foreground">
-                        {t(
-                            'Manage encrypted SOCKS5 and HTTP CONNECT proxies, run MTProto reachability probes, and assign routes per connection.',
-                            'مدیریت پروکسی‌های رمزگذاری‌شده SOCKS5 و HTTP CONNECT، تست دسترسی MTProto و تخصیص به هر اتصال.',
-                        )}
-                    </p>
+                <div className="flex min-w-0 items-start gap-2.5">
+                    <IconBadge icon={Globe} tone="teal" size="sm" className="mt-0.5" />
+                    <div className="min-w-0 space-y-0.5">
+                        <h3 className="text-sm font-semibold">{t('Network proxy routes', 'مسیرهای پروکسی شبکه')}</h3>
+                        <p className="text-xs text-muted-foreground">
+                            {t(
+                                'Optional: add a SOCKS5 or HTTP proxy only if Telegram is restricted on your network.',
+                                'اختیاری: تنها در صورتی که دسترسی مستقیم به تلگرام محدود است یک پروکسی SOCKS5 یا HTTP اضافه کنید.',
+                            )}
+                        </p>
+                    </div>
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
                     <Button
@@ -268,90 +279,120 @@ export function ProxyManagerSection() {
             </div>
 
             {notice && (
-                <p role="status" className="rounded border bg-muted/40 px-3 py-2 text-xs">
+                <p
+                    role="status"
+                    className="rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-800 dark:text-emerald-200"
+                >
                     {notice}
                 </p>
             )}
             {error && (
                 <p
                     role="alert"
-                    className="rounded border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-danger-text"
+                    className="rounded-xl border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-danger-text"
                 >
                     {error}
                 </p>
             )}
 
             {createOpen && (
-                <form className="grid gap-3 rounded-lg border bg-card p-3 sm:grid-cols-2" onSubmit={handleCreateProxy}>
-                    <div className="space-y-1">
-                        <Label htmlFor="proxy-name">{t('Label', 'نام')}</Label>
-                        <Input
-                            id="proxy-name"
-                            value={name}
-                            maxLength={64}
-                            placeholder={t('Main EU SOCKS5', 'پروکسی اصلی')}
-                            onChange={(e) => setName(e.target.value)}
-                            required
-                        />
+                <form
+                    className="space-y-3 rounded-xl border border-primary/25 bg-card p-4 shadow-2xs"
+                    onSubmit={handleCreateProxy}
+                >
+                    <div className="space-y-1.5">
+                        <Label className="text-xs font-medium text-muted-foreground">
+                            {t('Protocol', 'نوع پروکسی')}
+                        </Label>
+                        <ChoiceCardGroup label={t('Protocol', 'نوع پروکسی')} columns={2}>
+                            <ChoiceCard
+                                selected={scheme === 'socks5'}
+                                onSelect={() => {
+                                    setScheme('socks5');
+                                    setPort('1080');
+                                }}
+                                title="SOCKS5"
+                                badge={t('Recommended', 'پیشنهادی')}
+                                description={t(
+                                    'Best speed and full Telegram MTProto support',
+                                    'بهترین سرعت و سازگاری کامل با تلگرام',
+                                )}
+                                icon={ShieldCheck}
+                                tone="teal"
+                            />
+                            <ChoiceCard
+                                selected={scheme === 'http'}
+                                onSelect={() => {
+                                    setScheme('http');
+                                    setPort('8080');
+                                }}
+                                title="HTTP CONNECT"
+                                description={t(
+                                    'Standard web tunnel proxy when SOCKS5 is unavailable',
+                                    'تونل استاندارد HTTP در صورت نبودن SOCKS5',
+                                )}
+                                icon={LockKeyhole}
+                                tone="sky"
+                            />
+                        </ChoiceCardGroup>
                     </div>
-                    <div className="space-y-1">
-                        <Label htmlFor="proxy-scheme">{t('Protocol', 'پروتکل')}</Label>
-                        <select
-                            id="proxy-scheme"
-                            className="h-9 w-full rounded-md border bg-background px-2 text-sm"
-                            value={scheme}
-                            onChange={(e) => {
-                                const next = e.target.value === 'http' ? 'http' : 'socks5';
-                                setScheme(next);
-                                setPort(next === 'http' ? '8080' : '1080');
-                            }}
-                        >
-                            <option value="socks5">SOCKS5</option>
-                            <option value="http">HTTP CONNECT</option>
-                        </select>
+                    <div className="grid gap-3 sm:grid-cols-2">
+                        <div className="space-y-1">
+                            <Label htmlFor="proxy-name">{t('Label', 'نام')}</Label>
+                            <Input
+                                id="proxy-name"
+                                value={name}
+                                maxLength={64}
+                                placeholder={t('Main EU SOCKS5', 'پروکسی اصلی')}
+                                onChange={(e) => setName(e.target.value)}
+                                required
+                            />
+                        </div>
+                        <div className="grid grid-cols-[1fr_7rem] gap-2">
+                            <div className="space-y-1">
+                                <Label htmlFor="proxy-host">{t('Host / IP', 'هاست / آی‌پی')}</Label>
+                                <Input
+                                    id="proxy-host"
+                                    dir="ltr"
+                                    value={host}
+                                    placeholder="127.0.0.1"
+                                    onChange={(e) => setHost(e.target.value)}
+                                    required
+                                />
+                            </div>
+                            <div className="space-y-1">
+                                <Label htmlFor="proxy-port">{t('Port', 'پورت')}</Label>
+                                <Input
+                                    id="proxy-port"
+                                    dir="ltr"
+                                    inputMode="numeric"
+                                    value={port}
+                                    onChange={(e) => setPort(e.target.value)}
+                                    required
+                                />
+                            </div>
+                        </div>
+                        <div className="space-y-1">
+                            <Label htmlFor="proxy-user">{t('Username (optional)', 'نام کاربری (اختیاری)')}</Label>
+                            <Input
+                                id="proxy-user"
+                                dir="ltr"
+                                value={username}
+                                onChange={(e) => setUsername(e.target.value)}
+                            />
+                        </div>
+                        <div className="space-y-1">
+                            <Label htmlFor="proxy-pass">{t('Password (optional)', 'رمز عبور (اختیاری)')}</Label>
+                            <Input
+                                id="proxy-pass"
+                                type="password"
+                                dir="ltr"
+                                value={password}
+                                onChange={(e) => setPassword(e.target.value)}
+                            />
+                        </div>
                     </div>
-                    <div className="space-y-1">
-                        <Label htmlFor="proxy-host">{t('Host / IP', 'هاست / آی‌پی')}</Label>
-                        <Input
-                            id="proxy-host"
-                            dir="ltr"
-                            value={host}
-                            placeholder="127.0.0.1"
-                            onChange={(e) => setHost(e.target.value)}
-                            required
-                        />
-                    </div>
-                    <div className="space-y-1">
-                        <Label htmlFor="proxy-port">{t('Port', 'پورت')}</Label>
-                        <Input
-                            id="proxy-port"
-                            dir="ltr"
-                            inputMode="numeric"
-                            value={port}
-                            onChange={(e) => setPort(e.target.value)}
-                            required
-                        />
-                    </div>
-                    <div className="space-y-1">
-                        <Label htmlFor="proxy-user">{t('Username (optional)', 'نام کاربری (اختیاری)')}</Label>
-                        <Input
-                            id="proxy-user"
-                            dir="ltr"
-                            value={username}
-                            onChange={(e) => setUsername(e.target.value)}
-                        />
-                    </div>
-                    <div className="space-y-1">
-                        <Label htmlFor="proxy-pass">{t('Password (optional)', 'رمز عبور (اختیاری)')}</Label>
-                        <Input
-                            id="proxy-pass"
-                            type="password"
-                            dir="ltr"
-                            value={password}
-                            onChange={(e) => setPassword(e.target.value)}
-                        />
-                    </div>
-                    <div className="flex flex-wrap justify-end gap-2 sm:col-span-2">
+                    <div className="flex flex-wrap justify-end gap-2">
                         <Button type="button" size="sm" variant="ghost" onClick={() => setCreateOpen(false)}>
                             {t('Cancel', 'انصراف')}
                         </Button>
@@ -363,30 +404,67 @@ export function ProxyManagerSection() {
             )}
 
             {proxies.length === 0 ? (
-                <p className="rounded-lg border border-dashed px-3 py-4 text-center text-xs text-muted-foreground">
+                <p className="rounded-xl border border-dashed bg-card/50 px-3 py-5 text-center text-xs text-muted-foreground">
                     {t('No proxy routes configured yet.', 'هنوز هیچ مسیر پروکسی ثبت نشده است.')}
                 </p>
             ) : (
-                <div className="divide-y rounded-lg border bg-card">
+                <div className="space-y-2">
                     {proxies.map((proxy) => (
-                        <div key={proxy.id} className="space-y-2 p-3 text-xs">
+                        <div
+                            key={proxy.id}
+                            className="space-y-2 rounded-xl border border-border/75 bg-card p-3.5 text-xs shadow-2xs"
+                        >
                             <div className="flex flex-wrap items-center justify-between gap-2">
-                                <div className="min-w-0 space-y-0.5">
-                                    <div className="flex flex-wrap items-center gap-1.5 font-medium">
-                                        <ShieldCheck className="size-3.5 text-muted-foreground" aria-hidden="true" />
-                                        <span>{proxy.name}</span>
-                                        <Badge variant="outline">{proxy.scheme.toUpperCase()}</Badge>
-                                        {proxy.has_auth && <Badge variant="secondary">{t('Auth', 'احراز هویت')}</Badge>}
-                                        <Badge variant={proxy.enabled ? 'default' : 'outline'}>
-                                            {proxy.enabled ? t('Enabled', 'فعال') : t('Disabled', 'غیرفعال')}
-                                        </Badge>
-                                    </div>
-                                    <div dir="ltr" className="font-mono text-muted-foreground">
-                                        {proxy.scheme}://{proxy.host}:{proxy.port} · rev {proxy.revision}
-                                        {proxy.availability_pct !== null
-                                            ? ` · ${proxy.availability_pct.toFixed(0)}% 24h`
-                                            : ''}
-                                        {proxy.mtproto ? ` · mtproto:${proxy.mtproto}` : ''}
+                                <div className="flex min-w-0 items-center gap-2.5">
+                                    <IconBadge
+                                        icon={ShieldCheck}
+                                        tone={
+                                            proxy.mtproto === 'reachable'
+                                                ? 'emerald'
+                                                : proxy.mtproto === 'unreachable'
+                                                  ? 'rose'
+                                                  : 'amber'
+                                        }
+                                        size="sm"
+                                    />
+                                    <div className="min-w-0 space-y-0.5">
+                                        <div className="flex flex-wrap items-center gap-1.5 font-medium">
+                                            <span className="text-sm">{proxy.name}</span>
+                                            <Badge variant="outline">{proxy.scheme.toUpperCase()}</Badge>
+                                            {proxy.has_auth && (
+                                                <Badge variant="secondary">{t('Auth', 'احراز هویت')}</Badge>
+                                            )}
+                                            <Badge
+                                                variant="outline"
+                                                className={
+                                                    proxy.enabled
+                                                        ? 'border-emerald-500/25 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                                                        : 'opacity-70'
+                                                }
+                                            >
+                                                {proxy.enabled ? t('Enabled', 'فعال') : t('Disabled', 'غیرفعال')}
+                                            </Badge>
+                                            {proxy.mtproto && (
+                                                <Badge
+                                                    variant="outline"
+                                                    className={
+                                                        proxy.mtproto === 'reachable'
+                                                            ? 'border-emerald-500/25 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                                                            : 'border-rose-500/25 bg-rose-500/12 text-rose-700 dark:text-rose-300'
+                                                    }
+                                                >
+                                                    {proxy.mtproto === 'reachable'
+                                                        ? t('Reachable', 'در دسترس')
+                                                        : t('Unreachable', 'ناموفق')}
+                                                </Badge>
+                                            )}
+                                        </div>
+                                        <div dir="ltr" className="font-mono text-[11px] text-muted-foreground">
+                                            {proxy.scheme}://{proxy.host}:{proxy.port}
+                                            {proxy.availability_pct !== null
+                                                ? ` · ${proxy.availability_pct.toFixed(0)}% 24h`
+                                                : ''}
+                                        </div>
                                     </div>
                                 </div>
                                 <div className="flex flex-wrap items-center gap-1.5">
@@ -460,39 +538,45 @@ export function ProxyManagerSection() {
                 </div>
             )}
 
-            {connections.length > 0 && (
+            {connections.some((conn) => conn.state !== 'invalidated') && (
                 <div className="space-y-2">
                     <h4 className="text-xs font-medium text-muted-foreground">
                         {t('Connection proxy assignment', 'تخصیص پروکسی به اتصال‌ها')}
                     </h4>
-                    <div className="divide-y rounded-lg border bg-card">
-                        {connections.map((conn) => (
-                            <div
-                                key={conn.id}
-                                className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
-                            >
-                                <span className="truncate font-medium">{conn.label || `${conn.kind} #${conn.id}`}</span>
-                                <select
-                                    aria-label={t(
-                                        `Proxy route for ${conn.label || conn.id}`,
-                                        `مسیر پروکسی برای ${conn.label || conn.id}`,
-                                    )}
-                                    className="h-8 max-w-full rounded border bg-background px-2 text-xs"
-                                    value={conn.proxy_id ?? ''}
-                                    disabled={busy}
-                                    onChange={(e) => void handleAssignConnection(conn.id, e.target.value)}
+                    <div className="divide-y rounded-xl border border-border/75 bg-card shadow-2xs">
+                        {connections
+                            .filter((conn) => conn.state !== 'invalidated')
+                            .map((conn) => (
+                                <div
+                                    key={conn.id}
+                                    className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs"
                                 >
-                                    <option value="">{t('Direct (only if allowed)', 'مستقیم (در صورت مجوز)')}</option>
-                                    {proxies
-                                        .filter((p) => p.enabled)
-                                        .map((p) => (
-                                            <option key={p.id} value={p.id}>
-                                                {p.name} ({p.scheme}://{p.host}:{p.port})
-                                            </option>
-                                        ))}
-                                </select>
-                            </div>
-                        ))}
+                                    <span className="truncate font-medium">
+                                        {conn.label || `${conn.kind} #${conn.id}`}
+                                    </span>
+                                    <select
+                                        aria-label={t(
+                                            `Proxy route for ${conn.label || conn.id}`,
+                                            `مسیر پروکسی برای ${conn.label || conn.id}`,
+                                        )}
+                                        className="h-8 max-w-full rounded-lg border border-input bg-background px-2.5 text-xs"
+                                        value={conn.proxy_id ?? ''}
+                                        disabled={busy}
+                                        onChange={(e) => void handleAssignConnection(conn.id, e.target.value)}
+                                    >
+                                        <option value="">
+                                            {t('Direct (only if allowed)', 'مستقیم (در صورت مجوز)')}
+                                        </option>
+                                        {proxies
+                                            .filter((p) => p.enabled)
+                                            .map((p) => (
+                                                <option key={p.id} value={p.id}>
+                                                    {p.name} ({p.scheme}://{p.host}:{p.port})
+                                                </option>
+                                            ))}
+                                    </select>
+                                </div>
+                            ))}
                     </div>
                 </div>
             )}

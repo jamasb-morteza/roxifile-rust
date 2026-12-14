@@ -40,6 +40,7 @@ import { workspaces, type Workspace } from './workspaces';
 import { useLocale } from '../lib/ui-preferences';
 import AppearanceControls from '../components/account/AppearanceControls';
 import BrandMark from '../components/account/BrandMark';
+import { IconBadge, type IconTone } from '../components/ui/icon-badge';
 import { formatRouteAnnouncement } from '../lib/a11y';
 import { clearCatalogClipboard } from '../lib/catalog-clipboard';
 import {
@@ -60,7 +61,14 @@ import {
 } from '../components/ui/dropdown-menu';
 import { clearOfflineOwner } from '../lib/offline-pins';
 
-export type ShellLink = { href: string; label: string; icon: LucideIcon; active: boolean };
+export type ShellLink = {
+    href: string;
+    label: string;
+    icon: LucideIcon;
+    active: boolean;
+    tone?: IconTone;
+    group?: 'primary' | 'organize' | 'connect';
+};
 
 export default function AppShell({
     children,
@@ -106,49 +114,72 @@ export default function AppShell({
             href: '/files',
             label: t('My files', 'فایل‌های من'),
             icon: Folder,
+            tone: 'amber',
+            group: 'primary',
             active: inFiles && !page.props.trash && !page.props.collection,
         },
         {
             href: '/files?collection=recent',
             label: t('Recent additions', 'فایل‌های اخیر'),
             icon: Clock,
+            tone: 'sky',
+            group: 'primary',
             active: inFiles && page.props.collection === 'recent',
         },
         {
             href: '/files?collection=favorites',
             label: t('Favorites', 'علاقه‌مندی‌ها'),
             icon: Star,
+            tone: 'amber',
+            group: 'primary',
             active: inFiles && page.props.collection === 'favorites',
         },
-        { href: '/search', label: t('Search', 'جستجو'), icon: Search, active: page.component === 'Search/Index' },
+        {
+            href: '/search',
+            label: t('Search', 'جستجو'),
+            icon: Search,
+            tone: 'indigo',
+            group: 'organize',
+            active: page.component === 'Search/Index',
+        },
         {
             href: '/tags/explorer',
             label: t('Tags', 'برچسب‌ها'),
             icon: Tag,
+            tone: 'violet',
+            group: 'organize',
             active: page.component === 'Tags/Index',
         },
         {
             href: '/sharing',
             label: t('Sharing', 'اشتراک‌گذاری'),
             icon: Share2,
+            tone: 'emerald',
+            group: 'connect',
             active: page.component === 'Sharing/Index',
         },
         {
             href: '/sharing/workspaces',
             label: t('Workspaces', 'فضاهای کاری'),
             icon: Users,
+            tone: 'teal',
+            group: 'connect',
             active: page.component === 'Workspaces/Index',
         },
         {
             href: '/storage-network',
             label: t('Storage network', 'شبکه ذخیره‌سازی'),
             icon: HardDrive,
+            tone: 'sky',
+            group: 'connect',
             active: page.component === 'StorageNetwork/Index',
         },
         {
             href: '/files?trash=1&trash_scope=all',
             label: t('Trash', 'سطل زباله'),
             icon: Trash2,
+            tone: 'rose',
+            group: 'primary',
             active: inFiles && page.props.trash === true,
         },
     ];
@@ -157,6 +188,8 @@ export default function AppShell({
             href: '/admin',
             label: t('Administration', 'مدیریت سیستم'),
             icon: ShieldCheck,
+            tone: 'orange',
+            group: 'connect',
             active: page.component.startsWith('Admin/'),
         });
     }
@@ -166,24 +199,28 @@ export default function AppShell({
             href: '/music',
             label: t('Library', 'کتابخانه'),
             icon: Music,
+            tone: 'violet',
             active: page.component === 'Music/Index' && !musicView,
         },
         {
             href: '/music?view=favorites',
             label: t('Favorites', 'علاقه‌مندی‌ها'),
             icon: Star,
+            tone: 'amber',
             active: page.component === 'Music/Index' && musicView === 'favorites',
         },
         {
             href: '/music?view=playlists',
             label: t('Playlists', 'لیست‌های پخش'),
             icon: ListMusic,
+            tone: 'indigo',
             active: page.component === 'Music/Index' && musicView === 'playlists',
         },
         {
             href: '/music?view=stats',
             label: t('Listening stats', 'آمار پخش'),
             icon: BarChart3,
+            tone: 'emerald',
             active: page.component === 'Music/Index' && musicView === 'stats',
         },
     ];
@@ -195,24 +232,28 @@ export default function AppShell({
             href: '/gallery',
             label: t('All media', 'همه رسانه‌ها'),
             icon: Images,
+            tone: 'emerald',
             active: page.component === 'Gallery/Index' && !galleryKind && !galleryFav,
         },
         {
             href: '/gallery?kind=image',
             label: t('Photos', 'تصاویر'),
             icon: ImageIcon,
+            tone: 'sky',
             active: page.component === 'Gallery/Index' && galleryKind === 'image',
         },
         {
             href: '/gallery?kind=video',
             label: t('Videos', 'ویدیوها'),
             icon: Video,
+            tone: 'rose',
             active: page.component === 'Gallery/Index' && galleryKind === 'video',
         },
         {
             href: '/gallery?favorite=1',
             label: t('Favorites', 'علاقه‌مندی‌ها'),
             icon: Star,
+            tone: 'amber',
             active: page.component === 'Gallery/Index' && galleryFav,
         },
     ];
@@ -246,33 +287,50 @@ export default function AppShell({
         if (navigationBlocked) event.preventDefault();
     }
 
-    function navigation(mobile = false) {
+    function renderLinkItem(link: ShellLink, mobile: boolean) {
+        const { href, label, icon: Icon, active, tone = 'primary' } = link;
         return (
-            <nav aria-label={t('Workspace navigation', 'ناوبری فضای کاری')}>
-                <SidebarGroup className="p-0">
-                    <SidebarGroupLabel className="h-7 px-2.5 text-[11px] font-medium tracking-wide text-muted-foreground/80">
-                        {t('Workspace', 'فضای کاری')}
-                    </SidebarGroupLabel>
-                    <SidebarMenu className="gap-0.5">
-                        {links.map(({ href, label, icon: Icon, active }) => (
-                            <SidebarMenuItem key={href}>
-                                <Link
-                                    href={href}
-                                    aria-current={active ? 'page' : undefined}
-                                    aria-disabled={navigationBlocked || undefined}
-                                    onClick={(event) => {
-                                        guardNavigation(event);
-                                        if (!event.defaultPrevented && mobile) nav.current?.close();
-                                    }}
-                                    className="flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-[13px] font-medium text-sidebar-foreground/80 transition-colors hover:bg-sidebar-accent/70 hover:text-sidebar-foreground focus-visible:outline-2 focus-visible:outline-ring aria-[current=page]:bg-background aria-[current=page]:text-foreground aria-[current=page]:shadow-2xs aria-[current=page]:ring-1 aria-[current=page]:ring-border/80 dark:aria-[current=page]:bg-sidebar-accent aria-disabled:opacity-50"
-                                >
-                                    <Icon className="size-4 shrink-0 opacity-80" aria-hidden="true" />
-                                    <span className="min-w-0 truncate">{label}</span>
-                                </Link>
-                            </SidebarMenuItem>
-                        ))}
-                    </SidebarMenu>
-                </SidebarGroup>
+            <SidebarMenuItem key={href}>
+                <Link
+                    href={href}
+                    aria-current={active ? 'page' : undefined}
+                    aria-disabled={navigationBlocked || undefined}
+                    onClick={(event) => {
+                        guardNavigation(event);
+                        if (!event.defaultPrevented && mobile) nav.current?.close();
+                    }}
+                    className="group flex items-center gap-2.5 rounded-lg px-2 py-1.5 text-[13px] font-medium text-sidebar-foreground/85 transition-all hover:bg-sidebar-accent/75 hover:text-sidebar-foreground focus-visible:outline-2 focus-visible:outline-ring aria-[current=page]:bg-primary/10 aria-[current=page]:text-foreground aria-[current=page]:shadow-2xs aria-[current=page]:ring-1 aria-[current=page]:ring-primary/25 dark:aria-[current=page]:bg-primary/18 aria-disabled:opacity-50"
+                >
+                    <IconBadge icon={Icon} tone={tone} size="xs" />
+                    <span className="min-w-0 truncate">{label}</span>
+                </Link>
+            </SidebarMenuItem>
+        );
+    }
+
+    function navigation(mobile = false) {
+        const hasGroups = links.some((link) => link.group !== undefined);
+        const sections = hasGroups
+            ? (
+                  [
+                      [t('Files', 'فایل‌ها'), links.filter((l) => !l.group || l.group === 'primary')],
+                      [t('Organize', 'دسته‌بندی'), links.filter((l) => l.group === 'organize')],
+                      [t('Share & Connect', 'اشتراک و شبکه'), links.filter((l) => l.group === 'connect')],
+                  ] as const
+              ).filter(([, items]) => items.length > 0)
+            : ([[t('Workspace', 'فضای کاری'), links]] as const);
+        return (
+            <nav aria-label={t('Workspace navigation', 'ناوبری فضای کاری')} className="space-y-3">
+                {sections.map(([heading, sectionLinks]) => (
+                    <SidebarGroup key={heading} className="p-0">
+                        <SidebarGroupLabel className="h-6 px-2 text-[11px] font-medium tracking-wide text-muted-foreground/85">
+                            {heading}
+                        </SidebarGroupLabel>
+                        <SidebarMenu className="gap-0.5">
+                            {sectionLinks.map((link) => renderLinkItem(link, mobile))}
+                        </SidebarMenu>
+                    </SidebarGroup>
+                ))}
             </nav>
         );
     }
@@ -285,13 +343,13 @@ export default function AppShell({
                 <DropdownMenu>
                     <DropdownMenuTrigger
                         render={<Button type="button" size="sm" variant="ghost" />}
-                        className="h-9 w-full justify-start gap-2 rounded-md px-2 hover:bg-sidebar-accent/80"
+                        className="h-10 w-full justify-start gap-2.5 rounded-xl border border-sidebar-border/65 bg-card/70 px-2.5 shadow-2xs hover:bg-sidebar-accent/80"
                         aria-label={t('Profile menu', 'منوی پروفایل')}
                         disabled={navigationBlocked || signingOut}
                     >
                         <span
                             aria-hidden="true"
-                            className="flex size-6 shrink-0 items-center justify-center rounded-md bg-primary/10 text-[11px] font-semibold text-foreground ring-1 ring-border/70"
+                            className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-primary/14 text-xs font-semibold text-primary ring-1 ring-primary/20"
                         >
                             {profileInitial || <UserRound className="size-3.5" />}
                         </span>
@@ -433,28 +491,41 @@ export default function AppShell({
                         RoxiFile
                     </span>
                     {registry.length > 1 ? (
-                        <select
-                            aria-label={t('Workspace', 'فضای کاری')}
-                            value={workspace.id}
-                            disabled={navigationBlocked}
-                            className="h-7 rounded-md border border-border/80 bg-muted/40 px-2 text-xs font-medium focus-visible:outline-2 focus-visible:outline-ring"
-                            onChange={(event) => {
-                                const next = registry.find((item) => item.id === event.target.value);
-                                if (next && next.id !== workspace.id) router.visit(next.href);
-                            }}
-                        >
-                            {registry.map((item) => (
-                                <option key={item.id} value={item.id}>
-                                    {t(...item.label)}
-                                </option>
-                            ))}
-                        </select>
+                        <div className="inline-flex items-center gap-1.5 rounded-lg border border-border/80 bg-muted/45 ps-1.5 pe-1 py-0.5">
+                            <IconBadge
+                                icon={WorkspaceIcon}
+                                tone={
+                                    workspace.id === 'music'
+                                        ? 'violet'
+                                        : workspace.id === 'gallery'
+                                          ? 'emerald'
+                                          : 'amber'
+                                }
+                                size="xs"
+                            />
+                            <select
+                                aria-label={t('Workspace', 'فضای کاری')}
+                                value={workspace.id}
+                                disabled={navigationBlocked}
+                                className="h-6 bg-transparent pe-1 text-xs font-medium text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                                onChange={(event) => {
+                                    const next = registry.find((item) => item.id === event.target.value);
+                                    if (next && next.id !== workspace.id) router.visit(next.href);
+                                }}
+                            >
+                                {registry.map((item) => (
+                                    <option key={item.id} value={item.id}>
+                                        {t(...item.label)}
+                                    </option>
+                                ))}
+                            </select>
+                        </div>
                     ) : (
                         <span
                             aria-label={t('Active workspace', 'فضای کاری فعال')}
-                            className="inline-flex items-center gap-1.5 rounded-md border border-border/70 bg-muted/40 px-2 py-0.5 text-xs font-medium text-foreground/85"
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-border/70 bg-muted/40 px-2 py-0.5 text-xs font-medium text-foreground/85"
                         >
-                            <WorkspaceIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />
+                            <WorkspaceIcon className="size-3.5 text-primary" aria-hidden="true" />
                             {t(...workspace.label)}
                         </span>
                     )}

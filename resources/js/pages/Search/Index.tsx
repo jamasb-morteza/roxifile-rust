@@ -1,4 +1,5 @@
 import { Button, buttonVariants } from '@/components/ui/button';
+import { IconBadge, iconToneClass } from '@/components/ui/icon-badge';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -9,7 +10,11 @@ import {
     Bookmark,
     FolderSearch,
     ChevronRight,
+    FileText,
+    Folder,
     RotateCcw,
+    Sparkles,
+    Star,
     Tag,
 } from 'lucide-react';
 import CatalogIcon from '../../components/file-manager/CatalogIcon';
@@ -324,14 +329,14 @@ export default function Search() {
                         </Button>
                     </div>
                 </header>
-                <div className="space-y-2.5">
+                <div className="space-y-3 rounded-xl border border-border/75 bg-card p-3.5 shadow-xs">
                     <label className="block space-y-1.5">
                         <span className="text-xs font-medium text-muted-foreground">
                             {t('Search names and metadata', 'جست‌وجوی نام و فراداده')}
                         </span>
                         <div className="relative">
                             <SearchIcon
-                                className="pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
+                                className="pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2 text-primary"
                                 aria-hidden="true"
                             />
                             <Input
@@ -351,6 +356,52 @@ export default function Search() {
                             />
                         </div>
                     </label>
+                    <div
+                        className="flex flex-wrap items-center gap-1.5"
+                        role="group"
+                        aria-label={t('Quick filters', 'فیلترهای سریع')}
+                    >
+                        <Button
+                            type="button"
+                            size="sm"
+                            variant={!definition.kind && definition.favorite !== true ? 'secondary' : 'outline'}
+                            aria-pressed={!definition.kind && definition.favorite !== true}
+                            onClick={() => change({ ...definition, kind: undefined, favorite: undefined })}
+                        >
+                            <Sparkles className={`size-3.5 ${iconToneClass('primary')}`} aria-hidden="true" />
+                            {t('All', 'همه')}
+                        </Button>
+                        <Button
+                            type="button"
+                            size="sm"
+                            variant={definition.kind === 'file' ? 'secondary' : 'outline'}
+                            aria-pressed={definition.kind === 'file'}
+                            onClick={() => put('kind', definition.kind === 'file' ? undefined : 'file')}
+                        >
+                            <FileText className={`size-3.5 ${iconToneClass('sky')}`} aria-hidden="true" />
+                            {t('Files', 'فایل‌ها')}
+                        </Button>
+                        <Button
+                            type="button"
+                            size="sm"
+                            variant={definition.kind === 'directory' ? 'secondary' : 'outline'}
+                            aria-pressed={definition.kind === 'directory'}
+                            onClick={() => put('kind', definition.kind === 'directory' ? undefined : 'directory')}
+                        >
+                            <Folder className={`size-3.5 ${iconToneClass('amber')}`} aria-hidden="true" />
+                            {t('Folders', 'پوشه‌ها')}
+                        </Button>
+                        <Button
+                            type="button"
+                            size="sm"
+                            variant={definition.favorite === true ? 'secondary' : 'outline'}
+                            aria-pressed={definition.favorite === true}
+                            onClick={() => put('favorite', definition.favorite === true ? undefined : true)}
+                        >
+                            <Star className={`size-3.5 ${iconToneClass('amber')}`} aria-hidden="true" />
+                            {t('Favorites', 'علاقه‌مندی‌ها')}
+                        </Button>
+                    </div>
                     <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
                         {select(t('Match', 'تطبیق'), 'mode', [
                             ['contains', t('Contains', 'شامل')],
@@ -593,7 +644,7 @@ export default function Search() {
                 </div>
                 {savedOpen && (
                     <section
-                        className="space-y-3 border-t pt-3"
+                        className="space-y-3 rounded-xl border border-border/75 bg-card p-3.5 shadow-xs"
                         aria-label={t('Saved searches & smart folders', 'جست‌وجوهای ذخیره‌شده و پوشه‌های هوشمند')}
                     >
                         <div>
@@ -686,7 +737,7 @@ export default function Search() {
                                 {t('No saved views yet.', 'هنوز نمایی ذخیره نشده است.')}
                             </p>
                         ) : null}
-                        <ul className="divide-y rounded-md border empty:hidden">
+                        <ul className="divide-y rounded-xl border empty:hidden">
                             {saved.map((item) => (
                                 <li key={item.id} className="flex flex-wrap items-center gap-2 p-2">
                                     <Button
@@ -704,11 +755,11 @@ export default function Search() {
                                             setConfirmId(null);
                                         }}
                                     >
-                                        {item.kind === 'smart_folder' ? (
-                                            <FolderSearch aria-hidden="true" />
-                                        ) : (
-                                            <Bookmark aria-hidden="true" />
-                                        )}
+                                        <IconBadge
+                                            icon={item.kind === 'smart_folder' ? FolderSearch : Bookmark}
+                                            tone={item.kind === 'smart_folder' ? 'violet' : 'sky'}
+                                            size="xs"
+                                        />
                                         <span className="min-w-0 wrap-anywhere">{item.name}</span>
                                     </Button>
                                     <Badge variant="outline">
@@ -768,7 +819,11 @@ export default function Search() {
                         </ul>
                     </section>
                 )}
-                <section className="rounded-lg border bg-card" aria-busy={busy} aria-label={t('Results', 'نتایج')}>
+                <section
+                    className="rounded-xl border border-border/75 bg-card shadow-xs"
+                    aria-busy={busy}
+                    aria-label={t('Results', 'نتایج')}
+                >
                     <div aria-live="polite" className="border-b px-3 py-3 text-sm font-medium">
                         {busy
                             ? t('Searching…', 'در حال جست‌وجو…')
@@ -811,11 +866,13 @@ export default function Search() {
                     )}
                     {!busy && !showLoading && !error && !page.data.length && (
                         <div className="content-arrive p-8 text-center text-sm text-muted-foreground">
-                            <SearchIcon className="mx-auto mb-2 size-7" aria-hidden="true" />
-                            {t(
-                                'Try another name or adjust the filters.',
-                                'نام دیگری امتحان کنید یا فیلترها را تغییر دهید.',
-                            )}
+                            <IconBadge icon={SearchIcon} tone="indigo" size="lg" className="mx-auto mb-2.5" />
+                            <p>
+                                {t(
+                                    'Try another name or adjust the filters.',
+                                    'نام دیگری امتحان کنید یا فیلترها را تغییر دهید.',
+                                )}
+                            </p>
                         </div>
                     )}
                     <ul

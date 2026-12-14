@@ -31,6 +31,17 @@ pub enum SessionState {
     Invalidated,
 }
 
+impl SessionState {
+    fn parse(value: &str) -> Result<Self, SessionError> {
+        match value {
+            "pending" => Ok(Self::Pending),
+            "authorized" => Ok(Self::Authorized),
+            "invalidated" => Ok(Self::Invalidated),
+            _ => Err(SessionError::Corrupt),
+        }
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum SessionError {
     #[error("Telegram session unavailable")]
@@ -84,6 +95,7 @@ pub struct SessionLease {
     token: String,
     fence: i64,
     kind: ConnectionKind,
+    state: SessionState,
     account_id: Option<i64>,
 }
 
@@ -96,6 +108,9 @@ impl SessionLease {
     }
     pub fn kind(&self) -> ConnectionKind {
         self.kind
+    }
+    pub fn state(&self) -> SessionState {
+        self.state
     }
     pub fn account_id(&self) -> Option<i64> {
         self.account_id
@@ -137,12 +152,7 @@ pub async fn create(user_id: i64, kind: ConnectionKind) -> laravel::Result<i64> 
 
 pub async fn info(user_id: i64, id: i64) -> laravel::Result<SessionInfo> {
     let row=db::query!("SELECT kind,state,telegram_account_id,owner_token IS NOT NULL AS owned,authentication_required_at IS NOT NULL AS authentication_required,invalid_session_at IS NOT NULL AS invalid_session,dc_migration_required_at IS NOT NULL AS dc_migration_required,migration_target_dc,fence,CASE WHEN owner_token IS NULL THEN 'unowned' WHEN last_heartbeat_at IS NULL THEN 'unknown' WHEN last_heartbeat_at<=clock_timestamp()-interval '90 seconds' THEN 'stale' ELSE 'healthy' END AS ownership_health FROM telegram_sessions WHERE id={id} AND user_id={user_id}").select_one().await?.ok_or(SessionError::Unavailable)?;
-    let state = match row.try_get::<String>("state")?.as_str() {
-        "pending" => SessionState::Pending,
-        "authorized" => SessionState::Authorized,
-        "invalidated" => SessionState::Invalidated,
-        _ => return Err(SessionError::Corrupt.into()),
-    };
+    let state = SessionState::parse(&row.try_get::<String>("state")?)?;
     Ok(SessionInfo {
         id,
         user_id,
@@ -180,13 +190,14 @@ pub(crate) async fn acquire_guarded(
 }
 
 async fn acquire_inner(user_id: i64, id: i64, guard_identity: Option<&str>) -> laravel::Result<SessionLease> {
-    let row=db::query!("UPDATE telegram_sessions SET owner_token=gen_random_uuid(),owner_guard_identity={guard_identity},fence=fence+1,acquired_at=clock_timestamp(),last_heartbeat_at=clock_timestamp(),updated_at=clock_timestamp() WHERE id={id} AND user_id={user_id} AND state IN ('pending','authorized') AND invalid_session_at IS NULL AND owner_token IS NULL RETURNING owner_token::text AS token,fence,kind,telegram_account_id").update_returning().await?.ok_or(SessionError::Unavailable)?;
+    let row=db::query!("UPDATE telegram_sessions SET owner_token=gen_random_uuid(),owner_guard_identity={guard_identity},fence=fence+1,acquired_at=clock_timestamp(),last_heartbeat_at=clock_timestamp(),updated_at=clock_timestamp() WHERE id={id} AND user_id={user_id} AND state IN ('pending','authorized') AND invalid_session_at IS NULL AND owner_token IS NULL RETURNING owner_token::text AS token,fence,kind,state,telegram_account_id").update_returning().await?.ok_or(SessionError::Unavailable)?;
     Ok(SessionLease {
         id,
         user_id,
         token: row.try_get("token")?,
         fence: row.try_get("fence")?,
         kind: ConnectionKind::parse(&row.try_get::<String>("kind")?)?,
+        state: SessionState::parse(&row.try_get::<String>("state")?)?,
         account_id: row.try_get("telegram_account_id")?,
     })
 }

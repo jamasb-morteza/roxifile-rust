@@ -1,9 +1,9 @@
 //! Internal runtime. The session owner remains reserved until the sender pool is
 //! proven stopped; dropping a runtime is not proof of shutdown.
 use super::{
-    discovery::{DiscoveryError, RefreshedDocumentRef, ScannedMessagesPage},
+    discovery::{CreatedRemoteDestination, DiscoveryError, RefreshedDocumentRef, ScannedMessagesPage},
     proxy::ProxyRoute,
-    registry::{self, ConnectionKind, SessionError},
+    registry::{self, ConnectionKind, SessionError, SessionState},
     session::PostgresSession,
 };
 use crate::domains::telegram::dto::discovery::{
@@ -114,6 +114,10 @@ impl Runtime {
         allow_direct: bool,
     ) -> laravel::Result<Self> {
         Self::start_inner(user_id, id, api_id, proxy_url, allow_direct, true).await
+    }
+
+    pub(in crate::domains::telegram) fn has_persisted_checkpoint(&self) -> bool {
+        self.session.has_checkpoint()
     }
 
     async fn start_inner(
@@ -351,9 +355,9 @@ impl Runtime {
         }
         self.challenge = Challenge::Blocked;
         // Grammers is_authorized() collapses all 401 responses to false.
-        // Preserve the typed reply on registered accounts. A fresh pending
-        // connection may still enter the existing interactive login flow.
-        if self.session.lease().account_id().is_some() {
+        // Preserve the typed reply on registered authorized accounts, while allowing
+        // pending (including reconnected) connections to enter interactive login.
+        if self.session.lease().state() == SessionState::Authorized && self.session.lease().account_id().is_some() {
             if let Err(error) = tokio::time::timeout(
                 RPC_DEADLINE,
                 self.client
@@ -383,7 +387,7 @@ impl Runtime {
     pub async fn request_code(&mut self, phone: &str, api_hash: &str) -> laravel::Result<AuthOutcome> {
         self.check_ownership().await?;
         if self.session.lease().kind() != ConnectionKind::Personal
-            || self.session.lease().account_id().is_some()
+            || self.session.lease().state() != SessionState::Pending
             || !matches!(self.challenge, Challenge::Idle)
             || !valid_phone(phone)
             || !valid_hash(api_hash)
@@ -496,7 +500,7 @@ impl Runtime {
         self.check_ownership().await?;
         if (!self.proxied && !self.allow_direct)
             || self.session.lease().kind() != ConnectionKind::Personal
-            || self.session.lease().account_id().is_some()
+            || self.session.lease().state() != SessionState::Pending
             || !matches!(self.challenge, Challenge::Idle)
             || !valid_hash(api_hash)
         {
@@ -561,7 +565,7 @@ impl Runtime {
     pub async fn sign_in_bot(&mut self, token: &str, api_hash: &str) -> laravel::Result<AuthOutcome> {
         self.check_ownership().await?;
         if self.session.lease().kind() != ConnectionKind::Bot
-            || self.session.lease().account_id().is_some()
+            || self.session.lease().state() != SessionState::Pending
             || !matches!(self.challenge, Challenge::Idle)
             || token.is_empty()
             || token.len() > 512
@@ -1103,10 +1107,11 @@ impl Runtime {
     }
 
     pub async fn shutdown(mut self) -> laravel::Result<()> {
-        self.stop().await?;
+        let stop_result = self.stop().await;
+        self.heartbeat.abort();
+        let _ = (&mut self.heartbeat).await;
+        stop_result?;
         if self.evidence_unstored.load(Ordering::Acquire) {
-            self.heartbeat.abort();
-            let _ = (&mut self.heartbeat).await;
             // Do not let a fresh automatic runtime forget an unrecorded
             // FloodWait, revocation, authentication block, or DC redirect.
             return Err(super::rpc::ProviderEvidenceUnstored.into());
@@ -1117,9 +1122,25 @@ impl Runtime {
         {
             grammers_client::session::Session::home_dc_id(self.session.as_ref())?;
         }
-        self.heartbeat.abort();
-        let _ = (&mut self.heartbeat).await;
         registry::release(self.session.lease()).await
+    }
+
+    pub(in crate::domains::telegram) async fn shutdown_browser_auth(mut self) -> laravel::Result<()> {
+        if self.session.lease().state() == SessionState::Pending && !self.has_persisted_checkpoint() {
+            self.challenge = Challenge::Blocked;
+            self.client.disconnect();
+            if let Some(mut runner) = self.runner.take() {
+                if tokio::time::timeout(Duration::from_secs(3), &mut runner).await.is_err() {
+                    runner.abort();
+                    let _ = runner.await;
+                }
+                self.sender_joined = true;
+            }
+            self.heartbeat.abort();
+            let _ = (&mut self.heartbeat).await;
+            return registry::release(self.session.lease()).await;
+        }
+        self.shutdown().await
     }
 
     /// Only call in response to an explicit authorized logout request.
@@ -1410,6 +1431,64 @@ impl Runtime {
         }
     }
 
+    pub async fn create_storage_destination(
+        &mut self,
+        destination_kind: &str,
+        title: &str,
+        about: &str,
+    ) -> Result<CreatedRemoteDestination, DiscoveryError> {
+        use grammers_session::types::{ChannelKind, PeerAuth, PeerInfo};
+
+        self.ensure_verified_for_discovery().await?;
+        if self.session.lease().kind() != ConnectionKind::Personal {
+            return Err(DiscoveryError::Unauthorized);
+        }
+        let (broadcast, megagroup) = match destination_kind {
+            "channel" => (true, false),
+            "group" => (false, true),
+            _ => return Err(DiscoveryError::Unavailable("Invalid destination kind.".into())),
+        };
+        let request = tl::functions::channels::CreateChannel {
+            broadcast,
+            megagroup,
+            for_import: false,
+            forum: false,
+            title: title.to_owned(),
+            about: about.to_owned(),
+            geo_point: None,
+            address: None,
+            ttl_period: None,
+        };
+        let updates = tokio::time::timeout(RPC_DEADLINE, self.client.invoke(&request))
+            .await
+            .map_err(|_| DiscoveryError::Unavailable("Telegram channel creation timed out.".into()))?
+            .map_err(map_invocation_error)?;
+
+        let (chat_id, bare_id, access_hash, created_title) = extract_created_channel(updates, broadcast)?;
+        let peer_info = PeerInfo::Channel {
+            id: bare_id,
+            auth: access_hash.map(PeerAuth::from_hash),
+            kind: Some(if broadcast {
+                ChannelKind::Broadcast
+            } else {
+                ChannelKind::Megagroup
+            }),
+        };
+        if let Err(err) = grammers_client::session::Session::cache_peer(self.session.as_ref(), peer_info).await {
+            tracing::warn!(
+                bare_id,
+                "Failed to cache newly created Telegram destination peer: {err}"
+            );
+        }
+
+        Ok(CreatedRemoteDestination {
+            destination_kind: destination_kind.to_owned(),
+            chat_id,
+            bare_id,
+            title: created_title,
+        })
+    }
+
     async fn ensure_verified_for_discovery(&mut self) -> Result<(), DiscoveryError> {
         self.check_ownership().await.map_err(|_| DiscoveryError::Unauthorized)?;
         super::rpc::ensure_ready(self.session.lease().user_id(), self.session.lease().id())
@@ -1609,6 +1688,44 @@ fn extract_raw_message(
         document,
         raw_locator,
     }
+}
+
+pub(crate) fn extract_created_channel(
+    updates: tl::enums::Updates,
+    is_channel: bool,
+) -> Result<(i64, i64, Option<i64>, String), DiscoveryError> {
+    let chats = match updates {
+        tl::enums::Updates::Updates(u) => u.chats,
+        tl::enums::Updates::Combined(u) => u.chats,
+        _ => Vec::new(),
+    };
+    let mut fallback = None;
+    for chat in chats {
+        if let tl::enums::Chat::Channel(ch) = chat
+            && ch.id > 0
+        {
+            if ch.broadcast == is_channel {
+                let bot_api_id = 1_000_000_000_000i64
+                    .checked_add(ch.id)
+                    .and_then(i64::checked_neg)
+                    .ok_or_else(|| DiscoveryError::Unavailable("Telegram channel identifier overflowed.".into()))?;
+                return Ok((bot_api_id, ch.id, ch.access_hash, ch.title));
+            }
+            if fallback.is_none() {
+                fallback = Some(ch);
+            }
+        }
+    }
+    if let Some(ch) = fallback {
+        let bot_api_id = 1_000_000_000_000i64
+            .checked_add(ch.id)
+            .and_then(i64::checked_neg)
+            .ok_or_else(|| DiscoveryError::Unavailable("Telegram channel identifier overflowed.".into()))?;
+        return Ok((bot_api_id, ch.id, ch.access_hash, ch.title));
+    }
+    Err(DiscoveryError::Unavailable(
+        "Telegram did not return the created channel or group.".into(),
+    ))
 }
 
 fn is_valid_media_dc(dc_id: i32) -> bool {
@@ -2050,6 +2167,101 @@ mod tests {
         assert_eq!(registry::info(owner, id).await?.fence, next_fence);
         assert!(flood::ensure_ready(owner, id).await.is_err());
         next.shutdown().await?;
+        Ok(())
+    }
+
+    #[laravel::test(app = runtime_test_app)]
+    async fn pending_reconnected_session_retains_bound_account_identity_guard() -> laravel::Result<()> {
+        use crate::models::User;
+        use grammers_client::session::Session;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let owner = i64::try_from(User::factory().create().await?.id)?;
+        let id = registry::create(owner, ConnectionKind::Personal).await?;
+        let initial = PostgresSession::open(owner, id).await?;
+        initial.set_home_dc_id(2).await?;
+        registry::authorize(initial.lease(), 123456789, false, 2).await?;
+        initial.close().await?;
+
+        // Simulate disconnect -> reconnect (state returns to pending, snapshot cleared, account_id kept).
+        laravel::db::query!(
+            "UPDATE telegram_sessions
+             SET state='pending', encrypted_snapshot=NULL, verified_home_dc=NULL,
+                 owner_token=NULL, owner_guard_identity=NULL, fence=fence+1
+             WHERE id={id} AND user_id={owner}"
+        )
+        .update()
+        .await?;
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+        let route = format!("socks5://{}", listener.local_addr()?);
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await?;
+            let mut hello = [0u8; 2];
+            socket.read_exact(&mut hello).await?;
+            let mut methods = vec![0; hello[1] as usize];
+            socket.read_exact(&mut methods).await?;
+            socket.write_all(&[5, 255]).await?;
+            Ok::<(), std::io::Error>(())
+        });
+
+        let mut runtime = Runtime::start(owner, id, 1, Some(route), false).await?;
+        assert_eq!(runtime.session.lease().state(), SessionState::Pending);
+        assert_eq!(runtime.session.lease().account_id(), Some(123456789));
+
+        // request_code passes the state==Pending guard and reaches the SOCKS5 transport (not SessionError::Unavailable).
+        let err = runtime
+            .request_code("+989121234567", "0123456789abcdef0123456789abcdef")
+            .await
+            .unwrap_err();
+        tokio::time::timeout(Duration::from_secs(3), server)
+            .await
+            .expect("local proxy reached")??;
+        assert!(
+            err.downcast_ref::<SessionError>()
+                .is_some_and(|e| matches!(e, SessionError::ProxyBeforeDispatch))
+        );
+
+        // Re-authorization must still match the original Telegram account_id.
+        runtime.session.set_home_dc_id(2).await?;
+        assert!(
+            registry::authorize(runtime.session.lease(), 987654321, false, 2)
+                .await
+                .is_err()
+        );
+        registry::authorize(runtime.session.lease(), 123456789, false, 2).await?;
+        assert_eq!(registry::info(owner, id).await?.state, SessionState::Authorized);
+        runtime.shutdown().await?;
+        Ok(())
+    }
+
+    #[laravel::test(app = runtime_test_app)]
+    async fn shutdown_browser_auth_releases_pending_session_when_runner_stalls() -> laravel::Result<()> {
+        use crate::models::User;
+
+        let owner = i64::try_from(User::factory().create().await?.id)?;
+        let id = registry::create(owner, ConnectionKind::Personal).await?;
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+        let route = format!("socks5://{}", listener.local_addr()?);
+        let _blackhole = tokio::spawn(async move {
+            let Ok((socket, _)) = listener.accept().await else {
+                return;
+            };
+            let _keep_open = socket;
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        });
+
+        let runtime = Runtime::start(owner, id, 1, Some(route), false).await?;
+        assert!(!runtime.has_persisted_checkpoint());
+        let client = runtime.client.clone();
+        let rpc = tokio::spawn(async move {
+            let _ = client.is_authorized().await;
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        rpc.abort();
+
+        runtime.shutdown_browser_auth().await?;
+        assert!(!registry::info(owner, id).await?.owned);
         Ok(())
     }
 
@@ -2754,5 +2966,99 @@ mod tests {
             caused_by: None,
         });
         assert_eq!(parse_file_migrate_dc(&unrelated), None);
+    }
+
+    #[test]
+    fn extract_created_channel_handles_broadcast_megagroup_and_errors() {
+        fn channel_chat(id: i64, broadcast: bool, megagroup: bool, title: &str) -> tl::enums::Chat {
+            tl::enums::Chat::Channel(tl::types::Channel {
+                creator: true,
+                left: false,
+                broadcast,
+                verified: false,
+                megagroup,
+                restricted: false,
+                signatures: false,
+                min: false,
+                scam: false,
+                has_link: false,
+                has_geo: false,
+                slowmode_enabled: false,
+                call_active: false,
+                call_not_empty: false,
+                fake: false,
+                gigagroup: false,
+                noforwards: false,
+                join_to_send: false,
+                join_request: false,
+                forum: false,
+                stories_hidden: false,
+                stories_hidden_min: false,
+                stories_unavailable: false,
+                signature_profiles: false,
+                autotranslation: false,
+                broadcast_messages_allowed: false,
+                monoforum: false,
+                forum_tabs: false,
+                in_news: false,
+                forum_sidebar: false,
+                id,
+                access_hash: Some(42_000 + id),
+                title: title.to_owned(),
+                username: None,
+                photo: tl::enums::ChatPhoto::Empty,
+                date: 1_700_000_000,
+                restriction_reason: None,
+                admin_rights: None,
+                banned_rights: None,
+                default_banned_rights: None,
+                participants_count: None,
+                usernames: None,
+                stories_max_id: None,
+                color: None,
+                profile_color: None,
+                emoji_status: None,
+                level: None,
+                subscription_until_date: None,
+                bot_verification_icon: None,
+                send_paid_messages_stars: None,
+                linked_monoforum_id: None,
+                linked_community_id: None,
+                pinned_msg_id: None,
+            })
+        }
+
+        let broadcast_updates = tl::enums::Updates::Updates(tl::types::Updates {
+            updates: vec![],
+            users: vec![],
+            chats: vec![channel_chat(987654321, true, false, "Roxi Archive")],
+            date: 1_700_000_000,
+            seq: 1,
+        });
+        let (chat_id, bare_id, access_hash, title) = extract_created_channel(broadcast_updates, true).unwrap();
+        assert_eq!(chat_id, -1_000_987_654_321);
+        assert_eq!(bare_id, 987_654_321);
+        assert_eq!(access_hash, Some(42_000 + 987_654_321));
+        assert_eq!(title, "Roxi Archive");
+
+        let group_updates = tl::enums::Updates::Combined(tl::types::UpdatesCombined {
+            updates: vec![],
+            users: vec![],
+            chats: vec![channel_chat(112233, false, true, "Roxi Files Group")],
+            date: 1_700_000_000,
+            seq_start: 1,
+            seq: 1,
+        });
+        let (chat_id, bare_id, access_hash, title) = extract_created_channel(group_updates, false).unwrap();
+        assert_eq!(chat_id, -1_000_000_112_233);
+        assert_eq!(bare_id, 112_233);
+        assert_eq!(access_hash, Some(42_000 + 112_233));
+        assert_eq!(title, "Roxi Files Group");
+
+        let empty_updates = tl::enums::Updates::TooLong;
+        assert!(matches!(
+            extract_created_channel(empty_updates, true),
+            Err(DiscoveryError::Unavailable(_))
+        ));
     }
 }

@@ -1,10 +1,23 @@
 import { Head, Link, router } from '@inertiajs/react';
-import { RefreshCw } from 'lucide-react';
+import {
+    Activity,
+    ArrowDownToLine,
+    ArrowUpFromLine,
+    Cpu,
+    HardDrive,
+    RefreshCw,
+    Send,
+    Server,
+    Users,
+    Wifi,
+    type LucideIcon,
+} from 'lucide-react';
 import { useState } from 'react';
 import { AccountField, useAccountText } from '@/components/account/AccountFields';
 import MeshQosCard from '@/components/admin/MeshQosCard';
 import { Badge } from '@/components/ui/badge';
 import { Button, buttonVariants } from '@/components/ui/button';
+import { IconBadge, type IconTone } from '@/components/ui/icon-badge';
 import { errorLabel, mutate } from '@/lib/catalog-ui';
 import { storageSize } from '@/lib/storage-usage';
 import { useLocale } from '@/lib/ui-preferences';
@@ -116,10 +129,23 @@ function MetricRow({ label, value, ltr = false }: { label: string; value: string
     );
 }
 
-function MetricCard({ title, children }: { title: string; children: React.ReactNode }) {
+function MetricCard({
+    title,
+    icon,
+    tone = 'primary',
+    children,
+}: {
+    title: string;
+    icon?: LucideIcon;
+    tone?: IconTone;
+    children: React.ReactNode;
+}) {
     return (
-        <section className="space-y-2 rounded-lg border border-border/75 bg-card p-3">
-            <h2 className="text-[13px] font-semibold">{title}</h2>
+        <section className="space-y-2.5 rounded-xl border border-border/75 bg-card p-3.5 shadow-xs">
+            <div className="flex items-center gap-2">
+                {icon && <IconBadge icon={icon} tone={tone} size="xs" />}
+                <h2 className="text-[13px] font-semibold">{title}</h2>
+            </div>
             <dl className="space-y-1.5">{children}</dl>
         </section>
     );
@@ -408,7 +434,7 @@ export default function Dashboard({
                 </header>
 
                 <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                    <MetricCard title={t('Health', 'سلامت سامانه')}>
+                    <MetricCard title={t('Health', 'سلامت سامانه')} icon={Activity} tone="emerald">
                         <div className="flex items-center justify-between gap-2 text-xs">
                             <dt className="text-muted-foreground">{t('Database', 'پایگاه داده')}</dt>
                             <dd>
@@ -492,21 +518,21 @@ export default function Dashboard({
                         )}
                     </MetricCard>
 
-                    <MetricCard title={t('Users', 'کاربران')}>
+                    <MetricCard title={t('Users', 'کاربران')} icon={Users} tone="indigo">
                         <MetricRow label={t('Total', 'کل')} value={overview.users_total} />
                         <MetricRow label={t('Verified', 'تأییدشده')} value={overview.users_verified} />
                         <MetricRow label={t('Administrators', 'مدیران')} value={overview.users_administrators} />
                         <MetricRow label={t('Suspended', 'معلق')} value={overview.users_suspended} />
                     </MetricCard>
 
-                    <MetricCard title={t('Telegram sessions', 'نشست‌های تلگرام')}>
+                    <MetricCard title={t('Telegram sessions', 'نشست‌های تلگرام')} icon={Send} tone="sky">
                         <MetricRow label={t('Total', 'کل')} value={overview.sessions_total} />
                         <MetricRow label={t('Authorized', 'مجاز')} value={overview.sessions_authorized} />
                         <MetricRow label={t('Pending', 'در انتظار')} value={overview.sessions_pending} />
                         <MetricRow label={t('Invalidated', 'نامعتبر')} value={overview.sessions_invalidated} />
                     </MetricCard>
 
-                    <MetricCard title={t('Storage', 'ذخیره‌سازی')}>
+                    <MetricCard title={t('Storage', 'ذخیره‌سازی')} icon={HardDrive} tone="amber">
                         <MetricRow label={t('Active files', 'فایل‌های فعال')} value={overview.storage_active_files} />
                         <MetricRow
                             label={t('Verified objects', 'اشیای تأییدشده')}
@@ -519,7 +545,7 @@ export default function Dashboard({
                         />
                     </MetricCard>
 
-                    <MetricCard title={t('Uploads', 'آپلودها')}>
+                    <MetricCard title={t('Uploads', 'آپلودها')} icon={ArrowUpFromLine} tone="sky">
                         <MetricRow label={t('Queued', 'در صف')} value={overview.upload_queued} />
                         <MetricRow label={t('Active', 'در حال انجام')} value={overview.upload_active} />
                         <MetricRow
@@ -530,13 +556,13 @@ export default function Dashboard({
                         <MetricRow label={t('Failed / cancelled', 'ناموفق / لغو')} value={overview.upload_failed} />
                     </MetricCard>
 
-                    <MetricCard title={t('Downloads', 'دانلودها')}>
+                    <MetricCard title={t('Downloads', 'دانلودها')} icon={ArrowDownToLine} tone="emerald">
                         <MetricRow label={t('Queued', 'در صف')} value={overview.download_queued} />
                         <MetricRow label={t('Ready cache', 'آماده در کش')} value={overview.download_ready} />
                         <MetricRow label={t('Failed', 'ناموفق')} value={overview.download_failed} />
                     </MetricCard>
 
-                    <MetricCard title={t('Proxies', 'پروکسی‌ها')}>
+                    <MetricCard title={t('Proxies', 'پروکسی‌ها')} icon={Wifi} tone="violet">
                         <MetricRow label={t('Total', 'کل')} value={overview.proxies_total} />
                         <MetricRow label={t('Enabled', 'فعال')} value={overview.proxies_enabled} />
                         <MetricRow
@@ -545,7 +571,7 @@ export default function Dashboard({
                         />
                     </MetricCard>
 
-                    <MetricCard title={t('Jobs & workers', 'صف، ورکرها و گردش‌کار')}>
+                    <MetricCard title={t('Jobs & workers', 'صف، ورکرها و گردش‌کار')} icon={Cpu} tone="orange">
                         <MetricRow label={t('Pending jobs', 'کارهای در صف')} value={overview.jobs_pending} />
                         <MetricRow
                             label={t('Reserved by workers', 'در حال اجرا توسط ورکر')}
@@ -568,7 +594,7 @@ export default function Dashboard({
                         />
                     </MetricCard>
 
-                    <MetricCard title={t('Spool & Storage Mesh', 'اسپول دیسک و شبکه Mesh')}>
+                    <MetricCard title={t('Spool & Storage Mesh', 'اسپول دیسک و شبکه Mesh')} icon={Server} tone="teal">
                         <MetricRow
                             label={t('Active reservations', 'رزروهای فعال اسپول')}
                             value={overview.spool_active_reservations}

@@ -11,6 +11,7 @@ import {
     RefreshCw,
     SkipBack,
     SkipForward,
+    Sparkles,
     Trash2,
     Volume2,
 } from 'lucide-react';
@@ -20,6 +21,8 @@ import { timeLabel } from '@/components/music/player-state';
 import { TelegramSyncPanel } from '@/components/music/TelegramSyncPanel';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { ChoiceCard, ChoiceCardGroup } from '@/components/ui/choice-card';
+import { IconBadge, iconToneClass } from '@/components/ui/icon-badge';
 import { Input } from '@/components/ui/input';
 import { PaginationBar } from '@/components/ui/PaginationBar';
 import { useNavigationGuard } from '@/layouts/navigation-guard';
@@ -466,7 +469,7 @@ export default function MusicIndex() {
                         variant={view === 'library' ? 'secondary' : 'outline'}
                         onClick={() => router.visit('/music')}
                     >
-                        <Music className="size-3.5" aria-hidden="true" />
+                        <Music className={`size-3.5 ${iconToneClass('violet')}`} aria-hidden="true" />
                         {t('Library', 'کتابخانه')}
                     </Button>
                     <Button
@@ -475,7 +478,7 @@ export default function MusicIndex() {
                         variant={view === 'favorites' ? 'secondary' : 'outline'}
                         onClick={() => router.visit('/music?view=favorites')}
                     >
-                        <Heart className="size-3.5" aria-hidden="true" />
+                        <Heart className={`size-3.5 ${iconToneClass('rose')}`} aria-hidden="true" />
                         {t('Favorites', 'علاقه‌مندی‌ها')}
                     </Button>
                     <Button
@@ -484,7 +487,7 @@ export default function MusicIndex() {
                         variant={view === 'playlists' ? 'secondary' : 'outline'}
                         onClick={() => router.visit('/music?view=playlists')}
                     >
-                        <ListMusic className="size-3.5" aria-hidden="true" />
+                        <ListMusic className={`size-3.5 ${iconToneClass('indigo')}`} aria-hidden="true" />
                         {t('Playlists', 'لیست‌های پخش')}
                     </Button>
                     <Button
@@ -493,7 +496,7 @@ export default function MusicIndex() {
                         variant={view === 'stats' ? 'secondary' : 'outline'}
                         onClick={() => router.visit('/music?view=stats')}
                     >
-                        <BarChart3 className="size-3.5" aria-hidden="true" />
+                        <BarChart3 className={`size-3.5 ${iconToneClass('emerald')}`} aria-hidden="true" />
                         {t('Stats', 'آمار')}
                     </Button>
                 </nav>
@@ -518,13 +521,16 @@ export default function MusicIndex() {
                 {currentTrack && (
                     <section
                         aria-label={t('Now playing', 'در حال پخش')}
-                        className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-card p-3 text-sm"
+                        className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-primary/25 bg-primary/[0.04] p-3.5 text-sm shadow-xs dark:bg-primary/[0.08]"
                     >
-                        <div className="min-w-0 flex-1">
-                            <p className="truncate font-semibold">{currentTrack.title}</p>
-                            <p className="truncate text-xs text-muted-foreground">
-                                {currentTrack.artist || t('Unknown artist', 'هنرمند نامشخص')}
-                            </p>
+                        <div className="flex min-w-0 flex-1 items-center gap-3">
+                            <IconBadge icon={Music} tone="violet" size="sm" />
+                            <div className="min-w-0 flex-1">
+                                <p className="truncate font-semibold">{currentTrack.title}</p>
+                                <p className="truncate text-xs text-muted-foreground">
+                                    {currentTrack.artist || t('Unknown artist', 'هنرمند نامشخص')}
+                                </p>
+                            </div>
                         </div>
                         <div className="flex flex-wrap items-center gap-2">
                             <Button
@@ -590,7 +596,7 @@ export default function MusicIndex() {
 
                 {registerOpen && (view === 'library' || view === 'favorites') && (
                     <form
-                        className="space-y-3 rounded-lg border bg-card p-3 text-sm"
+                        className="space-y-3 rounded-xl border border-border/75 bg-card p-4 text-sm shadow-xs"
                         onSubmit={(e) => void handleRegisterTrack(e)}
                     >
                         <h2 className="font-semibold">
@@ -706,18 +712,19 @@ export default function MusicIndex() {
                                 {t('Loading music library…', 'در حال بارگذاری کتابخانه…')}
                             </p>
                         ) : tracks.length === 0 ? (
-                            <div className="rounded-lg border p-6 text-center text-sm text-muted-foreground">
-                                {t('No tracks in this view yet.', 'هنوز قطعه‌ای در این بخش ثبت نشده است.')}
+                            <div className="rounded-xl border border-border/75 bg-card p-6 text-center text-sm text-muted-foreground shadow-xs">
+                                <IconBadge icon={Music} tone="violet" size="lg" className="mx-auto mb-2.5" />
+                                <p>{t('No tracks in this view yet.', 'هنوز قطعه‌ای در این بخش ثبت نشده است.')}</p>
                             </div>
                         ) : (
-                            <div className="divide-y rounded-lg border">
+                            <div className="divide-y rounded-xl border border-border/75 bg-card shadow-xs">
                                 {tracks.map((track) => {
                                     const active = currentTrack?.id === track.id;
                                     return (
                                         <article
                                             key={track.id}
                                             data-music-track={track.id}
-                                            className={`workspace-heading p-3 ${active ? 'bg-muted/50' : ''}`}
+                                            className={`workspace-heading p-3 ${active ? 'bg-primary/[0.06] dark:bg-primary/[0.12]' : ''}`}
                                         >
                                             <div className="flex min-w-0 flex-1 items-center gap-3">
                                                 <Button
@@ -765,7 +772,7 @@ export default function MusicIndex() {
                                                     onClick={() => void handleToggleFavorite(track)}
                                                 >
                                                     <Heart
-                                                        className={`size-4 ${track.favorite ? 'fill-current text-foreground' : 'text-muted-foreground'}`}
+                                                        className={`size-4 ${track.favorite ? 'fill-rose-500 text-rose-500' : 'text-muted-foreground'}`}
                                                         aria-hidden="true"
                                                     />
                                                 </Button>
@@ -798,10 +805,40 @@ export default function MusicIndex() {
                     <section aria-label={t('Playlists', 'لیست‌های پخش')} className="space-y-4">
                         {createPlaylistOpen && (
                             <form
-                                className="space-y-3 rounded-lg border bg-card p-3 text-sm"
+                                className="space-y-4 rounded-xl border border-border/75 bg-card p-4 text-sm shadow-xs"
                                 onSubmit={(e) => void handleCreatePlaylist(e)}
                             >
-                                <h2 className="font-semibold">{t('Create playlist', 'ایجاد لیست پخش')}</h2>
+                                <div className="flex items-center gap-2.5">
+                                    <IconBadge icon={ListMusic} tone="indigo" size="sm" />
+                                    <h2 className="font-semibold">{t('Create playlist', 'ایجاد لیست پخش')}</h2>
+                                </div>
+                                <div className="space-y-2">
+                                    <p className="text-xs font-medium text-muted-foreground">{t('Kind', 'نوع')}</p>
+                                    <ChoiceCardGroup label={t('Playlist type', 'نوع لیست پخش')} columns={2}>
+                                        <ChoiceCard
+                                            selected={plKind === 'manual'}
+                                            onSelect={() => setPlKind('manual')}
+                                            title={t('Manual', 'دستی')}
+                                            description={t(
+                                                'Hand-pick tracks you want in this playlist',
+                                                'انتخاب دستی قطعات دلخواه',
+                                            )}
+                                            icon={ListMusic}
+                                            tone="indigo"
+                                        />
+                                        <ChoiceCard
+                                            selected={plKind === 'smart'}
+                                            onSelect={() => setPlKind('smart')}
+                                            title={t('Smart rules', 'هوشمند')}
+                                            description={t(
+                                                'Automatically include matching tracks',
+                                                'افزودن خودکار بر اساس قوانین',
+                                            )}
+                                            icon={Sparkles}
+                                            tone="violet"
+                                        />
+                                    </ChoiceCardGroup>
+                                </div>
                                 <div className="grid gap-3 sm:grid-cols-2">
                                     <AccountField
                                         id="pl-name"
@@ -818,17 +855,6 @@ export default function MusicIndex() {
                                         maxLength={500}
                                         onChange={(e) => setPlDesc(e.target.value)}
                                     />
-                                    <label className="block space-y-1">
-                                        <span>{t('Kind', 'نوع')}</span>
-                                        <select
-                                            className="h-9 w-full rounded-md border border-input bg-background px-2 text-sm"
-                                            value={plKind}
-                                            onChange={(e) => setPlKind(e.target.value as 'manual' | 'smart')}
-                                        >
-                                            <option value="manual">{t('Manual', 'دستی')}</option>
-                                            <option value="smart">{t('Smart rules', 'هوشمند')}</option>
-                                        </select>
-                                    </label>
                                     {plKind === 'smart' && (
                                         <AccountField
                                             id="pl-smart-artist"
@@ -865,24 +891,32 @@ export default function MusicIndex() {
                         )}
 
                         {playlists.length === 0 ? (
-                            <div className="rounded-lg border p-6 text-center text-sm text-muted-foreground">
-                                {t('No playlists created yet.', 'هنوز لیست پخشی ایجاد نشده است.')}
+                            <div className="rounded-xl border border-border/75 bg-card p-6 text-center text-sm text-muted-foreground shadow-xs">
+                                <IconBadge icon={ListMusic} tone="indigo" size="lg" className="mx-auto mb-2.5" />
+                                <p>{t('No playlists created yet.', 'هنوز لیست پخشی ایجاد نشده است.')}</p>
                             </div>
                         ) : (
-                            <div className="divide-y rounded-lg border">
+                            <div className="divide-y rounded-xl border border-border/75 bg-card shadow-xs">
                                 {playlists.map((pl) => (
-                                    <article key={pl.id} className="workspace-heading p-3">
-                                        <div className="min-w-0 flex-1 space-y-1">
-                                            <div className="flex flex-wrap items-center gap-2">
-                                                <h2 className="break-all text-sm font-medium">{pl.name}</h2>
-                                                <Badge variant="outline">{pl.kind}</Badge>
-                                                <Badge variant="secondary" className="tabular-nums">
-                                                    {pl.track_count} {t('tracks', 'قطعه')}
-                                                </Badge>
+                                    <article key={pl.id} className="workspace-heading p-3.5">
+                                        <div className="flex min-w-0 flex-1 items-start gap-3">
+                                            <IconBadge
+                                                icon={pl.kind === 'smart' ? Sparkles : ListMusic}
+                                                tone={pl.kind === 'smart' ? 'violet' : 'indigo'}
+                                                size="sm"
+                                            />
+                                            <div className="min-w-0 flex-1 space-y-1">
+                                                <div className="flex flex-wrap items-center gap-2">
+                                                    <h2 className="break-all text-sm font-medium">{pl.name}</h2>
+                                                    <Badge variant="outline">{pl.kind}</Badge>
+                                                    <Badge variant="secondary" className="tabular-nums">
+                                                        {pl.track_count} {t('tracks', 'قطعه')}
+                                                    </Badge>
+                                                </div>
+                                                {pl.description && (
+                                                    <p className="text-xs text-muted-foreground">{pl.description}</p>
+                                                )}
                                             </div>
-                                            {pl.description && (
-                                                <p className="text-xs text-muted-foreground">{pl.description}</p>
-                                            )}
                                         </div>
                                         <Button
                                             type="button"
@@ -898,7 +932,7 @@ export default function MusicIndex() {
                         )}
 
                         {selectedPlaylist && (
-                            <div className="space-y-3 rounded-lg border bg-card p-3">
+                            <div className="space-y-3 rounded-xl border border-border/75 bg-card p-4 shadow-xs">
                                 <div className="flex flex-wrap items-center justify-between gap-2">
                                     <h2 className="text-sm font-semibold">{selectedPlaylist.playlist.name}</h2>
                                     <Button
@@ -996,21 +1030,21 @@ export default function MusicIndex() {
                     <section aria-label={t('Listening statistics', 'آمار گوش دادن')} className="space-y-3">
                         {stats ? (
                             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                                <div className="rounded-lg border bg-card p-3">
+                                <div className="rounded-xl border border-border/75 bg-card p-3.5 shadow-xs">
                                     <p className="text-xs text-muted-foreground">{t('Total plays', 'کل پخش‌ها')}</p>
                                     <p className="text-lg font-semibold tabular-nums">{stats.total_plays}</p>
                                 </div>
-                                <div className="rounded-lg border bg-card p-3">
+                                <div className="rounded-xl border border-border/75 bg-card p-3.5 shadow-xs">
                                     <p className="text-xs text-muted-foreground">{t('Unique tracks', 'قطعات یکتا')}</p>
                                     <p className="text-lg font-semibold tabular-nums">{stats.unique_tracks_played}</p>
                                 </div>
-                                <div className="rounded-lg border bg-card p-3">
+                                <div className="rounded-xl border border-border/75 bg-card p-3.5 shadow-xs">
                                     <p className="text-xs text-muted-foreground">{t('Listening time', 'زمان شنیدن')}</p>
                                     <p dir="ltr" className="text-start text-lg font-semibold tabular-nums">
                                         {timeLabel(stats.total_listened_seconds)}
                                     </p>
                                 </div>
-                                <div className="rounded-lg border bg-card p-3">
+                                <div className="rounded-xl border border-border/75 bg-card p-3.5 shadow-xs">
                                     <p className="text-xs text-muted-foreground">{t('Completion rate', 'نرخ تکمیل')}</p>
                                     <p dir="ltr" className="text-start text-lg font-semibold tabular-nums">
                                         {stats.completion_rate_pct}%

@@ -75,6 +75,30 @@ const MESSAGE_MAP_FA: ReadonlyArray<readonly [RegExp, string]> = [
         /telegram.*(?:code|recipient).*(?:invalid|expired)|invalid telegram/i,
         'کد یا شناسه تلگرام نامعتبر یا منقضی شده است.',
     ],
+    [
+        /only personal telegram accounts can create channels or groups automatically/i,
+        'فقط حساب‌های شخصی تلگرام می‌توانند به‌صورت خودکار کانال یا گروه بسازند.',
+    ],
+    [
+        /authorize this telegram connection before creating a channel or group/i,
+        'ابتدا این اتصال تلگرام را تأیید و فعال کنید، سپس کانال یا گروه بسازید.',
+    ],
+    [
+        /telegram connection is currently busy in another process/i,
+        'این اتصال تلگرام هم‌اکنون در پردازش دیگری در حال انجام است؛ لحظاتی بعد دوباره تلاش کنید.',
+    ],
+    [
+        /could not connect to telegram through the assigned proxy route/i,
+        'اتصال به تلگرام از طریق پروکسی انتخاب‌شده برقرار نشد. سلامت پروکسی را بررسی کنید.',
+    ],
+    [
+        /telegram did not respond in time over the assigned route|timed out connecting to telegram/i,
+        'تلگرام از طریق مسیر فعلی در زمان مقرر پاسخ نداد. لطفاً وضعیت پروکسی را بررسی کنید.',
+    ],
+    [
+        /live telegram (?:client runtime|authentication) (?:is disabled|requires)/i,
+        'موتور زنده تلگرام در این بیلد سرور فعال نیست.',
+    ],
 ];
 
 function fieldLabelFa(rawField: string): string {

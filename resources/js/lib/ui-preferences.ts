@@ -1,12 +1,17 @@
 import { useSyncExternalStore } from 'react';
 import type { Locale } from './catalog-ui';
+import { COLOR_THEMES, parseColorTheme, type ColorTheme, type ColorThemeMeta } from './color-themes';
 
 export type Theme = 'light' | 'dark' | 'system';
+export { COLOR_THEMES, parseColorTheme, type ColorTheme, type ColorThemeMeta };
+
 const localeKey = 'roxifile.locale';
 const themeKey = 'roxifile.theme';
+const colorThemeKey = 'roxifile.color-theme';
 const listeners = new Set<() => void>();
 let locale: Locale = 'en';
 let theme: Theme = 'system';
+let colorTheme: ColorTheme = 'ocean';
 let initialized = false;
 
 function read(key: string) {
@@ -51,13 +56,19 @@ function syncTheme() {
     document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
 }
 
+function syncColorTheme() {
+    document.documentElement.dataset.colorTheme = colorTheme;
+}
+
 export function initializePreferences() {
     if (typeof window === 'undefined' || initialized) return;
     initialized = true;
     locale = read(localeKey) === 'fa' ? 'fa' : 'en';
     theme = parseTheme(read(themeKey));
+    colorTheme = parseColorTheme(read(colorThemeKey));
     syncLocale();
     syncTheme();
+    syncColorTheme();
     window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', syncTheme);
     window.addEventListener('storage', (event) => {
         if (event.key === localeKey || event.key === null) {
@@ -67,6 +78,10 @@ export function initializePreferences() {
         if (event.key === themeKey || event.key === null) {
             theme = parseTheme(read(themeKey));
             syncTheme();
+        }
+        if (event.key === colorThemeKey || event.key === null) {
+            colorTheme = parseColorTheme(read(colorThemeKey));
+            syncColorTheme();
         }
         publish();
     });
@@ -98,6 +113,21 @@ export function useTheme() {
 export function setTheme(next: Theme) {
     theme = next;
     persist(themeKey, next);
-    syncTheme();
+    if (typeof document !== 'undefined') syncTheme();
+    publish();
+}
+
+export function useColorTheme() {
+    return useSyncExternalStore(
+        subscribe,
+        () => colorTheme,
+        () => 'ocean' as ColorTheme,
+    );
+}
+
+export function setColorTheme(next: ColorTheme) {
+    colorTheme = next;
+    persist(colorThemeKey, next);
+    if (typeof document !== 'undefined') syncColorTheme();
     publish();
 }

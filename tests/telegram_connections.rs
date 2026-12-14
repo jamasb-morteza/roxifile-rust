@@ -441,3 +441,259 @@ async fn telegram_invites_shared_grants_auth_guards_and_disconnect_work(app: App
 
     Ok(())
 }
+
+#[laravel::test(app = isolated_tus_app)]
+async fn telegram_disconnected_connections_can_be_reconnected_or_deleted(app: Application) -> laravel::Result<()> {
+    let owner = User::factory().create().await?;
+    let stranger = User::factory().create().await?;
+    let owner_id = i64::try_from(owner.id)?;
+
+    let created = app
+        .post("/account/telegram-connections")
+        .acting_as(&owner)
+        .json(json!({ "kind": "personal", "label": "Primary Drive" }))
+        .await;
+    created.assert_created();
+    let sid_str = created.json()["id"].as_str().unwrap().to_owned();
+    let sid: i64 = sid_str.parse().unwrap();
+
+    // Pending connection cannot be reconnected or deleted before disconnect.
+    app.post(format!("/account/telegram-connections/{sid_str}/reconnect"))
+        .acting_as(&owner)
+        .await
+        .assert_status(409);
+    app.delete(format!("/account/telegram-connections/{sid_str}"))
+        .acting_as(&owner)
+        .await
+        .assert_status(409);
+
+    // Disconnect the pending connection.
+    app.post(format!("/account/telegram-connections/{sid_str}/disconnect"))
+        .acting_as(&owner)
+        .json(json!({ "password": "password" }))
+        .await
+        .assert_ok();
+
+    // Cross-user reconnect & delete return 404.
+    app.post(format!("/account/telegram-connections/{sid_str}/reconnect"))
+        .acting_as(&stranger)
+        .await
+        .assert_not_found();
+    app.delete(format!("/account/telegram-connections/{sid_str}"))
+        .acting_as(&stranger)
+        .await
+        .assert_not_found();
+
+    // Reconnect resets state back to pending while keeping label.
+    let reconnected = app
+        .post(format!("/account/telegram-connections/{sid_str}/reconnect"))
+        .acting_as(&owner)
+        .await;
+    reconnected.assert_ok();
+    assert_eq!(reconnected.json()["state"], "pending");
+    assert_eq!(reconnected.json()["label"], "Primary Drive");
+
+    // Re-authorize synthetically, upload a file to bind an upload record, then disconnect again.
+    db::query!(
+        "UPDATE telegram_sessions
+         SET state='authorized', telegram_account_id=555001, verified_home_dc=2, encrypted_snapshot='fixture'
+         WHERE id={sid} AND user_id={owner_id}"
+    )
+    .update()
+    .await?;
+    app.post("/tus")
+        .acting_as(&owner)
+        .header("tus-resumable", "1.0.0")
+        .header("upload-length", "512")
+        .header("roxifile-telegram-session", sid_str.clone())
+        .await
+        .assert_created();
+    app.post(format!("/account/telegram-connections/{sid_str}/disconnect"))
+        .acting_as(&owner)
+        .json(json!({ "password": "password" }))
+        .await
+        .assert_ok();
+
+    // Connection with existing upload bindings cannot be deleted (409), but can be reconnected.
+    app.delete(format!("/account/telegram-connections/{sid_str}"))
+        .acting_as(&owner)
+        .await
+        .assert_status(409);
+    let reconnected_bound = app
+        .post(format!("/account/telegram-connections/{sid_str}/reconnect"))
+        .acting_as(&owner)
+        .await;
+    reconnected_bound.assert_ok();
+    assert_eq!(reconnected_bound.json()["state"], "pending");
+    assert_eq!(reconnected_bound.json()["account_id"], "555001");
+
+    // A second disconnected connection without upload bindings can be deleted cleanly.
+    let second = app
+        .post("/account/telegram-connections")
+        .acting_as(&owner)
+        .json(json!({ "kind": "personal", "label": "Disposable Drive" }))
+        .await;
+    second.assert_created();
+    let second_id = second.json()["id"].as_str().unwrap().to_owned();
+    app.post(format!("/account/telegram-connections/{second_id}/disconnect"))
+        .acting_as(&owner)
+        .json(json!({ "password": "password" }))
+        .await
+        .assert_ok();
+    app.delete(format!("/account/telegram-connections/{second_id}"))
+        .acting_as(&owner)
+        .await
+        .assert_ok();
+
+    let listed = app.get("/account/telegram-connections").acting_as(&owner).await;
+    listed.assert_ok();
+    let ids: Vec<String> = listed.json()["connections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|c| c["id"].as_str().map(str::to_owned))
+        .collect();
+    assert!(ids.contains(&sid_str));
+    assert!(!ids.contains(&second_id));
+
+    Ok(())
+}
+
+#[laravel::test(app = isolated_tus_app)]
+async fn telegram_auto_create_destination_enforces_ownership_kind_state_and_validation(
+    app: Application,
+) -> laravel::Result<()> {
+    let owner = User::factory().create().await?;
+    let stranger = User::factory().create().await?;
+    let unverified = User::factory().unverified().create().await?;
+    let owner_id = i64::try_from(owner.id)?;
+
+    // Unauthenticated & unverified users fail closed.
+    app.post("/account/telegram-connections/1/destinations/create")
+        .json(json!({ "destination_kind": "channel", "title": "Archive" }))
+        .await
+        .assert_status(401);
+    app.post("/account/telegram-connections/1/destinations/create")
+        .acting_as(&unverified)
+        .json(json!({ "destination_kind": "channel", "title": "Archive" }))
+        .await
+        .assert_status(403);
+
+    let personal = app
+        .post("/account/telegram-connections")
+        .acting_as(&owner)
+        .json(json!({ "kind": "personal", "label": "Personal Storage" }))
+        .await;
+    personal.assert_created();
+    let personal_id = personal.json()["id"].as_str().unwrap().to_owned();
+    let personal_id_num: i64 = personal_id.parse().unwrap();
+
+    let bot = app
+        .post("/account/telegram-connections")
+        .acting_as(&owner)
+        .json(json!({
+            "kind": "bot",
+            "label": "Bot Storage",
+            "destination_kind": "channel",
+            "destination_chat_id": "-1001234567890",
+            "destination_title": "Vault"
+        }))
+        .await;
+    bot.assert_created();
+    let bot_id = bot.json()["id"].as_str().unwrap().to_owned();
+    let bot_id_num: i64 = bot_id.parse().unwrap();
+
+    // Cross-account returns 404.
+    app.post(format!(
+        "/account/telegram-connections/{personal_id}/destinations/create"
+    ))
+    .acting_as(&stranger)
+    .json(json!({ "destination_kind": "channel", "title": "Hijack" }))
+    .await
+    .assert_not_found();
+
+    // Invalid destination kind or blank title -> 422 (checked on stranger so owner stays under 5/min throttle).
+    app.post(format!(
+        "/account/telegram-connections/{personal_id}/destinations/create"
+    ))
+    .acting_as(&stranger)
+    .json(json!({ "destination_kind": "saved_messages", "title": "Archive" }))
+    .await
+    .assert_status(422);
+    app.post(format!(
+        "/account/telegram-connections/{personal_id}/destinations/create"
+    ))
+    .acting_as(&stranger)
+    .json(json!({ "destination_kind": "group", "title": "   " }))
+    .await
+    .assert_status(422);
+
+    // Pending connection -> 409.
+    app.post(format!(
+        "/account/telegram-connections/{personal_id}/destinations/create"
+    ))
+    .acting_as(&owner)
+    .json(json!({ "destination_kind": "group", "title": "Roxi Group" }))
+    .await
+    .assert_status(409);
+
+    // Mark both connections authorized synthetically with distinct Telegram account IDs.
+    db::query!(
+        "UPDATE telegram_sessions
+         SET state='authorized', telegram_account_id=777001, verified_home_dc=2, encrypted_snapshot='fixture'
+         WHERE id={personal_id_num} AND user_id={owner_id}"
+    )
+    .update()
+    .await?;
+    db::query!(
+        "UPDATE telegram_sessions
+         SET state='authorized', telegram_account_id=777002, verified_home_dc=2, encrypted_snapshot='fixture'
+         WHERE id={bot_id_num} AND user_id={owner_id}"
+    )
+    .update()
+    .await?;
+
+    // Bot connection cannot auto-create channel/group -> 422.
+    app.post(format!("/account/telegram-connections/{bot_id}/destinations/create"))
+        .acting_as(&owner)
+        .json(json!({ "destination_kind": "channel", "title": "Bot Channel" }))
+        .await
+        .assert_status(422);
+
+    // In-use connection -> 409.
+    db::query!(
+        "UPDATE telegram_sessions SET owner_token=gen_random_uuid(), fence=fence+1, acquired_at=clock_timestamp() WHERE id={personal_id_num}"
+    )
+    .update()
+    .await?;
+    app.post(format!(
+        "/account/telegram-connections/{personal_id}/destinations/create"
+    ))
+    .acting_as(&owner)
+    .json(json!({ "destination_kind": "channel", "title": "Busy Channel" }))
+    .await
+    .assert_status(409);
+    db::query!("UPDATE telegram_sessions SET owner_token=NULL, acquired_at=NULL WHERE id={personal_id_num}")
+        .update()
+        .await?;
+
+    // Without grammers-client, returns 503; with grammers-client and corrupt/no live session, fails safely without 500 panic.
+    let res = app
+        .post(format!(
+            "/account/telegram-connections/{personal_id}/destinations/create"
+        ))
+        .acting_as(&owner)
+        .json(json!({ "destination_kind": "channel", "title": "My Cloud Channel" }))
+        .await;
+    if cfg!(not(feature = "grammers-client")) {
+        res.assert_status(503);
+    } else {
+        let status = res.status().as_u16();
+        assert!(
+            status == 409 || status == 502 || status == 503 || status == 504,
+            "unexpected status {status}"
+        );
+    }
+
+    Ok(())
+}

@@ -1,5 +1,5 @@
 //! A Grammers Session implementation with encrypted PostgreSQL checkpoints.
-use super::registry::{self, SessionError, SessionLease};
+use super::registry::{self, SessionError, SessionLease, SessionState};
 use grammers_client::session::{
     BoxFuture, Session, SessionData,
     types::{ChannelState, DcOption, PeerId, PeerInfo, UpdateState, UpdatesState},
@@ -37,6 +37,7 @@ pub struct PostgresSession {
     _process_guard: Option<crate::domains::transfers::durable::spool::SessionProcessGuard>,
     context: Context,
     data: RwLock<Snapshot>,
+    has_checkpoint: bool,
     writes: Mutex<()>,
     uncertain: AtomicBool,
 }
@@ -69,9 +70,10 @@ impl PostgresSession {
         };
         let loaded = async {
             let data: Option<Snapshot> = registry::load(&lease).await?;
-            if data.is_none() && lease.account_id().is_some() {
+            if data.is_none() && lease.state() == SessionState::Authorized {
                 return Err(SessionError::Corrupt.into());
             }
+            let has_checkpoint = data.is_some();
             let data = data.unwrap_or_default();
             if data.home_dc <= 0
                 || !data.dcs.iter().any(|d| d.id == data.home_dc)
@@ -81,11 +83,11 @@ impl PostgresSession {
             {
                 return Err(SessionError::Corrupt.into());
             }
-            Ok(data)
+            Ok::<_, laravel::Error>((data, has_checkpoint))
         }
         .await;
-        let data = match loaded {
-            Ok(data) => data,
+        let (data, has_checkpoint) = match loaded {
+            Ok(loaded) => loaded,
             Err(error) => {
                 // No network sender exists yet.
                 registry::release(&lease).await?;
@@ -97,6 +99,7 @@ impl PostgresSession {
             _process_guard: guard,
             context,
             data: RwLock::new(data),
+            has_checkpoint,
             writes: Mutex::new(()),
             uncertain: AtomicBool::new(false),
         })
@@ -104,6 +107,10 @@ impl PostgresSession {
 
     pub(super) fn lease(&self) -> &SessionLease {
         &self.lease
+    }
+
+    pub(super) fn has_checkpoint(&self) -> bool {
+        self.has_checkpoint
     }
 
     /// The caller owns the session value, so there cannot be another active

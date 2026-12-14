@@ -1,6 +1,7 @@
 use laravel::http::Method;
-use laravel::http::middleware::{LimitBody, PreventRequestForgery, Throttle};
+use laravel::http::middleware::{LimitBody, PreventRequestForgery, Throttle, Timeout};
 use laravel::prelude::*;
+use laravel::time::ToSpan;
 
 use crate::domains::catalog::http::handlers::files;
 use crate::domains::transfers::durable::spool::MAX_CHUNK;
@@ -361,7 +362,22 @@ pub fn routes(route: &mut Router) {
             crate::domains::telegram::http::handlers::connections::disconnect,
         )
         .middleware(Throttle::per_minute(5).bucket("telegram-conn-disconnect"))
+        .middleware(Timeout::after(90.seconds()))
         .middleware(LimitBody::bytes(2048));
+    route
+        .post(
+            "/account/telegram-connections/{id}/reconnect",
+            crate::domains::telegram::http::handlers::connections::reconnect,
+        )
+        .middleware(Throttle::per_minute(10).bucket("telegram-conn-reconnect"))
+        .middleware(LimitBody::bytes(0));
+    route
+        .delete(
+            "/account/telegram-connections/{id}",
+            crate::domains::telegram::http::handlers::connections::destroy,
+        )
+        .middleware(Throttle::per_minute(10).bucket("telegram-conn-delete"))
+        .middleware(LimitBody::bytes(0));
     route
         .post(
             "/account/telegram-connections/{id}/circuit/reset",
@@ -371,10 +387,19 @@ pub fn routes(route: &mut Router) {
         .middleware(LimitBody::bytes(512));
     route
         .post(
+            "/account/telegram-connections/{id}/destinations/create",
+            crate::domains::telegram::http::handlers::connections::create_destination,
+        )
+        .middleware(Throttle::per_minute(5).bucket("telegram-conn-dest-create"))
+        .middleware(Timeout::after(90.seconds()))
+        .middleware(LimitBody::bytes(2048));
+    route
+        .post(
             "/account/telegram-connections/{id}/auth/phone",
             crate::domains::telegram::http::handlers::connections::auth_phone,
         )
         .middleware(Throttle::per_minute(5).bucket("telegram-conn-auth-phone"))
+        .middleware(Timeout::after(90.seconds()))
         .middleware(LimitBody::bytes(1024));
     route
         .post(
@@ -382,6 +407,7 @@ pub fn routes(route: &mut Router) {
             crate::domains::telegram::http::handlers::connections::auth_code,
         )
         .middleware(Throttle::per_minute(10).bucket("telegram-conn-auth-code"))
+        .middleware(Timeout::after(90.seconds()))
         .middleware(LimitBody::bytes(1024));
     route
         .post(
@@ -389,6 +415,7 @@ pub fn routes(route: &mut Router) {
             crate::domains::telegram::http::handlers::connections::auth_password,
         )
         .middleware(Throttle::per_minute(5).bucket("telegram-conn-auth-password"))
+        .middleware(Timeout::after(90.seconds()))
         .middleware(LimitBody::bytes(2048));
     route
         .post(
@@ -396,6 +423,7 @@ pub fn routes(route: &mut Router) {
             crate::domains::telegram::http::handlers::connections::auth_bot,
         )
         .middleware(Throttle::per_minute(5).bucket("telegram-conn-auth-bot"))
+        .middleware(Timeout::after(90.seconds()))
         .middleware(LimitBody::bytes(2048));
     route
         .post(
@@ -403,6 +431,7 @@ pub fn routes(route: &mut Router) {
             crate::domains::telegram::http::handlers::connections::auth_qr,
         )
         .middleware(Throttle::per_minute(10).bucket("telegram-conn-auth-qr"))
+        .middleware(Timeout::after(90.seconds()))
         .middleware(LimitBody::bytes(0));
     route
         .post(
@@ -410,6 +439,7 @@ pub fn routes(route: &mut Router) {
             crate::domains::telegram::http::handlers::connections::auth_qr_poll,
         )
         .middleware(Throttle::per_minute(30).bucket("telegram-conn-auth-qr-poll"))
+        .middleware(Timeout::after(90.seconds()))
         .middleware(LimitBody::bytes(256));
     route
         .post(

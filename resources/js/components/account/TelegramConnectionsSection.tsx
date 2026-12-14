@@ -1,21 +1,31 @@
 import {
+    Bookmark,
+    Bot,
     Check,
     Copy,
+    FolderSearch,
     KeyRound,
+    MessageSquarePlus,
     Plus,
     QrCode,
+    Radio,
     RefreshCw,
     Settings2,
     Share2,
     ShieldAlert,
+    Smartphone,
+    Sparkles,
     Terminal,
     Trash2,
+    UserRound,
     Users,
 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { useAccountText } from '@/components/account/AccountFields';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { ChoiceCard, ChoiceCardGroup } from '@/components/ui/choice-card';
+import { IconBadge } from '@/components/ui/icon-badge';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { useNavigationGuard } from '@/layouts/navigation-guard';
@@ -123,6 +133,7 @@ interface BrowserAuthStep {
 }
 
 interface PhoneAuthWizardState {
+    method: 'phone' | 'qr';
     step: 'phone' | 'code' | 'qr' | 'password';
     challengeId: string | null;
     phone: string;
@@ -130,6 +141,24 @@ interface PhoneAuthWizardState {
     password: string;
     qrUrl: string | null;
     hint: string | null;
+}
+
+interface DiscoveredDialogOption {
+    peer_kind: string;
+    external_chat_id: string;
+    title: string;
+    username: string | null;
+}
+
+interface CreateDestinationResponse {
+    destination: {
+        destination_kind: string;
+        chat_id: string;
+        bare_id: string;
+        title: string;
+        bound: boolean;
+    };
+    connection: TelegramConnectionItem;
 }
 
 const MIB = 1024 * 1024;
@@ -228,6 +257,13 @@ export function TelegramConnectionsSection({
     const [editMaxUploadMib, setEditMaxUploadMib] = useState('');
     const [editDefault, setEditDefault] = useState(false);
     const [editShared, setEditShared] = useState(false);
+    const [dialogsByConn, setDialogsByConn] = useState<Record<string, DiscoveredDialogOption[]>>({});
+
+    const [autoCreateId, setAutoCreateId] = useState<string | null>(null);
+    const [autoKind, setAutoKind] = useState<'channel' | 'group'>('channel');
+    const [autoTitle, setAutoTitle] = useState('');
+    const [autoAbout, setAutoAbout] = useState('');
+    const [autoBind, setAutoBind] = useState(true);
 
     const [disconnectId, setDisconnectId] = useState<string | null>(null);
     const [disconnectPassword, setDisconnectPassword] = useState('');
@@ -273,11 +309,24 @@ export function TelegramConnectionsSection({
     }, [loadConnections]);
 
     function connectionStateLabel(state: string): string {
-        if (state === 'authorized') return t('Authorized', 'تأیید شده');
-        if (state === 'pending') return t('Pending', 'در انتظار');
+        if (state === 'authorized') return t('Connected', 'متصل و فعال');
+        if (state === 'pending') return t('Waiting for sign-in', 'در انتظار ورود');
         if (state === 'invalid_session') return t('Needs re-auth', 'نیاز به تأیید مجدد');
         if (state === 'invalidated') return t('Disconnected', 'قطع شده');
         return state;
+    }
+
+    function stateBadgeClass(state: string): string {
+        if (state === 'authorized') {
+            return 'border-emerald-500/25 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300';
+        }
+        if (state === 'pending') {
+            return 'border-amber-500/30 bg-amber-500/12 text-amber-700 dark:text-amber-300';
+        }
+        if (state === 'invalid_session') {
+            return 'border-rose-500/30 bg-rose-500/12 text-rose-700 dark:text-rose-300';
+        }
+        return 'border-border bg-muted/60 text-muted-foreground';
     }
 
     function destinationLabel(
@@ -296,6 +345,7 @@ export function TelegramConnectionsSection({
     function wizardFor(id: string): PhoneAuthWizardState {
         return (
             wizards[id] ?? {
+                method: 'phone',
                 step: 'phone',
                 challengeId: null,
                 phone: '',
@@ -312,6 +362,7 @@ export function TelegramConnectionsSection({
             ...prev,
             [id]: {
                 ...(prev[id] ?? {
+                    method: 'phone',
                     step: 'phone',
                     challengeId: null,
                     phone: '',
@@ -323,6 +374,10 @@ export function TelegramConnectionsSection({
                 ...patch,
             },
         }));
+    }
+
+    function notifyConnectionsChanged() {
+        window.dispatchEvent(new Event('roxifile:telegram-connections-changed'));
     }
 
     async function handleCreateConnection(event: React.FormEvent) {
@@ -351,11 +406,12 @@ export function TelegramConnectionsSection({
             setCreateIsDefault(false);
             setStatusMessage(
                 t(
-                    `Connection #${created.id} created. Complete authorization below.`,
-                    `اتصال #${created.id} ایجاد شد. احراز هویت را در زیر تکمیل کنید.`,
+                    `Connection #${created.id} added. Finish signing in below to start storing files.`,
+                    `اتصال #${created.id} ساخته شد. برای شروع ذخیره‌سازی، ورود به تلگرام را در کارت زیر کامل کنید.`,
                 ),
             );
             await loadConnections(true);
+            notifyConnectionsChanged();
         } catch (err) {
             setActionError(errorLabel(err, locale));
         } finally {
@@ -366,6 +422,7 @@ export function TelegramConnectionsSection({
     function openEdit(conn: TelegramConnectionItem) {
         setDisconnectId(null);
         setDisconnectPassword('');
+        setAutoCreateId(null);
         setEditingId((prev) => (prev === conn.id ? null : conn.id));
         setEditLabel(conn.label);
         setEditDestKind(
@@ -379,6 +436,76 @@ export function TelegramConnectionsSection({
         setEditMaxUploadMib(bytesToMibText(conn.max_upload_bytes));
         setEditDefault(conn.is_default);
         setEditShared(conn.shared_enabled);
+    }
+
+    function openAutoCreate(conn: TelegramConnectionItem) {
+        setEditingId(null);
+        setDisconnectId(null);
+        setDisconnectPassword('');
+        setAutoCreateId((prev) => {
+            if (prev === conn.id) return null;
+            setAutoKind('channel');
+            setAutoTitle(locale === 'fa' ? 'فضای ذخیره‌سازی روکسی‌فایل' : 'RoxiFile Storage');
+            setAutoAbout(locale === 'fa' ? 'آرشیو خصوصی فایل‌های روکسی‌فایل' : 'Private RoxiFile cloud archive');
+            setAutoBind(true);
+            return conn.id;
+        });
+    }
+
+    async function handleAutoCreateDestination(event: React.FormEvent, connId: string) {
+        event.preventDefault();
+        if (!autoTitle.trim()) return;
+        setActionError(null);
+        setStatusMessage(null);
+        setBusyKey(`autocreate-${connId}`);
+        try {
+            const res = await mutate<CreateDestinationResponse>(
+                `/account/telegram-connections/${connId}/destinations/create`,
+                'POST',
+                {
+                    destination_kind: autoKind,
+                    title: autoTitle.trim(),
+                    about: autoAbout.trim(),
+                    bind_as_destination: autoBind,
+                },
+            );
+            setAutoCreateId(null);
+            const kindLabel =
+                res.destination.destination_kind === 'channel' ? t('channel', 'کانال') : t('group', 'گروه');
+            setStatusMessage(
+                res.destination.bound
+                    ? t(
+                          `Created ${kindLabel} "${res.destination.title}" (${res.destination.chat_id}) and set it as your active storage destination.`,
+                          `${kindLabel} خصوصی «${res.destination.title}» (${res.destination.chat_id}) ساخته شد و به‌عنوان مقصد ذخیره‌سازی این اتصال تنظیم گردید.`,
+                      )
+                    : t(
+                          `Created ${kindLabel} "${res.destination.title}" (${res.destination.chat_id}) on Telegram.`,
+                          `${kindLabel} خصوصی «${res.destination.title}» (${res.destination.chat_id}) در تلگرام ساخته شد.`,
+                      ),
+            );
+            await loadConnections(true);
+            notifyConnectionsChanged();
+        } catch (err) {
+            setActionError(errorLabel(err, locale));
+        } finally {
+            setBusyKey(null);
+        }
+    }
+
+    async function handleLoadChatPicker(connId: string) {
+        setActionError(null);
+        setBusyKey(`dialogs-${connId}`);
+        try {
+            const page = await json<{ data: DiscoveredDialogOption[] }>(
+                `/account/telegram-connections/${connId}/dialogs?limit=50`,
+            );
+            const destinations = page.data.filter((item) => item.peer_kind === 'channel' || item.peer_kind === 'chat');
+            setDialogsByConn((prev) => ({ ...prev, [connId]: destinations }));
+        } catch (err) {
+            setActionError(errorLabel(err, locale));
+        } finally {
+            setBusyKey(null);
+        }
     }
 
     async function handleUpdateConnection(event: React.FormEvent, conn: TelegramConnectionItem) {
@@ -398,8 +525,9 @@ export function TelegramConnectionsSection({
                 ...(isAdmin ? { shared_enabled: editShared } : {}),
             });
             setEditingId(null);
-            setStatusMessage(t('Connection settings updated.', 'تنظیمات اتصال ذخیره شد.'));
+            setStatusMessage(t('Connection settings saved.', 'تنظیمات اتصال ذخیره شد.'));
             await loadConnections(true);
+            notifyConnectionsChanged();
         } catch (err) {
             setActionError(errorLabel(err, locale));
         } finally {
@@ -417,12 +545,61 @@ export function TelegramConnectionsSection({
                 password: disconnectPassword,
             });
             setDisconnectId(null);
+            setAutoCreateId(null);
             setStatusMessage(t('Telegram connection disconnected.', 'اتصال تلگرام با موفقیت قطع شد.'));
             await loadConnections(true);
+            notifyConnectionsChanged();
         } catch (err) {
             setActionError(errorLabel(err, locale));
         } finally {
             setDisconnectPassword('');
+            setBusyKey(null);
+        }
+    }
+
+    async function handleReconnect(id: string) {
+        setActionError(null);
+        setStatusMessage(null);
+        setBusyKey(`reconnect-${id}`);
+        try {
+            await mutate(`/account/telegram-connections/${id}/reconnect`, 'POST');
+            patchWizard(id, {
+                method: 'phone',
+                step: 'phone',
+                challengeId: null,
+                phone: '',
+                code: '',
+                password: '',
+                qrUrl: null,
+                hint: null,
+            });
+            setStatusMessage(
+                t(
+                    'Ready to reconnect. Choose Phone or QR below to sign back in.',
+                    'آماده اتصال مجدد. یکی از روش‌های زیر را برای ورود انتخاب کنید.',
+                ),
+            );
+            await loadConnections(true);
+            notifyConnectionsChanged();
+        } catch (err) {
+            setActionError(errorLabel(err, locale));
+        } finally {
+            setBusyKey(null);
+        }
+    }
+
+    async function handleDelete(id: string) {
+        setActionError(null);
+        setStatusMessage(null);
+        setBusyKey(`delete-${id}`);
+        try {
+            await mutate(`/account/telegram-connections/${id}`, 'DELETE');
+            setStatusMessage(t('Disconnected Telegram connection removed.', 'اتصال قطع‌شده از لیست حذف شد.'));
+            await loadConnections(true);
+            notifyConnectionsChanged();
+        } catch (err) {
+            setActionError(errorLabel(err, locale));
+        } finally {
             setBusyKey(null);
         }
     }
@@ -438,17 +615,26 @@ export function TelegramConnectionsSection({
                 phone: w.phone.trim(),
             });
             if (res.status === 'authorized') {
-                patchWizard(id, { step: 'phone', phone: '', code: '', password: '', challengeId: null, hint: null });
-                setStatusMessage(t('Telegram account authorized.', 'حساب تلگرام با موفقیت تأیید شد.'));
+                patchWizard(id, {
+                    method: 'phone',
+                    step: 'phone',
+                    phone: '',
+                    code: '',
+                    password: '',
+                    challengeId: null,
+                    hint: null,
+                });
+                setStatusMessage(t('Telegram account connected!', 'حساب تلگرام با موفقیت متصل شد!'));
                 await loadConnections(true);
             } else if (res.status === 'code_required') {
                 patchWizard(id, {
+                    method: 'phone',
                     step: 'code',
                     challengeId: res.challenge_id,
                     code: '',
                     hint: t(
-                        'Enter the Telegram verification code sent to your app.',
-                        'کد ارسال‌شده در تلگرام را وارد کنید.',
+                        'Enter the verification code Telegram just sent to your app.',
+                        'کد تأیید ارسال‌شده در پیام‌های تلگرام خود را وارد کنید.',
                     ),
                 });
             } else {
@@ -476,8 +662,16 @@ export function TelegramConnectionsSection({
                 code: w.code.trim(),
             });
             if (res.status === 'authorized') {
-                patchWizard(id, { step: 'phone', phone: '', code: '', password: '', challengeId: null, hint: null });
-                setStatusMessage(t('Telegram account authorized.', 'حساب تلگرام با موفقیت تأیید شد.'));
+                patchWizard(id, {
+                    method: 'phone',
+                    step: 'phone',
+                    phone: '',
+                    code: '',
+                    password: '',
+                    challengeId: null,
+                    hint: null,
+                });
+                setStatusMessage(t('Telegram account connected!', 'حساب تلگرام با موفقیت متصل شد!'));
                 await loadConnections(true);
             } else if (res.status === 'password_required') {
                 patchWizard(id, {
@@ -492,8 +686,8 @@ export function TelegramConnectionsSection({
                 patchWizard(id, {
                     code: '',
                     hint: t(
-                        'Invalid code; check the digits and try again.',
-                        'کد نامعتبر است؛ دوباره بررسی و ارسال کنید.',
+                        'That code did not match; check the digits and try again.',
+                        'کد واردشده نادرست است؛ دوباره بررسی و ارسال کنید.',
                     ),
                 });
             } else {
@@ -519,8 +713,16 @@ export function TelegramConnectionsSection({
                 password: w.password,
             });
             if (res.status === 'authorized') {
-                patchWizard(id, { step: 'phone', phone: '', code: '', password: '', challengeId: null, hint: null });
-                setStatusMessage(t('Telegram account authorized.', 'حساب تلگرام با موفقیت تأیید شد.'));
+                patchWizard(id, {
+                    method: 'phone',
+                    step: 'phone',
+                    phone: '',
+                    code: '',
+                    password: '',
+                    challengeId: null,
+                    hint: null,
+                });
+                setStatusMessage(t('Telegram account connected!', 'حساب تلگرام با موفقیت متصل شد!'));
                 await loadConnections(true);
             } else if (res.status === 'invalid_password') {
                 patchWizard(id, {
@@ -540,22 +742,24 @@ export function TelegramConnectionsSection({
         setStatusMessage(null);
         setBusyKey(`auth-${id}`);
         try {
-            const res = await mutate<BrowserAuthStep>(`/account/telegram-connections/${id}/auth/qr`, 'POST', {});
+            const res = await mutate<BrowserAuthStep>(`/account/telegram-connections/${id}/auth/qr`, 'POST');
             if (res.status === 'authorized') {
-                setStatusMessage(t('Telegram account authorized.', 'حساب تلگرام با موفقیت متصل شد.'));
+                setStatusMessage(t('Telegram account connected!', 'حساب تلگرام با موفقیت متصل شد!'));
                 await loadConnections(true);
             } else if (res.status === 'qr_required') {
                 patchWizard(id, {
+                    method: 'qr',
                     step: 'qr',
                     challengeId: res.challenge_id,
                     qrUrl: res.qr_login_url ?? null,
                     hint: t(
-                        'Open the tg://login link in your Telegram app or copy it, then check scan status.',
-                        'لینک tg://login را در اپلیکیشن تلگرام خود باز کنید و سپس وضعیت اسکن را بررسی نمایید.',
+                        'Open the tg://login link in Telegram, then click "Check scan status".',
+                        'لینک زیر را در تلگرام باز کنید و سپس روی «بررسی تایید» بزنید.',
                     ),
                 });
             } else if (res.status === 'password_required') {
                 patchWizard(id, {
+                    method: 'qr',
                     step: 'password',
                     challengeId: res.challenge_id,
                     qrUrl: null,
@@ -584,6 +788,7 @@ export function TelegramConnectionsSection({
             });
             if (res.status === 'authorized') {
                 patchWizard(id, {
+                    method: 'phone',
                     step: 'phone',
                     phone: '',
                     code: '',
@@ -592,7 +797,7 @@ export function TelegramConnectionsSection({
                     challengeId: null,
                     hint: null,
                 });
-                setStatusMessage(t('Telegram account authorized.', 'حساب تلگرام با موفقیت متصل شد.'));
+                setStatusMessage(t('Telegram account connected!', 'حساب تلگرام با موفقیت متصل شد!'));
                 await loadConnections(true);
             } else if (res.status === 'password_required') {
                 patchWizard(id, {
@@ -625,17 +830,11 @@ export function TelegramConnectionsSection({
             await mutate(`/account/telegram-connections/${id}/auth/cancel`, 'POST', {
                 challenge_id: w.challengeId ?? '',
             });
-            patchWizard(id, {
-                step: 'phone',
-                phone: '',
-                code: '',
-                password: '',
-                qrUrl: null,
-                challengeId: null,
-                hint: null,
-            });
         } catch {
+            // Reset local wizard state even if challenge already expired.
+        } finally {
             patchWizard(id, {
+                method: 'phone',
                 step: 'phone',
                 phone: '',
                 code: '',
@@ -644,7 +843,6 @@ export function TelegramConnectionsSection({
                 challengeId: null,
                 hint: null,
             });
-        } finally {
             setBusyKey(null);
         }
     }
@@ -662,7 +860,7 @@ export function TelegramConnectionsSection({
             });
             setBotTokens((prev) => ({ ...prev, [id]: '' }));
             if (res.status === 'authorized') {
-                setStatusMessage(t('Telegram bot authorized.', 'ربات تلگرام با موفقیت متصل شد.'));
+                setStatusMessage(t('Telegram bot connected!', 'ربات تلگرام با موفقیت متصل شد!'));
                 await loadConnections(true);
             }
         } catch (err) {
@@ -724,7 +922,7 @@ export function TelegramConnectionsSection({
         setActionError(null);
         setBusyKey(`rev-inv-${inviteId}`);
         try {
-            await mutate(`/account/telegram-connections/invites/${inviteId}`, 'DELETE', {});
+            await mutate(`/account/telegram-connections/invites/${inviteId}`, 'DELETE');
             await loadConnections(true);
         } catch (err) {
             setActionError(errorLabel(err, locale));
@@ -759,7 +957,7 @@ export function TelegramConnectionsSection({
         setActionError(null);
         setBusyKey(`rev-grant-${grantId}`);
         try {
-            await mutate(`/account/telegram-connections/grants/${grantId}`, 'DELETE', {});
+            await mutate(`/account/telegram-connections/grants/${grantId}`, 'DELETE');
             await loadConnections(true);
         } catch (err) {
             setActionError(errorLabel(err, locale));
@@ -773,8 +971,8 @@ export function TelegramConnectionsSection({
         setStatusMessage(null);
         setBusyKey(`circuit-reset-${connectionId}`);
         try {
-            await mutate(`/account/telegram-connections/${connectionId}/circuit/reset`, 'POST', {});
-            setStatusMessage(t('Connection circuit reset.', 'مدار اتصال بازنشانی شد.'));
+            await mutate(`/account/telegram-connections/${connectionId}/circuit/reset`, 'POST');
+            setStatusMessage(t('Connection resumed and ready to use.', 'اتصال دوباره آماده به کار شد.'));
             await loadConnections(true);
         } catch (err) {
             setActionError(errorLabel(err, locale));
@@ -788,11 +986,11 @@ export function TelegramConnectionsSection({
 
     return (
         <div className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="text-sm text-muted-foreground">
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-primary/20 bg-primary/[0.04] p-3.5 dark:bg-primary/[0.08]">
+                <p className="max-w-xl text-xs leading-relaxed text-foreground/85">
                     {t(
-                        'Connect personal Telegram accounts or bots, choose target destinations (Saved Messages, channels, or groups), and manage per-connection quotas.',
-                        'حساب‌های شخصی یا ربات‌های تلگرام را متصل کنید، مقصد ذخیره‌سازی (پیام‌های ذخیره‌شده، کانال یا گروه) را برگزینید و سهمیهٔ هر اتصال را مدیریت کنید.',
+                        'Connect your Telegram account to store files in Saved Messages, or automatically create a dedicated private channel or group with one click.',
+                        'حساب تلگرام خود را متصل کنید تا فایل‌ها در پیام‌های ذخیره‌شده قرار بگیرند یا بلافاصله یک کانال یا گروه خصوصی برای ذخیره‌سازی به‌صورت خودکار بسازید.',
                     )}
                 </p>
                 <div className="flex flex-wrap items-center gap-2">
@@ -816,7 +1014,7 @@ export function TelegramConnectionsSection({
                         size="sm"
                         onClick={() => setShowSharingPanel((prev) => !prev)}
                     >
-                        <Users className="size-3.5" aria-hidden="true" />
+                        <Users className="size-3.5 text-teal-600 dark:text-teal-300" aria-hidden="true" />
                         {t('Invites & shared', 'دعوت‌ها و اشتراکی')}
                     </Button>
                     <Button
@@ -832,20 +1030,23 @@ export function TelegramConnectionsSection({
             </div>
 
             {!verified && (
-                <p className="text-sm text-muted-foreground">
-                    {t('Verify your email first.', 'ابتدا ایمیل خود را تأیید کنید.')}
+                <p className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-800 dark:text-amber-200">
+                    {t('Verify your email first before adding Telegram connections.', 'ابتدا ایمیل خود را تأیید کنید.')}
                 </p>
             )}
 
             {statusMessage && (
-                <div role="status" className="rounded-md border border-border bg-muted/40 px-3 py-2 text-sm">
+                <div
+                    role="status"
+                    className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2.5 text-xs font-medium text-emerald-800 dark:text-emerald-200"
+                >
                     {statusMessage}
                 </div>
             )}
             {actionError && (
                 <div
                     role="alert"
-                    className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive"
+                    className="rounded-xl border border-destructive/40 bg-destructive/10 px-3.5 py-2.5 text-xs font-medium text-danger-text"
                 >
                     {actionError}
                 </div>
@@ -854,115 +1055,176 @@ export function TelegramConnectionsSection({
             {showCreateForm && verified && (
                 <form
                     onSubmit={handleCreateConnection}
-                    className="space-y-3 rounded-md border border-border p-3 text-sm"
+                    className="space-y-4 rounded-xl border border-primary/25 bg-card p-4 text-sm shadow-xs"
                 >
-                    <div className="grid gap-3 sm:grid-cols-2">
-                        <div className="space-y-1">
-                            <Label htmlFor="tg-create-kind">{t('Connection type', 'نوع اتصال')}</Label>
-                            <select
-                                id="tg-create-kind"
-                                value={createKind}
-                                onChange={(e) => {
-                                    const nextKind = e.target.value === 'bot' ? 'bot' : 'personal';
-                                    setCreateKind(nextKind);
-                                    if (nextKind === 'bot' && createDestKind === 'saved_messages') {
+                    <div className="space-y-1.5">
+                        <Label className="text-xs font-medium text-muted-foreground">
+                            {t('1. Choose connection type', '۱. نوع اتصال را انتخاب کنید')}
+                        </Label>
+                        <ChoiceCardGroup label={t('Connection type', 'نوع اتصال')} columns={2}>
+                            <ChoiceCard
+                                selected={createKind === 'personal'}
+                                onSelect={() => setCreateKind('personal')}
+                                title={t('Personal account', 'حساب شخصی')}
+                                badge={t('Recommended', 'پیشنهادی')}
+                                description={t(
+                                    'Supports Saved Messages and one-click auto-creation of private channels or groups.',
+                                    'پشتیبانی از پیام‌های ذخیره‌شده و ساخت خودکار کانال یا گروه خصوصی.',
+                                )}
+                                icon={UserRound}
+                                tone="sky"
+                            />
+                            <ChoiceCard
+                                selected={createKind === 'bot'}
+                                onSelect={() => {
+                                    setCreateKind('bot');
+                                    if (createDestKind === 'saved_messages') {
                                         setCreateDestKind('channel');
                                     }
                                 }}
-                                className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
-                            >
-                                <option value="personal">{t('Personal account', 'حساب شخصی')}</option>
-                                <option value="bot">{t('Bot connection', 'اتصال ربات')}</option>
-                            </select>
-                        </div>
+                                title={t('Bot connection', 'اتصال ربات')}
+                                description={t(
+                                    'Uses a @BotFather token to upload to an existing channel or group you manage.',
+                                    'مناسب برای آپلود با توکن ربات در یک کانال یا گروه موجود.',
+                                )}
+                                icon={Bot}
+                                tone="violet"
+                            />
+                        </ChoiceCardGroup>
+                    </div>
+
+                    <div className="space-y-1.5">
+                        <Label className="text-xs font-medium text-muted-foreground">
+                            {t('2. Where should files be stored?', '۲. فایل‌ها کجا ذخیره شوند؟')}
+                        </Label>
+                        <ChoiceCardGroup
+                            label={t('Storage destination', 'مقصد ذخیره‌سازی')}
+                            columns={createKind === 'personal' ? 3 : 2}
+                        >
+                            {createKind === 'personal' && (
+                                <ChoiceCard
+                                    selected={createDestKind === 'saved_messages'}
+                                    onSelect={() => setCreateDestKind('saved_messages')}
+                                    title={t('Saved Messages', 'پیام‌های ذخیره‌شده')}
+                                    badge={t('Fastest', 'سریع‌ترین')}
+                                    description={t(
+                                        'Ready right away — you can switch or auto-create a channel later.',
+                                        'آماده بلافاصله پس از ورود؛ بعداً هم می‌توانید کانال خودکار بسازید.',
+                                    )}
+                                    icon={Bookmark}
+                                    tone="amber"
+                                />
+                            )}
+                            <ChoiceCard
+                                selected={createDestKind === 'channel'}
+                                onSelect={() => setCreateDestKind('channel')}
+                                title={t('Private channel', 'کانال خصوصی')}
+                                description={t(
+                                    'Dedicated private archive channel with an existing chat ID.',
+                                    'کانال خصوصی با شناسه عددی مشخص برای آرشیو منظم فایل‌ها.',
+                                )}
+                                icon={Radio}
+                                tone="sky"
+                            />
+                            <ChoiceCard
+                                selected={createDestKind === 'group'}
+                                onSelect={() => setCreateDestKind('group')}
+                                title={t('Private group', 'گروه خصوصی')}
+                                description={t(
+                                    'Private supergroup with an existing chat ID.',
+                                    'گروه خصوصی با شناسه عددی مشخص.',
+                                )}
+                                icon={Users}
+                                tone="emerald"
+                            />
+                        </ChoiceCardGroup>
+                    </div>
+
+                    <div className="grid gap-3 sm:grid-cols-2">
                         <div className="space-y-1">
-                            <Label htmlFor="tg-create-label">{t('Display label', 'نام نمایشی')}</Label>
+                            <Label htmlFor="tg-create-label">
+                                {t('Friendly name (optional)', 'نام دلخواه (اختیاری)')}
+                            </Label>
                             <Input
                                 id="tg-create-label"
                                 value={createLabel}
                                 onChange={(e) => setCreateLabel(e.target.value)}
-                                placeholder={t('e.g. Archive Channel', 'مثلاً آرشیو اصلی')}
+                                placeholder={t('e.g. My Cloud Drive', 'مثلاً فضای ابری من')}
                                 maxLength={120}
                             />
                         </div>
-                        <div className="space-y-1">
-                            <Label htmlFor="tg-create-dest-kind">{t('Storage destination', 'مقصد ذخیره‌سازی')}</Label>
-                            <select
-                                id="tg-create-dest-kind"
-                                value={createDestKind}
-                                onChange={(e) =>
-                                    setCreateDestKind(e.target.value as 'saved_messages' | 'channel' | 'group')
-                                }
-                                className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
-                            >
-                                {createKind === 'personal' && (
-                                    <option value="saved_messages">{t('Saved Messages', 'پیام‌های ذخیره‌شده')}</option>
-                                )}
-                                <option value="channel">{t('Private channel', 'کانال خصوصی')}</option>
-                                <option value="group">{t('Private group', 'گروه خصوصی')}</option>
-                            </select>
-                        </div>
                         {createDestKind !== 'saved_messages' && (
-                            <div className="space-y-1">
-                                <Label htmlFor="tg-create-chat-id">{t('Target chat ID', 'شناسه عددی چت')}</Label>
-                                <Input
-                                    id="tg-create-chat-id"
-                                    dir="ltr"
-                                    value={createChatId}
-                                    onChange={(e) => setCreateChatId(e.target.value)}
-                                    placeholder="-1001234567890"
-                                    required
-                                />
-                            </div>
+                            <>
+                                <div className="space-y-1">
+                                    <Label htmlFor="tg-create-chat-id">{t('Target chat ID', 'شناسه عددی چت')}</Label>
+                                    <Input
+                                        id="tg-create-chat-id"
+                                        dir="ltr"
+                                        value={createChatId}
+                                        onChange={(e) => setCreateChatId(e.target.value)}
+                                        placeholder="-1001234567890"
+                                        required
+                                    />
+                                </div>
+                                <div className="space-y-1 sm:col-span-2">
+                                    <Label htmlFor="tg-create-dest-title">
+                                        {t('Channel or group title (optional)', 'عنوان کانال یا گروه (اختیاری)')}
+                                    </Label>
+                                    <Input
+                                        id="tg-create-dest-title"
+                                        value={createDestTitle}
+                                        onChange={(e) => setCreateDestTitle(e.target.value)}
+                                        maxLength={200}
+                                    />
+                                </div>
+                            </>
                         )}
-                        {createDestKind !== 'saved_messages' && (
-                            <div className="space-y-1">
-                                <Label htmlFor="tg-create-dest-title">{t('Destination title', 'عنوان مقصد')}</Label>
-                                <Input
-                                    id="tg-create-dest-title"
-                                    value={createDestTitle}
-                                    onChange={(e) => setCreateDestTitle(e.target.value)}
-                                    maxLength={200}
-                                />
-                            </div>
-                        )}
-                        <div className="space-y-1">
-                            <Label htmlFor="tg-create-quota">
-                                {t('Connection quota (MiB, optional)', 'سهمیه اتصال (مگابایت، اختیاری)')}
-                            </Label>
-                            <Input
-                                id="tg-create-quota"
-                                dir="ltr"
-                                type="number"
-                                min="1"
-                                value={createQuotaMib}
-                                onChange={(e) => setCreateQuotaMib(e.target.value)}
-                                placeholder="5120"
-                            />
-                        </div>
-                        <div className="space-y-1">
-                            <Label htmlFor="tg-create-max-up">
-                                {t('Max file size (MiB, optional)', 'حداکثر حجم فایل (مگابایت)')}
-                            </Label>
-                            <Input
-                                id="tg-create-max-up"
-                                dir="ltr"
-                                type="number"
-                                min="1"
-                                value={createMaxUploadMib}
-                                onChange={(e) => setCreateMaxUploadMib(e.target.value)}
-                                placeholder="2000"
-                            />
-                        </div>
                     </div>
-                    <label className="flex items-center gap-2 text-sm">
-                        <input
-                            type="checkbox"
-                            checked={createIsDefault}
-                            onChange={(e) => setCreateIsDefault(e.target.checked)}
-                        />
-                        {t('Set as default storage connection', 'تنظیم به‌عنوان اتصال پیش‌فرض')}
-                    </label>
+
+                    <details className="rounded-xl border border-border/75 bg-muted/15 p-3 text-xs">
+                        <summary className="cursor-pointer font-medium text-muted-foreground">
+                            {t('Optional limits & default setting', 'تنظیمات پیش‌فرض و محدودیت‌های اختیاری')}
+                        </summary>
+                        <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                            <div className="space-y-1">
+                                <Label htmlFor="tg-create-quota">
+                                    {t('Connection quota (MiB, optional)', 'سهمیه اتصال (مگابایت، اختیاری)')}
+                                </Label>
+                                <Input
+                                    id="tg-create-quota"
+                                    dir="ltr"
+                                    type="number"
+                                    min="1"
+                                    value={createQuotaMib}
+                                    onChange={(e) => setCreateQuotaMib(e.target.value)}
+                                    placeholder="5120"
+                                />
+                            </div>
+                            <div className="space-y-1">
+                                <Label htmlFor="tg-create-max-up">
+                                    {t('Max file size (MiB, optional)', 'حداکثر حجم فایل (مگابایت)')}
+                                </Label>
+                                <Input
+                                    id="tg-create-max-up"
+                                    dir="ltr"
+                                    type="number"
+                                    min="1"
+                                    value={createMaxUploadMib}
+                                    onChange={(e) => setCreateMaxUploadMib(e.target.value)}
+                                    placeholder="2000"
+                                />
+                            </div>
+                        </div>
+                        <label className="mt-3 flex items-center gap-2 text-sm">
+                            <input
+                                type="checkbox"
+                                checked={createIsDefault}
+                                onChange={(e) => setCreateIsDefault(e.target.checked)}
+                            />
+                            {t('Use as default storage connection', 'تنظیم به‌عنوان اتصال پیش‌فرض')}
+                        </label>
+                    </details>
+
                     <div className="flex flex-wrap gap-2">
                         <Button type="submit" size="sm" disabled={busyKey === 'create'}>
                             {t('Create connection', 'ایجاد اتصال')}
@@ -975,66 +1237,159 @@ export function TelegramConnectionsSection({
             )}
 
             {connections.length === 0 ? (
-                <p className="text-sm text-muted-foreground">
-                    {t('No connections are linked.', 'اتصالی ثبت نشده است.')}
-                </p>
+                <div className="flex flex-col items-center gap-2 rounded-xl border border-dashed bg-muted/15 px-4 py-8 text-center">
+                    <IconBadge icon={UserRound} tone="sky" size="lg" />
+                    <p className="text-sm font-medium">
+                        {t('No connections are linked.', 'هنوز اتصالی ثبت نشده است.')}
+                    </p>
+                    <p className="max-w-sm text-xs text-muted-foreground">
+                        {t(
+                            'Add your Telegram account to unlock cloud storage and automatic private channel creation.',
+                            'برای ذخیره فایل‌ها در تلگرام و ساخت خودکار کانال یا گروه خصوصی، یک اتصال جدید اضافه کنید.',
+                        )}
+                    </p>
+                </div>
             ) : (
-                <ul className="divide-y rounded-md border">
+                <ul className="space-y-3">
                     {connections.map((connection) => {
                         const wizard = wizardFor(connection.id);
+                        const isPersonal = connection.kind === 'personal';
+                        const isAuthorizedPersonal = isPersonal && connection.state === 'authorized';
+                        const hasCooldown =
+                            (connection.circuit_state && connection.circuit_state !== 'closed') ||
+                            (connection.cooldown_remaining_ms ?? 0) > 0;
+                        const discoveredList = dialogsByConn[connection.id];
+
                         return (
-                            <li key={connection.id} className="min-w-0 space-y-2 p-3 text-sm">
-                                <div className="flex flex-wrap items-center justify-between gap-2">
-                                    <div className="flex flex-wrap items-center gap-2">
-                                        <span className="font-medium">
-                                            {connection.kind === 'personal'
-                                                ? t('Personal account', 'حساب شخصی')
-                                                : t('Bot connection', 'اتصال ربات')}{' '}
-                                            {connection.label ? `(${connection.label}) ` : ''}
-                                            <bdi>#{connection.id}</bdi>
-                                        </span>
-                                        <Badge variant="secondary">{connectionStateLabel(connection.state)}</Badge>
-                                        {connection.is_default && (
-                                            <Badge variant="default">{t('Default', 'پیش‌فرض')}</Badge>
-                                        )}
-                                        {connection.shared_enabled && (
-                                            <Badge variant="outline">{t('Shared', 'اشتراکی')}</Badge>
-                                        )}
-                                        {connection.in_use && (
-                                            <Badge variant="outline">{t('In use', 'در حال استفاده')}</Badge>
-                                        )}
-                                        {((connection.circuit_state && connection.circuit_state !== 'closed') ||
-                                            (connection.cooldown_remaining_ms ?? 0) > 0) && (
-                                            <Badge variant="destructive">
-                                                {connection.circuit_state === 'open'
-                                                    ? t('Circuit open', 'مدار باز')
-                                                    : connection.circuit_state === 'half_open'
-                                                      ? t('Probing', 'در حال آزمون')
-                                                      : t('Cooling down', 'در استراحت')}
-                                                {(connection.cooldown_remaining_ms ?? 0) > 0
-                                                    ? ` (${Math.ceil((connection.cooldown_remaining_ms ?? 0) / 1000)}s)`
-                                                    : ''}
-                                            </Badge>
-                                        )}
-                                        {(connection.flood_remaining_ms ?? 0) > 0 && (
-                                            <Badge variant="outline">
-                                                {t(
-                                                    `FloodWait ${Math.ceil((connection.flood_remaining_ms ?? 0) / 1000)}s`,
-                                                    `محدودیت سرعت ${Math.ceil((connection.flood_remaining_ms ?? 0) / 1000)}ث`,
+                            <li
+                                key={connection.id}
+                                className="min-w-0 space-y-3 rounded-xl border border-border/80 bg-card p-4 text-sm shadow-2xs"
+                            >
+                                <div className="flex flex-wrap items-start justify-between gap-2.5">
+                                    <div className="flex min-w-0 items-start gap-3">
+                                        <IconBadge
+                                            icon={isPersonal ? UserRound : Bot}
+                                            tone={
+                                                connection.state === 'invalidated'
+                                                    ? 'slate'
+                                                    : isPersonal
+                                                      ? 'sky'
+                                                      : 'violet'
+                                            }
+                                            size="md"
+                                            className="mt-0.5"
+                                        />
+                                        <div className="min-w-0 space-y-1.5">
+                                            <div className="flex flex-wrap items-center gap-1.5">
+                                                <span className="font-semibold text-foreground">
+                                                    {isPersonal
+                                                        ? t('Personal account', 'حساب شخصی')
+                                                        : t('Bot connection', 'اتصال ربات')}{' '}
+                                                    {connection.label ? `(${connection.label}) ` : ''}
+                                                    <bdi className="text-muted-foreground">#{connection.id}</bdi>
+                                                </span>
+                                                <Badge variant="outline" className={stateBadgeClass(connection.state)}>
+                                                    {connectionStateLabel(connection.state)}
+                                                </Badge>
+                                                {connection.is_default && (
+                                                    <Badge variant="default">{t('Default', 'پیش‌فرض')}</Badge>
                                                 )}
-                                            </Badge>
-                                        )}
-                                        <span className="text-xs text-muted-foreground">
-                                            {destinationLabel(connection)}
-                                            {connection.quota_bytes
-                                                ? ` · ${bytesLabel(connection.used_bytes)} / ${bytesLabel(connection.quota_bytes)}`
-                                                : ''}
-                                        </span>
+                                                {connection.shared_enabled && (
+                                                    <Badge variant="outline">{t('Shared', 'اشتراکی')}</Badge>
+                                                )}
+                                                {connection.in_use && (
+                                                    <Badge className="border-sky-500/25 bg-sky-500/12 text-sky-700 dark:text-sky-300">
+                                                        {t('In use', 'در حال استفاده')}
+                                                    </Badge>
+                                                )}
+                                                {hasCooldown && (
+                                                    <Badge variant="destructive">
+                                                        {connection.circuit_state === 'half_open'
+                                                            ? t('Checking', 'در حال بررسی')
+                                                            : t('Temporarily paused', 'توقف موقت')}
+                                                        {(connection.cooldown_remaining_ms ?? 0) > 0
+                                                            ? ` (${Math.ceil((connection.cooldown_remaining_ms ?? 0) / 1000)}s)`
+                                                            : ''}
+                                                    </Badge>
+                                                )}
+                                                {(connection.flood_remaining_ms ?? 0) > 0 && (
+                                                    <Badge variant="outline">
+                                                        {t(
+                                                            `Rate limit ${Math.ceil((connection.flood_remaining_ms ?? 0) / 1000)}s`,
+                                                            `محدودیت موقت ${Math.ceil((connection.flood_remaining_ms ?? 0) / 1000)}ث`,
+                                                        )}
+                                                    </Badge>
+                                                )}
+                                            </div>
+                                            <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                                                <span className="inline-flex items-center gap-1 rounded-md bg-muted/60 px-2 py-0.5 font-medium text-foreground/85">
+                                                    {connection.destination_kind === 'saved_messages' ? (
+                                                        <Bookmark
+                                                            className="size-3 text-amber-500"
+                                                            aria-hidden="true"
+                                                        />
+                                                    ) : connection.destination_kind === 'channel' ? (
+                                                        <Radio className="size-3 text-sky-500" aria-hidden="true" />
+                                                    ) : (
+                                                        <Users className="size-3 text-emerald-500" aria-hidden="true" />
+                                                    )}
+                                                    {destinationLabel(connection)}
+                                                </span>
+                                                {connection.quota_bytes && (
+                                                    <span dir="ltr" className="tabular-nums">
+                                                        {bytesLabel(connection.used_bytes)} /{' '}
+                                                        {bytesLabel(connection.quota_bytes)}
+                                                    </span>
+                                                )}
+                                            </div>
+                                        </div>
                                     </div>
-                                    {connection.state !== 'invalidated' && (
+                                    {connection.state === 'invalidated' ? (
                                         <div className="flex flex-wrap gap-1.5">
-                                            {((connection.circuit_state && connection.circuit_state !== 'closed') ||
-                                                (connection.cooldown_remaining_ms ?? 0) > 0) && (
+                                            <Button
+                                                type="button"
+                                                variant="outline"
+                                                size="sm"
+                                                disabled={connection.in_use || busyKey === `reconnect-${connection.id}`}
+                                                onClick={() => void handleReconnect(connection.id)}
+                                            >
+                                                <RefreshCw
+                                                    className="size-3.5 text-emerald-600 dark:text-emerald-300"
+                                                    aria-hidden="true"
+                                                />
+                                                {t('Reconnect', 'اتصال مجدد')}
+                                            </Button>
+                                            <Button
+                                                type="button"
+                                                variant="outline"
+                                                size="sm"
+                                                disabled={connection.in_use || busyKey === `delete-${connection.id}`}
+                                                onClick={() => void handleDelete(connection.id)}
+                                            >
+                                                <Trash2 className="size-3.5 text-rose-500" aria-hidden="true" />
+                                                {t('Delete', 'حذف')}
+                                            </Button>
+                                        </div>
+                                    ) : (
+                                        <div className="flex flex-wrap gap-1.5">
+                                            {isAuthorizedPersonal && (
+                                                <Button
+                                                    type="button"
+                                                    variant={autoCreateId === connection.id ? 'secondary' : 'outline'}
+                                                    size="sm"
+                                                    disabled={
+                                                        connection.in_use || busyKey === `autocreate-${connection.id}`
+                                                    }
+                                                    onClick={() => openAutoCreate(connection)}
+                                                >
+                                                    <Sparkles
+                                                        className="size-3.5 text-amber-500 dark:text-amber-300"
+                                                        aria-hidden="true"
+                                                    />
+                                                    {t('Create channel / group', 'ساخت کانال / گروه')}
+                                                </Button>
+                                            )}
+                                            {hasCooldown && (
                                                 <Button
                                                     type="button"
                                                     variant="outline"
@@ -1042,13 +1397,16 @@ export function TelegramConnectionsSection({
                                                     disabled={busyKey === `circuit-reset-${connection.id}`}
                                                     onClick={() => void handleResetCircuit(connection.id)}
                                                 >
-                                                    <RefreshCw className="size-3.5" aria-hidden="true" />
-                                                    {t('Reset Circuit', 'ریست مدار')}
+                                                    <RefreshCw
+                                                        className="size-3.5 text-emerald-600"
+                                                        aria-hidden="true"
+                                                    />
+                                                    {t('Resume now', 'تلاش مجدد')}
                                                 </Button>
                                             )}
                                             <Button
                                                 type="button"
-                                                variant="outline"
+                                                variant={editingId === connection.id ? 'secondary' : 'outline'}
                                                 size="sm"
                                                 onClick={() => openEdit(connection)}
                                             >
@@ -1062,21 +1420,165 @@ export function TelegramConnectionsSection({
                                                 disabled={connection.in_use}
                                                 onClick={() => {
                                                     setEditingId(null);
+                                                    setAutoCreateId(null);
                                                     setDisconnectPassword('');
                                                     setDisconnectId((prev) =>
                                                         prev === connection.id ? null : connection.id,
                                                     );
                                                 }}
                                             >
-                                                <ShieldAlert className="size-3.5" aria-hidden="true" />
+                                                <ShieldAlert className="size-3.5 text-rose-500" aria-hidden="true" />
                                                 {t('Disconnect', 'قطع اتصال')}
                                             </Button>
                                         </div>
                                     )}
                                 </div>
 
+                                {autoCreateId === connection.id && isAuthorizedPersonal && (
+                                    <form
+                                        onSubmit={(e) => void handleAutoCreateDestination(e, connection.id)}
+                                        className="space-y-3.5 rounded-xl border border-primary/25 bg-primary/[0.04] p-4 dark:bg-primary/[0.08]"
+                                    >
+                                        <div className="flex items-start gap-2.5">
+                                            <IconBadge
+                                                icon={MessageSquarePlus}
+                                                tone="primary"
+                                                size="sm"
+                                                className="mt-0.5"
+                                            />
+                                            <div>
+                                                <h4 className="text-sm font-semibold">
+                                                    {t(
+                                                        'Auto-create a private Telegram channel or group',
+                                                        'ایجاد خودکار کانال یا گروه خصوصی در تلگرام',
+                                                    )}
+                                                </h4>
+                                                <p className="text-xs text-muted-foreground">
+                                                    {t(
+                                                        'RoxiFile creates the destination directly on your Telegram account and optionally switches uploads to it right away.',
+                                                        'روکسی‌فایل مقصد را مستقیماً روی اکانت تلگرام شما می‌سازد و در صورت تمایل بلافاصله مقصد آپلودها را به آن تغییر می‌دهد.',
+                                                    )}
+                                                </p>
+                                            </div>
+                                        </div>
+
+                                        <ChoiceCardGroup label={t('Destination type', 'نوع مقصد')} columns={2}>
+                                            <ChoiceCard
+                                                selected={autoKind === 'channel'}
+                                                onSelect={() => {
+                                                    setAutoKind('channel');
+                                                    if (
+                                                        autoTitle === 'RoxiFile Group' ||
+                                                        autoTitle === 'گروه ذخیره‌سازی روکسی‌فایل'
+                                                    ) {
+                                                        setAutoTitle(
+                                                            locale === 'fa'
+                                                                ? 'فضای ذخیره‌سازی روکسی‌فایل'
+                                                                : 'RoxiFile Storage',
+                                                        );
+                                                    }
+                                                }}
+                                                title={t('Private channel', 'کانال خصوصی')}
+                                                badge={t('Recommended', 'پیشنهادی')}
+                                                description={t(
+                                                    'Clean private broadcast archive with zero clutter.',
+                                                    'کانال خصوصی و مرتب برای نگهداری فایل‌های شما.',
+                                                )}
+                                                icon={Radio}
+                                                tone="sky"
+                                            />
+                                            <ChoiceCard
+                                                selected={autoKind === 'group'}
+                                                onSelect={() => {
+                                                    setAutoKind('group');
+                                                    if (
+                                                        autoTitle === 'RoxiFile Storage' ||
+                                                        autoTitle === 'فضای ذخیره‌سازی روکسی‌فایل'
+                                                    ) {
+                                                        setAutoTitle(
+                                                            locale === 'fa'
+                                                                ? 'گروه ذخیره‌سازی روکسی‌فایل'
+                                                                : 'RoxiFile Group',
+                                                        );
+                                                    }
+                                                }}
+                                                title={t('Private group', 'گروه خصوصی')}
+                                                description={t(
+                                                    'Private supergroup when you prefer group-based storage.',
+                                                    'سوپرگروه خصوصی در صورتی که گروه را ترجیح می‌دهید.',
+                                                )}
+                                                icon={Users}
+                                                tone="emerald"
+                                            />
+                                        </ChoiceCardGroup>
+
+                                        <div className="grid gap-3 sm:grid-cols-2">
+                                            <div className="space-y-1">
+                                                <Label htmlFor={`tg-auto-title-${connection.id}`}>
+                                                    {t('Title', 'عنوان')}
+                                                </Label>
+                                                <Input
+                                                    id={`tg-auto-title-${connection.id}`}
+                                                    value={autoTitle}
+                                                    onChange={(e) => setAutoTitle(e.target.value)}
+                                                    maxLength={128}
+                                                    required
+                                                />
+                                            </div>
+                                            <div className="space-y-1">
+                                                <Label htmlFor={`tg-auto-about-${connection.id}`}>
+                                                    {t('Description (optional)', 'توضیحات (اختیاری)')}
+                                                </Label>
+                                                <Input
+                                                    id={`tg-auto-about-${connection.id}`}
+                                                    value={autoAbout}
+                                                    onChange={(e) => setAutoAbout(e.target.value)}
+                                                    maxLength={255}
+                                                />
+                                            </div>
+                                        </div>
+
+                                        <label className="flex items-center gap-2 text-xs font-medium">
+                                            <input
+                                                type="checkbox"
+                                                checked={autoBind}
+                                                onChange={(e) => setAutoBind(e.target.checked)}
+                                            />
+                                            {t(
+                                                'Use immediately as this connection’s storage destination',
+                                                'بلافاصله به‌عنوان مقصد ذخیره‌سازی این اتصال تنظیم شود',
+                                            )}
+                                        </label>
+
+                                        <div className="flex flex-wrap gap-2">
+                                            <Button
+                                                type="submit"
+                                                size="sm"
+                                                disabled={
+                                                    !autoTitle.trim() || busyKey === `autocreate-${connection.id}`
+                                                }
+                                            >
+                                                <Sparkles className="size-3.5" aria-hidden="true" />
+                                                {busyKey === `autocreate-${connection.id}`
+                                                    ? t('Creating on Telegram…', 'در حال ساخت در تلگرام…')
+                                                    : autoKind === 'channel'
+                                                      ? t('Create private channel', 'ایجاد کانال خصوصی')
+                                                      : t('Create private group', 'ایجاد گروه خصوصی')}
+                                            </Button>
+                                            <Button
+                                                type="button"
+                                                variant="outline"
+                                                size="sm"
+                                                onClick={() => setAutoCreateId(null)}
+                                            >
+                                                {t('Cancel', 'انصراف')}
+                                            </Button>
+                                        </div>
+                                    </form>
+                                )}
+
                                 {connection.state === 'pending' && (
-                                    <div className="space-y-3 rounded-md border bg-muted/20 p-3">
+                                    <div className="space-y-3.5 rounded-xl border border-amber-500/25 bg-amber-500/[0.04] p-4 dark:bg-amber-500/[0.06]">
                                         {!liveAuthEnabled && (
                                             <p className="text-xs text-muted-foreground">
                                                 {t(
@@ -1086,17 +1588,59 @@ export function TelegramConnectionsSection({
                                             </p>
                                         )}
 
-                                        {connection.kind === 'personal' ? (
-                                            <div className="space-y-2">
-                                                {wizard.hint && <p className="text-xs font-medium">{wizard.hint}</p>}
+                                        {isPersonal ? (
+                                            <div className="space-y-3">
                                                 {wizard.step === 'phone' && (
+                                                    <ChoiceCardGroup
+                                                        label={t('Sign-in method', 'روش ورود')}
+                                                        columns={2}
+                                                    >
+                                                        <ChoiceCard
+                                                            selected={wizard.method === 'phone'}
+                                                            onSelect={() =>
+                                                                patchWizard(connection.id, { method: 'phone' })
+                                                            }
+                                                            title={t('Phone number & code', 'شماره تلفن و کد تایید')}
+                                                            description={t(
+                                                                'Receive a login code directly in your Telegram app.',
+                                                                'دریافت کد ورود در پیام‌های تلگرام.',
+                                                            )}
+                                                            icon={Smartphone}
+                                                            tone="sky"
+                                                        />
+                                                        <ChoiceCard
+                                                            selected={wizard.method === 'qr'}
+                                                            onSelect={() =>
+                                                                patchWizard(connection.id, { method: 'qr' })
+                                                            }
+                                                            title={t('Telegram login link', 'لینک ورود سریع تلگرام')}
+                                                            description={t(
+                                                                'Sign in by opening a quick tg://login link.',
+                                                                'ورود با باز کردن لینک سریع در تلگرام.',
+                                                            )}
+                                                            icon={QrCode}
+                                                            tone="violet"
+                                                        />
+                                                    </ChoiceCardGroup>
+                                                )}
+
+                                                {wizard.hint && (
+                                                    <p className="rounded-lg bg-background/80 px-3 py-2 text-xs font-medium text-foreground">
+                                                        {wizard.hint}
+                                                    </p>
+                                                )}
+
+                                                {wizard.step === 'phone' && wizard.method === 'phone' && (
                                                     <form
                                                         onSubmit={(e) => handleAuthPhone(e, connection.id)}
                                                         className="flex flex-wrap items-end gap-2"
                                                     >
                                                         <div className="min-w-48 flex-1 space-y-1">
                                                             <Label htmlFor={`tg-phone-${connection.id}`}>
-                                                                {t('Phone number (E.164)', 'شماره تلفن (بین‌المللی)')}
+                                                                {t(
+                                                                    'Phone number (with country code)',
+                                                                    'شماره تلفن (با کد کشور)',
+                                                                )}
                                                             </Label>
                                                             <Input
                                                                 id={`tg-phone-${connection.id}`}
@@ -1119,11 +1663,17 @@ export function TelegramConnectionsSection({
                                                             }
                                                         >
                                                             <KeyRound className="size-3.5" aria-hidden="true" />
-                                                            {t('Send Telegram code', 'ارسال کد تلگرام')}
+                                                            {busyKey === `auth-${connection.id}`
+                                                                ? t('Sending…', 'در حال ارسال…')
+                                                                : t('Send Telegram code', 'ارسال کد تلگرام')}
                                                         </Button>
+                                                    </form>
+                                                )}
+
+                                                {wizard.step === 'phone' && wizard.method === 'qr' && (
+                                                    <div className="flex flex-wrap items-center gap-2">
                                                         <Button
                                                             type="button"
-                                                            variant="outline"
                                                             size="sm"
                                                             disabled={
                                                                 !liveAuthEnabled || busyKey === `auth-${connection.id}`
@@ -1131,10 +1681,11 @@ export function TelegramConnectionsSection({
                                                             onClick={() => void handleStartQrAuth(connection.id)}
                                                         >
                                                             <QrCode className="size-3.5" aria-hidden="true" />
-                                                            {t('Login with QR', 'ورود با QR')}
+                                                            {t('Generate login link', 'دریافت لینک ورود')}
                                                         </Button>
-                                                    </form>
+                                                    </div>
                                                 )}
+
                                                 {wizard.step === 'qr' && (
                                                     <div className="space-y-2">
                                                         <div className="flex flex-wrap items-end gap-2">
@@ -1169,6 +1720,7 @@ export function TelegramConnectionsSection({
                                                         </div>
                                                     </div>
                                                 )}
+
                                                 {wizard.step === 'code' && (
                                                     <form
                                                         onSubmit={(e) => handleAuthCode(e, connection.id)}
@@ -1194,7 +1746,9 @@ export function TelegramConnectionsSection({
                                                             size="sm"
                                                             disabled={busyKey === `auth-${connection.id}`}
                                                         >
-                                                            {t('Verify code', 'تأیید کد')}
+                                                            {busyKey === `auth-${connection.id}`
+                                                                ? t('Verifying…', 'در حال بررسی…')
+                                                                : t('Verify code', 'تأیید کد')}
                                                         </Button>
                                                         <Button
                                                             type="button"
@@ -1206,6 +1760,7 @@ export function TelegramConnectionsSection({
                                                         </Button>
                                                     </form>
                                                 )}
+
                                                 {wizard.step === 'password' && (
                                                     <form
                                                         onSubmit={(e) => handleAuthPassword(e, connection.id)}
@@ -1301,7 +1856,7 @@ export function TelegramConnectionsSection({
                                                 {cliVisible[connection.id] && (
                                                     <pre
                                                         dir="ltr"
-                                                        className="overflow-x-auto whitespace-pre-wrap break-all rounded bg-muted p-2 text-xs"
+                                                        className="overflow-x-auto whitespace-pre-wrap break-all rounded-lg bg-muted p-2.5 text-xs"
                                                     >
                                                         {`./target/debug/roxifile-rust telegram:connect ${ownerId} ${connection.id}`}
                                                     </pre>
@@ -1314,7 +1869,7 @@ export function TelegramConnectionsSection({
                                 {editingId === connection.id && connection.state !== 'invalidated' && (
                                     <form
                                         onSubmit={(e) => handleUpdateConnection(e, connection)}
-                                        className="space-y-3 rounded-md border border-border p-3"
+                                        className="space-y-3 rounded-xl border border-border bg-muted/15 p-4"
                                     >
                                         <div className="grid gap-3 sm:grid-cols-2">
                                             <div className="space-y-1">
@@ -1340,9 +1895,9 @@ export function TelegramConnectionsSection({
                                                             e.target.value as 'saved_messages' | 'channel' | 'group',
                                                         )
                                                     }
-                                                    className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
+                                                    className="h-9 w-full rounded-lg border border-input bg-background px-3 text-sm"
                                                 >
-                                                    {connection.kind === 'personal' && (
+                                                    {isPersonal && (
                                                         <option value="saved_messages">
                                                             {t('Saved Messages', 'پیام‌های ذخیره‌شده')}
                                                         </option>
@@ -1378,6 +1933,87 @@ export function TelegramConnectionsSection({
                                                             maxLength={200}
                                                         />
                                                     </div>
+                                                    {isAuthorizedPersonal && (
+                                                        <div className="space-y-2 sm:col-span-2">
+                                                            <div className="flex flex-wrap items-center gap-2">
+                                                                <Button
+                                                                    type="button"
+                                                                    variant="outline"
+                                                                    size="sm"
+                                                                    disabled={busyKey === `dialogs-${connection.id}`}
+                                                                    onClick={() =>
+                                                                        void handleLoadChatPicker(connection.id)
+                                                                    }
+                                                                >
+                                                                    <FolderSearch
+                                                                        className="size-3.5 text-sky-600 dark:text-sky-300"
+                                                                        aria-hidden="true"
+                                                                    />
+                                                                    {busyKey === `dialogs-${connection.id}`
+                                                                        ? t('Loading chats…', 'در حال دریافت چت‌ها…')
+                                                                        : t(
+                                                                              'Pick from my Telegram chats',
+                                                                              'انتخاب از چت‌های تلگرام من',
+                                                                          )}
+                                                                </Button>
+                                                                <Button
+                                                                    type="button"
+                                                                    variant="ghost"
+                                                                    size="sm"
+                                                                    onClick={() => openAutoCreate(connection)}
+                                                                >
+                                                                    <Sparkles
+                                                                        className="size-3.5 text-amber-500"
+                                                                        aria-hidden="true"
+                                                                    />
+                                                                    {t(
+                                                                        'Or create a new one',
+                                                                        'یا ساخت کانال/گروه جدید',
+                                                                    )}
+                                                                </Button>
+                                                            </div>
+                                                            {discoveredList && (
+                                                                <div className="grid max-h-48 gap-1.5 overflow-y-auto rounded-lg border bg-background p-2 sm:grid-cols-2">
+                                                                    {discoveredList.length === 0 ? (
+                                                                        <p className="p-2 text-xs text-muted-foreground sm:col-span-2">
+                                                                            {t(
+                                                                                'No channels or groups found in recent dialogs.',
+                                                                                'کانال یا گروهی در گفتگوهای اخیر پیدا نشد.',
+                                                                            )}
+                                                                        </p>
+                                                                    ) : (
+                                                                        discoveredList.map((chat) => (
+                                                                            <button
+                                                                                key={chat.external_chat_id}
+                                                                                type="button"
+                                                                                onClick={() => {
+                                                                                    setEditDestKind(
+                                                                                        chat.peer_kind === 'chat'
+                                                                                            ? 'group'
+                                                                                            : 'channel',
+                                                                                    );
+                                                                                    setEditChatId(
+                                                                                        chat.external_chat_id,
+                                                                                    );
+                                                                                    setEditDestTitle(chat.title);
+                                                                                }}
+                                                                                className="flex items-center justify-between gap-2 rounded-lg border border-border/70 px-2.5 py-2 text-start text-xs hover:border-primary/45 hover:bg-accent/40"
+                                                                            >
+                                                                                <span className="min-w-0 truncate font-medium">
+                                                                                    {chat.title}
+                                                                                </span>
+                                                                                <Badge variant="outline">
+                                                                                    {chat.peer_kind === 'chat'
+                                                                                        ? t('Group', 'گروه')
+                                                                                        : t('Channel', 'کانال')}
+                                                                                </Badge>
+                                                                            </button>
+                                                                        ))
+                                                                    )}
+                                                                </div>
+                                                            )}
+                                                        </div>
+                                                    )}
                                                 </>
                                             )}
                                             <div className="space-y-1">
@@ -1407,6 +2043,14 @@ export function TelegramConnectionsSection({
                                                 />
                                             </div>
                                         </div>
+                                        {!isPersonal && (
+                                            <p className="text-xs text-muted-foreground">
+                                                {t(
+                                                    'Telegram bots cannot create channels or groups automatically; connect a personal account to auto-create destinations.',
+                                                    'ربات‌های تلگرام امکان ساخت خودکار کانال یا گروه ندارند؛ برای ساخت خودکار از حساب شخصی استفاده کنید.',
+                                                )}
+                                            </p>
+                                        )}
                                         <div className="flex flex-wrap gap-4">
                                             <label className="flex items-center gap-2 text-sm">
                                                 <input
@@ -1450,12 +2094,12 @@ export function TelegramConnectionsSection({
                                 {disconnectId === connection.id && connection.state !== 'invalidated' && (
                                     <form
                                         onSubmit={(e) => handleDisconnect(e, connection.id)}
-                                        className="space-y-3 rounded-md border border-destructive/40 p-3"
+                                        className="space-y-3 rounded-xl border border-destructive/40 bg-destructive/[0.04] p-3.5"
                                     >
                                         <p className="text-xs text-muted-foreground">
                                             {t(
-                                                'Disconnecting invalidates this session key and revokes its invites/grants. Existing uploaded catalog files are not deleted.',
-                                                'با قطع اتصال، کلید این نشست باطل و دعوت‌ها/دسترسی‌های آن لغو می‌شود. فایل‌های ثبت‌شده قبلی حذف نمی‌شوند.',
+                                                'Disconnecting signs out this Telegram session and revokes its invites. Existing uploaded files stay intact, and you can reconnect anytime.',
+                                                'با قطع اتصال، این نشست تلگرام بسته و دعوت‌های آن لغو می‌شود. فایل‌های قبلی شما حفظ می‌شوند و هر زمان می‌توانید دوباره متصل شوید.',
                                             )}
                                         </p>
                                         <div className="space-y-1">
@@ -1497,8 +2141,8 @@ export function TelegramConnectionsSection({
                                     </form>
                                 )}
 
-                                <details className="text-muted-foreground">
-                                    <summary className="cursor-pointer">
+                                <details className="text-xs text-muted-foreground">
+                                    <summary className="cursor-pointer font-medium">
                                         {t('Connection details', 'جزئیات اتصال')}
                                     </summary>
                                     {connection.account_id && (
@@ -1514,6 +2158,11 @@ export function TelegramConnectionsSection({
                                     <p>
                                         {t('Destination', 'مقصد')}: {destinationLabel(connection)}
                                     </p>
+                                    {connection.destination_chat_id && (
+                                        <p dir="ltr" className="font-mono">
+                                            {t('Chat ID', 'شناسه چت')}: {connection.destination_chat_id}
+                                        </p>
+                                    )}
                                     {connection.max_upload_bytes && (
                                         <p>
                                             {t('Max upload size', 'حداکثر حجم هر فایل')}:{' '}
@@ -1528,16 +2177,18 @@ export function TelegramConnectionsSection({
             )}
 
             {showSharingPanel && (
-                <div className="space-y-4 rounded-md border border-border p-3 text-sm">
-                    <h3 className="flex items-center gap-2 font-medium">
-                        <Share2 className="size-4" aria-hidden="true" />
-                        {t('Invites & shared storage connections', 'دعوت‌ها و اتصال‌های اشتراکی')}
-                    </h3>
+                <div className="space-y-4 rounded-xl border border-border/80 bg-card p-4 text-sm shadow-2xs">
+                    <div className="flex items-center gap-2.5">
+                        <IconBadge icon={Share2} tone="emerald" size="sm" />
+                        <h3 className="font-semibold">
+                            {t('Invites & shared storage connections', 'دعوت‌ها و اتصال‌های اشتراکی')}
+                        </h3>
+                    </div>
 
                     {verified && authorizedConnections.length > 0 && (
                         <form
                             onSubmit={handleCreateInvite}
-                            className="space-y-2 rounded-md border border-border/60 p-3"
+                            className="space-y-2 rounded-xl border border-border/70 bg-muted/15 p-3"
                         >
                             <p className="font-medium">
                                 {t('Invite another verified user', 'دعوت کاربر تأییدشده دیگر')}
@@ -1547,7 +2198,7 @@ export function TelegramConnectionsSection({
                                     aria-label={t('Source connection', 'اتصال مبدأ')}
                                     value={inviteSessionId || authorizedConnections[0]?.id || ''}
                                     onChange={(e) => setInviteSessionId(e.target.value)}
-                                    className="h-9 rounded-md border border-input bg-background px-2 text-sm"
+                                    className="h-9 rounded-lg border border-input bg-background px-2 text-sm"
                                 >
                                     {authorizedConnections.map((c) => (
                                         <option key={c.id} value={c.id}>
@@ -1575,7 +2226,7 @@ export function TelegramConnectionsSection({
                                 {t('Create invite token', 'ساخت کد دعوت')}
                             </Button>
                             {issuedInviteToken && (
-                                <div className="flex flex-wrap items-center justify-between gap-2 rounded bg-muted p-2">
+                                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-muted p-2">
                                     <code dir="ltr" className="break-all text-xs">
                                         {issuedInviteToken}
                                     </code>
@@ -1616,7 +2267,10 @@ export function TelegramConnectionsSection({
                     )}
 
                     {isAdmin && sharedEnabledConnections.length > 0 && (
-                        <form onSubmit={handleGrantShared} className="space-y-2 rounded-md border border-border/60 p-3">
+                        <form
+                            onSubmit={handleGrantShared}
+                            className="space-y-2 rounded-xl border border-border/70 bg-muted/15 p-3"
+                        >
                             <p className="font-medium">
                                 {t('Grant shared Roxi connection access', 'اعطای دسترسی اتصال اشتراکی Roxi')}
                             </p>
@@ -1625,7 +2279,7 @@ export function TelegramConnectionsSection({
                                     aria-label={t('Shared connection', 'اتصال اشتراکی')}
                                     value={grantSessionId || sharedEnabledConnections[0]?.id || ''}
                                     onChange={(e) => setGrantSessionId(e.target.value)}
-                                    className="h-9 rounded-md border border-input bg-background px-2 text-sm"
+                                    className="h-9 rounded-lg border border-input bg-background px-2 text-sm"
                                 >
                                     {sharedEnabledConnections.map((c) => (
                                         <option key={c.id} value={c.id}>
@@ -1658,11 +2312,11 @@ export function TelegramConnectionsSection({
                     {sharedWithMe.length > 0 && (
                         <div className="space-y-1.5">
                             <p className="font-medium">{t('Shared with me', 'به‌اشتراک‌گذاشته‌شده با من')}</p>
-                            <ul className="divide-y rounded border">
+                            <ul className="divide-y rounded-lg border">
                                 {sharedWithMe.map((item) => (
                                     <li
                                         key={item.grant_id}
-                                        className="flex flex-wrap items-center justify-between gap-2 p-2"
+                                        className="flex flex-wrap items-center justify-between gap-2 p-2.5"
                                     >
                                         <span>
                                             #{item.session_id} {item.label || item.kind} ({item.owner_email}) ·{' '}
@@ -1687,9 +2341,12 @@ export function TelegramConnectionsSection({
                     {invites.length > 0 && (
                         <div className="space-y-1.5">
                             <p className="font-medium">{t('Outgoing invites', 'دعوت‌های ارسالی')}</p>
-                            <ul className="divide-y rounded border">
+                            <ul className="divide-y rounded-lg border">
                                 {invites.map((inv) => (
-                                    <li key={inv.id} className="flex flex-wrap items-center justify-between gap-2 p-2">
+                                    <li
+                                        key={inv.id}
+                                        className="flex flex-wrap items-center justify-between gap-2 p-2.5"
+                                    >
                                         <span>
                                             {inv.invited_email} · #{inv.session_id} ·{' '}
                                             <Badge variant="secondary">{inv.status}</Badge>
@@ -1714,9 +2371,9 @@ export function TelegramConnectionsSection({
                     {grants.length > 0 && (
                         <div className="space-y-1.5">
                             <p className="font-medium">{t('Active connection grants', 'دسترسی‌های فعال')}</p>
-                            <ul className="divide-y rounded border">
+                            <ul className="divide-y rounded-lg border">
                                 {grants.map((g) => (
-                                    <li key={g.id} className="flex flex-wrap items-center justify-between gap-2 p-2">
+                                    <li key={g.id} className="flex flex-wrap items-center justify-between gap-2 p-2.5">
                                         <span>
                                             {g.grantee_email} · #{g.session_id} · {g.grant_kind}
                                             {g.quota_bytes ? ` · ${bytesLabel(g.quota_bytes)}` : ''}

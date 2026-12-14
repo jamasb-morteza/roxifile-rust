@@ -1,6 +1,8 @@
 use crate::domains::telegram::{
     actions::connections,
-    dto::connections::{CreateInviteDto, CreateTelegramConnectionDto, UpdateTelegramConnectionDto},
+    dto::connections::{
+        CreateInviteDto, CreateTelegramConnectionDto, CreateTelegramDestinationDto, UpdateTelegramConnectionDto,
+    },
 };
 use crate::models::User;
 use laravel::prelude::*;
@@ -182,6 +184,24 @@ pub struct GrantSharedInput {
     quota_bytes: Option<serde_json::Value>,
 }
 
+fn default_true() -> bool {
+    true
+}
+
+#[laravel::input]
+#[validate(authenticated)]
+pub struct CreateDestinationInput {
+    #[validate(required, max_length(32))]
+    destination_kind: String,
+    #[validate(required, max_length(128))]
+    title: String,
+    #[serde(default)]
+    #[validate(max_length(255))]
+    about: String,
+    #[serde(default = "default_true")]
+    bind_as_destination: bool,
+}
+
 pub async fn index(actor: Authenticated<User>) -> laravel::Result<Response> {
     let payload = connections::list_connections(&actor).await?;
     json_response(payload, StatusCode::OK)
@@ -235,6 +255,16 @@ pub async fn disconnect(
 ) -> laravel::Result<Response> {
     connections::disconnect_connection(&actor, parse_id(&id)?, &form.password).await?;
     json_response(serde_json::json!({ "disconnected": true }), StatusCode::OK)
+}
+
+pub async fn reconnect(actor: Authenticated<User>, Params(id): Params<String>) -> laravel::Result<Response> {
+    let item = connections::reconnect_connection(&actor, parse_id(&id)?).await?;
+    json_response(item, StatusCode::OK)
+}
+
+pub async fn destroy(actor: Authenticated<User>, Params(id): Params<String>) -> laravel::Result<Response> {
+    connections::delete_connection(&actor, parse_id(&id)?).await?;
+    json_response(serde_json::json!({ "deleted": true }), StatusCode::OK)
 }
 
 pub async fn auth_phone(
@@ -350,4 +380,23 @@ pub async fn revoke_grant(actor: Authenticated<User>, Params(id): Params<String>
 pub async fn reset_circuit(actor: Authenticated<User>, Params(id): Params<String>) -> laravel::Result<Response> {
     let item = connections::reset_circuit(&actor, parse_id(&id)?).await?;
     json_response(item, StatusCode::OK)
+}
+
+pub async fn create_destination(
+    actor: Authenticated<User>,
+    Params(id): Params<String>,
+    Valid(form): Valid<CreateDestinationInput>,
+) -> laravel::Result<Response> {
+    let created = connections::create_destination(
+        &actor,
+        parse_id(&id)?,
+        CreateTelegramDestinationDto {
+            destination_kind: form.destination_kind,
+            title: form.title,
+            about: form.about,
+            bind_as_destination: form.bind_as_destination,
+        },
+    )
+    .await?;
+    json_response(created, StatusCode::CREATED)
 }

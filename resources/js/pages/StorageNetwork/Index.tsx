@@ -2,15 +2,20 @@ import { Head, router } from '@inertiajs/react';
 import {
     ArrowRightLeft,
     Clipboard,
+    Cloud,
     Copy,
+    Database,
     FolderOpen,
     HardDrive,
     KeyRound,
     Laptop,
+    Monitor,
     Plus,
     Radio,
     RefreshCw,
+    Server,
     ShieldAlert,
+    Smartphone,
     Trash2,
     XCircle,
 } from 'lucide-react';
@@ -21,6 +26,8 @@ import { PairingQrCard } from '@/components/storage-network/PairingQrCard';
 import { RemoteRootBrowser, type RemoteBrowseTarget } from '@/components/storage-network/RemoteRootBrowser';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { ChoiceCard, ChoiceCardGroup } from '@/components/ui/choice-card';
+import { IconBadge, type IconTone } from '@/components/ui/icon-badge';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { errorLabel, json, mutate } from '@/lib/catalog-ui';
@@ -591,11 +598,11 @@ export default function StorageNetworkIndex({ network }: { network: StorageNetwo
             <div className="workspace-frame workspace-page">
                 <header className="workspace-heading">
                     <div className="min-w-0 space-y-1">
-                        <h1 className="page-title">{t('Storage network (Mesh)', 'شبکه ذخیره‌سازی (Storage Mesh)')}</h1>
+                        <h1 className="page-title">{t('Storage network', 'شبکه ذخیره‌سازی')}</h1>
                         <p className="text-sm text-muted-foreground">
                             {t(
-                                'Unified storage across Telegram and your paired Linux, Windows, macOS, NAS, and mobile devices over Iroh QUIC P2P.',
-                                'ذخیره‌سازی یکپارچه بین تلگرام و دستگاه‌های متصل (لینوکس، ویندوز، مک، NAS و موبایل) با ارتباط مستقیم رمزنگاری‌شده Iroh QUIC.',
+                                'Manage your Telegram cloud, S3 buckets, and connected devices in one place.',
+                                'فضای ابری تلگرام، سرویس S3 و دستگاه‌های متصل خود را یکجا مدیریت کنید.',
                             )}
                         </p>
                     </div>
@@ -661,93 +668,119 @@ export default function StorageNetworkIndex({ network }: { network: StorageNetwo
                 >
                     <h2 className="text-sm font-semibold">{t('Storage providers', 'ارائه‌دهندگان ذخیره‌سازی فعال')}</h2>
                     <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                        {network.providers.map((provider) => (
-                            <article
-                                key={provider.id}
-                                className="space-y-2 rounded-lg border border-border/75 bg-card p-3"
-                            >
-                                <div className="flex flex-wrap items-center justify-between gap-2">
-                                    <div className="flex min-w-0 items-center gap-2">
-                                        <HardDrive
-                                            className="size-4 shrink-0 text-muted-foreground"
-                                            aria-hidden="true"
-                                        />
-                                        <h3 className="truncate text-sm font-medium">{provider.name}</h3>
+                        {network.providers.map((provider) => {
+                            const kind = provider.provider_kind.toLowerCase();
+                            const ProviderIcon = kind === 'telegram' ? Cloud : kind === 's3' ? Database : HardDrive;
+                            const providerTone: IconTone =
+                                kind === 'telegram' ? 'sky' : kind === 's3' ? 'orange' : 'emerald';
+                            return (
+                                <article
+                                    key={provider.id}
+                                    className="space-y-2.5 rounded-xl border border-border/75 bg-card p-3.5 shadow-xs"
+                                >
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <div className="flex min-w-0 items-center gap-2.5">
+                                            <IconBadge icon={ProviderIcon} tone={providerTone} size="sm" />
+                                            <h3 className="truncate text-sm font-medium">{provider.name}</h3>
+                                        </div>
+                                        <Badge
+                                            variant={provider.online ? 'secondary' : 'outline'}
+                                            className={
+                                                provider.online
+                                                    ? 'border-emerald-500/25 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                                                    : undefined
+                                            }
+                                        >
+                                            {provider.online ? t('Online', 'آنلاین') : t('Offline', 'آفلاین')}
+                                        </Badge>
                                     </div>
-                                    <Badge variant={provider.online ? 'secondary' : 'outline'}>
-                                        {provider.online ? t('Online', 'آنلاین') : t('Offline', 'آفلاین')}
-                                    </Badge>
-                                </div>
-                                <div className="flex flex-wrap gap-1.5 text-xs">
-                                    <Badge variant="outline">{platformLabel(provider.platform)}</Badge>
-                                    <Badge variant="outline">{connectionLabel(provider.connection_type)}</Badge>
-                                    {provider.supports_direct_p2p && (
-                                        <Badge variant="secondary">{t('Direct P2P', 'P2P مستقیم')}</Badge>
-                                    )}
-                                </div>
-                                <dl className="grid grid-cols-2 gap-2 border-t border-border/60 pt-2 text-xs">
-                                    <div>
-                                        <dt className="text-muted-foreground">{t('Free', 'فضای آزاد')}</dt>
-                                        <dd dir="ltr" className="font-medium tabular-nums">
-                                            {formatBytesText(provider.free_bytes)}
-                                        </dd>
+                                    <div className="flex flex-wrap gap-1.5 text-xs">
+                                        <Badge variant="outline">{platformLabel(provider.platform)}</Badge>
+                                        <Badge variant="outline">{connectionLabel(provider.connection_type)}</Badge>
+                                        {provider.supports_direct_p2p && (
+                                            <Badge variant="secondary">{t('Direct P2P', 'P2P مستقیم')}</Badge>
+                                        )}
                                     </div>
-                                    <div>
-                                        <dt className="text-muted-foreground">{t('Capacity', 'ظرفیت کل')}</dt>
-                                        <dd dir="ltr" className="font-medium tabular-nums">
-                                            {formatBytesText(provider.total_bytes)}
-                                        </dd>
-                                    </div>
-                                </dl>
-                            </article>
-                        ))}
+                                    <dl className="grid grid-cols-2 gap-2 border-t border-border/60 pt-2 text-xs">
+                                        <div>
+                                            <dt className="text-muted-foreground">{t('Free', 'فضای آزاد')}</dt>
+                                            <dd dir="ltr" className="font-medium tabular-nums">
+                                                {formatBytesText(provider.free_bytes)}
+                                            </dd>
+                                        </div>
+                                        <div>
+                                            <dt className="text-muted-foreground">{t('Capacity', 'ظرفیت کل')}</dt>
+                                            <dd dir="ltr" className="font-medium tabular-nums">
+                                                {formatBytesText(provider.total_bytes)}
+                                            </dd>
+                                        </div>
+                                    </dl>
+                                </article>
+                            );
+                        })}
                     </div>
                 </section>
 
                 <section
                     aria-label={t('Pair new device', 'جفت‌سازی دستگاه جدید')}
-                    className="space-y-3 rounded-lg border border-border/75 bg-card p-4"
+                    className="space-y-4 rounded-xl border border-border/75 bg-card p-4 shadow-xs"
                 >
-                    <h2 className="text-sm font-semibold">{t('Pair a new device', 'جفت‌سازی دستگاه جدید')}</h2>
-                    <form
-                        onSubmit={handleCreatePairing}
-                        className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_12rem_auto] sm:items-end"
-                    >
-                        <div className="space-y-1.5">
-                            <Label htmlFor="mesh-device-label" className="text-xs">
-                                {t('Device label', 'نام دستگاه')}
-                            </Label>
-                            <Input
-                                id="mesh-device-label"
-                                value={label}
-                                onChange={(e) => setLabel(e.target.value)}
-                                placeholder={t('Home Linux NAS', 'مثلاً لپتاپ یا سرور خانگی')}
-                                required
-                                maxLength={100}
-                            />
+                    <div className="flex items-center gap-2.5">
+                        <IconBadge icon={Laptop} tone="teal" size="sm" />
+                        <div>
+                            <h2 className="text-sm font-semibold">{t('Pair a new device', 'جفت‌سازی دستگاه جدید')}</h2>
+                            <p className="text-xs text-muted-foreground">
+                                {t(
+                                    'Choose a platform and name your device to generate a quick pairing code.',
+                                    'پلتفرم را انتخاب کنید و نامی برای دستگاه بنویسید تا کد اتصال ساخته شود.',
+                                )}
+                            </p>
                         </div>
+                    </div>
+                    <form onSubmit={handleCreatePairing} className="space-y-3.5">
                         <div className="space-y-1.5">
-                            <Label htmlFor="mesh-device-platform" className="text-xs">
-                                {t('Platform', 'پلتفرم')}
-                            </Label>
-                            <select
-                                id="mesh-device-platform"
-                                value={platform}
-                                onChange={(e) => setPlatform(e.target.value)}
-                                className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs"
-                            >
-                                <option value="linux">{platformLabel('linux')}</option>
-                                <option value="windows">{platformLabel('windows')}</option>
-                                <option value="macos">{platformLabel('macos')}</option>
-                                <option value="android">{platformLabel('android')}</option>
-                                <option value="ios">{platformLabel('ios')}</option>
-                                <option value="nas">{platformLabel('nas')}</option>
-                            </select>
+                            <p className="text-xs font-medium text-muted-foreground">{t('Platform', 'پلتفرم')}</p>
+                            <ChoiceCardGroup label={t('Platform', 'پلتفرم')} columns={3}>
+                                {(
+                                    [
+                                        ['linux', Server, 'amber' as IconTone],
+                                        ['windows', Monitor, 'sky' as IconTone],
+                                        ['macos', Laptop, 'slate' as IconTone],
+                                        ['android', Smartphone, 'emerald' as IconTone],
+                                        ['ios', Smartphone, 'indigo' as IconTone],
+                                        ['nas', HardDrive, 'violet' as IconTone],
+                                    ] as const
+                                ).map(([value, PlatformIcon, tone]) => (
+                                    <ChoiceCard
+                                        key={value}
+                                        selected={platform === value}
+                                        onSelect={() => setPlatform(value)}
+                                        title={platformLabel(value)}
+                                        icon={PlatformIcon}
+                                        tone={tone}
+                                    />
+                                ))}
+                            </ChoiceCardGroup>
                         </div>
-                        <Button type="submit" disabled={pairingBusy}>
-                            <Plus className="size-4" aria-hidden="true" />
-                            {t('Generate pairing code', 'تولید کد جفت‌سازی')}
-                        </Button>
+                        <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
+                            <div className="flex-1 space-y-1.5">
+                                <Label htmlFor="mesh-device-label" className="text-xs">
+                                    {t('Device label', 'نام دستگاه')}
+                                </Label>
+                                <Input
+                                    id="mesh-device-label"
+                                    value={label}
+                                    onChange={(e) => setLabel(e.target.value)}
+                                    placeholder={t('Home Linux NAS', 'مثلاً لپتاپ یا سرور خانگی')}
+                                    required
+                                    maxLength={100}
+                                />
+                            </div>
+                            <Button type="submit" disabled={pairingBusy}>
+                                <Plus className="size-4" aria-hidden="true" />
+                                {t('Generate pairing code', 'تولید کد جفت‌سازی')}
+                            </Button>
+                        </div>
                     </form>
                 </section>
 
@@ -767,12 +800,12 @@ export default function StorageNetworkIndex({ network }: { network: StorageNetwo
                             {network.devices.map((device) => (
                                 <article
                                     key={device.id}
-                                    className="space-y-3 rounded-lg border border-border/75 bg-card p-4"
+                                    className="space-y-3 rounded-xl border border-border/75 bg-card p-4 shadow-xs"
                                 >
                                     <div className="flex flex-wrap items-start justify-between gap-2 border-b border-border/60 pb-2.5">
                                         <div className="space-y-1">
                                             <div className="flex flex-wrap items-center gap-2">
-                                                <Laptop className="size-4 text-muted-foreground" aria-hidden="true" />
+                                                <IconBadge icon={Laptop} tone="teal" size="xs" />
                                                 <h3 className="text-sm font-semibold">{device.name}</h3>
                                                 <Badge variant="outline">{platformLabel(device.platform)}</Badge>
                                                 <Badge
@@ -782,6 +815,11 @@ export default function StorageNetworkIndex({ network }: { network: StorageNetwo
                                                             : device.online
                                                               ? 'secondary'
                                                               : 'outline'
+                                                    }
+                                                    className={
+                                                        !device.revoked && device.online
+                                                            ? 'border-emerald-500/25 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                                                            : undefined
                                                     }
                                                 >
                                                     {device.revoked

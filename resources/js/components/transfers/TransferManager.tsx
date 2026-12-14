@@ -1201,11 +1201,11 @@ export default memo(function TransferManager({
                 aria-controls="transfer-content"
                 onClick={() => setExpanded(!expanded)}
             >
-                <ArrowLeftRight className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                <ArrowLeftRight className="size-3.5 shrink-0 text-primary" aria-hidden="true" />
                 <span>{t('Transfers', 'انتقال‌ها')}</span>
                 {activeUploadCount > 0 && (
                     <span
-                        className="inline-flex items-center gap-1 rounded-full border border-border/70 bg-muted/60 px-1.5 py-0.5 text-[11px] tabular-nums text-foreground"
+                        className="inline-flex items-center gap-1 rounded-full border border-sky-500/25 bg-sky-500/12 px-1.5 py-0.5 text-[11px] font-medium tabular-nums text-sky-700 dark:text-sky-300"
                         aria-label={t('Active uploads', 'آپلودهای فعال')}
                     >
                         <ArrowUpFromLine className="size-3" aria-hidden="true" />
@@ -1214,7 +1214,7 @@ export default memo(function TransferManager({
                 )}
                 {activeDownloadCount > 0 && (
                     <span
-                        className="inline-flex items-center gap-1 rounded-full border border-border/70 bg-muted/60 px-1.5 py-0.5 text-[11px] tabular-nums text-foreground"
+                        className="inline-flex items-center gap-1 rounded-full border border-emerald-500/25 bg-emerald-500/12 px-1.5 py-0.5 text-[11px] font-medium tabular-nums text-emerald-700 dark:text-emerald-300"
                         aria-label={t('Active downloads', 'دانلودهای فعال')}
                     >
                         <ArrowDownToLine className="size-3" aria-hidden="true" />
@@ -1471,7 +1471,10 @@ export default memo(function TransferManager({
                                 <section className="space-y-2">
                                     <h3 className="font-semibold">{t('Browser queue', 'صف مرورگر')}</h3>
                                     {queue.map((q) => (
-                                        <div key={q.key} className="min-w-0 space-y-2 rounded-md border bg-card p-3">
+                                        <div
+                                            key={q.key}
+                                            className="min-w-0 space-y-2 rounded-xl border border-border/75 bg-card p-3 shadow-2xs"
+                                        >
                                             <p className="break-all text-sm font-medium">
                                                 {q.name} · {count(q.size)}
                                             </p>
@@ -1640,7 +1643,7 @@ export default memo(function TransferManager({
                                                 return (
                                                     <article
                                                         key={u.id}
-                                                        className="min-w-0 space-y-2 rounded-md border bg-card p-3"
+                                                        className="min-w-0 space-y-2 rounded-xl border border-border/75 bg-card p-3 shadow-2xs"
                                                     >
                                                         <p className="flex flex-wrap items-center justify-between gap-2 text-sm font-medium">
                                                             <span className="min-w-0 wrap-anywhere">{u.name}</span>
@@ -1911,7 +1914,7 @@ export default memo(function TransferManager({
                                     {downloads.map((d) => (
                                         <article
                                             key={d.object_id}
-                                            className="min-w-0 space-y-2 rounded-md border bg-card p-3"
+                                            className="min-w-0 space-y-2 rounded-xl border border-border/75 bg-card p-3 shadow-2xs"
                                         >
                                             <p className="break-all text-sm">{d.name}</p>
                                             <p className="text-xs">
@@ -2096,7 +2099,7 @@ export default memo(function TransferManager({
                                     {detachedDownloads.map((record) => (
                                         <article
                                             key={record.object_id}
-                                            className="min-w-0 space-y-2 rounded-md border bg-card p-3"
+                                            className="min-w-0 space-y-2 rounded-xl border border-border/75 bg-card p-3 shadow-2xs"
                                         >
                                             <p className="wrap-anywhere text-sm">{record.name}</p>
                                             <DualProgress

@@ -152,6 +152,69 @@ where
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CreatedRemoteDestination {
+    pub destination_kind: String,
+    pub chat_id: i64,
+    pub bare_id: i64,
+    pub title: String,
+}
+
+pub trait TelegramDestinationCreator: Send + Sync {
+    fn create_destination(
+        &self,
+        owner: i64,
+        session_id: i64,
+        destination_kind: &str,
+        title: &str,
+        about: &str,
+    ) -> impl Future<Output = Result<CreatedRemoteDestination, laravel::Error>> + Send;
+}
+
+pub struct LiveDestinationCreator;
+
+#[cfg(not(feature = "grammers-client"))]
+impl TelegramDestinationCreator for LiveDestinationCreator {
+    async fn create_destination(
+        &self,
+        _owner: i64,
+        _session_id: i64,
+        _destination_kind: &str,
+        _title: &str,
+        _about: &str,
+    ) -> Result<CreatedRemoteDestination, laravel::Error> {
+        Err(DiscoveryError::FeatureDisabled.into_laravel_error())
+    }
+}
+
+#[cfg(feature = "grammers-client")]
+impl TelegramDestinationCreator for LiveDestinationCreator {
+    async fn create_destination(
+        &self,
+        owner: i64,
+        session_id: i64,
+        destination_kind: &str,
+        title: &str,
+        about: &str,
+    ) -> Result<CreatedRemoteDestination, laravel::Error> {
+        let backend = LiveDiscoveryBackend::connect(owner, session_id).await?;
+        let created = {
+            let mut guard = backend.runtime.lock().await;
+            let runtime = guard
+                .as_mut()
+                .ok_or_else(|| DiscoveryError::Unavailable("Discovery runtime closed.".into()).into_laravel_error())?;
+            runtime
+                .create_storage_destination(destination_kind, title, about)
+                .await
+                .map_err(DiscoveryError::into_laravel_error)
+        };
+        let shutdown_res = backend.shutdown().await;
+        let result = created?;
+        shutdown_res?;
+        Ok(result)
+    }
+}
+
 #[cfg(not(feature = "grammers-client"))]
 pub struct LiveDiscoveryBackend;
 

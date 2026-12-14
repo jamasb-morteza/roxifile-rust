@@ -119,3 +119,26 @@ pub struct CreateInviteDto {
     pub invited_email: String,
     pub quota_bytes: Option<i64>,
 }
+
+#[derive(Debug, Clone)]
+pub struct CreateTelegramDestinationDto {
+    pub destination_kind: String,
+    pub title: String,
+    pub about: String,
+    pub bind_as_destination: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CreatedTelegramDestination {
+    pub destination_kind: String,
+    pub chat_id: String,
+    pub bare_id: String,
+    pub title: String,
+    pub bound: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CreateTelegramDestinationResult {
+    pub destination: CreatedTelegramDestination,
+    pub connection: TelegramConnectionItem,
+}

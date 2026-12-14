@@ -1,5 +1,6 @@
 import { Button, buttonVariants } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
+import { IconBadge } from '@/components/ui/icon-badge';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { IconButton } from '@/components/ui/icon-button';
@@ -1201,7 +1202,11 @@ function FileManager({
                             {!trash && entry.kind === 'file' && (
                                 <IconButton
                                     icon={Star}
-                                    className={entry.favorite ? '[&_svg]:fill-current' : ''}
+                                    className={
+                                        entry.favorite
+                                            ? 'text-amber-500 hover:text-amber-600 dark:text-amber-300 [&_svg]:fill-current'
+                                            : 'text-muted-foreground hover:text-amber-500'
+                                    }
                                     aria-pressed={!!entry.favorite}
                                     label={
                                         entry.favorite
@@ -1494,7 +1499,7 @@ function FileManager({
                         </div>
                     </div>
                     <div
-                        className="flex h-9 items-center gap-0.5 rounded-lg border border-border/70 bg-muted/25 px-1 sm:gap-1"
+                        className="flex h-9 items-center gap-0.5 rounded-xl border border-border/75 bg-card/90 px-1 shadow-2xs sm:gap-1 sm:px-1.5"
                         role="toolbar"
                         aria-label={t('File actions', 'عملیات فایل')}
                     >
@@ -1512,12 +1517,14 @@ function FileManager({
                                     label={t('Upload', 'بارگذاری')}
                                     icon={Upload}
                                     variant="default"
+                                    className="rounded-lg shadow-2xs"
                                     disabled={unavailable || !!action}
                                     onClick={() => window.dispatchEvent(new Event('roxifile:open-upload'))}
                                 />
                                 <IconButton
                                     label={label('create')}
                                     icon={FolderPlus}
+                                    className="rounded-lg text-amber-600 hover:bg-amber-500/10 hover:text-amber-700 dark:text-amber-300"
                                     disabled={unavailable || !!action}
                                     onClick={() => begin({ kind: 'create' })}
                                 />
@@ -1711,7 +1718,7 @@ function FileManager({
                         ref={scrollRef}
                         data-virtualized={shouldVirtualize ? 'true' : undefined}
                         className={
-                            'min-w-0 rounded-lg border border-border/80 bg-card shadow-2xs ' +
+                            'min-w-0 rounded-xl border border-border/75 bg-card shadow-xs ' +
                             (shouldVirtualize ? 'max-h-[70vh] overflow-auto' : 'overflow-x-auto')
                         }
                     >
@@ -1720,7 +1727,7 @@ function FileManager({
                             className="w-full table-fixed text-start text-sm"
                             aria-busy={loading || showLoading}
                         >
-                            <thead className="sticky top-0 z-10 border-b border-border/75 bg-muted/95 text-xs font-medium text-muted-foreground backdrop-blur-xs">
+                            <thead className="sticky top-0 z-10 border-b border-border/75 bg-muted/75 text-xs font-medium text-muted-foreground backdrop-blur-xs">
                                 {table.getHeaderGroups().map((headerGroup) => (
                                     <tr key={headerGroup.id}>
                                         {headerGroup.headers.map((header) => (
@@ -1790,18 +1797,63 @@ function FileManager({
                                             colSpan={5}
                                             className="content-arrive px-4 py-12 text-center text-muted-foreground"
                                         >
-                                            {trash ? (
-                                                <Trash2 className="mx-auto mb-3 size-8" aria-hidden="true" />
-                                            ) : (
-                                                <FolderOpen className="mx-auto mb-3 size-8" aria-hidden="true" />
-                                            )}
-                                            {error
-                                                ? t('Unable to load entries.', 'بارگذاری آیتم‌ها ناموفق بود.')
-                                                : trash
-                                                  ? t('Trash is empty.', 'سطل زباله خالی است.')
-                                                  : collection
-                                                    ? t('No matching entries', 'نتیجه‌ای یافت نشد')
-                                                    : t('This folder is empty.', 'این پوشه خالی است.')}
+                                            <div className="mx-auto flex max-w-sm flex-col items-center gap-3">
+                                                <IconBadge
+                                                    icon={trash ? Trash2 : FolderOpen}
+                                                    tone={trash ? 'rose' : 'amber'}
+                                                    size="lg"
+                                                />
+                                                <div className="space-y-1">
+                                                    <p className="text-sm font-medium text-foreground">
+                                                        {error
+                                                            ? t(
+                                                                  'Unable to load entries.',
+                                                                  'بارگذاری آیتم‌ها ناموفق بود.',
+                                                              )
+                                                            : trash
+                                                              ? t('Trash is empty.', 'سطل زباله خالی است.')
+                                                              : collection
+                                                                ? t('No matching entries', 'نتیجه‌ای یافت نشد')
+                                                                : t('This folder is empty.', 'این پوشه خالی است.')}
+                                                    </p>
+                                                    {!error && !trash && !collection && (
+                                                        <p className="text-xs text-muted-foreground">
+                                                            {t(
+                                                                'Drag files here to upload, or create a folder to organize your space.',
+                                                                'فایل‌ها را اینجا بکشید و رها کنید یا برای نظم‌دهی یک پوشه بسازید.',
+                                                            )}
+                                                        </p>
+                                                    )}
+                                                </div>
+                                                {!error && !trash && !collection && (
+                                                    <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                                                        <Button
+                                                            type="button"
+                                                            size="sm"
+                                                            disabled={unavailable || !!action}
+                                                            onClick={() =>
+                                                                window.dispatchEvent(new Event('roxifile:open-upload'))
+                                                            }
+                                                        >
+                                                            <Upload className="size-3.5" aria-hidden="true" />
+                                                            {t('Upload files', 'بارگذاری فایل')}
+                                                        </Button>
+                                                        <Button
+                                                            type="button"
+                                                            size="sm"
+                                                            variant="outline"
+                                                            disabled={unavailable || !!action}
+                                                            onClick={() => begin({ kind: 'create' })}
+                                                        >
+                                                            <FolderPlus
+                                                                className="size-3.5 text-amber-600 dark:text-amber-300"
+                                                                aria-hidden="true"
+                                                            />
+                                                            {label('create')}
+                                                        </Button>
+                                                    </div>
+                                                )}
+                                            </div>
                                         </td>
                                     </tr>
                                 )}

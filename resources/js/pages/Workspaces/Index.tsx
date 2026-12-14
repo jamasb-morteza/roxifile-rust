@@ -6,6 +6,7 @@ import {
     Copy,
     FileText,
     KeyRound,
+    LockKeyhole,
     MessageSquare,
     Plus,
     RefreshCw,
@@ -19,6 +20,7 @@ import { AccountField, useAccountText } from '@/components/account/AccountFields
 import { assignableRoles, canManageMember, permits, roles, type Role } from '@/components/sharing/sharing-state';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { IconBadge, iconToneClass } from '@/components/ui/icon-badge';
 import { Input } from '@/components/ui/input';
 import { useNavigationGuard } from '@/layouts/navigation-guard';
 import { errorLabel, json, mutate, type FileEntry, type Page as CatalogPage } from '@/lib/catalog-ui';
@@ -545,10 +547,13 @@ export default function WorkspacesIndex() {
                     <>
                         {createOpen && (
                             <form
-                                className="space-y-3 rounded-lg border bg-card p-3 text-sm"
+                                className="space-y-3 rounded-xl border border-border/75 bg-card p-4 text-sm shadow-xs"
                                 onSubmit={(e) => void handleCreateWorkspace(e)}
                             >
-                                <h2 className="font-semibold">{t('Create workspace', 'ایجاد فضای کاری')}</h2>
+                                <div className="flex items-center gap-2.5">
+                                    <IconBadge icon={Users} tone="teal" size="sm" />
+                                    <h2 className="font-semibold">{t('Create workspace', 'ایجاد فضای کاری')}</h2>
+                                </div>
                                 <div className="grid gap-3 sm:grid-cols-2">
                                     <AccountField
                                         id="workspace-name"
@@ -595,12 +600,15 @@ export default function WorkspacesIndex() {
 
                         {acceptOpen && (
                             <form
-                                className="max-w-md space-y-3 rounded-lg border bg-card p-3 text-sm"
+                                className="max-w-md space-y-3 rounded-xl border border-border/75 bg-card p-4 text-sm shadow-xs"
                                 onSubmit={(e) => void handleAcceptInvitation(e)}
                             >
-                                <h2 className="font-semibold">
-                                    {t('Accept workspace invitation', 'پذیرش دعوت‌نامه فضای کاری')}
-                                </h2>
+                                <div className="flex items-center gap-2.5">
+                                    <IconBadge icon={KeyRound} tone="amber" size="sm" />
+                                    <h2 className="font-semibold">
+                                        {t('Accept workspace invitation', 'پذیرش دعوت‌نامه فضای کاری')}
+                                    </h2>
+                                </div>
                                 <AccountField
                                     id="workspace-invite-token"
                                     label={t('Invitation token', 'توکن دعوت')}
@@ -631,37 +639,47 @@ export default function WorkspacesIndex() {
                                     {t('Loading workspaces…', 'در حال بارگذاری فضاهای کاری…')}
                                 </p>
                             ) : list.length === 0 ? (
-                                <div className="rounded-lg border p-6 text-center text-sm text-muted-foreground">
-                                    {t(
-                                        'No workspaces yet. Create one or accept an invitation.',
-                                        'هنوز فضای کاری ندارید. یکی بسازید یا دعوت‌نامه را بپذیرید.',
-                                    )}
+                                <div className="rounded-xl border border-border/75 bg-card p-6 text-center text-sm text-muted-foreground shadow-xs">
+                                    <IconBadge icon={Users} tone="teal" size="lg" className="mx-auto mb-2.5" />
+                                    <p>
+                                        {t(
+                                            'No workspaces yet. Create one or accept an invitation.',
+                                            'هنوز فضای کاری ندارید. یکی بسازید یا دعوت‌نامه را بپذیرید.',
+                                        )}
+                                    </p>
                                 </div>
                             ) : (
-                                <div className="divide-y rounded-lg border">
+                                <div className="divide-y rounded-xl border border-border/75 bg-card shadow-xs">
                                     {list.map((ws) => (
-                                        <article key={ws.id} className="workspace-heading p-3">
-                                            <div className="min-w-0 flex-1 space-y-1">
-                                                <div className="flex flex-wrap items-center gap-2">
-                                                    <h2 className="break-all text-sm font-medium">{ws.name}</h2>
-                                                    <Badge variant="outline">{roleLabel(ws.role)}</Badge>
-                                                    {ws.encrypted && (
-                                                        <Badge variant="secondary">
-                                                            <Shield className="size-3" aria-hidden="true" />
-                                                            {t('Encrypted', 'رمزنگاری‌شده')}
-                                                        </Badge>
-                                                    )}
-                                                    {ws.unread_count > 0 && (
-                                                        <Badge className="tabular-nums">
-                                                            {ws.unread_count} {t('unread', 'خوانده‌نشده')}
-                                                        </Badge>
+                                        <article key={ws.id} className="workspace-heading p-3.5">
+                                            <div className="flex min-w-0 flex-1 items-start gap-3">
+                                                <IconBadge
+                                                    icon={ws.encrypted ? LockKeyhole : Users}
+                                                    tone={ws.encrypted ? 'amber' : 'teal'}
+                                                    size="sm"
+                                                />
+                                                <div className="min-w-0 flex-1 space-y-1">
+                                                    <div className="flex flex-wrap items-center gap-2">
+                                                        <h2 className="break-all text-sm font-medium">{ws.name}</h2>
+                                                        <Badge variant="outline">{roleLabel(ws.role)}</Badge>
+                                                        {ws.encrypted && (
+                                                            <Badge variant="secondary">
+                                                                <Shield className="size-3" aria-hidden="true" />
+                                                                {t('Encrypted', 'رمزنگاری‌شده')}
+                                                            </Badge>
+                                                        )}
+                                                        {ws.unread_count > 0 && (
+                                                            <Badge className="tabular-nums">
+                                                                {ws.unread_count} {t('unread', 'خوانده‌نشده')}
+                                                            </Badge>
+                                                        )}
+                                                    </div>
+                                                    {ws.description && (
+                                                        <p className="text-xs text-muted-foreground break-all">
+                                                            {ws.description}
+                                                        </p>
                                                     )}
                                                 </div>
-                                                {ws.description && (
-                                                    <p className="text-xs text-muted-foreground break-all">
-                                                        {ws.description}
-                                                    </p>
-                                                )}
                                             </div>
                                             <Button
                                                 type="button"
@@ -700,7 +718,7 @@ export default function WorkspacesIndex() {
                                 variant={tab === 'files' ? 'secondary' : 'outline'}
                                 onClick={() => setTab('files')}
                             >
-                                <FileText className="size-3.5" aria-hidden="true" />
+                                <FileText className={`size-3.5 ${iconToneClass('sky')}`} aria-hidden="true" />
                                 {t('Files', 'فایل‌ها')} ({detail.items.length})
                             </Button>
                             <Button
@@ -709,7 +727,7 @@ export default function WorkspacesIndex() {
                                 variant={tab === 'members' ? 'secondary' : 'outline'}
                                 onClick={() => setTab('members')}
                             >
-                                <Users className="size-3.5" aria-hidden="true" />
+                                <Users className={`size-3.5 ${iconToneClass('teal')}`} aria-hidden="true" />
                                 {t('Members', 'اعضا')} ({detail.members.length})
                             </Button>
                             <Button
@@ -718,7 +736,7 @@ export default function WorkspacesIndex() {
                                 variant={tab === 'comments' ? 'secondary' : 'outline'}
                                 onClick={() => setTab('comments')}
                             >
-                                <MessageSquare className="size-3.5" aria-hidden="true" />
+                                <MessageSquare className={`size-3.5 ${iconToneClass('indigo')}`} aria-hidden="true" />
                                 {t('Comments', 'دیدگاه‌ها')} ({detail.comments.length})
                             </Button>
                             <Button
@@ -727,7 +745,7 @@ export default function WorkspacesIndex() {
                                 variant={tab === 'activity' ? 'secondary' : 'outline'}
                                 onClick={() => setTab('activity')}
                             >
-                                <Activity className="size-3.5" aria-hidden="true" />
+                                <Activity className={`size-3.5 ${iconToneClass('violet')}`} aria-hidden="true" />
                                 {t('Activity', 'فعالیت‌ها')} ({detail.activity.length})
                             </Button>
                         </nav>

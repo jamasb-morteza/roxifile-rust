@@ -1,10 +1,29 @@
 import { Head } from '@inertiajs/react';
-import { Check, Copy, FolderInput, Link2, LockKeyhole, Plus, RefreshCw, Share2, Upload, Users, X } from 'lucide-react';
+import {
+    Check,
+    Copy,
+    FileText,
+    Folder as FolderIcon,
+    FolderInput,
+    Globe,
+    Link2,
+    LockKeyhole,
+    Plus,
+    RefreshCw,
+    Share2,
+    ShieldCheck,
+    Upload,
+    UserCheck,
+    Users,
+    X,
+} from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AccountField, useAccountText } from '@/components/account/AccountFields';
 import DestinationPicker from '@/components/file-manager/DestinationPicker';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { ChoiceCard, ChoiceCardGroup } from '@/components/ui/choice-card';
+import { IconBadge, iconToneClass } from '@/components/ui/icon-badge';
 import { Input } from '@/components/ui/input';
 import { useNavigationGuard } from '@/layouts/navigation-guard';
 import { errorLabel, json, mutate, type FileEntry, type Folder, type Page as CatalogPage } from '@/lib/catalog-ui';
@@ -452,7 +471,7 @@ export default function SharingIndex() {
                         aria-pressed={view === 'outgoing'}
                         onClick={() => setView('outgoing')}
                     >
-                        <Share2 className="size-3.5" aria-hidden="true" />
+                        <Share2 className={`size-3.5 ${iconToneClass('sky')}`} aria-hidden="true" />
                         {t('Shared by me', 'اشتراک‌های من')}
                         <Badge variant="outline" className="tabular-nums">
                             {links.length}
@@ -465,7 +484,7 @@ export default function SharingIndex() {
                         aria-pressed={view === 'incoming'}
                         onClick={() => setView('incoming')}
                     >
-                        <Users className="size-3.5" aria-hidden="true" />
+                        <Users className={`size-3.5 ${iconToneClass('emerald')}`} aria-hidden="true" />
                         {t('Shared with me', 'اشتراک با من')}
                         <Badge variant="outline" className="tabular-nums">
                             {incoming.length}
@@ -478,7 +497,7 @@ export default function SharingIndex() {
                         aria-pressed={view === 'requests'}
                         onClick={() => setView('requests')}
                     >
-                        <Upload className="size-3.5" aria-hidden="true" />
+                        <Upload className={`size-3.5 ${iconToneClass('violet')}`} aria-hidden="true" />
                         {t('File requests', 'درخواست‌های فایل')}
                         <Badge variant="outline" className="tabular-nums">
                             {requests.length}
@@ -576,11 +595,14 @@ export default function SharingIndex() {
 
                 {createLinkOpen && view === 'outgoing' && (
                     <form
-                        className="space-y-3 rounded-lg border bg-card p-3 text-sm"
+                        className="space-y-4 rounded-xl border border-border/75 bg-card p-4 text-sm shadow-xs"
                         onSubmit={(e) => void handleCreateLink(e)}
                     >
                         <div className="flex items-center justify-between gap-2">
-                            <h2 className="font-semibold">{t('Create share link', 'ایجاد لینک اشتراک')}</h2>
+                            <div className="flex items-center gap-2.5">
+                                <IconBadge icon={Share2} tone="sky" size="sm" />
+                                <h2 className="font-semibold">{t('Create share link', 'ایجاد لینک اشتراک')}</h2>
+                            </div>
                             <Button
                                 type="button"
                                 size="icon"
@@ -591,21 +613,80 @@ export default function SharingIndex() {
                                 <X className="size-4" aria-hidden="true" />
                             </Button>
                         </div>
-                        <div className="grid gap-3 sm:grid-cols-2">
-                            <label className="block space-y-1">
-                                <span>{t('Resource type', 'نوع منبع')}</span>
-                                <select
-                                    className="h-9 w-full rounded-md border border-input bg-background px-2 text-sm"
-                                    value={targetKind}
-                                    onChange={(e) => {
-                                        setTargetKind(e.target.value as 'file' | 'directory');
+                        <div className="space-y-2">
+                            <p className="text-xs font-medium text-muted-foreground">
+                                {t('Resource type', 'نوع منبع')}
+                            </p>
+                            <ChoiceCardGroup label={t('Resource type', 'نوع منبع')} columns={2}>
+                                <ChoiceCard
+                                    selected={targetKind === 'file'}
+                                    onSelect={() => {
+                                        setTargetKind('file');
                                         setTargetId('');
                                     }}
-                                >
-                                    <option value="file">{t('File', 'فایل')}</option>
-                                    <option value="directory">{t('Folder', 'پوشه')}</option>
-                                </select>
-                            </label>
+                                    title={t('File', 'فایل')}
+                                    description={t(
+                                        'Share a single file with optional controls',
+                                        'اشتراک‌گذاری یک فایل با تنظیمات دلخواه',
+                                    )}
+                                    icon={FileText}
+                                    tone="sky"
+                                />
+                                <ChoiceCard
+                                    selected={targetKind === 'directory'}
+                                    onSelect={() => {
+                                        setTargetKind('directory');
+                                        setTargetId('');
+                                    }}
+                                    title={t('Folder', 'پوشه')}
+                                    description={t(
+                                        'Share an entire folder and its contents',
+                                        'اشتراک‌گذاری یک پوشه به همراه محتوای آن',
+                                    )}
+                                    icon={FolderIcon}
+                                    tone="amber"
+                                />
+                            </ChoiceCardGroup>
+                        </div>
+                        <div className="space-y-2">
+                            <p className="text-xs font-medium text-muted-foreground">{t('Audience', 'مخاطب')}</p>
+                            <ChoiceCardGroup label={t('Audience', 'مخاطب')} columns={3}>
+                                <ChoiceCard
+                                    selected={audience === 'public'}
+                                    onSelect={() => setAudience('public')}
+                                    title={t('Anyone with link', 'عمومی با لینک')}
+                                    description={t(
+                                        'Open for anyone who receives this link',
+                                        'قابل دسترس برای هر کسی که لینک را دارد',
+                                    )}
+                                    icon={Globe}
+                                    tone="sky"
+                                />
+                                <ChoiceCard
+                                    selected={audience === 'private'}
+                                    onSelect={() => setAudience('private')}
+                                    title={t('Signed-in users', 'کاربران واردشده')}
+                                    description={t(
+                                        'Requires an active RoxiFile account',
+                                        'نیازمند ورود به حساب RoxiFile',
+                                    )}
+                                    icon={ShieldCheck}
+                                    tone="emerald"
+                                />
+                                <ChoiceCard
+                                    selected={audience === 'recipient'}
+                                    onSelect={() => setAudience('recipient')}
+                                    title={t('Specific recipient', 'گیرنده مشخص')}
+                                    description={t(
+                                        'Restricted to one verified user ID',
+                                        'محدود به شناسه یک کاربر مشخص',
+                                    )}
+                                    icon={UserCheck}
+                                    tone="violet"
+                                />
+                            </ChoiceCardGroup>
+                        </div>
+                        <div className="grid gap-3 sm:grid-cols-2">
                             <label className="block space-y-1">
                                 <span>
                                     {targetKind === 'file'
@@ -642,20 +723,6 @@ export default function SharingIndex() {
                                 onChange={(e) => setTargetId(e.target.value)}
                                 required
                             />
-                            <label className="block space-y-1">
-                                <span>{t('Audience', 'مخاطب')}</span>
-                                <select
-                                    className="h-9 w-full rounded-md border border-input bg-background px-2 text-sm"
-                                    value={audience}
-                                    onChange={(e) => setAudience(e.target.value as 'public' | 'private' | 'recipient')}
-                                >
-                                    <option value="public">{t('Anyone with link', 'عمومی با لینک')}</option>
-                                    <option value="private">{t('Signed-in users', 'کاربران واردشده')}</option>
-                                    <option value="recipient">
-                                        {t('Verified recipient ID', 'شناسه کاربر گیرنده')}
-                                    </option>
-                                </select>
-                            </label>
                             {audience === 'recipient' && (
                                 <AccountField
                                     id="share-recipient-id"
@@ -723,11 +790,14 @@ export default function SharingIndex() {
 
                 {createRequestOpen && view === 'requests' && (
                     <form
-                        className="space-y-3 rounded-lg border bg-card p-3 text-sm"
+                        className="space-y-3 rounded-xl border border-border/75 bg-card p-4 text-sm shadow-xs"
                         onSubmit={(e) => void handleCreateRequest(e)}
                     >
                         <div className="flex items-center justify-between gap-2">
-                            <h2 className="font-semibold">{t('Create file request', 'ایجاد درخواست فایل')}</h2>
+                            <div className="flex items-center gap-2.5">
+                                <IconBadge icon={Upload} tone="violet" size="sm" />
+                                <h2 className="font-semibold">{t('Create file request', 'ایجاد درخواست فایل')}</h2>
+                            </div>
                             <Button
                                 type="button"
                                 size="icon"
@@ -920,20 +990,23 @@ export default function SharingIndex() {
                         </p>
                     ) : view === 'outgoing' ? (
                         filteredLinks.length === 0 ? (
-                            <div className="rounded-lg border p-6 text-center text-sm text-muted-foreground">
-                                {t('No outgoing share links yet.', 'هنوز لینک اشتراکی ایجاد نکرده‌اید.')}
+                            <div className="rounded-xl border border-border/75 bg-card p-6 text-center text-sm text-muted-foreground shadow-xs">
+                                <IconBadge icon={Link2} tone="sky" size="lg" className="mx-auto mb-2.5" />
+                                <p>{t('No outgoing share links yet.', 'هنوز لینک اشتراکی ایجاد نکرده‌اید.')}</p>
                             </div>
                         ) : (
-                            <div className="divide-y rounded-lg border">
+                            <div className="divide-y rounded-xl border border-border/75 bg-card shadow-xs">
                                 {filteredLinks.map((link) => {
                                     const st = linkStatus(link);
                                     const exp = formatUnix(link.expires_at_unix, locale);
                                     return (
-                                        <article key={link.id} className="workspace-heading p-3">
+                                        <article key={link.id} className="workspace-heading p-3.5">
                                             <div className="flex min-w-0 flex-1 items-start gap-3">
-                                                <span className="rounded-md bg-muted p-2">
-                                                    <Link2 className="size-4" aria-hidden="true" />
-                                                </span>
+                                                <IconBadge
+                                                    icon={link.target_kind === 'directory' ? FolderIcon : Link2}
+                                                    tone={link.target_kind === 'directory' ? 'amber' : 'sky'}
+                                                    size="sm"
+                                                />
                                                 <div className="min-w-0 space-y-1">
                                                     <h2 className="break-all text-sm font-medium">
                                                         {resolveTargetLabel(link.target_kind, link.target_id)}
@@ -987,26 +1060,36 @@ export default function SharingIndex() {
                         )
                     ) : view === 'incoming' ? (
                         filteredIncoming.length === 0 ? (
-                            <div className="rounded-lg border p-6 text-center text-sm text-muted-foreground">
-                                {t(
-                                    'No files shared with your account.',
-                                    'هنوز فایلی با حساب شما به اشتراک گذاشته نشده است.',
-                                )}
+                            <div className="rounded-xl border border-border/75 bg-card p-6 text-center text-sm text-muted-foreground shadow-xs">
+                                <IconBadge icon={Users} tone="emerald" size="lg" className="mx-auto mb-2.5" />
+                                <p>
+                                    {t(
+                                        'No files shared with your account.',
+                                        'هنوز فایلی با حساب شما به اشتراک گذاشته نشده است.',
+                                    )}
+                                </p>
                             </div>
                         ) : (
-                            <div className="divide-y rounded-lg border">
+                            <div className="divide-y rounded-xl border border-border/75 bg-card shadow-xs">
                                 {filteredIncoming.map((item) => {
                                     const exp = formatUnix(item.expires_at_unix, locale);
                                     return (
-                                        <article key={item.id} className="workspace-heading p-3">
-                                            <div className="min-w-0 flex-1 space-y-1">
-                                                <h2 className="break-all text-sm font-medium">
-                                                    {resolveTargetLabel(item.target_kind, item.target_id)}
-                                                </h2>
-                                                <p className="text-xs text-muted-foreground">
-                                                    {t(`Owner #${item.owner_id}`, `مالک #${item.owner_id}`)}
-                                                    {exp ? ` · ${exp}` : ''}
-                                                </p>
+                                        <article key={item.id} className="workspace-heading p-3.5">
+                                            <div className="flex min-w-0 flex-1 items-start gap-3">
+                                                <IconBadge
+                                                    icon={item.target_kind === 'directory' ? FolderIcon : FileText}
+                                                    tone={item.target_kind === 'directory' ? 'amber' : 'emerald'}
+                                                    size="sm"
+                                                />
+                                                <div className="min-w-0 flex-1 space-y-1">
+                                                    <h2 className="break-all text-sm font-medium">
+                                                        {resolveTargetLabel(item.target_kind, item.target_id)}
+                                                    </h2>
+                                                    <p className="text-xs text-muted-foreground">
+                                                        {t(`Owner #${item.owner_id}`, `مالک #${item.owner_id}`)}
+                                                        {exp ? ` · ${exp}` : ''}
+                                                    </p>
+                                                </div>
                                             </div>
                                             <div className="flex flex-wrap items-center gap-2">
                                                 <Badge variant="outline">
@@ -1037,22 +1120,21 @@ export default function SharingIndex() {
                             </div>
                         )
                     ) : filteredRequests.length === 0 ? (
-                        <div className="rounded-lg border p-6 text-center text-sm text-muted-foreground">
-                            {t('No file requests yet.', 'هنوز درخواست فایلی ایجاد نکرده‌اید.')}
+                        <div className="rounded-xl border border-border/75 bg-card p-6 text-center text-sm text-muted-foreground shadow-xs">
+                            <IconBadge icon={Upload} tone="violet" size="lg" className="mx-auto mb-2.5" />
+                            <p>{t('No file requests yet.', 'هنوز درخواست فایلی ایجاد نکرده‌اید.')}</p>
                         </div>
                     ) : (
-                        <div className="divide-y rounded-lg border">
+                        <div className="divide-y rounded-xl border border-border/75 bg-card shadow-xs">
                             {filteredRequests.map((req) => {
                                 const st = requestStatus(req);
                                 const exp = formatUnix(req.expires_at_unix, locale);
                                 const subs = submissionsByRequest[req.id] ?? [];
                                 return (
-                                    <article key={req.id} className="space-y-2 p-3">
+                                    <article key={req.id} className="space-y-2 p-3.5">
                                         <div className="workspace-heading">
                                             <div className="flex min-w-0 flex-1 items-start gap-3">
-                                                <span className="rounded-md bg-muted p-2">
-                                                    <Upload className="size-4" aria-hidden="true" />
-                                                </span>
+                                                <IconBadge icon={Upload} tone="violet" size="sm" />
                                                 <div className="min-w-0 space-y-1">
                                                     <h2 className="break-all text-sm font-medium">{req.name}</h2>
                                                     <p className="text-xs text-muted-foreground">

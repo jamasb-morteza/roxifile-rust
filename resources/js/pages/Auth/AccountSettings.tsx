@@ -9,6 +9,7 @@ import { TwoFactorSection } from '@/components/account/TwoFactorSection';
 import { SlidersHorizontal, Database, Fingerprint } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button, buttonVariants } from '@/components/ui/button';
+import { IconBadge, type IconTone } from '@/components/ui/icon-badge';
 import { AccountField, AccountStatus, useAccountText } from '@/components/account/AccountFields';
 import { Head, Form, Link, usePage } from '@inertiajs/react';
 import { KeyRound, Laptop, LockKeyhole, ShieldCheck, UserRound, HardDrive } from 'lucide-react';
@@ -94,12 +95,14 @@ export default function AccountSettings({
             id: 'profile',
             title: t('Profile', 'پروفایل'),
             icon: UserRound,
+            tone: 'sky' as IconTone,
             description: t('Manage your name and email verification.', 'نام و تأیید ایمیل حساب خود را مدیریت کنید.'),
         },
         {
             id: 'password',
             title: t('Password', 'رمز عبور'),
             icon: KeyRound,
+            tone: 'indigo' as IconTone,
             description: t(
                 'Change your password and protect your account.',
                 'رمز عبور را تغییر دهید و از حساب خود محافظت کنید.',
@@ -109,6 +112,7 @@ export default function AccountSettings({
             id: 'two_factor',
             title: t('Two-factor auth', 'تایید دومرحله‌ای'),
             icon: ShieldCheck,
+            tone: 'emerald' as IconTone,
             description: t(
                 'Authenticator app (TOTP) and single-use recovery codes.',
                 'برنامه Authenticator و کدهای بازیابی یک‌بارمصرف.',
@@ -118,12 +122,14 @@ export default function AccountSettings({
             id: 'confirmation',
             title: t('Sensitive operations', 'عملیات حساس'),
             icon: ShieldCheck,
+            tone: 'amber' as IconTone,
             description: t('Confirm your password for five minutes.', 'رمز عبور را برای پنج دقیقه تأیید کنید.'),
         },
         {
             id: 'sessions',
             title: t('Devices & sessions', 'دستگاه‌ها و نشست‌ها'),
             icon: Laptop,
+            tone: 'teal' as IconTone,
             description: t(
                 'Review recent sessions and sign out other devices.',
                 'نشست‌های اخیر را بررسی و دستگاه‌های دیگر را خارج کنید.',
@@ -133,6 +139,7 @@ export default function AccountSettings({
             id: 'device_keys',
             title: t('Device keys', 'کلیدهای دستگاه'),
             icon: Fingerprint,
+            tone: 'violet' as IconTone,
             description: t(
                 'Manage encryption device keys and trusted recipients.',
                 'مدیریت کلیدهای رمزنگاری دستگاه و گیرندگان مورد اعتماد.',
@@ -142,6 +149,7 @@ export default function AccountSettings({
             id: 'vault',
             title: t('Encrypted vault', 'Vault رمزنگاری‌شده'),
             icon: LockKeyhole,
+            tone: 'orange' as IconTone,
             description: t(
                 'Create, unlock and recover your client-side encryption vault.',
                 'ساخت، باز کردن و بازیابی Vault رمزنگاری سمت کاربر.',
@@ -151,29 +159,33 @@ export default function AccountSettings({
             id: 'storage',
             title: t('Storage usage', 'مصرف فضای ذخیره‌سازی'),
             icon: Database,
+            tone: 'sky' as IconTone,
             description: t('Review your quota and reserved storage.', 'سهمیه و فضای رزروشده را بررسی کنید.'),
         },
         {
             id: 'connections',
             title: t('Telegram connections', 'اتصال‌های تلگرام'),
             icon: HardDrive,
+            tone: 'indigo' as IconTone,
             description: t(
-                'Review your linked Telegram storage accounts.',
-                'حساب‌های تلگرام متصل به فضای ذخیره‌سازی را بررسی کنید.',
+                'Connect Telegram accounts, pick or auto-create channels and groups, and manage routes.',
+                'اتصال حساب‌های تلگرام، ساخت خودکار کانال یا گروه و مدیریت مسیر ذخیره‌سازی.',
             ),
         },
         {
             id: 'advanced',
             title: t('Advanced settings', 'تنظیمات پیشرفته'),
             icon: SlidersHorizontal,
+            tone: 'violet' as IconTone,
             description: t(
-                'Browser preferences and offline storage limits.',
-                'تنظیمات مرورگر و محدودیت‌های فضای آفلاین.',
+                'Color themes, display mode, language and offline storage preferences.',
+                'انتخاب تم رنگی، حالت نمایش، زبان و تنظیمات فضای آفلاین.',
             ),
         },
     ] as const;
     const selected = sections.find((item) => item.id === section)!;
     const passwordLabel = t('Current password', 'رمز عبور فعلی');
+    const profileInitial = name.trim().charAt(0).toUpperCase();
 
     return (
         <main lang={locale} dir={locale === 'fa' ? 'rtl' : 'ltr'} className="min-h-full">
@@ -183,17 +195,20 @@ export default function AccountSettings({
                     <div className="min-w-0 space-y-0.5">
                         <h1 className="page-title">{t('Account settings', 'تنظیمات حساب')}</h1>
                         <p className="text-xs text-muted-foreground">
-                            {t('Account security and personal preferences', 'امنیت حساب و تنظیمات شخصی')}
+                            {t(
+                                'Account security, appearance and connected storage',
+                                'امنیت حساب، ظاهر برنامه و فضای متصل',
+                            )}
                         </p>
                     </div>
                 </header>
                 <AccountStatus status={status} />
-                <div className="grid min-w-0 gap-3 md:grid-cols-[11.5rem_minmax(0,1fr)]">
+                <div className="grid min-w-0 gap-4 md:grid-cols-[12.5rem_minmax(0,1fr)]">
                     <nav
                         aria-label={t('Account sections', 'بخش‌های حساب')}
-                        className="flex flex-wrap gap-0.5 self-start md:flex-col"
+                        className="flex flex-wrap gap-1 self-start rounded-xl border border-border/75 bg-card/70 p-1.5 shadow-2xs md:flex-col"
                     >
-                        {sections.map(({ id, title, icon: Icon }) => (
+                        {sections.map(({ id, title, icon: Icon, tone }) => (
                             <Button
                                 key={id}
                                 type="button"
@@ -202,40 +217,61 @@ export default function AccountSettings({
                                 aria-pressed={id === section}
                                 disabled={pending}
                                 onClick={() => setSection(id)}
-                                className="h-8 justify-start gap-2 whitespace-normal px-2.5 text-start text-[13px]"
+                                className={
+                                    'h-9 justify-start gap-2 whitespace-normal rounded-lg px-2 text-start text-[13px] ' +
+                                    (id === section
+                                        ? 'bg-primary/10 font-semibold text-foreground ring-1 ring-primary/25 hover:bg-primary/15 dark:bg-primary/18'
+                                        : '')
+                                }
                             >
-                                <Icon className="size-3.5 shrink-0 opacity-80" aria-hidden="true" />
+                                <IconBadge icon={Icon} tone={tone} size="xs" />
                                 {title}
                             </Button>
                         ))}
                     </nav>
-                    <section className="min-w-0 space-y-3 border-t border-border/75 pt-3 md:border-t-0 md:border-s md:pt-0 md:ps-4">
-                        <header className="space-y-0.5 border-b border-border/60 pb-2.5">
-                            <h2 className="text-sm font-semibold">{selected.title}</h2>
-                            <p className="text-xs text-muted-foreground">{selected.description}</p>
+                    <section className="min-w-0 space-y-4 rounded-xl border border-border/75 bg-card p-4 shadow-xs sm:p-5">
+                        <header className="flex items-start gap-3 border-b border-border/60 pb-3.5">
+                            <IconBadge icon={selected.icon} tone={selected.tone} size="md" className="mt-0.5" />
+                            <div className="min-w-0 space-y-0.5">
+                                <h2 className="text-base font-semibold">{selected.title}</h2>
+                                <p className="text-xs text-muted-foreground">{selected.description}</p>
+                            </div>
                         </header>
                         <div key={section} className="page-enter min-w-0 space-y-4">
                             {section === 'profile' && (
                                 <>
-                                    <div className="space-y-2">
-                                        <p className="text-sm font-medium">{t('Email', 'ایمیل')}</p>
-                                        <div className="flex flex-wrap items-center gap-2">
-                                            <span dir="ltr" className="min-w-0 break-all text-sm">
-                                                {email}
+                                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/75 bg-muted/25 p-3.5">
+                                        <div className="flex min-w-0 items-center gap-3">
+                                            <span
+                                                aria-hidden="true"
+                                                className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-primary/15 text-sm font-semibold text-primary ring-1 ring-primary/25"
+                                            >
+                                                {profileInitial || <UserRound className="size-4" />}
                                             </span>
-                                            {verified ? (
-                                                <Badge variant="secondary">{t('Verified', 'تأییدشده')}</Badge>
-                                            ) : (
-                                                <Link
-                                                    href="/verify-email"
-                                                    className={buttonVariants({ variant: 'outline', size: 'sm' })}
+                                            <div className="min-w-0 space-y-0.5">
+                                                <p className="truncate text-sm font-semibold">{name}</p>
+                                                <p
+                                                    dir="ltr"
+                                                    className="min-w-0 break-all text-xs text-muted-foreground"
                                                 >
-                                                    {t('Verify email', 'تأیید ایمیل')}
-                                                </Link>
-                                            )}
+                                                    {email}
+                                                </p>
+                                            </div>
                                         </div>
+                                        {verified ? (
+                                            <Badge className="border-emerald-500/25 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300">
+                                                {t('Verified', 'تأییدشده')}
+                                            </Badge>
+                                        ) : (
+                                            <Link
+                                                href="/verify-email"
+                                                className={buttonVariants({ variant: 'outline', size: 'sm' })}
+                                            >
+                                                {t('Verify email', 'تأیید ایمیل')}
+                                            </Link>
+                                        )}
                                     </div>
-                                    <div className="space-y-2 border-t border-border/60 pt-3">
+                                    <div className="space-y-2 rounded-xl border border-border/75 bg-muted/20 p-3.5">
                                         <p className="text-sm font-medium">
                                             {t('Telegram authentication', 'احراز هویت تلگرام')}
                                         </p>
@@ -252,7 +288,9 @@ export default function AccountSettings({
                                                         #{telegram_identity.telegram_user_id}
                                                     </span>
                                                 )}
-                                                <Badge variant="secondary">{t('Linked', 'متصل')}</Badge>
+                                                <Badge className="border-emerald-500/25 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300">
+                                                    {t('Linked', 'متصل')}
+                                                </Badge>
                                             </div>
                                         ) : telegram_bot_username || telegram_code_enabled ? (
                                             <div className="space-y-3">
@@ -399,24 +437,33 @@ export default function AccountSettings({
                                                     {t('No active sessions found.', 'نشست فعالی یافت نشد.')}
                                                 </p>
                                             ) : (
-                                                <ul className="divide-y rounded-md border">
+                                                <ul className="space-y-2">
                                                     {sessions.map((session, index) => (
                                                         <li
                                                             key={session.last_activity_unix + '-' + index}
-                                                            className="flex min-w-0 gap-3 p-3"
+                                                            className="flex min-w-0 items-start gap-3 rounded-xl border border-border/75 bg-muted/20 p-3.5"
                                                         >
-                                                            <Laptop
-                                                                className="mt-1 size-4 shrink-0 text-muted-foreground"
-                                                                aria-hidden="true"
+                                                            <IconBadge
+                                                                icon={Laptop}
+                                                                tone={session.current ? 'emerald' : 'slate'}
+                                                                size="sm"
+                                                                className="mt-0.5"
                                                             />
-                                                            <div className="min-w-0 space-y-1 text-sm">
-                                                                <p className="font-medium">
-                                                                    {session.current
-                                                                        ? t('Current device', 'دستگاه فعلی')
-                                                                        : t('Other device', 'دستگاه دیگر')}
-                                                                </p>
+                                                            <div className="min-w-0 flex-1 space-y-1 text-sm">
+                                                                <div className="flex flex-wrap items-center gap-2">
+                                                                    <p className="font-medium">
+                                                                        {session.current
+                                                                            ? t('Current device', 'دستگاه فعلی')
+                                                                            : t('Other device', 'دستگاه دیگر')}
+                                                                    </p>
+                                                                    {session.current && (
+                                                                        <Badge className="border-emerald-500/25 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300">
+                                                                            {t('Active now', 'فعال')}
+                                                                        </Badge>
+                                                                    )}
+                                                                </div>
                                                                 <p
-                                                                    className="break-all text-muted-foreground"
+                                                                    className="break-all text-xs text-muted-foreground"
                                                                     dir="auto"
                                                                 >
                                                                     {session.user_agent ||

@@ -1,5 +1,6 @@
 import { Badge } from '@/components/ui/badge';
 import { Button, buttonVariants } from '@/components/ui/button';
+import { IconBadge } from '@/components/ui/icon-badge';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useLoadingIndicator } from '@/hooks/use-loading-indicator';
@@ -288,7 +289,7 @@ export default function TagExplorer() {
 
         return (
             <div key={tag.id} className={depth > 0 ? 'ms-4 border-s border-border/70 ps-3' : ''}>
-                <article className="rounded-lg border border-border/75 bg-card px-3 py-2.5">
+                <article className="rounded-xl border border-border/75 bg-card px-3.5 py-3 shadow-xs">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex min-w-0 flex-wrap items-center gap-2">
                             <span className={'size-2.5 shrink-0 rounded-full ' + dotClass} aria-hidden="true" />
@@ -612,64 +613,70 @@ export default function TagExplorer() {
 
                 {createOpen && (
                     <form
-                        className="grid gap-2.5 rounded-lg border border-border/75 bg-card p-3 sm:grid-cols-2 lg:grid-cols-5"
+                        className="space-y-3 rounded-xl border border-border/75 bg-card p-3.5 shadow-xs"
                         onSubmit={(e) => void handleCreate(e)}
                     >
-                        <Input
-                            className="h-8 text-xs"
-                            aria-label={t('Tag name', 'نام برچسب')}
-                            placeholder={t('Tag name…', 'نام برچسب…')}
-                            maxLength={64}
-                            required
-                            value={newName}
-                            disabled={busyAction}
-                            onChange={(e) => setNewName(e.target.value)}
-                        />
-                        <Input
-                            className="h-8 text-xs"
-                            aria-label={t('Tag category', 'دسته برچسب')}
-                            placeholder={t('Category (optional)', 'دسته (اختیاری)')}
-                            maxLength={48}
-                            value={newCategory}
-                            disabled={busyAction}
-                            onChange={(e) => setNewCategory(e.target.value)}
-                        />
-                        <select
-                            className={selectClass}
-                            aria-label={t('Tag color', 'رنگ برچسب')}
-                            value={newColor}
-                            disabled={busyAction}
-                            onChange={(e) => setNewColor(e.target.value)}
-                        >
-                            <option value="">{t('No color', 'بدون رنگ')}</option>
-                            {TAG_COLORS.map((c) => (
-                                <option key={c} value={c}>
-                                    {colorLabel(c, locale)}
-                                </option>
-                            ))}
-                        </select>
-                        <select
-                            className={selectClass}
-                            aria-label={t('Parent tag', 'برچسب والد')}
-                            value={newParentId}
-                            disabled={busyAction}
-                            onChange={(e) => setNewParentId(e.target.value)}
-                        >
-                            <option value="">{t('No parent', 'بدون والد')}</option>
-                            {tags.map((candidate) => (
-                                <option key={candidate.id} value={candidate.id}>
-                                    {candidate.name}
-                                </option>
-                            ))}
-                        </select>
-                        <Button
-                            type="submit"
-                            size="sm"
-                            className="h-8 text-xs"
-                            disabled={busyAction || !newName.trim()}
-                        >
-                            {t('Create tag', 'ساخت برچسب')}
-                        </Button>
+                        <div className="flex items-center gap-2">
+                            <IconBadge icon={Tag} tone="violet" size="sm" />
+                            <h2 className="text-sm font-semibold">{t('Create a new tag', 'ساخت برچسب جدید')}</h2>
+                        </div>
+                        <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-5">
+                            <Input
+                                className="h-8 text-xs"
+                                aria-label={t('Tag name', 'نام برچسب')}
+                                placeholder={t('Tag name…', 'نام برچسب…')}
+                                maxLength={64}
+                                required
+                                value={newName}
+                                disabled={busyAction}
+                                onChange={(e) => setNewName(e.target.value)}
+                            />
+                            <Input
+                                className="h-8 text-xs"
+                                aria-label={t('Tag category', 'دسته برچسب')}
+                                placeholder={t('Category (optional)', 'دسته (اختیاری)')}
+                                maxLength={48}
+                                value={newCategory}
+                                disabled={busyAction}
+                                onChange={(e) => setNewCategory(e.target.value)}
+                            />
+                            <select
+                                className={selectClass}
+                                aria-label={t('Tag color', 'رنگ برچسب')}
+                                value={newColor}
+                                disabled={busyAction}
+                                onChange={(e) => setNewColor(e.target.value)}
+                            >
+                                <option value="">{t('No color', 'بدون رنگ')}</option>
+                                {TAG_COLORS.map((c) => (
+                                    <option key={c} value={c}>
+                                        {colorLabel(c, locale)}
+                                    </option>
+                                ))}
+                            </select>
+                            <select
+                                className={selectClass}
+                                aria-label={t('Parent tag', 'برچسب والد')}
+                                value={newParentId}
+                                disabled={busyAction}
+                                onChange={(e) => setNewParentId(e.target.value)}
+                            >
+                                <option value="">{t('No parent', 'بدون والد')}</option>
+                                {tags.map((candidate) => (
+                                    <option key={candidate.id} value={candidate.id}>
+                                        {candidate.name}
+                                    </option>
+                                ))}
+                            </select>
+                            <Button
+                                type="submit"
+                                size="sm"
+                                className="h-8 text-xs"
+                                disabled={busyAction || !newName.trim()}
+                            >
+                                {t('Create tag', 'ساخت برچسب')}
+                            </Button>
+                        </div>
                     </form>
                 )}
 
@@ -752,13 +759,16 @@ export default function TagExplorer() {
                         ))}
                     </div>
                 ) : !loading && visibleTags.length === 0 ? (
-                    <div className="rounded-lg border border-border/75 bg-card px-4 py-8 text-center text-sm text-muted-foreground">
-                        {tags.length === 0
-                            ? t(
-                                  'No tags yet. Create your first tag to organize files and folders.',
-                                  'هنوز برچسبی وجود ندارد.',
-                              )
-                            : t('No tags match your filter.', 'برچسبی مطابق فیلتر پیدا نشد.')}
+                    <div className="rounded-xl border border-border/75 bg-card px-4 py-8 text-center text-sm text-muted-foreground shadow-xs">
+                        <IconBadge icon={Tag} tone="violet" size="lg" className="mx-auto mb-2.5" />
+                        <p>
+                            {tags.length === 0
+                                ? t(
+                                      'No tags yet. Create your first tag to organize files and folders.',
+                                      'هنوز برچسبی وجود ندارد. اولین برچسب خود را بسازید.',
+                                  )
+                                : t('No tags match your filter.', 'برچسبی مطابق فیلتر پیدا نشد.')}
+                        </p>
                     </div>
                 ) : (
                     <section aria-label={t('Tag hierarchy', 'ساختار سلسله‌مراتبی برچسب‌ها')} className="space-y-2">
