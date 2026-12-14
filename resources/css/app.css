@@ -425,6 +425,31 @@ progress::-moz-progress-bar {
         transform: translateY(0);
     }
 }
+.welcome-eq-bar {
+    height: 14px;
+    animation: welcome-eq 780ms ease-in-out infinite alternate;
+}
+@keyframes welcome-eq {
+    from {
+        height: 4px;
+        opacity: 0.55;
+    }
+    to {
+        height: 15px;
+        opacity: 1;
+    }
+}
+.welcome-flow-line {
+    animation: welcome-flow 1.4s linear infinite;
+}
+@keyframes welcome-flow {
+    from {
+        stroke-dashoffset: 32;
+    }
+    to {
+        stroke-dashoffset: 0;
+    }
+}
 
 /* Motion follows interaction boundaries, so layout changes stay predictable. */
 :where(button, a, input, select, textarea, tr) {
