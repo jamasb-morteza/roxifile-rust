@@ -339,6 +339,40 @@ pub fn routes(route: &mut Router) {
         )
         .middleware(LimitBody::bytes(1024));
     route.get(
+        "/ai/preferences",
+        crate::domains::discovery::http::handlers::ai::preferences,
+    );
+    route
+        .patch(
+            "/ai/preferences",
+            crate::domains::discovery::http::handlers::ai::update_preferences,
+        )
+        .middleware(LimitBody::bytes(4096));
+    route
+        .post("/ai/index", crate::domains::discovery::http::handlers::ai::index)
+        .middleware(Throttle::per_minute(20).bucket("ai-index"))
+        .middleware(LimitBody::bytes(32768));
+    route.get("/ai/search", crate::domains::discovery::http::handlers::ai::search);
+    route
+        .post("/ai/auto-tag", crate::domains::discovery::http::handlers::ai::auto_tag)
+        .middleware(Throttle::per_minute(20).bucket("ai-auto-tag"))
+        .middleware(LimitBody::bytes(8192));
+    route.get(
+        "/ai/recommendations/media",
+        crate::domains::discovery::http::handlers::ai::media_recommendations,
+    );
+    route.get(
+        "/ai/organize/plan",
+        crate::domains::discovery::http::handlers::ai::smart_org_plan,
+    );
+    route
+        .post(
+            "/ai/organize/apply",
+            crate::domains::discovery::http::handlers::ai::smart_org_apply,
+        )
+        .middleware(Throttle::per_minute(15).bucket("ai-organize-apply"))
+        .middleware(LimitBody::bytes(8192));
+    route.get(
         "/account/telegram-connections",
         crate::domains::telegram::http::handlers::connections::index,
     );

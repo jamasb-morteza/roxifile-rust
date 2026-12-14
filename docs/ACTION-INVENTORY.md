@@ -143,6 +143,22 @@ Source: `src/domains/discovery/actions/tags.rs`, `src/domains/discovery/dto/tags
 | `unassign_tags` | Implemented in `discovery/actions/tags.rs`; bulk removal across owned `file` and `folder` targets |
 | `cleanup_duplicate_tags` | Implemented in `discovery/actions/tags.rs`; owner-locked case/trim normalization and duplicate consolidation |
 
+## AI Organization & TTS — discovery — ROXI-21C
+
+Source: `src/domains/discovery/actions/ai.rs`, `src/domains/discovery/dto/ai.rs`, `src/domains/discovery/services/ai.rs`, `src/domains/discovery/http/handlers/ai.rs`.
+
+| Use case (Rust function name) | Domain status |
+| --- | --- |
+| `get_preferences` | Implemented in `discovery/actions/ai.rs`; default-off opt-in preferences in `ai_user_preferences` |
+| `update_preferences` | Implemented in `discovery/actions/ai.rs`; SSRF-guarded local Ollama URL, provider & model validation |
+| `index_files` | Implemented in `discovery/actions/ai.rs`; opt-in gated, excludes encrypted/protected uploads, indexes keywords & embeddings via Ollama or local lexical fallback |
+| `semantic_search` | Implemented in `discovery/actions/ai.rs`; owner-scoped cosine + keyword similarity across active unencrypted catalog files |
+| `auto_tag_files` | Implemented in `discovery/actions/ai.rs`; generates `file_ai_suggestions` and optionally creates/assigns `discovery_tags` on unencrypted files |
+| `media_recommendations` | Implemented in `discovery/actions/ai.rs`; owner-scoped taste & novelty scoring over `media_tracks` |
+| `smart_organization_plan` | Implemented in `discovery/actions/ai.rs`; dry-run root file folder placement plan excluding encrypted files |
+| `apply_smart_organization` | Implemented in `discovery/actions/ai.rs`; creates missing folders via `catalog::create_directory` and moves unencrypted files via `catalog::bulk_edit` |
+| `synthesize_tts` | Implemented in `discovery/actions/ai.rs`; `POST /api/v1/tts` (`tts:synthesize` Bearer scope, WAV PCM output, per-user cache rate limit `429`) |
+
 ## Device Identity & Trust — protection — ROXI-14E
 
 Source: `src/domains/protection/actions/devices.rs`, `src/domains/protection/dto/devices.rs`, `src/domains/protection/http/handlers/devices.rs`.
@@ -356,7 +372,7 @@ Baseline source: `src/console/catalog.rs; src/support/catalog; src/workflows/mod
 
 ## Implemented Domain Action Modules & Remaining Future Scope
 
-All 10 canonical domains under `src/domains/` (`identity`, `catalog`, `storage`, `transfers`, `telegram`, `networking`, `discovery`, `protection`, `sharing`, `media`) now contain live folder-first implementations spanning **70** top-level `actions/*.rs` modules (**73** including `proxy_probe` sub-modules) validated by `scripts/check-domain-layout.sh`. Including sub-modules mapped inside parent sections and later feature additions (`identity/actions/{owner,passkeys,system_messaging,totp,legacy_import}.rs`, `catalog/actions/{copy_workflow,entries,legacy_import}.rs`, `discovery/actions/duplicates.rs`, `protection/actions/vaults.rs`, `media/actions/gallery.rs`, `networking/actions/{proxy_probe,proxy_registry,web_proxies}.rs`, `storage/actions/{cross_provider,multi_provider,quota,s3,mesh,mesh_*}.rs`, `telegram/actions/{connections,discovery,orchestration,provider,publication,registry,remote_audit}.rs`), `ROXI-21A` Multi-storage and local `ROXI-21B.17/.18` are now implemented, leaving **`ROXI-21C` (AI-assisted organization)** and **`ROXI-21D` (Product extraction)** next.
+All 10 canonical domains under `src/domains/` (`identity`, `catalog`, `storage`, `transfers`, `telegram`, `networking`, `discovery`, `protection`, `sharing`, `media`) now contain live folder-first implementations spanning **71** top-level `actions/*.rs` modules (**74** including `proxy_probe` sub-modules) validated by `scripts/check-domain-layout.sh`. Including sub-modules mapped inside parent sections and later feature additions (`identity/actions/{owner,passkeys,system_messaging,totp,legacy_import}.rs`, `catalog/actions/{copy_workflow,entries,legacy_import}.rs`, `discovery/actions/{ai,duplicates}.rs`, `protection/actions/vaults.rs`, `media/actions/gallery.rs`, `networking/actions/{proxy_probe,proxy_registry,web_proxies}.rs`, `storage/actions/{cross_provider,multi_provider,quota,s3,mesh,mesh_*}.rs`, `telegram/actions/{connections,discovery,orchestration,provider,publication,registry,remote_audit}.rs`), `ROXI-21A`, local `ROXI-21B.17/.18`, and `ROXI-21C` (AI-assisted organization + TTS) are now implemented, leaving **`ROXI-21D` (Product extraction readiness)** next.
 
 - **Step 1 + Slice A addition (`telegram/actions/connections.rs` & `telegram/services/browser_auth.rs`):** Browser phone/OTP/2FA/bot and QR authentication flow management (`start_qr_auth` / `poll_qr_auth` with `auth::ExportLoginToken`, cross-DC `ImportLoginToken`, and `SESSION_PASSWORD_NEEDED` 2FA transition), multi-connection CRUD/default selection/destination configuration (`saved_messages` / `private_channel` / `private_group`), password-confirmed disconnect/logout, admin-gated shared connection publishing, single-use invite token lifecycle, and direct user access grants. (`runtime.rs::read_document_chunk` enforces secondary media DC bounds `1..=5`, fail-closed proxy isolation, and `FILE_MIGRATE_X` retry through the same proxied `SenderPool`; `telegram/actions/provider.rs` enforces connection `max_upload_bytes` and cumulative `quota_bytes` at TUS admission.)
 - **Step 2 addition (`telegram/actions/discovery.rs`, `telegram/services/discovery.rs` & `media/actions/library.rs::sync_chat_live`):** Paginated Telegram dialog and message history scanning, owner-scoped `telegram_chat_documents` indexing with secret/reference redaction, idempotent zero-reupload catalog import (`upload_transfers` + `telegram_upload_bindings(destination='chat_import')` + `storage_objects` + `files`), incremental `media_chats` live audio sync, and HTTP Range streaming with automatic `FILE_REFERENCE_EXPIRED` PostgreSQL recovery.

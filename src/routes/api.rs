@@ -2,6 +2,7 @@ use laravel::http::middleware::{LimitBody, Throttle};
 use laravel::prelude::*;
 use serde_json::json;
 
+use crate::domains::discovery::http::handlers::ai as ai_api;
 use crate::domains::identity::http::handlers::api_v1;
 use crate::domains::storage::http::handlers::mesh as mesh_api;
 use crate::http::handlers::readiness;
@@ -38,6 +39,10 @@ pub fn routes(route: &mut Router) {
             route
                 .delete("/v1/webhooks/{id}", api_v1::delete_webhook)
                 .middleware(LimitBody::bytes(0));
+            route
+                .post("/v1/tts", ai_api::tts_synthesize)
+                .middleware(Throttle::per_minute(30).bucket("api-v1-tts"))
+                .middleware(LimitBody::bytes(8192));
             route
                 .middleware(crate::domains::storage::http::middleware::mesh_https::require_mesh_https)
                 .group(|route| {

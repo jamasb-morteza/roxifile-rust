@@ -11,3 +11,4 @@ pub use services::passkeys;
 pub use services::totp;
 mod console;
 pub(crate) use actions::administrators::{is_administrator, record_audit_event};
+pub(crate) use actions::api_tokens::authenticate_bearer_token;

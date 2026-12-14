@@ -1,6 +1,6 @@
 use serde::Serialize;
 
-pub const ALLOWED_SCOPES: [&str; 8] = [
+pub const ALLOWED_SCOPES: [&str; 9] = [
     "files:read",
     "files:write",
     "search:read",
@@ -9,6 +9,7 @@ pub const ALLOWED_SCOPES: [&str; 8] = [
     "workspaces:read",
     "webhooks:write",
     "sync:read",
+    "tts:synthesize",
 ];
 
 #[derive(Clone, Debug, Serialize)]

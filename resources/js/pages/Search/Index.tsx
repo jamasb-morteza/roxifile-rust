@@ -24,6 +24,7 @@ import { Head, Link } from '@inertiajs/react';
 import { useEffect, useRef, useState } from 'react';
 import { json, mutate, type Page } from '../../lib/catalog-ui';
 import ConditionEditor, { type Rule } from '../../components/search/ConditionEditor';
+import AiOrganizationPanel from '../../components/search/AiOrganizationPanel';
 
 type Definition = {
     version: 1;
@@ -112,6 +113,7 @@ export default function Search() {
     const [savedLoading, setSavedLoading] = useState(true);
     const [savedRevision, setSavedRevision] = useState(0);
     const [savedOpen, setSavedOpen] = useState(false);
+    const [aiOpen, setAiOpen] = useState(false);
     const [conditionReset, setConditionReset] = useState(0);
     const [confirmId, setConfirmId] = useState<string | null>(null);
     const [savedNotice, setSavedNotice] = useState('');
@@ -326,6 +328,15 @@ export default function Search() {
                         >
                             <Bookmark aria-hidden="true" />
                             {t('Saved views', 'نماهای ذخیره‌شده')}
+                        </Button>
+                        <Button
+                            variant={aiOpen ? 'secondary' : 'outline'}
+                            size="sm"
+                            aria-expanded={aiOpen}
+                            onClick={() => setAiOpen((v) => !v)}
+                        >
+                            <Sparkles aria-hidden="true" />
+                            {t('AI Assistant', 'دستیار هوشمند')}
                         </Button>
                     </div>
                 </header>
@@ -642,6 +653,7 @@ export default function Search() {
                         </Button>
                     </div>
                 </div>
+                {aiOpen && <AiOrganizationPanel onOrganized={() => setRevision((v) => v + 1)} />}
                 {savedOpen && (
                     <section
                         className="space-y-3 rounded-xl border border-border/75 bg-card p-3.5 shadow-xs"
