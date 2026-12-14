@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { ChoiceCard, ChoiceCardGroup } from '@/components/ui/choice-card';
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { IconBadge, type IconTone } from '@/components/ui/icon-badge';
+import { Progress } from '@/components/ui/progress';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useLoadingIndicator } from '@/hooks/use-loading-indicator';
 import { Badge } from '@/components/ui/badge';
@@ -134,11 +136,11 @@ export function StorageUsage() {
                                 </span>
                             </div>
                         </div>
-                        <progress
+                        <Progress
                             aria-label={t('Storage quota usage', 'مصرف سهمیه ذخیره‌سازی')}
                             max={100}
                             value={pct}
-                            className="h-2.5 w-full overflow-hidden rounded-full border-0 bg-muted align-middle"
+                            className="h-2.5"
                         />
                         <div className="flex flex-wrap justify-between gap-2 text-xs text-muted-foreground">
                             <span>
@@ -191,34 +193,36 @@ export function StorageUsage() {
                             'انتقال فایل به سطل زباله سهمیه را آزاد نمی‌کند. فضای معوق فقط پس از تأیید آزادسازی ایمن آزاد می‌شود.',
                         )}
                     </p>
-                    <details className="rounded-xl border border-border/75 bg-muted/15 p-3.5 text-sm">
-                        <summary className="cursor-pointer font-medium">
+                    <Collapsible className="rounded-xl border border-border/75 bg-muted/15 p-3.5 text-sm">
+                        <CollapsibleTrigger className="flex w-full cursor-pointer items-center justify-between text-start font-medium">
                             {t('Advanced usage details', 'جزئیات پیشرفته مصرف')}
-                        </summary>
-                        <dl className="mt-3 space-y-2">
-                            <div className="flex flex-wrap justify-between gap-2">
-                                <dt>
-                                    {t(
-                                        'Logical file entries (including trash)',
-                                        'رکوردهای منطقی فایل (شامل سطل زباله)',
-                                    )}
-                                </dt>
-                                <dd>
-                                    <bdi>{usage.logical_file_count.toString()}</bdi>
-                                </dd>
-                            </div>
-                            <div className="flex flex-wrap justify-between gap-2">
-                                <dt>{t('Logical file size', 'حجم منطقی فایل‌ها')}</dt>
-                                <dd>{amount(usage.logical_file_bytes)}</dd>
-                            </div>
-                        </dl>
-                        <p className="mt-2 text-xs text-muted-foreground">
-                            {t(
-                                'Logical copies may reference the same stored object, so logical size can differ from charged storage. Quota is not local disk capacity.',
-                                'کپی‌های منطقی ممکن است به یک آبجکت مشترک اشاره کنند؛ بنابراین حجم منطقی با مصرف سهمیه متفاوت است. سهمیه به معنای ظرفیت دیسک محلی نیست.',
-                            )}
-                        </p>
-                    </details>
+                        </CollapsibleTrigger>
+                        <CollapsibleContent>
+                            <dl className="mt-3 space-y-2">
+                                <div className="flex flex-wrap justify-between gap-2">
+                                    <dt>
+                                        {t(
+                                            'Logical file entries (including trash)',
+                                            'رکوردهای منطقی فایل (شامل سطل زباله)',
+                                        )}
+                                    </dt>
+                                    <dd>
+                                        <bdi>{usage.logical_file_count.toString()}</bdi>
+                                    </dd>
+                                </div>
+                                <div className="flex flex-wrap justify-between gap-2">
+                                    <dt>{t('Logical file size', 'حجم منطقی فایل‌ها')}</dt>
+                                    <dd>{amount(usage.logical_file_bytes)}</dd>
+                                </div>
+                            </dl>
+                            <p className="mt-2 text-xs text-muted-foreground">
+                                {t(
+                                    'Logical copies may reference the same stored object, so logical size can differ from charged storage. Quota is not local disk capacity.',
+                                    'کپی‌های منطقی ممکن است به یک آبجکت مشترک اشاره کنند؛ بنابراین حجم منطقی با مصرف سهمیه متفاوت است. سهمیه به معنای ظرفیت دیسک محلی نیست.',
+                                )}
+                            </p>
+                        </CollapsibleContent>
+                    </Collapsible>
                 </div>
             )}
         </div>
@@ -532,28 +536,30 @@ export function AdvancedSettings() {
                         'نسخه آفلاین هر فایل را از منوی عملیات فایل مدیریت کنید.',
                     )}
                 </p>
-                <details className="rounded-xl border border-border/75 bg-muted/15 p-3.5 text-sm">
-                    <summary className="cursor-pointer font-medium">
+                <Collapsible className="rounded-xl border border-border/75 bg-muted/15 p-3.5 text-sm">
+                    <CollapsibleTrigger className="flex w-full cursor-pointer items-center justify-between text-start font-medium">
                         {t('Browser storage estimate', 'برآورد فضای مرورگر')}
-                    </summary>
-                    <p className="mt-2 text-xs text-muted-foreground">
-                        {t(
-                            'Origin-wide estimate, not the account quota or exact offline usage.',
-                            'برآورد کل فضای این سایت در مرورگر، نه سهمیه حساب یا مصرف دقیق آفلاین.',
-                        )}
-                    </p>
-                    <p className="mt-2" role="status">
-                        {loading ? (
-                            t('Loading…', 'در حال بارگذاری…')
-                        ) : estimate ? (
-                            <bdi>
-                                {storageSize(BigInt(estimate.usage))} / {storageSize(BigInt(estimate.quota))}
-                            </bdi>
-                        ) : (
-                            t('Estimate unavailable', 'برآورد در دسترس نیست')
-                        )}
-                    </p>
-                </details>
+                    </CollapsibleTrigger>
+                    <CollapsibleContent>
+                        <p className="mt-2 text-xs text-muted-foreground">
+                            {t(
+                                'Origin-wide estimate, not the account quota or exact offline usage.',
+                                'برآورد کل فضای این سایت در مرورگر، نه سهمیه حساب یا مصرف دقیق آفلاین.',
+                            )}
+                        </p>
+                        <p className="mt-2" role="status">
+                            {loading ? (
+                                t('Loading…', 'در حال بارگذاری…')
+                            ) : estimate ? (
+                                <bdi>
+                                    {storageSize(BigInt(estimate.usage))} / {storageSize(BigInt(estimate.quota))}
+                                </bdi>
+                            ) : (
+                                t('Estimate unavailable', 'برآورد در دسترس نیست')
+                            )}
+                        </p>
+                    </CollapsibleContent>
+                </Collapsible>
             </section>
         </div>
     );

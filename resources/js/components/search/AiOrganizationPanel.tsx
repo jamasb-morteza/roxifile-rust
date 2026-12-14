@@ -1,10 +1,13 @@
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { ChoiceCard, ChoiceCardGroup } from '@/components/ui/choice-card';
 import { IconBadge } from '@/components/ui/icon-badge';
 import { Input } from '@/components/ui/input';
+import { Switch } from '@/components/ui/switch';
 import { json, mutate } from '@/lib/catalog-ui';
 import { useLocale } from '@/lib/ui-preferences';
-import { FolderTree, Lock, RefreshCw, Search, Sparkles, Tag, Wand2 } from 'lucide-react';
+import { toast } from '@ui-sdk/react/toast';
+import { Cpu, FolderTree, Lock, RefreshCw, Search, Sparkles, Tag, Wand2, Zap } from 'lucide-react';
 import { useEffect, useState } from 'react';
 
 type AiPreferences = {
@@ -94,11 +97,14 @@ export default function AiOrganizationPanel({ onOrganized }: { onOrganized?: () 
         try {
             const updated = await mutate<AiPreferences>('/ai/preferences', 'PATCH', nextPrefs);
             setPrefs(updated);
-            setNotice(t('AI preferences saved.', 'تنظیمات هوش مصنوعی ذخیره شد.'));
+            const msg = t('AI preferences saved.', 'تنظیمات هوش مصنوعی ذخیره شد.');
+            setNotice(msg);
+            toast.success(msg);
         } catch (err) {
-            setError(
-                err instanceof Error ? err.message : t('Failed to save preferences.', 'ذخیره تنظیمات ناموفق بود.'),
-            );
+            const msg =
+                err instanceof Error ? err.message : t('Failed to save preferences.', 'ذخیره تنظیمات ناموفق بود.');
+            setError(msg);
+            toast.error(msg);
         } finally {
             setBusy(false);
         }
@@ -114,14 +120,16 @@ export default function AiOrganizationPanel({ onOrganized }: { onOrganized?: () 
                 skipped_encrypted: number;
                 provider_used: string;
             }>('/ai/index', 'POST', {});
-            setNotice(
-                t(
-                    `Indexed ${res.indexed_count} files (${res.skipped_encrypted} encrypted excluded, provider: ${res.provider_used}).`,
-                    `${res.indexed_count} فایل ایندکس شد (${res.skipped_encrypted} فایل رمزنگاری‌شده مستثنی شد، ارائه‌دهنده: ${res.provider_used}).`,
-                ),
+            const msg = t(
+                `Indexed ${res.indexed_count} files (${res.skipped_encrypted} encrypted excluded, provider: ${res.provider_used}).`,
+                `${res.indexed_count} فایل ایندکس شد (${res.skipped_encrypted} فایل رمزنگاری‌شده مستثنی شد، ارائه‌دهنده: ${res.provider_used}).`,
             );
+            setNotice(msg);
+            toast.success(msg);
         } catch (err) {
-            setError(err instanceof Error ? err.message : t('Indexing failed.', 'ایندکس محتوا ناموفق بود.'));
+            const msg = err instanceof Error ? err.message : t('Indexing failed.', 'ایندکس محتوا ناموفق بود.');
+            setError(msg);
+            toast.error(msg);
         } finally {
             setBusy(false);
         }
@@ -210,19 +218,20 @@ export default function AiOrganizationPanel({ onOrganized }: { onOrganized?: () 
                 file_ids: orgPlan.map((item) => Number(item.file_id)).filter((id) => Number.isFinite(id) && id > 0),
             });
             setOrgPlan([]);
-            setNotice(
-                t(
-                    `Organized ${res.moved_count} files into ${res.created_folders.length} new folders.`,
-                    `${res.moved_count} فایل در ${res.created_folders.length} پوشه جدید مرتب شد.`,
-                ),
+            const msg = t(
+                `Organized ${res.moved_count} files into ${res.created_folders.length} new folders.`,
+                `${res.moved_count} فایل در ${res.created_folders.length} پوشه جدید مرتب شد.`,
             );
+            setNotice(msg);
+            toast.success(msg);
             onOrganized?.();
         } catch (err) {
-            setError(
+            const msg =
                 err instanceof Error
                     ? err.message
-                    : t('Smart organization failed.', 'اعمال سازماندهی هوشمند ناموفق بود.'),
-            );
+                    : t('Smart organization failed.', 'اعمال سازماندهی هوشمند ناموفق بود.');
+            setError(msg);
+            toast.error(msg);
         } finally {
             setBusy(false);
         }
@@ -252,56 +261,94 @@ export default function AiOrganizationPanel({ onOrganized }: { onOrganized?: () 
             </div>
 
             {!loadingPrefs && (
-                <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
-                    <label className="flex items-center gap-2 text-xs font-medium">
-                        <input
-                            type="checkbox"
+                <div className="space-y-3">
+                    <div className="flex items-center justify-between gap-3 rounded-lg border border-border/70 bg-muted/25 px-3 py-2">
+                        <div className="min-w-0">
+                            <span className="block text-xs font-medium text-foreground">
+                                {t('Enable local AI organization', 'فعال‌سازی هوش مصنوعی محلی')}
+                            </span>
+                            <span className="block text-[11px] text-muted-foreground">
+                                {t(
+                                    'Required opt-in before indexing or semantic ranking runs.',
+                                    'تا قبل از فعال‌سازی، هیچ پردازش یا ایندکسی انجام نمی‌شود.',
+                                )}
+                            </span>
+                        </div>
+                        <Switch
                             checked={prefs.enabled}
                             disabled={busy}
-                            onChange={(e) => {
-                                const next = { ...prefs, enabled: e.target.checked };
+                            aria-label={t('Enable local AI organization', 'فعال‌سازی هوش مصنوعی محلی')}
+                            onCheckedChange={(checked) => {
+                                const next = { ...prefs, enabled: Boolean(checked) };
                                 setPrefs(next);
                                 void savePrefs(next);
                             }}
                         />
-                        {t('Enable local AI organization', 'فعال‌سازی هوش مصنوعی محلی')}
-                    </label>
-                    <label className="block space-y-1 text-xs">
-                        <span className="text-muted-foreground">{t('Engine', 'موتور')}</span>
-                        <select
-                            className={fieldClass}
-                            value={prefs.provider}
+                    </div>
+                    <ChoiceCardGroup label={t('AI engine', 'موتور پردازش')} columns={2}>
+                        <ChoiceCard
+                            selected={prefs.provider === 'ollama'}
                             disabled={busy}
-                            onChange={(e) =>
-                                setPrefs((p) => ({ ...p, provider: e.target.value as 'ollama' | 'local_lexical' }))
-                            }
-                        >
-                            <option value="ollama">
-                                {t('Local Ollama + fallback', 'Ollama محلی + پشتیبان آفلاین')}
-                            </option>
-                            <option value="local_lexical">{t('Built-in lexical engine', 'موتور آفلاین داخلی')}</option>
-                        </select>
-                    </label>
-                    <label className="block space-y-1 text-xs">
-                        <span className="text-muted-foreground">{t('Ollama URL', 'آدرس Ollama')}</span>
-                        <Input
-                            className={fieldClass}
-                            dir="ltr"
-                            value={prefs.base_url}
-                            disabled={busy}
-                            onChange={(e) => setPrefs((p) => ({ ...p, base_url: e.target.value }))}
+                            icon={Cpu}
+                            tone="violet"
+                            badge={t('Recommended', 'پیشنهادی')}
+                            title={t('Local Ollama + fallback', 'Ollama محلی + پشتیبان آفلاین')}
+                            description={t(
+                                'Uses your self-hosted Ollama embeddings with local fallback.',
+                                'از مدل Ollama روی سیستم شما استفاده می‌کند و در نبود آن به موتور آفلاین می‌رود.',
+                            )}
+                            onSelect={() => setPrefs((p) => ({ ...p, provider: 'ollama' }))}
                         />
-                    </label>
-                    <label className="block space-y-1 text-xs">
-                        <span className="text-muted-foreground">{t('Embedding model', 'مدل برداری')}</span>
-                        <div className="flex gap-1.5">
-                            <Input
-                                className={fieldClass}
-                                dir="ltr"
-                                value={prefs.embedding_model}
-                                disabled={busy}
-                                onChange={(e) => setPrefs((p) => ({ ...p, embedding_model: e.target.value }))}
-                            />
+                        <ChoiceCard
+                            selected={prefs.provider === 'local_lexical'}
+                            disabled={busy}
+                            icon={Zap}
+                            tone="emerald"
+                            title={t('Built-in offline engine', 'موتور آفلاین داخلی')}
+                            description={t(
+                                'Fast zero-service lexical vectors without external processes.',
+                                'بردارهای معنایی سریع و کاملاً داخلی بدون نیاز به سرویس جانبی.',
+                            )}
+                            onSelect={() => setPrefs((p) => ({ ...p, provider: 'local_lexical' }))}
+                        />
+                    </ChoiceCardGroup>
+                    {prefs.provider === 'ollama' && (
+                        <div className="grid gap-2.5 sm:grid-cols-2">
+                            <label className="block space-y-1 text-xs">
+                                <span className="text-muted-foreground">{t('Ollama URL', 'آدرس Ollama')}</span>
+                                <Input
+                                    className={fieldClass}
+                                    dir="ltr"
+                                    value={prefs.base_url}
+                                    disabled={busy}
+                                    onChange={(e) => setPrefs((p) => ({ ...p, base_url: e.target.value }))}
+                                />
+                            </label>
+                            <label className="block space-y-1 text-xs">
+                                <span className="text-muted-foreground">{t('Embedding model', 'مدل برداری')}</span>
+                                <div className="flex gap-1.5">
+                                    <Input
+                                        className={fieldClass}
+                                        dir="ltr"
+                                        value={prefs.embedding_model}
+                                        disabled={busy}
+                                        onChange={(e) => setPrefs((p) => ({ ...p, embedding_model: e.target.value }))}
+                                    />
+                                    <Button
+                                        type="button"
+                                        size="sm"
+                                        variant="outline"
+                                        disabled={busy}
+                                        onClick={() => void savePrefs(prefs)}
+                                    >
+                                        {t('Save', 'ذخیره')}
+                                    </Button>
+                                </div>
+                            </label>
+                        </div>
+                    )}
+                    {prefs.provider === 'local_lexical' && (
+                        <div className="flex justify-end">
                             <Button
                                 type="button"
                                 size="sm"
@@ -309,10 +356,10 @@ export default function AiOrganizationPanel({ onOrganized }: { onOrganized?: () 
                                 disabled={busy}
                                 onClick={() => void savePrefs(prefs)}
                             >
-                                {t('Save', 'ذخیره')}
+                                {t('Save preferences', 'ذخیره تنظیمات')}
                             </Button>
                         </div>
-                    </label>
+                    )}
                 </div>
             )}
 

@@ -1745,9 +1745,7 @@ try {
     await button('Saved views');
     await wait('document.body.innerText.includes("Initial view")');
     await input('main input[aria-label="Saved view name"]', 'QA smart folder');
-    await evaluate(
-        '(()=>{const e=document.querySelector("main select[aria-label=\\"Saved view type\\"]");e.value="smart_folder";e.dispatchEvent(new Event("change",{bubbles:true}));})()',
-    );
+    await evaluate('document.querySelector("[data-testid=\\"saved-kind-smart-folder\\"]")?.click()');
     await button('Save current filters');
     await wait('document.body.innerText.includes("QA smart folder")');
     const view = savedViews.find((item) => item.name === 'QA smart folder');
@@ -1901,15 +1899,18 @@ try {
     await button('Storage usage');
     await wait('document.body.innerText.includes("Storage usage is unavailable.")');
     await button('Refresh usage');
-    await wait('document.querySelector("main progress")?.value === 50');
+    await wait('document.querySelector("main [role=progressbar]")?.getAttribute("aria-valuenow") === "50"');
     assert.equal(
         await evaluate(
             'Array.from(document.querySelectorAll("main bdi")).find(b=>b.title==="536870912 B")?.textContent',
         ),
         '512.0 MiB',
     );
-    assert.equal(await evaluate('document.querySelector("main details").open'), false);
-    await evaluate('document.querySelector("main details summary").click()');
+    assert.equal(
+        await evaluate('document.querySelector("main [aria-expanded]")?.getAttribute("aria-expanded")'),
+        'false',
+    );
+    await evaluate('document.querySelector("main [aria-expanded]").click()');
     await wait('document.body.innerText.includes("Logical file size")');
     assert.equal(
         await evaluate(
@@ -1920,9 +1921,9 @@ try {
     quotaInvalid = true;
     await button('Refresh usage');
     await wait('document.body.innerText.includes("Storage usage is unavailable.")');
-    assert.equal(await evaluate('!!document.querySelector("main progress")'), false);
+    assert.equal(await evaluate('!!document.querySelector("main [role=progressbar]")'), false);
     await button('Refresh usage');
-    await wait('document.querySelector("main progress")?.value === 50');
+    await wait('document.querySelector("main [role=progressbar]")?.getAttribute("aria-valuenow") === "50"');
     assert.equal(quotaRequests, 4);
     await writeFile(
         join(temp, 'storage-desktop.png'),
@@ -1951,8 +1952,11 @@ try {
     await wait(
         'document.body.innerText.includes("Offline storage on this device") && document.body.innerText.includes("64.0 MiB")',
     );
-    assert.equal(await evaluate('document.querySelector("main details").open'), false);
-    await evaluate('document.querySelector("main details summary").click()');
+    assert.equal(
+        await evaluate('document.querySelector("main [aria-expanded]")?.getAttribute("aria-expanded")'),
+        'false',
+    );
+    await evaluate('document.querySelector("main [aria-expanded]").click()');
     await wait('document.body.innerText.includes("Origin-wide estimate")');
     await evaluate(
         '(()=>{const e=Array.from(document.querySelectorAll("main select")).find(s=>s.querySelector("option[value=dark]"));e.value="dark";e.dispatchEvent(new Event("change",{bubbles:true}));})()',

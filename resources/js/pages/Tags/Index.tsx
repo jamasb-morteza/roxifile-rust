@@ -1,13 +1,15 @@
 import { Badge } from '@/components/ui/badge';
 import { Button, buttonVariants } from '@/components/ui/button';
+import { ColorSwatchPicker } from '@/components/ui/color-swatch-picker';
 import { IconBadge } from '@/components/ui/icon-badge';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useLoadingIndicator } from '@/hooks/use-loading-indicator';
 import { useNavigationGuard } from '@/layouts/navigation-guard';
-import { errorLabel, json, mutate, type Locale } from '@/lib/catalog-ui';
+import { errorLabel, json, mutate } from '@/lib/catalog-ui';
 import { useLocale } from '@/lib/ui-preferences';
 import { Head, Link } from '@inertiajs/react';
+import { toast } from '@ui-sdk/react/toast';
 import { GitMerge, Pencil, Plus, RotateCcw, Search, Sparkles, Tag, Trash2, X } from 'lucide-react';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 
@@ -25,8 +27,6 @@ type DuplicateCleanupResult = {
     merged_tags: number;
     reassigned_items: number;
 };
-
-const TAG_COLORS = ['slate', 'red', 'orange', 'amber', 'emerald', 'teal', 'sky', 'blue', 'violet', 'rose'] as const;
 
 const COLOR_DOTS: Record<string, string> = {
     slate: 'bg-slate-500',
@@ -48,23 +48,6 @@ function parseParentId(raw: string): number | null {
     if (!raw.trim()) return null;
     const n = Number(raw);
     return Number.isSafeInteger(n) && n > 0 ? n : null;
-}
-
-function colorLabel(color: string, locale: Locale): string {
-    if (locale !== 'fa') return color;
-    const map: Record<string, string> = {
-        slate: 'طوسی',
-        red: 'قرمز',
-        orange: 'نارنجی',
-        amber: 'کهربایی',
-        emerald: 'زمردی',
-        teal: 'فیروزه‌ای',
-        sky: 'آسمانی',
-        blue: 'آبی',
-        violet: 'بنفش',
-        rose: 'صورتی',
-    };
-    return map[color] ?? color;
 }
 
 export default function TagExplorer() {
@@ -167,7 +150,9 @@ export default function TagExplorer() {
         try {
             await action();
         } catch (err) {
-            setError(errorLabel(err, locale));
+            const msg = errorLabel(err, locale);
+            setError(msg);
+            toast.error(msg);
         } finally {
             setBusyAction(false);
         }
@@ -189,6 +174,7 @@ export default function TagExplorer() {
             setNewParentId('');
             setCreateOpen(false);
             setNotice(t('Tag created.', 'برچسب ایجاد شد.'));
+            toast.success(t('Tag created.', 'برچسب ایجاد شد.'));
             setRevision((v) => v + 1);
         });
     }
@@ -205,6 +191,7 @@ export default function TagExplorer() {
             });
             setEditingId(null);
             setNotice(t('Tag updated.', 'برچسب به‌روزرسانی شد.'));
+            toast.success(t('Tag updated.', 'برچسب به‌روزرسانی شد.'));
             setRevision((v) => v + 1);
         });
     }
@@ -215,6 +202,7 @@ export default function TagExplorer() {
             setDeleteConfirmId(null);
             if (editingId === id) setEditingId(null);
             setNotice(t('Tag deleted.', 'برچسب حذف شد.'));
+            toast.success(t('Tag deleted.', 'برچسب حذف شد.'));
             setRevision((v) => v + 1);
         });
     }
@@ -252,6 +240,7 @@ export default function TagExplorer() {
             setMergeSourceId(null);
             setMergeTargetId('');
             setNotice(t('Tag merged.', 'برچسب ادغام شد.'));
+            toast.success(t('Tag merged.', 'برچسب ادغام شد.'));
             setRevision((v) => v + 1);
         });
     }
@@ -481,20 +470,16 @@ export default function TagExplorer() {
                                 disabled={busyAction}
                                 onChange={(e) => setEditCategory(e.target.value)}
                             />
-                            <select
-                                className={selectClass}
-                                aria-label={t('Edit color', 'ویرایش رنگ')}
-                                value={editColor}
-                                disabled={busyAction}
-                                onChange={(e) => setEditColor(e.target.value)}
-                            >
-                                <option value="">{t('No color', 'بدون رنگ')}</option>
-                                {TAG_COLORS.map((c) => (
-                                    <option key={c} value={c}>
-                                        {colorLabel(c, locale)}
-                                    </option>
-                                ))}
-                            </select>
+                            <div className="sm:col-span-2 lg:col-span-2 flex items-center">
+                                <ColorSwatchPicker
+                                    compact
+                                    locale={locale}
+                                    value={editColor}
+                                    onChange={setEditColor}
+                                    disabled={busyAction}
+                                    label={t('Edit color', 'ویرایش رنگ')}
+                                />
+                            </div>
                             <select
                                 className={selectClass}
                                 aria-label={t('Edit parent tag', 'ویرایش برچسب والد')}
@@ -640,20 +625,15 @@ export default function TagExplorer() {
                                 disabled={busyAction}
                                 onChange={(e) => setNewCategory(e.target.value)}
                             />
-                            <select
-                                className={selectClass}
-                                aria-label={t('Tag color', 'رنگ برچسب')}
-                                value={newColor}
-                                disabled={busyAction}
-                                onChange={(e) => setNewColor(e.target.value)}
-                            >
-                                <option value="">{t('No color', 'بدون رنگ')}</option>
-                                {TAG_COLORS.map((c) => (
-                                    <option key={c} value={c}>
-                                        {colorLabel(c, locale)}
-                                    </option>
-                                ))}
-                            </select>
+                            <div className="sm:col-span-2 lg:col-span-2 flex items-center">
+                                <ColorSwatchPicker
+                                    locale={locale}
+                                    value={newColor}
+                                    onChange={setNewColor}
+                                    disabled={busyAction}
+                                    label={t('Tag color', 'رنگ برچسب')}
+                                />
+                            </div>
                             <select
                                 className={selectClass}
                                 aria-label={t('Parent tag', 'برچسب والد')}

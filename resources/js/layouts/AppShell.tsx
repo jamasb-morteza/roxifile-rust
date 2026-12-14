@@ -40,7 +40,11 @@ import { workspaces, type Workspace } from './workspaces';
 import { useLocale } from '../lib/ui-preferences';
 import AppearanceControls from '../components/account/AppearanceControls';
 import BrandMark from '../components/account/BrandMark';
+import { CommandPalette } from '../components/navigation/CommandPalette';
+import { Avatar, AvatarFallback } from '../components/ui/avatar';
 import { IconBadge, type IconTone } from '../components/ui/icon-badge';
+import { SegmentedControl, SegmentedControlItem } from '../components/ui/segmented-control';
+import { Toaster } from '../components/ui/sonner';
 import { formatRouteAnnouncement } from '../lib/a11y';
 import { clearCatalogClipboard } from '../lib/catalog-clipboard';
 import {
@@ -97,6 +101,7 @@ export default function AppShell({
     }, []);
     const trigger = useRef<HTMLButtonElement>(null);
     const [mobileOpen, setMobileOpen] = useState(false);
+    const [commandOpen, setCommandOpen] = useState(false);
     const [signingOut, setSigningOut] = useState(false);
     const [navigationBlocked, setNavigationBlocked] = useState(false);
     const [sidebarWidth, setSidebarWidth] = useState<number>(() => readStoredSidebarWidth());
@@ -347,12 +352,11 @@ export default function AppShell({
                         aria-label={t('Profile menu', 'منوی پروفایل')}
                         disabled={navigationBlocked || signingOut}
                     >
-                        <span
-                            aria-hidden="true"
-                            className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-primary/14 text-xs font-semibold text-primary ring-1 ring-primary/20"
-                        >
-                            {profileInitial || <UserRound className="size-3.5" />}
-                        </span>
+                        <Avatar className="size-7 rounded-lg ring-1 ring-primary/20">
+                            <AvatarFallback className="rounded-lg bg-primary/14 text-xs font-semibold text-primary">
+                                {profileInitial || <UserRound className="size-3.5" />}
+                            </AvatarFallback>
+                        </Avatar>
                         <span className="min-w-0 flex-1 truncate text-start text-[13px] font-medium">
                             {page.props.profileName || t('Profile', 'پروفایل')}
                         </span>
@@ -491,35 +495,30 @@ export default function AppShell({
                         RoxiFile
                     </span>
                     {registry.length > 1 ? (
-                        <div className="inline-flex items-center gap-1.5 rounded-lg border border-border/80 bg-muted/45 ps-1.5 pe-1 py-0.5">
-                            <IconBadge
-                                icon={WorkspaceIcon}
-                                tone={
-                                    workspace.id === 'music'
-                                        ? 'violet'
-                                        : workspace.id === 'gallery'
-                                          ? 'emerald'
-                                          : 'amber'
-                                }
-                                size="xs"
-                            />
-                            <select
-                                aria-label={t('Workspace', 'فضای کاری')}
-                                value={workspace.id}
-                                disabled={navigationBlocked}
-                                className="h-6 bg-transparent pe-1 text-xs font-medium text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-                                onChange={(event) => {
-                                    const next = registry.find((item) => item.id === event.target.value);
-                                    if (next && next.id !== workspace.id) router.visit(next.href);
-                                }}
-                            >
-                                {registry.map((item) => (
-                                    <option key={item.id} value={item.id}>
-                                        {t(...item.label)}
-                                    </option>
-                                ))}
-                            </select>
-                        </div>
+                        <SegmentedControl
+                            aria-label={t('Workspace', 'فضای کاری')}
+                            value={workspace.id}
+                            disabled={navigationBlocked}
+                            onValueChange={(nextId) => {
+                                const next = registry.find((item) => item.id === nextId);
+                                if (next && next.id !== workspace.id) router.visit(next.href);
+                            }}
+                        >
+                            {registry.map((item) => {
+                                const ItemIcon = item.icon;
+                                return (
+                                    <SegmentedControlItem
+                                        key={item.id}
+                                        value={item.id}
+                                        data-workspace-id={item.id}
+                                        aria-label={t(...item.label)}
+                                    >
+                                        <ItemIcon className="size-3.5 shrink-0" aria-hidden="true" />
+                                        <span className="hidden sm:inline">{t(...item.label)}</span>
+                                    </SegmentedControlItem>
+                                );
+                            })}
+                        </SegmentedControl>
                     ) : (
                         <span
                             aria-label={t('Active workspace', 'فضای کاری فعال')}
@@ -529,7 +528,22 @@ export default function AppShell({
                             {t(...workspace.label)}
                         </span>
                     )}
-                    <div className="ms-auto">
+                    <div className="ms-auto flex items-center gap-2">
+                        <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            disabled={navigationBlocked}
+                            onClick={() => setCommandOpen(true)}
+                            aria-label={t('Quick command search', 'دسترسی و جستجوی سریع')}
+                            className="h-8 gap-1.5 px-2.5 text-xs text-muted-foreground"
+                        >
+                            <Search className="size-3.5" aria-hidden="true" />
+                            <span className="hidden md:inline">{t('Quick jump…', 'دسترسی سریع…')}</span>
+                            <kbd className="hidden rounded border border-border/80 bg-muted/60 px-1 py-0.5 font-mono text-[10px] sm:inline">
+                                ⌘K
+                            </kbd>
+                        </Button>
                         <AppearanceControls />
                     </div>
                 </header>
@@ -587,7 +601,60 @@ export default function AppShell({
                         locale={locale}
                     />
                 </div>
+                <nav
+                    aria-label={t('Mobile quick navigation', 'ناوبری سریع موبایل')}
+                    className="flex shrink-0 items-center justify-around border-t border-border/75 bg-background/95 px-2 py-1 lg:hidden"
+                >
+                    {[
+                        {
+                            href: '/files',
+                            label: t('Files', 'فایل‌ها'),
+                            icon: Folder,
+                            active: inFiles && !page.props.trash,
+                        },
+                        {
+                            href: '/search',
+                            label: t('Search', 'جستجو'),
+                            icon: Search,
+                            active: page.component === 'Search/Index',
+                        },
+                        {
+                            href: '/gallery',
+                            label: t('Gallery', 'گالری'),
+                            icon: Images,
+                            active: page.component === 'Gallery/Index',
+                        },
+                        {
+                            href: '/music',
+                            label: t('Music', 'موزیک'),
+                            icon: Music,
+                            active: page.component === 'Music/Index',
+                        },
+                    ].map((item) => {
+                        const NavIcon = item.icon;
+                        return (
+                            <Link
+                                key={item.href}
+                                href={item.href}
+                                aria-current={item.active ? 'page' : undefined}
+                                aria-disabled={navigationBlocked || undefined}
+                                onClick={guardNavigation}
+                                className="flex min-w-0 flex-1 flex-col items-center gap-0.5 rounded-lg px-1 py-1 text-[11px] font-medium text-muted-foreground transition-colors aria-[current=page]:text-primary"
+                            >
+                                <NavIcon className="size-4" aria-hidden="true" />
+                                <span className="truncate">{item.label}</span>
+                            </Link>
+                        );
+                    })}
+                </nav>
             </div>
+            <CommandPalette
+                open={commandOpen}
+                onOpenChange={setCommandOpen}
+                administrator={Boolean(page.props.administrator)}
+                disabled={navigationBlocked}
+            />
+            <Toaster className="bottom-16" />
             {mobileOpen && (
                 <dialog
                     ref={setDrawer}

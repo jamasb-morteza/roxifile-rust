@@ -63,7 +63,7 @@ export async function runGalleryChecks({
     await chooseTheme({ evaluate, wait }, 'light');
     await click('Close panel', player);
     await evaluate('document.querySelector("[data-transfer-slot] aside > button").click()');
-    await setSelect('Workspace', 'gallery', 'document.querySelector("header")');
+    await evaluate('document.querySelector("header [data-workspace-id=\\"gallery\\"]")?.click()');
     await wait('location.pathname==="/gallery" && ' + assetCount + '===24');
     assert.equal(await evaluate(audio + '===window.__musicAudio && !' + audio + '.paused'), true);
     assert.equal(await evaluate('document.querySelector("[data-transfer-slot] aside")===window.__transfer'), true);

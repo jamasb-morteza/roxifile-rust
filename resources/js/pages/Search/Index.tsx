@@ -1,9 +1,12 @@
 import { Button, buttonVariants } from '@/components/ui/button';
+import { ChoiceCard, ChoiceCardGroup } from '@/components/ui/choice-card';
 import { IconBadge, iconToneClass } from '@/components/ui/icon-badge';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
+import { Switch } from '@/components/ui/switch';
 import { useLoadingIndicator } from '@/hooks/use-loading-indicator';
+import { toast } from '@ui-sdk/react/toast';
 import {
     Search as SearchIcon,
     SlidersHorizontal,
@@ -198,10 +201,13 @@ export default function Search() {
             );
             setEditing(null);
             setName('');
-            setSavedNotice(t('Saved view updated.', 'نما ذخیره شد.'));
+            const msg = t('Saved view updated.', 'نما ذخیره شد.');
+            setSavedNotice(msg);
+            toast.success(msg);
             setSavedRevision((v) => v + 1);
         } catch {
             setSavedError(true);
+            toast.error(t('Could not save view.', 'ذخیره نما ناموفق بود.'));
         } finally {
             setSaving(false);
         }
@@ -223,10 +229,13 @@ export default function Search() {
                 setEditing(null);
                 setName('');
             }
-            setSavedNotice(t('Saved view deleted.', 'نما حذف شد.'));
+            const msg = t('Saved view deleted.', 'نما حذف شد.');
+            setSavedNotice(msg);
+            toast.success(msg);
             setSavedRevision((v) => v + 1);
         } catch {
             setSavedError(true);
+            toast.error(t('Could not delete view.', 'حذف نما ناموفق بود.'));
         } finally {
             setSaving(false);
         }
@@ -506,22 +515,20 @@ export default function Search() {
                                     {input(t('Metadata key', 'کلید فراداده'), 'metadata_key')}
                                     {input(t('Metadata value', 'مقدار فراداده'), 'metadata_value')}
                                 </div>
-                                <div className="flex flex-wrap items-center gap-4 pt-1 text-xs">
-                                    <label className="flex items-center gap-2">
-                                        <input
-                                            type="checkbox"
-                                            className="size-3.5 rounded accent-primary"
+                                <div className="flex flex-wrap items-center gap-5 pt-1 text-xs">
+                                    <label className="flex cursor-pointer items-center gap-2">
+                                        <Switch
                                             checked={definition.subtree ?? false}
-                                            onChange={(e) => put('subtree', e.target.checked)}
+                                            onCheckedChange={(checked) => put('subtree', Boolean(checked))}
+                                            aria-label={t('Include subfolders', 'شامل زیرپوشه‌ها')}
                                         />
                                         {t('Include subfolders', 'شامل زیرپوشه‌ها')}
                                     </label>
-                                    <label className="flex items-center gap-2">
-                                        <input
-                                            type="checkbox"
-                                            className="size-3.5 rounded accent-primary"
+                                    <label className="flex cursor-pointer items-center gap-2">
+                                        <Switch
                                             checked={definition.trash ?? false}
-                                            onChange={(e) => put('trash', e.target.checked)}
+                                            onCheckedChange={(checked) => put('trash', Boolean(checked))}
+                                            aria-label={t('Trash only', 'فقط زباله‌دان')}
                                         />
                                         {t('Trash only', 'فقط زباله‌دان')}
                                     </label>
@@ -671,52 +678,71 @@ export default function Search() {
                             </p>
                         </div>
                         <form
-                            className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]"
+                            className="space-y-3"
                             onSubmit={(e) => {
                                 e.preventDefault();
                                 void save();
                             }}
                         >
-                            <Input
-                                aria-label={t('Saved view name', 'نام نمای ذخیره‌شده')}
-                                placeholder={t('View name', 'نام نما')}
-                                required
-                                maxLength={120}
-                                value={name}
-                                disabled={saving || savedLoading}
-                                onChange={(e) => setName(e.target.value)}
-                            />
-                            <select
-                                className={field}
-                                aria-label={t('Saved view type', 'نوع نما')}
-                                value={savedKind}
-                                disabled={saving || savedLoading}
-                                onChange={(e) =>
-                                    setSavedKind(e.target.value === 'smart_folder' ? 'smart_folder' : 'search')
-                                }
-                            >
-                                <option value="search">{t('Saved search', 'جست‌وجوی ذخیره‌شده')}</option>
-                                <option value="smart_folder">{t('Smart folder', 'پوشه هوشمند')}</option>
-                            </select>
-                            <Button type="submit" size="sm" disabled={saving || savedLoading || !name.trim()}>
-                                {editing
-                                    ? t('Update saved view', 'به‌روزرسانی نما')
-                                    : t('Save current filters', 'ذخیره فیلترها')}
-                            </Button>
-                            {editing && (
-                                <Button
-                                    variant="ghost"
-                                    size="sm"
-                                    type="button"
-                                    disabled={saving}
-                                    onClick={() => {
-                                        setEditing(null);
-                                        setName('');
-                                    }}
-                                >
-                                    {t('Cancel edit', 'لغو ویرایش')}
+                            <ChoiceCardGroup label={t('Saved view type', 'نوع نما')} columns={2}>
+                                <ChoiceCard
+                                    testId="saved-kind-search"
+                                    selected={savedKind === 'search'}
+                                    disabled={saving || savedLoading}
+                                    icon={SearchIcon}
+                                    tone="indigo"
+                                    title={t('Saved search', 'جست‌وجوی ذخیره‌شده')}
+                                    description={t(
+                                        'Re-run these filters anytime from your list.',
+                                        'اجرای سریع همین فیلترها در هر زمان.',
+                                    )}
+                                    onSelect={() => setSavedKind('search')}
+                                />
+                                <ChoiceCard
+                                    testId="saved-kind-smart-folder"
+                                    selected={savedKind === 'smart_folder'}
+                                    disabled={saving || savedLoading}
+                                    icon={FolderSearch}
+                                    tone="amber"
+                                    title={t('Smart folder', 'پوشه هوشمند')}
+                                    description={t(
+                                        'Pin as a dynamic virtual folder matching these rules.',
+                                        'پین به عنوان یک پوشه پویا بر اساس این شروط.',
+                                    )}
+                                    onSelect={() => setSavedKind('smart_folder')}
+                                />
+                            </ChoiceCardGroup>
+                            <div className="flex flex-wrap items-center gap-2">
+                                <Input
+                                    aria-label={t('Saved view name', 'نام نمای ذخیره‌شده')}
+                                    placeholder={t('View name', 'نام نما')}
+                                    required
+                                    maxLength={120}
+                                    className="min-w-48 flex-1"
+                                    value={name}
+                                    disabled={saving || savedLoading}
+                                    onChange={(e) => setName(e.target.value)}
+                                />
+                                <Button type="submit" size="sm" disabled={saving || savedLoading || !name.trim()}>
+                                    {editing
+                                        ? t('Update saved view', 'به‌روزرسانی نما')
+                                        : t('Save current filters', 'ذخیره فیلترها')}
                                 </Button>
-                            )}
+                                {editing && (
+                                    <Button
+                                        variant="ghost"
+                                        size="sm"
+                                        type="button"
+                                        disabled={saving}
+                                        onClick={() => {
+                                            setEditing(null);
+                                            setName('');
+                                        }}
+                                    >
+                                        {t('Cancel edit', 'لغو ویرایش')}
+                                    </Button>
+                                )}
+                            </div>
                         </form>
                         {savedError && (
                             <div

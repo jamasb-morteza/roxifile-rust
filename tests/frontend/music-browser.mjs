@@ -391,9 +391,7 @@ try {
     await wait('location.pathname==="/files" && document.body.innerText.includes("This folder is empty.")');
     assert.equal(await evaluate(audio + '===window.__musicAudio && !' + audio + '.paused'), true);
     assert.equal(await evaluate('document.querySelector("[data-transfer-slot] aside")===window.__transfer'), true);
-    await evaluate(
-        '(()=>{const e=document.querySelector("header select[aria-label=Workspace]");e.value="music";e.dispatchEvent(new Event("change",{bubbles:true}));})()',
-    );
+    await evaluate('document.querySelector("header [data-workspace-id=\\"music\\"]")?.click()');
     await wait('location.pathname==="/music" && !!document.querySelector("[data-music-track]")');
     assert.equal(await evaluate(audio + '===window.__musicAudio && !' + audio + '.paused'), true);
     await click('Current track', 'document.querySelector("main")');
