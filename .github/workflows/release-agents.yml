@@ -150,13 +150,14 @@ jobs:
                   "$SDKMGR" "ndk;27.2.12479018" "platforms;android-36" "build-tools;36.0.0"
                   cargo install cargo-ndk --locked
             - name: Decode optional Android release keystore
-              if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
               env:
                   ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
               run: |
-                  printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/roxifile-release.keystore"
-                  chmod 0600 "$RUNNER_TEMP/roxifile-release.keystore"
-                  echo "ROXIFILE_ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/roxifile-release.keystore" >> "$GITHUB_ENV"
+                  if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+                    printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/roxifile-release.keystore"
+                    chmod 0600 "$RUNNER_TEMP/roxifile-release.keystore"
+                    echo "ROXIFILE_ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/roxifile-release.keystore" >> "$GITHUB_ENV"
+                  fi
             - name: Build Rust cdylib & Android Debug + Release APKs
               env:
                   ANDROID_HOME: /usr/local/lib/android/sdk
