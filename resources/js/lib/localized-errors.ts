@@ -99,6 +99,14 @@ const MESSAGE_MAP_FA: ReadonlyArray<readonly [RegExp, string]> = [
         /live telegram (?:client runtime|authentication) (?:is disabled|requires)/i,
         'موتور زنده تلگرام در این بیلد سرور فعال نیست.',
     ],
+    [
+        /telegram account is already linked to another active connection/i,
+        'این حساب تلگرام هم‌اکنون به اتصال فعال دیگری متصل است. ابتدا آن اتصال را قطع کنید.',
+    ],
+    [
+        /telegram (?:authorization|qr) challenge (?:expired|ended)/i,
+        'مهلت کد یا لینک ورود تلگرام به پایان رسید. لطفاً دوباره درخواست دهید.',
+    ],
 ];
 
 function fieldLabelFa(rawField: string): string {
@@ -237,6 +245,11 @@ export function localizeServerError(
         return fa
             ? 'تداخل نام، مقصد نامعتبر یا وضعیت غیرمجاز. هیچ تغییر گروهی ناقصی ثبت نشد.'
             : 'Name conflict, invalid destination, or unavailable state. No partial bulk changes were saved.';
+    }
+    if (status === 410) {
+        return fa
+            ? 'مهلت این درخواست به پایان رسیده است؛ لطفاً دوباره شروع کنید.'
+            : 'This request has expired. Please start again.';
     }
     if (status === 413) {
         return fa ? 'حجم فایل یا درخواست بیش از حد مجاز است.' : 'Request or file exceeds the allowed size limit.';

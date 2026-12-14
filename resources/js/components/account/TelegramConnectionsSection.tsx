@@ -35,7 +35,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { useNavigationGuard } from '@/layouts/navigation-guard';
-import { errorLabel, json, mutate } from '@/lib/catalog-ui';
+import { errorLabel, json, mutate, RequestError } from '@/lib/catalog-ui';
 import { storageSize } from '@/lib/storage-usage';
 import { useLocale } from '@/lib/ui-preferences';
 
@@ -819,6 +819,22 @@ export function TelegramConnectionsSection({
         }
     }
 
+    function handleAuthError(id: string, err: unknown, resetOnExpired: boolean) {
+        const msg = errorLabel(err, locale);
+        setActionError(msg);
+        toast.error(msg);
+        if (resetOnExpired && err instanceof RequestError && err.status === 410) {
+            patchWizard(id, {
+                step: 'phone',
+                challengeId: null,
+                qrUrl: null,
+                code: '',
+                password: '',
+                hint: msg,
+            });
+        }
+    }
+
     async function handleAuthPhone(event: React.FormEvent, id: string) {
         event.preventDefault();
         const w = wizardFor(id);
@@ -860,7 +876,7 @@ export function TelegramConnectionsSection({
                 );
             }
         } catch (err) {
-            setActionError(errorLabel(err, locale));
+            handleAuthError(id, err, false);
         } finally {
             setBusyKey(null);
         }
@@ -913,7 +929,7 @@ export function TelegramConnectionsSection({
                 setActionError(t('Telegram sign-up is required first.', 'ثبت‌نام در تلگرام لازم است.'));
             }
         } catch (err) {
-            setActionError(errorLabel(err, locale));
+            handleAuthError(id, err, true);
         } finally {
             setBusyKey(null);
         }
@@ -952,7 +968,7 @@ export function TelegramConnectionsSection({
                 });
             }
         } catch (err) {
-            setActionError(errorLabel(err, locale));
+            handleAuthError(id, err, true);
         } finally {
             setBusyKey(null);
         }
@@ -993,7 +1009,7 @@ export function TelegramConnectionsSection({
                 });
             }
         } catch (err) {
-            setActionError(errorLabel(err, locale));
+            handleAuthError(id, err, false);
         } finally {
             setBusyKey(null);
         }
@@ -1042,7 +1058,7 @@ export function TelegramConnectionsSection({
                 });
             }
         } catch (err) {
-            setActionError(errorLabel(err, locale));
+            handleAuthError(id, err, true);
         } finally {
             setBusyKey(null);
         }
@@ -1091,7 +1107,7 @@ export function TelegramConnectionsSection({
                 advanceModalAfterAuth(id);
             }
         } catch (err) {
-            setActionError(errorLabel(err, locale));
+            handleAuthError(id, err, false);
         } finally {
             setBusyKey(null);
         }
@@ -1879,6 +1895,14 @@ export function TelegramConnectionsSection({
                                     )}
                         </DialogDescription>
                     </DialogHeader>
+                    {actionError && (
+                        <div
+                            role="alert"
+                            className="rounded-xl border border-destructive/40 bg-destructive/10 px-3.5 py-2.5 text-xs font-medium text-danger-text"
+                        >
+                            {actionError}
+                        </div>
+                    )}
                     <div className="flex items-center gap-1.5" aria-label={t('Wizard steps', 'مراحل ویزارد')}>
                         {([1, 2, 3] as const).map((step) => (
                             <div
@@ -2056,6 +2080,14 @@ export function TelegramConnectionsSection({
                                 : ''}
                         </DialogDescription>
                     </DialogHeader>
+                    {actionError && (
+                        <div
+                            role="alert"
+                            className="rounded-xl border border-destructive/40 bg-destructive/10 px-3.5 py-2.5 text-xs font-medium text-danger-text"
+                        >
+                            {actionError}
+                        </div>
+                    )}
                     {driveModalConn && renderAddDriveContent(driveModalConn.id, driveModalConn.kind === 'personal')}
                 </DialogContent>
             </Dialog>

@@ -52,6 +52,8 @@ pub enum SessionError {
     Capacity,
     #[error("Telegram account identity or connection type does not match")]
     Identity,
+    #[error("Telegram account is already linked to another active connection")]
+    AccountAlreadyLinked,
     #[error("Telegram operation could not be completed")]
     Remote,
     #[error("Telegram DC migration requires operator review")]
@@ -343,7 +345,27 @@ pub(crate) async fn authorize(
     let user = lease.user_id;
     let fence = lease.fence;
     let token = lease.token.as_str();
-    let changed=db::query!("UPDATE telegram_sessions SET state='authorized',authentication_required_at=NULL,telegram_account_id={account_id},verified_home_dc={home_dc},updated_at=clock_timestamp() WHERE id={id} AND user_id={user} AND fence={fence} AND owner_token::text={token} AND last_heartbeat_at>clock_timestamp()-interval '90 seconds' AND state IN ('pending','authorized') AND invalid_session_at IS NULL AND encrypted_snapshot IS NOT NULL AND (telegram_account_id IS NULL OR telegram_account_id={account_id}) AND dc_migration_required_at IS NULL AND (verified_home_dc IS NULL OR verified_home_dc={home_dc})").update().await?;
+    let taken = db::query!(
+        "SELECT EXISTS(
+            SELECT 1 FROM telegram_sessions
+            WHERE telegram_account_id = {account_id}
+              AND state = 'authorized'
+              AND id <> {id}
+        )"
+    )
+    .scalar::<bool>()
+    .await?
+        == Some(true);
+    if taken {
+        return Err(SessionError::AccountAlreadyLinked.into());
+    }
+    let changed = match db::query!("UPDATE telegram_sessions SET state='authorized',authentication_required_at=NULL,telegram_account_id={account_id},verified_home_dc={home_dc},updated_at=clock_timestamp() WHERE id={id} AND user_id={user} AND fence={fence} AND owner_token::text={token} AND last_heartbeat_at>clock_timestamp()-interval '90 seconds' AND state IN ('pending','authorized') AND invalid_session_at IS NULL AND encrypted_snapshot IS NOT NULL AND (telegram_account_id IS NULL OR telegram_account_id={account_id}) AND dc_migration_required_at IS NULL AND (verified_home_dc IS NULL OR verified_home_dc={home_dc})").update().await {
+        Ok(changed) => changed,
+        Err(err) if err.to_string().contains("telegram_sessions_authorized_account_idx") => {
+            return Err(SessionError::AccountAlreadyLinked.into());
+        }
+        Err(err) => return Err(err),
+    };
     check(changed)
 }
 

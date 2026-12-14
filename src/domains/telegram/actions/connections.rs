@@ -1057,6 +1057,12 @@ fn map_auth_error(err: laravel::Error) -> laravel::Error {
                     "This connection belongs to a different Telegram account. Add a new connection to link another account.",
                 );
             }
+            registry::SessionError::AccountAlreadyLinked => {
+                return laravel::abort_with(
+                    409,
+                    "This Telegram account is already linked to another active connection. Disconnect the other connection first.",
+                );
+            }
             registry::SessionError::ProxyBeforeDispatch => {
                 return laravel::abort_with(
                     502,
@@ -1803,6 +1809,69 @@ mod tests {
         .scalar::<i64>()
         .await?;
         assert_eq!(audits, Some(2));
+
+        Ok(())
+    }
+
+    #[laravel::test(app = test_app)]
+    async fn duplicate_telegram_account_authorization_maps_to_conflict(_app: Application) -> laravel::Result<()> {
+        let first_owner = User::factory().create().await?;
+        let second_owner = User::factory().create().await?;
+        let first_id = i64::try_from(first_owner.id)?;
+        let second_id = i64::try_from(second_owner.id)?;
+
+        let existing = create_connection(
+            &first_owner,
+            CreateTelegramConnectionDto {
+                kind: "personal".to_owned(),
+                label: "First".to_owned(),
+                destination_kind: "saved_messages".to_owned(),
+                destination_chat_id: None,
+                destination_title: None,
+                quota_bytes: None,
+                max_upload_bytes: None,
+                is_default: true,
+            },
+        )
+        .await?;
+        let existing_id: i64 = existing.id.parse().unwrap();
+        db::query!(
+            "UPDATE telegram_sessions
+             SET state='authorized', telegram_account_id=99112233, verified_home_dc=2, encrypted_snapshot='fixture'
+             WHERE id={existing_id} AND user_id={first_id}"
+        )
+        .update()
+        .await?;
+
+        let challenger = create_connection(
+            &second_owner,
+            CreateTelegramConnectionDto {
+                kind: "personal".to_owned(),
+                label: "Second".to_owned(),
+                destination_kind: "saved_messages".to_owned(),
+                destination_chat_id: None,
+                destination_title: None,
+                quota_bytes: None,
+                max_upload_bytes: None,
+                is_default: true,
+            },
+        )
+        .await?;
+        let challenger_id: i64 = challenger.id.parse().unwrap();
+
+        let lease = registry::acquire(second_id, challenger_id).await?;
+        registry::save(&lease, &"snap".to_owned()).await?;
+        let err = registry::authorize(&lease, 99112233, false, 2)
+            .await
+            .expect_err("duplicate telegram account must fail");
+        registry::release(&lease).await?;
+
+        assert!(
+            err.downcast_ref::<registry::SessionError>()
+                .is_some_and(|e| matches!(e, registry::SessionError::AccountAlreadyLinked))
+        );
+        let mapped = map_auth_error(err);
+        assert_eq!(mapped.status().as_u16(), 409);
 
         Ok(())
     }
