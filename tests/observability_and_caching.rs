@@ -1,5 +1,5 @@
 use app::models::User;
-use app::observability::{cache, metrics};
+use app::observability::{cache, correlation, metrics, reverb};
 use laravel::{db, testing::prelude::*};
 use serde_json::json;
 
@@ -512,5 +512,92 @@ async fn cache_capacity_guard_skips_oversized_payloads(_app: Application) -> lar
 
     assert_eq!(loader_calls, 2);
     assert_eq!(cache::snapshot().oversized_skips, skips_before + 2);
+    Ok(())
+}
+
+#[laravel::test]
+async fn reverb_connectivity_probe_and_error_classification_and_correlation_work(
+    app: Application,
+) -> laravel::Result<()> {
+    correlation::reset_metrics();
+
+    // 1. Reverb TCP probe against loopback listener vs closed port.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind ephemeral loopback port");
+    let port = listener.local_addr().expect("local_addr").port();
+    let accept_task = tokio::spawn(async move {
+        let _ = listener.accept().await;
+    });
+    let (ok, latency) = reverb::probe_reverb_endpoint("127.0.0.1", port).await;
+    assert!(ok, "Reverb probe should succeed against open TCP listener");
+    assert!(latency.is_some());
+    let _ = accept_task.await;
+
+    let (closed_ok, closed_latency) = reverb::probe_reverb_endpoint("127.0.0.1", port).await;
+    assert!(!closed_ok);
+    assert!(closed_latency.is_none());
+
+    // 2. Error classification maps HTTP status & domain errors cleanly with bounded labels.
+    assert_eq!(correlation::classify_http_status(200), None);
+    assert_eq!(
+        correlation::classify_http_status(401),
+        Some(correlation::ErrorClass::Auth)
+    );
+    assert_eq!(
+        correlation::classify_http_status(422),
+        Some(correlation::ErrorClass::Validation)
+    );
+    assert_eq!(
+        correlation::classify_http_status(429),
+        Some(correlation::ErrorClass::RateLimit)
+    );
+    assert_eq!(
+        correlation::classify_http_status(507),
+        Some(correlation::ErrorClass::Quota)
+    );
+    assert_eq!(
+        correlation::classify_error(&laravel::abort_with(500, "SQLSTATE 40P01 deadlock detected")),
+        correlation::ErrorClass::Database
+    );
+    assert_eq!(
+        correlation::classify_error(&laravel::abort_with(502, "SOCKS proxy timed out")),
+        correlation::ErrorClass::Network
+    );
+
+    // 3. Worker, transfer, and workflow identifiers/spans format cleanly without leaking secrets.
+    let wid = correlation::worker_identifier("transfer@supervisor!", Some(7));
+    assert!(wid.starts_with("transfersupervisor:pid"));
+    assert!(wid.ends_with(":slot7"));
+    let _ts = correlation::transfer_span(42, 9, &wid);
+    let _ws = correlation::workflow_span("roxifile.catalog.copy.v1", "req-1", "req-1");
+    let _wks = correlation::worker_span(&wid, Some(7));
+    correlation::bind_transfer_context(42, &wid);
+    correlation::bind_workflow_context("roxifile.catalog.copy.v1", "req-1", "req-1");
+
+    // 4. HTTP error middleware & AdminOverview / Prometheus expose Reverb & classified error counts.
+    let admin = User::factory().create().await?;
+    let ordinary = User::factory().create().await?;
+    let admin_id = i64::try_from(admin.id)?;
+    db::query!("INSERT INTO account_administrators(user_id) VALUES ({admin_id})")
+        .insert()
+        .await?;
+
+    app.get("/admin/overview").acting_as(&ordinary).await.assert_status(403);
+
+    let overview = app.get("/admin/overview").acting_as(&admin).await;
+    overview.assert_ok();
+    let oj = overview.json();
+    assert!(oj["reverb_configured"].is_boolean());
+    assert!(oj["reverb_ok"].is_boolean());
+    assert!(oj["error_counts_by_class"]["auth"].as_u64().unwrap_or(0) >= 1);
+
+    let metrics_res = app.get("/admin/metrics").acting_as(&admin).await;
+    metrics_res.assert_ok();
+    let metrics_body = metrics_res.text();
+    assert!(metrics_body.contains("roxifile_reverb_configured "));
+    assert!(metrics_body.contains("roxifile_reverb_up "));
+    assert!(metrics_body.contains("roxifile_errors_total{class=\"auth\"} "));
+
     Ok(())
 }

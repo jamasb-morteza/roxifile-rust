@@ -450,3 +450,15 @@ python3 scripts/qa-mesh-quic-local.py --relay-mode forced --interrupt --root-rec
   - Strict `cargo clippy --locked --all-targets -- -D warnings` passed across default, `--features grammers-client`, and `--features opentelemetry` builds.
   - Sequential Rust integration suites (`-- --test-threads=1`): `distributed_consistency` **3/3**, `observability_and_caching` **5/5** (default) and **5/5** (`--features opentelemetry`), `admin_observability` **3/3**, and `file_catalog` **14/14** passed cleanly.
 - Open live gates: deployed multi-host HA Redis failover soak, sustained OS/host load benchmarks, and Phase 19 (`ROXI-19A.11`, `ROXI-19B.03–.06`) remain open (**Release: Not ready**).
+
+## 2026-12-14 — Slice J: Phase 19 Reverb Connectivity, Correlation IDs & Error Classification (`ROXI-19A.11`, `ROXI-19B.03–.06`)
+
+- Added `src/observability/correlation.rs` (`ErrorClass` 10-class taxonomy, `classify_http_status`, `classify_error`, atomic `error_class_snapshot`, sanitized `worker_identifier`, and `bind_transfer_context`/`bind_workflow_context`/`transfer_span`/`workflow_span`/`worker_span`) and `src/observability/reverb.rs` (`probe_reverb_endpoint` / `probe_reverb_health`).
+- Wired correlation & error recording into `src/http/middleware/mod.rs` (`record_http_status`), `src/domains/transfers/services/engine/durable/pipeline.rs` (`tick_with_decision`), `src/domains/transfers/services/worker.rs` (`supervise_transfers` + per-session workers), `CopyCatalogFile` & `VerifiedStorageCutover` workflows, `AdminOverview` / `/admin/metrics` (`roxifile_reverb_*`, `roxifile_errors_total`), and `resources/js/pages/Admin/Dashboard.tsx`.
+- Extended `tests/observability_and_caching.rs` with `reverb_connectivity_probe_and_error_classification_and_correlation_work`.
+- Final verification on local `main`:
+  - `cargo fmt --all --check`, `bash scripts/check-domain-layout.sh`, and `git diff --check` passed.
+  - Strict `cargo clippy --locked --all-targets -- -D warnings` passed across default, `--features grammers-client`, and `--features opentelemetry` builds.
+  - Sequential Rust integration suites (`-- --test-threads=1`): `observability_and_caching` **6/6** (default) and **6/6** (`--features opentelemetry`), `admin_observability` **3/3**, `distributed_consistency` **3/3**, and `telegram_provider` **34/34** passed cleanly.
+  - Frontend: `npm run check:fix`, `npm run types:check`, `npm run check` (`181` formatted / `164` checked), `npm run test:frontend` (**115/115**), `npm run build` (`2.31s`), and headless Chromium `npm run test:browser` (**96** UX combinations across 13 contrast pairs & AXTree + **17** Persian RTL reviews + Admin metrics) passed cleanly.
+- Open live gates: external OTLP collector ingest, live multi-host Reverb/Redis/worker soak, and Phase 20–26 live/external gates remain open (**Release: Not ready**).

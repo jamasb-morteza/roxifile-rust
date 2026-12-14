@@ -191,6 +191,9 @@ pub(in crate::domains::identity) struct AdminOverview {
     redis_configured: bool,
     redis_ok: bool,
     redis_latency_ms: Option<u64>,
+    reverb_configured: bool,
+    reverb_ok: bool,
+    reverb_latency_ms: Option<u64>,
     spool_path: String,
     spool_reserved_bytes: i64,
     spool_active_reservations: i64,
@@ -222,6 +225,7 @@ pub(in crate::domains::identity) struct AdminOverview {
     telegram_flood_wait_seconds_total: u64,
     opentelemetry_compiled: bool,
     opentelemetry_configured: bool,
+    error_counts_by_class: crate::observability::correlation::ErrorClassSnapshot,
     resource_budgets: crate::observability::budgets::ResourceBudgetReport,
     recent_security_events: Vec<SecurityAuditEntry>,
 }
@@ -711,11 +715,13 @@ pub(in crate::domains::identity) async fn admin_dashboard_overview(actor: &User)
         .unwrap_or_default();
     let (
         (redis_configured, redis_ok, redis_latency_ms),
+        (reverb_configured, reverb_ok, reverb_latency_ms),
         (spool_disk_total_bytes, spool_disk_free_bytes),
         (host_load_1m, host_mem_total_bytes, host_mem_available_bytes),
         recent_security_events,
     ) = tokio::join!(
         probe_redis_health(),
+        crate::observability::reverb::probe_reverb_health(),
         probe_spool_disk(&spool_path),
         probe_host_telemetry(),
         list_audit_logs(actor, 20)
@@ -726,6 +732,7 @@ pub(in crate::domains::identity) async fn admin_dashboard_overview(actor: &User)
     let proc_resources = crate::observability::metrics::probe_process_resources();
     let (opentelemetry_compiled, opentelemetry_configured) = crate::observability::metrics::opentelemetry_status();
     let db_deadlock_retries_total = crate::observability::db_retry::deadlock_retries_total();
+    let error_counts_by_class = crate::observability::correlation::error_class_snapshot();
     let resource_budgets = crate::observability::budgets::evaluate_budgets(
         &budgets_cfg,
         crate::observability::budgets::ResourceBudgetObserved {
@@ -779,6 +786,9 @@ pub(in crate::domains::identity) async fn admin_dashboard_overview(actor: &User)
         redis_configured,
         redis_ok,
         redis_latency_ms,
+        reverb_configured,
+        reverb_ok,
+        reverb_latency_ms,
         spool_path,
         spool_reserved_bytes: stats.spool_reserved_bytes,
         spool_active_reservations: stats.spool_active_reservations,
@@ -810,6 +820,7 @@ pub(in crate::domains::identity) async fn admin_dashboard_overview(actor: &User)
         telegram_flood_wait_seconds_total: transfer_stats.flood_wait_seconds_total,
         opentelemetry_compiled,
         opentelemetry_configured,
+        error_counts_by_class,
         resource_budgets,
         recent_security_events,
     })
@@ -850,6 +861,26 @@ pub(in crate::domains::identity) async fn admin_prometheus_metrics(actor: &User)
         );
         let _ = writeln!(out, "# TYPE roxifile_redis_latency_ms gauge");
         let _ = writeln!(out, "roxifile_redis_latency_ms {ms}");
+    }
+    let _ = writeln!(
+        out,
+        "# HELP roxifile_reverb_configured Whether Reverb broadcasting is configured (1/0)."
+    );
+    let _ = writeln!(out, "# TYPE roxifile_reverb_configured gauge");
+    let _ = writeln!(out, "roxifile_reverb_configured {}", bool_num(o.reverb_configured));
+    let _ = writeln!(
+        out,
+        "# HELP roxifile_reverb_up Reverb TCP connectivity status (1 = up, 0 = down)."
+    );
+    let _ = writeln!(out, "# TYPE roxifile_reverb_up gauge");
+    let _ = writeln!(out, "roxifile_reverb_up {}", bool_num(o.reverb_ok));
+    if let Some(ms) = o.reverb_latency_ms {
+        let _ = writeln!(
+            out,
+            "# HELP roxifile_reverb_latency_ms Reverb TCP handshake latency in milliseconds."
+        );
+        let _ = writeln!(out, "# TYPE roxifile_reverb_latency_ms gauge");
+        let _ = writeln!(out, "roxifile_reverb_latency_ms {ms}");
     }
 
     let _ = writeln!(out, "# HELP roxifile_users_total Total user accounts.");
@@ -1084,6 +1115,19 @@ pub(in crate::domains::identity) async fn admin_prometheus_metrics(actor: &User)
         "roxifile_opentelemetry_configured {}",
         bool_num(o.opentelemetry_configured)
     );
+    let _ = writeln!(
+        out,
+        "# HELP roxifile_errors_total Classified HTTP, transfer, workflow, and runtime error count."
+    );
+    let _ = writeln!(out, "# TYPE roxifile_errors_total counter");
+    for class in crate::observability::correlation::ErrorClass::ALL {
+        let _ = writeln!(
+            out,
+            "roxifile_errors_total{{class=\"{}\"}} {}",
+            class.as_str(),
+            o.error_counts_by_class.count(class)
+        );
+    }
 
     Ok(out)
 }

@@ -38,7 +38,14 @@ pub async fn request_correlation_id(request: Request, next: Next) -> Response {
         .unwrap_or_else(generate_correlation_id);
     laravel::context::add("request_id", request_id.clone());
     let response = next.run(request).await;
-    tracing::info!(request_id = %request_id, status = response.status().as_u16(), "HTTP request correlated");
+    let status = response.status().as_u16();
+    let error_class = crate::observability::correlation::record_http_status(status).map(|c| c.as_str());
+    tracing::info!(
+        request_id = %request_id,
+        status,
+        error_class = error_class.unwrap_or("none"),
+        "HTTP request correlated"
+    );
     response.with_header("x-request-id", &request_id)
 }
 

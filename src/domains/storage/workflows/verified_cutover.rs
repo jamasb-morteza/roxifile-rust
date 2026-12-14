@@ -17,18 +17,39 @@ pub struct VerifiedStorageCutover {
 #[workflow(name = "roxifile.storage.verified-cutover.v1")]
 impl VerifiedStorageCutover {
     async fn handle(self, run: &Run) -> laravel::Result<i32> {
-        run.step("cut over verified catalog placement", async {
-            let user = User::find_or_fail(self.user_id).await?;
-            crate::domains::storage::migration::cutover(
-                &user,
-                &self.request_id,
-                self.file_id,
-                self.source_version,
-                self.destination_file_id,
-                self.destination_version,
-            )
+        use tracing::Instrument as _;
+
+        let workflow_id = format!("roxifile.storage.verified-cutover.v1:{}", self.request_id);
+        crate::observability::correlation::bind_workflow_context(
+            "roxifile.storage.verified-cutover.v1",
+            &workflow_id,
+            &self.request_id,
+        );
+        let span = crate::observability::correlation::workflow_span(
+            "roxifile.storage.verified-cutover.v1",
+            &workflow_id,
+            &self.request_id,
+        );
+        let result = async {
+            run.step("cut over verified catalog placement", async {
+                let user = User::find_or_fail(self.user_id).await?;
+                crate::domains::storage::migration::cutover(
+                    &user,
+                    &self.request_id,
+                    self.file_id,
+                    self.source_version,
+                    self.destination_file_id,
+                    self.destination_version,
+                )
+                .await
+            })
             .await
-        })
-        .await
+        }
+        .instrument(span)
+        .await;
+        if let Err(ref err) = result {
+            crate::observability::correlation::record_error(err);
+        }
+        result
     }
 }

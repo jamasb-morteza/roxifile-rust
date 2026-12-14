@@ -310,6 +310,11 @@ pub(crate) async fn supervise_transfers(
         sync::atomic::{AtomicBool, Ordering},
         time::{Duration, Instant},
     };
+    use tracing::Instrument as _;
+    let supervisor_id = crate::observability::correlation::worker_identifier("transfer-supervisor", None);
+    if laravel::context::Context::current().is_some() {
+        laravel::context::add("worker_id", supervisor_id.clone());
+    }
     let stop = AtomicBool::new(false);
     let mut active = FuturesUnordered::new();
     let mut running = HashSet::new();
@@ -363,36 +368,48 @@ pub(crate) async fn supervise_transfers(
                         };
                         running.insert(cursor);
                         let stop = &stop;
-                        active.push(async move {
-                            let user_id = candidate.user_id;
-                            let session_id = candidate.session_id;
-                            let result = run_forward_session(
-                                ForwardRun {
-                                    user_id,
-                                    session_id,
-                                    api_id,
-                                    direct: false,
-                                    assigned_proxy: true,
-                                    proxy: Some(route.as_str().to_owned()),
-                                    active_route: Some(route),
-                                    control: None,
-                                    width,
-                                    adaptive,
-                                    once: false,
-                                    publish: true,
-                                    download,
-                                    download_width: 1,
-                                    bulk_kib_per_second: 0,
-                                    slice: Some((Duration::from_secs(120), Duration::from_secs(15))),
-                                    stop: Some(stop),
-                                },
-                                spool,
-                                shutdown,
-                                |message| tracing::info!(session_id, "{message}"),
-                            )
-                            .await;
-                            (user_id, session_id, probe_token, result)
-                        });
+                        let worker_id = crate::observability::correlation::worker_identifier(
+                            "session-worker",
+                            Some(candidate.session_id),
+                        );
+                        let worker_span =
+                            crate::observability::correlation::worker_span(&worker_id, Some(candidate.session_id));
+                        active.push(
+                            async move {
+                                let user_id = candidate.user_id;
+                                let session_id = candidate.session_id;
+                                let result = run_forward_session(
+                                    ForwardRun {
+                                        user_id,
+                                        session_id,
+                                        api_id,
+                                        direct: false,
+                                        assigned_proxy: true,
+                                        proxy: Some(route.as_str().to_owned()),
+                                        active_route: Some(route),
+                                        control: None,
+                                        width,
+                                        adaptive,
+                                        once: false,
+                                        publish: true,
+                                        download,
+                                        download_width: 1,
+                                        bulk_kib_per_second: 0,
+                                        slice: Some((Duration::from_secs(120), Duration::from_secs(15))),
+                                        stop: Some(stop),
+                                    },
+                                    spool,
+                                    shutdown,
+                                    |message| tracing::info!(session_id, "{message}"),
+                                )
+                                .await;
+                                if let Err(ref err) = result {
+                                    crate::observability::correlation::record_error(err);
+                                }
+                                (user_id, session_id, probe_token, result)
+                            }
+                            .instrument(worker_span),
+                        );
                     }
                 }
                 discovery_due = Instant::now() + Duration::from_secs(1);
@@ -417,6 +434,7 @@ pub(crate) async fn supervise_transfers(
         }
         Ok::<(), laravel::Error>(())
     }
+    .instrument(crate::observability::correlation::worker_span(&supervisor_id, None))
     .await;
 
     // Never drop in-flight runtime futures on graceful stop or discovery failure.

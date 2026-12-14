@@ -238,17 +238,25 @@ pub async fn tick_with_decision(
     owner: &str,
     decision: monitoring::Decision,
 ) -> laravel::Result<TickReport> {
+    use tracing::Instrument as _;
+
     let started = std::time::Instant::now();
-    let result = forward_batch(spool, transport, user_id, id, owner, decision).await;
-    if let Err(error) = &result
-        && matches!(error.downcast_ref::<DurableError>(), Some(DurableError::NotOwned))
-        && let Some((progress, true)) = batch_progress(user_id, id).await?
-    {
-        return Ok(TickReport {
-            progress,
-            outcome: TickOutcome::CancellationObserved,
-            sample: BatchSample::default(),
-        });
+    crate::observability::correlation::bind_transfer_context(id.get(), owner);
+    let span = crate::observability::correlation::transfer_span(id.get(), user_id, owner);
+    let result = forward_batch(spool, transport, user_id, id, owner, decision)
+        .instrument(span)
+        .await;
+    if let Err(error) = &result {
+        if matches!(error.downcast_ref::<DurableError>(), Some(DurableError::NotOwned))
+            && let Some((progress, true)) = batch_progress(user_id, id).await?
+        {
+            return Ok(TickReport {
+                progress,
+                outcome: TickOutcome::CancellationObserved,
+                sample: BatchSample::default(),
+            });
+        }
+        crate::observability::correlation::record_error(error);
     }
     result.map(|mut report| {
         report.sample.elapsed = started.elapsed();

@@ -73,6 +73,9 @@ export type AdminOverview = {
     redis_configured: boolean;
     redis_ok: boolean;
     redis_latency_ms: number | null;
+    reverb_configured?: boolean;
+    reverb_ok?: boolean;
+    reverb_latency_ms?: number | null;
     spool_path: string;
     spool_reserved_bytes: number | string;
     spool_active_reservations: number;
@@ -443,6 +446,33 @@ export default function Dashboard({
                             <MetricRow
                                 label={t('Redis latency', 'تاخیر ردیس')}
                                 value={`${overview.redis_latency_ms} ms`}
+                                ltr
+                            />
+                        )}
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                            <dt className="text-muted-foreground">Reverb</dt>
+                            <dd>
+                                <Badge
+                                    variant={
+                                        !overview.reverb_configured
+                                            ? 'outline'
+                                            : overview.reverb_ok
+                                              ? 'secondary'
+                                              : 'destructive'
+                                    }
+                                >
+                                    {!overview.reverb_configured
+                                        ? t('Not configured', 'پیکربندی‌نشده')
+                                        : overview.reverb_ok
+                                          ? t('Healthy', 'سالم')
+                                          : t('Unreachable', 'ناموفق')}
+                                </Badge>
+                            </dd>
+                        </div>
+                        {overview.reverb_latency_ms != null && (
+                            <MetricRow
+                                label={t('Reverb latency', 'تاخیر ریورب')}
+                                value={`${overview.reverb_latency_ms} ms`}
                                 ltr
                             />
                         )}
