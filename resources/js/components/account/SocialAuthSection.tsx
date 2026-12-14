@@ -4,6 +4,8 @@ import { Label } from '@/components/ui/label';
 import { router } from '@inertiajs/react';
 import { useEffect, useId, useRef, useState } from 'react';
 import { useAccountText } from './AccountFields';
+import { localizeValidationMessage } from '../../lib/localized-errors';
+import { useLocale } from '../../lib/ui-preferences';
 
 interface GoogleCredentialResponse {
     credential?: string;
@@ -140,6 +142,7 @@ export default function SocialAuthSection({
     telegramCodeEnabled,
 }: SocialAuthSectionProps) {
     const t = useAccountText();
+    const locale = useLocale();
     const idPrefix = useId();
     const [pending, setPending] = useState(false);
     const [socialError, setSocialError] = useState<string | null>(null);
@@ -263,7 +266,7 @@ export default function SocialAuthSection({
 
             {socialError && (
                 <p role="alert" className="text-sm text-danger-text">
-                    {socialError}
+                    {localizeValidationMessage(socialError, locale)}
                 </p>
             )}
 
@@ -336,7 +339,7 @@ export default function SocialAuthSection({
                                     </div>
                                     {codeErrors.identifier && (
                                         <p role="alert" className="text-xs text-danger-text">
-                                            {codeErrors.identifier}
+                                            {localizeValidationMessage(codeErrors.identifier, locale)}
                                         </p>
                                     )}
                                     <Button type="submit" variant="secondary" disabled={pending} className="h-9 w-full">
@@ -371,7 +374,7 @@ export default function SocialAuthSection({
                                     </div>
                                     {Object.entries(codeErrors).map(([key, msg]) => (
                                         <p key={key} role="alert" className="text-xs text-danger-text">
-                                            {msg}
+                                            {localizeValidationMessage(msg, locale)}
                                         </p>
                                     ))}
                                     <div className="flex gap-2">
@@ -403,6 +406,7 @@ export default function SocialAuthSection({
 
 export function TelegramOtpLinkForm({ onPendingChange }: { onPendingChange?: (pending: boolean) => void }) {
     const t = useAccountText();
+    const locale = useLocale();
     const idPrefix = useId();
     const [recipient, setRecipient] = useState('');
     const [code, setCode] = useState('');
@@ -472,7 +476,7 @@ export function TelegramOtpLinkForm({ onPendingChange }: { onPendingChange?: (pe
             </div>
             {errors.recipient && (
                 <p role="alert" className="text-xs text-danger-text">
-                    {errors.recipient}
+                    {localizeValidationMessage(errors.recipient, locale)}
                 </p>
             )}
             <Button type="submit" variant="outline" size="sm" disabled={busy}>
@@ -503,7 +507,7 @@ export function TelegramOtpLinkForm({ onPendingChange }: { onPendingChange?: (pe
             </div>
             {Object.entries(errors).map(([key, msg]) => (
                 <p key={key} role="alert" className="text-xs text-danger-text">
-                    {msg}
+                    {localizeValidationMessage(msg, locale)}
                 </p>
             ))}
             <div className="flex gap-2">
@@ -529,6 +533,7 @@ export function TelegramOtpLinkForm({ onPendingChange }: { onPendingChange?: (pe
 
 export function TelegramRecoveryPanel() {
     const t = useAccountText();
+    const locale = useLocale();
     const idPrefix = useId();
     const [open, setOpen] = useState(false);
     const [step, setStep] = useState<'request' | 'reset'>('request');
@@ -604,7 +609,7 @@ export function TelegramRecoveryPanel() {
                         </div>
                         {errors.identifier && (
                             <p role="alert" className="text-xs text-danger-text">
-                                {errors.identifier}
+                                {localizeValidationMessage(errors.identifier, locale)}
                             </p>
                         )}
                         <Button type="submit" variant="secondary" disabled={busy} className="h-9 w-full">
@@ -659,7 +664,7 @@ export function TelegramRecoveryPanel() {
                         </div>
                         {Object.entries(errors).map(([key, msg]) => (
                             <p key={key} role="alert" className="text-xs text-danger-text">
-                                {msg}
+                                {localizeValidationMessage(msg, locale)}
                             </p>
                         ))}
                         <div className="flex gap-2">

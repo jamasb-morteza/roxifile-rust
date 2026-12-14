@@ -33,6 +33,8 @@ import {
     Tags,
     Download,
     Star,
+    ClipboardPaste,
+    Scissors,
     type LucideIcon,
 } from 'lucide-react';
 import CatalogIcon from '../../components/file-manager/CatalogIcon';
@@ -76,6 +78,17 @@ import {
     type PageSizeOption,
 } from '../../lib/catalog-ui';
 import { PaginationBar } from '../../components/ui/PaginationBar';
+import {
+    canPasteClipboard,
+    CATALOG_CLIPBOARD_EVENT,
+    clearCatalogClipboard,
+    isClipboardCutItem,
+    loadCatalogClipboard,
+    saveCatalogClipboard,
+    stageCatalogClipboard,
+    type CatalogClipboardState,
+    type ClipboardMode,
+} from '../../lib/catalog-clipboard';
 import { flexRender, tableFeatures, useTable, type ColumnDef, type Row } from '@tanstack/react-table';
 import { useVirtualizer } from '@tanstack/react-virtual';
 
@@ -313,6 +326,10 @@ function FileManager({
     const [action, setAction] = useState<Action | null>(null);
     const [value, setValue] = useState('');
     const [selected, setSelected] = useState<Set<string>>(new Set());
+    const clipboardOwner = offline_owner ?? 'session';
+    const [clipboard, setClipboard] = useState<CatalogClipboardState | null>(() =>
+        loadCatalogClipboard(clipboardOwner),
+    );
     const [anchor, setAnchor] = useState<string | null>(null);
     const [menu, setMenu] = useState<Menu | null>(null);
     const [dropTarget, setDropTarget] = useState<string | null>(null);
@@ -378,6 +395,13 @@ function FileManager({
             mounted.current = false;
         };
     }, []);
+    useEffect(() => {
+        setClipboard(loadCatalogClipboard(clipboardOwner));
+        const sync = () => setClipboard(loadCatalogClipboard(clipboardOwner));
+        window.addEventListener(CATALOG_CLIPBOARD_EVENT, sync);
+        return () => window.removeEventListener(CATALOG_CLIPBOARD_EVENT, sync);
+    }, [clipboardOwner]);
+
     useEffect(() => {
         const controller = new AbortController();
         const init = { signal: controller.signal };
@@ -522,9 +546,40 @@ function FileManager({
             const target = e.target;
             if (target instanceof Element && target.closest('input,textarea,select,[contenteditable]')) return;
             if (target !== document.body && target instanceof Node && !mainRef.current?.contains(target)) return;
-            if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'a') {
+            const mod = (e.ctrlKey || e.metaKey) && !e.altKey;
+            const hasTextSelection = Boolean(window.getSelection()?.toString());
+            if (mod && !e.shiftKey && e.key.toLowerCase() === 'a') {
                 e.preventDefault();
                 selectAll();
+            } else if (
+                mod &&
+                !e.shiftKey &&
+                e.key.toLowerCase() === 'c' &&
+                !trash &&
+                selection.length &&
+                !hasTextSelection
+            ) {
+                e.preventDefault();
+                stageClipboard('copy');
+            } else if (
+                mod &&
+                !e.shiftKey &&
+                e.key.toLowerCase() === 'x' &&
+                !trash &&
+                !collection &&
+                selection.length &&
+                !hasTextSelection
+            ) {
+                e.preventDefault();
+                stageClipboard('cut');
+            } else if (
+                mod &&
+                !e.shiftKey &&
+                e.key.toLowerCase() === 'v' &&
+                canPasteClipboard(clipboard, directory, { trash, collection, unavailable })
+            ) {
+                e.preventDefault();
+                void pasteClipboard();
             } else if (e.key === 'Escape') {
                 e.preventDefault();
                 clearSelection();
@@ -700,6 +755,61 @@ function FileManager({
             }
         });
     }
+    function stageClipboard(mode: ClipboardMode, items: Entry[] = selection) {
+        if (!items.length || trash || (mode === 'cut' && !!collection)) return;
+        const next = stageCatalogClipboard(
+            mode,
+            items.map((item) => ({ kind: item.kind, id: item.id, name: item.name })),
+            directory,
+            clipboardOwner,
+            MAX_SELECTION,
+        );
+        if (!next) return;
+        saveCatalogClipboard(next);
+        setClipboard(next);
+        setNotice(
+            mode === 'cut'
+                ? t(
+                      `${next.items.length} item(s) cut. Open a destination folder and click Paste here or press Ctrl+V.`,
+                      `${next.items.length} مورد برش خورد. پوشه مقصد را باز کنید و «جای‌گذاری اینجا» یا Ctrl+V را بزنید.`,
+                  )
+                : t(
+                      `${next.items.length} item(s) copied. Open a folder and click Paste here or press Ctrl+V.`,
+                      `${next.items.length} مورد در کلیپ‌بورد کپی شد. پوشه مقصد را باز کنید و «جای‌گذاری اینجا» یا Ctrl+V را بزنید.`,
+                  ),
+        );
+    }
+    function clearClipboard() {
+        clearCatalogClipboard();
+        setClipboard(null);
+    }
+    async function pasteClipboard() {
+        if (!clipboard || !canPasteClipboard(clipboard, directory, { trash, collection, unavailable })) return;
+        const mode = clipboard.mode;
+        const count = clipboard.items.length;
+        const payload = clipboard.items.map(({ kind, id }) => ({ kind, id }));
+        await perform(async () => {
+            await mutate('/files/bulk', 'POST', {
+                action: mode === 'cut' ? 'move' : 'copy',
+                items: payload,
+                parent_id: directory,
+            });
+            if (mode === 'cut') {
+                clearCatalogClipboard();
+                if (mounted.current) setClipboard(null);
+            }
+            if (mounted.current) {
+                setSelected(new Set());
+                setAnchor(null);
+                setNotice(
+                    mode === 'cut'
+                        ? t(`${count} item(s) moved from clipboard.`, `${count} مورد از کلیپ‌بورد منتقل شد.`)
+                        : t(`${count} item(s) pasted from clipboard.`, `${count} مورد از کلیپ‌بورد جای‌گذاری شد.`),
+                );
+                setRevision((n) => n + 1);
+            }
+        });
+    }
     async function controlDownload(id: string, command: 'pause' | 'resume' | 'cancel' | 'evict') {
         if (
             (command === 'cancel' || command === 'evict') &&
@@ -870,6 +980,58 @@ function FileManager({
                     items.every((item) => item.kind === 'file' && item.metadata_revision !== undefined) &&
                     render('bulk-metadata', () => begin({ kind: 'bulk-metadata', items: items as FileEntry[] }))}
                 {contextMenu && !trash && single && render('rename', () => begin({ kind: 'rename', item: single }))}
+                {!trash &&
+                    (contextMenu ? (
+                        <>
+                            <button
+                                key="clip-copy"
+                                className="flex w-full items-center gap-2 rounded-md px-3 py-2 text-start text-sm hover:bg-accent disabled:opacity-50"
+                                disabled={unavailable}
+                                onClick={() => {
+                                    closeMenu();
+                                    stageClipboard('copy', items);
+                                }}
+                            >
+                                <Copy className="size-4 shrink-0" aria-hidden="true" />
+                                {t('Copy to clipboard', 'کپی در کلیپ‌بورد')}
+                            </button>
+                            {!collection && (
+                                <button
+                                    key="clip-cut"
+                                    className="flex w-full items-center gap-2 rounded-md px-3 py-2 text-start text-sm hover:bg-accent disabled:opacity-50"
+                                    disabled={unavailable}
+                                    onClick={() => {
+                                        closeMenu();
+                                        stageClipboard('cut', items);
+                                    }}
+                                >
+                                    <Scissors className="size-4 shrink-0" aria-hidden="true" />
+                                    {t('Cut', 'برش')}
+                                </button>
+                            )}
+                        </>
+                    ) : (
+                        <>
+                            <DropdownMenuItem
+                                key="clip-copy"
+                                disabled={unavailable}
+                                onSelect={() => stageClipboard('copy', items)}
+                            >
+                                <Copy aria-hidden="true" />
+                                {t('Copy to clipboard', 'کپی در کلیپ‌بورد')}
+                            </DropdownMenuItem>
+                            {!collection && (
+                                <DropdownMenuItem
+                                    key="clip-cut"
+                                    disabled={unavailable}
+                                    onSelect={() => stageClipboard('cut', items)}
+                                >
+                                    <Scissors aria-hidden="true" />
+                                    {t('Cut', 'برش')}
+                                </DropdownMenuItem>
+                            )}
+                        </>
+                    ))}
                 {contextMenu &&
                     (trash ? (['restore', 'purge'] as const) : (['move', 'copy', 'trash'] as const)).map((kind) =>
                         render(kind, () => bulk(kind, items)),
@@ -1214,6 +1376,7 @@ function FileManager({
                 className={
                     'cursor-default outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ' +
                     (checked ? 'bg-primary/[0.045] dark:bg-primary/[0.09] ' : 'hover:bg-muted/45 ') +
+                    (isClipboardCutItem(clipboard, entry.kind, entry.id) ? 'opacity-60 ' : '') +
                     (entry.kind === 'directory' && dropTarget === entry.id ? 'ring-2 ring-inset ring-sky-500' : '')
                 }
                 onClick={(e) => {
@@ -1478,6 +1641,56 @@ function FileManager({
                             </Button>
                         )}
                     </p>
+                )}
+                {clipboard && clipboard.items.length > 0 && !trash && !collection && (
+                    <div
+                        data-testid="catalog-clipboard-bar"
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/80 bg-muted/35 px-3 py-1.5 text-xs"
+                    >
+                        <div className="flex min-w-0 items-center gap-2 text-muted-foreground">
+                            {clipboard.mode === 'cut' ? (
+                                <Scissors className="size-3.5 shrink-0" aria-hidden="true" />
+                            ) : (
+                                <Copy className="size-3.5 shrink-0" aria-hidden="true" />
+                            )}
+                            <span className="truncate font-medium text-foreground">
+                                {clipboard.mode === 'cut'
+                                    ? t(
+                                          `Cut: ${clipboard.items.length} item(s)`,
+                                          `برش‌خورده: ${clipboard.items.length} مورد`,
+                                      )
+                                    : t(
+                                          `Copied: ${clipboard.items.length} item(s)`,
+                                          `کپی‌شده: ${clipboard.items.length} مورد`,
+                                      )}
+                            </span>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                            <Button
+                                type="button"
+                                size="sm"
+                                variant="secondary"
+                                data-testid="catalog-clipboard-paste"
+                                className="h-7 gap-1 px-2.5 text-xs"
+                                disabled={!canPasteClipboard(clipboard, directory, { trash, collection, unavailable })}
+                                onClick={() => void pasteClipboard()}
+                            >
+                                <ClipboardPaste className="size-3.5" aria-hidden="true" />
+                                {t('Paste here', 'جای‌گذاری اینجا')}
+                            </Button>
+                            <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                data-testid="catalog-clipboard-clear"
+                                className="h-7 px-2 text-xs"
+                                disabled={busy || !!action}
+                                onClick={clearClipboard}
+                            >
+                                {t('Clear', 'پاک کردن')}
+                            </Button>
+                        </div>
+                    </div>
                 )}
                 {notice && (
                     <p role="status" className="rounded-md border bg-muted/40 p-3 text-sm">

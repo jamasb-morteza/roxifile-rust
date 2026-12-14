@@ -181,6 +181,7 @@ let failNext = false;
 let nextId = 100;
 let deletionRequests = [];
 let offlineOwner = '42';
+let accountErrors = {};
 let quotaFailure = false;
 let quotaInvalid = false;
 let quotaRequests = 0;
@@ -302,7 +303,11 @@ const page = (u) => ({
                                 in_use: true,
                             },
                         ],
-                        errors: {},
+                        errors: (() => {
+                            const out = accountErrors;
+                            accountErrors = {};
+                            return out;
+                        })(),
                     }
                   : {
                         offline_owner: offlineOwner,
@@ -647,6 +652,12 @@ const server = createServer(async (req, res) => {
         if (req.method === 'POST' && u.pathname === '/logout') {
             logoutRequests++;
             res.writeHead(303, { Location: '/login' });
+            res.end();
+            return;
+        }
+        if (req.method === 'PUT' && u.pathname === '/account/password') {
+            accountErrors = { current_password: 'Current password is incorrect.' };
+            res.writeHead(303, { Location: '/account' });
             res.end();
             return;
         }
@@ -2883,6 +2894,95 @@ try {
     files.push(...savedFiles);
     console.log(
         'PASS: TanStack Table/Virtual bounded DOM rows, configurable page size (25/200), and go-to-page navigation.',
+    );
+    const beforeClipboardFiles = files.map((f) => ({ ...f }));
+    files.push(file('99001', 'Clipboard-Source.txt', null, false));
+    await cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+    await wait('innerWidth === 1280');
+    await cdp('Page.navigate', { url: base + '/files' });
+    await wait('location.pathname === "/files" && !!document.querySelector("[data-testid=sidebar-resizer]")');
+    const resizeDir = await evaluate('document.querySelector("[data-app-shell]").getAttribute("dir")');
+    const widenKey = resizeDir === 'rtl' ? 'ArrowLeft' : 'ArrowRight';
+    assert.equal(
+        await evaluate('document.querySelector("[data-testid=sidebar-resizer]").getAttribute("aria-valuenow")'),
+        '240',
+    );
+    await evaluate(`(() => {
+        const el = document.querySelector('[data-testid="sidebar-resizer"]');
+        el.focus();
+        for (let i = 0; i < 2; i++) {
+            el.dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify(widenKey)}, bubbles: true, cancelable: true }));
+        }
+    })()`);
+    await wait('document.querySelector("[data-testid=sidebar-resizer]").getAttribute("aria-valuenow") === "272"');
+    assert.equal(await evaluate('localStorage.getItem("roxifile.shell.sidebar_width")'), '272');
+    await cdp('Page.navigate', { url: base + '/files' });
+    await wait(
+        'location.pathname === "/files" && document.querySelector("[data-testid=sidebar-resizer]")?.getAttribute("aria-valuenow") === "272"',
+    );
+    await evaluate(`(() => {
+        const el = document.querySelector('[data-testid="sidebar-resizer"]');
+        el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    })()`);
+    await wait('document.querySelector("[data-testid=sidebar-resizer]").getAttribute("aria-valuenow") === "240"');
+    await evaluate('localStorage.removeItem("roxifile.shell.sidebar_width")');
+    await wait(
+        '!!document.querySelector(\'tr[data-entry="file:99001"]\') && !!document.querySelector(\'tr[data-entry="directory:8"]\')',
+    );
+    await evaluate(`document.querySelector('tr[data-entry="file:99001"]').click()`);
+    await wait('document.querySelector(\'tr[data-entry="file:99001"]\')?.getAttribute("aria-selected") === "true"');
+    await evaluate(
+        `document.querySelector('tr[data-entry="file:99001"]').dispatchEvent(new KeyboardEvent('keydown', { key: 'c', ctrlKey: true, bubbles: true, cancelable: true }))`,
+    );
+    await wait('!!document.querySelector("[data-testid=catalog-clipboard-bar]")');
+    await evaluate(
+        `document.querySelector('tr[data-entry="directory:8"]').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))`,
+    );
+    await wait(
+        'location.search.includes("directory=8") && !!document.querySelector("[data-testid=catalog-clipboard-paste]") && !document.querySelector("[data-testid=catalog-clipboard-paste]").disabled',
+    );
+    await evaluate('document.querySelector("[data-testid=catalog-clipboard-paste]").click()');
+    await wait(
+        'Array.from(document.querySelectorAll(\'tr[data-entry^="file:"]\')).some(r => r.textContent.includes("Clipboard-Source.txt"))',
+    );
+    assert.equal(await evaluate('!!document.querySelector("[data-testid=catalog-clipboard-bar]")'), true);
+    await evaluate(
+        `Array.from(document.querySelectorAll('tr[data-entry^="file:"]')).find(r => r.textContent.includes('Clipboard-Source.txt')).click()`,
+    );
+    await wait(
+        'Array.from(document.querySelectorAll(\'tr[data-entry^="file:"]\')).find(r => r.textContent.includes("Clipboard-Source.txt"))?.getAttribute("aria-selected") === "true"',
+    );
+    await evaluate(
+        `Array.from(document.querySelectorAll('tr[data-entry^="file:"]')).find(r => r.textContent.includes('Clipboard-Source.txt')).dispatchEvent(new KeyboardEvent('keydown', { key: 'x', ctrlKey: true, bubbles: true, cancelable: true }))`,
+    );
+    await wait('!!document.querySelector("[data-testid=catalog-clipboard-bar]")');
+    await evaluate(`document.querySelector('[aria-label] a[href="/files"]').click()`);
+    await wait(
+        'location.pathname === "/files" && !location.search.includes("directory=8") && !!document.querySelector("[data-testid=catalog-clipboard-paste]") && !document.querySelector("[data-testid=catalog-clipboard-paste]").disabled',
+    );
+    await evaluate('document.querySelector("[data-testid=catalog-clipboard-paste]").click()');
+    await wait('!document.querySelector("[data-testid=catalog-clipboard-bar]")');
+    await evaluate('sessionStorage.removeItem("roxifile.catalog.clipboard")');
+    files.length = 0;
+    files.push(...beforeClipboardFiles);
+    await cdp('Page.navigate', { url: base + '/account' });
+    await wait('location.pathname === "/account" && !!document.querySelector("main nav button")');
+    await chooseLocale({ evaluate, wait }, 'fa');
+    await evaluate(
+        `Array.from(document.querySelectorAll('main nav button')).find(b => b.textContent.includes('رمز عبور')).click()`,
+    );
+    await wait('!!document.querySelector("#change-current")');
+    await input('#change-current', 'wrong-current-pass');
+    await input('#change-new', 'new-password-1234');
+    await input('#change-confirm', 'new-password-1234');
+    await button('تغییر رمز عبور');
+    await wait('!!document.querySelector("#change-current-error")');
+    assert.equal(
+        await evaluate('document.querySelector("#change-current-error")?.textContent?.trim()'),
+        'رمز عبور فعلی نادرست است.',
+    );
+    console.log(
+        'PASS: desktop resizable sidebar persistence, catalog clipboard Copy/Cut/Paste, and Persian localized validation.',
     );
     await runProductionUXAudit({ cdp, evaluate, wait, base, temp, sleep });
     await runMenuUXAudit({ cdp, evaluate, wait, base, temp, sleep });

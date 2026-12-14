@@ -40,6 +40,16 @@ import { workspaces, type Workspace } from './workspaces';
 import { useLocale } from '../lib/ui-preferences';
 import AppearanceControls from '../components/account/AppearanceControls';
 import BrandMark from '../components/account/BrandMark';
+import { clearCatalogClipboard } from '../lib/catalog-clipboard';
+import {
+    computeResizedSidebarWidth,
+    DEFAULT_SIDEBAR_WIDTH,
+    MAX_SIDEBAR_WIDTH,
+    MIN_SIDEBAR_WIDTH,
+    nextSidebarWidthForKey,
+    readStoredSidebarWidth,
+    writeStoredSidebarWidth,
+} from '../lib/panel-resize';
 
 import {
     DropdownMenu,
@@ -80,6 +90,11 @@ export default function AppShell({
     const [mobileOpen, setMobileOpen] = useState(false);
     const [signingOut, setSigningOut] = useState(false);
     const [navigationBlocked, setNavigationBlocked] = useState(false);
+    const [sidebarWidth, setSidebarWidth] = useState<number>(() => readStoredSidebarWidth());
+    const [resizing, setResizing] = useState(false);
+    useEffect(() => {
+        writeStoredSidebarWidth(sidebarWidth);
+    }, [sidebarWidth]);
     const workspace = registry.find((item) => item.owns(page.component)) ?? registry[0];
     const WorkspaceIcon = workspace.icon;
     const t = (en: string, fa: string) => (locale === 'fa' ? fa : en);
@@ -306,6 +321,7 @@ export default function AppShell({
                                         onStart: () => {
                                             setSigningOut(true);
                                             clearOfflineOwner();
+                                            clearCatalogClipboard();
                                         },
                                         onFinish: () => setSigningOut(false),
                                     },
@@ -338,7 +354,10 @@ export default function AppShell({
             >
                 {t('Skip to content', 'رفتن به محتوا')}
             </a>
-            <aside className="hidden w-52 min-h-0 shrink-0 flex-col border-e border-sidebar-border bg-sidebar text-sidebar-foreground lg:flex">
+            <aside
+                style={{ width: `${sidebarWidth}px` }}
+                className="hidden min-h-0 shrink-0 flex-col border-e border-sidebar-border bg-sidebar text-sidebar-foreground lg:flex"
+            >
                 <div className="flex h-11 shrink-0 items-center gap-2 border-b border-sidebar-border/75 px-3">
                     <Link
                         href={workspace.href}
@@ -353,6 +372,44 @@ export default function AppShell({
                 <div className="min-h-0 flex-1 overflow-auto p-2">{navigation()}</div>
                 <div className="px-2 pb-2">{profileMenu()}</div>
             </aside>
+            <div
+                role="separator"
+                aria-orientation="vertical"
+                aria-label={t('Resize navigation sidebar', 'تغییر عرض نوار ناوبری')}
+                aria-valuemin={MIN_SIDEBAR_WIDTH}
+                aria-valuemax={MAX_SIDEBAR_WIDTH}
+                aria-valuenow={sidebarWidth}
+                tabIndex={0}
+                data-testid="sidebar-resizer"
+                data-resizing={resizing ? 'true' : undefined}
+                onDoubleClick={() => setSidebarWidth(DEFAULT_SIDEBAR_WIDTH)}
+                onKeyDown={(event) => {
+                    if (nextSidebarWidthForKey(sidebarWidth, event.key, direction) !== null) {
+                        event.preventDefault();
+                        setSidebarWidth((current) => nextSidebarWidthForKey(current, event.key, direction) ?? current);
+                    }
+                }}
+                onPointerDown={(event) => {
+                    if (event.button !== 0) return;
+                    event.preventDefault();
+                    const startX = event.clientX;
+                    const startWidth = sidebarWidth;
+                    setResizing(true);
+                    const onMove = (moveEvent: PointerEvent) => {
+                        setSidebarWidth(computeResizedSidebarWidth(startWidth, moveEvent.clientX - startX, direction));
+                    };
+                    const onEnd = () => {
+                        setResizing(false);
+                        window.removeEventListener('pointermove', onMove);
+                        window.removeEventListener('pointerup', onEnd);
+                        window.removeEventListener('pointercancel', onEnd);
+                    };
+                    window.addEventListener('pointermove', onMove);
+                    window.addEventListener('pointerup', onEnd);
+                    window.addEventListener('pointercancel', onEnd);
+                }}
+                className="hidden lg:flex w-1.5 -ms-0.5 shrink-0 cursor-col-resize select-none items-center justify-center bg-transparent transition-colors hover:bg-primary/20 focus-visible:bg-primary/30 focus-visible:outline-none data-[resizing=true]:bg-primary/35"
+            />
             <div className="flex min-h-0 min-w-0 flex-1 flex-col">
                 <header className="flex h-11 shrink-0 items-center gap-2 border-b border-border/75 bg-background page-gutter">
                     <Button

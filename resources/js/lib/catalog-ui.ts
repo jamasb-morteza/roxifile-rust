@@ -1,3 +1,5 @@
+import { extractFirstValidationError, localizeServerError } from './localized-errors.ts';
+
 export type Folder = {
     id: string;
     name: string;
@@ -95,9 +97,17 @@ export function url(
 }
 export class RequestError extends Error {
     readonly status: number;
-    constructor(status: number) {
-        super('HTTP ' + status);
+    readonly serverMessage: string | null;
+    readonly validationErrors: Record<string, string> | null;
+    constructor(
+        status: number,
+        serverMessage: string | null = null,
+        validationErrors: Record<string, string> | null = null,
+    ) {
+        super(serverMessage || 'HTTP ' + status);
         this.status = status;
+        this.serverMessage = serverMessage;
+        this.validationErrors = validationErrors;
     }
 }
 export async function json<T>(path: string, init?: RequestInit): Promise<T> {
@@ -113,7 +123,20 @@ export async function json<T>(path: string, init?: RequestInit): Promise<T> {
             response.status === 403 && response.headers.get('x-csrf-error') === 'token-mismatch'
                 ? 419
                 : response.status;
-        throw new RequestError(effectiveStatus);
+        let serverMessage: string | null = null;
+        let validationErrors: Record<string, string> | null = null;
+        const contentType = response.headers.get('content-type') ?? '';
+        if (contentType.includes('application/json') && typeof response.json === 'function') {
+            try {
+                const payload: unknown = await response.json();
+                const extracted = extractFirstValidationError(payload);
+                serverMessage = extracted.message;
+                validationErrors = extracted.errors;
+            } catch {
+                // Ignore malformed JSON error bodies.
+            }
+        }
+        throw new RequestError(effectiveStatus, serverMessage, validationErrors);
     }
     if (response.status === 204) return undefined as T;
     return (await response.json()) as T;
@@ -132,18 +155,6 @@ export async function mutate<T>(path: string, method: 'POST' | 'PATCH' | 'DELETE
 }
 export function errorLabel(error: unknown, locale: Locale): string {
     const status = error instanceof RequestError ? error.status : null;
-    const fa = locale === 'fa';
-    if (status === 409)
-        return fa
-            ? 'تداخل نام، مقصد نامعتبر یا وضعیت غیرمجاز. هیچ تغییر گروهی ناقصی ثبت نشد.'
-            : 'Name conflict, invalid destination, or unavailable state. No partial bulk changes were saved.';
-    if (status === 401 || status === 419)
-        return fa ? 'نشست منقضی شده است. صفحه را دوباره بارگذاری کنید.' : 'Session expired. Reload the page.';
-    if (status === 404)
-        return fa
-            ? 'آیتم یا مقصد در دسترس نیست. صفحه را تازه‌سازی کنید.'
-            : 'Entry or destination unavailable. Refresh the page.';
-    return fa
-        ? 'عملیات انجام نشد' + (status ? ' (' + status + ')' : '') + '؛ قبل از تلاش دوباره وضعیت را بررسی کنید.'
-        : 'Request failed' + (status ? ' (' + status + ')' : '') + '. Check the current state before retrying.';
+    const serverMessage = error instanceof RequestError ? error.serverMessage : null;
+    return localizeServerError(status, serverMessage, locale);
 }

@@ -7,6 +7,7 @@ import { AccountStatus, useAccountText } from '@/components/account/AccountField
 import { PasskeyLoginButton } from '@/components/account/PasskeysSection';
 import SocialAuthSection, { TelegramRecoveryPanel } from '@/components/account/SocialAuthSection';
 import { useLocale } from '../../lib/ui-preferences';
+import { localizeValidationMessage } from '../../lib/localized-errors';
 import PublicHeader from '@/components/account/PublicHeader';
 import { Head, Form, Link, usePage } from '@inertiajs/react';
 
@@ -236,7 +237,7 @@ export default function AccountForm({
                                                 role="alert"
                                                 className="text-sm text-danger-text"
                                             >
-                                                {message}
+                                                {localizeValidationMessage(message, locale)}
                                             </p>
                                         ))}
                                         <Button type="submit" disabled={processing} className="h-11 w-full">

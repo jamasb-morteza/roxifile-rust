@@ -2,6 +2,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { type ComponentProps } from 'react';
 import { useLocale } from '../../lib/ui-preferences';
+import { localizeValidationMessage } from '../../lib/localized-errors';
 
 export function useAccountText() {
     const locale = useLocale();
@@ -45,6 +46,7 @@ type FieldProps = ComponentProps<typeof Input> & {
 };
 
 export function AccountField({ id, label, error, ...props }: FieldProps) {
+    const locale = useLocale();
     return (
         <div className="space-y-2">
             <Label htmlFor={id}>{label}</Label>
@@ -56,7 +58,7 @@ export function AccountField({ id, label, error, ...props }: FieldProps) {
             />
             {error && (
                 <p id={id + '-error'} role="alert" className="text-sm text-danger-text wrap-break-word">
-                    {error}
+                    {localizeValidationMessage(error, locale)}
                 </p>
             )}
         </div>

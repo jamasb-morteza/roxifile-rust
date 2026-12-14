@@ -2,12 +2,12 @@
 
 > Planning baseline: 2026-12-03. Target: full behavioral parity with the original RoxiFile plus an idiomatic Laravel Rust architecture. No implementation or release validation is implied by this document.
 
-## 2026-12-14 — Current checkpoint (Slice F: TanStack Table/Virtual Large Lists & Revision-Based Catalog Caching) & Active Focus Track
+## 2026-12-14 — Current checkpoint (Slice G: Resizable Sidebar, Catalog Clipboard & Localized Errors) & Active Focus Track
 
-- **Repository baseline (`main` above `c5b83d5`, Large-List Pagination & Catalog Caching Slice F: `ROXI-17D.01`, `.02`, `.07`, `.08`, `ROXI-18A.01`, `.02`, `.09`):** `laravel-rust 0.3.0`, **10** domains / **67** top-level `actions/*.rs` modules (**70** including `proxy_probe` sub-modules) + shared `src/observability/` facade (`scripts/check-domain-layout.sh` pass), **97/97** migrations applied on local development `roxi_storage` (batch 33; 0 pending), `@tanstack/react-table` (`9.3.1`) + `@tanstack/react-virtual` (`3.14.34`) + `PaginationBar` (`25/50/100/200` + Go-to-page) in `Files/Index.tsx` & `Music/Index.tsx`, strict workspace Clippy (`cargo clippy --locked --all-targets -- -D warnings`) across default, `--features grammers-client`, and `--features opentelemetry` builds, `cargo fmt --all --check`, `domains::catalog` `4/4`, `observability_and_caching` `3/3`, `file_catalog` `14/14`, `api_v1_and_webhooks` `3/3`, `media_library` `3/3`, `discovery_tags` `4/4`, `admin_observability` `3/3`, `telegram_simulator quota` `3/3` (+1 ignored private cluster test), `npm run check` (`173` formatted / `156` checked), `npm run types:check`, `npm run test:frontend` (**100/100**), `npm run build` (`5.61s`), and Chromium E2E `npm run test:browser` (`150`-file virtualization DOM cap + page size `25`/`200` + go-to-page `3`, **96** UX combinations, **17** Persian RTL checks) passing. (Legacy PHP `roxifile` entity ETL & 457-row parity comparison remain formally retired per owner instruction.)
-- **Slice A–E baseline (`7fcf590`..`c5b83d5`):** Browser QR login (`ROXI-03B.08`), secondary media DC proxy routing (`ROXI-03E.08`), streaming S3 multipart up to `2 GiB` + cross-provider execution worker (`ROXI-04A.01–.04`, `ROXI-05D.12`), private channel/group/authorized bot direct publication + verification (`ROXI-04C.08`), durable per-session cooldown, native PostgreSQL circuit breaker & supervised orchestration (`ROXI-04C.09`, `ROXI-05F.22`), fail-open read-through metadata caching, optional `opentelemetry` Cargo feature, and verified-admin Prometheus `0.0.4` `/admin/metrics` (`ROXI-18A.03–.06`, `.08`, `ROXI-18C.08`, `ROXI-18D.08`, `ROXI-19B.07–.13`, `.20`, `.23`, `ROXI-19C.01`).
-- **Mesh checkpoint (`af33d64`):** Authenticated LAN v2 (TLS 1.3 RFC 7250 raw Ed25519 keys for Linux & Android), HTTPS-only Secure Control Plane, signed exclusive process sessions, password-confirmed `rotate_device` & `reenroll_device` UI/tests (`storage_mesh` 9/9, `admin_observability` 3/3, Mesh feature crates 36/36). Live external Redis failover benchmarks, external OTLP collector ingest, physical WAN/Android UI, live external S3/MTProto large-file soak, and independent security audit remain open (**Release: Not ready**).
-- **Equal-weight Roadmap checklist:** `1019 / 1332` (`76.50%`, `313` open) — recalculated dynamically from this document.
+- **Repository baseline (`main` above `3de48b1`, UX Completion Slice G: `ROXI-17B.04`, `ROXI-17C.07`, `ROXI-17E.05`, `ROXI-17E.06`):** `laravel-rust 0.3.0`, **10** domains / **67** top-level `actions/*.rs` modules (**70** including `proxy_probe` sub-modules) + shared `src/observability/` facade (`scripts/check-domain-layout.sh` pass), **97/97** migrations applied on local development `roxi_storage` (batch 33; 0 pending), desktop resizable sidebar (`panel-resize.ts` + `AppShell.tsx` separator/drag/keyboard + `localStorage`), general catalog clipboard (`catalog-clipboard.ts` + `Files/Index.tsx` Copy/Cut/Paste across folders + sign-out clear), localized validation & HTTP/server error translation (`localized-errors.ts` + `catalog-ui.ts` + `AccountFields`/`AccountForm`/`SocialAuthSection`), `npm run check` (`179` formatted / `162` checked), `npm run types:check`, `npm run test:frontend` (**111/111** including `panel-resize.test.ts`, `catalog-clipboard.test.ts`, `localized-errors.test.ts`), `npm run build` (`3.46s`), and headless Chromium `npm run test:browser` (resizable sidebar reload persistence, catalog Copy/Cut/Paste, Persian `/account/password` validation alert, **96** UX combinations, **17** Persian RTL checks) passing. (Legacy PHP `roxifile` entity ETL & 457-row parity comparison remain formally retired per owner instruction.)
+- **Slice A–F baseline (`7fcf590`..`3de48b1`):** Browser QR login (`ROXI-03B.08`), secondary media DC proxy routing (`ROXI-03E.08`), streaming S3 multipart up to `2 GiB` + cross-provider execution worker (`ROXI-04A.01–.04`, `ROXI-05D.12`), private channel/group/authorized bot direct publication + verification (`ROXI-04C.08`), durable per-session cooldown, native PostgreSQL circuit breaker & supervised orchestration (`ROXI-04C.09`, `ROXI-05F.22`), fail-open read-through metadata caching, optional `opentelemetry` Cargo feature, verified-admin Prometheus `0.0.4` `/admin/metrics`, `@tanstack/react-table` v9 + `@tanstack/react-virtual` pagination (`25/50/100/200` + Go-to-page), and epoch/fingerprint-keyed catalog & quota caching (`ROXI-17D.01/.02/.07/.08`, `ROXI-18A.01–.06`, `.08–.09`, `ROXI-18C.08`, `ROXI-18D.08`, `ROXI-19B.07–.13`, `.20`, `.23`, `ROXI-19C.01`).
+- **Mesh checkpoint (`af33d64`):** Authenticated LAN v2 (TLS 1.3 RFC 7250 raw Ed25519 keys for Linux & Android), HTTPS-only Secure Control Plane, signed exclusive process sessions, password-confirmed `rotate_device` & `reenroll_device` UI/tests (`storage_mesh` 9/9, `admin_observability` 3/3, Mesh feature crates 36/36). Accessibility (`ROXI-17F`), live external Redis failover benchmarks, external OTLP collector ingest, physical WAN/Android UI, live external S3/MTProto large-file soak, and independent security audit remain open (**Release: Not ready**).
+- **Equal-weight Roadmap checklist:** `1037 / 1346` (`77.04%`, `309` open) — recalculated dynamically from this document outside fenced code blocks.
 
 ### Active Next Execution Order — Full Telegram Capabilities Focus
 
@@ -3097,18 +3097,18 @@ Avoid oversized cards, excessive whitespace, unnecessary headings, and decorativ
 
 **Task priority:** Continuous across all phases.
 
-**Implementation:** Candidate complete for core persistent shell, navigation, dialogs/menus, shortcuts, compact transfer UI, and player baseline (`ROXI-UX-03..12`); resizable panels (`17B.04`) remain open · **Validation:** `npm run types:check`, `npm run check`, `npm run build`, and Chromium `npm run test:browser` (72 UX combinations + 17 Persian RTL reviews) passed · **Release:** Not ready
+**Implementation:** Candidate complete for core persistent shell, desktop resizable sidebar (`panel-resize.ts` + `AppShell.tsx` separator/drag/keyboard + `localStorage` persistence), responsive mobile drawer, navigation, dialogs/menus, shortcuts, compact transfer UI, and player baseline (`ROXI-UX-03..12`) · **Validation:** `npm run types:check`, `npm run check`, `npm run test:frontend` (`111/111` including `panel-resize.test.ts`), `npm run build`, and Chromium `npm run test:browser` (`[data-testid="sidebar-resizer"]` resize & persistence, **96** UX combinations + **17** Persian RTL reviews) passed · **Release:** Not ready
 
 **Dependencies:** ROXI-01D; ongoing with feature phases (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** Persistent `AppShell`, responsive mobile drawer, non-overlay transfer slot, context menus, popovers, dialogs, toolbars, keyboard shortcuts, and player bar verified in Chromium (`ROXI-UX-03..12`); Firefox/Safari QA and resizable panels (`17B.04`) remain open.
+**Evidence / limitations / commits:** Persistent `AppShell` with desktop `panel-resize.ts` handle, responsive mobile drawer, non-overlay transfer slot, context menus, popovers, dialogs, toolbars, keyboard shortcuts, and player bar verified in Chromium (`ROXI-UX-03..12` + `file-manager-browser.mjs`); Firefox/Safari QA remains open.
 
 - [x] **ROXI-17B.01** Sidebar.
 - [x] **ROXI-17B.02** Top navigation.
 - [x] **ROXI-17B.03** Main content.
-- [ ] **ROXI-17B.04** Resizable panels where justified.
+- [x] **ROXI-17B.04** Resizable panels where justified (`resources/js/lib/panel-resize.ts`, `AppShell.tsx` desktop `role="separator"` drag/keyboard resizer + `localStorage` persistence; verified in `panel-resize.test.ts` & Chromium E2E).
 - [x] **ROXI-17B.05** Responsive mobile layout.
 - [x] **ROXI-17B.06** Persistent player.
 - [x] **ROXI-17B.07** Compact transfer manager.
@@ -3124,13 +3124,13 @@ Ensure file lists and playlist lists do not overlap the persistent media player.
 
 **Task priority:** Continuous across all phases.
 
-**Implementation:** Feature-local Inertia/React state and framework-independent TypeScript modules in `resources/js/lib/` implemented (`file-selection`, `ui-preferences`, `tus-client`/`tus-offline-recovery`, `media-player-engine`, `offline-storage-arch`, `roxif001-crypto`, `components/sharing`); dedicated clipboard store (`17C.07`) open · **Validation:** `npm run types:check`, `npm run test:frontend` (88/88), and Chromium E2E passed · **Release:** Not ready
+**Implementation:** Feature-local Inertia/React state and framework-independent TypeScript modules in `resources/js/lib/` implemented (`file-selection`, `catalog-clipboard`, `ui-preferences`, `tus-client`/`tus-offline-recovery`, `media-player-engine`, `offline-storage-arch`, `roxif001-crypto`, `components/sharing`) · **Validation:** `npm run types:check`, `npm run test:frontend` (`111/111` including `catalog-clipboard.test.ts`), and Chromium `npm run test:browser` (`Ctrl+C`/`Ctrl+X`/`Ctrl+V` & clipboard bar across folders) passed · **Release:** Not ready
 
 **Dependencies:** ROXI-01D; ongoing with feature phases (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** See `resources/js/lib/` and `tests/frontend/*.test.ts` (88/88 passing). No dedicated clipboard store (`ROXI-17C.07`) exists yet.
+**Evidence / limitations / commits:** See `resources/js/lib/` (`catalog-clipboard.ts` + `Files/Index.tsx` + `AppShell.tsx` sign-out clear), `tests/frontend/*.test.ts` (`111/111`), and `tests/frontend/file-manager-browser.mjs`.
 
 Prefer React/Inertia and feature-local state. Adopt Zustand only if a measured or concrete cross-component state need warrants it.
 
@@ -3142,7 +3142,7 @@ Possible state boundaries:
 - [x] **ROXI-17C.04** Music player (`media-player-engine.ts`).
 - [x] **ROXI-17C.05** Playback queue (`media-player-engine.ts` & `music-player-state.test.ts`).
 - [x] **ROXI-17C.06** Offline status (`offline-pins.ts`, `offline-storage-arch.ts`).
-- [ ] **ROXI-17C.07** Clipboard.
+- [x] **ROXI-17C.07** Clipboard (`resources/js/lib/catalog-clipboard.ts` owner-scoped Copy/Cut/Paste across folders via `POST /files/bulk`, `sessionStorage` sync, `Ctrl/⌘+C/X/V`, clipboard bar in `Files/Index.tsx`, sign-out clear in `AppShell.tsx`; verified in `catalog-clipboard.test.ts` & Chromium E2E).
 - [x] **ROXI-17C.08** Connection status (Account Settings & Admin/Telegram status inventory).
 - [x] **ROXI-17C.09** Encryption UI (`roxif001-crypto.ts` client crypto engine; protected UI wiring baseline).
 - [x] **ROXI-17C.10** Workspace UI (`components/sharing/` & `sharing-state.test.ts`).
@@ -3186,13 +3186,13 @@ Measure unnecessary renders and memory consumption.
 
 **Task priority:** Continuous across all phases.
 
-**Implementation:** Local UI localization complete across EN/FA & RTL/LTR with transfer status, file metadata, and locale date/number formatting; server validation and unmapped backend error strings remain open · **Validation:** `npm run test:browser` (72 UX combinations + 17 Persian RTL menu/panel reviews) passed · **Release:** Not ready
+**Implementation:** Local UI localization complete across EN/FA & RTL/LTR including validation/server error localization (`localized-errors.ts` + `RequestError`/`errorLabel` + auth/account forms), transfer status, file metadata, and locale date/number formatting · **Validation:** `npm run test:frontend` (`111/111` including `localized-errors.test.ts`) and `npm run test:browser` (Persian `/account/password` validation alert, **96** UX combinations + **17** Persian RTL menu/panel reviews) passed · **Release:** Not ready
 
 **Dependencies:** ROXI-01D; ongoing with feature phases (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** `docs/UX-AUDIT.md`, `ROXI-UX-03..12`, `tests/frontend/ux-audit-browser.mjs`. Known limitation from `ROXI-UX-04`: unmapped backend/framework validation messages remain English.
+**Evidence / limitations / commits:** `docs/UX-AUDIT.md`, `resources/js/lib/localized-errors.ts`, `resources/js/lib/catalog-ui.ts`, `resources/js/components/account/{AccountFields,SocialAuthSection}.tsx`, `resources/js/pages/Auth/AccountForm.tsx`, `tests/frontend/localized-errors.test.ts`, `tests/frontend/{file-manager-browser,ux-audit-browser}.mjs`. Unmapped custom third-party/provider diagnostic strings still fall back to concise status messages or sanitized pass-through.
 
 Preserve:
 
@@ -3200,8 +3200,8 @@ Preserve:
 - [x] **ROXI-17E.02** Persian.
 - [x] **ROXI-17E.03** RTL.
 - [x] **ROXI-17E.04** LTR.
-- [ ] **ROXI-17E.05** Localized validation.
-- [ ] **ROXI-17E.06** Localized errors.
+- [x] **ROXI-17E.05** Localized validation (`localized-errors.ts` Laravel Rust rule & auth/domain validation map wired across `AccountFields.tsx`, `AccountForm.tsx`, and `SocialAuthSection.tsx`; verified in `localized-errors.test.ts` & Chromium `/account` E2E).
+- [x] **ROXI-17E.06** Localized errors (`RequestError` JSON `{ message, errors }` extraction + `localizeServerError` / `errorLabel` HTTP 400–507 & technical-error redaction in `catalog-ui.ts` & `localized-errors.ts`; verified in `localized-errors.test.ts` & Chromium E2E).
 - [x] **ROXI-17E.07** Localized transfer status.
 - [x] **ROXI-17E.08** Localized file metadata.
 - [x] **ROXI-17E.09** Appropriate date and number formatting.
