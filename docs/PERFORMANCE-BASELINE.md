@@ -62,3 +62,8 @@ See ROADMAP ROXI-11B.11 for individual wall times and live QA evidence. All 9 be
 2026-12-13 (Live Telegram DC4 Bounded QA via `telegram:roxi-discovery-qa 1 1 --confirm --roundtrip`, `--features grammers-client`, operator-authorized session `1`):
 - Route `socks5://127.0.0.1:10808`: `restore_ms=1730`, `dialogs(10)=3819ms`, `saved_messages(10)=684ms`, `refresh_document_reference(38779)=1001ms`, `GetFile(4096)=229ms`.
 - Route `http://127.0.0.1:10808` (live `HttpConnectBridge`): standalone discovery (`restore_ms=1362`, `dialogs=4495ms`, `saved_messages=862ms`, `refresh=317ms`, `GetFile(4096)=181ms`); full `1,048,593` B roundtrip (`transfer_id=8`, `message_id=38829`, `DC 4`): `part=0` `11.36s` (early forwarding ACK), `part=1/2` `16.76s`/`16.73s`, source verify `0.176s`, publish `0.211s`, full `GetFile` SHA-256 verification `5.605s`, total `35.56s`, post-publish `refresh_ref=368ms`, `GetFile(4096)=159ms`. Paired PHP-vs-Rust live same-hardware/same-network benchmarks (`200 MiB+`) remain open.
+
+2026-12-14 (Optimized Release-Binary 200 MiB Local Loopback Transfer Benchmark via `bash scripts/qa-bench-200m.sh` driving `target/release/roxifile-mesh-agent` over TLS 1.3 Ed25519 LAN v2):
+- Verified bytes: `209,715,200` B (`200 MiB`, SHA-256 `bf375859eeb4cfaf4e51cc8554d5d14a03f9eb4f6419e7b966becf2d60cbbec9`).
+- Wall time & throughput: `48.406s`, `4.13 MiB/s` aggregate across two release agent processes on local loopback (`0` control-plane file payload bytes, `111,014` control-plane JSON bytes, `max_child_rss_kib=438492` in harness).
+- Scope note: Controlled local loopback release measurement only; cross-host WAN and live >200 MiB Telegram MTProto benchmarks remain open (**Release: Not ready**).

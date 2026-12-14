@@ -70,7 +70,13 @@ Pushing any version tag matching `v*` triggers [`.github/workflows/release-agent
 
 Tags containing `-alpha`, `-beta`, or `-rc` are automatically marked as GitHub **Pre-release**.
 
-## 6. CI / Live Hardware Boundaries
+## 6. CI / Live Hardware Boundaries & 2026-12-14 Release Build Evidence
 
-- **Verified locally on Linux:** domain layout, `cargo fmt`, `cargo clippy --workspace --all-targets -- -D warnings`, Rust unit/integration suites (`roxifile-mesh-core`, `roxifile-mesh-agent`, `roxifile-mesh-android`, web server), frontend `vp check`, `tsc --noEmit`, `tests/frontend/*.test.ts`, Vite production build, Linux release tarball (`2.3M`), and Android NDK `r29` + Gradle `9.9.3` split APKs (`7.4M` `arm64-v8a`, `5.7M` `armeabi-v7a`).
-- **Executed on CI / dedicated hardware:** `x86_64-pc-windows-msvc` `.exe` binary builds, `aarch64-apple-darwin` macOS agent builds, keystore release APK signing, and physical Android device / emulator UI execution.
+- **Local reproducible release builder & APK signing:**
+  - `bash scripts/build-release-artifacts.sh` builds production Vite+ assets, compiles locked optimized `roxifile-rust` (`--features grammers-client`) and `roxifile-mesh-agent`, and packages checksummed `tar.gz` archives under `dist/`.
+  - `clients/android-agent/build-apk.sh --release` builds R8-minified split APKs (`arm64-v8a` & `armeabi-v7a`) and signs & runs `apksigner verify` automatically when `ROXIFILE_ANDROID_KEYSTORE_{PATH,PASSWORD,ALIAS}` + `ROXIFILE_ANDROID_KEY_PASSWORD` are supplied (also wired into `.github/workflows/release-agents.yml` via `secrets.ANDROID_KEYSTORE_*`).
+- **2026-12-14 current-HEAD release artifacts verified locally (`dist/`):**
+  - `dist/roxifile-server-linux-x86_64.tar.gz` (`28M`, SHA-256 `7c6778cfa239316bedef7f74f8acfcabdd33361823d0870beb6355af3ba66629`; server binary `b7f6893eb0ee1c69ffff156511699fbe97646cb6971e80f599a0df0077c9f2e2`) — passed `ROXIFILE_BIN=target/release/roxifile-rust bash scripts/qa-release-ops.sh` and `qa-security-audit.sh`.
+  - `dist/roxifile-mesh-agent-linux-x86_64.tar.gz` (`6.5M`, SHA-256 `71d767bf7c94d5783aa1615fec94437987c314521b9063525f9b0d1cd32a67fd`; agent binary `a73571b6d2c0ab6da587b4ce25bf9e9db2a38a9e73bc4847dd2d217eb7c86bf1`) — passed 200 MiB two-agent E2EE LAN transfer (`bash scripts/qa-bench-200m.sh`).
+  - `dist/app-arm64-v8a-release-unsigned.apk` (`8.6M`, SHA-256 `0ea6510cf33219ca428f28791675ef24bd69810c69e7b94b8b9a91e54ec51065`) & `dist/app-armeabi-v7a-release-unsigned.apk` (`6.6M`, SHA-256 `06cda200bb32c43522fbfe4c76cda2ba236fbe3a67557cfe0267761cb9e8486d`); signing + `apksigner verify` validated with a temporary `/tmp` `keytool` keystore (deleted immediately afterward).
+- **Executed on CI / dedicated hardware:** `x86_64-pc-windows-msvc` `.exe` binary builds, `aarch64-apple-darwin` macOS agent builds, permanent release keystore APK signing in GitHub secrets, and physical cross-host Mesh transfer UI runs.

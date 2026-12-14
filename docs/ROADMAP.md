@@ -271,8 +271,8 @@ Priority P0 for discovery documents; remaining documents accompany their relevan
 | 22 | Database and Application Migration Compatibility | Partial locally (`DATA-MODEL.md` & `legacy:import` users/folders dry-run CLI `2de56af`; broader entity ETL & rehearsal open) |
 | 23 | Security Review | Local internal review & docs complete (`SECURITY.md`/`THREAT-MODEL.md`; independent audit open) |
 | 24 | Comprehensive Testing | Local Rust/Node/Chromium/Mesh/fault suites passing (`TESTING.md`); sustained live Telegram QA (**Step 5**) open |
-| 25 | Performance and Stress Testing | In progress (initial baseline recorded; **Step 5** 200 MiB+ paired benchmarks open) |
-| 26 | Deployment and Operational Readiness | Partial (`Dockerfile`, `docker-compose.prod.yml`, `deploy/Caddyfile`, `deploy/systemd/*`, `scripts/{backup-postgres,qa-release-ops}.sh` verified locally via `qa-release-ops.sh`; live TLS staging, cross-platform builds & signed APK open) |
+| 25 | Performance and Stress Testing | In progress (`qa-bench-200m.sh` 200 MiB release-agent LAN loopback `4.13 MiB/s` verified; paired live MTProto 200 MiB+ benchmark open) |
+| 26 | Deployment and Operational Readiness | Partial (`Dockerfile`, `docker-compose.prod.yml`, `deploy/Caddyfile`, `deploy/systemd/*`, `scripts/{build-release-artifacts,backup-postgres,qa-release-ops,qa-security-audit}.sh`, fresh `28M` server / `6.5M` agent / `8.6M`+`6.6M` APK builds & ephemeral `apksigner verify` passed; live TLS staging & CI keystore secrets open) |
 | 27 | Final Feature Parity and Release Validation | **Release: Not ready** — external/live Telegram, physical Mesh hosts, benchmarks, and external pentest open in `KNOWN-LIMITATIONS.md` |
 
 ## Phase 0 — Discovery, Planning and Architectural Validation
@@ -4169,11 +4169,11 @@ Use the development machine or explicitly approved benchmark infrastructure.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
 **Evidence / limitations / commits:** `docs/DEPLOYMENT.md`, `Cargo.lock`, `package-lock.json`, `vite.config.ts`.
 
-- [x] **ROXI-26A.01** Reproducible Rust builds.
-- [x] **ROXI-26A.02** Release optimization.
+- [x] **ROXI-26A.01** Reproducible Rust builds (`scripts/build-release-artifacts.sh` + `Dockerfile`).
+- [x] **ROXI-26A.02** Release optimization (`target/release/roxifile-rust` + `roxifile-mesh-agent` + R8 split APKs).
 - [x] **ROXI-26A.03** Dependency locking.
 - [x] **ROXI-26A.04** Frontend asset build.
-- [x] **ROXI-26A.05** Build documentation.
+- [x] **ROXI-26A.05** Build documentation (`docs/DEPLOYMENT.md`, `docs/RELEASE-PACKAGING.md`).
 - [x] **ROXI-26A.06** Version identification (`/api/version`).
 
 ### ROXI-26B — Deployment

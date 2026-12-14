@@ -35,7 +35,13 @@ def main():
     parser.add_argument("--browser-playback-qos", action="store_true", help="Drive the playback QoS scenario with real Chromium audio and production feedback reporter")
     parser.add_argument("--receipt-recovery", action="store_true", help="Reject final receipt, retire ticket and restart destination before independent reconciliation")
     parser.add_argument("--lan-scoped", action="store_true", help="Exercise scoped Linux LAN TCP without QUIC")
+    parser.add_argument("--payload-mib", type=int, default=0, help="Override payload size in MiB (1..512) for throughput benchmarks")
+    parser.add_argument("--rate-mib", type=int, default=0, help="Override QoS upload/download ceiling in MiB/s (1..1024)")
     args = parser.parse_args()
+    if args.payload_mib and not (1 <= args.payload_mib <= 512):
+        parser.error("--payload-mib must be between 1 and 512")
+    if args.rate_mib and not (1 <= args.rate_mib <= 1024):
+        parser.error("--rate-mib must be between 1 and 1024")
     if args.lan_scoped and (args.relay_mode != "disabled" or args.qos or args.qos_reload or args.playback_qos or args.browser_playback_qos or args.interrupt or args.root_reconnect or args.cancel):
         parser.error("--lan-scoped supports direct, denial and receipt-recovery fixtures")
     mode = "lan_direct" if args.lan_scoped else "iroh_p2p"
@@ -58,7 +64,11 @@ def main():
     agent = args.agent.resolve()
     assert agent.is_file(), f"Agent binary not found: {agent}"
 
-    payload = bytes(range(256)) * ((128 if args.browser_playback_qos else 64 if args.playback_qos else 48 if args.qos_reload else 16) * 1024) + b"roxifile-quic-fixture"
+    if args.payload_mib:
+        block = (bytes(range(256)) * 4096)  # 1 MiB
+        payload = block * args.payload_mib
+    else:
+        payload = bytes(range(256)) * ((128 if args.browser_playback_qos else 64 if args.playback_qos else 48 if args.qos_reload else 16) * 1024) + b"roxifile-quic-fixture"
     digest = hashlib.sha256(payload).hexdigest()
     devices = {
         "101": {"token": "fixture-source-token", "root": "11", "name": "Source"},
@@ -66,7 +76,8 @@ def main():
     }
     snapshots = {}
     qos_samples = []
-    qos_policy = {"revision": 1, "upload_mib": 2 if args.qos_reload else 1 if args.qos else 8, "download_mib": 2 if args.qos_reload else 1 if args.qos else 8, "free_reserve_mib": 64}
+    default_mib = args.rate_mib if args.rate_mib else (2 if args.qos_reload else 1 if args.qos else 8)
+    qos_policy = {"revision": 1, "upload_mib": default_mib, "download_mib": default_mib, "free_reserve_mib": 64}
     runtime = {"lease_ttl_ms": 10000, "revision": 1, "upload_bps": 2*1048576, "download_bps": 2*1048576, "playback": "idle"}
     playback_phase = 0
     risk_seen = set()
@@ -449,7 +460,8 @@ const timer=setInterval(async ()=>{
                 return cmd + (relay_args if extra is None else extra) + (["--once"] if once else [])
 
             def once(device_id, **kwargs):
-                result = subprocess.run(command(device_id, True, **kwargs), capture_output=True, text=True, timeout=90 if args.browser_playback_qos else 45)
+                run_timeout = 180 if args.payload_mib else (90 if args.browser_playback_qos else 45)
+                result = subprocess.run(command(device_id, True, **kwargs), capture_output=True, text=True, timeout=run_timeout)
                 match = re.search(r"QUIC path snapshot: direct_tx_bytes=(\d+) relay_tx_bytes=(\d+)", result.stdout)
                 if match:
                     resumed = re.search(r"QUIC recovery: resumed_from=(\d+) verified_bytes=(\d+)", result.stdout)

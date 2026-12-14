@@ -38,9 +38,14 @@ jobs:
               run: cargo build --locked --release --features grammers-client
             - name: Package Linux server tarball
               run: |
-                  mkdir -p dist/roxifile-server-linux-x86_64/public
+                  mkdir -p dist/roxifile-server-linux-x86_64/public dist/roxifile-server-linux-x86_64/deploy/env dist/roxifile-server-linux-x86_64/deploy/systemd dist/roxifile-server-linux-x86_64/scripts
                   cp target/release/roxifile-rust dist/roxifile-server-linux-x86_64/
+                  cp public/favicon.ico public/manifest.webmanifest public/sw.js dist/roxifile-server-linux-x86_64/public/
                   cp -R public/build dist/roxifile-server-linux-x86_64/public/
+                  cp deploy/Caddyfile dist/roxifile-server-linux-x86_64/deploy/
+                  cp deploy/env/roxifile.prod.env.example dist/roxifile-server-linux-x86_64/deploy/env/
+                  cp deploy/systemd/*.service deploy/systemd/*.timer dist/roxifile-server-linux-x86_64/deploy/systemd/
+                  cp scripts/backup-postgres.sh dist/roxifile-server-linux-x86_64/scripts/
                   cp .env.example dist/roxifile-server-linux-x86_64/
                   tar -C dist -czf roxifile-server-linux-x86_64.tar.gz roxifile-server-linux-x86_64
                   sha256sum roxifile-server-linux-x86_64.tar.gz > roxifile-server-linux-x86_64.tar.gz.sha256
@@ -144,10 +149,21 @@ jobs:
                   yes | "$SDKMGR" --licenses >/dev/null || true
                   "$SDKMGR" "ndk;27.2.12479018" "platforms;android-36" "build-tools;36.0.0"
                   cargo install cargo-ndk --locked
+            - name: Decode optional Android release keystore
+              if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+              env:
+                  ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+              run: |
+                  printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/roxifile-release.keystore"
+                  chmod 0600 "$RUNNER_TEMP/roxifile-release.keystore"
+                  echo "ROXIFILE_ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/roxifile-release.keystore" >> "$GITHUB_ENV"
             - name: Build Rust cdylib & Android Debug + Release APKs
               env:
                   ANDROID_HOME: /usr/local/lib/android/sdk
                   ANDROID_NDK_HOME: /usr/local/lib/android/sdk/ndk/27.2.12479018
+                  ROXIFILE_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+                  ROXIFILE_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+                  ROXIFILE_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
               run: |
                   mkdir -p clients/android-agent/app/src/main/jniLibs
                   cargo ndk \
@@ -157,6 +173,7 @@ jobs:
                     build --manifest-path Cargo.toml -p roxifile-mesh-android --release
                   cd clients/android-agent
                   gradle assembleDebug assembleRelease --no-daemon
+                  rm -f "$RUNNER_TEMP/roxifile-release.keystore"
                   mkdir -p ../../android-dist
                   cp app/build/outputs/apk/debug/*.apk app/build/outputs/apk/release/*.apk ../../android-dist/
                   (cd ../../android-dist && for f in *.apk; do sha256sum "$f" > "$f.sha256"; done)

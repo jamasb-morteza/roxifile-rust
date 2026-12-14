@@ -17,5 +17,6 @@
 - Every resource query is owner-locked/owner-scoped (`catalog::lock_owner`) or explicitly membership-gated (`sharing_workspace_members`, `media_playlist_members`, `sharing_encrypted_grants` single-use nonce consumption).
 - Webhook target URLs reject non-HTTPS schemes and local/private/metadata IP ranges (`identity/dto/webhooks.rs`).
 - PWA Service Worker (`public/sw.js`) caches only `/build/assets/*`, `/manifest.webmanifest`, and `/favicon.ico`, excluding all authenticated, API, TUS, search, sharing, media, and admin routes.
+- Automated pre-release verification (`scripts/qa-security-audit.sh`) verifies Git tracked-file secret/keystore hygiene, `public/sw.js` exclusions, live production HTTP `TrustHosts` `400` rejection, `X-Frame-Options` / `X-Content-Type-Options` / `X-Request-Id` response headers, unauthenticated `302`/`401` gating across protected routes & Bearer endpoints, CSRF `419`/`403` enforcement, and zero debug trace/SQL leakage under `APP_DEBUG=false`.
 
-**Notice:** Automated security tests establish local control correctness; external cryptographic certification and penetration testing remain open pre-release gates.
+**Notice:** Automated security tests and `scripts/qa-security-audit.sh` establish local control correctness; external cryptographic certification, dependency CVE audit, and independent third-party penetration testing remain open pre-release gates.
