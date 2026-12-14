@@ -163,6 +163,52 @@ pub fn routes(route: &mut Router) {
         .middleware(Throttle::per_minute(15).bucket("replica-recover"))
         .middleware(LimitBody::bytes(2048));
     route.get(
+        "/storage-network/index/search",
+        crate::domains::storage::http::handlers::mesh_index::search,
+    );
+    route.get(
+        "/storage-network/mobile-backups",
+        crate::domains::storage::http::handlers::mesh_index::list_mobile_backups,
+    );
+    route
+        .put(
+            "/storage-network/mobile-backups",
+            crate::domains::storage::http::handlers::mesh_index::upsert_mobile_backup,
+        )
+        .middleware(LimitBody::bytes(2048));
+    route
+        .delete(
+            "/storage-network/mobile-backups/{id}",
+            crate::domains::storage::http::handlers::mesh_index::delete_mobile_backup,
+        )
+        .middleware(LimitBody::bytes(0));
+    route.get(
+        "/storage-network/pools",
+        crate::domains::storage::http::handlers::mesh_pools::index,
+    );
+    route
+        .post(
+            "/storage-network/pools",
+            crate::domains::storage::http::handlers::mesh_pools::store,
+        )
+        .middleware(LimitBody::bytes(8192));
+    route
+        .delete(
+            "/storage-network/pools/{id}",
+            crate::domains::storage::http::handlers::mesh_pools::destroy,
+        )
+        .middleware(LimitBody::bytes(0));
+    route
+        .post(
+            "/storage-network/pools/{id}/resolve-placement",
+            crate::domains::storage::http::handlers::mesh_pools::resolve_placement,
+        )
+        .middleware(LimitBody::bytes(1024));
+    route.get(
+        "/storage-network/pools/{id}/availability/{file_id}",
+        crate::domains::storage::http::handlers::mesh_pools::file_availability,
+    );
+    route.get(
         "/storage-network/cross-transfers",
         crate::domains::storage::http::handlers::cross_provider::index,
     );

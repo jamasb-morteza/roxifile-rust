@@ -65,6 +65,16 @@ pub fn routes(route: &mut Router) {
                     route
                         .post("/v1/mesh/clipboard", mesh_api::agent_create_clipboard)
                         .middleware(LimitBody::bytes(70000));
+                    route
+                        .post(
+                            "/v1/mesh/index",
+                            crate::domains::storage::http::handlers::mesh_index::agent_sync_index,
+                        )
+                        .middleware(LimitBody::bytes(131072));
+                    route.get(
+                        "/v1/mesh/photo-backup-policy",
+                        crate::domains::storage::http::handlers::mesh_index::agent_photo_backup_policy,
+                    );
                 });
         });
 

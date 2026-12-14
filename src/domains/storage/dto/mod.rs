@@ -1,6 +1,8 @@
 pub(crate) mod audit;
 pub(crate) mod cross_provider;
 pub(crate) mod mesh;
+pub(crate) mod mesh_index;
+pub(crate) mod mesh_pools;
 pub(crate) mod mesh_qos;
 pub(crate) mod multi_provider;
 pub(crate) mod repair;

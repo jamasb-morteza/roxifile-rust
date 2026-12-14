@@ -471,3 +471,12 @@ python3 scripts/qa-mesh-quic-local.py --relay-mode forced --interrupt --root-rec
   - Strict `cargo clippy --locked --all-targets -- -D warnings` passed across default, `--features grammers-client`, and `--features opentelemetry` builds.
   - Sequential Rust integration suites (`-- --test-threads=1`): `multi_provider_storage` **2/2**, `cross_provider_transfers` **2/2**, `s3_storage` **1/1**, and `storage_mesh` **9 passed; 0 failed; 1 ignored** (`mesh_heartbeat_propagates_owner_playback_pressure_and_expiry` requires installed `redis-server`) passed cleanly.
 - Open live gates: live external S3/MTProto/multi-host Mesh failover soak and Phase 21–27 release gates remain open (**Release: Not ready**).
+
+## 2026-12-14 — Slice L: Phase 21 Distributed Index, Mobile Photo Backup & Storage Pools (`ROXI-21B.17–.18`)
+
+- Added additive migration `2026_12_14_000002_create_mesh_index_and_storage_pools.rs` (`mesh_indexed_entries`, `mesh_mobile_backup_policies`, `storage_pools`, `storage_pool_members`, applied locally as migration 99/99), created `src/domains/storage/{dto,actions,http/handlers}/{mesh_index,mesh_pools}.rs`, wired agent routes (`POST /api/v1/mesh/index`, `GET /api/v1/mesh/photo-backup-policy`) and web routes (`GET /storage-network/index/search`, `GET/PUT/DELETE /storage-network/mobile-backups*`, `GET/POST/DELETE /storage-network/pools*`, `POST /storage-network/pools/{id}/resolve-placement`, `GET /storage-network/pools/{id}/availability/{file_id}`), and added `tests/mesh_index_and_pools.rs`.
+- Final verification on local `main`:
+  - `bash scripts/check-domain-layout.sh`, `cargo fmt --all --check`, and `git diff --check` passed.
+  - Strict `cargo clippy --locked --all-targets -- -D warnings` passed across default, `--features grammers-client`, and `--features opentelemetry` builds.
+  - Sequential Rust integration suites (`-- --test-threads=1`): `mesh_index_and_pools` **2/2**, `multi_provider_storage` **2/2**, and `storage_mesh` **9 passed; 0 failed; 1 ignored** (`mesh_heartbeat_propagates_owner_playback_pressure_and_expiry` requires installed `redis-server`) passed cleanly.
+- Open live gates: live Android device backup scheduling and multi-host storage failover soak remain open (**Release: Not ready**).
