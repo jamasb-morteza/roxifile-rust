@@ -188,8 +188,16 @@ pub fn build_launch_plan(cfg: &LaunchConfig) -> LaunchPlan {
         cargo_features.push("opentelemetry");
     }
 
-    let build_frontend_assets =
-        matches!(cfg.build_quality, BuildQuality::ReleaseAssets) || !cfg.services.contains(&ServiceKind::Vite);
+    let lan_exposed = !matches!(cfg.host.trim(), "127.0.0.1" | "localhost" | "::1" | "[::1]");
+    let vite_active = cfg.services.contains(&ServiceKind::Vite) && !lan_exposed;
+    if cfg.services.contains(&ServiceKind::Vite) && lan_exposed {
+        warnings.push(
+            "Vite HMR serves assets from localhost, which phones and other devices cannot reach; \
+             using prebuilt frontend assets (npm run build) for LAN access."
+                .to_owned(),
+        );
+    }
+    let build_frontend_assets = matches!(cfg.build_quality, BuildQuality::ReleaseAssets) || !vite_active;
 
     let (queue_concurrency, queue_sleep, tg_workers, tg_width, tg_extras) = match cfg.performance {
         PerformanceTier::Eco => ("1", "5", "1", "2", false),
@@ -215,7 +223,7 @@ pub fn build_launch_plan(cfg: &LaunchConfig) -> LaunchPlan {
         });
     }
 
-    if cfg.services.contains(&ServiceKind::Vite) {
+    if vite_active {
         processes.push(ProcessSpec {
             name: "vite",
             color_ansi: "\x1b[1;35m",
@@ -698,6 +706,14 @@ async fn run_preflight(program: &str, args: &[&str], label: &str, console: &mut 
     Ok(true)
 }
 
+fn remove_stale_vite_hot_file(path: &Path) -> io::Result<bool> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(true),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err),
+    }
+}
+
 async fn execute_launch_plan(cfg: &LaunchConfig, plan: &LaunchPlan, console: &mut Console) -> laravel::Result<u8> {
     if !cfg.skip_build {
         let mut cargo_args: Vec<&str> = vec!["build"];
@@ -733,6 +749,16 @@ async fn execute_launch_plan(cfg: &LaunchConfig, plan: &LaunchPlan, console: &mu
         && !run_preflight("npm", &["run", "build"], "Building frontend assets (Vite)...", console).await?
     {
         return Ok(1);
+    }
+
+    let starts_web_without_vite =
+        cfg.services.contains(&ServiceKind::Web) && !plan.processes.iter().any(|p| p.name == "vite");
+    if starts_web_without_vite {
+        match remove_stale_vite_hot_file(Path::new("public/hot")) {
+            Ok(true) => console.info("Removed stale public/hot so the web server serves built assets."),
+            Ok(false) => {}
+            Err(err) => console.warn(format!("Could not remove stale public/hot: {err}")),
+        }
     }
 
     if plan.run_migrations
@@ -981,10 +1007,11 @@ mod tests {
             telegram_configured: false,
         });
 
-        assert_eq!(plan.warnings.len(), 1);
+        assert_eq!(plan.warnings.len(), 2);
         assert!(plan.cargo_features.is_empty());
+        assert!(plan.build_frontend_assets);
         let names: Vec<&str> = plan.processes.iter().map(|p| p.name).collect();
-        assert_eq!(names, vec!["web", "vite", "queue", "schedule"]);
+        assert_eq!(names, vec!["web", "queue", "schedule"]);
     }
 
     #[test]
@@ -1038,5 +1065,21 @@ mod tests {
         assert_eq!(mesh.program, "target/debug/roxifile-mesh-agent");
         assert!(mesh.args.windows(2).any(|w| w == ["--power", "low-power"]));
         assert!(mesh.args.iter().any(|a| a == "--enable-quic"));
+    }
+
+    #[test]
+    fn remove_stale_vite_hot_file_handles_existing_and_missing_files() {
+        let dir = std::env::temp_dir().join(format!("roxifile-hot-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let hot = dir.join("hot");
+
+        assert!(!remove_stale_vite_hot_file(&hot).unwrap());
+
+        std::fs::write(&hot, "http://localhost:5173").unwrap();
+        assert!(remove_stale_vite_hot_file(&hot).unwrap());
+        assert!(!hot.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
