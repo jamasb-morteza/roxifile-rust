@@ -43,6 +43,30 @@ class MeshPowerWorker(
 
         val treeUri = prefs.getString(KEY_SHARED_TREE_URI, null)
         if (treeUri != null) {
+            val backupManifest = NativeMeshBridge.photoBackupPolicy(applicationContext, serverUrl, authToken)
+            if (backupManifest.ok) {
+                val eligible = backupManifest.policies.filter { policy ->
+                    policy.enabled &&
+                        (!policy.wifiOnly || powerState.onWifi) &&
+                        (!policy.chargingOnly || powerState.charging) &&
+                        powerState.batteryPercent >= policy.minBatteryPercent
+                }
+                if (eligible.isNotEmpty()) {
+                    val entries = SafStorageBridge.walkIndexedEntries(applicationContext, treeUri)
+                    if (entries.isNotEmpty()) {
+                        for (policy in eligible) {
+                            NativeMeshBridge.syncIndex(
+                                applicationContext,
+                                serverUrl,
+                                authToken,
+                                policy.sourceRootId,
+                                entries,
+                            )
+                        }
+                    }
+                }
+            }
+
             for (job in sync.pendingTransfers) {
                 if (job.role != "source") continue
                 val peerAddr = job.peerLanAddrs.firstOrNull() ?: continue

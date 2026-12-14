@@ -33,6 +33,18 @@ private interface RustMeshLib : Library {
         expectedSha256: String?,
         identityDir: String,
     ): Pointer?
+    fun roxifile_mesh_sync_index_v2(
+        serverUrl: String,
+        authToken: String,
+        rootId: Long,
+        entriesJson: String,
+        identityDir: String,
+    ): Pointer?
+    fun roxifile_mesh_photo_backup_policy_v2(
+        serverUrl: String,
+        authToken: String,
+        identityDir: String,
+    ): Pointer?
     fun roxifile_mesh_free_string(ptr: Pointer?)
 }
 
@@ -67,6 +79,33 @@ data class NativeSendResult(
     val ok: Boolean,
     val bytesTransferred: Long,
     val verifiedSha256: String?,
+    val error: String?,
+)
+
+data class NativeIndexSyncResult(
+    val ok: Boolean,
+    val rootId: String?,
+    val upserted: Int,
+    val deleted: Int,
+    val error: String?,
+)
+
+data class NativeBackupPolicy(
+    val id: String,
+    val sourceRootId: Long,
+    val enabled: Boolean,
+    val destinationKind: String,
+    val wifiOnly: Boolean,
+    val chargingOnly: Boolean,
+    val minBatteryPercent: Int,
+    val includeVideos: Boolean,
+    val pendingMediaCount: String,
+)
+
+data class NativePhotoBackupManifest(
+    val ok: Boolean,
+    val policies: List<NativeBackupPolicy>,
+    val backedUpSha256Hex: Set<String>,
     val error: String?,
 )
 
@@ -196,6 +235,86 @@ object NativeMeshBridge {
             ok = obj.optBoolean("ok", false),
             bytesTransferred = obj.optLong("bytes_transferred", 0L),
             verifiedSha256 = obj.optString("verified_sha256").takeIf { it.isNotEmpty() },
+            error = obj.optString("error").takeIf { it.isNotEmpty() },
+        )
+    }
+
+    fun syncIndex(
+        context: Context,
+        serverUrl: String,
+        authToken: String,
+        rootId: Long,
+        entries: List<SafStorageBridge.SafIndexedEntry>,
+    ): NativeIndexSyncResult {
+        val jsonArr = org.json.JSONArray()
+        for (entry in entries) {
+            jsonArr.put(entry.toJson())
+        }
+        val raw = takeJson(
+            lib.roxifile_mesh_sync_index_v2(
+                serverUrl,
+                authToken,
+                rootId,
+                jsonArr.toString(),
+                context.noBackupFilesDir.absolutePath,
+            ),
+        )
+        val obj = JSONObject(raw)
+        return NativeIndexSyncResult(
+            ok = obj.optBoolean("ok", false),
+            rootId = obj.optString("root_id").takeIf { it.isNotEmpty() },
+            upserted = obj.optInt("upserted", 0),
+            deleted = obj.optInt("deleted", 0),
+            error = obj.optString("error").takeIf { it.isNotEmpty() },
+        )
+    }
+
+    fun photoBackupPolicy(
+        context: Context,
+        serverUrl: String,
+        authToken: String,
+    ): NativePhotoBackupManifest {
+        val raw = takeJson(
+            lib.roxifile_mesh_photo_backup_policy_v2(
+                serverUrl,
+                authToken,
+                context.noBackupFilesDir.absolutePath,
+            ),
+        )
+        val obj = JSONObject(raw)
+        val policies = mutableListOf<NativeBackupPolicy>()
+        val polArr = obj.optJSONArray("policies")
+        if (polArr != null) {
+            for (i in 0 until polArr.length()) {
+                val p = polArr.optJSONObject(i) ?: continue
+                val rootId = p.optString("source_root_id").toLongOrNull() ?: continue
+                policies.add(
+                    NativeBackupPolicy(
+                        id = p.optString("id"),
+                        sourceRootId = rootId,
+                        enabled = p.optBoolean("enabled", false),
+                        destinationKind = p.optString("destination_kind"),
+                        wifiOnly = p.optBoolean("wifi_only", true),
+                        chargingOnly = p.optBoolean("charging_only", false),
+                        minBatteryPercent = p.optInt("min_battery_percent", 25),
+                        includeVideos = p.optBoolean("include_videos", false),
+                        pendingMediaCount = p.optString("pending_media_count", "0"),
+                    ),
+                )
+            }
+        }
+        val hashes = mutableSetOf<String>()
+        val hashArr = obj.optJSONArray("backed_up_sha256_hex")
+        if (hashArr != null) {
+            for (i in 0 until hashArr.length()) {
+                val h = hashArr.optString(i)
+                if (h.isNotBlank()) hashes.add(h)
+            }
+        }
+        return NativePhotoBackupManifest(
+            ok = obj.optBoolean("ok", false),
+            policies = policies,
+            backedUpSha256Hex = hashes,
             error = obj.optString("error").takeIf { it.isNotEmpty() },
         )
     }

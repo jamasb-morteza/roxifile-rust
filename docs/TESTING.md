@@ -489,3 +489,13 @@ python3 scripts/qa-mesh-quic-local.py --relay-mode forced --interrupt --root-rec
   - `bash scripts/check-domain-layout.sh`, `cargo fmt --all --check`, and strict `cargo clippy --locked --all-targets -- -D warnings` (default, `--features grammers-client`, `--features opentelemetry`) passed.
   - `cargo test --locked --lib roxifile_start` (**4/4**) and `cargo test --locked --test roxifile_start_command -- --test-threads=1` (**3/3**) passed cleanly.
   - Real CLI verification: `laravel help roxifile:start` and `laravel roxifile:start --preset standard --dry-run --no-interaction` passed (`exit 0`).
+
+## 2026-12-14 — Physical Android 16 ARM64 Device Qualification & Mobile SAF Index/Photo-Backup Sync (`ROXI-21B.16` / `.17` / `.19`)
+
+- Extended `crates/roxifile-mesh-core/src/client.rs` (`sync_index`, `photo_backup_policy`), `crates/roxifile-mesh-android/src/lib.rs` (`roxifile_mesh_sync_index_v2`, `roxifile_mesh_photo_backup_policy_v2`), and `clients/android-agent/app/src/main/kotlin/com/roxifile/mesh/{SafStorageBridge,NativeMeshBridge,MeshPowerWorker,MainActivity}.kt` for confined SAF tree traversal (`<= 200` entries, streaming 64 KiB SHA-256) and battery/Wi-Fi-gated backup policy evaluation.
+- Host checks: `cargo fmt --all --check`, `cargo clippy --locked -p roxifile-mesh-core -p roxifile-mesh-android --all-targets -- -D warnings`, and host tests (**30/30**: `roxifile-mesh-android` **5/5**, `roxifile-mesh-core` **24/24**, `two_peer_zero_server_bandwidth` **1/1**) passed.
+- Physical Android 16 ARM64 (`2c2a8520`, SDK 36, `arm64-v8a`) verification:
+  - Cross-compiled fresh `arm64-v8a` & `armeabi-v7a` `.so` libraries with `cargo-ndk` (NDK `29.0.14206865`, API 26).
+  - Executed compiled ARM64 test executables directly on the phone via ADB (and deleted `/data/local/tmp/roxifile-qa-*` afterward): **18/18 passed, 0 failed** (`roxifile_mesh_android` **3/3**, `roxifile_mesh_core` **14/14**, `two_peer_zero_server_bandwidth` **1/1**).
+  - Built debug APK (`gradle assembleDebug`, `13M` `app-arm64-v8a-debug.apk`), installed on `2c2a8520` (with user-approved uninstall of prior mismatched debug signature), launched `MainActivity` via `roxifile://pair?...` deep link (`COLD` 1577ms, `WARM` 185ms, `pid=30828`, `mResumed=true`), and confirmed empty `logcat` error stream (0 `AndroidRuntime`/`UnsatisfiedLinkError`/JNA failures).
+- Open live gates: release keystore APK signing, live two-device LAN file transfer against the Android UI, and sustained Doze battery profiling remain open (**Release: Not ready**).

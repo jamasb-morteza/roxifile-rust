@@ -3,7 +3,9 @@ package com.roxifile.mesh
 import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
+import org.json.JSONObject
 import java.io.File
+import java.security.MessageDigest
 
 /**
  * Confines Android Storage Access Framework (SAF) file access strictly inside the user-selected
@@ -83,5 +85,113 @@ object SafStorageBridge {
             }
         } ?: return null
         return stagedFile
+    }
+
+    data class SafIndexedEntry(
+        val relativePath: String,
+        val mimeType: String?,
+        val sizeBytes: Long,
+        val sha256Hex: String?,
+        val modifiedAtUnix: Long,
+        val isDirectory: Boolean,
+    ) {
+        fun toJson(): JSONObject = JSONObject().apply {
+            put("relative_path", relativePath)
+            put("mime_type", mimeType)
+            put("size_bytes", sizeBytes)
+            put("sha256_hex", sha256Hex)
+            put("modified_at_unix", modifiedAtUnix)
+            put("is_directory", isDirectory)
+        }
+    }
+
+    /**
+     * Walks files inside the SAF tree URI without escaping the user-selected root.
+     * Hashes files streaming in 64 KiB chunks up to [maxHashBytes] to avoid unbounded RAM/battery use.
+     */
+    fun walkIndexedEntries(
+        context: Context,
+        treeUriString: String,
+        maxEntries: Int = 200,
+        maxHashBytes: Long = 32L * 1024L * 1024L,
+    ): List<SafIndexedEntry> {
+        val treeUri = runCatching { Uri.parse(treeUriString) }.getOrNull() ?: return emptyList()
+        val rootDocId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull() ?: return emptyList()
+        val resolver = context.contentResolver
+        val projection = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+            DocumentsContract.Document.COLUMN_SIZE,
+            DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+        )
+
+        val out = ArrayList<SafIndexedEntry>()
+        val queue = ArrayDeque<Triple<String, String, Int>>()
+        queue.add(Triple(rootDocId, "", 0))
+
+        while (queue.isNotEmpty() && out.size < maxEntries) {
+            val (docId, prefix, depth) = queue.removeFirst()
+            if (depth > 6) continue
+
+            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId)
+            resolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+                val idCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                val nameCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                val mimeCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                val sizeCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+                val modCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+
+                while (cursor.moveToNext() && out.size < maxEntries) {
+                    if (idCol < 0 || nameCol < 0) continue
+                    val childId = cursor.getString(idCol) ?: continue
+                    val displayName = cursor.getString(nameCol)?.trim() ?: continue
+                    if (displayName.isEmpty() || displayName == "." || displayName == ".." || displayName.contains('/')) {
+                        continue
+                    }
+
+                    val relPath = if (prefix.isEmpty()) displayName else "$prefix/$displayName"
+                    val mime = if (mimeCol >= 0) cursor.getString(mimeCol) else null
+                    val isDir = mime == DocumentsContract.Document.MIME_TYPE_DIR
+                    val size = if (!isDir && sizeCol >= 0) cursor.getLong(sizeCol).coerceAtLeast(0L) else 0L
+                    val modMs = if (modCol >= 0) cursor.getLong(modCol).coerceAtLeast(0L) else 0L
+                    val sha = if (!isDir && size <= maxHashBytes) {
+                        streamSha256(resolver, DocumentsContract.buildDocumentUriUsingTree(treeUri, childId))
+                    } else {
+                        null
+                    }
+
+                    out.add(
+                        SafIndexedEntry(
+                            relativePath = relPath,
+                            mimeType = if (isDir) null else mime,
+                            sizeBytes = size,
+                            sha256Hex = sha,
+                            modifiedAtUnix = modMs / 1000L,
+                            isDirectory = isDir,
+                        ),
+                    )
+                    if (isDir) {
+                        queue.addLast(Triple(childId, relPath, depth + 1))
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    private fun streamSha256(resolver: android.content.ContentResolver, fileUri: Uri): String? {
+        return runCatching {
+            val digest = MessageDigest.getInstance("SHA-256")
+            resolver.openInputStream(fileUri)?.use { input ->
+                val buf = ByteArray(BUFFER_BYTES)
+                while (true) {
+                    val read = input.read(buf)
+                    if (read <= 0) break
+                    digest.update(buf, 0, read)
+                }
+            } ?: return null
+            digest.digest().joinToString("") { b -> "%02x".format(b) }
+        }.getOrNull()
     }
 }

@@ -118,6 +118,51 @@ pub struct PublicationReceipt {
     pub sha256: String,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MeshIndexEntryPayload {
+    pub relative_path: String,
+    pub mime_type: Option<String>,
+    pub size_bytes: i64,
+    pub sha256_hex: Option<String>,
+    pub modified_at_unix: i64,
+    #[serde(default)]
+    pub is_directory: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct SyncIndexRequest {
+    pub root_id: i64,
+    pub upserts: Vec<MeshIndexEntryPayload>,
+    pub deletes: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SyncIndexResponse {
+    pub root_id: String,
+    pub upserted: usize,
+    pub deleted: usize,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MobileBackupPolicySummary {
+    pub id: String,
+    pub device_id: String,
+    pub source_root_id: String,
+    pub enabled: bool,
+    pub destination_kind: String,
+    pub wifi_only: bool,
+    pub charging_only: bool,
+    pub min_battery_percent: i16,
+    pub include_videos: bool,
+    pub pending_media_count: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PhotoBackupManifest {
+    pub policies: Vec<MobileBackupPolicySummary>,
+    pub backed_up_sha256_hex: Vec<String>,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct TransferProgressUpdate {
     pub status: String,
@@ -393,6 +438,28 @@ impl MeshControlClient {
             .await?;
         let wrap: Wrap = decode_json(resp).await?;
         Ok(wrap.data)
+    }
+
+    pub async fn sync_index(&self, bearer: &str, req: &SyncIndexRequest) -> MeshResult<SyncIndexResponse> {
+        let resp = self
+            .http
+            .post(format!("{}/api/v1/mesh/index", self.base_url))
+            .bearer_auth(bearer)
+            .header("content-type", "application/json")
+            .body(serde_json::to_vec(req)?)
+            .send()
+            .await?;
+        decode_json(resp).await
+    }
+
+    pub async fn photo_backup_policy(&self, bearer: &str) -> MeshResult<PhotoBackupManifest> {
+        let resp = self
+            .http
+            .get(format!("{}/api/v1/mesh/photo-backup-policy", self.base_url))
+            .bearer_auth(bearer)
+            .send()
+            .await?;
+        decode_json(resp).await
     }
 }
 

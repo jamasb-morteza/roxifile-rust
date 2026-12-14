@@ -3,7 +3,10 @@ use std::net::SocketAddr;
 use std::sync::OnceLock;
 
 use roxifile_mesh_core::android_ffi::AndroidMeshAgentController;
-use roxifile_mesh_core::client::{HeartbeatRequest, MeshControlClient, PairRequest, TransferProgressUpdate};
+use roxifile_mesh_core::client::{
+    HeartbeatRequest, MeshControlClient, MeshIndexEntryPayload, MobileBackupPolicySummary, PairRequest,
+    SyncIndexRequest, TransferProgressUpdate,
+};
 use roxifile_mesh_core::confined_fs::ConfinedRoot;
 use roxifile_mesh_core::lan_identity::LanIdentity;
 use roxifile_mesh_core::protocol::{LanSendRequest, send_file_over_authenticated_lan, send_file_over_lan};
@@ -667,6 +670,167 @@ fn send_staged_file(
     }
 }
 
+async fn establish_v2_session(
+    server: &str,
+    token: &str,
+    identity_dir: &str,
+) -> roxifile_mesh_core::MeshResult<MeshControlClient> {
+    let client = MeshControlClient::new_with_process_session(server)?;
+    let device_id = client.identity_id(token).await?;
+    let identity = load_lan_identity(identity_dir, server, &device_id)?;
+    client
+        .heartbeat_with_identity(
+            token,
+            &HeartbeatRequest {
+                lan_protocol_version: Some(2),
+                lan_public_key: Some(identity.public_key().to_owned()),
+                lan_key_proof: Some(identity.enrollment_proof(&device_id)?),
+                qos_session: None,
+                qos_sample: None,
+                quic_protocol_version: None,
+                connection_type: "lan".to_owned(),
+                agent_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
+                iroh_node_id: None,
+                relay_url: None,
+                lan_addrs: vec![],
+                roots: vec![],
+            },
+            Some((&identity, device_id.as_str())),
+        )
+        .await?;
+    Ok(client)
+}
+
+/// Synchronizes SAF-confined root metadata entries with the Control Plane under an authenticated v2 session.
+///
+/// # Safety
+/// Every pointer argument must be a valid NUL-terminated UTF-8 string. Returned pointer must be freed via [`roxifile_mesh_free_string`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn roxifile_mesh_sync_index_v2(
+    server_url: *const c_char,
+    auth_token: *const c_char,
+    root_id: i64,
+    entries_json: *const c_char,
+    identity_dir: *const c_char,
+) -> *mut c_char {
+    #[derive(Serialize)]
+    struct IndexOut {
+        ok: bool,
+        root_id: Option<String>,
+        upserted: usize,
+        deleted: usize,
+        error: Option<String>,
+    }
+
+    let err_out = |msg: String| {
+        json_to_cstr(IndexOut {
+            ok: false,
+            root_id: None,
+            upserted: 0,
+            deleted: 0,
+            error: Some(msg),
+        })
+    };
+
+    let (Some(server), Some(token), Some(raw_entries), Some(id_dir)) = (
+        cstr_to_string(server_url),
+        cstr_to_string(auth_token),
+        cstr_to_string(entries_json),
+        cstr_to_string(identity_dir),
+    ) else {
+        return err_out("Missing server URL, device token, entries JSON, or identity directory.".to_owned());
+    };
+
+    if root_id <= 0 {
+        return err_out("Invalid root_id.".to_owned());
+    }
+
+    let upserts: Vec<MeshIndexEntryPayload> = match serde_json::from_str(&raw_entries) {
+        Ok(items) => items,
+        Err(err) => return err_out(format!("Invalid index entries JSON: {err}")),
+    };
+
+    let Some(rt) = runtime() else {
+        return err_out("Tokio runtime unavailable.".to_owned());
+    };
+
+    match rt.block_on(async move {
+        let client = establish_v2_session(&server, &token, &id_dir).await?;
+        client
+            .sync_index(
+                &token,
+                &SyncIndexRequest {
+                    root_id,
+                    upserts,
+                    deletes: vec![],
+                },
+            )
+            .await
+    }) {
+        Ok(res) => json_to_cstr(IndexOut {
+            ok: true,
+            root_id: Some(res.root_id),
+            upserted: res.upserted,
+            deleted: res.deleted,
+            error: None,
+        }),
+        Err(err) => err_out(err.to_string()),
+    }
+}
+
+/// Fetches enabled mobile photo backup policies and existing backed-up SHA-256 hashes under an authenticated v2 session.
+///
+/// # Safety
+/// Every pointer argument must be a valid NUL-terminated UTF-8 string. Returned pointer must be freed via [`roxifile_mesh_free_string`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn roxifile_mesh_photo_backup_policy_v2(
+    server_url: *const c_char,
+    auth_token: *const c_char,
+    identity_dir: *const c_char,
+) -> *mut c_char {
+    #[derive(Serialize)]
+    struct PolicyOut {
+        ok: bool,
+        policies: Vec<MobileBackupPolicySummary>,
+        backed_up_sha256_hex: Vec<String>,
+        error: Option<String>,
+    }
+
+    let err_out = |msg: String| {
+        json_to_cstr(PolicyOut {
+            ok: false,
+            policies: vec![],
+            backed_up_sha256_hex: vec![],
+            error: Some(msg),
+        })
+    };
+
+    let (Some(server), Some(token), Some(id_dir)) = (
+        cstr_to_string(server_url),
+        cstr_to_string(auth_token),
+        cstr_to_string(identity_dir),
+    ) else {
+        return err_out("Missing server URL, device token, or identity directory.".to_owned());
+    };
+
+    let Some(rt) = runtime() else {
+        return err_out("Tokio runtime unavailable.".to_owned());
+    };
+
+    match rt.block_on(async move {
+        let client = establish_v2_session(&server, &token, &id_dir).await?;
+        client.photo_backup_policy(&token).await
+    }) {
+        Ok(manifest) => json_to_cstr(PolicyOut {
+            ok: true,
+            policies: manifest.policies,
+            backed_up_sha256_hex: manifest.backed_up_sha256_hex,
+            error: None,
+        }),
+        Err(err) => err_out(err.to_string()),
+    }
+}
+
 /// Frees a C string previously allocated by `roxifile_mesh_pair` or `roxifile_mesh_sync_cycle`.
 ///
 /// # Safety
@@ -919,5 +1083,155 @@ mod tests {
             std::fs::read(dst_dir.path().join("from-phone/photo.bin")).unwrap(),
             payload
         );
+    }
+
+    #[test]
+    fn android_ffi_sync_index_and_photo_backup_policy_v2_work() {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+        let rt = runtime().unwrap();
+        let (listener, server) = rt.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            (listener, url)
+        });
+
+        let mock = rt.spawn(async move {
+            for expected_path in [
+                "/api/v1/mesh/identity",
+                "/api/v1/mesh/heartbeat",
+                "/api/v1/mesh/index",
+                "/api/v1/mesh/identity",
+                "/api/v1/mesh/heartbeat",
+                "/api/v1/mesh/photo-backup-policy",
+            ] {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut reader = BufReader::new(stream);
+                let mut first = String::new();
+                reader.read_line(&mut first).await.unwrap();
+                assert!(first.contains(expected_path), "unexpected request: {first}");
+
+                let mut len = 0usize;
+                let mut has_session = false;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).await.unwrap();
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        len = v.trim().parse().unwrap_or(0);
+                    }
+                    if line.to_ascii_lowercase().starts_with("x-roxifile-session:") {
+                        has_session = true;
+                    }
+                }
+                assert!(has_session, "missing x-roxifile-session header");
+                let mut body_bytes = vec![0u8; len];
+                if len > 0 {
+                    reader.read_exact(&mut body_bytes).await.unwrap();
+                }
+
+                let resp = match expected_path {
+                    "/api/v1/mesh/identity" => serde_json::json!({ "device_id": "42" }).to_string(),
+                    "/api/v1/mesh/heartbeat" => serde_json::json!({
+                        "device": {
+                            "id": "42",
+                            "name": "Phone QA",
+                            "platform": "android",
+                            "connection_type": "lan",
+                            "online": true,
+                            "lan_addrs": [],
+                            "roots": []
+                        }
+                    })
+                    .to_string(),
+                    "/api/v1/mesh/index" => {
+                        let parsed: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
+                        assert_eq!(parsed["root_id"], 9);
+                        assert_eq!(parsed["upserts"][0]["relative_path"], "DCIM/photo_01.jpg");
+                        serde_json::json!({ "root_id": "9", "upserted": 1, "deleted": 0 }).to_string()
+                    }
+                    "/api/v1/mesh/photo-backup-policy" => serde_json::json!({
+                        "policies": [{
+                            "id": "3",
+                            "device_id": "42",
+                            "source_root_id": "9",
+                            "enabled": true,
+                            "destination_kind": "telegram",
+                            "wifi_only": true,
+                            "charging_only": false,
+                            "min_battery_percent": 30,
+                            "include_videos": false,
+                            "pending_media_count": "2"
+                        }],
+                        "backed_up_sha256_hex": ["aa".repeat(32)]
+                    })
+                    .to_string(),
+                    _ => unreachable!(),
+                };
+
+                reader
+                    .get_mut()
+                    .write_all(
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            resp.len(),
+                            resp
+                        )
+                        .as_bytes(),
+                    )
+                    .await
+                    .unwrap();
+            }
+        });
+
+        let id_dir = tempfile::tempdir().unwrap();
+        let c_server = CString::new(server).unwrap();
+        let c_token = CString::new("rxm_android_qa").unwrap();
+        let c_entries = CString::new(
+            serde_json::json!([{
+                "relative_path": "DCIM/photo_01.jpg",
+                "mime_type": "image/jpeg",
+                "size_bytes": 4096,
+                "sha256_hex": "bb".repeat(32),
+                "modified_at_unix": 1734150100,
+                "is_directory": false
+            }])
+            .to_string(),
+        )
+        .unwrap();
+        let c_id_dir = CString::new(id_dir.path().to_str().unwrap()).unwrap();
+
+        let sync_ptr = unsafe {
+            roxifile_mesh_sync_index_v2(
+                c_server.as_ptr(),
+                c_token.as_ptr(),
+                9,
+                c_entries.as_ptr(),
+                c_id_dir.as_ptr(),
+            )
+        };
+        let sync_json = unsafe { CStr::from_ptr(sync_ptr) }.to_str().unwrap().to_owned();
+        unsafe { roxifile_mesh_free_string(sync_ptr) };
+        assert!(sync_json.contains("\"ok\":true"), "sync failed: {sync_json}");
+        assert!(sync_json.contains("\"upserted\":1"), "sync payload: {sync_json}");
+
+        let pol_ptr =
+            unsafe { roxifile_mesh_photo_backup_policy_v2(c_server.as_ptr(), c_token.as_ptr(), c_id_dir.as_ptr()) };
+        let pol_json = unsafe { CStr::from_ptr(pol_ptr) }.to_str().unwrap().to_owned();
+        unsafe { roxifile_mesh_free_string(pol_ptr) };
+        assert!(pol_json.contains("\"ok\":true"), "policy failed: {pol_json}");
+        assert!(
+            pol_json.contains("\"pending_media_count\":\"2\""),
+            "policy payload: {pol_json}"
+        );
+
+        rt.block_on(async {
+            tokio::time::timeout(std::time::Duration::from_secs(5), mock)
+                .await
+                .unwrap()
+                .unwrap()
+        });
     }
 }

@@ -220,11 +220,42 @@ class MainActivity : AppCompatActivity() {
                 val power = refreshPowerSummary()
                 appendLog("Sync cycle (wifi=${power.onWifi}, battery=${power.batteryPercent}%, charging=${power.charging})")
                 val res = withContext(Dispatchers.IO) { NativeMeshBridge.syncCycle(applicationContext, srv, tok, power) }
+                var syncedSummary = ""
+                if (res.ok) {
+                    val treeUri = prefs.getString(MeshPowerWorker.KEY_SHARED_TREE_URI, null)
+                    if (treeUri != null) {
+                        val policyManifest = withContext(Dispatchers.IO) {
+                            NativeMeshBridge.photoBackupPolicy(applicationContext, srv, tok)
+                        }
+                        if (policyManifest.ok && policyManifest.policies.isNotEmpty()) {
+                            val entries = withContext(Dispatchers.IO) {
+                                SafStorageBridge.walkIndexedEntries(applicationContext, treeUri)
+                            }
+                            var totalUpserted = 0
+                            for (policy in policyManifest.policies) {
+                                val powerOk = policy.enabled &&
+                                    (!policy.wifiOnly || power.onWifi) &&
+                                    (!policy.chargingOnly || power.charging) &&
+                                    power.batteryPercent >= policy.minBatteryPercent
+                                if (powerOk && entries.isNotEmpty()) {
+                                    val idxRes = withContext(Dispatchers.IO) {
+                                        NativeMeshBridge.syncIndex(applicationContext, srv, tok, policy.sourceRootId, entries)
+                                    }
+                                    if (idxRes.ok) {
+                                        totalUpserted += idxRes.upserted
+                                    }
+                                }
+                            }
+                            syncedSummary = " · policies: ${policyManifest.policies.size}, indexed: $totalUpserted"
+                            appendLog("Backup policies=${policyManifest.policies.size}, SAF entries indexed=$totalUpserted")
+                        }
+                    }
+                }
                 setBusy(false)
                 if (res.ok) {
                     setBadge("Online", BadgeTone.OK)
                     statusBanner.text =
-                        "Synced OK · active transfers: ${res.activeTransfers} · next Doze window: ${res.dozeSleepSecs}s"
+                        "Synced OK · active transfers: ${res.activeTransfers}$syncedSummary · next Doze window: ${res.dozeSleepSecs}s"
                     appendLog("Sync OK: active=${res.activeTransfers}, sleep=${res.dozeSleepSecs}s")
                 } else {
                     setBadge("Sync Skipped", BadgeTone.WARN)
