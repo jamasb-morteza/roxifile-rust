@@ -574,6 +574,9 @@ async fn admin_dashboard_fingerprint() -> laravel::Result<String> {
             (SELECT count(*)::bigint FROM users WHERE email_verified_at IS NOT NULL) AS u_ver,
             (SELECT count(*)::bigint FROM account_administrators) AS a_n,
             (SELECT count(*)::bigint FROM telegram_sessions) AS ts_n,
+            (SELECT count(*)::bigint FROM telegram_sessions WHERE circuit_state = 'open') AS ts_open,
+            (SELECT count(*)::bigint FROM telegram_sessions WHERE circuit_state = 'half_open') AS ts_half,
+            (SELECT count(*)::bigint FROM telegram_sessions WHERE (cooldown_until IS NOT NULL AND cooldown_until > clock_timestamp()) OR (flood_until IS NOT NULL AND flood_until > clock_timestamp())) AS ts_cool,
             (SELECT count(*)::bigint FROM upload_transfers) AS ut_n,
             (SELECT count(*)::bigint FROM download_cache) AS dc_n,
             (SELECT count(*)::bigint FROM files WHERE deleted_at IS NULL) AS f_n,
@@ -588,13 +591,16 @@ async fn admin_dashboard_fingerprint() -> laravel::Result<String> {
     .ok_or_else(|| laravel::abort_with(500, "Admin metrics unavailable."))?;
 
     Ok(format!(
-        "{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}",
+        "{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}",
         row.try_get::<String>("db_name")?,
         row.try_get::<i64>("u_n")?,
         row.try_get::<i64>("u_susp")?,
         row.try_get::<i64>("u_ver")?,
         row.try_get::<i64>("a_n")?,
         row.try_get::<i64>("ts_n")?,
+        row.try_get::<i64>("ts_open")?,
+        row.try_get::<i64>("ts_half")?,
+        row.try_get::<i64>("ts_cool")?,
         row.try_get::<i64>("ut_n")?,
         row.try_get::<i64>("dc_n")?,
         row.try_get::<i64>("f_n")?,

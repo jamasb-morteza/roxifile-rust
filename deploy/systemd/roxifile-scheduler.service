@@ -1,0 +1,25 @@
+[Unit]
+Description=RoxiFile Task Scheduler (schedule:work)
+After=network-online.target postgresql.service valkey.service roxifile-web.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=roxifile
+Group=roxifile
+WorkingDirectory=/opt/roxifile
+EnvironmentFile=/etc/roxifile/roxifile.env
+ExecStart=/usr/local/bin/roxifile-rust schedule:work
+Restart=on-failure
+RestartSec=3s
+TimeoutStopSec=30s
+KillSignal=SIGTERM
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/roxifile/spool
+
+[Install]
+WantedBy=multi-user.target

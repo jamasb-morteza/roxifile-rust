@@ -1,0 +1,27 @@
+[Unit]
+Description=RoxiFile Web Application Server
+After=network-online.target postgresql.service valkey.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=roxifile
+Group=roxifile
+WorkingDirectory=/opt/roxifile
+EnvironmentFile=/etc/roxifile/roxifile.env
+ExecStartPre=/usr/local/bin/roxifile-rust migrate --force
+ExecStart=/usr/local/bin/roxifile-rust serve --host 127.0.0.1 --port 8000
+Restart=on-failure
+RestartSec=3s
+TimeoutStopSec=30s
+KillSignal=SIGTERM
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/roxifile/spool
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,26 @@
+[Unit]
+Description=RoxiFile Durable Telegram Upload Supervisor
+After=network-online.target postgresql.service valkey.service roxifile-web.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=roxifile
+Group=roxifile
+WorkingDirectory=/opt/roxifile
+EnvironmentFile=/etc/roxifile/roxifile.env
+ExecStart=/usr/local/bin/roxifile-rust telegram:supervise --confirm --workers 2 --width 4 --download
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=45s
+KillSignal=SIGTERM
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/roxifile/spool
+LimitNOFILE=16384
+
+[Install]
+WantedBy=multi-user.target

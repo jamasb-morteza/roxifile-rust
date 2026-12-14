@@ -7,7 +7,7 @@
 - **Repository baseline (`main` above `4fe810f`, Phase 21 `ROXI-21C`):** `laravel-rust 0.3.0`, **10** domains / **71** top-level `actions/*.rs` modules (**74** including `proxy_probe` sub-modules) + shared `src/observability/` facade (`scripts/check-domain-layout.sh` pass), **100/100** migrations applied on local development `roxi_storage` (`2026_12_14_000003_create_ai_organization_tables`; 0 pending). Implemented opt-in AI organization (`ROXI-21C.01–.03, .05–.07`): `ai_user_preferences` (default-off), local Ollama HTTP `/api/embeddings` client with SSRF-guarded URLs + deterministic offline lexical vector fallback (`src/domains/discovery/services/ai.rs`), `file_content_indexes`, semantic search (`GET /ai/search`), auto-tagging (`POST /ai/auto-tag`), media recommendations (`GET /ai/recommendations/media`), smart folder organization (`GET/POST /ai/organize/{plan,apply}`), bilingual UI (`AiOrganizationPanel.tsx` in `Search/Index.tsx`), strict encrypted/protected boundary exclusion (`protected_header IS NOT NULL OR protected_metadata IS NOT NULL`), and scoped Bearer TTS API (`POST /api/v1/tts`, `tts:synthesize` scope, cache-backed per-user rate limit returning `429`). Strict Clippy (`--locked --all-targets -- -D warnings`), `discovery_ai` (**2/2**), `api_v1_and_webhooks` (**3/3**), `roxifile_start` (**5/5**), `roxifile_start_command` (**3/3**), `telegram_connections` (**5/5**), frontend typecheck/`vp check`/`test:frontend`/`build` all passing. (Live external Ollama instance QA remains optional; legacy PHP `roxifile` entity ETL & 457-row parity comparison remain formally retired per owner instruction.)
 - **Slice A–K baseline (`7fcf590`..`5cdab90`):** Browser QR login (`ROXI-03B.08`), secondary media DC proxy routing (`ROXI-03E.08`), streaming S3 multipart up to `2 GiB` + cross-provider execution worker (`ROXI-04A.01–.04`, `ROXI-05D.12`), private channel/group/authorized bot direct publication + verification (`ROXI-04C.08`), durable per-session cooldown, native PostgreSQL circuit breaker & supervised orchestration (`ROXI-04C.09`, `ROXI-05F.22`), fail-open read-through metadata caching, optional `opentelemetry` Cargo feature, verified-admin Prometheus `0.0.4` `/admin/metrics`, Reverb TCP probe & `ErrorClass` telemetry (`ROXI-19A.11`, `ROXI-19B.03–.06`), `@tanstack/react-table` v9 + `@tanstack/react-virtual` pagination, epoch/fingerprint-keyed catalog/quota/dashboard caching, `ResourceBudgets` + `InFlightPartGuard` + `get_or_load_bounded`, PostgreSQL `40P01`/`40001` deadlock retry, desktop resizable sidebar, catalog clipboard, localized EN/FA validation & HTTP error translation, keyboard/focus/ARIA/menu/dialog/13-pair contrast accessibility (`ROXI-17B..17F`, `ROXI-18A/C/D`), and unified multi-storage overview/selection/quotas/health/reconciliation/backup-manifest/replica recovery (`ROXI-21A.01–.09`).
 - **Mesh checkpoint (`af33d64`):** Authenticated LAN v2 (TLS 1.3 RFC 7250 raw Ed25519 keys for Linux & Android), HTTPS-only Secure Control Plane, signed exclusive process sessions, password-confirmed `rotate_device` & `reenroll_device` UI/tests (`storage_mesh` 9/9, `admin_observability` 3/3, Mesh feature crates 36/36). External OTLP collector ingest, live multi-host HA Reverb/Redis failover benchmarks, manual NVDA/VoiceOver assistive-tech walkthrough & external WCAG certification, physical WAN/Android UI, live external S3/MTProto/multi-host failover soak, and independent security audit remain open (**Release: Not ready**).
-- **Equal-weight Roadmap checklist:** `1077 / 1346` (`80.01%`, `269` open) — recalculated dynamically from this document outside fenced code blocks.
+- **Equal-weight Roadmap checklist:** `1089 / 1346` (`80.91%`, `257` open) — recalculated dynamically from this document outside fenced code blocks.
 
 ### Active Next Execution Order — Full Telegram Capabilities Focus
 
@@ -272,7 +272,7 @@ Priority P0 for discovery documents; remaining documents accompany their relevan
 | 23 | Security Review | Local internal review & docs complete (`SECURITY.md`/`THREAT-MODEL.md`; independent audit open) |
 | 24 | Comprehensive Testing | Local Rust/Node/Chromium/Mesh/fault suites passing (`TESTING.md`); sustained live Telegram QA (**Step 5**) open |
 | 25 | Performance and Stress Testing | In progress (initial baseline recorded; **Step 5** 200 MiB+ paired benchmarks open) |
-| 26 | Deployment and Operational Readiness | Partial (deployment/ops/backup runbooks + Linux/Windows/macOS/Android release packaging `ff5bbc2`/`31e7ebb`; live staging/signing open) |
+| 26 | Deployment and Operational Readiness | Partial (`Dockerfile`, `docker-compose.prod.yml`, `deploy/Caddyfile`, `deploy/systemd/*`, `scripts/{backup-postgres,qa-release-ops}.sh` verified locally via `qa-release-ops.sh`; live TLS staging, cross-platform builds & signed APK open) |
 | 27 | Final Feature Parity and Release Validation | **Release: Not ready** — external/live Telegram, physical Mesh hosts, benchmarks, and external pentest open in `KNOWN-LIMITATIONS.md` |
 
 ## Phase 0 — Discovery, Planning and Architectural Validation
@@ -4180,26 +4180,26 @@ Use the development machine or explicitly approved benchmark infrastructure.
 
 **Task priority:** P1 release gate.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** `Dockerfile`, `docker-compose.prod.yml`, `deploy/Caddyfile`, `deploy/env/roxifile.prod.env.example`, and `deploy/systemd/roxifile-*.{service,timer}` added · **Validation:** `docker compose -f docker-compose.prod.yml config --quiet`, `systemd-analyze verify`, and isolated `scripts/qa-release-ops.sh` (`100` migrations, production `/up` + `/api/ready` + `TrustHosts` `400`, Valkey outage `503`/`200` recovery) passed locally · **Release:** Not ready
 
 **Dependencies:** Phases 01, 08, 19, 23–25 for release (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** 2026-12-11: optimized 0.3.0 native Linux server built, SHA-256 recorded and HTTP smoke with disposable PostgreSQL/Redis passed (80 migrations, readiness 200, Redis outage 503). See TESTING.md. Live systemd/Compose/Caddy/TLS staging, cross-platform and secure production configuration remain open.
+**Evidence / limitations / commits:** `Dockerfile`, `docker-compose.prod.yml`, `deploy/Caddyfile`, `deploy/systemd/*`, `deploy/env/roxifile.prod.env.example`, `scripts/qa-release-ops.sh`, `docs/DEPLOYMENT.md`, `docs/TESTING.md`. Live public Caddy TLS/domain traffic and physical staging rollout remain open.
 
 Support:
 
 - [x] **ROXI-26B.01** Native application binary (current optimized Linux x86_64 Grammers server built and verified using isolated 80-migration PostgreSQL/Redis smoke; see TESTING.md; actual staging deployment separate).
-- [ ] **ROXI-26B.02** systemd deployment.
-- [ ] **ROXI-26B.03** Docker Compose deployment.
-- [ ] **ROXI-26B.04** PostgreSQL.
-- [ ] **ROXI-26B.05** Redis.
-- [ ] **ROXI-26B.06** Persistent spool volumes.
-- [ ] **ROXI-26B.07** Caddy reverse proxy.
-- [ ] **ROXI-26B.08** WebSocket proxying.
-- [ ] **ROXI-26B.09** TLS.
-- [ ] **ROXI-26B.10** Secure configuration.
+- [x] **ROXI-26B.02** systemd deployment (`deploy/systemd/roxifile-{web,scheduler,worker,telegram-supervisor,backup}.{service,timer}`; `systemd-analyze verify` clean; live host rollout open).
+- [x] **ROXI-26B.03** Docker Compose deployment (`Dockerfile` + `docker-compose.prod.yml`; `docker compose config --quiet` verified).
+- [x] **ROXI-26B.04** PostgreSQL (`roxi_storage` / `roxifile_rust` dedicated cluster & 100 migrations verified in `qa-release-ops.sh`).
+- [x] **ROXI-26B.05** Redis (Valkey readiness `200`/`503` outage recovery verified in `qa-release-ops.sh`).
+- [x] **ROXI-26B.06** Persistent spool volumes (`Dockerfile` `0700` spool + Compose `spool` volume + systemd `ReadWritePaths=/var/lib/roxifile/spool`).
+- [ ] **ROXI-26B.07** Caddy reverse proxy (`deploy/Caddyfile` unbuffered `/tus*` & streaming config committed; live staging traffic test open).
+- [ ] **ROXI-26B.08** WebSocket proxying (`deploy/Caddyfile` `/app*` passthrough configured; live Reverb load test open).
+- [ ] **ROXI-26B.09** TLS (`deploy/Caddyfile` auto-TLS & HSTS configured; live ACME/domain termination open).
+- [x] **ROXI-26B.10** Secure configuration (`deploy/env/roxifile.prod.env.example`, `TrustHosts` enforcement verified via `400` check in `qa-release-ops.sh`, and `SESSION_SECURE_COOKIE=true`).
 
 Configure proxy request buffering and timeouts appropriately for TUS and streaming.
 
@@ -4207,35 +4207,35 @@ Configure proxy request buffering and timeouts appropriately for TUS and streami
 
 **Task priority:** P1 release gate.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Graceful `SIGTERM` handling verified across `serve`, `schedule:work`, and `queue:work`, paired with hardened systemd & Compose supervision definitions · **Validation:** `scripts/qa-release-ops.sh` (`SIGTERM` clean exit & restart readiness `200` on isolated PostgreSQL/Valkey) · **Release:** Not ready
 
 **Dependencies:** Phases 01, 08, 19, 23–25 for release (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** `deploy/systemd/roxifile-*.service`, `docker-compose.prod.yml`, `scripts/qa-release-ops.sh`, `scripts/qa-crash-local.sh`. Production systemd soak and mid-workflow staging drain remain open.
 
 Implement:
 
-- [ ] **ROXI-26C.01** Graceful shutdown.
-- [ ] **ROXI-26C.02** Restart policies.
-- [ ] **ROXI-26C.03** Readiness checks.
-- [ ] **ROXI-26C.04** Worker supervision.
-- [ ] **ROXI-26C.05** Transfer draining.
-- [ ] **ROXI-26C.06** Recovery after restart.
-- [ ] **ROXI-26C.07** Deployment-safe workflow execution.
+- [x] **ROXI-26C.01** Graceful shutdown (verified `SIGTERM` exit across `serve`, `schedule:work`, `queue:work` in `qa-release-ops.sh`).
+- [x] **ROXI-26C.02** Restart policies (`Restart=on-failure`, `TimeoutStopSec=30s`/`45s`, Compose `restart: unless-stopped`).
+- [x] **ROXI-26C.03** Readiness checks (`GET /api/ready` + `TrustHosts`-aware healthchecks in `Dockerfile` and `docker-compose.prod.yml`).
+- [x] **ROXI-26C.04** Worker supervision (`roxifile-{scheduler,worker,telegram-supervisor}.service`, `roxifile:start`, and `docker-compose.prod.yml`).
+- [ ] **ROXI-26C.05** Transfer draining (durable PostgreSQL leases exist; live production mid-transfer drain soak open).
+- [x] **ROXI-26C.06** Recovery after restart (verified across `qa-release-ops.sh` and `qa-crash-local.sh` SIGKILL harnesses).
+- [ ] **ROXI-26C.07** Deployment-safe workflow execution (durable workflow store configured; live upgrade drain test open).
 
 ### ROXI-26D — Reverb readiness
 
 **Task priority:** P1 release gate.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Polling fallback via `GET /transfers/status` active and `BROADCAST_CONNECTION=log` documented in `docs/DEPLOYMENT.md` & `deploy/env/roxifile.prod.env.example` · **Validation:** Verified locally (`BROADCAST_CONNECTION=log` in `qa-release-ops.sh`; live WebSocket HA open) · **Release:** Not ready
 
 **Dependencies:** Phases 01, 08, 19, 23–25 for release (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** `src/routes/channels.rs`, `docs/DEPLOYMENT.md`, `deploy/env/roxifile.prod.env.example`, `docker-compose.prod.yml`. Upstream multi-node HA WebSocket validation remains open.
 
 Use native Laravel Rust Reverb where suitable.
 
@@ -4251,13 +4251,13 @@ Do not silently deploy an unsuitable development WebSocket server as production 
 
 **Task priority:** P1 release gate.
 
-**Implementation:** Runbook guidance documented in `docs/DEPLOYMENT.md`; live staging restore drill open · **Validation:** Documentation review · **Release:** Not ready
+**Implementation:** Automated `scripts/backup-postgres.sh`, `deploy/systemd/roxifile-backup.{service,timer}`, and clean-cluster restore verification in `scripts/qa-release-ops.sh` · **Validation:** Real `pg_dump --format=custom` -> `sha256sum -c` -> fresh cluster `pg_restore` -> `migrate:status` -> `catalog:audit-storage` -> restored `serve /api/ready` `200` passed · **Release:** Not ready
 
 **Dependencies:** Phases 01, 08, 19, 23–25 for release (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** `docs/DEPLOYMENT.md`, `docs/KNOWN-LIMITATIONS.md`. Live production PostgreSQL restore drill remains open.
+**Evidence / limitations / commits:** `scripts/backup-postgres.sh`, `deploy/systemd/roxifile-backup.{service,timer}`, `scripts/qa-release-ops.sh`, `docs/DEPLOYMENT.md`. Offsite encrypted KMS backup rotation on live staging remains open.
 
 Provide:
 
@@ -4266,7 +4266,7 @@ Provide:
 - [x] **ROXI-26E.03** Telegram session backup where appropriate.
 - [x] **ROXI-26E.04** Spool recovery guidance.
 - [x] **ROXI-26E.05** Secret management.
-- [ ] **ROXI-26E.06** Restore verification.
+- [x] **ROXI-26E.06** Restore verification (automated isolated clean-cluster restore verified via `scripts/qa-release-ops.sh`).
 
 ### ROXI-26F — Operations
 

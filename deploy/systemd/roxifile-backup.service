@@ -1,0 +1,17 @@
+[Unit]
+Description=RoxiFile PostgreSQL Backup & Integrity Verification
+After=postgresql.service
+
+[Service]
+Type=oneshot
+User=roxifile
+Group=roxifile
+WorkingDirectory=/opt/roxifile
+EnvironmentFile=/etc/roxifile/roxifile.env
+ExecStart=/usr/local/bin/roxifile-backup-postgres.sh
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/backups/roxifile
