@@ -9,6 +9,8 @@ pub mod listeners;
 pub mod models;
 pub mod observability;
 pub mod routes;
+#[path = "console/start.rs"]
+pub mod roxifile_start;
 #[path = "../database/seeders/mod.rs"]
 pub mod seeders;
 pub mod testing;

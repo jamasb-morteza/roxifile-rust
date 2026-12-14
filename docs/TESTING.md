@@ -480,3 +480,12 @@ python3 scripts/qa-mesh-quic-local.py --relay-mode forced --interrupt --root-rec
   - Strict `cargo clippy --locked --all-targets -- -D warnings` passed across default, `--features grammers-client`, and `--features opentelemetry` builds.
   - Sequential Rust integration suites (`-- --test-threads=1`): `mesh_index_and_pools` **2/2**, `multi_provider_storage` **2/2**, and `storage_mesh` **9 passed; 0 failed; 1 ignored** (`mesh_heartbeat_propagates_owner_playback_pressure_and_expiry` requires installed `redis-server`) passed cleanly.
 - Open live gates: live Android device backup scheduling and multi-host storage failover soak remain open (**Release: Not ready**).
+
+## 2026-12-14 — Interactive Unified Launcher (`laravel roxifile:start`)
+
+- Added `src/console/start.rs` (wired via `src/lib.rs` `roxifile_start`) providing interactive preset/custom wizard selection (`lite`, `standard`, `full`, `production`, `custom`), service selection (`web`, `vite`, `queue`, `schedule`, `tg-sync`, `tg-msg`, `mesh`), build & asset quality (`dev`, `dev-otel`, `release`, `release-assets`), worker performance tiers (`eco`, `balanced`, `turbo`), LAN/mobile network binding (`127.0.0.1` vs `0.0.0.0` vs custom host/port), pre-flight single-compile + migrations, `--dry-run`, `--skip-build`, and supervised child process management with graceful `SIGTERM` shutdown & bounded worker restart backoff.
+- Added `tests/roxifile_start_command.rs` and unit tests inside `src/console/start.rs`.
+- Verification on local `main`:
+  - `bash scripts/check-domain-layout.sh`, `cargo fmt --all --check`, and strict `cargo clippy --locked --all-targets -- -D warnings` (default, `--features grammers-client`, `--features opentelemetry`) passed.
+  - `cargo test --locked --lib roxifile_start` (**4/4**) and `cargo test --locked --test roxifile_start_command -- --test-threads=1` (**3/3**) passed cleanly.
+  - Real CLI verification: `laravel help roxifile:start` and `laravel roxifile:start --preset standard --dry-run --no-interaction` passed (`exit 0`).
