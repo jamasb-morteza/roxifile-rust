@@ -434,6 +434,31 @@ pub fn routes(route: &mut Router) {
         .middleware(Throttle::per_minute(5).bucket("telegram-conn-dest-create"))
         .middleware(Timeout::after(90.seconds()))
         .middleware(LimitBody::bytes(2048));
+    route.get(
+        "/account/telegram-drives",
+        crate::domains::telegram::http::handlers::drives::index,
+    );
+    route
+        .post(
+            "/account/telegram-connections/{id}/drives",
+            crate::domains::telegram::http::handlers::drives::store,
+        )
+        .middleware(Throttle::per_minute(20).bucket("telegram-drive-create"))
+        .middleware(LimitBody::bytes(4096));
+    route
+        .patch(
+            "/account/telegram-drives/{id}",
+            crate::domains::telegram::http::handlers::drives::update,
+        )
+        .middleware(Throttle::per_minute(20).bucket("telegram-drive-update"))
+        .middleware(LimitBody::bytes(4096));
+    route
+        .delete(
+            "/account/telegram-drives/{id}",
+            crate::domains::telegram::http::handlers::drives::destroy,
+        )
+        .middleware(Throttle::per_minute(20).bucket("telegram-drive-delete"))
+        .middleware(LimitBody::bytes(0));
     route
         .post(
             "/account/telegram-connections/{id}/auth/phone",

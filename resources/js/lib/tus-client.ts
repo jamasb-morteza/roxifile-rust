@@ -117,6 +117,7 @@ export async function createUpload(
     signal: AbortSignal,
     request = browserRequest,
     clientId?: string,
+    driveId?: string | null,
 ): Promise<string> {
     const size = blobSize(file);
     if (
@@ -136,6 +137,7 @@ export async function createUpload(
         'Upload-Metadata': metadata(file.name, fingerprint, clientId),
         'Roxifile-Telegram-Session': connection,
     };
+    if (driveId) headers['Roxifile-Telegram-Drive'] = driveId;
     if (directory) headers['Roxifile-Directory'] = directory;
     // POST has no idempotency guarantee: never automatically retry it.
     signal.throwIfAborted();

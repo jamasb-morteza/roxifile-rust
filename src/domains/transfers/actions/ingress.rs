@@ -29,6 +29,7 @@ pub(in crate::domains::transfers) struct TusCreation<'a> {
     pub(in crate::domains::transfers) metadata: &'a str,
     pub(in crate::domains::transfers) ttl_seconds: i32,
     pub(in crate::domains::transfers) session_id: Option<i64>,
+    pub(in crate::domains::transfers) drive_id: Option<i64>,
     pub(in crate::domains::transfers) directory: Option<i64>,
 }
 
@@ -45,6 +46,7 @@ pub(in crate::domains::transfers) async fn create_tus_upload(
         metadata,
         ttl_seconds,
         session_id,
+        drive_id,
         directory,
     } = input;
     // Creation and owner-scoped binding are atomic: a failed selection leaves no orphan upload.
@@ -70,7 +72,7 @@ pub(in crate::domains::transfers) async fn create_tus_upload(
             .await?;
         if let Some(session_id) = session_id {
             let info = durable::tus_info(owner, &reservation.0).await?;
-            provider::bind(owner, info.id, session_id).await?;
+            provider::bind_drive(owner, info.id, session_id, drive_id).await?;
             catalog::set_upload_directory(owner, info.id.get(), directory).await?;
         }
         Ok::<_, laravel::Error>(reservation)

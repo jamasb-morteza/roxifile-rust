@@ -156,3 +156,13 @@ Placeholders wait 180 ms before appearing and stay visible for at least 300 ms o
 - **Simplified Discovery Search & Filter Drawer (`resources/js/pages/Search/Index.tsx`)**: Added a top `SegmentedControl` (`Standard` | `Smart AI`), quick filter chips (`All`, `Files`, `Folders`, `Photos`, `Audio`, `Favorites`), and moved `Match / Entry type / Sort / Direction`, `Advanced filters`, `Tags`, and `ConditionEditor` (`AND/OR` rules) into a `Filters (N)` `Sheet` drawer with active filter badge counts.
 - **Verification**: `npm run check:fix`, `npm run types:check`, `npm run check` (`197` files formatted, `180` files checked with 0 warnings/errors), `npm run test:frontend` (**120/120** passed), `npx tsc --noEmit -p tests/frontend/music-fixture/tsconfig.json`, `npm run build` (`2.80s`), and `node tests/frontend/file-manager-browser.mjs` (full Chromium suite, **88** production UX audit combinations, and **19** Persian menu/panel glyph/containment reviews) all passed after final edits.
 
+## Connect-First Telegram Accounts & Multi-Drive UX (`ROXI-TG-DRIVES`)
+
+- **Clear 3-layer product model**:
+  - **Account Settings → Telegram & Proxies (`TelegramConnectionsSection.tsx`)**: Manages Telegram *accounts* (personal MTProto sessions or bots, proxies, sign-in/QR/2FA, lock release) plus a per-account list of *Telegram Drives* (`telegram_drives`) and a prominent `+ Add Drive` action.
+  - **Connect-First onboarding modal (`sm:max-w-2xl`, horizontal `columns={1}` `ChoiceCard`s)**:
+    1. *Step 1 (Account type & friendly label)*: Personal account vs. Bot — **never asks a personal account user for a `chat_id` upfront**.
+    2. *Step 2 (Sign in right inside the modal)*: Phone/Code/2FA, Quick QR login link, or Bot token.
+    3. *Step 3 (First Drive setup, also reused by `+ Add Drive`)*: Auto-create private channel/group (title only, zero manual `chat_id`), pick visually from recent Telegram dialogs, 1-click Saved Messages, or collapsible advanced manual Chat ID entry.
+  - **Storage Network (`StorageNetwork/Index.tsx`) & Uploader (`TransferManager.tsx`)**: Lists every active Telegram Drive alongside S3 buckets and Mesh devices with direct `Manage / Add Drive` links, and shows human-friendly Drive names (instead of raw `Telegram #id`) in the upload target selector.
+

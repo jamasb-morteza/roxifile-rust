@@ -86,9 +86,18 @@ impl UploadBinding {
 }
 
 /// Only a fresh transfer with no forwarding history can be bound. The browser
-/// selects a session, never a peer, account identity or DC.
+/// selects a session (and optional Drive), never a peer, account identity or DC.
 pub async fn bind(user_id: i64, transfer: UploadId, session_id: i64) -> laravel::Result<UploadBinding> {
-    bind_with_mode(user_id, transfer, session_id, None).await
+    bind_with_mode(user_id, transfer, session_id, None, None).await
+}
+
+pub async fn bind_drive(
+    user_id: i64,
+    transfer: UploadId,
+    session_id: i64,
+    drive_id: Option<i64>,
+) -> laravel::Result<UploadBinding> {
+    bind_with_mode(user_id, transfer, session_id, drive_id, None).await
 }
 
 pub(crate) async fn bind_protected(
@@ -97,13 +106,14 @@ pub(crate) async fn bind_protected(
     session_id: i64,
     mode: super::registry::ProtectedUploadMode,
 ) -> laravel::Result<UploadBinding> {
-    bind_with_mode(user_id, transfer, session_id, Some(mode.as_str())).await
+    bind_with_mode(user_id, transfer, session_id, None, Some(mode.as_str())).await
 }
 
 async fn bind_with_mode(
     user_id: i64,
     transfer: UploadId,
     session_id: i64,
+    drive_id: Option<i64>,
     mode: Option<&str>,
 ) -> laravel::Result<UploadBinding> {
     let id = transfer.get();
@@ -123,16 +133,46 @@ async fn bind_with_mode(
         if session.try_get::<Option<String>>("protected_upload_mode")?.as_deref()!=mode{
             return Err(ProviderError::ScopeMismatch.into());
         }
-        let dest_kind: String = session.try_get("destination_kind")?;
-        let dest_chat_id: Option<i64> = session.try_get("destination_chat_id")?;
+        let session_quota_bytes: Option<i64> = session.try_get("quota_bytes")?;
+        let session_max_upload_bytes: Option<i64> = session.try_get("max_upload_bytes")?;
+
+        let (resolved_drive_id, dest_kind, dest_chat_id, drive_quota_bytes, drive_max_upload_bytes) =
+            if let Some(did) = drive_id {
+                let drive = db::query!(
+                    "SELECT destination_kind, destination_chat_id, quota_bytes, max_upload_bytes
+                     FROM telegram_drives
+                     WHERE id={did} AND session_id={session_id} AND user_id={user_id} FOR SHARE"
+                )
+                .select_one()
+                .await?
+                .ok_or(ProviderError::Unavailable)?;
+                (
+                    Some(did),
+                    drive.try_get::<String>("destination_kind")?,
+                    drive.try_get::<Option<i64>>("destination_chat_id")?,
+                    drive.try_get::<Option<i64>>("quota_bytes")?,
+                    drive.try_get::<Option<i64>>("max_upload_bytes")?,
+                )
+            } else {
+                let dk: String = session.try_get("destination_kind")?;
+                let dc: Option<i64> = session.try_get("destination_chat_id")?;
+                let matching_drive = db::query!(
+                    "SELECT id FROM telegram_drives
+                     WHERE session_id={session_id} AND user_id={user_id}
+                       AND destination_kind={dk} AND destination_chat_id IS NOT DISTINCT FROM {dc}
+                     LIMIT 1"
+                )
+                .scalar::<i64>()
+                .await?;
+                (matching_drive, dk, dc, None, None)
+            };
+
         let destination = UploadDestination::from_db(&dest_kind, dest_chat_id)?;
         if kind == "bot" && !destination.is_channel_or_group() {
             return Err(ProviderError::Unavailable.into());
         }
         let account_id:i64=session.try_get("telegram_account_id")?;
         let dc_id:i32=session.try_get("verified_home_dc")?;
-        let max_upload_bytes:Option<i64>=session.try_get("max_upload_bytes")?;
-        let quota_bytes:Option<i64>=session.try_get("quota_bytes")?;
         // A replay of this exact binding consumes no second reservation.
         if let Some(binding)=read(user_id,transfer).await? {
             if binding.session_id!=session_id || binding.account_id!=account_id || binding.dc_id!=dc_id || binding.destination!=destination {
@@ -140,12 +180,40 @@ async fn bind_with_mode(
             }
             return Ok(binding);
         }
-        if let Some(max_up) = max_upload_bytes
+        if let Some(max_up) = drive_max_upload_bytes.or(session_max_upload_bytes)
             && size > max_up
         {
             return Err(ProviderError::Unsupported.into());
         }
-        if let Some(limit) = quota_bytes {
+        if let Some(limit) = drive_quota_bytes
+            && let Some(did) = resolved_drive_id
+        {
+            let used = db::query!(
+                "SELECT COALESCE(SUM(t.total_bytes), 0)::bigint
+                 FROM telegram_upload_bindings b
+                 JOIN upload_transfers t ON t.id = b.transfer_id AND t.user_id = b.user_id
+                 WHERE b.user_id = {user_id}
+                   AND b.session_id = {session_id}
+                   AND (
+                       b.drive_id = {did}
+                       OR (
+                           b.drive_id IS NULL
+                           AND b.destination = {dest_kind}
+                           AND b.destination_chat_id IS NOT DISTINCT FROM {dest_chat_id}
+                       )
+                   )
+                   AND t.id <> {id}
+                   AND t.tus_terminated_at IS NULL
+                   AND t.state IN ('queued','uploading','finalizing','completed')"
+            )
+            .scalar::<i64>()
+            .await?
+            .unwrap_or(0);
+            if used.saturating_add(size) > limit {
+                return Err(ProviderError::Unavailable.into());
+            }
+        }
+        if let Some(limit) = session_quota_bytes {
             let used = db::query!(
                 "SELECT COALESCE(SUM(t.total_bytes), 0)::bigint
                  FROM telegram_upload_bindings b
@@ -166,7 +234,7 @@ async fn bind_with_mode(
         crate::domains::storage::quota::admit(user_id,size).await?;
         let binding_dest_kind = destination.kind();
         let binding_dest_chat_id = destination.chat_id();
-        db::query!("INSERT INTO telegram_upload_bindings (transfer_id,user_id,session_id,account_id,dc_id,destination,destination_chat_id) VALUES ({id},{user_id},{session_id},{account_id},{dc_id},{binding_dest_kind},{binding_dest_chat_id}) ON CONFLICT (transfer_id) DO NOTHING").insert().await?;
+        db::query!("INSERT INTO telegram_upload_bindings (transfer_id,user_id,session_id,account_id,dc_id,destination,destination_chat_id,drive_id) VALUES ({id},{user_id},{session_id},{account_id},{dc_id},{binding_dest_kind},{binding_dest_chat_id},{resolved_drive_id}) ON CONFLICT (transfer_id) DO NOTHING").insert().await?;
         // Never allow rebinding, even if the second requested account is valid.
         let binding=read(user_id,transfer).await?.ok_or(ProviderError::Unavailable)?;
         if binding.session_id!=session_id || binding.account_id!=account_id || binding.dc_id!=dc_id || binding.destination!=destination {

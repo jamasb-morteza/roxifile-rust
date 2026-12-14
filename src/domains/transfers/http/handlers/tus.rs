@@ -373,6 +373,24 @@ pub async fn create(
         },
         None => None,
     };
+    let drive_id = match request.header("roxifile-telegram-drive") {
+        Some(value) => match parse_decimal(Some(value))
+            .map(|bytes| bytes.to_db())
+            .filter(|id| *id > 0)
+        {
+            Some(id) => Some(id),
+            None => {
+                return Ok(response(StatusCode::BAD_REQUEST, "Invalid Telegram Drive identifier."));
+            }
+        },
+        None => None,
+    };
+    if drive_id.is_some() && session_id.is_none() {
+        return Ok(response(
+            StatusCode::BAD_REQUEST,
+            "A storage connection is required for Telegram Drive placement.",
+        ));
+    }
     let owner = user_id(&user)?;
     let directory = match request.header("roxifile-directory") {
         None => None,
@@ -402,6 +420,7 @@ pub async fn create(
             metadata,
             ttl_seconds: config.upload_ttl_seconds as i32,
             session_id,
+            drive_id,
             directory,
         },
     )

@@ -829,3 +829,232 @@ async fn release_session_lock_clears_active_lock_and_audits(app: Application) ->
 
     Ok(())
 }
+
+#[laravel::test]
+async fn telegram_multi_drive_crud_default_switching_and_storage_network(app: Application) -> laravel::Result<()> {
+    let owner = User::factory().create().await?;
+    let stranger = User::factory().create().await?;
+    let owner_id = i64::try_from(owner.id)?;
+
+    // Create 1 personal account (defaults to Saved Messages initial drive).
+    let created = app
+        .post("/account/telegram-connections")
+        .acting_as(&owner)
+        .json(json!({ "kind": "personal", "label": "Main TG Account", "is_default": true }))
+        .await;
+    created.assert_created();
+    let sid_str = created.json()["id"].as_str().unwrap().to_owned();
+    let sid: i64 = sid_str.parse().unwrap();
+
+    db::query!(
+        "UPDATE telegram_sessions
+         SET state='authorized', telegram_account_id=888111, verified_home_dc=2, encrypted_snapshot='fixture'
+         WHERE id={sid} AND user_id={owner_id}"
+    )
+    .update()
+    .await?;
+
+    // Add a private channel Drive and a private group Drive on the SAME personal account.
+    let ch_drive = app
+        .post(format!("/account/telegram-connections/{sid_str}/drives"))
+        .acting_as(&owner)
+        .json(json!({
+            "label": "Movies Vault",
+            "destination_kind": "channel",
+            "destination_chat_id": "-100222333444",
+            "destination_title": "Movies Archive",
+            "quota_bytes": "10485760",
+            "max_upload_bytes": "5242880",
+            "is_default": false,
+        }))
+        .await;
+    ch_drive.assert_created();
+    let ch_drive_id = ch_drive.json()["id"].as_str().unwrap().to_owned();
+    assert_eq!(ch_drive.json()["destination_kind"], "channel");
+    assert_eq!(ch_drive.json()["destination_chat_id"], "-100222333444");
+    assert_eq!(ch_drive.json()["is_default"], false);
+
+    // Duplicate destination on the same account is rejected with 409.
+    app.post(format!("/account/telegram-connections/{sid_str}/drives"))
+        .acting_as(&owner)
+        .json(json!({
+            "label": "Duplicate",
+            "destination_kind": "channel",
+            "destination_chat_id": "-100222333444",
+        }))
+        .await
+        .assert_status(409);
+
+    let grp_drive = app
+        .post(format!("/account/telegram-connections/{sid_str}/drives"))
+        .acting_as(&owner)
+        .json(json!({
+            "label": "Photos Group",
+            "destination_kind": "group",
+            "destination_chat_id": "-100555666777",
+            "destination_title": "Family Photos",
+            "is_default": true,
+        }))
+        .await;
+    grp_drive.assert_created();
+    let grp_drive_id = grp_drive.json()["id"].as_str().unwrap().to_owned();
+    assert_eq!(grp_drive.json()["is_default"], true);
+
+    // Cross-user mutations/deletes fail closed with 404.
+    app.post(format!("/account/telegram-connections/{sid_str}/drives"))
+        .acting_as(&stranger)
+        .json(json!({ "label": "Hijack", "destination_kind": "saved_messages" }))
+        .await
+        .assert_not_found();
+    app.patch(format!("/account/telegram-drives/{ch_drive_id}"))
+        .acting_as(&stranger)
+        .json(json!({ "is_default": true }))
+        .await
+        .assert_not_found();
+    app.delete(format!("/account/telegram-drives/{ch_drive_id}"))
+        .acting_as(&stranger)
+        .await
+        .assert_not_found();
+
+    // Switch default to Movies Vault.
+    let updated = app
+        .patch(format!("/account/telegram-drives/{ch_drive_id}"))
+        .acting_as(&owner)
+        .json(json!({ "label": "Movies 4K Vault", "is_default": true }))
+        .await;
+    updated.assert_ok();
+    assert_eq!(updated.json()["label"], "Movies 4K Vault");
+    assert_eq!(updated.json()["is_default"], true);
+
+    // GET /account/telegram-drives & GET /account/telegram-connections both list all 3 drives.
+    let list_res = app.get("/account/telegram-drives").acting_as(&owner).await;
+    list_res.assert_ok();
+    let drives_arr = list_res.json().as_array().unwrap().clone();
+    assert_eq!(drives_arr.len(), 3);
+    assert_eq!(
+        drives_arr.iter().filter(|d| d["is_default"] == true).count(),
+        1,
+        "exactly one user drive should be default"
+    );
+
+    let conn_payload = app.get("/account/telegram-connections").acting_as(&owner).await;
+    conn_payload.assert_ok();
+    assert_eq!(conn_payload.json()["drives"].as_array().unwrap().len(), 3);
+
+    // Storage Network surfaces every Telegram Drive individually as telegram:drive:{id}.
+    let overview = app.get("/storage-network/overview").acting_as(&owner).await;
+    overview.assert_ok();
+    let providers = overview.json()["providers"].as_array().unwrap().clone();
+    assert!(
+        providers
+            .iter()
+            .any(|p| p["id"] == format!("telegram:drive:{ch_drive_id}") && p["online"] == true),
+        "expected channel drive provider in storage-network overview"
+    );
+    assert!(
+        providers
+            .iter()
+            .any(|p| p["id"] == format!("telegram:drive:{grp_drive_id}")),
+        "expected group drive provider in storage-network overview"
+    );
+
+    // Delete the group drive.
+    app.delete(format!("/account/telegram-drives/{grp_drive_id}"))
+        .acting_as(&owner)
+        .await
+        .assert_ok();
+    let after_delete = app.get("/account/telegram-drives").acting_as(&owner).await;
+    after_delete.assert_ok();
+    assert_eq!(after_delete.json().as_array().unwrap().len(), 2);
+
+    Ok(())
+}
+
+#[laravel::test(app = isolated_tus_app)]
+async fn tus_upload_with_telegram_drive_binds_drive_destination_and_limits(app: Application) -> laravel::Result<()> {
+    let owner = User::factory().create().await?;
+    let owner_id = i64::try_from(owner.id)?;
+
+    let created = app
+        .post("/account/telegram-connections")
+        .acting_as(&owner)
+        .json(json!({ "kind": "personal", "label": "Primary TG", "is_default": true }))
+        .await;
+    created.assert_created();
+    let sid_str = created.json()["id"].as_str().unwrap().to_owned();
+    let sid: i64 = sid_str.parse().unwrap();
+
+    db::query!(
+        "UPDATE telegram_sessions
+         SET state='authorized', telegram_account_id=888222, verified_home_dc=2, encrypted_snapshot='fixture'
+         WHERE id={sid} AND user_id={owner_id}"
+    )
+    .update()
+    .await?;
+
+    // Add a dedicated channel drive with a 2048-byte max upload limit.
+    let drive_res = app
+        .post(format!("/account/telegram-connections/{sid_str}/drives"))
+        .acting_as(&owner)
+        .json(json!({
+            "label": "Small Docs Channel",
+            "destination_kind": "channel",
+            "destination_chat_id": "-100999888777",
+            "destination_title": "Docs Channel",
+            "max_upload_bytes": "2048",
+            "is_default": false,
+        }))
+        .await;
+    drive_res.assert_created();
+    let drive_id_str = drive_res.json()["id"].as_str().unwrap().to_owned();
+    let drive_id: i64 = drive_id_str.parse().unwrap();
+
+    // Transfer status exposes friendly drives list.
+    let status = app.get("/transfers/status").acting_as(&owner).await;
+    status.assert_ok();
+    let drives = status.json()["drives"].as_array().unwrap().clone();
+    assert_eq!(drives.len(), 2);
+    assert!(
+        drives
+            .iter()
+            .any(|d| d["id"] == drive_id_str && d["label"] == "Small Docs Channel")
+    );
+
+    // Oversized upload against that specific drive is rejected (400).
+    app.post("/tus")
+        .acting_as(&owner)
+        .header("tus-resumable", "1.0.0")
+        .header("upload-length", "4096")
+        .header("roxifile-telegram-session", sid_str.clone())
+        .header("roxifile-telegram-drive", drive_id_str.clone())
+        .await
+        .assert_status(400);
+
+    // Valid upload binds specifically to that drive's chat ID and records drive_id.
+    app.post("/tus")
+        .acting_as(&owner)
+        .header("tus-resumable", "1.0.0")
+        .header("upload-length", "1024")
+        .header("roxifile-telegram-session", sid_str.clone())
+        .header("roxifile-telegram-drive", drive_id_str.clone())
+        .await
+        .assert_created();
+
+    let binding = db::query!(
+        "SELECT destination, destination_chat_id, drive_id
+         FROM telegram_upload_bindings
+         WHERE user_id={owner_id} AND session_id={sid}
+         ORDER BY transfer_id DESC LIMIT 1"
+    )
+    .select_one()
+    .await?
+    .unwrap();
+    assert_eq!(binding.try_get::<String>("destination")?, "channel");
+    assert_eq!(
+        binding.try_get::<Option<i64>>("destination_chat_id")?,
+        Some(-100999888777)
+    );
+    assert_eq!(binding.try_get::<Option<i64>>("drive_id")?, Some(drive_id));
+
+    Ok(())
+}

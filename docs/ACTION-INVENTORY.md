@@ -456,3 +456,11 @@ ROXI-21B.19 secure control plane: storage/actions/mesh_control_session.rs valida
 | --- | --- |
 | `storage/actions/mesh_index.rs` (`sync_agent_index`, `search_indexed_entries`, `upsert_mobile_backup_policy`, `list_mobile_backup_policies`, `delete_mobile_backup_policy`, `agent_photo_backup_manifest`) | Confined relative-path metadata upsert/delete from authenticated Mesh agents, permission-aware catalog search excluding revoked devices and `allow_read = false` roots with honest `device_online`/`content_reachable` flags, and mobile photo backup policy + verified SHA-256 dedupe manifest (`storage/http/handlers/mesh_index.rs`) |
 | `storage/actions/mesh_pools.rs` (`create_pool`, `list_pools`, `delete_pool`, `resolve_placement`, `evaluate_file_availability`) | Named multi-provider pools across Telegram/S3/Mesh, `primary_with_failover`/`most_free_space`/`redundant_mirror` write placement & `503` redundancy failure, verified copy + live accessibility matrix, and read failover refusing false offline availability (`storage/http/handlers/mesh_pools.rs`) |
+
+## Multi-Drive Telegram Accounts & Drives — telegram & transfers (`ROXI-TG-DRIVES`)
+
+| Component / Action | Implementation |
+| --- | --- |
+| `telegram/actions/drives.rs` (`list_drives`, `create_drive`, `update_drive`, `delete_drive`, `ensure_session_drive_for_destination`) | Owner-scoped multi-drive CRUD (`Saved Messages`, auto-created private channel/supergroup, picked dialog, or manual chat) per connected `telegram_sessions` account with per-drive quota, max upload cap, user default switching, and audit events (`telegram/http/handlers/drives.rs`) |
+| `telegram/actions/provider.rs` (`bind_drive`) | Per-drive TUS admission enforcing drive destination (`destination_kind`, `destination_chat_id`), `max_upload_bytes`, and cumulative `quota_bytes`, storing `drive_id` in `telegram_upload_bindings` (`transfers/http/handlers/tus.rs` `Roxifile-Telegram-Drive` header) |
+| `storage/actions/mesh.rs` & `transfers/actions/status.rs` | Surfaces each active `telegram_drives` entry in `StorageNetwork` (`telegram:drive:{id}`) and human-friendly `TransferDriveOption` list in `/transfers/status` |

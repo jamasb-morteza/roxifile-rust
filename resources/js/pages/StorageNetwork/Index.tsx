@@ -1,4 +1,4 @@
-import { Head, router } from '@inertiajs/react';
+import { Head, Link, router } from '@inertiajs/react';
 import { toast } from '@ui-sdk/react/toast';
 import {
     ArrowRightLeft,
@@ -742,6 +742,19 @@ export default function StorageNetworkIndex({ network }: { network: StorageNetwo
                                             </dd>
                                         </div>
                                     </dl>
+                                    {kind === 'telegram' && (
+                                        <div className="border-t border-border/60 pt-2 text-xs">
+                                            <Link
+                                                href="/account?tab=telegram"
+                                                className="inline-flex items-center gap-1 font-medium text-primary hover:underline"
+                                            >
+                                                {t(
+                                                    'Manage accounts & add Telegram Drive',
+                                                    'مدیریت اکانت‌ها و افزودن درایو تلگرام',
+                                                )}
+                                            </Link>
+                                        </div>
+                                    )}
                                 </article>
                             );
                         })}

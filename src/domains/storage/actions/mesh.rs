@@ -512,34 +512,120 @@ pub(crate) async fn list_storage_network(user: &User) -> laravel::Result<Storage
         })
         .collect::<laravel::Result<Vec<_>>>()?;
 
-    let tg_authorized = db::query!(
-        "SELECT EXISTS(SELECT 1 FROM telegram_sessions WHERE user_id = {owner} AND state = 'authorized' AND invalid_session_at IS NULL)"
+    let tg_drive_rows = db::query!(
+        "SELECT d.id, d.label, d.destination_kind, d.destination_title, d.quota_bytes,
+                (s.state = 'authorized' AND s.invalid_session_at IS NULL) AS online,
+                COALESCE((
+                    SELECT SUM(t.total_bytes)::bigint
+                    FROM telegram_upload_bindings b
+                    JOIN upload_transfers t ON t.id = b.transfer_id AND t.user_id = b.user_id
+                    WHERE b.user_id = d.user_id
+                      AND b.session_id = d.session_id
+                      AND (
+                          b.drive_id = d.id
+                          OR (
+                              b.drive_id IS NULL
+                              AND b.destination = d.destination_kind
+                              AND b.destination_chat_id IS NOT DISTINCT FROM d.destination_chat_id
+                          )
+                      )
+                      AND t.tus_terminated_at IS NULL
+                      AND t.state IN ('queued','uploading','finalizing','completed')
+                ), 0)::bigint AS used_bytes
+         FROM telegram_drives d
+         JOIN telegram_sessions s ON s.id = d.session_id AND s.user_id = d.user_id
+         WHERE d.user_id = {owner}
+           AND s.state <> 'invalidated'
+         ORDER BY d.is_default DESC, d.id ASC
+         LIMIT 50"
     )
-    .scalar::<bool>()
-    .await?
-        == Some(true);
+    .select()
+    .await?;
+
     let tg_usage = quota::usage(user).await?;
 
-    let mut providers = vec![StorageProviderDescriptor {
-        id: "telegram:default".to_owned(),
-        provider_kind: "telegram".to_owned(),
-        name: "Telegram Cloud Storage".to_owned(),
-        platform: "telegram".to_owned(),
-        online: tg_authorized,
-        connection_type: if tg_authorized {
-            "mtproto".to_owned()
-        } else {
-            "offline".to_owned()
-        },
-        can_read: true,
-        can_write: tg_authorized,
-        can_delete: true,
-        supports_range_read: true,
-        supports_resumable_write: true,
-        supports_direct_p2p: false,
-        total_bytes: Some(tg_usage.limit_bytes),
-        free_bytes: Some(tg_usage.remaining_bytes),
-    }];
+    let mut providers = if tg_drive_rows.is_empty() {
+        let tg_authorized = db::query!(
+            "SELECT EXISTS(SELECT 1 FROM telegram_sessions WHERE user_id = {owner} AND state = 'authorized' AND invalid_session_at IS NULL)"
+        )
+        .scalar::<bool>()
+        .await?
+            == Some(true);
+        vec![StorageProviderDescriptor {
+            id: "telegram:default".to_owned(),
+            provider_kind: "telegram".to_owned(),
+            name: "Telegram Cloud Storage".to_owned(),
+            platform: "telegram".to_owned(),
+            online: tg_authorized,
+            connection_type: if tg_authorized {
+                "mtproto".to_owned()
+            } else {
+                "offline".to_owned()
+            },
+            can_read: true,
+            can_write: tg_authorized,
+            can_delete: true,
+            supports_range_read: true,
+            supports_resumable_write: true,
+            supports_direct_p2p: false,
+            total_bytes: Some(tg_usage.limit_bytes),
+            free_bytes: Some(tg_usage.remaining_bytes),
+        }]
+    } else {
+        tg_drive_rows
+            .iter()
+            .map(|row| {
+                let drive_id: i64 = row.try_get("id")?;
+                let label: String = row.try_get("label")?;
+                let dest_kind: String = row.try_get("destination_kind")?;
+                let dest_title: Option<String> = row.try_get("destination_title")?;
+                let drive_quota: Option<i64> = row.try_get("quota_bytes")?;
+                let used_bytes: i64 = row.try_get("used_bytes")?;
+                let online: bool = row.try_get("online")?;
+                let display_name = match (label.trim(), dest_title.as_deref().map(str::trim)) {
+                    ("", Some(title)) if !title.is_empty() => title.to_owned(),
+                    ("", _) => match dest_kind.as_str() {
+                        "channel" => format!("Telegram Channel #{drive_id}"),
+                        "group" => format!("Telegram Group #{drive_id}"),
+                        _ => "Saved Messages".to_owned(),
+                    },
+                    (name, Some(title)) if !title.is_empty() && name != title => format!("{name} · {title}"),
+                    (name, _) => name.to_owned(),
+                };
+                let (total_bytes, free_bytes) = if let Some(limit) = drive_quota {
+                    (
+                        Some(limit.to_string()),
+                        Some(limit.saturating_sub(used_bytes).to_string()),
+                    )
+                } else {
+                    (
+                        Some(tg_usage.limit_bytes.clone()),
+                        Some(tg_usage.remaining_bytes.clone()),
+                    )
+                };
+                Ok(StorageProviderDescriptor {
+                    id: format!("telegram:drive:{drive_id}"),
+                    provider_kind: "telegram".to_owned(),
+                    name: display_name,
+                    platform: "telegram".to_owned(),
+                    online,
+                    connection_type: if online {
+                        "mtproto".to_owned()
+                    } else {
+                        "offline".to_owned()
+                    },
+                    can_read: true,
+                    can_write: online,
+                    can_delete: true,
+                    supports_range_read: true,
+                    supports_resumable_write: true,
+                    supports_direct_p2p: false,
+                    total_bytes,
+                    free_bytes,
+                })
+            })
+            .collect::<laravel::Result<Vec<_>>>()?
+    };
 
     for dev in devices.iter().filter(|d| !d.revoked) {
         for root in &dev.roots {

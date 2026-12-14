@@ -5,6 +5,7 @@ import {
     Check,
     Copy,
     FolderSearch,
+    HardDrive,
     KeyRound,
     MessageSquarePlus,
     Plus,
@@ -16,6 +17,7 @@ import {
     ShieldAlert,
     Smartphone,
     Sparkles,
+    Star,
     Terminal,
     Trash2,
     Unlock,
@@ -112,10 +114,28 @@ export interface TelegramConnectionGrantItem {
     created_at: string;
 }
 
+export interface TelegramDriveItem {
+    id: string;
+    session_id: string;
+    account_kind: string;
+    account_label: string;
+    account_state: string;
+    label: string;
+    destination_kind: string;
+    destination_chat_id: string | null;
+    destination_title: string | null;
+    quota_bytes: string | null;
+    used_bytes: string;
+    max_upload_bytes: string | null;
+    is_default: boolean;
+    created_at: string;
+}
+
 interface TelegramConnectionsPayload {
     live_auth_enabled: boolean;
     is_admin: boolean;
     connections: TelegramConnectionItem[];
+    drives?: TelegramDriveItem[];
     shared_with_me: SharedTelegramConnectionItem[];
     invites: TelegramConnectionInviteItem[];
     grants: TelegramConnectionGrantItem[];
@@ -228,6 +248,7 @@ export function TelegramConnectionsSection({
     const [connections, setConnections] = useState<TelegramConnectionItem[]>(() =>
         normalizeInitial(initialConnections),
     );
+    const [drives, setDrives] = useState<TelegramDriveItem[]>([]);
     const [sharedWithMe, setSharedWithMe] = useState<SharedTelegramConnectionItem[]>([]);
     const [invites, setInvites] = useState<TelegramConnectionInviteItem[]>([]);
     const [grants, setGrants] = useState<TelegramConnectionGrantItem[]>([]);
@@ -247,12 +268,23 @@ export function TelegramConnectionsSection({
     const [createStep, setCreateStep] = useState<1 | 2 | 3>(1);
     const [createKind, setCreateKind] = useState<'personal' | 'bot'>('personal');
     const [createLabel, setCreateLabel] = useState('');
-    const [createDestKind, setCreateDestKind] = useState<'saved_messages' | 'channel' | 'group'>('saved_messages');
+    const [createDestKind, setCreateDestKind] = useState<'channel' | 'group'>('channel');
     const [createChatId, setCreateChatId] = useState('');
-    const [createDestTitle, setCreateDestTitle] = useState('');
-    const [createQuotaMib, setCreateQuotaMib] = useState('');
-    const [createMaxUploadMib, setCreateMaxUploadMib] = useState('');
-    const [createIsDefault, setCreateIsDefault] = useState(false);
+    const [createdConnId, setCreatedConnId] = useState<string | null>(null);
+    const [createdKind, setCreatedKind] = useState<'personal' | 'bot'>('personal');
+
+    const [driveModalConn, setDriveModalConn] = useState<TelegramConnectionItem | null>(null);
+    const [driveMode, setDriveMode] = useState<'auto' | 'pick' | 'saved'>('auto');
+    const [driveAutoKind, setDriveAutoKind] = useState<'channel' | 'group'>('channel');
+    const [driveAutoTitle, setDriveAutoTitle] = useState('');
+    const [driveAutoAbout, setDriveAutoAbout] = useState('');
+    const [driveDialogQuery, setDriveDialogQuery] = useState('');
+    const [driveManualKind, setDriveManualKind] = useState<'channel' | 'group'>('channel');
+    const [driveManualChatId, setDriveManualChatId] = useState('');
+    const [driveManualLabel, setDriveManualLabel] = useState('');
+    const [driveManualQuotaMib, setDriveManualQuotaMib] = useState('');
+    const [driveManualMaxUpMib, setDriveManualMaxUpMib] = useState('');
+    const [driveMakeDefault, setDriveMakeDefault] = useState(true);
 
     const [wizards, setWizards] = useState<Record<string, PhoneAuthWizardState>>({});
     const [botTokens, setBotTokens] = useState<Record<string, string>>({});
@@ -300,6 +332,7 @@ export function TelegramConnectionsSection({
             try {
                 const data = await json<TelegramConnectionsPayload>('/account/telegram-connections');
                 setConnections(data.connections);
+                setDrives(data.drives ?? []);
                 setSharedWithMe(data.shared_with_me);
                 setInvites(data.invites);
                 setGrants(data.grants);
@@ -390,35 +423,196 @@ export function TelegramConnectionsSection({
         window.dispatchEvent(new Event('roxifile:telegram-connections-changed'));
     }
 
+    function resetAddDriveDefaults(isPersonal: boolean) {
+        setDriveMode(isPersonal ? 'auto' : 'pick');
+        setDriveAutoKind('channel');
+        setDriveAutoTitle(locale === 'fa' ? 'فضای ذخیره‌سازی روکسی‌فایل' : 'RoxiFile Storage');
+        setDriveAutoAbout(locale === 'fa' ? 'آرشیو خصوصی فایل‌های روکسی‌فایل' : 'Private RoxiFile cloud archive');
+        setDriveDialogQuery('');
+        setDriveManualKind('channel');
+        setDriveManualChatId('');
+        setDriveManualLabel('');
+        setDriveManualQuotaMib('');
+        setDriveManualMaxUpMib('');
+        setDriveMakeDefault(true);
+    }
+
+    function openAddDriveModal(conn: TelegramConnectionItem) {
+        setActionError(null);
+        resetAddDriveDefaults(conn.kind === 'personal');
+        setDriveModalConn(conn);
+    }
+
+    function advanceModalAfterAuth(connId: string) {
+        if (showCreateForm && createdConnId === connId) {
+            resetAddDriveDefaults(createdKind === 'personal');
+            setCreateStep(3);
+        }
+    }
+
     async function handleCreateConnection(event: React.FormEvent) {
         event.preventDefault();
         setActionError(null);
         setStatusMessage(null);
         setBusyKey('create');
         try {
-            const payload = {
-                kind: createKind,
-                label: createLabel.trim(),
-                destination_kind: createDestKind,
-                destination_chat_id: createDestKind === 'saved_messages' ? null : createChatId.trim(),
-                destination_title: createDestKind === 'saved_messages' ? null : createDestTitle.trim() || null,
-                quota_bytes: mibToBytesString(createQuotaMib),
-                max_upload_bytes: mibToBytesString(createMaxUploadMib),
-                is_default: createIsDefault,
-            };
+            const payload =
+                createKind === 'personal'
+                    ? {
+                          kind: 'personal',
+                          label: createLabel.trim(),
+                          destination_kind: 'saved_messages',
+                          destination_chat_id: null,
+                          destination_title: null,
+                          is_default: connections.length === 0,
+                      }
+                    : {
+                          kind: 'bot',
+                          label: createLabel.trim(),
+                          destination_kind: createDestKind,
+                          destination_chat_id: createChatId.trim(),
+                          destination_title: null,
+                          is_default: connections.length === 0,
+                      };
             const created = await mutate<TelegramConnectionItem>('/account/telegram-connections', 'POST', payload);
-            setShowCreateForm(false);
-            setCreateStep(1);
+            setCreatedConnId(created.id);
+            setCreatedKind(createKind);
+            setCreateStep(2);
             setCreateLabel('');
             setCreateChatId('');
-            setCreateDestTitle('');
-            setCreateQuotaMib('');
-            setCreateMaxUploadMib('');
-            setCreateIsDefault(false);
             const msg = t(
-                `Connection #${created.id} added. Finish signing in below to start storing files.`,
-                `اتصال #${created.id} ساخته شد. برای شروع ذخیره‌سازی، ورود به تلگرام را در کارت زیر کامل کنید.`,
+                `Account #${created.id} created. Sign in below to connect it.`,
+                `اکانت #${created.id} ثبت شد. اکنون ورود به تلگرام را کامل کنید.`,
             );
+            setStatusMessage(msg);
+            toast.success(msg);
+            await loadConnections(true);
+            notifyConnectionsChanged();
+        } catch (err) {
+            const msg = errorLabel(err, locale);
+            setActionError(msg);
+            toast.error(msg);
+        } finally {
+            setBusyKey(null);
+        }
+    }
+
+    async function handleCreateDrive(
+        sessionId: string,
+        opts: {
+            label: string;
+            destination_kind: 'saved_messages' | 'channel' | 'group';
+            destination_chat_id?: string | null;
+            destination_title?: string | null;
+            quota_bytes?: string | null;
+            max_upload_bytes?: string | null;
+            is_default?: boolean;
+        },
+    ) {
+        setActionError(null);
+        setStatusMessage(null);
+        setBusyKey(`drive-create-${sessionId}`);
+        try {
+            const created = await mutate<TelegramDriveItem>(
+                `/account/telegram-connections/${sessionId}/drives`,
+                'POST',
+                {
+                    label: opts.label.trim(),
+                    destination_kind: opts.destination_kind,
+                    destination_chat_id:
+                        opts.destination_kind === 'saved_messages' ? null : (opts.destination_chat_id ?? null),
+                    destination_title: opts.destination_title ?? null,
+                    quota_bytes: opts.quota_bytes ?? null,
+                    max_upload_bytes: opts.max_upload_bytes ?? null,
+                    is_default: opts.is_default ?? true,
+                },
+            );
+            setDriveModalConn(null);
+            if (showCreateForm && createdConnId === sessionId) {
+                setShowCreateForm(false);
+                setCreatedConnId(null);
+                setCreateStep(1);
+            }
+            const msg = t(`Telegram Drive "${created.label}" added.`, `درایو تلگرام «${created.label}» اضافه شد.`);
+            setStatusMessage(msg);
+            toast.success(msg);
+            await loadConnections(true);
+            notifyConnectionsChanged();
+        } catch (err) {
+            const msg = errorLabel(err, locale);
+            setActionError(msg);
+            toast.error(msg);
+        } finally {
+            setBusyKey(null);
+        }
+    }
+
+    async function handleAutoCreateDrive(sessionId: string) {
+        if (!driveAutoTitle.trim()) return;
+        setActionError(null);
+        setStatusMessage(null);
+        setBusyKey(`drive-autocreate-${sessionId}`);
+        try {
+            const res = await mutate<CreateDestinationResponse>(
+                `/account/telegram-connections/${sessionId}/destinations/create`,
+                'POST',
+                {
+                    destination_kind: driveAutoKind,
+                    title: driveAutoTitle.trim(),
+                    about: driveAutoAbout.trim(),
+                    bind_as_destination: driveMakeDefault,
+                },
+            );
+            setDriveModalConn(null);
+            if (showCreateForm && createdConnId === sessionId) {
+                setShowCreateForm(false);
+                setCreatedConnId(null);
+                setCreateStep(1);
+            }
+            const kindLabel =
+                res.destination.destination_kind === 'channel' ? t('channel', 'کانال') : t('group', 'گروه');
+            const msg = t(
+                `Created private ${kindLabel} "${res.destination.title}" and added it as a Telegram Drive.`,
+                `${kindLabel} خصوصی «${res.destination.title}» ساخته شد و به‌عنوان درایو تلگرام اضافه گردید.`,
+            );
+            setStatusMessage(msg);
+            toast.success(msg);
+            await loadConnections(true);
+            notifyConnectionsChanged();
+        } catch (err) {
+            const msg = errorLabel(err, locale);
+            setActionError(msg);
+            toast.error(msg);
+        } finally {
+            setBusyKey(null);
+        }
+    }
+
+    async function handleSetDefaultDrive(driveId: string) {
+        setActionError(null);
+        setBusyKey(`drive-default-${driveId}`);
+        try {
+            await mutate(`/account/telegram-drives/${driveId}`, 'PATCH', { is_default: true });
+            const msg = t('Default Telegram Drive updated.', 'درایو پیش‌فرض تلگرام تغییر کرد.');
+            setStatusMessage(msg);
+            toast.success(msg);
+            await loadConnections(true);
+            notifyConnectionsChanged();
+        } catch (err) {
+            const msg = errorLabel(err, locale);
+            setActionError(msg);
+            toast.error(msg);
+        } finally {
+            setBusyKey(null);
+        }
+    }
+
+    async function handleDeleteDrive(driveId: string) {
+        setActionError(null);
+        setBusyKey(`drive-delete-${driveId}`);
+        try {
+            await mutate(`/account/telegram-drives/${driveId}`, 'DELETE');
+            const msg = t('Telegram Drive removed.', 'درایو تلگرام حذف شد.');
             setStatusMessage(msg);
             toast.success(msg);
             await loadConnections(true);
@@ -647,6 +841,8 @@ export function TelegramConnectionsSection({
                 });
                 setStatusMessage(t('Telegram account connected!', 'حساب تلگرام با موفقیت متصل شد!'));
                 await loadConnections(true);
+                notifyConnectionsChanged();
+                advanceModalAfterAuth(id);
             } else if (res.status === 'code_required') {
                 patchWizard(id, {
                     method: 'phone',
@@ -694,6 +890,8 @@ export function TelegramConnectionsSection({
                 });
                 setStatusMessage(t('Telegram account connected!', 'حساب تلگرام با موفقیت متصل شد!'));
                 await loadConnections(true);
+                notifyConnectionsChanged();
+                advanceModalAfterAuth(id);
             } else if (res.status === 'password_required') {
                 patchWizard(id, {
                     step: 'password',
@@ -745,6 +943,8 @@ export function TelegramConnectionsSection({
                 });
                 setStatusMessage(t('Telegram account connected!', 'حساب تلگرام با موفقیت متصل شد!'));
                 await loadConnections(true);
+                notifyConnectionsChanged();
+                advanceModalAfterAuth(id);
             } else if (res.status === 'invalid_password') {
                 patchWizard(id, {
                     password: '',
@@ -767,6 +967,8 @@ export function TelegramConnectionsSection({
             if (res.status === 'authorized') {
                 setStatusMessage(t('Telegram account connected!', 'حساب تلگرام با موفقیت متصل شد!'));
                 await loadConnections(true);
+                notifyConnectionsChanged();
+                advanceModalAfterAuth(id);
             } else if (res.status === 'qr_required') {
                 patchWizard(id, {
                     method: 'qr',
@@ -820,6 +1022,8 @@ export function TelegramConnectionsSection({
                 });
                 setStatusMessage(t('Telegram account connected!', 'حساب تلگرام با موفقیت متصل شد!'));
                 await loadConnections(true);
+                notifyConnectionsChanged();
+                advanceModalAfterAuth(id);
             } else if (res.status === 'password_required') {
                 patchWizard(id, {
                     step: 'password',
@@ -883,6 +1087,8 @@ export function TelegramConnectionsSection({
             if (res.status === 'authorized') {
                 setStatusMessage(t('Telegram bot connected!', 'ربات تلگرام با موفقیت متصل شد!'));
                 await loadConnections(true);
+                notifyConnectionsChanged();
+                advanceModalAfterAuth(id);
             }
         } catch (err) {
             setActionError(errorLabel(err, locale));
@@ -1034,6 +1240,542 @@ export function TelegramConnectionsSection({
     const authorizedConnections = connections.filter((c) => c.state === 'authorized');
     const sharedEnabledConnections = authorizedConnections.filter((c) => c.shared_enabled);
 
+    function renderSignInControls(connId: string, isPersonalAccount: boolean, prefix: string) {
+        const w = wizardFor(connId);
+        return (
+            <div className="space-y-3">
+                {!liveAuthEnabled && (
+                    <p className="text-xs text-muted-foreground">
+                        {t(
+                            'Live browser MTProto engine (`grammers-client`) is disabled in this build; compile with `--features grammers-client` or use the CLI command.',
+                            'موتور زنده MTProto مرورگر در این بیلد فعال نیست؛ با `--features grammers-client` کامپایل کنید یا از دستور خط فرمان استفاده کنید.',
+                        )}
+                    </p>
+                )}
+
+                {isPersonalAccount ? (
+                    <div className="space-y-3">
+                        {w.step === 'phone' && (
+                            <ChoiceCardGroup label={t('Sign-in method', 'روش ورود')} columns={2}>
+                                <ChoiceCard
+                                    selected={w.method === 'phone'}
+                                    onSelect={() => patchWizard(connId, { method: 'phone' })}
+                                    title={t('Phone number & code', 'شماره تلفن و کد تایید')}
+                                    description={t(
+                                        'Receive a login code directly in your Telegram app.',
+                                        'دریافت کد ورود در پیام‌های تلگرام.',
+                                    )}
+                                    icon={Smartphone}
+                                    tone="sky"
+                                />
+                                <ChoiceCard
+                                    selected={w.method === 'qr'}
+                                    onSelect={() => patchWizard(connId, { method: 'qr' })}
+                                    title={t('Telegram login link', 'لینک ورود سریع تلگرام')}
+                                    description={t(
+                                        'Sign in by opening a quick tg://login link.',
+                                        'ورود با باز کردن لینک سریع در تلگرام.',
+                                    )}
+                                    icon={QrCode}
+                                    tone="violet"
+                                />
+                            </ChoiceCardGroup>
+                        )}
+
+                        {w.hint && (
+                            <p className="rounded-lg bg-background/80 px-3 py-2 text-xs font-medium text-foreground">
+                                {w.hint}
+                            </p>
+                        )}
+
+                        {w.step === 'phone' && w.method === 'phone' && (
+                            <form
+                                onSubmit={(e) => handleAuthPhone(e, connId)}
+                                className="flex flex-wrap items-end gap-2"
+                            >
+                                <div className="min-w-48 flex-1 space-y-1">
+                                    <Label htmlFor={`tg-${prefix}-phone-${connId}`}>
+                                        {t('Phone number (with country code)', 'شماره تلفن (با کد کشور)')}
+                                    </Label>
+                                    <Input
+                                        id={`tg-${prefix}-phone-${connId}`}
+                                        dir="ltr"
+                                        value={w.phone}
+                                        onChange={(e) => patchWizard(connId, { phone: e.target.value })}
+                                        placeholder="+989121234567"
+                                        required
+                                    />
+                                </div>
+                                <Button
+                                    type="submit"
+                                    size="sm"
+                                    disabled={!liveAuthEnabled || busyKey === `auth-${connId}`}
+                                >
+                                    <KeyRound className="size-3.5" aria-hidden="true" />
+                                    {busyKey === `auth-${connId}`
+                                        ? t('Sending…', 'در حال ارسال…')
+                                        : t('Send Telegram code', 'ارسال کد تلگرام')}
+                                </Button>
+                            </form>
+                        )}
+
+                        {w.step === 'phone' && w.method === 'qr' && (
+                            <div className="flex flex-wrap items-center gap-2">
+                                <Button
+                                    type="button"
+                                    size="sm"
+                                    disabled={!liveAuthEnabled || busyKey === `auth-${connId}`}
+                                    onClick={() => void handleStartQrAuth(connId)}
+                                >
+                                    <QrCode className="size-3.5" aria-hidden="true" />
+                                    {t('Generate login link', 'دریافت لینک ورود')}
+                                </Button>
+                            </div>
+                        )}
+
+                        {w.step === 'qr' && (
+                            <div className="flex flex-wrap items-end gap-2">
+                                <div className="min-w-48 flex-1 space-y-1">
+                                    <Label htmlFor={`tg-${prefix}-qr-${connId}`}>
+                                        {t('Telegram login token link', 'لینک ورود تلگرام')}
+                                    </Label>
+                                    <Input id={`tg-${prefix}-qr-${connId}`} dir="ltr" readOnly value={w.qrUrl ?? ''} />
+                                </div>
+                                <Button
+                                    type="button"
+                                    size="sm"
+                                    disabled={busyKey === `auth-${connId}`}
+                                    onClick={() => void handlePollQrAuth(connId)}
+                                >
+                                    <RefreshCw className="size-3.5" aria-hidden="true" />
+                                    {t('Check scan status', 'بررسی تایید')}
+                                </Button>
+                                <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="sm"
+                                    onClick={() => void handleCancelAuth(connId)}
+                                >
+                                    {t('Cancel', 'انصراف')}
+                                </Button>
+                            </div>
+                        )}
+
+                        {w.step === 'code' && (
+                            <form
+                                onSubmit={(e) => handleAuthCode(e, connId)}
+                                className="flex flex-wrap items-end gap-2"
+                            >
+                                <div className="min-w-40 flex-1 space-y-1">
+                                    <Label htmlFor={`tg-${prefix}-code-${connId}`}>
+                                        {t('Verification code', 'کد تأیید')}
+                                    </Label>
+                                    <Input
+                                        id={`tg-${prefix}-code-${connId}`}
+                                        dir="ltr"
+                                        value={w.code}
+                                        onChange={(e) => patchWizard(connId, { code: e.target.value })}
+                                        placeholder="12345"
+                                        required
+                                    />
+                                </div>
+                                <Button type="submit" size="sm" disabled={busyKey === `auth-${connId}`}>
+                                    {busyKey === `auth-${connId}`
+                                        ? t('Verifying…', 'در حال بررسی…')
+                                        : t('Verify code', 'تأیید کد')}
+                                </Button>
+                                <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="sm"
+                                    onClick={() => void handleCancelAuth(connId)}
+                                >
+                                    {t('Cancel', 'انصراف')}
+                                </Button>
+                            </form>
+                        )}
+
+                        {w.step === 'password' && (
+                            <form
+                                onSubmit={(e) => handleAuthPassword(e, connId)}
+                                className="flex flex-wrap items-end gap-2"
+                            >
+                                <div className="min-w-48 flex-1 space-y-1">
+                                    <Label htmlFor={`tg-${prefix}-2fa-${connId}`}>
+                                        {t('Telegram two-step password', 'رمز دو مرحله‌ای تلگرام')}
+                                    </Label>
+                                    <Input
+                                        id={`tg-${prefix}-2fa-${connId}`}
+                                        type="password"
+                                        value={w.password}
+                                        onChange={(e) => patchWizard(connId, { password: e.target.value })}
+                                        required
+                                    />
+                                </div>
+                                <Button type="submit" size="sm" disabled={busyKey === `auth-${connId}`}>
+                                    {t('Verify password', 'تأیید رمز')}
+                                </Button>
+                                <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="sm"
+                                    onClick={() => void handleCancelAuth(connId)}
+                                >
+                                    {t('Cancel', 'انصراف')}
+                                </Button>
+                            </form>
+                        )}
+                    </div>
+                ) : (
+                    <form onSubmit={(e) => handleBotAuth(e, connId)} className="flex flex-wrap items-end gap-2">
+                        <div className="min-w-48 flex-1 space-y-1">
+                            <Label htmlFor={`tg-${prefix}-bot-${connId}`}>
+                                {t('Bot token (from @BotFather)', 'توکن ربات (از @BotFather)')}
+                            </Label>
+                            <Input
+                                id={`tg-${prefix}-bot-${connId}`}
+                                type="password"
+                                dir="ltr"
+                                value={botTokens[connId] ?? ''}
+                                onChange={(e) => setBotTokens((prev) => ({ ...prev, [connId]: e.target.value }))}
+                                placeholder="123456:ABC..."
+                                required
+                            />
+                        </div>
+                        <Button type="submit" size="sm" disabled={!liveAuthEnabled || busyKey === `auth-${connId}`}>
+                            {t('Authorize bot', 'اتصال ربات')}
+                        </Button>
+                    </form>
+                )}
+            </div>
+        );
+    }
+
+    function renderAddDriveContent(targetId: string, isPersonalAccount: boolean) {
+        const discovered = dialogsByConn[targetId];
+        const queryNorm = driveDialogQuery.trim().toLowerCase();
+        const filteredChats = (discovered ?? []).filter(
+            (chat) =>
+                !queryNorm ||
+                chat.title.toLowerCase().includes(queryNorm) ||
+                chat.external_chat_id.includes(queryNorm) ||
+                (chat.username?.toLowerCase().includes(queryNorm) ?? false),
+        );
+        const busyCreate = busyKey === `drive-create-${targetId}` || busyKey === `drive-autocreate-${targetId}`;
+
+        return (
+            <div className="space-y-4 tab-panel-arrive">
+                <ChoiceCardGroup label={t('Choose Telegram Drive source', 'انتخاب منبع درایو تلگرام')} columns={1}>
+                    {isPersonalAccount && (
+                        <ChoiceCard
+                            selected={driveMode === 'auto'}
+                            onSelect={() => setDriveMode('auto')}
+                            title={t(
+                                'Auto-create a new private channel or group',
+                                'ساخت خودکار کانال یا گروه خصوصی جدید',
+                            )}
+                            badge={t('Recommended', 'پیشنهادی')}
+                            description={t(
+                                'No chat ID required — RoxiFile creates a clean private archive directly on your Telegram account.',
+                                'بدون نیاز به شناسه چت — روکسی‌فایل به‌صورت خودکار یک کانال یا گروه خصوصی در تلگرام شما می‌سازد.',
+                            )}
+                            icon={Sparkles}
+                            tone="sky"
+                        />
+                    )}
+                    <ChoiceCard
+                        selected={driveMode === 'pick'}
+                        onSelect={() => setDriveMode('pick')}
+                        title={t('Pick from my Telegram chats', 'انتخاب از لیست چت‌های تلگرام من')}
+                        description={t(
+                            'Browse your existing channels and groups and turn any of them into an independent Telegram Drive.',
+                            'مشاهده کانال‌ها و گروه‌های فعلی شما و انتخاب یکی از آن‌ها به‌عنوان درایو مستقل.',
+                        )}
+                        icon={FolderSearch}
+                        tone="emerald"
+                    />
+                    {isPersonalAccount && (
+                        <ChoiceCard
+                            selected={driveMode === 'saved'}
+                            onSelect={() => setDriveMode('saved')}
+                            title={t('Saved Messages', 'پیام‌های ذخیره‌شده (Saved Messages)')}
+                            description={t(
+                                'Store encrypted files directly inside your personal Saved Messages.',
+                                'ذخیرهٔ فایل‌های رمزنگاری‌شده در بخش پیام‌های ذخیره‌شدهٔ تلگرام.',
+                            )}
+                            icon={Bookmark}
+                            tone="amber"
+                        />
+                    )}
+                </ChoiceCardGroup>
+
+                {driveMode === 'auto' && isPersonalAccount && (
+                    <div className="space-y-3 rounded-xl border border-primary/25 bg-primary/[0.04] p-4 dark:bg-primary/[0.08]">
+                        <div className="flex flex-wrap items-center gap-2">
+                            <Button
+                                type="button"
+                                size="sm"
+                                variant={driveAutoKind === 'channel' ? 'default' : 'outline'}
+                                onClick={() => setDriveAutoKind('channel')}
+                            >
+                                <Radio className="size-3.5" aria-hidden="true" />
+                                {t('Private channel', 'کانال خصوصی')}
+                            </Button>
+                            <Button
+                                type="button"
+                                size="sm"
+                                variant={driveAutoKind === 'group' ? 'default' : 'outline'}
+                                onClick={() => setDriveAutoKind('group')}
+                            >
+                                <Users className="size-3.5" aria-hidden="true" />
+                                {t('Private group', 'گروه خصوصی')}
+                            </Button>
+                        </div>
+                        <div className="grid gap-3 sm:grid-cols-2">
+                            <div className="space-y-1">
+                                <Label htmlFor={`tg-drive-auto-title-${targetId}`}>
+                                    {t('Drive title', 'عنوان درایو')}
+                                </Label>
+                                <Input
+                                    id={`tg-drive-auto-title-${targetId}`}
+                                    value={driveAutoTitle}
+                                    onChange={(e) => setDriveAutoTitle(e.target.value)}
+                                    maxLength={128}
+                                    required
+                                />
+                            </div>
+                            <div className="space-y-1">
+                                <Label htmlFor={`tg-drive-auto-about-${targetId}`}>
+                                    {t('Description (optional)', 'توضیحات (اختیاری)')}
+                                </Label>
+                                <Input
+                                    id={`tg-drive-auto-about-${targetId}`}
+                                    value={driveAutoAbout}
+                                    onChange={(e) => setDriveAutoAbout(e.target.value)}
+                                    maxLength={255}
+                                />
+                            </div>
+                        </div>
+                        <div className="flex items-center justify-between gap-3 rounded-xl border border-border/75 bg-background/80 px-3 py-2">
+                            <span className="text-xs font-medium">
+                                {t('Set as my default upload Drive', 'تنظیم به‌عنوان درایو پیش‌فرض آپلود')}
+                            </span>
+                            <Switch
+                                checked={driveMakeDefault}
+                                onCheckedChange={(v) => setDriveMakeDefault(Boolean(v))}
+                                aria-label={t('Set as my default upload Drive', 'تنظیم به‌عنوان درایو پیش‌فرض آپلود')}
+                            />
+                        </div>
+                        <div className="flex justify-end">
+                            <Button
+                                type="button"
+                                size="sm"
+                                disabled={!driveAutoTitle.trim() || busyCreate}
+                                onClick={() => void handleAutoCreateDrive(targetId)}
+                            >
+                                <Sparkles className="size-3.5" aria-hidden="true" />
+                                {busyCreate
+                                    ? t('Creating on Telegram…', 'در حال ساخت در تلگرام…')
+                                    : driveAutoKind === 'channel'
+                                      ? t('Create channel & add Drive', 'ایجاد کانال و افزودن درایو')
+                                      : t('Create group & add Drive', 'ایجاد گروه و افزودن درایو')}
+                            </Button>
+                        </div>
+                    </div>
+                )}
+
+                {driveMode === 'pick' && (
+                    <div className="space-y-3 rounded-xl border border-border/75 bg-muted/20 p-4">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                            <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={busyKey === `dialogs-${targetId}`}
+                                onClick={() => void handleLoadChatPicker(targetId)}
+                            >
+                                <FolderSearch className="size-3.5 text-sky-600 dark:text-sky-300" aria-hidden="true" />
+                                {busyKey === `dialogs-${targetId}`
+                                    ? t('Loading your Telegram chats…', 'در حال دریافت چت‌های تلگرام…')
+                                    : discovered
+                                      ? t('Refresh chat list', 'به‌روزرسانی لیست چت‌ها')
+                                      : t('Load my Telegram chats', 'دریافت لیست چت‌های من')}
+                            </Button>
+                            {discovered && (
+                                <Input
+                                    value={driveDialogQuery}
+                                    onChange={(e) => setDriveDialogQuery(e.target.value)}
+                                    placeholder={t('Filter chats…', 'جست‌وجوی نام چت…')}
+                                    className="h-8 w-48"
+                                />
+                            )}
+                        </div>
+                        {discovered ? (
+                            filteredChats.length === 0 ? (
+                                <p className="py-2 text-xs text-muted-foreground">
+                                    {t(
+                                        'No matching channels or groups found. Try auto-creating one instead.',
+                                        'کانال یا گروهی با این مشخصات پیدا نشد؛ می‌توانید گزینهٔ ساخت خودکار را انتخاب کنید.',
+                                    )}
+                                </p>
+                            ) : (
+                                <div className="grid max-h-56 gap-2 overflow-y-auto sm:grid-cols-2">
+                                    {filteredChats.map((chat) => (
+                                        <button
+                                            key={chat.external_chat_id}
+                                            type="button"
+                                            disabled={busyCreate}
+                                            onClick={() =>
+                                                void handleCreateDrive(targetId, {
+                                                    label: chat.title,
+                                                    destination_kind: chat.peer_kind === 'chat' ? 'group' : 'channel',
+                                                    destination_chat_id: chat.external_chat_id,
+                                                    destination_title: chat.title,
+                                                    is_default: driveMakeDefault,
+                                                })
+                                            }
+                                            className="flex cursor-pointer items-center justify-between gap-2 rounded-xl border border-border/75 bg-background px-3 py-2 text-start text-xs transition-colors hover:border-primary/50 hover:bg-accent/40"
+                                        >
+                                            <span className="min-w-0 truncate font-medium">{chat.title}</span>
+                                            <Badge variant="outline">
+                                                {chat.peer_kind === 'chat' ? t('Group', 'گروه') : t('Channel', 'کانال')}
+                                            </Badge>
+                                        </button>
+                                    ))}
+                                </div>
+                            )
+                        ) : (
+                            <p className="text-xs text-muted-foreground">
+                                {t(
+                                    'Click "Load my Telegram chats" above to pick any existing channel or group.',
+                                    'برای انتخاب از میان کانال‌ها و گروه‌های موجود، دکمهٔ بالا را بزنید.',
+                                )}
+                            </p>
+                        )}
+                    </div>
+                )}
+
+                {driveMode === 'saved' && isPersonalAccount && (
+                    <div className="space-y-3 rounded-xl border border-amber-500/25 bg-amber-500/[0.04] p-4">
+                        <div className="space-y-1">
+                            <Label htmlFor={`tg-drive-saved-label-${targetId}`}>
+                                {t('Drive display name (optional)', 'نام نمایشی درایو (اختیاری)')}
+                            </Label>
+                            <Input
+                                id={`tg-drive-saved-label-${targetId}`}
+                                value={driveManualLabel}
+                                onChange={(e) => setDriveManualLabel(e.target.value)}
+                                placeholder={t('Saved Messages', 'پیام‌های ذخیره‌شده')}
+                                maxLength={120}
+                            />
+                        </div>
+                        <div className="flex justify-end">
+                            <Button
+                                type="button"
+                                size="sm"
+                                disabled={busyCreate}
+                                onClick={() =>
+                                    void handleCreateDrive(targetId, {
+                                        label: driveManualLabel.trim() || t('Saved Messages', 'پیام‌های ذخیره‌شده'),
+                                        destination_kind: 'saved_messages',
+                                        is_default: driveMakeDefault,
+                                    })
+                                }
+                            >
+                                <Bookmark className="size-3.5" aria-hidden="true" />
+                                {t('Add Saved Messages Drive', 'افزودن پیام‌های ذخیره‌شده')}
+                            </Button>
+                        </div>
+                    </div>
+                )}
+
+                <details className="rounded-xl border border-border/70 bg-muted/15 px-3.5 py-2.5 text-xs">
+                    <summary className="cursor-pointer font-medium text-muted-foreground hover:text-foreground">
+                        {t(
+                            'Advanced: enter Chat ID & custom limits manually',
+                            'پیشرفته: ورود دستی شناسه چت و محدودیت حجم',
+                        )}
+                    </summary>
+                    <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                        <div className="space-y-1">
+                            <Label>{t('Destination kind', 'نوع مقصد')}</Label>
+                            <select
+                                value={driveManualKind}
+                                onChange={(e) => setDriveManualKind(e.target.value as 'channel' | 'group')}
+                                className="h-9 w-full rounded-lg border border-input bg-background px-3 text-sm"
+                            >
+                                <option value="channel">{t('Private channel', 'کانال خصوصی')}</option>
+                                <option value="group">{t('Private group', 'گروه خصوصی')}</option>
+                            </select>
+                        </div>
+                        <div className="space-y-1">
+                            <Label>{t('Target chat ID', 'شناسه عددی چت')}</Label>
+                            <Input
+                                dir="ltr"
+                                value={driveManualChatId}
+                                onChange={(e) => setDriveManualChatId(e.target.value)}
+                                placeholder="-1001234567890"
+                            />
+                        </div>
+                        <div className="space-y-1">
+                            <Label>{t('Drive label', 'نام درایو')}</Label>
+                            <Input
+                                value={driveManualLabel}
+                                onChange={(e) => setDriveManualLabel(e.target.value)}
+                                placeholder={t('e.g. Media Vault', 'مثلاً آرشیو فیلم')}
+                                maxLength={120}
+                            />
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                            <div className="space-y-1">
+                                <Label>{t('Quota (MiB)', 'سهمیه (MB)')}</Label>
+                                <Input
+                                    dir="ltr"
+                                    type="number"
+                                    min="1"
+                                    value={driveManualQuotaMib}
+                                    onChange={(e) => setDriveManualQuotaMib(e.target.value)}
+                                />
+                            </div>
+                            <div className="space-y-1">
+                                <Label>{t('Max file (MiB)', 'حداکثر (MB)')}</Label>
+                                <Input
+                                    dir="ltr"
+                                    type="number"
+                                    min="1"
+                                    value={driveManualMaxUpMib}
+                                    onChange={(e) => setDriveManualMaxUpMib(e.target.value)}
+                                />
+                            </div>
+                        </div>
+                        <div className="flex justify-end sm:col-span-2">
+                            <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={!driveManualChatId.trim() || busyCreate}
+                                onClick={() =>
+                                    void handleCreateDrive(targetId, {
+                                        label: driveManualLabel.trim(),
+                                        destination_kind: driveManualKind,
+                                        destination_chat_id: driveManualChatId.trim(),
+                                        destination_title: driveManualLabel.trim() || null,
+                                        quota_bytes: mibToBytesString(driveManualQuotaMib),
+                                        max_upload_bytes: mibToBytesString(driveManualMaxUpMib),
+                                        is_default: driveMakeDefault,
+                                    })
+                                }
+                            >
+                                <Plus className="size-3.5" aria-hidden="true" />
+                                {t('Add manual Drive', 'افزودن درایو دستی')}
+                            </Button>
+                        </div>
+                    </div>
+                </details>
+            </div>
+        );
+    }
+
     return (
         <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-primary/20 bg-primary/[0.04] p-3.5 dark:bg-primary/[0.08]">
@@ -1050,13 +1792,17 @@ export function TelegramConnectionsSection({
                             size="sm"
                             onClick={() => {
                                 setCreateKind('personal');
-                                setCreateDestKind('saved_messages');
+                                setCreateDestKind('channel');
+                                setCreateLabel('');
+                                setCreateChatId('');
+                                setCreatedConnId(null);
                                 setCreateStep(1);
+                                setActionError(null);
                                 setShowCreateForm(true);
                             }}
                         >
                             <Plus className="size-3.5" aria-hidden="true" />
-                            {t('Connect Telegram', 'اتصال تلگرام جدید')}
+                            {t('Connect Telegram account', 'اتصال اکانت تلگرام')}
                         </Button>
                     )}
                     <Button
@@ -1107,253 +1853,210 @@ export function TelegramConnectionsSection({
                 open={showCreateForm && verified}
                 onOpenChange={(next) => {
                     setShowCreateForm(next);
-                    if (!next) setCreateStep(1);
+                    if (!next) {
+                        setCreateStep(1);
+                        setCreatedConnId(null);
+                    }
                 }}
             >
-                <DialogContent className="max-w-xl">
+                <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl">
                     <DialogHeader>
-                        <DialogTitle>{t('Connect Telegram storage', 'اتصال فضای ذخیره‌سازی تلگرام')}</DialogTitle>
+                        <DialogTitle>{t('Connect Telegram account', 'اتصال اکانت تلگرام')}</DialogTitle>
                         <DialogDescription>
-                            {t(
-                                `Step ${createStep} of 3 — configure your account type, destination, and optional limits.`,
-                                `مرحله ${createStep} از ۳ — نوع حساب، مقصد ذخیره و محدودیت‌های اختیاری را مشخص کنید.`,
-                            )}
+                            {createStep === 1
+                                ? t(
+                                      'Step 1 of 3 — choose your account type first; you will pick or auto-create a Drive after signing in.',
+                                      'مرحله ۱ از ۳ — نوع اکانت را انتخاب کنید؛ پس از ورود می‌توانید کانال یا گروه خود را خودکار بسازید یا از چت‌ها انتخاب کنید.',
+                                  )
+                                : createStep === 2
+                                  ? t(
+                                        'Step 2 of 3 — sign in with your Telegram phone code or quick login link.',
+                                        'مرحله ۲ از ۳ — ورود به تلگرام با کد تأیید یا لینک سریع.',
+                                    )
+                                  : t(
+                                        'Step 3 of 3 — create or select your first Telegram storage Drive.',
+                                        'مرحله ۳ از ۳ — اولین درایو ذخیره‌سازی تلگرام خود را بسازید یا انتخاب کنید.',
+                                    )}
                         </DialogDescription>
                     </DialogHeader>
                     <div className="flex items-center gap-1.5" aria-label={t('Wizard steps', 'مراحل ویزارد')}>
                         {([1, 2, 3] as const).map((step) => (
-                            <button
+                            <div
                                 key={step}
-                                type="button"
-                                onClick={() => setCreateStep(step)}
                                 className={
                                     'h-1.5 flex-1 rounded-full transition-colors ' +
                                     (createStep >= step ? 'bg-primary' : 'bg-muted')
                                 }
-                                aria-label={t(`Step ${step}`, `مرحله ${step}`)}
                             />
                         ))}
                     </div>
-                    <form onSubmit={handleCreateConnection} className="space-y-4 text-sm">
-                        {createStep === 1 && (
-                            <div className="space-y-4 tab-panel-arrive">
-                                <div className="space-y-1.5">
-                                    <Label className="text-xs font-medium text-muted-foreground">
-                                        {t('1. Choose connection type', '۱. نوع اتصال را انتخاب کنید')}
-                                    </Label>
-                                    <ChoiceCardGroup label={t('Connection type', 'نوع اتصال')} columns={2}>
-                                        <ChoiceCard
-                                            selected={createKind === 'personal'}
-                                            onSelect={() => setCreateKind('personal')}
-                                            title={t('Personal account', 'حساب شخصی')}
-                                            badge={t('Recommended', 'پیشنهادی')}
-                                            description={t(
-                                                'Supports Saved Messages and one-click auto-creation of private channels or groups.',
-                                                'پشتیبانی از پیام‌های ذخیره‌شده و ساخت خودکار کانال یا گروه خصوصی.',
-                                            )}
-                                            icon={UserRound}
-                                            tone="sky"
-                                        />
-                                        <ChoiceCard
-                                            selected={createKind === 'bot'}
-                                            onSelect={() => {
-                                                setCreateKind('bot');
-                                                if (createDestKind === 'saved_messages') {
-                                                    setCreateDestKind('channel');
-                                                }
-                                            }}
-                                            title={t('Bot connection', 'اتصال ربات')}
-                                            description={t(
-                                                'Uses a @BotFather token to upload to an existing channel or group you manage.',
-                                                'مناسب برای آپلود با توکن ربات در یک کانال یا گروه موجود.',
-                                            )}
-                                            icon={Bot}
-                                            tone="violet"
-                                        />
-                                    </ChoiceCardGroup>
-                                </div>
-                                <div className="flex justify-end gap-2">
-                                    <Button
-                                        type="button"
-                                        variant="ghost"
-                                        size="sm"
-                                        onClick={() => setShowCreateForm(false)}
-                                    >
-                                        {t('Cancel', 'انصراف')}
-                                    </Button>
-                                    <Button type="button" size="sm" onClick={() => setCreateStep(2)}>
-                                        {t('Next: Destination', 'بعدی: انتخاب مقصد')}
-                                    </Button>
-                                </div>
-                            </div>
-                        )}
 
-                        {createStep === 2 && (
-                            <div className="space-y-4 tab-panel-arrive">
-                                <div className="space-y-1.5">
-                                    <Label className="text-xs font-medium text-muted-foreground">
-                                        {t('2. Where should files be stored?', '۲. فایل‌ها کجا ذخیره شوند؟')}
-                                    </Label>
-                                    <ChoiceCardGroup
-                                        label={t('Storage destination', 'مقصد ذخیره‌سازی')}
-                                        columns={createKind === 'personal' ? 3 : 2}
-                                    >
-                                        {createKind === 'personal' && (
-                                            <ChoiceCard
-                                                selected={createDestKind === 'saved_messages'}
-                                                onSelect={() => setCreateDestKind('saved_messages')}
-                                                title={t('Saved Messages', 'پیام‌های ذخیره‌شده')}
-                                                badge={t('Fastest', 'سریع‌ترین')}
-                                                description={t(
-                                                    'Ready right away — you can switch or auto-create a channel later.',
-                                                    'آماده بلافاصله پس از ورود؛ بعداً هم می‌توانید کانال خودکار بسازید.',
-                                                )}
-                                                icon={Bookmark}
-                                                tone="amber"
-                                            />
+                    {createStep === 1 && (
+                        <form onSubmit={handleCreateConnection} className="space-y-4 text-sm tab-panel-arrive">
+                            <div className="space-y-1.5">
+                                <Label className="text-xs font-medium text-muted-foreground">
+                                    {t('Choose account type', 'نوع اکانت تلگرام')}
+                                </Label>
+                                <ChoiceCardGroup label={t('Account type', 'نوع اکانت')} columns={1}>
+                                    <ChoiceCard
+                                        selected={createKind === 'personal'}
+                                        onSelect={() => setCreateKind('personal')}
+                                        title={t('Personal Telegram account', 'اکانت شخصی تلگرام')}
+                                        badge={t('Recommended', 'پیشنهادی')}
+                                        description={t(
+                                            'Supports multiple Drives on one account: auto-created private channels/groups, picking from your chats, and Saved Messages.',
+                                            'پشتیبانی از چندین درایو روی یک اکانت: ساخت خودکار کانال و گروه خصوصی، انتخاب از لیست چت‌ها و پیام‌های ذخیره‌شده.',
                                         )}
-                                        <ChoiceCard
-                                            selected={createDestKind === 'channel'}
-                                            onSelect={() => setCreateDestKind('channel')}
-                                            title={t('Private channel', 'کانال خصوصی')}
-                                            description={t(
-                                                'Dedicated private archive channel with an existing chat ID.',
-                                                'کانال خصوصی با شناسه عددی مشخص برای آرشیو منظم فایل‌ها.',
-                                            )}
-                                            icon={Radio}
-                                            tone="sky"
-                                        />
-                                        <ChoiceCard
-                                            selected={createDestKind === 'group'}
-                                            onSelect={() => setCreateDestKind('group')}
-                                            title={t('Private group', 'گروه خصوصی')}
-                                            description={t(
-                                                'Private supergroup with an existing chat ID.',
-                                                'گروه خصوصی با شناسه عددی مشخص.',
-                                            )}
-                                            icon={Users}
-                                            tone="emerald"
-                                        />
-                                    </ChoiceCardGroup>
-                                </div>
-                                <div className="grid gap-3 sm:grid-cols-2">
-                                    <div className="space-y-1">
-                                        <Label htmlFor="tg-create-label">
-                                            {t('Friendly name (optional)', 'نام دلخواه (اختیاری)')}
-                                        </Label>
-                                        <Input
-                                            id="tg-create-label"
-                                            value={createLabel}
-                                            onChange={(e) => setCreateLabel(e.target.value)}
-                                            placeholder={t('e.g. My Cloud Drive', 'مثلاً فضای ابری من')}
-                                            maxLength={120}
-                                        />
-                                    </div>
-                                    {createDestKind !== 'saved_messages' && (
-                                        <>
-                                            <div className="space-y-1">
-                                                <Label htmlFor="tg-create-chat-id">
-                                                    {t('Target chat ID', 'شناسه عددی چت')}
-                                                </Label>
-                                                <Input
-                                                    id="tg-create-chat-id"
-                                                    dir="ltr"
-                                                    value={createChatId}
-                                                    onChange={(e) => setCreateChatId(e.target.value)}
-                                                    placeholder="-1001234567890"
-                                                    required
-                                                />
-                                            </div>
-                                            <div className="space-y-1 sm:col-span-2">
-                                                <Label htmlFor="tg-create-dest-title">
-                                                    {t(
-                                                        'Channel or group title (optional)',
-                                                        'عنوان کانال یا گروه (اختیاری)',
-                                                    )}
-                                                </Label>
-                                                <Input
-                                                    id="tg-create-dest-title"
-                                                    value={createDestTitle}
-                                                    onChange={(e) => setCreateDestTitle(e.target.value)}
-                                                    maxLength={200}
-                                                />
-                                            </div>
-                                        </>
-                                    )}
-                                </div>
-                                <div className="flex justify-between gap-2">
-                                    <Button type="button" variant="outline" size="sm" onClick={() => setCreateStep(1)}>
-                                        {t('Back', 'قبلی')}
-                                    </Button>
-                                    <Button
-                                        type="button"
-                                        size="sm"
-                                        disabled={createDestKind !== 'saved_messages' && !createChatId.trim()}
-                                        onClick={() => setCreateStep(3)}
-                                    >
-                                        {t('Next: Options', 'بعدی: گزینه‌ها')}
-                                    </Button>
-                                </div>
-                            </div>
-                        )}
-
-                        {createStep === 3 && (
-                            <div className="space-y-4 tab-panel-arrive">
-                                <div className="grid gap-3 sm:grid-cols-2">
-                                    <div className="space-y-1">
-                                        <Label htmlFor="tg-create-quota">
-                                            {t('Connection quota (MiB, optional)', 'سهمیه اتصال (مگابایت، اختیاری)')}
-                                        </Label>
-                                        <Input
-                                            id="tg-create-quota"
-                                            dir="ltr"
-                                            type="number"
-                                            min="1"
-                                            value={createQuotaMib}
-                                            onChange={(e) => setCreateQuotaMib(e.target.value)}
-                                            placeholder="5120"
-                                        />
-                                    </div>
-                                    <div className="space-y-1">
-                                        <Label htmlFor="tg-create-max-up">
-                                            {t('Max file size (MiB, optional)', 'حداکثر حجم فایل (مگابایت)')}
-                                        </Label>
-                                        <Input
-                                            id="tg-create-max-up"
-                                            dir="ltr"
-                                            type="number"
-                                            min="1"
-                                            value={createMaxUploadMib}
-                                            onChange={(e) => setCreateMaxUploadMib(e.target.value)}
-                                            placeholder="2000"
-                                        />
-                                    </div>
-                                </div>
-                                <div className="flex items-center justify-between gap-3 rounded-xl border border-border/75 bg-muted/20 px-3 py-2.5">
-                                    <span className="text-xs font-medium">
-                                        {t('Use as default storage connection', 'تنظیم به‌عنوان اتصال پیش‌فرض')}
-                                    </span>
-                                    <Switch
-                                        checked={createIsDefault}
-                                        onCheckedChange={(v) => setCreateIsDefault(Boolean(v))}
-                                        aria-label={t(
-                                            'Use as default storage connection',
-                                            'تنظیم به‌عنوان اتصال پیش‌فرض',
-                                        )}
+                                        icon={UserRound}
+                                        tone="sky"
                                     />
-                                </div>
-                                <div className="flex justify-between gap-2">
-                                    <Button type="button" variant="outline" size="sm" onClick={() => setCreateStep(2)}>
-                                        {t('Back', 'قبلی')}
-                                    </Button>
-                                    <Button type="submit" size="sm" disabled={busyKey === 'create'}>
-                                        <Plus className="size-3.5" aria-hidden="true" />
-                                        {t('Create connection', 'ایجاد اتصال')}
-                                    </Button>
-                                </div>
+                                    <ChoiceCard
+                                        selected={createKind === 'bot'}
+                                        onSelect={() => setCreateKind('bot')}
+                                        title={t('Telegram Bot', 'ربات تلگرام (Bot)')}
+                                        description={t(
+                                            'Uses a @BotFather token with an existing channel or group chat ID where the bot is administrator.',
+                                            'اتصال با توکن ربات به یک کانال یا گروه از پیش ساخته‌شده.',
+                                        )}
+                                        icon={Bot}
+                                        tone="violet"
+                                    />
+                                </ChoiceCardGroup>
                             </div>
-                        )}
-                    </form>
+
+                            <div className="space-y-1">
+                                <Label htmlFor="tg-create-label">
+                                    {t('Account name (optional)', 'نام اکانت (اختیاری)')}
+                                </Label>
+                                <Input
+                                    id="tg-create-label"
+                                    value={createLabel}
+                                    onChange={(e) => setCreateLabel(e.target.value)}
+                                    placeholder={t('e.g. Main Telegram', 'مثلاً تلگرام اصلی من')}
+                                    maxLength={120}
+                                />
+                            </div>
+
+                            {createKind === 'bot' && (
+                                <div className="grid gap-3 rounded-xl border border-border/75 bg-muted/20 p-3.5 sm:grid-cols-2">
+                                    <div className="space-y-1">
+                                        <Label htmlFor="tg-create-bot-kind">
+                                            {t('Initial destination', 'مقصد اولیه')}
+                                        </Label>
+                                        <select
+                                            id="tg-create-bot-kind"
+                                            value={createDestKind}
+                                            onChange={(e) => setCreateDestKind(e.target.value as 'channel' | 'group')}
+                                            className="h-9 w-full rounded-lg border border-input bg-background px-3 text-sm"
+                                        >
+                                            <option value="channel">{t('Private channel', 'کانال خصوصی')}</option>
+                                            <option value="group">{t('Private group', 'گروه خصوصی')}</option>
+                                        </select>
+                                    </div>
+                                    <div className="space-y-1">
+                                        <Label htmlFor="tg-create-chat-id">
+                                            {t('Target chat ID', 'شناسه عددی چت')}
+                                        </Label>
+                                        <Input
+                                            id="tg-create-chat-id"
+                                            dir="ltr"
+                                            value={createChatId}
+                                            onChange={(e) => setCreateChatId(e.target.value)}
+                                            placeholder="-1001234567890"
+                                            required
+                                        />
+                                    </div>
+                                </div>
+                            )}
+
+                            <div className="flex justify-end gap-2">
+                                <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="sm"
+                                    onClick={() => setShowCreateForm(false)}
+                                >
+                                    {t('Cancel', 'انصراف')}
+                                </Button>
+                                <Button
+                                    type="submit"
+                                    size="sm"
+                                    disabled={busyKey === 'create' || (createKind === 'bot' && !createChatId.trim())}
+                                >
+                                    <KeyRound className="size-3.5" aria-hidden="true" />
+                                    {t('Next: Sign in to Telegram', 'بعدی: ورود به تلگرام')}
+                                </Button>
+                            </div>
+                        </form>
+                    )}
+
+                    {createStep === 2 && createdConnId && (
+                        <div className="space-y-4 tab-panel-arrive">
+                            {renderSignInControls(createdConnId, createdKind === 'personal', 'modal')}
+                            <div className="flex items-center justify-between gap-2 border-t border-border/60 pt-3">
+                                <span className="text-xs text-muted-foreground">
+                                    {t(
+                                        'Once verified, you will choose or auto-create your first Drive.',
+                                        'بلافاصله پس از تأیید ورود، به مرحله انتخاب یا ساخت درایو منتقل می‌شوید.',
+                                    )}
+                                </span>
+                                <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="sm"
+                                    onClick={() => {
+                                        setShowCreateForm(false);
+                                        setCreatedConnId(null);
+                                        setCreateStep(1);
+                                    }}
+                                >
+                                    {t('Finish later', 'تکمیل در کارت اکانت')}
+                                </Button>
+                            </div>
+                        </div>
+                    )}
+
+                    {createStep === 3 && createdConnId && (
+                        <div className="space-y-4">
+                            {renderAddDriveContent(createdConnId, createdKind === 'personal')}
+                            <div className="flex justify-end border-t border-border/60 pt-3">
+                                <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="sm"
+                                    onClick={() => {
+                                        setShowCreateForm(false);
+                                        setCreatedConnId(null);
+                                        setCreateStep(1);
+                                    }}
+                                >
+                                    {t('Keep default & close', 'نگهداری پیش‌فرض و بستن')}
+                                </Button>
+                            </div>
+                        </div>
+                    )}
+                </DialogContent>
+            </Dialog>
+
+            <Dialog
+                open={driveModalConn !== null}
+                onOpenChange={(next) => {
+                    if (!next) setDriveModalConn(null);
+                }}
+            >
+                <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl">
+                    <DialogHeader>
+                        <DialogTitle>{t('Add Telegram Drive', 'افزودن درایو تلگرام جدید')}</DialogTitle>
+                        <DialogDescription>
+                            {driveModalConn
+                                ? t(
+                                      `Create a new channel/group Drive or pick an existing chat under account #${driveModalConn.id}${driveModalConn.label ? ` (${driveModalConn.label})` : ''}.`,
+                                      `ساخت کانال یا گروه خصوصی جدید یا انتخاب از چت‌های اکانت #${driveModalConn.id}${driveModalConn.label ? ` (${driveModalConn.label})` : ''}.`,
+                                  )
+                                : ''}
+                        </DialogDescription>
+                    </DialogHeader>
+                    {driveModalConn && renderAddDriveContent(driveModalConn.id, driveModalConn.kind === 'personal')}
                 </DialogContent>
             </Dialog>
 
@@ -1373,9 +2076,9 @@ export function TelegramConnectionsSection({
             ) : (
                 <ul className="space-y-3">
                     {connections.map((connection) => {
-                        const wizard = wizardFor(connection.id);
                         const isPersonal = connection.kind === 'personal';
                         const isAuthorizedPersonal = isPersonal && connection.state === 'authorized';
+                        const accountDrives = drives.filter((d) => d.session_id === connection.id);
                         const hasCooldown =
                             (connection.circuit_state && connection.circuit_state !== 'closed') ||
                             (connection.cooldown_remaining_ms ?? 0) > 0;
@@ -1521,6 +2224,18 @@ export function TelegramConnectionsSection({
                                                         aria-hidden="true"
                                                     />
                                                     {t('Release lock', 'لغو و آزادسازی نشست')}
+                                                </Button>
+                                            )}
+                                            {connection.state === 'authorized' && (
+                                                <Button
+                                                    type="button"
+                                                    variant="default"
+                                                    size="sm"
+                                                    disabled={connection.in_use}
+                                                    onClick={() => openAddDriveModal(connection)}
+                                                >
+                                                    <Plus className="size-3.5" aria-hidden="true" />
+                                                    {t('Add Drive', 'افزودن درایو')}
                                                 </Button>
                                             )}
                                             {isAuthorizedPersonal && (
@@ -1730,263 +2445,7 @@ export function TelegramConnectionsSection({
 
                                 {connection.state === 'pending' && (
                                     <div className="space-y-3.5 rounded-xl border border-amber-500/25 bg-amber-500/[0.04] p-4 dark:bg-amber-500/[0.06]">
-                                        {!liveAuthEnabled && (
-                                            <p className="text-xs text-muted-foreground">
-                                                {t(
-                                                    'Live browser MTProto engine (`grammers-client`) is disabled in this build; compile with `--features grammers-client` or use the CLI command below.',
-                                                    'موتور زنده MTProto مرورگر در این بیلد فعال نیست؛ با `--features grammers-client` کامپایل کنید یا از دستور خط فرمان زیر استفاده کنید.',
-                                                )}
-                                            </p>
-                                        )}
-
-                                        {isPersonal ? (
-                                            <div className="space-y-3">
-                                                {wizard.step === 'phone' && (
-                                                    <ChoiceCardGroup
-                                                        label={t('Sign-in method', 'روش ورود')}
-                                                        columns={2}
-                                                    >
-                                                        <ChoiceCard
-                                                            selected={wizard.method === 'phone'}
-                                                            onSelect={() =>
-                                                                patchWizard(connection.id, { method: 'phone' })
-                                                            }
-                                                            title={t('Phone number & code', 'شماره تلفن و کد تایید')}
-                                                            description={t(
-                                                                'Receive a login code directly in your Telegram app.',
-                                                                'دریافت کد ورود در پیام‌های تلگرام.',
-                                                            )}
-                                                            icon={Smartphone}
-                                                            tone="sky"
-                                                        />
-                                                        <ChoiceCard
-                                                            selected={wizard.method === 'qr'}
-                                                            onSelect={() =>
-                                                                patchWizard(connection.id, { method: 'qr' })
-                                                            }
-                                                            title={t('Telegram login link', 'لینک ورود سریع تلگرام')}
-                                                            description={t(
-                                                                'Sign in by opening a quick tg://login link.',
-                                                                'ورود با باز کردن لینک سریع در تلگرام.',
-                                                            )}
-                                                            icon={QrCode}
-                                                            tone="violet"
-                                                        />
-                                                    </ChoiceCardGroup>
-                                                )}
-
-                                                {wizard.hint && (
-                                                    <p className="rounded-lg bg-background/80 px-3 py-2 text-xs font-medium text-foreground">
-                                                        {wizard.hint}
-                                                    </p>
-                                                )}
-
-                                                {wizard.step === 'phone' && wizard.method === 'phone' && (
-                                                    <form
-                                                        onSubmit={(e) => handleAuthPhone(e, connection.id)}
-                                                        className="flex flex-wrap items-end gap-2"
-                                                    >
-                                                        <div className="min-w-48 flex-1 space-y-1">
-                                                            <Label htmlFor={`tg-phone-${connection.id}`}>
-                                                                {t(
-                                                                    'Phone number (with country code)',
-                                                                    'شماره تلفن (با کد کشور)',
-                                                                )}
-                                                            </Label>
-                                                            <Input
-                                                                id={`tg-phone-${connection.id}`}
-                                                                dir="ltr"
-                                                                value={wizard.phone}
-                                                                onChange={(e) =>
-                                                                    patchWizard(connection.id, {
-                                                                        phone: e.target.value,
-                                                                    })
-                                                                }
-                                                                placeholder="+989121234567"
-                                                                required
-                                                            />
-                                                        </div>
-                                                        <Button
-                                                            type="submit"
-                                                            size="sm"
-                                                            disabled={
-                                                                !liveAuthEnabled || busyKey === `auth-${connection.id}`
-                                                            }
-                                                        >
-                                                            <KeyRound className="size-3.5" aria-hidden="true" />
-                                                            {busyKey === `auth-${connection.id}`
-                                                                ? t('Sending…', 'در حال ارسال…')
-                                                                : t('Send Telegram code', 'ارسال کد تلگرام')}
-                                                        </Button>
-                                                    </form>
-                                                )}
-
-                                                {wizard.step === 'phone' && wizard.method === 'qr' && (
-                                                    <div className="flex flex-wrap items-center gap-2">
-                                                        <Button
-                                                            type="button"
-                                                            size="sm"
-                                                            disabled={
-                                                                !liveAuthEnabled || busyKey === `auth-${connection.id}`
-                                                            }
-                                                            onClick={() => void handleStartQrAuth(connection.id)}
-                                                        >
-                                                            <QrCode className="size-3.5" aria-hidden="true" />
-                                                            {t('Generate login link', 'دریافت لینک ورود')}
-                                                        </Button>
-                                                    </div>
-                                                )}
-
-                                                {wizard.step === 'qr' && (
-                                                    <div className="space-y-2">
-                                                        <div className="flex flex-wrap items-end gap-2">
-                                                            <div className="min-w-48 flex-1 space-y-1">
-                                                                <Label htmlFor={`tg-qr-${connection.id}`}>
-                                                                    {t('Telegram login token link', 'لینک ورود تلگرام')}
-                                                                </Label>
-                                                                <Input
-                                                                    id={`tg-qr-${connection.id}`}
-                                                                    dir="ltr"
-                                                                    readOnly
-                                                                    value={wizard.qrUrl ?? ''}
-                                                                />
-                                                            </div>
-                                                            <Button
-                                                                type="button"
-                                                                size="sm"
-                                                                disabled={busyKey === `auth-${connection.id}`}
-                                                                onClick={() => void handlePollQrAuth(connection.id)}
-                                                            >
-                                                                <RefreshCw className="size-3.5" aria-hidden="true" />
-                                                                {t('Check scan status', 'بررسی تایید')}
-                                                            </Button>
-                                                            <Button
-                                                                type="button"
-                                                                variant="outline"
-                                                                size="sm"
-                                                                onClick={() => void handleCancelAuth(connection.id)}
-                                                            >
-                                                                {t('Cancel', 'انصراف')}
-                                                            </Button>
-                                                        </div>
-                                                    </div>
-                                                )}
-
-                                                {wizard.step === 'code' && (
-                                                    <form
-                                                        onSubmit={(e) => handleAuthCode(e, connection.id)}
-                                                        className="flex flex-wrap items-end gap-2"
-                                                    >
-                                                        <div className="min-w-40 flex-1 space-y-1">
-                                                            <Label htmlFor={`tg-code-${connection.id}`}>
-                                                                {t('Verification code', 'کد تأیید')}
-                                                            </Label>
-                                                            <Input
-                                                                id={`tg-code-${connection.id}`}
-                                                                dir="ltr"
-                                                                value={wizard.code}
-                                                                onChange={(e) =>
-                                                                    patchWizard(connection.id, { code: e.target.value })
-                                                                }
-                                                                placeholder="12345"
-                                                                required
-                                                            />
-                                                        </div>
-                                                        <Button
-                                                            type="submit"
-                                                            size="sm"
-                                                            disabled={busyKey === `auth-${connection.id}`}
-                                                        >
-                                                            {busyKey === `auth-${connection.id}`
-                                                                ? t('Verifying…', 'در حال بررسی…')
-                                                                : t('Verify code', 'تأیید کد')}
-                                                        </Button>
-                                                        <Button
-                                                            type="button"
-                                                            variant="outline"
-                                                            size="sm"
-                                                            onClick={() => void handleCancelAuth(connection.id)}
-                                                        >
-                                                            {t('Cancel', 'انصراف')}
-                                                        </Button>
-                                                    </form>
-                                                )}
-
-                                                {wizard.step === 'password' && (
-                                                    <form
-                                                        onSubmit={(e) => handleAuthPassword(e, connection.id)}
-                                                        className="flex flex-wrap items-end gap-2"
-                                                    >
-                                                        <div className="min-w-48 flex-1 space-y-1">
-                                                            <Label htmlFor={`tg-2fa-${connection.id}`}>
-                                                                {t(
-                                                                    'Telegram two-step password',
-                                                                    'رمز دو مرحله‌ای تلگرام',
-                                                                )}
-                                                            </Label>
-                                                            <Input
-                                                                id={`tg-2fa-${connection.id}`}
-                                                                type="password"
-                                                                value={wizard.password}
-                                                                onChange={(e) =>
-                                                                    patchWizard(connection.id, {
-                                                                        password: e.target.value,
-                                                                    })
-                                                                }
-                                                                required
-                                                            />
-                                                        </div>
-                                                        <Button
-                                                            type="submit"
-                                                            size="sm"
-                                                            disabled={busyKey === `auth-${connection.id}`}
-                                                        >
-                                                            {t('Verify password', 'تأیید رمز')}
-                                                        </Button>
-                                                        <Button
-                                                            type="button"
-                                                            variant="outline"
-                                                            size="sm"
-                                                            onClick={() => void handleCancelAuth(connection.id)}
-                                                        >
-                                                            {t('Cancel', 'انصراف')}
-                                                        </Button>
-                                                    </form>
-                                                )}
-                                            </div>
-                                        ) : (
-                                            <form
-                                                onSubmit={(e) => handleBotAuth(e, connection.id)}
-                                                className="flex flex-wrap items-end gap-2"
-                                            >
-                                                <div className="min-w-48 flex-1 space-y-1">
-                                                    <Label htmlFor={`tg-bot-${connection.id}`}>
-                                                        {t('Bot token (from @BotFather)', 'توکن ربات (از @BotFather)')}
-                                                    </Label>
-                                                    <Input
-                                                        id={`tg-bot-${connection.id}`}
-                                                        type="password"
-                                                        dir="ltr"
-                                                        value={botTokens[connection.id] ?? ''}
-                                                        onChange={(e) =>
-                                                            setBotTokens((prev) => ({
-                                                                ...prev,
-                                                                [connection.id]: e.target.value,
-                                                            }))
-                                                        }
-                                                        placeholder="123456:ABC..."
-                                                        required
-                                                    />
-                                                </div>
-                                                <Button
-                                                    type="submit"
-                                                    size="sm"
-                                                    disabled={!liveAuthEnabled || busyKey === `auth-${connection.id}`}
-                                                >
-                                                    {t('Authorize bot', 'اتصال ربات')}
-                                                </Button>
-                                            </form>
-                                        )}
+                                        {renderSignInControls(connection.id, isPersonal, 'card')}
 
                                         {ownerId && (
                                             <div className="space-y-2">
@@ -2290,6 +2749,127 @@ export function TelegramConnectionsSection({
                                             </Button>
                                         </div>
                                     </form>
+                                )}
+
+                                {connection.state !== 'invalidated' && (
+                                    <div className="space-y-2 rounded-xl border border-border/70 bg-muted/15 p-3">
+                                        <div className="flex flex-wrap items-center justify-between gap-2">
+                                            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground/90">
+                                                <HardDrive className="size-3.5 text-primary" aria-hidden="true" />
+                                                {t(
+                                                    'Telegram Drives on this account',
+                                                    'درایوهای تلگرام روی این اکانت',
+                                                )}{' '}
+                                                ({accountDrives.length})
+                                            </span>
+                                            {connection.state === 'authorized' && (
+                                                <Button
+                                                    type="button"
+                                                    variant="ghost"
+                                                    size="sm"
+                                                    className="h-7 px-2 text-xs"
+                                                    onClick={() => openAddDriveModal(connection)}
+                                                >
+                                                    <Plus className="size-3" aria-hidden="true" />
+                                                    {t('New Drive', 'درایو جدید')}
+                                                </Button>
+                                            )}
+                                        </div>
+                                        {accountDrives.length === 0 ? (
+                                            <p className="text-xs text-muted-foreground">
+                                                {connection.state === 'authorized'
+                                                    ? t(
+                                                          'No Drive configured yet. Click "Add Drive" to auto-create a private channel/group or pick an existing chat.',
+                                                          'هنوز درایوی تعریف نشده است. برای ساخت خودکار کانال/گروه یا انتخاب چت روی «افزودن درایو» بزنید.',
+                                                      )
+                                                    : t(
+                                                          'Drives can be added once this Telegram account finishes signing in.',
+                                                          'پس از تکمیل ورود اکانت، می‌توانید چندین درایو روی آن اضافه کنید.',
+                                                      )}
+                                            </p>
+                                        ) : (
+                                            <div className="grid gap-2 sm:grid-cols-2">
+                                                {accountDrives.map((drive) => (
+                                                    <div
+                                                        key={drive.id}
+                                                        className="flex items-center justify-between gap-2 rounded-lg border border-border/70 bg-background/85 px-3 py-2 text-xs"
+                                                    >
+                                                        <div className="min-w-0 space-y-0.5">
+                                                            <div className="flex flex-wrap items-center gap-1.5">
+                                                                {drive.destination_kind === 'saved_messages' ? (
+                                                                    <Bookmark
+                                                                        className="size-3.5 shrink-0 text-amber-500"
+                                                                        aria-hidden="true"
+                                                                    />
+                                                                ) : drive.destination_kind === 'channel' ? (
+                                                                    <Radio
+                                                                        className="size-3.5 shrink-0 text-sky-500"
+                                                                        aria-hidden="true"
+                                                                    />
+                                                                ) : (
+                                                                    <Users
+                                                                        className="size-3.5 shrink-0 text-emerald-500"
+                                                                        aria-hidden="true"
+                                                                    />
+                                                                )}
+                                                                <span className="truncate font-medium">
+                                                                    {drive.label}
+                                                                </span>
+                                                                {drive.is_default && (
+                                                                    <Badge
+                                                                        variant="default"
+                                                                        className="px-1.5 py-0 text-[10px]"
+                                                                    >
+                                                                        {t('Default', 'پیش‌فرض')}
+                                                                    </Badge>
+                                                                )}
+                                                            </div>
+                                                            <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+                                                                <span>{destinationLabel(drive)}</span>
+                                                                <span dir="ltr" className="tabular-nums">
+                                                                    {drive.quota_bytes
+                                                                        ? `${bytesLabel(drive.used_bytes)} / ${bytesLabel(drive.quota_bytes)}`
+                                                                        : bytesLabel(drive.used_bytes)}
+                                                                </span>
+                                                            </div>
+                                                        </div>
+                                                        <div className="flex shrink-0 items-center gap-1">
+                                                            {!drive.is_default && (
+                                                                <Button
+                                                                    type="button"
+                                                                    variant="ghost"
+                                                                    size="sm"
+                                                                    className="h-7 px-2 text-[11px]"
+                                                                    disabled={busyKey === `drive-default-${drive.id}`}
+                                                                    onClick={() => void handleSetDefaultDrive(drive.id)}
+                                                                    title={t(
+                                                                        'Set as default Drive',
+                                                                        'تنظیم به‌عنوان پیش‌فرض',
+                                                                    )}
+                                                                >
+                                                                    <Star
+                                                                        className="size-3 text-amber-500"
+                                                                        aria-hidden="true"
+                                                                    />
+                                                                </Button>
+                                                            )}
+                                                            <Button
+                                                                type="button"
+                                                                variant="ghost"
+                                                                size="sm"
+                                                                className="h-7 px-2 text-[11px] text-rose-500 hover:text-rose-600"
+                                                                disabled={busyKey === `drive-delete-${drive.id}`}
+                                                                onClick={() => void handleDeleteDrive(drive.id)}
+                                                                title={t('Remove Drive', 'حذف درایو')}
+                                                            >
+                                                                <Trash2 className="size-3" aria-hidden="true" />
+                                                            </Button>
+                                                        </div>
+                                                    </div>
+                                                ))}
+                                            </div>
+                                        )}
+                                    </div>
                                 )}
 
                                 <details className="text-xs text-muted-foreground">

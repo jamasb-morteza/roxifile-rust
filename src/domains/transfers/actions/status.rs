@@ -1,4 +1,4 @@
-use super::super::dto::status::{DownloadStatus, TransferStatus, UploadStatus};
+use super::super::dto::status::{DownloadStatus, TransferDriveOption, TransferStatus, UploadStatus};
 use crate::{domains::catalog, models::User};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use laravel::db;
@@ -38,6 +38,37 @@ pub(crate) async fn get_transfer_status(user: &User) -> laravel::Result<Transfer
         .into_iter()
         .map(|row| row.try_get::<i64>("id").map(|id| id.to_string()))
         .collect::<Result<Vec<_>, _>>()?;
+    let drive_rows = db::query!(
+        "SELECT d.id, d.session_id, d.label, s.label AS account_label, d.destination_kind, d.destination_title, d.is_default
+         FROM telegram_drives d
+         JOIN telegram_sessions s ON s.id = d.session_id AND s.user_id = d.user_id
+         WHERE d.user_id = {owner}
+           AND s.state = 'authorized'
+           AND (s.kind = 'personal' OR (s.kind = 'bot' AND d.destination_kind IN ('channel','group') AND d.destination_chat_id IS NOT NULL))
+           AND s.invalid_session_at IS NULL
+           AND s.authentication_required_at IS NULL
+           AND s.dc_migration_required_at IS NULL
+           AND s.verified_home_dc IS NOT NULL
+           AND s.protected_upload_mode IS NULL
+         ORDER BY d.is_default DESC, d.session_id ASC, d.id ASC
+         LIMIT 200"
+    )
+    .select()
+    .await?;
+    let drives = drive_rows
+        .into_iter()
+        .map(|row| {
+            Ok(TransferDriveOption {
+                id: row.try_get::<i64>("id")?.to_string(),
+                session_id: row.try_get::<i64>("session_id")?.to_string(),
+                label: row.try_get("label")?,
+                account_label: row.try_get("account_label")?,
+                destination_kind: row.try_get("destination_kind")?,
+                destination_title: row.try_get("destination_title")?,
+                is_default: row.try_get("is_default")?,
+            })
+        })
+        .collect::<laravel::Result<Vec<_>>>()?;
     let rows = db::query!(
         "SELECT id,tus_id::text AS public_id,tus_metadata,protected_header IS NOT NULL AS protected,protected_metadata IS NOT NULL AS metadata_protected,state,total_bytes,ingress_bytes,confirmed_bytes,window_width,
         destination_verified_at IS NOT NULL AS verified,tus_terminated_at IS NOT NULL AS terminated,
@@ -181,6 +212,7 @@ pub(crate) async fn get_transfer_status(user: &User) -> laravel::Result<Transfer
     Ok(TransferStatus {
         owner: owner.to_string(),
         connections,
+        drives,
         uploads,
         downloads,
         truncated: truncated || downloads_truncated,

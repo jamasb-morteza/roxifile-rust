@@ -98,13 +98,30 @@ type HistoryEntry = {
     size_bytes: string;
     completed_at_unix: string;
 };
-type Snapshot = { owner: string; connections: string[]; uploads: Upload[]; downloads: Download[]; truncated: boolean };
+type TransferDriveOption = {
+    id: string;
+    session_id: string;
+    label: string;
+    account_label: string;
+    destination_kind: string;
+    destination_title: string | null;
+    is_default: boolean;
+};
+type Snapshot = {
+    owner: string;
+    connections: string[];
+    drives?: TransferDriveOption[];
+    uploads: Upload[];
+    downloads: Download[];
+    truncated: boolean;
+};
 type QueueItem = {
     key: string;
     batch: string;
     name: string;
     size: string;
     connection: string;
+    driveId?: string | null;
     directory: string | null;
     folders: string[];
     fingerprint: string | null;
@@ -403,6 +420,7 @@ export default memo(function TransferManager({
     const [queue, setQueue] = useState<QueueItem[]>([]);
     const [active, setActive] = useState<Active | null>(null);
     const [connection, setConnection] = useState('');
+    const [driveId, setDriveId] = useState('');
     const [destination, setDestination] = useState<{ id: string | null; name: string } | null>(null);
     const [picking, setPicking] = useState(false);
     const [error, setError] = useState('');
@@ -542,6 +560,20 @@ export default memo(function TransferManager({
                     schedule(4000 + Math.random() * 2000);
                     return;
                 }
+                const availableDrives = next.drives ?? [];
+                if (availableDrives.length > 0) {
+                    setDriveId((currentDriveId) => {
+                        const chosen =
+                            availableDrives.find((d) => d.id === currentDriveId) ??
+                            availableDrives.find((d) => d.is_default) ??
+                            availableDrives[0];
+                        if (chosen) {
+                            setConnection(chosen.session_id);
+                            return chosen.id;
+                        }
+                        return currentDriveId;
+                    });
+                }
                 measured.setOwner(next.owner);
                 if (owner.current !== next.owner) {
                     running.current?.controller.abort();
@@ -552,6 +584,7 @@ export default memo(function TransferManager({
                     queueRef.current = restored;
                     setQueue(restored);
                     setConnection('');
+                    setDriveId('');
                     setDestination(null);
                     setError('');
                     setNotices([]);
@@ -796,6 +829,7 @@ export default memo(function TransferManager({
                 directory: target,
                 folders,
                 connection,
+                driveId: driveId || null,
                 fingerprint: null,
                 path: null,
                 state: 'queued',
@@ -885,7 +919,16 @@ export default memo(function TransferManager({
                     creating = true;
                     change(item.key, { state: 'review', directory: folder, folders: [] });
                     setActive({ key: item.key, path, phase: 'create' });
-                    path = await createUpload(file, hash, item.connection, folder, signal, browserRequest, item.key);
+                    path = await createUpload(
+                        file,
+                        hash,
+                        item.connection,
+                        folder,
+                        signal,
+                        browserRequest,
+                        item.key,
+                        item.driveId,
+                    );
                     creating = false;
                     change(item.key, { path, state: 'queued', error: undefined });
                 }
@@ -1367,21 +1410,57 @@ export default memo(function TransferManager({
                                             onClick={() => setUploadComposerOpen(false)}
                                         />
                                     </div>
-                                    <label className="block text-sm">
-                                        {t('Storage connection', 'اتصال ذخیره‌سازی')}
-                                        <select
-                                            className="mt-1 block w-full rounded border border-input bg-transparent p-2 text-foreground"
-                                            value={connection}
-                                            onChange={(e) => setConnection(e.target.value)}
-                                        >
-                                            <option value="">{t('Choose connection', 'انتخاب اتصال')}</option>
-                                            {snapshot?.connections.map((id) => (
-                                                <option key={id} value={id}>
-                                                    Telegram #{id}
-                                                </option>
-                                            ))}
-                                        </select>
-                                    </label>
+                                    {snapshot?.drives && snapshot.drives.length > 0 ? (
+                                        <label className="block text-sm">
+                                            {t('Telegram Drive', 'درایو مقصد تلگرام')}
+                                            <select
+                                                className="mt-1 block w-full rounded border border-input bg-transparent p-2 text-foreground"
+                                                value={driveId}
+                                                onChange={(e) => {
+                                                    const nextDriveId = e.target.value;
+                                                    setDriveId(nextDriveId);
+                                                    const picked = snapshot.drives?.find((d) => d.id === nextDriveId);
+                                                    setConnection(picked?.session_id ?? '');
+                                                }}
+                                            >
+                                                <option value="">{t('Choose Drive', 'انتخاب درایو')}</option>
+                                                {snapshot.drives.map((d) => {
+                                                    const destType =
+                                                        d.destination_kind === 'saved_messages'
+                                                            ? t('Saved Messages', 'پیام‌های ذخیره‌شده')
+                                                            : d.destination_kind === 'channel'
+                                                              ? t('Channel', 'کانال')
+                                                              : t('Group', 'گروه');
+                                                    const accountSuffix = d.account_label
+                                                        ? ` (${d.account_label})`
+                                                        : '';
+                                                    return (
+                                                        <option key={d.id} value={d.id}>
+                                                            {d.label} · {destType}
+                                                            {accountSuffix}
+                                                            {d.is_default ? ' ★' : ''}
+                                                        </option>
+                                                    );
+                                                })}
+                                            </select>
+                                        </label>
+                                    ) : (
+                                        <label className="block text-sm">
+                                            {t('Storage connection', 'اتصال ذخیره‌سازی')}
+                                            <select
+                                                className="mt-1 block w-full rounded border border-input bg-transparent p-2 text-foreground"
+                                                value={connection}
+                                                onChange={(e) => setConnection(e.target.value)}
+                                            >
+                                                <option value="">{t('Choose connection', 'انتخاب اتصال')}</option>
+                                                {snapshot?.connections.map((id) => (
+                                                    <option key={id} value={id}>
+                                                        Telegram #{id}
+                                                    </option>
+                                                ))}
+                                            </select>
+                                        </label>
+                                    )}
                                     {snapshot && !snapshot.connections.length && !stale && (
                                         <Link
                                             href="/account?section=connections"

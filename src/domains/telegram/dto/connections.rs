@@ -1,3 +1,4 @@
+use super::drives::TelegramDriveItem;
 use serde::Serialize;
 
 #[derive(Debug, Clone, Serialize)]
@@ -5,6 +6,7 @@ pub struct TelegramConnectionsPayload {
     pub live_auth_enabled: bool,
     pub is_admin: bool,
     pub connections: Vec<TelegramConnectionItem>,
+    pub drives: Vec<TelegramDriveItem>,
     pub shared_with_me: Vec<SharedTelegramConnectionItem>,
     pub invites: Vec<TelegramConnectionInviteItem>,
     pub grants: Vec<TelegramConnectionGrantItem>,
@@ -141,4 +143,6 @@ pub struct CreatedTelegramDestination {
 pub struct CreateTelegramDestinationResult {
     pub destination: CreatedTelegramDestination,
     pub connection: TelegramConnectionItem,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drive: Option<TelegramDriveItem>,
 }

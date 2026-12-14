@@ -2,7 +2,10 @@ use crate::domains::{
     identity,
     networking::{proxy::ProxyRoute, proxy_registry},
     telegram::{
-        actions::registry::{self, ConnectionKind},
+        actions::{
+            drives::{self, UpsertDriveParams},
+            registry::{self, ConnectionKind},
+        },
         dto::connections::{
             BrowserAuthStep, CreateInviteDto, CreateTelegramConnectionDto, CreateTelegramDestinationDto,
             CreateTelegramDestinationResult, CreatedTelegramDestination, CreatedTelegramInvite,
@@ -48,7 +51,7 @@ fn sha256_hex(value: &str) -> String {
     out
 }
 
-fn validate_label(raw: &str) -> laravel::Result<String> {
+pub(crate) fn validate_label(raw: &str) -> laravel::Result<String> {
     let trimmed = raw.trim();
     if trimmed.chars().count() > 120 {
         return Err(laravel::abort_with(
@@ -59,7 +62,7 @@ fn validate_label(raw: &str) -> laravel::Result<String> {
     Ok(trimmed.to_owned())
 }
 
-fn validate_positive_opt(value: Option<i64>, label: &str) -> laravel::Result<Option<i64>> {
+pub(crate) fn validate_positive_opt(value: Option<i64>, label: &str) -> laravel::Result<Option<i64>> {
     if let Some(v) = value
         && v <= 0
     {
@@ -68,7 +71,7 @@ fn validate_positive_opt(value: Option<i64>, label: &str) -> laravel::Result<Opt
     Ok(value)
 }
 
-fn validate_destination(
+pub(crate) fn validate_destination(
     kind: &str,
     dest_kind: &str,
     chat_id: Option<i64>,
@@ -184,7 +187,7 @@ async fn load_connection_item(owner: i64, session_id: i64) -> laravel::Result<Te
     map_connection_row(&row)
 }
 
-async fn require_verified_owner(actor: &User) -> laravel::Result<i64> {
+pub(crate) async fn require_verified_owner(actor: &User) -> laravel::Result<i64> {
     let owner = identity::owner(actor)?;
     let verified = db::query!("SELECT email_verified_at IS NOT NULL FROM users WHERE id={owner}")
         .scalar::<bool>()
@@ -333,10 +336,13 @@ pub async fn list_connections(actor: &User) -> laravel::Result<TelegramConnectio
         })
         .collect::<laravel::Result<Vec<_>>>()?;
 
+    let drives = drives::list_owner_drives(owner).await?;
+
     Ok(TelegramConnectionsPayload {
         live_auth_enabled: browser_auth::is_live_engine_enabled(),
         is_admin,
         connections,
+        drives,
         shared_with_me,
         invites,
         grants,
@@ -402,6 +408,32 @@ pub async fn create_connection(
              WHERE id={id} AND user_id={owner}"
         )
         .update()
+        .await?;
+
+        let drive_label = if !label.is_empty() {
+            label.clone()
+        } else if let Some(title) = dest_title.as_deref().filter(|t| !t.is_empty()) {
+            title.to_owned()
+        } else if dest_kind == "channel" {
+            "Telegram Channel".to_owned()
+        } else if dest_kind == "group" {
+            "Telegram Group".to_owned()
+        } else {
+            "Saved Messages".to_owned()
+        };
+        drives::upsert_drive_in_tx(
+            owner,
+            UpsertDriveParams {
+                session_id: id,
+                label: drive_label,
+                dest_kind: dest_kind.clone(),
+                dest_chat_id,
+                dest_title: dest_title.clone(),
+                quota_bytes,
+                max_upload_bytes,
+                make_default: is_default,
+            },
+        )
         .await?;
 
         if laravel::config().app.env.is_local() {
@@ -630,6 +662,9 @@ pub async fn disconnect_connection(actor: &User, session_id: i64, password: &Pas
         )
         .update()
         .await?;
+        db::query!("UPDATE telegram_drives SET is_default=FALSE, updated_at=clock_timestamp() WHERE session_id={session_id} AND user_id={owner} AND is_default")
+            .update()
+            .await?;
         db::query!(
             "UPDATE telegram_connection_invites
              SET revoked_at=clock_timestamp()
@@ -818,7 +853,7 @@ pub async fn create_destination_with_creator<C: TelegramDestinationCreator>(
     let dest_title = created.title.clone();
     let bind = dto.bind_as_destination;
 
-    db::transaction(async |_| {
+    let drive_id = db::transaction(async |_| {
         if bind {
             let updated = db::query!(
                 "UPDATE telegram_sessions
@@ -835,6 +870,20 @@ pub async fn create_destination_with_creator<C: TelegramDestinationCreator>(
                 ));
             }
         }
+        let drive_id = drives::upsert_drive_in_tx(
+            owner,
+            UpsertDriveParams {
+                session_id,
+                label: dest_title.clone(),
+                dest_kind: dest_kind.clone(),
+                dest_chat_id: Some(chat_id),
+                dest_title: Some(dest_title.clone()),
+                quota_bytes: None,
+                max_upload_bytes: None,
+                make_default: bind,
+            },
+        )
+        .await?;
         identity::record_audit_event(
             Some(owner),
             Some(owner),
@@ -842,18 +891,20 @@ pub async fn create_destination_with_creator<C: TelegramDestinationCreator>(
             "Telegram storage channel or group created automatically",
             json!({
                 "session_id": session_id,
+                "drive_id": drive_id,
                 "destination_kind": created.destination_kind,
                 "destination_chat_id": created.chat_id,
                 "bound": bind,
             }),
         )
         .await?;
-        Ok(())
+        Ok(drive_id)
     })
     .await?;
 
     crate::observability::cache::invalidate_storage_capabilities(owner).await;
     let connection = load_connection_item(owner, session_id).await?;
+    let drive = drives::load_drive_item(owner, drive_id).await.ok();
     Ok(CreateTelegramDestinationResult {
         destination: CreatedTelegramDestination {
             destination_kind: created.destination_kind,
@@ -863,6 +914,7 @@ pub async fn create_destination_with_creator<C: TelegramDestinationCreator>(
             bound: bind,
         },
         connection,
+        drive,
     })
 }
 

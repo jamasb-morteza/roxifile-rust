@@ -49,9 +49,21 @@ pub(crate) struct DownloadStatus {
 }
 
 #[derive(Serialize)]
+pub(crate) struct TransferDriveOption {
+    pub(crate) id: String,
+    pub(crate) session_id: String,
+    pub(crate) label: String,
+    pub(crate) account_label: String,
+    pub(crate) destination_kind: String,
+    pub(crate) destination_title: Option<String>,
+    pub(crate) is_default: bool,
+}
+
+#[derive(Serialize)]
 pub(crate) struct TransferStatus {
     pub(crate) owner: String,
     pub(crate) connections: Vec<String>,
+    pub(crate) drives: Vec<TransferDriveOption>,
     pub(crate) uploads: Vec<UploadStatus>,
     pub(crate) downloads: Vec<DownloadStatus>,
     pub(crate) truncated: bool,
