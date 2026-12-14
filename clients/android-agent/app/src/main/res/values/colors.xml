@@ -1,16 +1,17 @@
 <resources>
-    <color name="roxi_bg">#F6F7FB</color>
+    <color name="roxi_bg">#F5F7FA</color>
     <color name="roxi_surface">#FFFFFF</color>
-    <color name="roxi_surface_variant">#ECEFF6</color>
-    <color name="roxi_outline">#D8DEE9</color>
-    <color name="roxi_primary">#2563EB</color>
+    <color name="roxi_surface_variant">#EEF2F7</color>
+    <color name="roxi_outline">#E2E8F0</color>
+    <color name="roxi_primary">#4F46E5</color>
     <color name="roxi_on_primary">#FFFFFF</color>
+    <color name="roxi_primary_soft">#EEF2FF</color>
     <color name="roxi_text">#0F172A</color>
-    <color name="roxi_text_muted">#475569</color>
+    <color name="roxi_text_muted">#64748B</color>
     <color name="roxi_badge_ok_bg">#DCFCE7</color>
-    <color name="roxi_badge_ok_fg">#166534</color>
+    <color name="roxi_badge_ok_fg">#15803D</color>
     <color name="roxi_badge_warn_bg">#FEF3C7</color>
-    <color name="roxi_badge_warn_fg">#92400E</color>
+    <color name="roxi_badge_warn_fg">#B45309</color>
     <color name="roxi_badge_err_bg">#FEE2E2</color>
-    <color name="roxi_badge_err_fg">#991B1B</color>
+    <color name="roxi_badge_err_fg">#B91C1C</color>
 </resources>

@@ -17,6 +17,7 @@ import {
 import { useRef, useState } from 'react';
 import { useAccountText } from '@/components/account/AccountFields';
 import { CrossProviderTransferPanel } from '@/components/storage-network/CrossProviderTransferPanel';
+import { PairingQrCard } from '@/components/storage-network/PairingQrCard';
 import { RemoteRootBrowser, type RemoteBrowseTarget } from '@/components/storage-network/RemoteRootBrowser';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -619,44 +620,12 @@ export default function StorageNetworkIndex({ network }: { network: StorageNetwo
                 )}
 
                 {issuedPairingCode && (
-                    <div role="status" className="space-y-2 rounded-lg border bg-muted/40 p-3 text-sm">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                            <p className="font-medium">
-                                {t(
-                                    'One-time device pairing code (expires in 10 minutes):',
-                                    'کد جفت‌سازی یک‌بارمصرف دستگاه (اعتبار ۱۰ دقیقه):',
-                                )}
-                            </p>
-                            <Button
-                                type="button"
-                                variant="outline"
-                                size="sm"
-                                onClick={() => copyText(issuedPairingCode)}
-                            >
-                                <Copy className="size-3.5" aria-hidden="true" />
-                                {copiedValue === issuedPairingCode ? t('Copied', 'کپی شد') : t('Copy code', 'کپی کد')}
-                            </Button>
-                        </div>
-                        <pre dir="ltr" className="overflow-x-auto rounded bg-background p-2 font-mono text-xs">
-                            {issuedPairingCode}
-                        </pre>
-                        {typeof window !== 'undefined' && (
-                            <div className="space-y-1 text-xs text-muted-foreground">
-                                <p dir="ltr" className="break-all font-mono">
-                                    CLI: roxifile-mesh-agent pair --server {window.location.origin} --code{' '}
-                                    {issuedPairingCode}
-                                </p>
-                                <p dir="ltr" className="break-all font-mono">
-                                    Android Link:{' '}
-                                    {`roxifile://pair?server=${encodeURIComponent(window.location.origin)}&code=${encodeURIComponent(issuedPairingCode)}`}
-                                </p>
-                            </div>
-                        )}
-                        <p dir="ltr" className="text-xs text-muted-foreground">
-                            POST /api/v1/mesh/pair ·{' '}
-                            {`{"pairing_code":"${issuedPairingCode}","device_name":"My Device","iroh_node_id":"..."}`}
-                        </p>
-                    </div>
+                    <PairingQrCard
+                        pairingCode={issuedPairingCode}
+                        copiedValue={copiedValue}
+                        onCopy={copyText}
+                        onDismiss={() => setIssuedPairingCode(null)}
+                    />
                 )}
 
                 {rotatedToken && (

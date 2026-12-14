@@ -1,4 +1,17 @@
 <resources>
-    <string name="app_name">RoxiFile Mesh</string>
+    <string name="app_name">RoxiFile</string>
+    <string name="app_subtitle">Storage Mesh</string>
     <string name="channel_transfers_name">Direct Storage Transfers</string>
+    <string name="connect_title">Connect to your RoxiFile server</string>
+    <string name="connect_subtitle">Scan the QR code from Storage Network on the web, or open a pairing link.</string>
+    <string name="scan_qr_button">Scan QR Code</string>
+    <string name="paste_link_button">Paste Link</string>
+    <string name="manual_setup_button">Manual</string>
+    <string name="shared_folder_title">Shared Folder</string>
+    <string name="choose_folder_button">Choose Folder</string>
+    <string name="sync_now_button">Sync Now</string>
+    <string name="test_button">Test</string>
+    <string name="switch_server_button">Switch</string>
+    <string name="wifi_only_label">Sync only on Wi-Fi</string>
+    <string name="activity_log_title">Activity Log</string>
 </resources>

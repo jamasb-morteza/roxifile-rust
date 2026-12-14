@@ -194,4 +194,19 @@ object SafStorageBridge {
             digest.digest().joinToString("") { b -> "%02x".format(b) }
         }.getOrNull()
     }
+
+    fun friendlyTreeLabel(treeUriString: String): String {
+        val uri = runCatching { Uri.parse(treeUriString) }.getOrNull() ?: return treeUriString
+        val docId = runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull() ?: return treeUriString
+        val parts = docId.split(':', limit = 2)
+        val volume = parts.firstOrNull().orEmpty()
+        val storageLabel = if (volume.equals("primary", ignoreCase = true) || volume.isEmpty()) {
+            "Internal Storage"
+        } else {
+            volume
+        }
+        val pathPart = parts.getOrNull(1).orEmpty().trim('/')
+        val segs = pathPart.split('/').filter { it.isNotBlank() }
+        return if (segs.isEmpty()) storageLabel else "$storageLabel / ${segs.joinToString(" / ")}"
+    }
 }

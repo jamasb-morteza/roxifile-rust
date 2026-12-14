@@ -499,3 +499,11 @@ python3 scripts/qa-mesh-quic-local.py --relay-mode forced --interrupt --root-rec
   - Executed compiled ARM64 test executables directly on the phone via ADB (and deleted `/data/local/tmp/roxifile-qa-*` afterward): **18/18 passed, 0 failed** (`roxifile_mesh_android` **3/3**, `roxifile_mesh_core` **14/14**, `two_peer_zero_server_bandwidth` **1/1**).
   - Built debug APK (`gradle assembleDebug`, `13M` `app-arm64-v8a-debug.apk`), installed on `2c2a8520` (with user-approved uninstall of prior mismatched debug signature), launched `MainActivity` via `roxifile://pair?...` deep link (`COLD` 1577ms, `WARM` 185ms, `pid=30828`, `mResumed=true`), and confirmed empty `logcat` error stream (0 `AndroidRuntime`/`UnsatisfiedLinkError`/JNA failures).
 - Open live gates: release keystore APK signing, live two-device LAN file transfer against the Android UI, and sustained Doze battery profiling remain open (**Release: Not ready**).
+
+## 2026-12-14 — Web Pairing QR/Deep-Link UI & Android Companion Material 3 Redesign
+
+- Added offline QR code & deep-link generator (`resources/js/lib/pairing-link.ts`, `resources/js/components/storage-network/PairingQrCard.tsx` using `qrcode`) inside `resources/js/pages/StorageNetwork/Index.tsx`, keeping CLI/manual API details collapsible.
+- Added portrait ZXing QR scanner (`com.journeyapps:zxing-android-embedded`), 1-tap `roxifile://pair?...` deep-link + clipboard link parser (`PairingLinkParser.kt`), friendly SAF path formatting (`SafStorageBridge.friendlyTreeLabel`), and a modern Material 3 card redesign (`activity_main.xml`, `MainActivity.kt`, updated `colors.xml` / vector icons) keeping Manual setup collapsible.
+- Verification on local `main`:
+  - `npm run check:fix`, `npm run types:check`, `npm run check` (`184` files formatted, `167` checked, 0 warnings/errors), `npm run test:frontend` (**117/117** passed), and `npm run build` (`1.34s`) passed.
+  - Physical Android 16 ARM64 (`2c2a8520`): `gradle assembleDebug` (`BUILD SUCCESSFUL`), `adb install -r` passed, cold launch (`1188ms`, `pid=32442`) + `singleTop` deep-link intent (`roxifile://pair?...`, `mResumed=true`) verified with zero `logcat` errors and visual screenshot inspection.
