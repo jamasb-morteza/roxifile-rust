@@ -1,7 +1,8 @@
 use crate::domains::identity;
 use crate::domains::storage::dto::mesh::validate_label;
 use crate::domains::storage::dto::s3::{
-    CreateS3ConnectionDto, S3ConnectionSummary, mask_access_key, validate_bucket_name, validate_region,
+    CreateS3ConnectionDto, S3ConnectionSummary, UpdateS3ConnectionPolicyDto, mask_access_key, validate_bucket_name,
+    validate_optional_quota, validate_region,
 };
 use crate::domains::storage::services::s3 as svc;
 use crate::models::User;
@@ -19,6 +20,7 @@ fn map_s3_row(row: &laravel::db::Row) -> laravel::Result<S3ConnectionSummary> {
         access_key_id_masked: mask_access_key(&raw_key),
         path_style: row.try_get("path_style")?,
         enabled: row.try_get("enabled")?,
+        quota_bytes: row.try_get::<Option<i64>>("quota_bytes")?.map(|q| q.to_string()),
         last_probe_ok: row.try_get("last_probe_ok")?,
         last_probe_at_unix: row
             .try_get::<Option<i64>>("last_probe_at_unix")?
@@ -29,7 +31,7 @@ fn map_s3_row(row: &laravel::db::Row) -> laravel::Result<S3ConnectionSummary> {
 pub(crate) async fn list_s3_for_owner(owner_id: i64) -> laravel::Result<Vec<S3ConnectionSummary>> {
     let rows = db::query!(
         "SELECT id, label, endpoint_url, region, bucket, key_prefix, access_key_id,
-                path_style, enabled, last_probe_ok,
+                path_style, enabled, quota_bytes, last_probe_ok,
                 floor(extract(epoch FROM last_probe_at))::bigint AS last_probe_at_unix
          FROM s3_storage_connections
          WHERE user_id = {owner_id}
@@ -65,13 +67,14 @@ pub(crate) async fn create_s3_connection(
     if access_key.is_empty() || access_key.len() > 255 || secret_key.is_empty() || secret_key.len() > 512 {
         return Err(laravel::abort_with(422, "Invalid S3 credentials."));
     }
+    let quota_bytes = validate_optional_quota(dto.quota_bytes)?;
 
     let row = db::query!(
         "INSERT INTO s3_storage_connections
-         (user_id, label, endpoint_url, region, bucket, key_prefix, access_key_id, secret_access_key, path_style)
-         VALUES ({owner}, {label}, {endpoint_str}, {region}, {bucket}, {prefix}, {access_key}, {secret_key}, {dto.path_style})
+         (user_id, label, endpoint_url, region, bucket, key_prefix, access_key_id, secret_access_key, path_style, quota_bytes)
+         VALUES ({owner}, {label}, {endpoint_str}, {region}, {bucket}, {prefix}, {access_key}, {secret_key}, {dto.path_style}, {quota_bytes})
          RETURNING id, label, endpoint_url, region, bucket, key_prefix, access_key_id,
-                   path_style, enabled, last_probe_ok,
+                   path_style, enabled, quota_bytes, last_probe_ok,
                    floor(extract(epoch FROM last_probe_at))::bigint AS last_probe_at_unix"
     )
     .insert_returning()
@@ -115,7 +118,40 @@ pub(crate) async fn probe_s3_connection(user: &User, conn_id: i64) -> laravel::R
              updated_at = clock_timestamp()
          WHERE id = {conn_id} AND user_id = {owner}
          RETURNING id, label, endpoint_url, region, bucket, key_prefix, access_key_id,
-                   path_style, enabled, last_probe_ok,
+                   path_style, enabled, quota_bytes, last_probe_ok,
+                   floor(extract(epoch FROM last_probe_at))::bigint AS last_probe_at_unix"
+    )
+    .select_one()
+    .await?
+    .ok_or_else(|| laravel::abort_with(404, "S3 connection not found."))?;
+
+    crate::observability::cache::invalidate_storage_capabilities(owner).await;
+    map_s3_row(&updated)
+}
+
+pub(crate) async fn update_s3_connection_policy(
+    user: &User,
+    conn_id: i64,
+    dto: UpdateS3ConnectionPolicyDto,
+) -> laravel::Result<S3ConnectionSummary> {
+    let owner = identity::owner(user)?;
+    if conn_id <= 0 {
+        return Err(laravel::abort_with(422, "Invalid S3 connection identifier."));
+    }
+    let quota_bytes = validate_optional_quota(dto.quota_bytes)?;
+
+    let updated = db::query!(
+        "UPDATE s3_storage_connections
+         SET enabled = COALESCE({dto.enabled}, enabled),
+             quota_bytes = CASE
+                 WHEN {dto.clear_quota} THEN NULL
+                 WHEN CAST({quota_bytes} AS bigint) IS NOT NULL THEN CAST({quota_bytes} AS bigint)
+                 ELSE quota_bytes
+             END,
+             updated_at = clock_timestamp()
+         WHERE id = {conn_id} AND user_id = {owner}
+         RETURNING id, label, endpoint_url, region, bucket, key_prefix, access_key_id,
+                   path_style, enabled, quota_bytes, last_probe_ok,
                    floor(extract(epoch FROM last_probe_at))::bigint AS last_probe_at_unix"
     )
     .select_one()

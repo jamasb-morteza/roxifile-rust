@@ -103,6 +103,12 @@ pub fn routes(route: &mut Router) {
         )
         .middleware(LimitBody::bytes(0));
     route
+        .patch(
+            "/storage-network/s3/{id}",
+            crate::domains::storage::http::handlers::s3::update_policy,
+        )
+        .middleware(LimitBody::bytes(2048));
+    route
         .delete(
             "/storage-network/s3/{id}",
             crate::domains::storage::http::handlers::s3::destroy,
@@ -112,6 +118,50 @@ pub fn routes(route: &mut Router) {
         "/storage-network/capabilities",
         crate::domains::storage::http::handlers::cross_provider::capabilities,
     );
+    route.get(
+        "/storage-network/providers",
+        crate::domains::storage::http::handlers::multi_provider::overview,
+    );
+    route.get(
+        "/storage-network/providers/selection",
+        crate::domains::storage::http::handlers::multi_provider::selection,
+    );
+    route
+        .put(
+            "/storage-network/providers/selection",
+            crate::domains::storage::http::handlers::multi_provider::update_selection,
+        )
+        .middleware(LimitBody::bytes(2048));
+    route.get(
+        "/storage-network/providers/quotas",
+        crate::domains::storage::http::handlers::multi_provider::quotas,
+    );
+    route.get(
+        "/storage-network/providers/health",
+        crate::domains::storage::http::handlers::multi_provider::health,
+    );
+    route.get(
+        "/storage-network/providers/reconciliation",
+        crate::domains::storage::http::handlers::multi_provider::reconciliation,
+    );
+    route.get(
+        "/storage-network/providers/backup-manifest",
+        crate::domains::storage::http::handlers::multi_provider::backup_manifest,
+    );
+    route
+        .post(
+            "/storage-network/providers/replicas/{id}/verify",
+            crate::domains::storage::http::handlers::multi_provider::verify_replica,
+        )
+        .middleware(Throttle::per_minute(20).bucket("replica-verify"))
+        .middleware(LimitBody::bytes(0));
+    route
+        .post(
+            "/storage-network/providers/replicas/{id}/recover",
+            crate::domains::storage::http::handlers::multi_provider::recover_replica,
+        )
+        .middleware(Throttle::per_minute(15).bucket("replica-recover"))
+        .middleware(LimitBody::bytes(2048));
     route.get(
         "/storage-network/cross-transfers",
         crate::domains::storage::http::handlers::cross_provider::index,

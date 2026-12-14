@@ -26,7 +26,7 @@ use std::num::NonZeroU32;
 const MAX_STREAM_OBJECT_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const PART_SIZE: i64 = 512 * 1024;
 
-fn hex_lower(bytes: &[u8]) -> String {
+pub(super) fn hex_lower(bytes: &[u8]) -> String {
     let mut s = String::with_capacity(bytes.len() * 2);
     for b in bytes {
         use std::fmt::Write as _;
@@ -35,7 +35,7 @@ fn hex_lower(bytes: &[u8]) -> String {
     s
 }
 
-fn validate_uuid_str(raw: &str) -> laravel::Result<String> {
+pub(super) fn validate_uuid_str(raw: &str) -> laravel::Result<String> {
     let trimmed = raw.trim();
     let hex_parts: Vec<&str> = trimmed.split('-').collect();
     let valid_shape = hex_parts.len() == 5
@@ -123,7 +123,7 @@ async fn load_transfer_for_owner(owner: i64, id: i64) -> laravel::Result<CrossPr
     map_transfer_row(&row)
 }
 
-async fn load_s3_config(owner: i64, conn_id: i64) -> laravel::Result<S3ClientConfig> {
+pub(super) async fn load_s3_config(owner: i64, conn_id: i64) -> laravel::Result<S3ClientConfig> {
     if conn_id <= 0 {
         return Err(laravel::abort_with(422, "Invalid S3 connection identifier."));
     }
@@ -208,6 +208,45 @@ async fn enforce_telegram_session_limits(owner: i64, session_id: i64, add_bytes:
         }
     }
     Ok((account_id, home_dc))
+}
+
+async fn enforce_s3_connection_quota(
+    owner: i64,
+    s3_conn_id: i64,
+    object_key: &str,
+    add_bytes: i64,
+) -> laravel::Result<()> {
+    let row = db::query!(
+        "SELECT quota_bytes, enabled
+         FROM s3_storage_connections
+         WHERE id = {s3_conn_id} AND user_id = {owner}
+         FOR SHARE"
+    )
+    .select_one()
+    .await?
+    .ok_or_else(|| laravel::abort(404))?;
+    if !row.try_get::<bool>("enabled")? {
+        return Err(laravel::abort_with(409, "Selected S3 connection is disabled."));
+    }
+    if let Some(quota) = row.try_get::<Option<i64>>("quota_bytes")? {
+        let used = db::query!(
+            "SELECT COALESCE(SUM(size_bytes), 0)::bigint
+             FROM s3_object_replicas
+             WHERE user_id = {owner}
+               AND s3_connection_id = {s3_conn_id}
+               AND object_key <> {object_key}"
+        )
+        .scalar::<i64>()
+        .await?
+        .unwrap_or(0);
+        if used.saturating_add(add_bytes) > quota {
+            return Err(laravel::abort_with(
+                507,
+                "Selected S3 connection quota would be exceeded.",
+            ));
+        }
+    }
+    Ok(())
 }
 
 pub async fn capabilities_overview(user: &User) -> laravel::Result<ProviderCapabilitiesOverview> {
@@ -419,6 +458,7 @@ async fn transfer_telegram_to_s3(
     .await?;
 
     let object_key = validate_object_key(dto.destination_object_key.as_deref(), &file_name)?;
+    enforce_s3_connection_quota(owner, s3_conn_id, &object_key, expected_size).await?;
     let source_ref = format!("file:{file_id}");
     let dst_ref = format!("s3:{s3_conn_id}");
     let expected_hex = hex_lower(&expected_sha256);
@@ -652,6 +692,17 @@ async fn transfer_s3_to_telegram(
     op: &str,
     dto: &CreateCrossTransferDto,
 ) -> laravel::Result<CrossProviderTransferSummary> {
+    import_s3_object_to_telegram(owner, request_id, op, dto, None, None).await
+}
+
+pub(super) async fn import_s3_object_to_telegram(
+    owner: i64,
+    request_id: &str,
+    op: &str,
+    dto: &CreateCrossTransferDto,
+    expected_replica_size: Option<i64>,
+    expected_replica_sha256: Option<&[u8]>,
+) -> laravel::Result<CrossProviderTransferSummary> {
     let s3_conn_id = dto
         .source_connection_id
         .filter(|id| *id > 0)
@@ -674,6 +725,14 @@ async fn transfer_s3_to_telegram(
     }
 
     let actual_size = i64::try_from(remote_size)?;
+    if let Some(expected_size) = expected_replica_size
+        && actual_size != expected_size
+    {
+        return Err(laravel::abort_with(
+            409,
+            "Remote S3 replica size verification failed; recovery aborted.",
+        ));
+    }
     let (account_id, home_dc) = enforce_telegram_session_limits(owner, session_id, actual_size).await?;
 
     let mut hasher = Sha256::new();
@@ -692,6 +751,14 @@ async fn transfer_s3_to_telegram(
     }
 
     let digest: [u8; 32] = hasher.finalize().into();
+    if let Some(expected_sha) = expected_replica_sha256
+        && digest.as_slice() != expected_sha
+    {
+        return Err(laravel::abort_with(
+            409,
+            "Remote S3 replica SHA-256 verification failed; recovery aborted.",
+        ));
+    }
     let digest_hex = hex_lower(&digest);
     let digest_vec = digest.to_vec();
     let detected = catalog::ContentType::detect(&head_sample);

@@ -11,6 +11,7 @@ pub struct S3ConnectionSummary {
     pub access_key_id_masked: String,
     pub path_style: bool,
     pub enabled: bool,
+    pub quota_bytes: Option<String>,
     pub last_probe_ok: Option<bool>,
     pub last_probe_at_unix: Option<String>,
 }
@@ -24,6 +25,22 @@ pub struct CreateS3ConnectionDto {
     pub access_key_id: String,
     pub secret_access_key: String,
     pub path_style: bool,
+    pub quota_bytes: Option<i64>,
+}
+
+pub struct UpdateS3ConnectionPolicyDto {
+    pub enabled: Option<bool>,
+    pub quota_bytes: Option<i64>,
+    pub clear_quota: bool,
+}
+
+pub fn validate_optional_quota(raw: Option<i64>) -> laravel::Result<Option<i64>> {
+    if let Some(v) = raw
+        && v <= 0
+    {
+        return Err(laravel::abort_with(422, "S3 quota_bytes must be positive."));
+    }
+    Ok(raw)
 }
 
 pub fn mask_access_key(raw: &str) -> String {

@@ -462,3 +462,12 @@ python3 scripts/qa-mesh-quic-local.py --relay-mode forced --interrupt --root-rec
   - Sequential Rust integration suites (`-- --test-threads=1`): `observability_and_caching` **6/6** (default) and **6/6** (`--features opentelemetry`), `admin_observability` **3/3**, `distributed_consistency` **3/3**, and `telegram_provider` **34/34** passed cleanly.
   - Frontend: `npm run check:fix`, `npm run types:check`, `npm run check` (`181` formatted / `164` checked), `npm run test:frontend` (**115/115**), `npm run build` (`2.31s`), and headless Chromium `npm run test:browser` (**96** UX combinations across 13 contrast pairs & AXTree + **17** Persian RTL reviews + Admin metrics) passed cleanly.
 - Open live gates: external OTLP collector ingest, live multi-host Reverb/Redis/worker soak, and Phase 20–26 live/external gates remain open (**Release: Not ready**).
+
+## 2026-12-14 — Slice K: Phase 21 Multi-Storage (`ROXI-21A.01–.09`)
+
+- Added additive migration `2026_12_14_000001_add_multi_storage_policies.rs` (`s3_storage_connections.quota_bytes` + `storage_provider_preferences`, applied locally as migration 98/98), extended `storage/{dto,actions,http/handlers}/s3.rs` and `cross_provider.rs` (`PATCH /storage-network/s3/{id}` policy update, `507` S3 quota enforcement, shared verified `import_s3_object_to_telegram`), created `src/domains/storage/{dto,actions,http/handlers}/multi_provider.rs` (`GET /storage-network/providers`, `GET`/`PUT /storage-network/providers/selection`, `GET /storage-network/providers/quotas`, `GET /storage-network/providers/health`, `GET /storage-network/providers/reconciliation`, `GET /storage-network/providers/backup-manifest`, `POST /storage-network/providers/replicas/{id}/{verify,recover}`), and added `tests/multi_provider_storage.rs`.
+- Final verification on local `main`:
+  - `bash scripts/check-domain-layout.sh`, `cargo fmt --all --check`, and `git diff --check` passed.
+  - Strict `cargo clippy --locked --all-targets -- -D warnings` passed across default, `--features grammers-client`, and `--features opentelemetry` builds.
+  - Sequential Rust integration suites (`-- --test-threads=1`): `multi_provider_storage` **2/2**, `cross_provider_transfers` **2/2**, `s3_storage` **1/1**, and `storage_mesh` **9 passed; 0 failed; 1 ignored** (`mesh_heartbeat_propagates_owner_playback_pressure_and_expiry` requires installed `redis-server`) passed cleanly.
+- Open live gates: live external S3/MTProto/multi-host Mesh failover soak and Phase 21–27 release gates remain open (**Release: Not ready**).

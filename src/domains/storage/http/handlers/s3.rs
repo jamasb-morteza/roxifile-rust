@@ -1,5 +1,5 @@
 use super::super::super::actions::s3 as actions;
-use super::super::super::dto::s3::CreateS3ConnectionDto;
+use super::super::super::dto::s3::{CreateS3ConnectionDto, UpdateS3ConnectionPolicyDto};
 use crate::models::User;
 use laravel::prelude::*;
 use serde::Serialize;
@@ -40,6 +40,19 @@ pub struct CreateS3ConnectionInput {
     secret_access_key: String,
     #[serde(default = "default_true")]
     path_style: bool,
+    #[serde(default)]
+    quota_bytes: Option<i64>,
+}
+
+#[laravel::input]
+#[validate(authenticated)]
+pub struct UpdateS3ConnectionPolicyInput {
+    #[serde(default)]
+    enabled: Option<bool>,
+    #[serde(default)]
+    quota_bytes: Option<i64>,
+    #[serde(default)]
+    clear_quota: bool,
 }
 
 fn default_true() -> bool {
@@ -66,10 +79,30 @@ pub async fn store(
             access_key_id: form.access_key_id,
             secret_access_key: form.secret_access_key,
             path_style: form.path_style,
+            quota_bytes: form.quota_bytes,
         },
     )
     .await?;
     json_response(serde_json::json!({ "data": created }), StatusCode::CREATED)
+}
+
+pub async fn update_policy(
+    user: Authenticated<User>,
+    Params(id): Params<String>,
+    Valid(form): Valid<UpdateS3ConnectionPolicyInput>,
+) -> laravel::Result<Response> {
+    let conn_id = parse_id(&id)?;
+    let updated = actions::update_s3_connection_policy(
+        &user,
+        conn_id,
+        UpdateS3ConnectionPolicyDto {
+            enabled: form.enabled,
+            quota_bytes: form.quota_bytes,
+            clear_quota: form.clear_quota,
+        },
+    )
+    .await?;
+    json_response(serde_json::json!({ "data": updated }), StatusCode::OK)
 }
 
 pub async fn probe(user: Authenticated<User>, Params(id): Params<String>) -> laravel::Result<Response> {
