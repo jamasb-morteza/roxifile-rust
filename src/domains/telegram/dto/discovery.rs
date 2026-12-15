@@ -170,6 +170,7 @@ pub struct ListDialogsQuery {
     pub limit: Option<usize>,
     pub offset: Option<usize>,
     pub kind: Option<String>,
+    pub q: Option<String>,
 }
 
 #[derive(Clone, Debug, Default)]

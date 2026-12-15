@@ -859,7 +859,7 @@ pub async fn roxi_discovery_qa(
 
         let dialogs_started = std::time::Instant::now();
         let dialogs = runtime
-            .list_dialogs(10, 0, None)
+            .list_dialogs(10, 0, None, None)
             .await
             .map_err(|e| e.into_laravel_error())?;
         let dialogs_ms = dialogs_started.elapsed().as_millis();

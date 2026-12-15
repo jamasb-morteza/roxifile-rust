@@ -74,6 +74,7 @@ pub trait TelegramDiscoveryBackend: Send + Sync {
         limit: usize,
         offset: usize,
         kind_filter: Option<&str>,
+        query: Option<&str>,
     ) -> impl Future<Output = Result<DialogListPage, DiscoveryError>> + Send;
 
     fn list_messages(
@@ -236,6 +237,7 @@ impl TelegramDiscoveryBackend for LiveDiscoveryBackend {
         _limit: usize,
         _offset: usize,
         _kind_filter: Option<&str>,
+        _query: Option<&str>,
     ) -> Result<DialogListPage, DiscoveryError> {
         Err(DiscoveryError::FeatureDisabled)
     }
@@ -313,12 +315,13 @@ impl TelegramDiscoveryBackend for LiveDiscoveryBackend {
         limit: usize,
         offset: usize,
         kind_filter: Option<&str>,
+        query: Option<&str>,
     ) -> Result<DialogListPage, DiscoveryError> {
         let mut guard = self.runtime.lock().await;
         let runtime = guard
             .as_mut()
             .ok_or_else(|| DiscoveryError::Unavailable("Discovery runtime closed.".into()))?;
-        runtime.list_dialogs(limit, offset, kind_filter).await
+        runtime.list_dialogs(limit, offset, kind_filter, query).await
     }
 
     async fn list_messages(

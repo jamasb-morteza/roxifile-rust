@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
-import { FolderDown, MessageSquare, RefreshCw, Radio } from 'lucide-react';
+import { FolderDown, MessageSquare, Radio, RefreshCw, Search } from 'lucide-react';
 import { useAccountText } from '@/components/account/AccountFields';
 import type { TelegramConnectionItem } from '@/components/account/TelegramConnectionsSection';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import { errorLabel, json, mutate } from '@/lib/catalog-ui';
 import { storageSize } from '@/lib/storage-usage';
 import { useLocale } from '@/lib/ui-preferences';
@@ -26,6 +27,14 @@ type DiscoveredDialogItem = {
     title: string;
     username: string | null;
     unread_count: number;
+};
+
+type DiscoveredDialogPage = {
+    data: DiscoveredDialogItem[];
+    total: number;
+    offset: number;
+    limit: number;
+    has_more: boolean;
 };
 
 type IndexedDocumentItem = {
@@ -66,6 +75,10 @@ export function TelegramSyncPanel({ onSynced }: { onSynced: () => Promise<void> 
     const [selectedConnectionId, setSelectedConnectionId] = useState('');
     const [chats, setChats] = useState<MediaChatItem[]>([]);
     const [dialogs, setDialogs] = useState<DiscoveredDialogItem[]>([]);
+    const [searchQuery, setSearchQuery] = useState('');
+    const [kindFilter, setKindFilter] = useState<'' | 'channel' | 'chat'>('');
+    const [dialogsHasMore, setDialogsHasMore] = useState(false);
+    const [dialogsOffset, setDialogsOffset] = useState(0);
     const [documents, setDocuments] = useState<IndexedDocumentItem[]>([]);
     const [busy, setBusy] = useState(false);
     const [notice, setNotice] = useState<string | null>(null);
@@ -101,19 +114,50 @@ export function TelegramSyncPanel({ onSynced }: { onSynced: () => Promise<void> 
         void loadOverview();
     }, [loadOverview]);
 
-    async function handleDiscoverDialogs() {
+    async function handleDiscoverDialogs(append = false) {
         if (!selectedConnectionId) return;
         setBusy(true);
         setError(null);
         setNotice(null);
         try {
-            const res = await json<{ data: DiscoveredDialogItem[] }>(
-                `/account/telegram-connections/${selectedConnectionId}/dialogs?limit=30`,
+            const nextOffset = append ? dialogsOffset : 0;
+            const params = new URLSearchParams({
+                limit: '50',
+                offset: String(nextOffset),
+            });
+            const trimmedQuery = searchQuery.trim();
+            if (trimmedQuery) {
+                params.set('q', trimmedQuery);
+            }
+            if (kindFilter) {
+                params.set('kind', kindFilter);
+            }
+            const res = await json<DiscoveredDialogPage>(
+                `/account/telegram-connections/${selectedConnectionId}/dialogs?${params.toString()}`,
             );
-            setDialogs(res.data);
-            setNotice(
-                t(`Loaded ${res.data.length} Telegram dialogs.`, `${res.data.length} گفت‌وگوی تلگرام بارگذاری شد.`),
-            );
+            setDialogs((prev) => {
+                if (!append) {
+                    return res.data;
+                }
+                const seen = new Set(prev.map((item) => item.external_chat_id));
+                return [...prev, ...res.data.filter((item) => !seen.has(item.external_chat_id))];
+            });
+            setDialogsHasMore(Boolean(res.has_more));
+            setDialogsOffset(res.offset + res.data.length);
+            if (res.data.length === 0 && !append) {
+                setNotice(
+                    trimmedQuery
+                        ? t(
+                              `No Telegram dialogs matched "${trimmedQuery}".`,
+                              `هیچ گفت‌وگو یا کانالی با «${trimmedQuery}» پیدا نشد.`,
+                          )
+                        : t('No Telegram dialogs found.', 'هیچ گفت‌وگویی پیدا نشد.'),
+                );
+            } else {
+                setNotice(
+                    t(`Loaded ${res.data.length} Telegram dialogs.`, `${res.data.length} گفت‌وگوی تلگرام بارگذاری شد.`),
+                );
+            }
         } catch (err) {
             setError(errorLabel(err, locale));
         } finally {
@@ -224,7 +268,12 @@ export function TelegramSyncPanel({ onSynced }: { onSynced: () => Promise<void> 
                         className="h-8 max-w-full rounded-md border bg-background px-2 text-xs"
                         value={selectedConnectionId}
                         disabled={busy || authorizedConnections.length === 0}
-                        onChange={(e) => setSelectedConnectionId(e.target.value)}
+                        onChange={(e) => {
+                            setSelectedConnectionId(e.target.value);
+                            setDialogs([]);
+                            setDialogsHasMore(false);
+                            setDialogsOffset(0);
+                        }}
                     >
                         {authorizedConnections.length === 0 ? (
                             <option value="">{t('No authorized connection', 'اتصال تاییدشده‌ای نیست')}</option>
@@ -241,13 +290,52 @@ export function TelegramSyncPanel({ onSynced }: { onSynced: () => Promise<void> 
                         size="sm"
                         variant="outline"
                         disabled={busy || !selectedConnectionId}
-                        onClick={() => void handleDiscoverDialogs()}
+                        onClick={() => void handleDiscoverDialogs(false)}
                     >
                         <Radio className="size-3.5" aria-hidden="true" />
                         {t('Discover dialogs', 'یافتن گفت‌وگوها')}
                     </Button>
                 </div>
             </div>
+
+            <form
+                className="flex flex-wrap items-center gap-2"
+                onSubmit={(e) => {
+                    e.preventDefault();
+                    void handleDiscoverDialogs(false);
+                }}
+            >
+                <div className="relative min-w-[200px] flex-1">
+                    <Search
+                        className="pointer-events-none absolute top-1/2 start-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
+                        aria-hidden="true"
+                    />
+                    <Input
+                        type="search"
+                        value={searchQuery}
+                        disabled={busy || !selectedConnectionId}
+                        onChange={(e) => setSearchQuery(e.target.value)}
+                        placeholder={t('Search channels, groups, or @username…', 'جست‌وجوی کانال، گروه یا @یوزرنیم…')}
+                        aria-label={t('Search Telegram dialogs', 'جست‌وجوی گفت‌وگوهای تلگرام')}
+                        className="h-8 ps-8 text-xs"
+                    />
+                </div>
+                <select
+                    aria-label={t('Dialog type filter', 'فیلتر نوع گفت‌وگو')}
+                    className="h-8 rounded-md border bg-background px-2 text-xs"
+                    value={kindFilter}
+                    disabled={busy || !selectedConnectionId}
+                    onChange={(e) => setKindFilter(e.target.value as '' | 'channel' | 'chat')}
+                >
+                    <option value="">{t('All types', 'همه نوع‌ها')}</option>
+                    <option value="channel">{t('Channels', 'کانال‌ها')}</option>
+                    <option value="chat">{t('Groups', 'گروه‌ها')}</option>
+                </select>
+                <Button type="submit" size="sm" variant="secondary" disabled={busy || !selectedConnectionId}>
+                    <Search className="size-3.5" aria-hidden="true" />
+                    {t('Search / Load', 'جست‌وجو / بارگذاری')}
+                </Button>
+            </form>
 
             {notice && (
                 <p role="status" className="rounded border bg-muted/40 px-2.5 py-1.5 text-xs">
@@ -293,6 +381,19 @@ export function TelegramSyncPanel({ onSynced }: { onSynced: () => Promise<void> 
                             </div>
                         ))}
                     </div>
+                    {dialogsHasMore && (
+                        <div className="flex justify-center pt-1">
+                            <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={busy || !selectedConnectionId}
+                                onClick={() => void handleDiscoverDialogs(true)}
+                            >
+                                {t('Load more', 'بارگذاری بیشتر')}
+                            </Button>
+                        </div>
+                    )}
                 </div>
             )}
 
@@ -333,6 +434,19 @@ export function TelegramSyncPanel({ onSynced }: { onSynced: () => Promise<void> 
                             </div>
                         ))}
                     </div>
+                    {dialogsHasMore && (
+                        <div className="flex justify-center pt-1">
+                            <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={busy || !selectedConnectionId}
+                                onClick={() => void handleDiscoverDialogs(true)}
+                            >
+                                {t('Load more', 'بارگذاری بیشتر')}
+                            </Button>
+                        </div>
+                    )}
                 </div>
             )}
 
@@ -369,6 +483,19 @@ export function TelegramSyncPanel({ onSynced }: { onSynced: () => Promise<void> 
                             </div>
                         ))}
                     </div>
+                    {dialogsHasMore && (
+                        <div className="flex justify-center pt-1">
+                            <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={busy || !selectedConnectionId}
+                                onClick={() => void handleDiscoverDialogs(true)}
+                            >
+                                {t('Load more', 'بارگذاری بیشتر')}
+                            </Button>
+                        </div>
+                    )}
                 </div>
             )}
         </section>

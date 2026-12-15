@@ -49,6 +49,7 @@ pub struct ListDialogsParams {
     limit: Option<usize>,
     offset: Option<usize>,
     kind: Option<String>,
+    q: Option<String>,
 }
 
 #[laravel::query]
@@ -134,6 +135,7 @@ pub async fn list_dialogs(
             limit: query.limit,
             offset: query.offset,
             kind: query.kind,
+            q: query.q,
         },
     )
     .await?;

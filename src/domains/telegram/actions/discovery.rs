@@ -278,8 +278,14 @@ pub async fn list_session_dialogs_with_backend<B: TelegramDiscoveryBackend>(
         .filter(|v| !v.is_empty())
         .map(validate_peer_kind)
         .transpose()?;
+    let search = query
+        .q
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(|v| v.chars().take(128).collect::<String>());
     backend
-        .list_dialogs(limit, offset, kind.as_deref())
+        .list_dialogs(limit, offset, kind.as_deref(), search.as_deref())
         .await
         .map_err(DiscoveryError::into_laravel_error)
 }

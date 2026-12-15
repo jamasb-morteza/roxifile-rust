@@ -50,11 +50,27 @@ impl TelegramDiscoveryBackend for MockTelegramBackend {
         limit: usize,
         offset: usize,
         kind_filter: Option<&str>,
+        query: Option<&str>,
     ) -> Result<DialogListPage, DiscoveryError> {
+        let needle = query.map(str::trim).filter(|v| !v.is_empty()).map(str::to_lowercase);
+        let needle_no_at = needle
+            .as_deref()
+            .map(|n| n.trim_start_matches('@'))
+            .filter(|n| !n.is_empty());
         let filtered: Vec<_> = self
             .dialogs
             .iter()
             .filter(|d| kind_filter.is_none_or(|k| d.peer_kind == k))
+            .filter(|d| {
+                let Some(raw_needle) = needle.as_deref() else {
+                    return true;
+                };
+                let title = d.title.to_lowercase();
+                title.contains(raw_needle)
+                    || needle_no_at.is_some_and(|n| title.contains(n))
+                    || needle_no_at.is_some_and(|n| d.username.as_deref().is_some_and(|u| u.to_lowercase().contains(n)))
+                    || d.external_chat_id.contains(raw_needle)
+            })
             .cloned()
             .collect();
         let total = filtered.len();
@@ -212,6 +228,7 @@ async fn telegram_discovery_dialogs_messages_indexing_and_secret_redaction(app: 
             limit: Some(10),
             offset: Some(0),
             kind: Some("channel".into()),
+            q: None,
         },
         &backend,
     )
@@ -501,6 +518,119 @@ async fn telegram_streaming_file_reference_recovery_and_range_slice(_app: Applic
             .await
             .is_err()
     );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn telegram_discovery_dialog_search_and_pagination(app: Application) -> laravel::Result<()> {
+    let owner = User::factory().create().await?;
+    let owner_id = i64::try_from(owner.id)?;
+    let sid = create_authorized_session(owner_id, 910_005, 4).await?;
+
+    let mut dialogs = Vec::new();
+    for i in 1..=35 {
+        dialogs.push(DiscoveredDialog {
+            peer_kind: "channel".into(),
+            external_chat_id: format!("-10010000{i:02}"),
+            title: format!("Channel {i:02}"),
+            username: Some(format!("chan_{i:02}")),
+            unread_count: 0,
+        });
+    }
+    dialogs.push(DiscoveredDialog {
+        peer_kind: "channel".into(),
+        external_chat_id: "-100999888777".into(),
+        title: "Choices Music Vault".into(),
+        username: Some("choices".into()),
+        unread_count: 2,
+    });
+    dialogs.push(DiscoveredDialog {
+        peer_kind: "chat".into(),
+        external_chat_id: "-555666777".into(),
+        title: "Choices Listeners Group".into(),
+        username: None,
+        unread_count: 0,
+    });
+
+    let backend = MockTelegramBackend {
+        dialogs,
+        ..Default::default()
+    };
+
+    // Pagination beyond initial 30 items.
+    let first_page = list_session_dialogs_with_backend(
+        &owner,
+        sid,
+        ListDialogsQuery {
+            limit: Some(30),
+            offset: Some(0),
+            kind: None,
+            q: None,
+        },
+        &backend,
+    )
+    .await?;
+    assert_eq!(first_page.data.len(), 30);
+    assert!(first_page.has_more);
+
+    let second_page = list_session_dialogs_with_backend(
+        &owner,
+        sid,
+        ListDialogsQuery {
+            limit: Some(30),
+            offset: Some(30),
+            kind: None,
+            q: None,
+        },
+        &backend,
+    )
+    .await?;
+    assert_eq!(second_page.data.len(), 7);
+    assert!(!second_page.has_more);
+
+    // Search query by @username and kind filter finds items past the initial 30 dialogs.
+    let by_handle = list_session_dialogs_with_backend(
+        &owner,
+        sid,
+        ListDialogsQuery {
+            limit: Some(50),
+            offset: Some(0),
+            kind: Some("channel".into()),
+            q: Some("  @choices  ".into()),
+        },
+        &backend,
+    )
+    .await?;
+    assert_eq!(by_handle.data.len(), 1);
+    assert_eq!(by_handle.data[0].external_chat_id, "-100999888777");
+    assert_eq!(by_handle.data[0].title, "Choices Music Vault");
+
+    // Unsupported peer kind returns validation error cleanly even when `q` is provided.
+    let invalid_kind = list_session_dialogs_with_backend(
+        &owner,
+        sid,
+        ListDialogsQuery {
+            limit: Some(50),
+            offset: Some(0),
+            kind: Some("invalid".into()),
+            q: Some("choices".into()),
+        },
+        &backend,
+    )
+    .await;
+    assert!(invalid_kind.is_err());
+
+    // HTTP query parameters (`q`, `kind`, `limit`, `offset`) deserialize cleanly for authorized owner.
+    let http_res = app
+        .get(format!(
+            "/account/telegram-connections/{sid}/dialogs?q=choices&kind=channel&limit=50&offset=0"
+        ))
+        .acting_as(&owner)
+        .await;
+    if cfg!(not(feature = "grammers-client")) {
+        http_res.assert_status(503);
+    }
 
     Ok(())
 }
