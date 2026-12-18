@@ -143,6 +143,147 @@ impl Runtime {
         Ok(proofs)
     }
 
+    pub(crate) async fn verify_managed_channel_rights(
+        &mut self,
+        channel_chat_id: i64,
+        beneficiary_peer_id: i64,
+    ) -> laravel::Result<Result<String, &'static str>> {
+        use super::provider::UploadDestination;
+        use super::publication::telegram::{check_managed_channel_rights, normalize_bot_api_chat_id};
+        use grammers_client::InvocationError;
+
+        self.check_ownership().await?;
+        self.check_flood().await?;
+        let dc_id = self.forwarding_dc()?;
+        let (true, bare_id) = normalize_bot_api_chat_id(UploadDestination::Channel(channel_chat_id))? else {
+            return Ok(Err("channel_inaccessible"));
+        };
+        let Ok(access_hash) = self.resolve_channel_access_hash(channel_chat_id, bare_id, dc_id).await else {
+            return Ok(Err("channel_inaccessible"));
+        };
+        let Ok(beneficiary_access_hash) = self.resolve_user_access_hash(beneficiary_peer_id).await else {
+            return Ok(Err("owner_not_creator"));
+        };
+        let res = match tokio::time::timeout(
+            RPC_DEADLINE,
+            self.client.invoke_in_dc(
+                dc_id,
+                &tl::functions::channels::GetChannels {
+                    id: vec![
+                        tl::types::InputChannel {
+                            channel_id: bare_id,
+                            access_hash,
+                        }
+                        .into(),
+                    ],
+                },
+            ),
+        )
+        .await
+        {
+            Ok(Ok(res)) => res,
+            Ok(Err(error)) => return Err(self.restore_failure(error).await),
+            Err(_) => return Err(SessionError::Unavailable.into()),
+        };
+        let chats = match res {
+            tl::enums::messages::Chats::Chats(v) => v.chats,
+            tl::enums::messages::Chats::Slice(v) => v.chats,
+        };
+        let [tl::enums::Chat::Channel(ch)] = chats.as_slice() else {
+            return Ok(Err("channel_inaccessible"));
+        };
+        if ch.id != bare_id {
+            return Ok(Err("channel_inaccessible"));
+        }
+        let participant = match tokio::time::timeout(
+            RPC_DEADLINE,
+            self.client.invoke_in_dc(
+                dc_id,
+                &tl::functions::channels::GetParticipant {
+                    channel: tl::types::InputChannel {
+                        channel_id: bare_id,
+                        access_hash,
+                    }
+                    .into(),
+                    participant: tl::types::InputPeerUser {
+                        user_id: beneficiary_peer_id,
+                        access_hash: beneficiary_access_hash,
+                    }
+                    .into(),
+                },
+            ),
+        )
+        .await
+        {
+            Ok(Ok(tl::enums::channels::ChannelParticipant::Participant(p))) => Some(p.participant),
+            Ok(Err(InvocationError::Rpc(rpc)))
+                if matches!(
+                    rpc.name.as_str(),
+                    "USER_NOT_PARTICIPANT" | "CHAT_ADMIN_REQUIRED" | "CHANNEL_PRIVATE" | "CHANNEL_INVALID"
+                ) =>
+            {
+                None
+            }
+            Ok(Err(error)) => return Err(self.restore_failure(error).await),
+            Err(_) => return Err(SessionError::Unavailable.into()),
+        };
+        Ok(check_managed_channel_rights(ch, participant.as_ref(), beneficiary_peer_id).map(|()| ch.title.clone()))
+    }
+
+    pub(crate) async fn recent_channel_proofs(
+        &mut self,
+        pending_peers: &[i64],
+    ) -> laravel::Result<Vec<(i64, String, i64, String)>> {
+        if pending_peers.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.check_ownership().await?;
+        self.check_flood().await?;
+        let mut dialogs = self.client.iter_dialogs();
+        let mut candidates = Vec::new();
+        for _ in 0..100 {
+            let dialog = match dialogs.next().await {
+                Ok(Some(dialog)) => dialog,
+                Ok(None) => break,
+                Err(error) => return Err(self.restore_failure(error).await),
+            };
+            let (Peer::Channel(channel), Some(msg)) = (dialog.peer, dialog.last_message) else {
+                continue;
+            };
+            if msg.outgoing()
+                || msg.forward_header().is_some()
+                || msg.edit_date().is_some()
+                || msg.via_bot_id().is_some()
+                || msg.media().is_some()
+                || msg.peer_id() != channel.id()
+            {
+                continue;
+            }
+            let text = msg.text().trim();
+            let Some(hex) = text.strip_prefix("ROXI-CH-").or_else(|| text.strip_prefix("roxi-ch-")) else {
+                continue;
+            };
+            if hex.len() == 32
+                && hex.bytes().all(|b| b.is_ascii_hexdigit())
+                && let Some(bot_chat_id) = channel.id().bot_api_dialog_id()
+                && bot_chat_id <= -1_000_000_000_001
+            {
+                candidates.push((bot_chat_id, text.to_owned()));
+            }
+        }
+        let mut proofs = Vec::new();
+        for (channel_chat_id, code) in candidates {
+            for &peer_id in pending_peers {
+                self.check_ownership().await?;
+                if let Ok(title) = self.verify_managed_channel_rights(channel_chat_id, peer_id).await? {
+                    proofs.push((channel_chat_id, title, peer_id, code));
+                    break;
+                }
+            }
+        }
+        Ok(proofs)
+    }
+
     /// Start from a dedicated command/job, outside an enclosing DB transaction.
     /// No default direct connection: the caller must select a trusted route.
     pub async fn start(
@@ -688,21 +829,175 @@ impl Runtime {
         Ok(grammers_client::session::Session::home_dc_id(self.session.as_ref())?)
     }
 
+    async fn resolve_user_access_hash(&self, user_id: i64) -> laravel::Result<i64> {
+        use super::provider::ProviderError;
+        use grammers_session::types::{PeerId, PeerInfo};
+
+        if user_id <= 0 {
+            return Err(ProviderError::ScopeMismatch.into());
+        }
+        let peer_id = PeerId::user_unchecked(user_id);
+        if let Some(PeerInfo::User {
+            id,
+            auth: Some(auth),
+            bot,
+            is_self,
+        }) = grammers_client::session::Session::peer(self.session.as_ref(), peer_id)
+            .await
+            .map_err(|_| ProviderError::Unavailable)?
+        {
+            if id != user_id || bot != Some(false) || is_self != Some(false) {
+                return Err(ProviderError::ScopeMismatch.into());
+            }
+            return Ok(auth.hash());
+        }
+        let mut dialogs = self.client.iter_dialogs();
+        let mut scanned = 0usize;
+        while scanned < 200 {
+            let next_dialog = tokio::time::timeout(RPC_DEADLINE, dialogs.next())
+                .await
+                .map_err(|_| ProviderError::Unavailable)?
+                .map_err(|_| ProviderError::Unavailable)?;
+            let Some(dialog) = next_dialog else {
+                break;
+            };
+            scanned += 1;
+            if let Peer::User(u) = dialog.peer()
+                && u.id().bare_id() == Some(user_id)
+            {
+                if u.is_bot() || u.is_self() {
+                    return Err(ProviderError::ScopeMismatch.into());
+                }
+                if let Some(peer_ref) = u.to_ref().await.map_err(|_| ProviderError::Unavailable)? {
+                    return Ok(peer_ref.auth.hash());
+                }
+            }
+        }
+        Err(ProviderError::Unavailable.into())
+    }
+
+    async fn resolve_channel_access_hash(&self, chat_id: i64, bare_id: i64, dc_id: i32) -> laravel::Result<i64> {
+        use super::provider::ProviderError;
+        use grammers_session::types::{PeerId, PeerInfo, PeerKind};
+
+        let peer_id = PeerId::channel_unchecked(bare_id);
+        if let Some(PeerInfo::Channel {
+            id, auth: Some(auth), ..
+        }) = grammers_client::session::Session::peer(self.session.as_ref(), peer_id)
+            .await
+            .map_err(|_| ProviderError::Unavailable)?
+            && id == bare_id
+        {
+            return Ok(auth.hash());
+        }
+        let mut dialogs = self.client.iter_dialogs();
+        let mut scanned = 0usize;
+        while scanned < 500 {
+            let next_dialog = tokio::time::timeout(RPC_DEADLINE, dialogs.next())
+                .await
+                .map_err(|_| ProviderError::Unavailable)?
+                .map_err(|_| ProviderError::Unavailable)?;
+            let Some(dialog) = next_dialog else {
+                break;
+            };
+            scanned += 1;
+            let peer = dialog.peer();
+            let id_matches = peer.id().bot_api_dialog_id() == Some(chat_id) || peer.id().bare_id() == Some(bare_id);
+            if id_matches
+                && let Some(peer_ref) = peer.to_ref().await.map_err(|_| ProviderError::Unavailable)?
+                && peer_ref.id.kind() == PeerKind::Channel
+            {
+                return Ok(peer_ref.auth.hash());
+            }
+        }
+        if let Ok(chats) = tokio::time::timeout(
+            RPC_DEADLINE,
+            self.client.invoke_in_dc(
+                dc_id,
+                &tl::functions::channels::GetChannels {
+                    id: vec![
+                        tl::types::InputChannel {
+                            channel_id: bare_id,
+                            access_hash: 0,
+                        }
+                        .into(),
+                    ],
+                },
+            ),
+        )
+        .await
+        .map_err(|_| ProviderError::Unavailable)?
+        {
+            let items = match chats {
+                tl::enums::messages::Chats::Chats(v) => v.chats,
+                tl::enums::messages::Chats::Slice(v) => v.chats,
+            };
+            if let [tl::enums::Chat::Channel(ch)] = items.as_slice()
+                && ch.id == bare_id
+                && !ch.left
+                && !ch.restricted
+                && let Some(access_hash) = ch.access_hash
+            {
+                return Ok(access_hash);
+            }
+        }
+        Err(ProviderError::Unavailable.into())
+    }
+
+    async fn resolve_managed_channel_guard(
+        &self,
+        binding: super::provider::UploadBinding,
+    ) -> laravel::Result<Option<super::publication::telegram::ManagedChannelGuard>> {
+        use super::provider::{ProviderError, UploadDestination};
+        let Some(target) = crate::domains::telegram::actions::managed_uploads::channel_verification_target(
+            binding.user_id,
+            binding.transfer,
+        )
+        .await?
+        else {
+            return Ok(None);
+        };
+        if target.service_session_id != binding.session_id
+            || binding.destination != UploadDestination::Channel(target.destination_chat_id)
+        {
+            return Err(ProviderError::ScopeMismatch.into());
+        }
+        let beneficiary_access_hash = self.resolve_user_access_hash(target.beneficiary_peer_id).await?;
+        Ok(Some(super::publication::telegram::ManagedChannelGuard {
+            drive_id: target.drive_id,
+            service_session_id: target.service_session_id,
+            beneficiary_user_id: target.beneficiary_peer_id,
+            beneficiary_access_hash,
+        }))
+    }
+
     async fn resolve_publication_target(
         &self,
         binding: super::provider::UploadBinding,
-    ) -> laravel::Result<(bool, super::publication::telegram::TargetPeer)> {
+    ) -> laravel::Result<(
+        bool,
+        super::publication::telegram::TargetPeer,
+        Option<super::publication::telegram::ManagedChannelGuard>,
+    )> {
         use super::provider::{ProviderError, UploadDestination};
         use super::publication::telegram::{TargetPeer, normalize_bot_api_chat_id};
         use grammers_session::types::{PeerId, PeerInfo, PeerKind};
 
         let is_bot = self.session.lease().kind() == ConnectionKind::Bot;
+        let managed_channel = self.resolve_managed_channel_guard(binding).await?;
         let chat_id = match binding.destination {
             UploadDestination::SavedMessages => {
                 if is_bot {
                     return Err(SessionError::Identity.into());
                 }
-                return Ok((false, TargetPeer::SavedMessages));
+                return Ok((false, TargetPeer::SavedMessages, None));
+            }
+            UploadDestination::DirectUser(user_id) => {
+                if is_bot || user_id == binding.account_id {
+                    return Err(ProviderError::ScopeMismatch.into());
+                }
+                let access_hash = self.resolve_user_access_hash(user_id).await?;
+                return Ok((false, TargetPeer::DirectUser { user_id, access_hash }, None));
             }
             UploadDestination::Channel(id) | UploadDestination::Group(id) => id,
         };
@@ -728,10 +1023,11 @@ impl Runtime {
                             channel_id: id,
                             access_hash: auth.hash(),
                         },
+                        managed_channel,
                     ));
                 }
                 PeerInfo::Chat { id } if !is_channel_prefix && id == bare_id => {
-                    return Ok((is_bot, TargetPeer::BasicGroup { chat_id: id }));
+                    return Ok((is_bot, TargetPeer::BasicGroup { chat_id: id }, None));
                 }
                 _ => {}
             }
@@ -761,11 +1057,12 @@ impl Runtime {
                                     channel_id,
                                     access_hash: peer_ref.auth.hash(),
                                 },
+                                managed_channel,
                             ));
                         }
                         PeerKind::Chat if !is_channel_prefix => {
                             let cid = peer_ref.id.bare_id().ok_or(ProviderError::Unavailable)?;
-                            return Ok((is_bot, TargetPeer::BasicGroup { chat_id: cid }));
+                            return Ok((is_bot, TargetPeer::BasicGroup { chat_id: cid }, None));
                         }
                         _ => {}
                     }
@@ -808,12 +1105,13 @@ impl Runtime {
                             channel_id: ch.id,
                             access_hash,
                         },
+                        managed_channel,
                     ));
                 }
             }
             Err(ProviderError::Unavailable.into())
         } else {
-            Ok((is_bot, TargetPeer::BasicGroup { chat_id: bare_id }))
+            Ok((is_bot, TargetPeer::BasicGroup { chat_id: bare_id }, None))
         }
     }
 
@@ -842,11 +1140,11 @@ impl Runtime {
         use crate::domains::transfers::durable::pipeline::{self, telegram::TelegramParts};
         if !matches!(self.challenge, Challenge::Verified(account) if account==binding.account_id)
             || self.session.lease().id() != binding.session_id
-            || self.session.lease().user_id() != binding.user_id
             || self.forwarding_dc()? != binding.dc_id
         {
             return Err(SessionError::Identity.into());
         }
+        super::provider::ensure_runtime_binding(binding, self.session.lease().user_id()).await?;
         let transport = TelegramParts::from_verified(&self.client, &self.ownership_failed, binding, self.proxied);
         let result = pipeline::tick_with_decision(
             spool,
@@ -868,19 +1166,20 @@ impl Runtime {
         self.check_ownership().await?;
         if !matches!(self.challenge, Challenge::Verified(account) if account==binding.account_id)
             || self.session.lease().id() != binding.session_id
-            || self.session.lease().user_id() != binding.user_id
             || self.forwarding_dc()? != binding.dc_id
         {
             return Err(SessionError::Identity.into());
         }
-        let (is_bot, target) = self.resolve_publication_target(binding).await?;
+        super::provider::ensure_runtime_binding(binding, self.session.lease().user_id()).await?;
+        let (is_bot, target, managed_channel) = self.resolve_publication_target(binding).await?;
         let transport = super::publication::telegram::TelegramPublication::new(
             &self.client,
             &self.ownership_failed,
             binding,
             is_bot,
             target,
-        );
+        )
+        .with_managed_channel(managed_channel);
         let result = super::publication::publish_and_verify(spool, &transport, binding).await;
         self.checked_result(result)
     }
@@ -893,19 +1192,20 @@ impl Runtime {
         self.check_ownership().await?;
         if !matches!(self.challenge, Challenge::Verified(account) if account==binding.account_id)
             || self.session.lease().id() != binding.session_id
-            || self.session.lease().user_id() != binding.user_id
             || self.forwarding_dc()? != binding.dc_id
         {
             return Err(SessionError::Identity.into());
         }
-        let (is_bot, target) = self.resolve_publication_target(binding).await?;
+        super::provider::ensure_runtime_binding(binding, self.session.lease().user_id()).await?;
+        let (is_bot, target, managed_channel) = self.resolve_publication_target(binding).await?;
         let transport = super::publication::telegram::TelegramPublication::new(
             &self.client,
             &self.ownership_failed,
             binding,
             is_bot,
             target,
-        );
+        )
+        .with_managed_channel(managed_channel);
         let result = super::publication::verify_existing(&transport, binding, message_id).await;
         self.checked_result(result)
     }
@@ -918,19 +1218,20 @@ impl Runtime {
         self.check_ownership().await?;
         if !matches!(self.challenge,Challenge::Verified(account) if account==binding.account_id)
             || self.session.lease().id() != binding.session_id
-            || self.session.lease().user_id() != binding.user_id
             || self.forwarding_dc()? != binding.dc_id
         {
             return Err(SessionError::Identity.into());
         }
-        let (is_bot, target) = self.resolve_publication_target(binding).await?;
+        super::provider::ensure_runtime_binding(binding, self.session.lease().user_id()).await?;
+        let (is_bot, target, managed_channel) = self.resolve_publication_target(binding).await?;
         let transport = super::publication::telegram::TelegramPublication::new(
             &self.client,
             &self.ownership_failed,
             binding,
             is_bot,
             target,
-        );
+        )
+        .with_managed_channel(managed_channel);
         let result = super::remote_audit::audit(&transport, binding, full).await;
         self.checked_result(result)
     }
@@ -945,19 +1246,20 @@ impl Runtime {
         self.check_ownership().await?;
         if !matches!(self.challenge,Challenge::Verified(account) if account==binding.account_id)
             || self.session.lease().id() != binding.session_id
-            || self.session.lease().user_id() != binding.user_id
             || self.forwarding_dc()? != binding.dc_id
         {
             return Err(SessionError::Identity.into());
         }
-        let (is_bot, target) = self.resolve_publication_target(binding).await?;
+        super::provider::ensure_runtime_binding(binding, self.session.lease().user_id()).await?;
+        let (is_bot, target, managed_channel) = self.resolve_publication_target(binding).await?;
         let transport = super::publication::telegram::TelegramPublication::new(
             &self.client,
             &self.ownership_failed,
             binding,
             is_bot,
             target,
-        );
+        )
+        .with_managed_channel(managed_channel);
         let result = if corrupt {
             spool.recover_corrupted_source(&transport, binding, kind).await
         } else {
@@ -975,19 +1277,20 @@ impl Runtime {
         self.check_ownership().await?;
         if !matches!(self.challenge,Challenge::Verified(account) if account==binding.account_id)
             || self.session.lease().id() != binding.session_id
-            || self.session.lease().user_id() != binding.user_id
             || self.forwarding_dc()? != binding.dc_id
         {
             return Err(SessionError::Identity.into());
         }
-        let (is_bot, target) = self.resolve_publication_target(binding).await?;
+        super::provider::ensure_runtime_binding(binding, self.session.lease().user_id()).await?;
+        let (is_bot, target, managed_channel) = self.resolve_publication_target(binding).await?;
         let transport = super::publication::telegram::TelegramPublication::new(
             &self.client,
             &self.ownership_failed,
             binding,
             is_bot,
             target,
-        );
+        )
+        .with_managed_channel(managed_channel);
         let result = super::deletion::settle(spool, &transport, binding, mode).await;
         self.checked_result(result)
     }
@@ -1001,19 +1304,20 @@ impl Runtime {
         self.check_ownership().await?;
         if !matches!(self.challenge,Challenge::Verified(account) if account==binding.account_id)
             || self.session.lease().id() != binding.session_id
-            || self.session.lease().user_id() != binding.user_id
             || self.forwarding_dc()? != binding.dc_id
         {
             return Err(SessionError::Identity.into());
         }
-        let (is_bot, target) = self.resolve_publication_target(binding).await?;
+        super::provider::ensure_runtime_binding(binding, self.session.lease().user_id()).await?;
+        let (is_bot, target, managed_channel) = self.resolve_publication_target(binding).await?;
         let transport = super::publication::telegram::TelegramPublication::new(
             &self.client,
             &self.ownership_failed,
             binding,
             is_bot,
             target,
-        );
+        )
+        .with_managed_channel(managed_channel);
         let result = spool.fill_cache_parallel(&transport, binding, width).await;
         self.checked_result(result)
     }

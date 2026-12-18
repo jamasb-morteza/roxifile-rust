@@ -125,7 +125,7 @@ pub async fn publish_and_verify(
         return Err(ProviderError::ScopeMismatch.into());
     }
     provider::check_scope(binding.user_id, binding.transfer, transport.scope()).await?;
-    super::rpc::ensure_ready(binding.user_id, binding.session_id).await?;
+    super::rpc::ensure_ready(provider::service_owner(binding).await?, binding.session_id).await?;
     let id = binding.transfer.get();
     let source_started = std::time::Instant::now();
     let lease = durable::acquire_new_publication(binding.user_id, binding.transfer).await?;
@@ -198,7 +198,7 @@ pub async fn verify_existing(
         return Err(ProviderError::ScopeMismatch.into());
     }
     provider::check_scope(binding.user_id, binding.transfer, transport.scope()).await?;
-    super::rpc::ensure_ready(binding.user_id, binding.session_id).await?;
+    super::rpc::ensure_ready(provider::service_owner(binding).await?, binding.session_id).await?;
     let snapshot = durable::read_finalization(binding.user_id, binding.transfer).await?;
     if !matches!(snapshot.state.as_str(), "publishing" | "verifying" | "needs_review")
         || snapshot.destination_key.as_deref() != Some(binding.destination_key().as_str())
@@ -492,6 +492,7 @@ pub(crate) mod telegram {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub(crate) enum TargetPeer {
         SavedMessages,
+        DirectUser { user_id: i64, access_hash: i64 },
         Channel { channel_id: i64, access_hash: i64 },
         BasicGroup { chat_id: i64 },
     }
@@ -500,6 +501,7 @@ pub(crate) mod telegram {
         fn input_peer(self) -> tl::enums::InputPeer {
             match self {
                 Self::SavedMessages => tl::enums::InputPeer::PeerSelf,
+                Self::DirectUser { user_id, access_hash } => tl::types::InputPeerUser { user_id, access_hash }.into(),
                 Self::Channel {
                     channel_id,
                     access_hash,
@@ -512,9 +514,17 @@ pub(crate) mod telegram {
             }
         }
 
+        fn input_user(self) -> laravel::Result<tl::enums::InputUser> {
+            match self {
+                Self::DirectUser { user_id, access_hash } => Ok(tl::types::InputUser { user_id, access_hash }.into()),
+                _ => Err(ProviderError::Unsupported.into()),
+            }
+        }
+
         fn matches_peer(self, peer: &tl::enums::Peer, account: i64) -> bool {
             match (self, peer) {
                 (Self::SavedMessages, tl::enums::Peer::User(p)) => p.user_id == account,
+                (Self::DirectUser { user_id, .. }, tl::enums::Peer::User(p)) => p.user_id == user_id,
                 (Self::Channel { channel_id, .. }, tl::enums::Peer::Channel(p)) => p.channel_id == channel_id,
                 (Self::BasicGroup { chat_id }, tl::enums::Peer::Chat(p)) => p.chat_id == chat_id,
                 _ => false,
@@ -522,9 +532,27 @@ pub(crate) mod telegram {
         }
     }
 
+    fn direct_message_sender_matches(
+        outgoing: bool,
+        recipient_peer: &tl::enums::Peer,
+        sender: Option<&tl::enums::Peer>,
+        service_user_id: i64,
+        recipient_user_id: i64,
+    ) -> bool {
+        if !outgoing || !matches!(recipient_peer, tl::enums::Peer::User(peer) if peer.user_id == recipient_user_id) {
+            return false;
+        }
+        match sender {
+            Some(tl::enums::Peer::User(peer)) => peer.user_id == service_user_id,
+            Some(_) => false,
+            None => true,
+        }
+    }
+
     pub(crate) fn normalize_bot_api_chat_id(destination: UploadDestination) -> laravel::Result<(bool, i64)> {
         match destination {
             UploadDestination::SavedMessages => Err(ProviderError::Unsupported.into()),
+            UploadDestination::DirectUser(_) => Err(ProviderError::Unsupported.into()),
             UploadDestination::Channel(id) => {
                 if id <= -1_000_000_000_001 {
                     let bare = id
@@ -559,6 +587,51 @@ pub(crate) mod telegram {
         }
     }
 
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) struct ManagedChannelGuard {
+        pub(crate) drive_id: i64,
+        pub(crate) service_session_id: i64,
+        pub(crate) beneficiary_user_id: i64,
+        pub(crate) beneficiary_access_hash: i64,
+    }
+
+    pub(crate) fn check_managed_channel_rights(
+        channel: &tl::types::Channel,
+        participant: Option<&tl::enums::ChannelParticipant>,
+        expected_creator_id: i64,
+    ) -> Result<(), &'static str> {
+        if channel.left {
+            return Err("service_left");
+        }
+        if channel.restricted || !channel.broadcast || channel.megagroup {
+            return Err("channel_inaccessible");
+        }
+        if channel.username.as_deref().is_some_and(|u| !u.is_empty())
+            || channel.usernames.as_ref().is_some_and(|list| !list.is_empty())
+        {
+            return Err("channel_not_private");
+        }
+        let service_has_rights = channel.creator
+            || matches!(
+                channel.admin_rights,
+                Some(tl::enums::ChatAdminRights::Rights(ref r)) if r.post_messages && r.delete_messages
+            );
+        if !service_has_rights {
+            return Err(if channel.admin_rights.is_none() {
+                "service_not_admin"
+            } else {
+                "service_missing_post_rights"
+            });
+        }
+        if !matches!(
+            participant,
+            Some(tl::enums::ChannelParticipant::Creator(c)) if c.user_id == expected_creator_id
+        ) {
+            return Err("owner_not_creator");
+        }
+        Ok(())
+    }
+
     pub struct TelegramPublication<'a> {
         client: &'a Client,
         ownership_failed: &'a AtomicBool,
@@ -566,6 +639,7 @@ pub(crate) mod telegram {
         scope: String,
         is_bot: bool,
         target: TargetPeer,
+        managed_channel: Option<ManagedChannelGuard>,
     }
     impl<'a> TelegramPublication<'a> {
         pub(crate) fn new(
@@ -582,7 +656,12 @@ pub(crate) mod telegram {
                 scope: binding.scope(),
                 is_bot,
                 target,
+                managed_channel: None,
             }
+        }
+        pub(crate) fn with_managed_channel(mut self, guard: Option<ManagedChannelGuard>) -> Self {
+            self.managed_channel = guard;
+            self
         }
         fn check_ownership(&self) -> laravel::Result<()> {
             if self.ownership_failed.load(Ordering::Acquire) {
@@ -636,6 +715,7 @@ pub(crate) mod telegram {
         }
         async fn preflight(&self) -> laravel::Result<()> {
             self.check_ownership()?;
+            provider::ensure_runtime_binding(self.binding, provider::service_owner(self.binding).await?).await?;
             let users = self
                 .client
                 .invoke_in_dc(
@@ -648,7 +728,9 @@ pub(crate) mod telegram {
                 .map_err(read_error)?;
             check_self_user(&users, self.binding.account_id, self.is_bot)?;
             self.check_ownership()?;
-            super::super::rpc::ensure_ready(self.binding.user_id, self.binding.session_id).await?;
+            provider::ensure_runtime_binding(self.binding, provider::service_owner(self.binding).await?).await?;
+            super::super::rpc::ensure_ready(provider::service_owner(self.binding).await?, self.binding.session_id)
+                .await?;
             match self.target {
                 TargetPeer::SavedMessages => {
                     // Empty Saved Messages is valid. Only accept normal history
@@ -699,10 +781,88 @@ pub(crate) mod telegram {
                         tl::enums::messages::Chats::Chats(v) => v.chats,
                         tl::enums::messages::Chats::Slice(v) => v.chats,
                     };
-                    match chats.as_slice() {
-                        [tl::enums::Chat::Channel(ch)] if ch.id == channel_id && !ch.left && !ch.restricted => Ok(()),
-                        _ => Err(ProviderError::Unavailable.into()),
+                    let [tl::enums::Chat::Channel(ch)] = chats.as_slice() else {
+                        if let Some(guard) = self.managed_channel {
+                            let _ = super::super::managed_channels::record_permission_loss(
+                                guard.drive_id,
+                                guard.service_session_id,
+                                "channel_inaccessible",
+                            )
+                            .await;
+                        }
+                        return Err(ProviderError::Unavailable.into());
+                    };
+                    if ch.id != channel_id || ch.left || ch.restricted {
+                        if let Some(guard) = self.managed_channel {
+                            let reason = if ch.left {
+                                "service_left"
+                            } else {
+                                "channel_inaccessible"
+                            };
+                            let _ = super::super::managed_channels::record_permission_loss(
+                                guard.drive_id,
+                                guard.service_session_id,
+                                reason,
+                            )
+                            .await;
+                        }
+                        return Err(ProviderError::Unavailable.into());
                     }
+                    if let Some(guard) = self.managed_channel {
+                        let participant = match self
+                            .client
+                            .invoke_in_dc(
+                                self.binding.dc_id,
+                                &tl::functions::channels::GetParticipant {
+                                    channel: tl::types::InputChannel {
+                                        channel_id,
+                                        access_hash,
+                                    }
+                                    .into(),
+                                    participant: tl::types::InputPeerUser {
+                                        user_id: guard.beneficiary_user_id,
+                                        access_hash: guard.beneficiary_access_hash,
+                                    }
+                                    .into(),
+                                },
+                            )
+                            .await
+                        {
+                            Ok(tl::enums::channels::ChannelParticipant::Participant(p)) => Some(p.participant),
+                            Err(InvocationError::Rpc(rpc))
+                                if matches!(
+                                    rpc.name.as_str(),
+                                    "USER_NOT_PARTICIPANT"
+                                        | "CHAT_ADMIN_REQUIRED"
+                                        | "CHANNEL_PRIVATE"
+                                        | "CHANNEL_INVALID"
+                                ) =>
+                            {
+                                None
+                            }
+                            Err(error) => return Err(read_error(error)),
+                        };
+                        match check_managed_channel_rights(ch, participant.as_ref(), guard.beneficiary_user_id) {
+                            Ok(()) => {
+                                super::super::managed_channels::record_rights_verified(
+                                    guard.drive_id,
+                                    guard.service_session_id,
+                                    &ch.title,
+                                )
+                                .await?;
+                            }
+                            Err(reason) => {
+                                let _ = super::super::managed_channels::record_permission_loss(
+                                    guard.drive_id,
+                                    guard.service_session_id,
+                                    reason,
+                                )
+                                .await;
+                                return Err(ProviderError::Unavailable.into());
+                            }
+                        }
+                    }
+                    Ok(())
                 }
                 TargetPeer::BasicGroup { chat_id } => {
                     let res = self
@@ -722,10 +882,35 @@ pub(crate) mod telegram {
                         _ => Err(ProviderError::Unavailable.into()),
                     }
                 }
+                TargetPeer::DirectUser { user_id, .. } => {
+                    let users = self
+                        .client
+                        .invoke_in_dc(
+                            self.binding.dc_id,
+                            &tl::functions::users::GetUsers {
+                                id: vec![self.target.input_user()?],
+                            },
+                        )
+                        .await
+                        .map_err(read_error)?;
+                    match users.as_slice() {
+                        [tl::enums::User::User(user)]
+                            if user.id == user_id
+                                && !user.bot
+                                && !user.is_self
+                                && !user.min
+                                && user.access_hash.is_some() =>
+                        {
+                            Ok(())
+                        }
+                        _ => Err(ProviderError::ScopeMismatch.into()),
+                    }
+                }
             }
         }
         async fn publish(&self, r: &PublishRequest) -> laravel::Result<i32> {
             self.check_ownership()?;
+            provider::ensure_runtime_binding(self.binding, provider::service_owner(self.binding).await?).await?;
             let parts = i32::try_from(r.parts).map_err(|_| ProviderError::Unsupported)?;
             let file = if r.size.get() > 10 * 1024 * 1024 {
                 tl::types::InputFileBig {
@@ -796,6 +981,7 @@ pub(crate) mod telegram {
         }
         async fn inspect(&self, id: i32) -> laravel::Result<RemoteDocument<Self::Location>> {
             self.check_ownership()?;
+            provider::ensure_runtime_binding(self.binding, provider::service_owner(self.binding).await?).await?;
             let result = match self.target {
                 TargetPeer::Channel {
                     channel_id,
@@ -815,7 +1001,7 @@ pub(crate) mod telegram {
                     )
                     .await
                     .map_err(read_error)?,
-                TargetPeer::SavedMessages | TargetPeer::BasicGroup { .. } => self
+                TargetPeer::DirectUser { .. } | TargetPeer::SavedMessages | TargetPeer::BasicGroup { .. } => self
                     .client
                     .invoke_in_dc(
                         self.binding.dc_id,
@@ -839,6 +1025,17 @@ pub(crate) mod telegram {
                 return Err(ProviderError::Unavailable.into());
             };
             if message.id != id || !self.target.matches_peer(&message.peer_id, self.binding.account_id) {
+                return Err(ProviderError::ScopeMismatch.into());
+            }
+            if let TargetPeer::DirectUser { user_id, .. } = self.target
+                && !direct_message_sender_matches(
+                    message.out,
+                    &message.peer_id,
+                    message.from_id.as_ref(),
+                    self.binding.account_id,
+                    user_id,
+                )
+            {
                 return Err(ProviderError::ScopeMismatch.into());
             }
             let Some(tl::enums::MessageMedia::Document(media)) = message.media else {
@@ -881,6 +1078,7 @@ pub(crate) mod telegram {
         }
         async fn read_chunk(&self, location: &Self::Location, offset: i64) -> laravel::Result<Vec<u8>> {
             self.check_ownership()?;
+            provider::ensure_runtime_binding(self.binding, provider::service_owner(self.binding).await?).await?;
             let result = self
                 .client
                 .invoke_in_dc(
@@ -904,6 +1102,7 @@ pub(crate) mod telegram {
     impl super::super::deletion::DeletionTransport for TelegramPublication<'_> {
         async fn delete_message(&self, id: i32) -> laravel::Result<()> {
             self.check_ownership()?;
+            provider::ensure_runtime_binding(self.binding, provider::service_owner(self.binding).await?).await?;
             if id <= 0 {
                 return Err(ProviderError::ScopeMismatch.into());
             }
@@ -926,7 +1125,7 @@ pub(crate) mod telegram {
                     )
                     .await
                     .map_err(read_error)?,
-                TargetPeer::SavedMessages | TargetPeer::BasicGroup { .. } => self
+                TargetPeer::DirectUser { .. } | TargetPeer::SavedMessages | TargetPeer::BasicGroup { .. } => self
                     .client
                     .invoke_in_dc(
                         self.binding.dc_id,
@@ -945,6 +1144,7 @@ pub(crate) mod telegram {
         }
         async fn absent(&self, id: i32) -> laravel::Result<bool> {
             self.check_ownership()?;
+            provider::ensure_runtime_binding(self.binding, provider::service_owner(self.binding).await?).await?;
             if id <= 0 {
                 return Err(ProviderError::ScopeMismatch.into());
             }
@@ -967,7 +1167,7 @@ pub(crate) mod telegram {
                     )
                     .await
                     .map_err(read_error)?,
-                TargetPeer::SavedMessages | TargetPeer::BasicGroup { .. } => self
+                TargetPeer::DirectUser { .. } | TargetPeer::SavedMessages | TargetPeer::BasicGroup { .. } => self
                     .client
                     .invoke_in_dc(
                         self.binding.dc_id,
@@ -1157,6 +1357,62 @@ pub(crate) mod telegram {
                 .is_err()
             );
 
+            let direct_user = TargetPeer::DirectUser {
+                user_id: 700_123,
+                access_hash: 88,
+            };
+            let recipient: tl::enums::Peer = tl::types::PeerUser { user_id: 700_123 }.into();
+            let service: tl::enums::Peer = tl::types::PeerUser { user_id: 42 }.into();
+            let wrong_sender: tl::enums::Peer = tl::types::PeerUser { user_id: 99 }.into();
+            let channel_sender: tl::enums::Peer = tl::types::PeerChannel { channel_id: 700_123 }.into();
+            assert!(direct_message_sender_matches(true, &recipient, None, 42, 700_123));
+            assert!(direct_message_sender_matches(
+                true,
+                &recipient,
+                Some(&service),
+                42,
+                700_123
+            ));
+            assert!(!direct_message_sender_matches(false, &recipient, None, 42, 700_123));
+            assert!(!direct_message_sender_matches(
+                false,
+                &recipient,
+                Some(&service),
+                42,
+                700_123
+            ));
+            assert!(!direct_message_sender_matches(
+                true,
+                &recipient,
+                Some(&wrong_sender),
+                42,
+                700_123
+            ));
+            assert!(!direct_message_sender_matches(
+                true,
+                &recipient,
+                Some(&channel_sender),
+                42,
+                700_123
+            ));
+            assert!(!direct_message_sender_matches(true, &service, None, 42, 700_123));
+            assert!(direct_user.matches_peer(&tl::types::PeerUser { user_id: 700_123 }.into(), 42));
+            assert!(!direct_user.matches_peer(&tl::types::PeerUser { user_id: 42 }.into(), 42));
+            assert!(matches!(
+                direct_user.input_peer(),
+                tl::enums::InputPeer::User(tl::types::InputPeerUser {
+                    user_id: 700_123,
+                    access_hash: 88
+                })
+            ));
+            assert!(matches!(
+                direct_user.input_user().unwrap(),
+                tl::enums::InputUser::User(tl::types::InputUser {
+                    user_id: 700_123,
+                    access_hash: 88
+                })
+            ));
+
             let group_target = TargetPeer::BasicGroup { chat_id: 555444333 };
             assert!(
                 explicit_absence(
@@ -1282,6 +1538,160 @@ pub(crate) mod telegram {
             };
             assert_eq!(sent_id(response(), 987).unwrap(), 123);
             assert!(sent_id(response(), 988).is_err());
+        }
+
+        #[test]
+        fn managed_channel_rights_enforce_private_broadcast_service_admin_and_owner_creator() {
+            let rights = |post: bool, delete: bool| {
+                tl::enums::ChatAdminRights::Rights(tl::types::ChatAdminRights {
+                    change_info: false,
+                    post_messages: post,
+                    edit_messages: false,
+                    delete_messages: delete,
+                    ban_users: false,
+                    invite_users: false,
+                    pin_messages: false,
+                    add_admins: false,
+                    anonymous: false,
+                    manage_call: false,
+                    other: false,
+                    manage_topics: false,
+                    post_stories: false,
+                    edit_stories: false,
+                    delete_stories: false,
+                    manage_direct_messages: false,
+                    manage_ranks: false,
+                    manage_linked_peers: false,
+                    manage_welcome_messages: false,
+                })
+            };
+            let base_channel = || tl::types::Channel {
+                creator: false,
+                left: false,
+                broadcast: true,
+                verified: false,
+                megagroup: false,
+                restricted: false,
+                signatures: false,
+                min: false,
+                scam: false,
+                has_link: false,
+                has_geo: false,
+                slowmode_enabled: false,
+                call_active: false,
+                call_not_empty: false,
+                fake: false,
+                gigagroup: false,
+                noforwards: false,
+                join_to_send: false,
+                join_request: false,
+                forum: false,
+                stories_hidden: false,
+                stories_hidden_min: false,
+                stories_unavailable: true,
+                signature_profiles: false,
+                autotranslation: false,
+                broadcast_messages_allowed: false,
+                monoforum: false,
+                forum_tabs: false,
+                in_news: false,
+                forum_sidebar: false,
+                id: 555_001,
+                access_hash: Some(444),
+                title: "Private Vault".to_owned(),
+                username: None,
+                photo: tl::enums::ChatPhoto::Empty,
+                date: 0,
+                restriction_reason: None,
+                admin_rights: Some(rights(true, true)),
+                banned_rights: None,
+                default_banned_rights: None,
+                participants_count: None,
+                usernames: None,
+                stories_max_id: None,
+                color: None,
+                profile_color: None,
+                emoji_status: None,
+                level: None,
+                subscription_until_date: None,
+                bot_verification_icon: None,
+                send_paid_messages_stars: None,
+                linked_monoforum_id: None,
+                linked_community_id: None,
+                pinned_msg_id: None,
+            };
+            let creator = |user_id: i64| {
+                tl::enums::ChannelParticipant::Creator(tl::types::ChannelParticipantCreator {
+                    user_id,
+                    admin_rights: rights(true, true),
+                    rank: None,
+                })
+            };
+            let admin_only = |user_id: i64| {
+                tl::enums::ChannelParticipant::Admin(tl::types::ChannelParticipantAdmin {
+                    can_edit: false,
+                    is_self: false,
+                    user_id,
+                    inviter_id: None,
+                    promoted_by: 1,
+                    date: 0,
+                    admin_rights: rights(true, true),
+                    rank: None,
+                })
+            };
+
+            assert_eq!(
+                check_managed_channel_rights(&base_channel(), Some(&creator(7001)), 7001),
+                Ok(())
+            );
+            assert_eq!(
+                check_managed_channel_rights(&base_channel(), Some(&creator(7002)), 7001),
+                Err("owner_not_creator")
+            );
+            assert_eq!(
+                check_managed_channel_rights(&base_channel(), Some(&admin_only(7001)), 7001),
+                Err("owner_not_creator")
+            );
+            assert_eq!(
+                check_managed_channel_rights(&base_channel(), None, 7001),
+                Err("owner_not_creator")
+            );
+
+            let mut left = base_channel();
+            left.left = true;
+            assert_eq!(
+                check_managed_channel_rights(&left, Some(&creator(7001)), 7001),
+                Err("service_left")
+            );
+
+            let mut public = base_channel();
+            public.username = Some("public_chan".to_owned());
+            assert_eq!(
+                check_managed_channel_rights(&public, Some(&creator(7001)), 7001),
+                Err("channel_not_private")
+            );
+
+            let mut supergroup = base_channel();
+            supergroup.broadcast = false;
+            supergroup.megagroup = true;
+            assert_eq!(
+                check_managed_channel_rights(&supergroup, Some(&creator(7001)), 7001),
+                Err("channel_inaccessible")
+            );
+
+            let mut no_admin = base_channel();
+            no_admin.admin_rights = None;
+            assert_eq!(
+                check_managed_channel_rights(&no_admin, Some(&creator(7001)), 7001),
+                Err("service_not_admin")
+            );
+
+            let mut missing_delete = base_channel();
+            missing_delete.admin_rights = Some(rights(true, false));
+            assert_eq!(
+                check_managed_channel_rights(&missing_delete, Some(&creator(7001)), 7001),
+                Err("service_missing_post_rights")
+            );
         }
     }
 }

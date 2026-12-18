@@ -27,7 +27,7 @@ async fn recover_locked(user_id: i64, key: i64) -> laravel::Result<RecoveryOutco
             AND state IN ('transferring','ready_to_publish','publishing','verifying','needs_review')
             AND lease_owner IS NOT NULL AND lease_expires_at<=clock_timestamp()
             AND spool_state='retained' AND spool_key IS NOT NULL
-            AND EXISTS (SELECT 1 FROM telegram_upload_bindings b WHERE b.transfer_id={key} AND b.user_id={user_id})
+            AND EXISTS (SELECT 1 FROM telegram_transfer_routes b WHERE b.transfer_id={key} AND b.user_id={user_id})
             FOR UPDATE SKIP LOCKED").select_one().await?;
     let Some(row) = row else {
         return Ok(RecoveryOutcome::Unchanged);
@@ -103,7 +103,7 @@ impl spool::Spool {
                 WHERE t.state IN ('transferring','ready_to_publish','publishing','verifying','needs_review')
                 AND t.lease_owner IS NOT NULL AND t.lease_expires_at<=clock_timestamp()
                 AND t.spool_state='retained' AND t.spool_key IS NOT NULL
-                AND EXISTS(SELECT 1 FROM telegram_upload_bindings b WHERE b.transfer_id=t.id AND b.user_id=t.user_id)
+                AND EXISTS(SELECT 1 FROM telegram_transfer_routes b WHERE b.transfer_id=t.id AND b.user_id=t.user_id)
                 ORDER BY t.lease_expires_at,t.id LIMIT 32 FOR UPDATE OF t SKIP LOCKED"
             )
             .select()

@@ -17,11 +17,15 @@ type Account = {
     quota_mib: number;
     max_file_mib: number;
     max_users: number;
+    allow_channel_drives: boolean;
     healthy: boolean;
     username_verified: boolean;
 };
 type Candidate = { id: string; kind: string; label: string; state: string; shared_enabled: boolean };
-type Draft = Pick<Account, 'label' | 'username' | 'quota_mib' | 'max_file_mib' | 'max_users' | 'state'>;
+type Draft = Pick<
+    Account,
+    'label' | 'username' | 'quota_mib' | 'max_file_mib' | 'max_users' | 'state' | 'allow_channel_drives'
+>;
 const draftOf = (account: Account): Draft => ({
     label: account.label,
     username: account.username,
@@ -29,6 +33,7 @@ const draftOf = (account: Account): Draft => ({
     max_file_mib: account.max_file_mib,
     max_users: account.max_users,
     state: account.state,
+    allow_channel_drives: Boolean(account.allow_channel_drives),
 });
 
 export function ManagedTelegramAccountsPanel({ locale, connections }: { locale: Locale; connections: Candidate[] }) {
@@ -265,18 +270,33 @@ export function ManagedTelegramAccountsPanel({ locale, connections }: { locale: 
                                 />
                             </div>
                             <div className="flex flex-wrap items-center justify-between gap-2">
-                                <label className="flex items-center gap-2 text-sm">
-                                    <input
-                                        type="checkbox"
-                                        checked={draft.state === 'pairing'}
-                                        onChange={(event) =>
-                                            patchDraft(account.id, {
-                                                state: event.target.checked ? 'pairing' : 'paused',
-                                            })
-                                        }
-                                    />
-                                    {t('Accept pairing requests', 'پذیرش درخواست اتصال')}
-                                </label>
+                                <div className="flex flex-wrap items-center gap-4">
+                                    <label className="flex items-center gap-2 text-sm">
+                                        <input
+                                            type="checkbox"
+                                            checked={draft.state === 'pairing'}
+                                            onChange={(event) =>
+                                                patchDraft(account.id, {
+                                                    state: event.target.checked ? 'pairing' : 'paused',
+                                                })
+                                            }
+                                        />
+                                        {t('Accept pairing requests', 'پذیرش درخواست اتصال')}
+                                    </label>
+                                    <label className="flex items-center gap-2 text-sm">
+                                        <input
+                                            data-allow-channel-drives
+                                            type="checkbox"
+                                            checked={draft.allow_channel_drives}
+                                            onChange={(event) =>
+                                                patchDraft(account.id, {
+                                                    allow_channel_drives: event.target.checked,
+                                                })
+                                            }
+                                        />
+                                        {t('Allow Private Channel Drives', 'اجازه درایو کانال خصوصی')}
+                                    </label>
+                                </div>
                                 <Button
                                     type="button"
                                     size="sm"

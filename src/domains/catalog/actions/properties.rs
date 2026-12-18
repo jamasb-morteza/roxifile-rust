@@ -74,16 +74,17 @@ async fn read_locked(user: &User, id: i64) -> laravel::Result<Properties> {
         floor(extract(epoch FROM f.created_at))::bigint AS created_at,
         floor(extract(epoch FROM f.updated_at))::bigint AS updated_at,
         floor(extract(epoch FROM o.verified_at))::bigint AS verified_at,
-        f.custom_metadata::text AS custom_metadata,f.metadata_revision,b.session_id,s.kind,s.state
+        f.custom_metadata::text AS custom_metadata,f.metadata_revision,b.managed_generation,COALESCE(b.available,false) AS route_available,b.session_id,s.kind,s.state
         FROM files f JOIN storage_objects o ON o.id=f.object_id AND o.user_id=f.user_id
         JOIN upload_transfers t ON t.id=o.id AND t.user_id=o.user_id
-        JOIN telegram_upload_bindings b ON b.transfer_id=t.id AND b.user_id=t.user_id
-        JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.user_id AND s.telegram_account_id=b.account_id
+        JOIN telegram_transfer_routes b ON b.transfer_id=t.id AND b.user_id=t.user_id
+        JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.service_owner_id AND s.telegram_account_id=b.account_id
         WHERE f.id={id} AND f.user_id={owner} AND t.state='completed' AND t.total_bytes=o.size_bytes
         AND t.verified_bytes=o.size_bytes AND t.verified_digest=o.sha256 AND t.source_digest=o.sha256
         AND t.destination_verified_at=o.verified_at AND t.file_identifier IS NOT NULL
         AND NOT EXISTS(SELECT 1 FROM storage_object_deletion_requests r WHERE r.object_id=o.id AND r.user_id=o.user_id)")
         .select_one().await?.ok_or_else(||laravel::abort_with(404,"Verified object unavailable."))?;
+    let managed = row.try_get::<Option<i64>>("managed_generation")?.is_some();
     let name = row.try_get::<String>("name")?;
     let metadata: Metadata = serde_json::from_str(&row.try_get::<String>("custom_metadata")?)?;
     Ok(Properties {
@@ -100,9 +101,26 @@ async fn read_locked(user: &User, id: i64) -> laravel::Result<Properties> {
         updated_at_unix: row.try_get::<i64>("updated_at")?.to_string(),
         verified_at_unix: row.try_get::<i64>("verified_at")?.to_string(),
         provider: "telegram".to_owned(),
-        connection_id: row.try_get::<i64>("session_id")?.to_string(),
-        connection_kind: row.try_get("kind")?,
-        connection_state: row.try_get("state")?,
+        connection_id: if managed {
+            "managed".to_owned()
+        } else {
+            row.try_get::<i64>("session_id")?.to_string()
+        },
+        connection_kind: if managed {
+            "managed".to_owned()
+        } else {
+            row.try_get("kind")?
+        },
+        connection_state: if managed {
+            if row.try_get::<bool>("route_available")? {
+                "available"
+            } else {
+                "unavailable"
+            }
+            .to_owned()
+        } else {
+            row.try_get("state")?
+        },
         encryption_status: "not_managed".to_owned(),
         trashed: row.try_get("trashed")?,
         favorite: row.try_get("favorite")?,

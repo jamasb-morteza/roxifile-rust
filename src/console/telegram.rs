@@ -645,14 +645,16 @@ pub async fn settle_deletion(
     let prompt = if reconcile {
         "Check absence of the previously dispatched message? No deletion will be sent."
     } else {
-        "Permanently delete the exact verified Saved Messages document for this purged object? This cannot be undone."
+        "Permanently delete the verified Telegram message for this purged object from its original chat? This cannot be undone."
     };
     if !console.confirm(prompt).default(false).await? {
         return Ok(());
     }
     let spool = spool_config.open()?;
     let proxy = proxy_prompt(console, direct).await?;
-    let mut runtime = Runtime::start(user_id, session_id, api_id, proxy, direct).await?;
+    let session_owner = provider::service_owner(binding).await?;
+    provider::ensure_runtime_binding(binding, session_owner).await?;
+    let mut runtime = Runtime::start(session_owner, session_id, api_id, proxy, direct).await?;
     let result = async {
         if !matches!(runtime.restore().await?, AuthOutcome::Authorized(_)) {
             return Err(SessionError::Identity.into());

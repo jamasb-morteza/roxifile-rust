@@ -13,6 +13,7 @@ pub struct PairingStatus {
     pub peer_id: Option<String>,
     pub username: Option<String>,
     pub drive_id: Option<String>,
+    pub transfers_enabled: bool,
 }
 
 #[derive(Serialize)]
@@ -62,6 +63,7 @@ pub async fn expire_pending() -> laravel::Result<()> {
     )
     .update()
     .await?;
+    super::managed_channels::expire_pending_challenges().await?;
     Ok(())
 }
 
@@ -83,8 +85,8 @@ pub async fn start(actor: &User) -> laravel::Result<StartedPairing> {
                AND s.dc_migration_required_at IS NULL AND s.telegram_account_id IS NOT NULL
                AND s.telegram_account_id=a.telegram_account_id AND admin_user.email_verified_at IS NOT NULL
                AND admin_user.suspended_at IS NULL
-               AND NOT EXISTS (SELECT 1 FROM managed_telegram_drives d WHERE d.user_id={user_id} AND d.state='active')
-               AND a.max_users > (SELECT COUNT(*) FROM managed_telegram_drives d WHERE d.managed_account_id=a.id AND d.state='active')
+               AND NOT EXISTS (SELECT 1 FROM managed_telegram_drives d WHERE d.user_id={user_id} AND d.destination_kind='direct_user' AND d.state='active')
+               AND a.max_users > (SELECT COUNT(DISTINCT d.user_id) FROM managed_telegram_drives d WHERE d.managed_account_id=a.id AND d.state='active')
                  + (SELECT COUNT(*) FROM managed_telegram_pairings p WHERE p.managed_account_id=a.id AND p.state IN ('issued','observed') AND p.expires_at>clock_timestamp())
              ORDER BY a.id LIMIT 1 FOR UPDATE OF a"
         )
@@ -167,7 +169,7 @@ pub async fn status(actor: &User) -> laravel::Result<PairingStatus> {
                 p.peer_id, a.username, d.id AS drive_id
          FROM managed_telegram_pairings p
          JOIN managed_telegram_accounts a ON a.id=p.managed_account_id
-         LEFT JOIN managed_telegram_drives d ON d.pairing_id=p.id AND d.state='active'
+         LEFT JOIN managed_telegram_drives d ON d.pairing_id=p.id AND d.destination_kind='direct_user' AND d.state='active'
          WHERE p.user_id={user_id} ORDER BY p.created_at DESC, p.id DESC LIMIT 1"
     )
     .select_one()
@@ -179,6 +181,7 @@ pub async fn status(actor: &User) -> laravel::Result<PairingStatus> {
             peer_id: None,
             username: None,
             drive_id: None,
+            transfers_enabled: false,
         });
     };
     Ok(PairingStatus {
@@ -186,6 +189,8 @@ pub async fn status(actor: &User) -> laravel::Result<PairingStatus> {
         state: Some(row.try_get("state")?),
         peer_id: row.try_get::<Option<i64>>("peer_id")?.map(|id| id.to_string()),
         username: Some(row.try_get("username")?),
+        transfers_enabled: row.try_get::<Option<i64>>("drive_id")?.is_some()
+            && super::managed_uploads::available_drive(user_id).await?.is_some(),
         drive_id: row.try_get::<Option<i64>>("drive_id")?.map(|id| id.to_string()),
     })
 }
@@ -283,9 +288,9 @@ pub async fn confirm(actor: &User, pairing_id: i64, peer_id: i64) -> laravel::Re
         let drive = db::query!(
             "INSERT INTO managed_telegram_drives
              (managed_account_id, service_session_id, user_id, peer_id, pairing_id,
-              label, quota_bytes, max_file_bytes)
+              label, quota_bytes, max_file_bytes, destination_kind, effective_target_id)
              VALUES ({managed_account_id}, {service_session_id}, {user_id}, {peer_id},
-                     {pairing_id}, {label}, {quota_bytes}, {max_file_bytes})
+                     {pairing_id}, {label}, {quota_bytes}, {max_file_bytes}, 'direct_user', {peer_id})
              ON CONFLICT DO NOTHING RETURNING id"
         )
         .insert_returning()
@@ -294,7 +299,7 @@ pub async fn confirm(actor: &User, pairing_id: i64, peer_id: i64) -> laravel::Re
         let drive_id: i64 = drive.try_get("id")?;
         Ok(PairingStatus {
             id: Some(pairing_id.to_string()), state: Some("paired".to_owned()),
-            peer_id: Some(peer_id.to_string()), username: Some(row.try_get("username")?), drive_id: Some(drive_id.to_string()),
+            peer_id: Some(peer_id.to_string()), username: Some(row.try_get("username")?), drive_id: Some(drive_id.to_string()),transfers_enabled:super::managed_uploads::enabled(),
         })
     }).await
 }
@@ -312,11 +317,23 @@ pub async fn cancel(actor: &User, pairing_id: i64) -> laravel::Result<()> {
         if state == "paired" {
             let drive = db::query!(
                 "UPDATE managed_telegram_drives SET state='revoked', generation=generation+1, updated_at=clock_timestamp()
-                 WHERE pairing_id={pairing_id} AND user_id={user_id} AND state='active' RETURNING id"
+                 WHERE pairing_id={pairing_id} AND user_id={user_id} AND destination_kind='direct_user' AND state='active' RETURNING id"
             ).update_returning().await?;
             if drive.is_none() {
                 return Err(laravel::abort(404));
             }
+            db::query!(
+                "UPDATE managed_telegram_drives SET state='revoked', generation=generation+1, updated_at=clock_timestamp()
+                 WHERE pairing_id={pairing_id} AND user_id={user_id} AND destination_kind='channel' AND state IN ('active','permission_lost')"
+            )
+            .update()
+            .await?;
+            db::query!(
+                "UPDATE managed_telegram_channel_challenges SET state='canceled', updated_at=clock_timestamp()
+                 WHERE pairing_id={pairing_id} AND user_id={user_id} AND state IN ('issued','observed')"
+            )
+            .update()
+            .await?;
             db::query!(
                 "UPDATE managed_telegram_pairings SET state='revoked', updated_at=clock_timestamp()
                  WHERE id={pairing_id} AND user_id={user_id} AND state='paired'"

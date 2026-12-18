@@ -22,6 +22,7 @@ pub struct UpdateManagedAccountInput {
     max_users: i64,
     #[validate(one_of(["paused", "pairing"]))]
     state: String,
+    allow_channel_drives: Option<bool>,
 }
 
 fn response(value: impl serde::Serialize, status: StatusCode) -> laravel::Result<Response> {
@@ -68,6 +69,7 @@ pub async fn update(
                 max_file_mib: form.max_file_mib,
                 max_users: form.max_users,
                 state: form.state,
+                allow_channel_drives: form.allow_channel_drives,
             },
         )
         .await?,

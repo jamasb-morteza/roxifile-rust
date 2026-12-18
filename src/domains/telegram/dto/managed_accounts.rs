@@ -5,4 +5,5 @@ pub struct ManagedPolicy {
     pub max_file_mib: i64,
     pub max_users: i64,
     pub state: String,
+    pub allow_channel_drives: Option<bool>,
 }

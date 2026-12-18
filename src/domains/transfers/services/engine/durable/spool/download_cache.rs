@@ -71,7 +71,7 @@ impl Spool {
             if status.state!="missing"{return Ok(status);}
             let size=status.total_bytes.parse::<i64>()?;
             if size<=0{return Err(DurableError::CorruptCheckpoint.into());}
-            let eligible=db::query!("SELECT EXISTS(SELECT 1 FROM upload_transfers t JOIN telegram_upload_bindings b ON b.transfer_id=t.id AND b.user_id=t.user_id JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.user_id AND s.telegram_account_id=b.account_id WHERE t.id={object} AND t.user_id={user} AND t.state='completed' AND t.spool_state='cleaned' AND t.spool_key IS NOT NULL AND s.state='authorized' AND s.invalid_session_at IS NULL AND s.verified_home_dc=b.dc_id)").scalar::<bool>().await?;
+            let eligible=db::query!("SELECT EXISTS(SELECT 1 FROM upload_transfers t JOIN telegram_transfer_routes b ON b.transfer_id=t.id AND b.user_id=t.user_id JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.service_owner_id AND s.telegram_account_id=b.account_id WHERE t.id={object} AND t.user_id={user} AND b.available AND t.state='completed' AND t.spool_state='cleaned' AND t.spool_key IS NOT NULL AND s.state='authorized' AND s.invalid_session_at IS NULL AND s.verified_home_dc=b.dc_id)").scalar::<bool>().await?;
             if eligible!=Some(true){return Err(ProviderError::Unavailable.into());}
             ensure_capacity(self.root.clone(),self.min_free,size as u64).await?;
             let fits=db::query!("WITH reservations AS (SELECT user_id,total_bytes FROM upload_transfers WHERE spool_key IS NOT NULL AND spool_state<>'cleaned' UNION ALL SELECT user_id,total_bytes FROM download_cache UNION ALL SELECT user_id,reserved_bytes FROM source_repairs WHERE released_at IS NULL AND abandoned_at IS NULL) SELECT COALESCE(sum(total_bytes),0)+{size}<={global} AND COALESCE(sum(total_bytes) FILTER(WHERE user_id={user}),0)+{size}<={user_limit} FROM reservations").scalar::<bool>().await?;
@@ -105,8 +105,9 @@ impl Spool {
         if provider::read(user, b.transfer).await? != Some(b) {
             return Err(ProviderError::ScopeMismatch.into());
         }
+        let session_owner = provider::service_owner(b).await?;
         provider::check_scope(user, b.transfer, transport.scope()).await?;
-        match crate::domains::telegram::rpc::ensure_ready(user, b.session_id).await {
+        match crate::domains::telegram::rpc::ensure_ready(session_owner, b.session_id).await {
             Ok(()) => {}
             Err(error) if error.downcast_ref::<RemoteReadError>().is_some() => return Ok(CacheTick::Idle),
             Err(error) => return Err(error),
@@ -165,7 +166,7 @@ impl Spool {
                 check_document(&remote,b,message,FileSize::new(u64::try_from(total)?)?,random,None)?;
                 let mut refresh=ReferenceRefresh::new(b,&remote,random);
                 if self.cache_removal_requested(user,object).await? {return Ok(CacheTick::Idle);}
-                crate::domains::telegram::rpc::ensure_ready(user,b.session_id).await?;
+                crate::domains::telegram::rpc::ensure_ready(provider::service_owner(b).await?,b.session_id).await?;
                 let offsets: Vec<_>=(0..width).map(|i|offset+i64::from(i)*CHUNK as i64).take_while(|start|*start<total).collect();
                 let mut observation=super::download_monitoring::DownloadObservation::dispatched(width,offsets.len() as u32);
                 super::download_monitoring::record(user,object,fence,&observation).await;
@@ -421,7 +422,8 @@ impl Spool {
                         if database_failure(&error){return Err(error);}
                         return Err(laravel::abort_with(409,"Storage connection unavailable."));
                     }
-                    if let Err(error)=crate::domains::telegram::rpc::ensure_ready(user,b.session_id).await {
+                    let session_owner = provider::service_owner(b).await?;
+                    if let Err(error)=crate::domains::telegram::rpc::ensure_ready(session_owner,b.session_id).await {
                         if database_failure(&error){return Err(error);}
                         return Err(laravel::abort_with(409,"Storage connection is blocked."));
                     }
@@ -431,7 +433,7 @@ impl Spool {
                     db::query!("UPDATE download_cache SET removal_requested=true,updated_at=clock_timestamp() WHERE object_id={object} AND user_id={user}").update().await?;
                 },
                 CacheAction::Evict if state=="ready" && (!stale_only || row.try_get::<bool>("stale")?)=>{
-                    let recoverable=db::query!("SELECT EXISTS(SELECT 1 FROM telegram_upload_bindings b JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.user_id AND s.telegram_account_id=b.account_id WHERE b.transfer_id={object} AND b.user_id={user} AND s.state='authorized' AND s.invalid_session_at IS NULL AND s.verified_home_dc=b.dc_id)").scalar::<bool>().await?;
+                    let recoverable=db::query!("SELECT EXISTS(SELECT 1 FROM telegram_transfer_routes b JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.service_owner_id AND s.telegram_account_id=b.account_id WHERE b.transfer_id={object} AND b.user_id={user} AND b.available AND s.state='authorized' AND s.invalid_session_at IS NULL AND s.verified_home_dc=b.dc_id)").scalar::<bool>().await?;
                     if recoverable!=Some(true){return Err(laravel::abort_with(409,"Cannot evict cache of unavailable storage connection."));}
 
                     db::query!("UPDATE download_cache SET removal_requested=true,updated_at=clock_timestamp() WHERE object_id={object} AND user_id={user}").update().await?;

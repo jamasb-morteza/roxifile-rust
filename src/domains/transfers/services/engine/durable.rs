@@ -194,7 +194,7 @@ pub async fn acquire(user_id: i64, id: UploadId, owner: &str, ttl_seconds: i32) 
         return Err(DurableError::InvalidConfiguration.into());
     }
     let id_value = id.0;
-    let row = db::query!("UPDATE upload_transfers SET fence=fence+1, lease_owner={owner}, lease_expires_at=clock_timestamp()+make_interval(secs=>CAST({ttl_seconds} AS double precision)), state='transferring', retry_at=NULL, updated_at=clock_timestamp() WHERE id={id_value} AND user_id={user_id} AND protected_header IS NULL AND (state IN ('queued','transferring') OR (state='retry_waiting' AND retry_at <= clock_timestamp())) AND (NOT tus_enabled OR (tus_terminated_at IS NULL AND (ingress_bytes=total_bytes OR tus_expires_at > clock_timestamp()))) AND (lease_owner IS NULL OR (lease_expires_at <= clock_timestamp() AND NOT EXISTS (SELECT 1 FROM telegram_upload_bindings b WHERE b.transfer_id=upload_transfers.id))) RETURNING fence,generation")
+    let row = db::query!("UPDATE upload_transfers SET fence=fence+1, lease_owner={owner}, lease_expires_at=clock_timestamp()+make_interval(secs=>CAST({ttl_seconds} AS double precision)), state='transferring', retry_at=NULL, updated_at=clock_timestamp() WHERE id={id_value} AND user_id={user_id} AND protected_header IS NULL AND (state IN ('queued','transferring') OR (state='retry_waiting' AND retry_at <= clock_timestamp())) AND (NOT tus_enabled OR (tus_terminated_at IS NULL AND (ingress_bytes=total_bytes OR tus_expires_at > clock_timestamp()))) AND (lease_owner IS NULL OR (lease_expires_at <= clock_timestamp() AND NOT EXISTS (SELECT 1 FROM telegram_transfer_routes b WHERE b.transfer_id=upload_transfers.id))) RETURNING fence,generation")
         .update_returning().await?.ok_or(DurableError::NotOwned)?;
     Ok(UploadLease {
         id,
@@ -783,7 +783,7 @@ pub async fn schedule_retry(
         if class == RetryClass::RateLimited
             && let Some(b) = crate::domains::telegram::provider::read(lease.user_id, lease.id).await?
         {
-            crate::domains::telegram::flood::record(b.user_id,b.session_id,delay_seconds as u32).await?;
+            crate::domains::telegram::flood::record(crate::domains::telegram::provider::service_owner(b).await?,b.session_id,delay_seconds as u32).await?;
         }
         let id=lease.id.0;
         let user=lease.user_id;
@@ -865,7 +865,7 @@ pub(crate) async fn record_missing_multipart(
             AND spool_state='retained' AND {index}<part_count AND provider_upload_id IS NOT NULL
             AND (({publication} AND state='publishing' AND publication_key IS NOT NULL AND telegram_message_id IS NULL)
                 OR (NOT {publication} AND state='transferring' AND publication_key IS NULL))
-            AND EXISTS(SELECT 1 FROM telegram_upload_bindings b WHERE b.transfer_id={id} AND b.user_id={user}) FOR UPDATE")
+            AND EXISTS(SELECT 1 FROM telegram_transfer_routes b WHERE b.transfer_id={id} AND b.user_id={user}) FOR UPDATE")
             .scalar::<String>().await?.ok_or(DurableError::NotOwned)?;
         let recorded=db::query!("UPDATE upload_provider_generations SET missing_part_index=COALESCE(missing_part_index,{index}),
             missing_part_observed_at=COALESCE(missing_part_observed_at,clock_timestamp())
@@ -922,7 +922,7 @@ async fn restart_generation_inner(
                     return Err(DurableError::ClaimConflict.into());
                 }
                 crate::domains::telegram::provider::check_scope(lease.user_id,lease.id,&b.scope()).await?;
-                crate::domains::telegram::rpc::ensure_ready(lease.user_id,b.session_id).await?;
+                crate::domains::telegram::rpc::ensure_ready(crate::domains::telegram::provider::service_owner(b).await?,b.session_id).await?;
                 // All unresolved rows must be the exact claims which returned
                 // explicit missing-part errors in this drained batch.
                 let pending=db::query!("SELECT part_index,attempt,claim_fence,digest FROM upload_transfer_parts WHERE transfer_id={id} AND generation={generation} AND acknowledged_at IS NULL ORDER BY part_index LIMIT 9").select().await?;

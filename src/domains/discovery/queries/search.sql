@@ -30,11 +30,12 @@ WITH RECURSIVE opts AS NOT MATERIALIZED (
         ELSE roxi_search_normalize(o.original_name) LIKE '%'||opts.pattern||'%' ESCAPE '!' END
 ), entries AS (
     SELECT f.id,'file'::text AS kind,f.name,o.original_name,f.directory_id,o.size_bytes,o.mime_type,
-        f.created_at,f.updated_at,f.deleted_at IS NOT NULL AS trashed,f.custom_metadata,b.session_id,f.favorite
+        f.created_at,f.updated_at,f.deleted_at IS NOT NULL AS trashed,f.custom_metadata,
+        CASE WHEN b.managed_generation IS NULL THEN b.session_id ELSE NULL END AS session_id,f.favorite
     FROM files f JOIN storage_objects o ON o.id=f.object_id AND o.user_id=f.user_id
     JOIN upload_transfers t ON t.id=o.id AND t.user_id=o.user_id
-    JOIN telegram_upload_bindings b ON b.transfer_id=t.id AND b.user_id=t.user_id
-    JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.user_id AND s.telegram_account_id=b.account_id
+    JOIN telegram_transfer_routes b ON b.transfer_id=t.id AND b.user_id=t.user_id
+    JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.service_owner_id AND s.telegram_account_id=b.account_id
     CROSS JOIN opts
     WHERE f.user_id=$2 AND (opts.j->>'kind' IS NULL OR opts.j->>'kind'='file')
       AND (opts.j->>'q' IS NULL OR f.id IN (SELECT id FROM file_hits))

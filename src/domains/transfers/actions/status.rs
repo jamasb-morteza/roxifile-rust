@@ -77,7 +77,7 @@ pub(crate) async fn get_transfer_status(user: &User) -> laravel::Result<Transfer
         CASE WHEN retry_at IS NOT NULL THEN GREATEST(0,CEIL(EXTRACT(EPOCH FROM (retry_at-statement_timestamp()))))::bigint END AS retry_seconds,
         CASE WHEN retry_at IS NOT NULL THEN GREATEST(0,CEIL(EXTRACT(EPOCH FROM (retry_at-statement_timestamp()))*1000))::bigint END AS retry_remaining_ms,
         (SELECT GREATEST(0,CEIL(EXTRACT(EPOCH FROM (s.flood_until-statement_timestamp()))*1000))::bigint
-            FROM telegram_upload_bindings b JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.user_id
+            FROM telegram_transfer_routes b JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.service_owner_id AND b.available
             WHERE b.transfer_id=upload_transfers.id AND b.user_id=upload_transfers.user_id AND s.flood_until IS NOT NULL) AS flood_remaining_ms,
         retry_class,target_directory_id,
         CASE WHEN state='paused' AND manual_retry_fence=fence AND retry_class IN ('network','proxy','temporary_provider','rate_limited')
@@ -85,15 +85,15 @@ pub(crate) async fn get_transfer_status(user: &User) -> laravel::Result<Transfer
             AND spool_state='retained' AND publication_key IS NULL AND lease_owner IS NULL AND ingress_lease_owner IS NULL
             AND tus_terminated_at IS NULL AND (retry_at IS NULL OR retry_at<=statement_timestamp())
             AND NOT EXISTS(SELECT 1 FROM upload_transfer_parts p WHERE p.transfer_id=upload_transfers.id AND p.generation=upload_transfers.generation AND p.acknowledged_at IS NULL AND p.retry_evidence IS NULL)
-            AND EXISTS(SELECT 1 FROM telegram_upload_bindings b JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.user_id AND s.telegram_account_id=b.account_id AND s.verified_home_dc=b.dc_id
+            AND EXISTS(SELECT 1 FROM telegram_transfer_routes b JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.service_owner_id AND b.available AND s.telegram_account_id=b.account_id AND s.verified_home_dc=b.dc_id
                 JOIN telegram_proxies r ON r.id=s.proxy_id AND r.user_id=s.user_id AND r.enabled
                 WHERE b.transfer_id=upload_transfers.id AND b.user_id=upload_transfers.user_id AND s.state='authorized' AND s.kind IN ('personal','bot') AND (s.kind='personal' OR b.destination IN ('channel','group')) AND s.owner_token IS NULL
                 AND s.invalid_session_at IS NULL AND s.authentication_required_at IS NULL AND s.dc_migration_required_at IS NULL
                 AND (s.flood_until IS NULL OR s.flood_until<=statement_timestamp()))
             THEN fence::text END AS manual_retry_token,
-        EXISTS(SELECT 1 FROM telegram_upload_bindings b JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.user_id WHERE b.transfer_id=upload_transfers.id AND b.user_id=upload_transfers.user_id AND s.authentication_required_at IS NOT NULL) AS authentication_required,
-        EXISTS(SELECT 1 FROM telegram_upload_bindings b JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.user_id WHERE b.transfer_id=upload_transfers.id AND b.user_id=upload_transfers.user_id AND s.dc_migration_required_at IS NOT NULL) AS dc_migration_required,
-        EXISTS(SELECT 1 FROM telegram_upload_bindings b JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.user_id WHERE b.transfer_id=upload_transfers.id AND b.user_id=upload_transfers.user_id AND (s.invalid_session_at IS NOT NULL OR s.state='invalidated')) AS invalid_session,
+        EXISTS(SELECT 1 FROM telegram_transfer_routes b JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.service_owner_id AND b.available WHERE b.transfer_id=upload_transfers.id AND b.user_id=upload_transfers.user_id AND s.authentication_required_at IS NOT NULL) AS authentication_required,
+        EXISTS(SELECT 1 FROM telegram_transfer_routes b JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.service_owner_id AND b.available WHERE b.transfer_id=upload_transfers.id AND b.user_id=upload_transfers.user_id AND s.dc_migration_required_at IS NOT NULL) AS dc_migration_required,
+        EXISTS(SELECT 1 FROM telegram_transfer_routes b JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.service_owner_id AND b.available WHERE b.transfer_id=upload_transfers.id AND b.user_id=upload_transfers.user_id AND (s.invalid_session_at IS NOT NULL OR s.state='invalidated')) AS invalid_session,
         CASE WHEN state='transferring' AND lease_owner IS NOT NULL AND lease_expires_at>clock_timestamp() THEN
             (SELECT count(*) FROM upload_transfer_parts p WHERE p.transfer_id=upload_transfers.id
                 AND p.generation=upload_transfers.generation AND p.claim_fence=upload_transfers.fence
@@ -164,11 +164,11 @@ pub(crate) async fn get_transfer_status(user: &User) -> laravel::Result<Transfer
         CASE WHEN c.retry_at IS NOT NULL THEN GREATEST(0,CEIL(EXTRACT(EPOCH FROM (c.retry_at-statement_timestamp()))))::bigint END AS retry_seconds,
         CASE WHEN c.retry_at IS NOT NULL THEN GREATEST(0,CEIL(EXTRACT(EPOCH FROM (c.retry_at-statement_timestamp()))*1000))::bigint END AS retry_remaining_ms,
         (SELECT GREATEST(0,CEIL(EXTRACT(EPOCH FROM (s.flood_until-statement_timestamp()))*1000))::bigint
-            FROM telegram_upload_bindings b JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.user_id
+            FROM telegram_transfer_routes b JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.service_owner_id AND b.available
             WHERE b.transfer_id=c.object_id AND b.user_id=c.user_id AND s.flood_until IS NOT NULL) AS flood_remaining_ms,
-        EXISTS(SELECT 1 FROM telegram_upload_bindings b JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.user_id WHERE b.transfer_id=c.object_id AND b.user_id=c.user_id AND s.authentication_required_at IS NOT NULL) AS authentication_required,
-        EXISTS(SELECT 1 FROM telegram_upload_bindings b JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.user_id WHERE b.transfer_id=c.object_id AND b.user_id=c.user_id AND s.dc_migration_required_at IS NOT NULL) AS dc_migration_required,
-        EXISTS(SELECT 1 FROM telegram_upload_bindings b JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.user_id WHERE b.transfer_id=c.object_id AND b.user_id=c.user_id AND (s.invalid_session_at IS NOT NULL OR s.state='invalidated')) AS invalid_session,
+        EXISTS(SELECT 1 FROM telegram_transfer_routes b JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.service_owner_id AND b.available WHERE b.transfer_id=c.object_id AND b.user_id=c.user_id AND s.authentication_required_at IS NOT NULL) AS authentication_required,
+        EXISTS(SELECT 1 FROM telegram_transfer_routes b JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.service_owner_id AND b.available WHERE b.transfer_id=c.object_id AND b.user_id=c.user_id AND s.dc_migration_required_at IS NOT NULL) AS dc_migration_required,
+        EXISTS(SELECT 1 FROM telegram_transfer_routes b JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.service_owner_id AND b.available WHERE b.transfer_id=c.object_id AND b.user_id=c.user_id AND (s.invalid_session_at IS NOT NULL OR s.state='invalidated')) AS invalid_session,
         (SELECT min(f.id) FROM files f WHERE f.object_id=c.object_id AND f.user_id=c.user_id AND f.deleted_at IS NULL) AS file_id,
         CASE WHEN c.concurrency_fence=c.fence AND c.concurrency_observed_at>statement_timestamp()-interval '60 seconds'
             AND c.state IN ('queued','ready') AND NOT c.removal_requested
@@ -210,8 +210,11 @@ pub(crate) async fn get_transfer_status(user: &User) -> laravel::Result<Transfer
             },
         });
     }
+    let managed_drives = crate::domains::telegram::actions::managed_uploads::available_drives(owner).await?;
     Ok(TransferStatus {
         owner: owner.to_string(),
+        managed_drive: managed_drives.first().cloned(),
+        managed_drives,
         connections,
         drives,
         uploads,

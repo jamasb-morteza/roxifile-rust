@@ -118,6 +118,7 @@ export async function createUpload(
     request = browserRequest,
     clientId?: string,
     driveId?: string | null,
+    managedDriveId?: string | null,
 ): Promise<string> {
     const size = blobSize(file);
     if (
@@ -135,9 +136,13 @@ export async function createUpload(
     const headers: Record<string, string> = {
         'Upload-Length': size.toString(),
         'Upload-Metadata': metadata(file.name, fingerprint, clientId),
-        'Roxifile-Telegram-Session': connection,
     };
-    if (driveId) headers['Roxifile-Telegram-Drive'] = driveId;
+    if (managedDriveId) {
+        headers['Roxifile-Managed-Drive'] = managedDriveId;
+    } else {
+        headers['Roxifile-Telegram-Session'] = connection;
+        if (driveId) headers['Roxifile-Telegram-Drive'] = driveId;
+    }
     if (directory) headers['Roxifile-Directory'] = directory;
     // POST has no idempotency guarantee: never automatically retry it.
     signal.throwIfAborted();

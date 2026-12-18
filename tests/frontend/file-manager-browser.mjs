@@ -535,9 +535,13 @@ let galleryItems = [
     },
 ];
 let managedMode = 'paused';
+let managedAllowChannelDrives = false;
 let policyPreviews = 0;
 let quickState = null;
 const quickCode = 'abc12345'.repeat(4);
+let channelChallengeState = null;
+let channelDrives = [];
+const channelCode = 'ROXI-CH-' + 'def98765'.repeat(4);
 const server = createServer(async (req, res) => {
     const u = new URL(req.url, 'http://127.0.0.1');
     try {
@@ -1127,6 +1131,7 @@ const server = createServer(async (req, res) => {
                     quota_mib: 1024,
                     max_file_mib: 64,
                     max_users: 50,
+                    allow_channel_drives: managedAllowChannelDrives,
                 },
             ]);
         }
@@ -1138,8 +1143,83 @@ const server = createServer(async (req, res) => {
             }
             let raw = '';
             for await (const data of req) raw += data;
-            managedMode = JSON.parse(raw).state;
-            return send(res, 200, { state: managedMode });
+            const parsed = JSON.parse(raw);
+            managedMode = parsed.state;
+            managedAllowChannelDrives = Boolean(parsed.allow_channel_drives);
+            return send(res, 200, { state: managedMode, allow_channel_drives: managedAllowChannelDrives });
+        }
+        if (u.pathname === '/account/telegram-channel-drives' && req.method === 'GET') {
+            return send(res, 200, {
+                paired: quickState === 'paired',
+                channel_drives_allowed: managedAllowChannelDrives,
+                service_username: 'roxi_fixture',
+                active_challenge: channelChallengeState
+                    ? {
+                          id: '33',
+                          label: 'Archive Vault',
+                          state: channelChallengeState,
+                          channel_chat_id: channelChallengeState === 'issued' ? null : '-1007778889991',
+                          channel_title: channelChallengeState === 'issued' ? null : 'My Private Archive',
+                          owner_verified: channelChallengeState !== 'issued',
+                          service_rights_verified: channelChallengeState !== 'issued',
+                          channel_private_verified: channelChallengeState !== 'issued',
+                      }
+                    : null,
+                drives: channelDrives,
+            });
+        }
+        if (u.pathname === '/account/telegram-channel-drives/challenges' && req.method === 'POST') {
+            if (req.headers.precognition === 'true') {
+                res.writeHead(204, { Precognition: 'true', 'Precognition-Success': 'true' });
+                return res.end();
+            }
+            channelChallengeState = 'issued';
+            return send(res, 201, {
+                id: '33',
+                label: 'Archive Vault',
+                service_username: 'roxi_fixture',
+                code: channelCode,
+                quota_mib: 1024,
+                max_file_mib: 64,
+            });
+        }
+        if (u.pathname === '/account/telegram-channel-drives/challenges/33/confirm' && req.method === 'POST') {
+            let raw = '';
+            for await (const data of req) raw += data;
+            if (channelChallengeState !== 'observed' || JSON.parse(raw).channel_chat_id !== '-1007778889991') {
+                return send(res, 409, {});
+            }
+            channelChallengeState = null;
+            const drive = {
+                id: '98',
+                label: 'Archive Vault',
+                destination_chat_id: '-1007778889991',
+                destination_title: 'My Private Archive',
+                state: 'active',
+                permission_loss_reason: null,
+                recovery_requested: false,
+                rights_verified_at_unix: '1765110200',
+                quota_mib: 1024,
+                max_file_mib: 64,
+                used_bytes: '0',
+                transfers_enabled: true,
+            };
+            channelDrives = [drive];
+            return send(res, 200, drive);
+        }
+        if (u.pathname === '/account/telegram-channel-drives/challenges/33' && req.method === 'DELETE') {
+            channelChallengeState = null;
+            res.writeHead(204);
+            return res.end();
+        }
+        if (u.pathname === '/account/telegram-channel-drives/98/recover' && req.method === 'POST') {
+            channelDrives = channelDrives.map((d) => (d.id === '98' ? { ...d, recovery_requested: true } : d));
+            return send(res, 200, channelDrives[0]);
+        }
+        if (u.pathname === '/account/telegram-channel-drives/98' && req.method === 'DELETE') {
+            channelDrives = [];
+            res.writeHead(204);
+            return res.end();
         }
         if (u.pathname === '/account/telegram-pairings') {
             if (req.method === 'POST') {
@@ -2218,11 +2298,13 @@ try {
     for (let attempt = 0; attempt < 50 && !policyPreviews; attempt++) await sleep(100);
     assert.ok(policyPreviews > 0, 'editing the managed account must send a Precognition request');
     await evaluate(servicePanel + '.querySelector("input[type=checkbox]").click()');
+    await evaluate(servicePanel + '.querySelector("[data-allow-channel-drives]").click()');
     await evaluate(servicePanel + '.querySelector("input[type=checkbox]").focus()');
     assert.equal(managedMode, 'paused');
     await evaluate(servicePanel + '.querySelector("li button").click()');
     await wait(servicePanel + '?.innerText.includes("Settings saved")');
     assert.equal(managedMode, 'pairing');
+    assert.equal(managedAllowChannelDrives, true);
     console.log('PASS: administrator policy preview and pairing opt-in.');
     await button('فارسی');
     await wait('document.querySelector("main").dir === "rtl" && document.body.innerText.includes("تلگرام و پروکسی")');
@@ -3082,6 +3164,41 @@ try {
     assert.equal(quickState, 'paired');
     assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true);
     console.log('PASS: Quick Drive pairing with a synthetic private message and explicit confirmation.');
+    await cdp('Page.reload');
+    const channelPanel = `document.querySelector('[data-managed-channel-drives]')`;
+    await wait('!!' + channelPanel + '?.querySelector("input")');
+    await evaluate(`(() => {
+        const input = ${channelPanel}.querySelector("input");
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+        setter.call(input, "Archive Vault");
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
+    await evaluate(
+        `Array.from(${channelPanel}.querySelectorAll("button")).find(b => b.textContent.includes("اتصال کانال خصوصی")).click()`,
+    );
+    await wait(channelPanel + '?.innerText.includes(' + JSON.stringify(channelCode) + ')');
+    assert.ok((await evaluate(channelPanel + '.innerText')).includes('@roxi_fixture'));
+    channelChallengeState = 'observed';
+    await cdp('Page.reload');
+    await wait(channelPanel + '?.innerText.includes("-1007778889991")');
+    await evaluate(
+        `Array.from(${channelPanel}.querySelectorAll("button")).find(b => b.textContent.includes("تأیید کانال خصوصی")).click()`,
+    );
+    await wait(channelPanel + '?.innerText.includes("Archive Vault")');
+    assert.equal(channelDrives.length, 1);
+    channelDrives[0].state = 'permission_lost';
+    channelDrives[0].permission_loss_reason = 'service_missing_post_rights';
+    await cdp('Page.reload');
+    await wait(channelPanel + '?.innerText.includes("نقص دسترسی")');
+    await evaluate(
+        `Array.from(${channelPanel}.querySelectorAll("button")).find(b => b.textContent.includes("درخواست بررسی مجدد دسترسی")).click()`,
+    );
+    await wait(channelPanel + '?.innerText.includes("در انتظار بررسی مجدد")');
+    assert.equal(channelDrives[0].recovery_requested, true);
+    assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true);
+    console.log(
+        'PASS: Private Channel Drive challenge, confirmation, permission-loss recovery UI, and RTL containment.',
+    );
     await cdp('Page.navigate', { url: base + '/music' });
     await wait(
         'location.pathname === "/music" && !!document.body && document.body.innerText.includes("Midnight Prelude")',

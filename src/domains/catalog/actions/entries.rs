@@ -348,7 +348,7 @@ pub(super) async fn copy_file_locked(
             SELECT {owner},o.id,{directory},{name},f.custom_metadata FROM storage_objects o
             JOIN files f ON f.object_id=o.id AND f.user_id=o.user_id AND f.id={id}
             JOIN upload_transfers t ON t.id=o.id AND t.user_id=o.user_id
-            JOIN telegram_upload_bindings b ON b.transfer_id=t.id AND b.user_id=t.user_id
+            JOIN telegram_transfer_routes b ON b.transfer_id=t.id AND b.user_id=t.user_id AND b.available
             WHERE o.id={object} AND o.user_id={owner} AND t.state='completed'
             AND t.total_bytes=o.size_bytes AND t.verified_bytes=o.size_bytes AND t.verified_digest=o.sha256 AND t.source_digest=o.sha256 AND t.destination_verified_at=o.verified_at AND t.file_identifier IS NOT NULL
             AND NOT EXISTS(SELECT 1 FROM storage_object_deletion_requests r WHERE r.object_id=o.id AND r.user_id=o.user_id)
@@ -358,7 +358,7 @@ pub(super) async fn copy_file_locked(
 
 /// Runs inside the verified-completion transaction, never from browser input.
 pub(crate) async fn materialize_verified(user: i64, id: i64, content: ContentType) -> laravel::Result<()> {
-    let metadata=db::query!("SELECT t.tus_metadata FROM upload_transfers t JOIN telegram_upload_bindings b ON b.transfer_id=t.id AND b.user_id=t.user_id WHERE t.id={id} AND t.user_id={user} AND t.state='completed' AND t.verified_bytes=t.total_bytes AND t.verified_digest=t.source_digest AND t.destination_verified_at IS NOT NULL AND t.file_identifier IS NOT NULL").scalar::<String>().await?;
+    let metadata=db::query!("SELECT t.tus_metadata FROM upload_transfers t JOIN telegram_transfer_routes b ON b.transfer_id=t.id AND b.user_id=t.user_id AND b.available WHERE t.id={id} AND t.user_id={user} AND t.state='completed' AND t.verified_bytes=t.total_bytes AND t.verified_digest=t.source_digest AND t.destination_verified_at IS NOT NULL AND t.file_identifier IS NOT NULL").scalar::<String>().await?;
     let Some(metadata) = metadata else { return Ok(()) };
     let name = display_name(id, &metadata);
     let mime = content.mime();

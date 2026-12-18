@@ -43,6 +43,39 @@ pub fn routes(route: &mut Router) {
     route
         .delete("/account/telegram-pairings/{id}", pairings::cancel)
         .middleware(LimitBody::bytes(0));
+    use crate::domains::telegram::http::handlers::managed_channels;
+    route.get("/account/telegram-channel-drives", managed_channels::index);
+    route
+        .post(
+            "/account/telegram-channel-drives/challenges",
+            managed_channels::store_challenge,
+        )
+        .precognitive()
+        .middleware(Throttle::per_minute(5).bucket("managed-channel-start"))
+        .middleware(LimitBody::bytes(1024));
+    route
+        .post(
+            "/account/telegram-channel-drives/challenges/{id}/confirm",
+            managed_channels::confirm_challenge,
+        )
+        .middleware(Throttle::per_minute(8).bucket("managed-channel-confirm"))
+        .middleware(LimitBody::bytes(512));
+    route
+        .delete(
+            "/account/telegram-channel-drives/challenges/{id}",
+            managed_channels::destroy_challenge,
+        )
+        .middleware(LimitBody::bytes(0));
+    route
+        .post(
+            "/account/telegram-channel-drives/{id}/recover",
+            managed_channels::recover,
+        )
+        .middleware(Throttle::per_minute(5).bucket("managed-channel-recover"))
+        .middleware(LimitBody::bytes(0));
+    route
+        .delete("/account/telegram-channel-drives/{id}", managed_channels::destroy)
+        .middleware(LimitBody::bytes(0));
     route.get("/", welcome::show);
     route.get("/files", files::page);
     route.get(

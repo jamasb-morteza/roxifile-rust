@@ -20,7 +20,7 @@ pub async fn acquire_finalization(
     let key = id.0;
     let row=db::query!("UPDATE upload_transfers SET fence=fence+1,lease_owner={owner},lease_expires_at=clock_timestamp()+make_interval(secs=>CAST({ttl_seconds} AS double precision)),state=CASE WHEN state IN ('publishing','verifying') THEN 'needs_review' ELSE state END,updated_at=clock_timestamp()
         WHERE id={key} AND user_id={user_id} AND state IN ('ready_to_publish','publishing','verifying','needs_review','cancellation_requested')
-        AND (lease_owner IS NULL OR (lease_expires_at <= clock_timestamp() AND (state<>'ready_to_publish' OR NOT EXISTS (SELECT 1 FROM telegram_upload_bindings b WHERE b.transfer_id=upload_transfers.id))))
+        AND (lease_owner IS NULL OR (lease_expires_at <= clock_timestamp() AND (state<>'ready_to_publish' OR NOT EXISTS (SELECT 1 FROM telegram_transfer_routes b WHERE b.transfer_id=upload_transfers.id))))
         AND (state<>'cancellation_requested' OR spool_key IS NULL OR NOT EXISTS (
             SELECT 1 FROM upload_transfer_parts p WHERE p.transfer_id={key} AND p.acknowledged_at IS NULL))
         RETURNING fence,generation").update_returning().await?.ok_or(DurableError::NotOwned)?;
@@ -81,7 +81,7 @@ pub(crate) async fn release_prepublication(lease: &UploadLease, error: &laravel:
 /// the authorized session; never keep this lock across Telegram I/O.
 async fn check_destination(id: i64, user: i64, destination: &str) -> laravel::Result<()> {
     let bound = db::query!(
-        "SELECT session_id,account_id,dc_id,destination,destination_chat_id FROM telegram_upload_bindings WHERE transfer_id={id} AND user_id={user}"
+        "SELECT session_id,account_id,dc_id,destination,destination_chat_id,managed_generation,service_owner_id FROM telegram_transfer_routes WHERE transfer_id={id} AND user_id={user}"
     )
     .select_one()
     .await?;
@@ -91,6 +91,25 @@ async fn check_destination(id: i64, user: i64, destination: &str) -> laravel::Re
         let dc: i32 = binding.try_get("dc_id")?;
         let dest_kind: String = binding.try_get("destination")?;
         let dest_chat_id: Option<i64> = binding.try_get("destination_chat_id")?;
+        let managed_generation: Option<i64> = binding.try_get("managed_generation")?;
+        if let Some(generation) = managed_generation {
+            let resolved =
+                crate::domains::telegram::actions::managed_uploads::resolve_for_owner(user, UploadId::from_db(id)?)
+                    .await?;
+            let resolved_dest = resolved.destination().map_err(|_| DurableError::NotOwned)?;
+            if resolved.session != session_id
+                || resolved.account != account
+                || resolved.dc != dc
+                || resolved.generation != generation
+                || resolved.service_owner != binding.try_get::<i64>("service_owner_id")?
+                || dest_kind != resolved_dest.kind()
+                || dest_chat_id != resolved_dest.chat_id()
+                || destination != resolved_dest.destination_key(account)
+            {
+                return Err(DurableError::NotOwned.into());
+            }
+            return Ok(());
+        }
         let target = crate::domains::telegram::provider::UploadDestination::from_db(&dest_kind, dest_chat_id)
             .map_err(|_| DurableError::NotOwned)?;
         if destination != target.destination_key(account) {
@@ -133,7 +152,7 @@ pub async fn begin_publication(
             if random==0 || raw!=random.to_string() {return Err(DurableError::InvalidConfiguration.into());}
             let handle=db::query!("SELECT provider_upload_id FROM upload_transfers WHERE id={id}").scalar::<String>().await?.ok_or(DurableError::CorruptCheckpoint)?;
             validate_provider_handle(lease,&handle).await?;
-            crate::domains::telegram::rpc::ensure_ready(user,binding.session_id).await?;
+            crate::domains::telegram::rpc::ensure_ready(crate::domains::telegram::provider::service_owner(binding).await?,binding.session_id).await?;
         }
         // Recheck the exact ACK geometry and original ingress receipts under
         // the transfer lock; the source scan alone is not the admission gate.
@@ -153,7 +172,7 @@ pub async fn begin_publication(
             AND state='ready_to_publish' AND (NOT tus_enabled OR tus_terminated_at IS NULL)
             AND provider_upload_id IS NOT NULL AND ingress_bytes=total_bytes AND confirmed_bytes=total_bytes AND spool_state='retained'
             AND (publication_key IS NULL OR (publication_key={key} AND destination_key={destination} AND source_digest={digest}
-                AND NOT EXISTS(SELECT 1 FROM telegram_upload_bindings b WHERE b.transfer_id={id})))
+                AND NOT EXISTS(SELECT 1 FROM telegram_transfer_routes b WHERE b.transfer_id={id})))
             AND EXISTS(SELECT 1 FROM upload_provider_generations g WHERE g.transfer_id={id} AND g.generation={generation} AND g.provider_upload_id=upload_transfers.provider_upload_id)
             AND (SELECT count(*) FROM upload_transfer_parts p WHERE p.transfer_id={id} AND p.generation={generation} AND p.acknowledged_at IS NOT NULL)=part_count").update().await?;
         ensure_one(changed)
@@ -190,10 +209,10 @@ pub(crate) async fn record_telegram_receipt(
         AND publication_key={key} AND destination_key={destination}
         AND (telegram_message_id IS NULL OR telegram_message_id={message_id})
         AND (file_identifier IS NULL OR split_part(file_identifier,':',4)=CAST({message_id} AS integer)::text)
-        AND EXISTS(SELECT 1 FROM telegram_upload_bindings b WHERE b.transfer_id={id} AND b.user_id={user}
+        AND EXISTS(SELECT 1 FROM telegram_transfer_routes b WHERE b.transfer_id={id} AND b.user_id={user}
             AND (
                 (b.destination = 'saved_messages' AND {destination} = 'telegram:saved_messages:' || b.account_id::text)
-                OR (b.destination IN ('channel', 'group') AND b.destination_chat_id IS NOT NULL
+                OR (b.destination IN ('channel', 'group', 'direct_user') AND b.destination_chat_id IS NOT NULL
                     AND {destination} = 'telegram:' || b.destination || ':' || b.account_id::text || '/' || b.destination_chat_id::text)
             ))"
     )
@@ -213,7 +232,7 @@ pub async fn observe_publication(lease: &UploadLease, key: &str, destination: &s
     let fence = lease.fence;
     let generation = lease.generation.get() as i64;
     let owner = lease.owner.as_str();
-    let changed=db::query!("UPDATE upload_transfers SET state='verifying',file_identifier={file},updated_at=clock_timestamp() WHERE id={id} AND user_id={user} AND generation={generation} AND fence={fence} AND lease_owner={owner} AND lease_expires_at>clock_timestamp() AND state IN ('publishing','needs_review') AND publication_key={key} AND destination_key={destination} AND (file_identifier IS NULL OR file_identifier={file}) AND (NOT EXISTS(SELECT 1 FROM telegram_upload_bindings b WHERE b.transfer_id={id}) OR (telegram_message_id IS NOT NULL AND split_part({file},':',4)=telegram_message_id::text))").update().await?;
+    let changed=db::query!("UPDATE upload_transfers SET state='verifying',file_identifier={file},updated_at=clock_timestamp() WHERE id={id} AND user_id={user} AND generation={generation} AND fence={fence} AND lease_owner={owner} AND lease_expires_at>clock_timestamp() AND state IN ('publishing','needs_review') AND publication_key={key} AND destination_key={destination} AND (file_identifier IS NULL OR file_identifier={file}) AND (NOT EXISTS(SELECT 1 FROM telegram_transfer_routes b WHERE b.transfer_id={id}) OR (telegram_message_id IS NOT NULL AND split_part({file},':',4)=telegram_message_id::text))").update().await?;
     ensure_one(changed)
 }
 
@@ -235,7 +254,7 @@ pub async fn reconcile_absent(lease: &UploadLease, key: &str, destination: &str)
     let fence = lease.fence;
     let generation = lease.generation.get() as i64;
     let owner = lease.owner.as_str();
-    let changed=db::query!("UPDATE upload_transfers SET state='ready_to_publish',updated_at=clock_timestamp() WHERE id={id} AND user_id={user} AND generation={generation} AND fence={fence} AND lease_owner={owner} AND lease_expires_at>clock_timestamp() AND state='needs_review' AND publication_key={key} AND destination_key={destination} AND file_identifier IS NULL AND telegram_message_id IS NULL AND NOT EXISTS(SELECT 1 FROM telegram_upload_bindings b WHERE b.transfer_id={id})").update().await?;
+    let changed=db::query!("UPDATE upload_transfers SET state='ready_to_publish',updated_at=clock_timestamp() WHERE id={id} AND user_id={user} AND generation={generation} AND fence={fence} AND lease_owner={owner} AND lease_expires_at>clock_timestamp() AND state='needs_review' AND publication_key={key} AND destination_key={destination} AND file_identifier IS NULL AND telegram_message_id IS NULL AND NOT EXISTS(SELECT 1 FROM telegram_transfer_routes b WHERE b.transfer_id={id})").update().await?;
     ensure_one(changed)
 }
 
@@ -273,7 +292,7 @@ pub(crate) async fn commit_verification_with_content(
     db::query!("SELECT id FROM upload_transfers WHERE id={id} AND user_id={user} FOR UPDATE").select_one().await?.ok_or(DurableError::NotOwned)?;
     check_destination(id,user,destination).await?;
     let changed=db::query!("UPDATE upload_transfers SET state='completed',verified_bytes={size},verified_digest={digest},destination_verified_at=clock_timestamp(),lease_owner=NULL,lease_expires_at=NULL,fence=fence+1,updated_at=clock_timestamp() WHERE id={id} AND user_id={user} AND generation={generation} AND fence={fence} AND lease_owner={owner} AND lease_expires_at>clock_timestamp() AND state='verifying' AND publication_key={key} AND destination_key={destination} AND file_identifier={file} AND total_bytes={size} AND source_digest={digest} AND ingress_bytes=total_bytes AND confirmed_bytes=total_bytes AND protected_header IS NULL
-    AND (NOT EXISTS(SELECT 1 FROM telegram_upload_bindings b WHERE b.transfer_id={id})
+    AND (NOT EXISTS(SELECT 1 FROM telegram_transfer_routes b WHERE b.transfer_id={id})
         OR (telegram_message_id IS NOT NULL AND split_part(file_identifier,':',4)=telegram_message_id::text))").update().await?;
     ensure_one(changed)?;
         crate::domains::catalog::materialize_verified(user,id,content).await

@@ -34,10 +34,11 @@ impl Spool {
             .await?
             .ok_or(DurableError::NotOwned)?;
         let session = binding.session_id;
+        let session_owner = crate::domains::telegram::provider::service_owner(binding).await?;
         let account = binding.account_id;
         let dc = binding.dc_id;
         crate::domains::telegram::provider::check_scope(user, binding.transfer, &binding.scope()).await?;
-        crate::domains::telegram::rpc::ensure_ready(user, session).await?;
+        crate::domains::telegram::rpc::ensure_ready(session_owner, session).await?;
         let source=db::query!("SELECT part_index,start_byte,end_byte,digest FROM upload_source_part_digests WHERE transfer_id={id} ORDER BY part_index LIMIT 4001").select().await?;
         if source.len() != plan.part_count() as usize || source.len() > 4000 {
             return Err(SpoolError::Corrupt.into());
@@ -90,9 +91,9 @@ impl Spool {
                 AND (retry_at IS NULL OR retry_at<=clock_timestamp()) FOR UPDATE").select_one().await?;
             if row.is_none(){return Err(DurableError::NotOwned.into());}
             let ready=db::query!("SELECT s.id FROM telegram_sessions s JOIN telegram_proxies r ON r.id=s.proxy_id AND r.user_id=s.user_id AND r.enabled
-                JOIN telegram_upload_bindings b ON b.session_id=s.id AND b.user_id=s.user_id AND b.account_id=s.telegram_account_id AND b.dc_id=s.verified_home_dc
-                WHERE s.id={session} AND s.user_id={user} AND s.telegram_account_id={account} AND s.verified_home_dc={dc}
-                AND b.transfer_id={id} AND s.state='authorized' AND s.kind IN ('personal','bot') AND (s.kind='personal' OR b.destination IN ('channel','group')) AND s.owner_token IS NULL
+                JOIN telegram_transfer_routes b ON b.session_id=s.id AND b.service_owner_id=s.user_id AND b.account_id=s.telegram_account_id AND b.dc_id=s.verified_home_dc
+                WHERE s.id={session} AND s.user_id={session_owner} AND s.telegram_account_id={account} AND s.verified_home_dc={dc}
+                AND b.transfer_id={id} AND b.available AND s.state='authorized' AND s.kind IN ('personal','bot') AND (s.kind='personal' OR b.destination IN ('channel','group')) AND s.owner_token IS NULL
                 AND s.invalid_session_at IS NULL AND s.authentication_required_at IS NULL AND s.dc_migration_required_at IS NULL
                 AND (s.flood_until IS NULL OR s.flood_until<=clock_timestamp()) FOR SHARE OF s,r").select_one().await?;
             if ready.is_none(){return Err(DurableError::NotOwned.into());}

@@ -1,6 +1,7 @@
 //! Application ingress use cases. Only the authenticated HTTP adapter calls these
 //! after protocol validation; durable admission and fencing remain engine-owned.
 use crate::domains::transfers::dto::{Descriptor, OpaqueMetadata, ProtectedMetadata};
+use crate::models::User;
 use crate::{
     config::TusProtocol,
     domains::transfers::{
@@ -30,11 +31,12 @@ pub(in crate::domains::transfers) struct TusCreation<'a> {
     pub(in crate::domains::transfers) ttl_seconds: i32,
     pub(in crate::domains::transfers) session_id: Option<i64>,
     pub(in crate::domains::transfers) drive_id: Option<i64>,
+    pub(in crate::domains::transfers) managed_drive_id: Option<i64>,
     pub(in crate::domains::transfers) directory: Option<i64>,
 }
 
 pub(in crate::domains::transfers) async fn create_tus_upload(
-    owner: i64,
+    actor: &User,
     spool: &Spool,
     input: TusCreation<'_>,
 ) -> laravel::Result<(String, i64)> {
@@ -47,8 +49,16 @@ pub(in crate::domains::transfers) async fn create_tus_upload(
         ttl_seconds,
         session_id,
         drive_id,
+        managed_drive_id,
         directory,
     } = input;
+    let owner = crate::domains::catalog::owner(actor)?;
+    if managed_drive_id.is_some() && (session_id.is_some() || drive_id.is_some()) {
+        return Err(laravel::abort_with(
+            400,
+            "Managed Telegram placement cannot be combined with personal storage options.",
+        ));
+    }
     // Creation and owner-scoped binding are atomic: a failed selection leaves no orphan upload.
     laravel::db::transaction(async |_| {
         catalog::lock_owner(owner).await?;
@@ -73,6 +83,11 @@ pub(in crate::domains::transfers) async fn create_tus_upload(
         if let Some(session_id) = session_id {
             let info = durable::tus_info(owner, &reservation.0).await?;
             provider::bind_drive(owner, info.id, session_id, drive_id).await?;
+            catalog::set_upload_directory(owner, info.id.get(), directory).await?;
+        }
+        if let Some(drive_id) = managed_drive_id {
+            let info = durable::tus_info(owner, &reservation.0).await?;
+            crate::domains::telegram::actions::managed_uploads::reserve(actor, info.id, drive_id).await?;
             catalog::set_upload_directory(owner, info.id.get(), directory).await?;
         }
         Ok::<_, laravel::Error>(reservation)

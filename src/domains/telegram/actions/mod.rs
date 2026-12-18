@@ -4,6 +4,7 @@ pub mod deletion;
 pub mod discovery;
 pub mod drives;
 pub mod managed_accounts;
+pub mod managed_channels;
 pub mod managed_uploads;
 pub mod orchestration;
 #[cfg(feature = "grammers-client")]

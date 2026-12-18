@@ -62,6 +62,8 @@ pub(crate) struct TransferDriveOption {
 #[derive(Serialize)]
 pub(crate) struct TransferStatus {
     pub(crate) owner: String,
+    pub(crate) managed_drive: Option<crate::domains::telegram::actions::managed_uploads::ManagedDriveOption>,
+    pub(crate) managed_drives: Vec<crate::domains::telegram::actions::managed_uploads::ManagedDriveOption>,
     pub(crate) connections: Vec<String>,
     pub(crate) drives: Vec<TransferDriveOption>,
     pub(crate) uploads: Vec<UploadStatus>,

@@ -175,7 +175,7 @@ echo "[1/6] Running migrate --force and verifying migrate:status..."
 "$bin" migrate --force >"$root/migrate.log"
 status_out="$("$bin" migrate:status)"
 printf '%s\n' "$status_out" >"$root/migrate-status.log"
-grep -q "2026_12_18_000006_index_pending_pairings" "$root/migrate-status.log"
+grep -q "2026_12_18_000008_managed_channel_drives" "$root/migrate-status.log"
 if grep -qiE '[[:space:]](pending|not run)[[:space:]]*$' "$root/migrate-status.log"; then
     echo "Unexpected pending migration in migrate:status" >&2
     cat "$root/migrate-status.log" >&2
@@ -261,7 +261,7 @@ test -n "$restored_uid"
 
 restored_status="$("$bin" migrate:status)"
 printf '%s\n' "$restored_status" >"$root/restored-migrate-status.log"
-grep -q "2026_12_18_000006_index_pending_pairings" "$root/restored-migrate-status.log"
+grep -q "2026_12_18_000008_managed_channel_drives" "$root/restored-migrate-status.log"
 if grep -qiE '[[:space:]](pending|not run)[[:space:]]*$' "$root/restored-migrate-status.log"; then
     echo "Unexpected pending migration after restore" >&2
     exit 1

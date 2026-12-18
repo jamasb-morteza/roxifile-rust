@@ -289,8 +289,13 @@ async fn forward_batch(
     let limit = (width.get() as usize).min(MAX_BATCH);
     crate::domains::telegram::provider::check_scope(user_id, id, transport.scope()).await?;
     let binding = crate::domains::telegram::provider::read(user_id, id).await?;
+    // Resolve before dispatch so recording an RPC failure cannot interrupt the in-flight drain.
+    let service_owner = match binding {
+        Some(b) => crate::domains::telegram::provider::service_owner(b).await?,
+        None => user_id,
+    };
     if let Some(b) = binding {
-        crate::domains::telegram::rpc::ensure_ready(user_id, b.session_id).await?;
+        crate::domains::telegram::rpc::ensure_ready(service_owner, b.session_id).await?;
     }
     let config = laravel::config().section::<crate::config::TusProtocol>().clone();
     let checkpoint = monitoring::checkpoint(user_id, id).await;
@@ -495,7 +500,7 @@ async fn forward_batch(
         });
     }
     if let Some(b) = binding {
-        crate::domains::telegram::rpc::ensure_ready(user_id, b.session_id).await?;
+        crate::domains::telegram::rpc::ensure_ready(service_owner, b.session_id).await?;
     }
     crate::domains::telegram::provider::check_scope(user_id, id, transport.scope()).await?;
     // Admission and cancellation serialize on the transfer row. A failed
@@ -607,7 +612,7 @@ async fn forward_batch(
                     dc_migration = true;
                     if let Some(b) = binding
                         && let Err(error) = crate::domains::telegram::rpc::record_dc_migration(
-                            user_id,
+                            service_owner,
                             b.session_id,
                             crate::domains::telegram::rpc::DcMigrationRequired { target },
                         )
@@ -621,7 +626,7 @@ async fn forward_batch(
                     invalid_session = true;
                     if let Some(b) = binding
                         && let Err(error) =
-                            crate::domains::telegram::rpc::record_invalid_session(user_id, b.session_id).await
+                            crate::domains::telegram::rpc::record_invalid_session(service_owner, b.session_id).await
                     {
                         provider_evidence_failed = true;
                         db_failure = Some(error);
@@ -631,14 +636,15 @@ async fn forward_batch(
                     auth_failed = true;
                     if let Some(b) = binding
                         && let Err(error) =
-                            crate::domains::telegram::rpc::record_authentication(user_id, b.session_id).await
+                            crate::domains::telegram::rpc::record_authentication(service_owner, b.session_id).await
                     {
                         provider_evidence_failed = true;
                         db_failure = Some(error);
                     }
                 }
                 if let (Some(b), SendError::RateLimited(seconds)) = (binding, error)
-                    && let Err(error) = crate::domains::telegram::flood::record(user_id, b.session_id, seconds).await
+                    && let Err(error) =
+                        crate::domains::telegram::flood::record(service_owner, b.session_id, seconds).await
                 {
                     provider_evidence_failed = true;
                     db_failure = Some(error);
@@ -703,7 +709,7 @@ async fn forward_batch(
         && progress.ingress == progress.total
         && let Some(b) = binding
     {
-        crate::domains::telegram::rpc::ensure_ready(user_id, b.session_id).await?;
+        crate::domains::telegram::rpc::ensure_ready(service_owner, b.session_id).await?;
         crate::domains::telegram::provider::check_scope(user_id, id, transport.scope()).await?;
         let fresh = db::query!("SELECT ('x'||substr(replace(gen_random_uuid()::text,'-',''),1,16))::bit(64)::bigint")
             .scalar::<i64>()

@@ -363,7 +363,7 @@ pub async fn read_inputs(
     let dc = binding.dc_id;
     let config = laravel::config().section::<crate::config::TusProtocol>().clone();
     let row=db::query!("SELECT t.generation,t.retry_count,t.retry_class,t.window_width,t.part_size,t.ingress_bytes,t.confirmed_bytes,t.total_bytes,
-        EXISTS(SELECT 1 FROM telegram_upload_bindings b2 JOIN upload_transfers x ON x.id=b2.transfer_id AND x.user_id=b2.user_id
+        EXISTS(SELECT 1 FROM telegram_transfer_routes b2 JOIN upload_transfers x ON x.id=b2.transfer_id AND x.user_id=b2.user_id
             WHERE b2.user_id={user} AND b2.session_id={session} AND b2.account_id={account} AND b2.dc_id={dc} AND x.id<>t.id
             AND x.state IN ('queued','transferring','retry_waiting') AND x.lease_owner IS NULL AND x.tus_enabled AND x.tus_terminated_at IS NULL
             AND x.protected_header IS NULL AND x.spool_state='retained' AND x.spool_key IS NOT NULL
@@ -375,8 +375,8 @@ pub async fn read_inputs(
             WHERE h.revision=p.revision AND (h.layer='socks5' OR ({dc}=2 AND h.layer IN ('dc2','mtproto')))
             ORDER BY h.layer,h.id DESC) latest
             WHERE latest.finished_at>=clock_timestamp()-interval '5 minutes' AND latest.outcome IN ('failed','timeout','auth_rejected')),false) AS degraded
-        FROM upload_transfers t JOIN telegram_upload_bindings b ON b.transfer_id=t.id AND b.user_id=t.user_id
-        JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.user_id
+        FROM upload_transfers t JOIN telegram_transfer_routes b ON b.transfer_id=t.id AND b.user_id=t.user_id
+        JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.service_owner_id AND b.available
         LEFT JOIN telegram_proxies p ON p.id=s.proxy_id AND p.user_id=s.user_id
         WHERE t.id={id} AND t.user_id={user} AND b.session_id={session} AND b.account_id={account} AND b.dc_id={dc}").select_one().await?
         .ok_or(super::DurableError::NotOwned)?;

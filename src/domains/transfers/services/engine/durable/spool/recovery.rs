@@ -101,7 +101,8 @@ impl Spool {
         if transport.scope() != b.scope() || provider::read(b.user_id, b.transfer).await? != Some(b) {
             return Err(ProviderError::ScopeMismatch.into());
         }
-        crate::domains::telegram::rpc::ensure_ready(b.user_id, b.session_id).await?;
+        let service_owner = provider::service_owner(b).await?;
+        crate::domains::telegram::rpc::ensure_ready(service_owner, b.session_id).await?;
         if !self.retirement_root_matches().await? {
             return Err(SpoolError::Quota.into());
         }
@@ -292,7 +293,8 @@ impl Spool {
                     .select_one()
                     .await?;
                 let session = b.session_id;
-                db::query!("SELECT id FROM telegram_sessions WHERE id={session} AND user_id={owner} FOR SHARE")
+                let service_owner = provider::service_owner(b).await?;
+                db::query!("SELECT id FROM telegram_sessions WHERE id={session} AND user_id={service_owner} FOR SHARE")
                     .select_one()
                     .await?
                     .ok_or(ProviderError::Unavailable)?;

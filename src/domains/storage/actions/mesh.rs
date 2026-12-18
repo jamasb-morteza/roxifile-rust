@@ -627,6 +627,71 @@ pub(crate) async fn list_storage_network(user: &User) -> laravel::Result<Storage
             .collect::<laravel::Result<Vec<_>>>()?
     };
 
+    let managed_drive_rows = db::query!(
+        "SELECT d.id, d.label, d.destination_kind, d.destination_title, d.state,
+                LEAST(d.quota_bytes, a.quota_mib * 1048576)::bigint AS limit_bytes,
+                COALESCE((
+                    SELECT SUM(q.total_bytes)::bigint
+                    FROM storage_quota_charges q
+                    JOIN managed_telegram_uploads u ON u.transfer_id = q.transfer_id
+                    WHERE u.drive_id = d.id AND q.user_id = d.user_id
+                ), 0)::bigint AS used_bytes,
+                (a.state = 'pairing' AND d.state = 'active' AND p.state = 'paired'
+                 AND (d.destination_kind = 'direct_user' OR (a.allow_channel_drives AND d.permission_lost_at IS NULL AND d.rights_verified_at IS NOT NULL))
+                 AND adm.user_id IS NOT NULL AND adm_user.email_verified_at IS NOT NULL AND adm_user.suspended_at IS NULL
+                 AND s.kind = 'personal' AND NOT s.shared_enabled AND s.state = 'authorized' AND s.verified_home_dc IS NOT NULL
+                 AND s.invalid_session_at IS NULL AND s.dc_migration_required_at IS NULL AND s.authentication_required_at IS NULL
+                 AND r.id IS NOT NULL) AS online
+         FROM managed_telegram_drives d
+         JOIN managed_telegram_accounts a ON a.id = d.managed_account_id AND a.session_id = d.service_session_id
+         JOIN managed_telegram_pairings p ON p.id = d.pairing_id
+         JOIN telegram_sessions s ON s.id = a.session_id AND s.user_id = a.owner_user_id AND s.telegram_account_id = a.telegram_account_id
+         LEFT JOIN account_administrators adm ON adm.user_id = a.owner_user_id
+         LEFT JOIN users adm_user ON adm_user.id = adm.user_id
+         LEFT JOIN telegram_proxies r ON r.id = s.proxy_id AND r.user_id = s.user_id AND r.enabled
+         WHERE d.user_id = {owner}
+           AND d.state IN ('active', 'permission_lost')
+         ORDER BY (d.destination_kind = 'direct_user') DESC, d.id ASC
+         LIMIT 50"
+    )
+    .select()
+    .await?;
+
+    let managed_uploads_enabled = crate::domains::telegram::actions::managed_uploads::enabled();
+    for row in managed_drive_rows {
+        let drive_id: i64 = row.try_get("id")?;
+        let label: String = row.try_get("label")?;
+        let dest_kind: String = row.try_get("destination_kind")?;
+        let dest_title: Option<String> = row.try_get("destination_title")?;
+        let limit_bytes: i64 = row.try_get("limit_bytes")?;
+        let used_bytes: i64 = row.try_get("used_bytes")?;
+        let online: bool = row.try_get("online")?;
+        let display_name = match (dest_kind.as_str(), dest_title.as_deref().map(str::trim)) {
+            ("channel", Some(title)) if !title.is_empty() && label.trim() != title => format!("{label} · {title}"),
+            _ => label,
+        };
+        providers.push(StorageProviderDescriptor {
+            id: format!("telegram:managed:{drive_id}"),
+            provider_kind: "telegram_managed".to_owned(),
+            name: display_name,
+            platform: "telegram".to_owned(),
+            online,
+            connection_type: if online {
+                "managed_mtproto".to_owned()
+            } else {
+                "offline".to_owned()
+            },
+            can_read: online,
+            can_write: online && managed_uploads_enabled,
+            can_delete: true,
+            supports_range_read: true,
+            supports_resumable_write: true,
+            supports_direct_p2p: false,
+            total_bytes: Some(limit_bytes.to_string()),
+            free_bytes: Some(limit_bytes.saturating_sub(used_bytes).to_string()),
+        });
+    }
+
     for dev in devices.iter().filter(|d| !d.revoked) {
         for root in &dev.roots {
             providers.push(StorageProviderDescriptor {

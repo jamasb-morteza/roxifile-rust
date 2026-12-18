@@ -12,6 +12,7 @@ const root = resolve('public/build');
 const manifest = JSON.parse(await readFile(join(root, 'manifest.json'), 'utf8'));
 const app = manifest['resources/js/app.tsx'];
 const id = '12345678-1234-4321-8765-123456789abc';
+const managedId = 'f2345678-1234-4321-8765-123456789abc';
 const size = 1048579;
 let upload = null,
     creations = 0,
@@ -35,6 +36,8 @@ let measuredRequests = 0;
 let measuredResponse = null;
 let measuredOwner = '9007199254740993';
 const measuredBytes = Buffer.from('0123456789');
+let managedDriveOption = null;
+let managedCreatedHeaders = null;
 let failure;
 const send = (res, status, data, headers = {}) => {
     res.writeHead(status, { 'Content-Type': 'application/json', ...headers });
@@ -149,6 +152,8 @@ const server = createServer(async (req, res) => {
             send(res, 200, {
                 owner: '9007199254740993',
                 connections: ['42'],
+                managed_drive: managedDriveOption,
+                managed_drives: managedDriveOption ? [managedDriveOption] : [],
                 uploads: [
                     ...(upload
                         ? [
@@ -417,6 +422,13 @@ const server = createServer(async (req, res) => {
         }
         if (path === '/tus' && req.method === 'POST') {
             assert.equal(req.headers['x-csrf-token'], 'fixture-token');
+            if (req.headers['roxifile-managed-drive']) {
+                assert.equal(req.headers['roxifile-telegram-session'], undefined);
+                assert.equal(req.headers['roxifile-telegram-drive'], undefined);
+                managedCreatedHeaders = { ...req.headers };
+                tus(res, 201, { Location: '/tus/' + managedId });
+                return;
+            }
             assert.equal(req.headers['roxifile-telegram-session'], '42');
             assert.equal(req.headers['roxifile-directory'], '77');
             assert.equal(req.headers['upload-length'], String(size));
@@ -433,6 +445,16 @@ const server = createServer(async (req, res) => {
                 offset: 0,
             };
             tus(res, 201, { Location: '/tus/' + id });
+            return;
+        }
+        if (path === '/tus/' + managedId && req.method === 'HEAD') {
+            tus(res, 200, { 'Upload-Length': '16', 'Upload-Offset': '16' });
+            return;
+        }
+        if (path === '/tus/' + managedId && req.method === 'PATCH') {
+            const chunks = [];
+            for await (const chunk of req) chunks.push(chunk);
+            tus(res, 204, { 'Upload-Offset': String(Buffer.concat(chunks).length) });
             return;
         }
         if (path === '/tus/' + id && req.method === 'HEAD') {
@@ -1165,6 +1187,55 @@ try {
     console.log(
         'PASS: measured download actual Chromium writable stream, 50% overlapping layer, picker cancel, cancellation preserves existing file, exact retry commit, owner recheck, and scope invalidation.',
     );
+    await evaluate(viewButton('All') + '.click()');
+    managedDriveOption = {
+        id: '98',
+        label: 'Archive Vault',
+        destination_kind: 'channel',
+        destination_title: 'My Private Archive',
+    };
+    await evaluate('window.dispatchEvent(new Event("roxifile:transfer-refresh"))');
+    await wait(aside + '.querySelector("select[data-managed-drive-select]")!==null');
+    await evaluate(viewButton('Uploads') + '.click()');
+    await evaluate(
+        `(() => {
+            const btn = Array.from(document.querySelectorAll('button')).find(b => b.getAttribute('aria-label') === 'New upload');
+            if (btn && btn.getAttribute('aria-pressed') !== 'true') btn.click();
+        })()`,
+    );
+    await wait(aside + '.querySelector("select[data-managed-drive-select] option[value=\\"98\\"]")!==null');
+    await evaluate(
+        '(()=>{const s=' +
+            aside +
+            '.querySelector("select[data-managed-drive-select]"); s.value="98"; s.dispatchEvent(new Event("change",{bubbles:true}));})()',
+    );
+    await wait(
+        aside + '.innerText.includes("Private Channel") && !' + aside + '.querySelector("input[type=file]").disabled',
+    );
+    assert.equal(
+        await evaluate(
+            'Array.from(' +
+                aside +
+                '.querySelectorAll("select:not([data-managed-drive-select])")).some(s => { const txt = s.closest("label")?.textContent ?? ""; return txt.includes("Telegram Drive") || txt.includes("Storage connection"); })',
+        ),
+        false,
+        'personal storage select must hide when managed drive is chosen',
+    );
+    await evaluate(
+        '(()=>{const dt=new DataTransfer();dt.items.add(new File([new Uint8Array(16)],"managed.bin"));const input=' +
+            aside +
+            '.querySelector("input[type=file]");input.files=dt.files;input.dispatchEvent(new Event("change",{bubbles:true}));})()',
+    );
+    for (let i = 0; i < 100 && !managedCreatedHeaders; i++) await sleep(100);
+    assert.equal(managedCreatedHeaders?.['roxifile-managed-drive'], '98');
+    assert.equal(managedCreatedHeaders?.['roxifile-telegram-session'], undefined);
+    managedDriveOption = null;
+    await evaluate(
+        '(()=>{const s=' +
+            aside +
+            '.querySelector("select[data-managed-drive-select]"); if (s) { s.value=""; s.dispatchEvent(new Event("change",{bubbles:true})); }})()',
+    );
+    console.log('PASS: TransferManager managed drive selection enables upload inputs and isolates TUS headers.');
     await evaluate(viewButton('All') + '.click()');
     await cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
     await chooseLocale({ evaluate, wait }, 'fa');

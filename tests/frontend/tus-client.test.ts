@@ -160,6 +160,33 @@ void test('POST is not retried; storage and directory identity are passed unchan
     );
     assert.equal(calls, 2);
 });
+void test('managed Quick Drive sends only managed destination header and directory', async () => {
+    let calls = 0;
+    await assert.rejects(
+        createUpload(
+            new File(['a'], 'file.txt'),
+            'b'.repeat(64),
+            '',
+            '9007199254740994',
+            signal(),
+            async (_p, init) => {
+                calls++;
+                if (init.method === 'OPTIONS') return answer(200, { 'Tus-Version': '1.0.0', 'Tus-Max-Size': '4' });
+                const h = new Headers(init.headers);
+                assert.equal(h.get('Roxifile-Managed-Drive'), '9007199254740995');
+                assert.equal(h.has('Roxifile-Telegram-Session'), false);
+                assert.equal(h.has('Roxifile-Telegram-Drive'), false);
+                assert.equal(h.get('Roxifile-Directory'), '9007199254740994');
+                throw new TypeError('ambiguous create');
+            },
+            'client',
+            'personal-drive-must-not-leak',
+            '9007199254740995',
+        ),
+        CreationUncertain,
+    );
+    assert.equal(calls, 2);
+});
 void test('cancellation and interruption do not issue extra PATCH requests', async () => {
     const controller = new AbortController();
     let patches = 0;

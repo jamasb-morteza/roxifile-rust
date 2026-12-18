@@ -11,6 +11,7 @@ type Status = {
     state: 'issued' | 'observed' | 'paired' | 'expired' | 'canceled' | 'revoked' | null;
     peer_id: string | null;
     drive_id: string | null;
+    transfers_enabled?: boolean;
 };
 type Draft = { id: string; username: string; code: string; quota_mib: number; max_file_mib: number };
 
@@ -100,10 +101,15 @@ export function QuickDrivePairing() {
                 {t('Telegram Quick Drive', 'درایو سریع تلگرام')}
             </h2>
             <p className="text-sm text-muted-foreground">
-                {t(
-                    'Pair without signing in to Telegram here. The service can read messages you send it. File transfers are not enabled yet.',
-                    'بدون ورود به حساب تلگرام در سایت، اتصال را برقرار کنید. حساب سرویس پیام‌هایی را که برایش می‌فرستید می‌بیند. انتقال فایل هنوز فعال نیست.',
-                )}
+                {paired && status?.transfers_enabled
+                    ? t(
+                          'Files sent to this Quick Drive are stored in the service account chat. People with access to that Telegram account can see them.',
+                          'فایل‌های این درایو در گفتگوی حساب سرویس ذخیره می‌شوند و افرادی که به آن حساب تلگرام دسترسی دارند می‌توانند آن‌ها را ببینند.',
+                      )
+                    : t(
+                          'Pair without signing in to Telegram here. The service can read messages you send it. File transfers are not enabled yet.',
+                          'بدون ورود به حساب تلگرام در سایت، اتصال را برقرار کنید. حساب سرویس پیام‌هایی را که برایش می‌فرستید می‌بیند. انتقال فایل هنوز فعال نیست.',
+                      )}
             </p>
             <div className="text-sm" role="status">
                 {link && draft && (

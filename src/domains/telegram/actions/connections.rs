@@ -966,6 +966,25 @@ pub async fn delete_connection(actor: &User, session_id: i64) -> laravel::Result
             ));
         }
 
+        let has_managed = db::query!(
+            "SELECT EXISTS(
+                SELECT 1 FROM managed_telegram_accounts WHERE session_id={session_id}
+                UNION ALL
+                SELECT 1 FROM managed_telegram_drives WHERE service_session_id={session_id}
+                UNION ALL
+                SELECT 1 FROM managed_telegram_uploads WHERE session_id={session_id}
+            )"
+        )
+        .scalar::<bool>()
+        .await?
+        .unwrap_or(false);
+        if has_managed {
+            return Err(laravel::abort_with(
+                409,
+                "Cannot delete a Telegram connection registered for Managed Telegram storage.",
+            ));
+        }
+
         let has_bindings =
             db::query!("SELECT EXISTS(SELECT 1 FROM telegram_upload_bindings WHERE session_id={session_id})")
                 .scalar::<bool>()

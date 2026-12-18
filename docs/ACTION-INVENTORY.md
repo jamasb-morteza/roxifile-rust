@@ -1,14 +1,16 @@
 # Handler / DTO / Action inventory
 
-## ROXI-MTG.03–.07 · 2026-12-18
+## ROXI-MTG.03–.08 · 2026-12-18
 
-| Entry point | Telegram action | Authorization and effects |
+| Entry point | Domain action | Authorization and effects |
 | --- | --- | --- |
-| `http/handlers/managed_accounts` | `managed_accounts::{list,register,update}` with `ManagedPolicy` | Verified administrator and own eligible session. Registration starts paused. Precognition does not persist changes. |
-| `http/handlers/pairings` | `pairings::{start,status,confirm,cancel}` | Verified beneficiary. Rate-limited creation and confirmation. Revocation advances the drive generation. |
-| `jobs/pairing::ReceivePairings` | `pairing_receiver::receive` and `pairings::observe` | Grammers build only. The leased runtime verifies the service username and observes private messages. No HTTP proof ingestion. |
-| Minute scheduler | `pairings::expire_pending` | Bounded, concurrent-safe expiry of issued and observed requests. No Telegram session required. |
-| Internal TUS admission | `managed_uploads::{reserve,resolve}` | Binds an owned transfer to a drive, charges quota once and revalidates the service and generation. No public upload selector or remote publication yet. |
+| `http/handlers/managed_accounts` | `managed_accounts::{list,register,update}` with `ManagedPolicy` | Verified administrator and own eligible session (cannot be deleted while managed). Registration starts paused; supports `allow_channel_drives`. Precognition does not persist changes. |
+| `http/handlers/pairings` | `pairings::{start,status,confirm,cancel}` | Verified beneficiary. Rate-limited creation and confirmation. Revocation cascades to channel drives/challenges and advances drive generations. |
+| `http/handlers/managed_channels` | `managed_channels::{status,start_challenge,confirm_challenge,cancel_challenge,request_recovery,revoke_drive}` + `observe`, `record_permission_loss`, `record_rights_verified`, `record_rights_restored` | Paired beneficiary on `allow_channel_drives` service. Enforces `ROXI-CH-<32hex>` proof, Creator ownership, private broadcast channel and service post/delete admin rights. `permission_lost` pauses writes/reads while preserving files and enables recovery; revocation is terminal. Challenge creation supports `.precognitive()`. |
+| `jobs/pairing::ReceivePairings` | `pairing_receiver::{due_accounts,receive}` and `pairings::observe` / `managed_channels::observe` | Grammers build only. Leased runtime verifies service username, observes Quick Drive & channel proofs, and runs periodic/recovery channel rights verification. |
+| Minute scheduler | `pairings::expire_pending` & `managed_channels::expire_pending_challenges` | Bounded, concurrent-safe expiry of issued and observed requests/challenges (`SKIP LOCKED`). No Telegram session required. |
+| TUS ingress & download / `transfers::status` | `managed_uploads::{enabled,reserve,resolve,available_drives}` | Binds beneficiary TUS upload to an authorized Quick Drive or Channel Drive via `Roxifile-Managed-Drive`, enforces drive/service quotas and generation fencing, routes publication/Range download/cache, and redacts admin session IDs. Gated outside `testing` by `ROXIFILE_MANAGED_TRANSFERS=true` with `grammers-client`. |
+| `storage/actions/mesh::list_storage_network` | Managed provider descriptors | Exposes beneficiary `telegram:managed:{id}` (`provider_kind: "telegram_managed"`) capacity and online/write status without leaking admin session or owner IDs. |
 
 Baseline: `d270786` (pre-refactor checkpoint, 2026-12-06). This is an application use-case inventory, not a feature-completion claim. Existing domain functions may already implement the behavior. A candidate may be combined with a related use case or retained as an engine primitive after review; do not generate pass-through wrappers mechanically.
 

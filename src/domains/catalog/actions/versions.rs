@@ -98,7 +98,7 @@ pub async fn append(user: &User, id: i64, expected: i32, source: Source) -> lara
         let next=current+1;
         let inserted=db::query!("INSERT INTO file_versions(file_id,user_id,version_number,object_id)
             SELECT {id},{owner},{next},o.id FROM storage_objects o JOIN upload_transfers t ON t.id=o.id AND t.user_id=o.user_id
-            JOIN telegram_upload_bindings b ON b.transfer_id=t.id AND b.user_id=t.user_id
+            JOIN telegram_transfer_routes b ON b.transfer_id=t.id AND b.user_id=t.user_id AND b.available
             WHERE o.id={object} AND o.user_id={owner} AND t.state='completed' AND t.total_bytes=o.size_bytes
             AND t.verified_bytes=o.size_bytes AND t.verified_digest=o.sha256 AND t.source_digest=o.sha256 AND t.destination_verified_at=o.verified_at
             AND t.file_identifier IS NOT NULL AND NOT EXISTS(SELECT 1 FROM storage_object_deletion_requests r WHERE r.object_id=o.id AND r.user_id=o.user_id)").insert().await?;

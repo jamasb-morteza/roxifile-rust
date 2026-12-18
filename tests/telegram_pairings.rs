@@ -32,6 +32,14 @@ async fn service_account(app: &Application, service_user: &User, telegram_id: i6
     .insert_returning()
     .await?
     .unwrap();
+    use app::domains::networking::{proxy::ProxyRoute, proxy_registry};
+    let proxy = proxy_registry::create(
+        owner_id,
+        "Managed test proxy",
+        &ProxyRoute::parse("socks5://127.0.0.1:2080")?,
+    )
+    .await?;
+    proxy_registry::assign(owner_id, session_id, Some(proxy)).await?;
     Ok((account.try_get("id")?, session_id))
 }
 
@@ -162,13 +170,37 @@ async fn quick_drive_reservations_are_scoped_and_charged_once(app: Application) 
         .acting_as(&actor)
         .header("tus-resumable", "1.0.0")
         .header("upload-length", "1024")
+        .header("roxifile-managed-drive", drive.to_string())
         .await;
     response.assert_created();
     let public_id = response.header("location").unwrap().rsplit('/').next().unwrap();
     let transfer = durable::tus_info(owner, public_id).await?.id;
-    assert!(managed_uploads::reserve(&other, transfer, drive).await.is_err());
-    managed_uploads::reserve(&actor, transfer, drive).await?;
-    managed_uploads::reserve(&actor, transfer, drive).await?;
+    assert!(managed_uploads::resolve(&other, transfer).await.is_err());
+    let duplicate = app
+        .post("/tus")
+        .acting_as(&actor)
+        .header("tus-resumable", "1.0.0")
+        .header("upload-length", "1024")
+        .header("roxifile-managed-drive", format!("{drive}, {drive}"))
+        .await;
+    duplicate.assert_status(400);
+    let conflict = app
+        .post("/tus")
+        .acting_as(&actor)
+        .header("tus-resumable", "1.0.0")
+        .header("upload-length", "1024")
+        .header("roxifile-managed-drive", drive.to_string())
+        .header("roxifile-telegram-session", session.to_string())
+        .await;
+    conflict.assert_status(400);
+    let foreign = app
+        .post("/tus")
+        .acting_as(&other)
+        .header("tus-resumable", "1.0.0")
+        .header("upload-length", "1024")
+        .header("roxifile-managed-drive", drive.to_string())
+        .await;
+    foreign.assert_status(404);
     let route = managed_uploads::resolve(&actor, transfer).await?;
     assert_eq!(route.service_owner, i64::try_from(admin.id)?);
     assert_eq!((route.session, route.account, route.peer), (session, 991003, 700104));
@@ -222,5 +254,219 @@ async fn quick_drive_reservations_are_scoped_and_charged_once(app: Application) 
         .assert_status(204);
     assert!(managed_uploads::resolve(&actor, transfer).await.is_err());
     assert!(managed_uploads::reserve(&actor, transfer, drive).await.is_err());
+    Ok(())
+}
+
+#[laravel::test(app = isolated_tus_app)]
+async fn managed_quick_drive_upload_is_forwarded_published_and_owned_by_beneficiary(
+    app: Application,
+) -> laravel::Result<()> {
+    use app::domains::{
+        telegram::{
+            actions::publication::{self, MessageLocator, PublicationTransport, PublishRequest, RemoteDocument},
+            actions::{managed_uploads, pairings},
+            provider::{self, UploadDestination},
+        },
+        transfers::{
+            FileSize,
+            durable::{
+                self,
+                pipeline::{self, PartTransport, PartUpload, SendError, TickOutcome},
+            },
+        },
+    };
+    use std::{
+        num::NonZeroU32,
+        sync::{
+            Mutex,
+            atomic::{AtomicUsize, Ordering},
+        },
+    };
+
+    struct Parts(String);
+    impl PartTransport for Parts {
+        fn scope(&self) -> &str {
+            &self.0
+        }
+        async fn send(&self, part: PartUpload, bytes: Vec<u8>) -> Result<(), SendError> {
+            assert_eq!(part.index.get(), 0);
+            assert_eq!(bytes, vec![7; 1024]);
+            Ok(())
+        }
+    }
+    struct Published {
+        scope: String,
+        sends: AtomicUsize,
+        intent: Mutex<Option<(String, String)>>,
+    }
+    impl PublicationTransport for Published {
+        type Location = ();
+        fn scope(&self) -> &str {
+            &self.scope
+        }
+        async fn preflight(&self) -> laravel::Result<()> {
+            Ok(())
+        }
+        async fn publish(&self, req: &PublishRequest) -> laravel::Result<i32> {
+            self.sends.fetch_add(1, Ordering::SeqCst);
+            assert_eq!(req.size.get(), 1024);
+            assert_eq!(req.md5, format!("{:x}", md5::compute(vec![7; 1024])));
+            *self.intent.lock().unwrap() = Some((req.filename.clone(), req.caption.clone()));
+            Ok(901)
+        }
+        async fn inspect(&self, id: i32) -> laravel::Result<RemoteDocument<()>> {
+            let (filename, caption) = self.intent.lock().unwrap().clone().unwrap();
+            Ok(RemoteDocument {
+                locator: MessageLocator {
+                    destination: UploadDestination::DirectUser(700201),
+                    account_id: 991004,
+                    message_id: id,
+                    document_id: 902,
+                    dc_id: 2,
+                },
+                size: FileSize::new(1024)?,
+                filename,
+                caption,
+                location: (),
+            })
+        }
+        async fn read_chunk(&self, _: &(), offset: i64) -> laravel::Result<Vec<u8>> {
+            Ok(if offset == 0 { vec![7; 1024] } else { vec![] })
+        }
+    }
+
+    let admin = User::factory().create().await?;
+    let actor = User::factory().create().await?;
+    let other = User::factory().create().await?;
+    let (_, session) = service_account(&app, &admin, 991004).await?;
+    let start = pairings::start(&actor).await?;
+    assert!(pairings::observe(session, 991004, 700201, &start.code).await?);
+    let paired = pairings::confirm(&actor, start.id.parse()?, 700201).await?;
+    let drive = paired.drive_id.unwrap().parse::<i64>()?;
+    app.get("/transfers/status")
+        .acting_as(&actor)
+        .await
+        .assert_json_path("managed_drive.id", json!(drive.to_string()));
+    app.get("/transfers/status")
+        .acting_as(&other)
+        .await
+        .assert_json_path("managed_drive", json!(null));
+    let created = app
+        .post("/tus")
+        .acting_as(&actor)
+        .header("tus-resumable", "1.0.0")
+        .header("upload-length", "1024")
+        .header("roxifile-managed-drive", drive.to_string())
+        .await;
+    created.assert_created();
+    let public_id = created.header("location").unwrap().rsplit('/').next().unwrap();
+    let owner = i64::try_from(actor.id)?;
+    let transfer = durable::tus_info(owner, public_id).await?.id;
+    let patched = app
+        .patch(format!("/tus/{public_id}"))
+        .acting_as(&actor)
+        .header("tus-resumable", "1.0.0")
+        .header("upload-offset", "0")
+        .header("content-type", "application/offset+octet-stream")
+        .body(vec![7; 1024])
+        .await;
+    patched.assert_status(204);
+    let admin_owner = i64::try_from(admin.id)?;
+    let routes = app::domains::telegram::orchestration::candidates(0).await?;
+    assert!(
+        routes
+            .iter()
+            .any(|r| r.user_id == admin_owner && r.session_id == session)
+    );
+    let binding = provider::next_ready(admin_owner, session, 2)
+        .await?
+        .expect("managed transfer is scheduled on service account");
+    assert_eq!(binding.user_id, owner);
+    assert_eq!(binding.destination, UploadDestination::DirectUser(700201));
+    let spool = app.config().section::<app::config::SpoolStorage>().open()?;
+    assert!(
+        pipeline::tick(
+            &spool,
+            &Parts("wrong-service".into()),
+            owner,
+            transfer,
+            "managed-e2e",
+            NonZeroU32::new(4).unwrap()
+        )
+        .await
+        .is_err()
+    );
+    let report = pipeline::tick(
+        &spool,
+        &Parts(binding.scope()),
+        owner,
+        transfer,
+        "managed-e2e",
+        NonZeroU32::new(4).unwrap(),
+    )
+    .await?;
+    assert_eq!(report.outcome, TickOutcome::ReadyToPublish);
+    assert!(provider::next_ready(admin_owner, session, 2).await?.is_none());
+    assert_eq!(
+        provider::next_publication(admin_owner, session, 2).await?,
+        Some(binding)
+    );
+    let publication = Published {
+        scope: binding.scope(),
+        sends: AtomicUsize::new(0),
+        intent: Mutex::new(None),
+    };
+    let locator = publication::publish_and_verify(&spool, &publication, binding).await?;
+    assert_eq!(locator.destination, UploadDestination::DirectUser(700201));
+    assert_eq!(publication.sends.load(Ordering::SeqCst), 1);
+    let transfer_id = transfer.get();
+    let object = db::query!("SELECT user_id FROM storage_objects WHERE id={transfer_id} AND user_id={owner}")
+        .select_one()
+        .await?
+        .expect("verified object belongs to beneficiary");
+    assert_eq!(object.try_get::<i64>("user_id")?, owner);
+    let receipt =
+        db::query!("SELECT telegram_message_id FROM upload_transfers WHERE id={transfer_id} AND user_id={owner}")
+            .scalar::<Option<i32>>()
+            .await?;
+    assert_eq!(receipt, Some(Some(901)));
+    assert!(managed_uploads::resolve(&other, transfer).await.is_err());
+    assert!(
+        provider::next_publication(i64::try_from(other.id)?, session, 2)
+            .await?
+            .is_none()
+    );
+    let file_id = db::query!("SELECT id FROM files WHERE user_id={owner} AND object_id={transfer_id}")
+        .scalar::<i64>()
+        .await?
+        .unwrap();
+    let path = format!("/files/{file_id}/download?version=1");
+    let range = app.get(&path).acting_as(&actor).header("range", "bytes=32-95").await;
+    range
+        .assert_status(206)
+        .assert_header("content-range", "bytes 32-95/1024");
+    assert_eq!(range.text().as_bytes(), &[7; 64]);
+    app.get(&path).acting_as(&other).await.assert_status(404);
+    spool.request_verified_retirement(owner, transfer).await?;
+    assert_eq!(spool.retire_spools().await?.cleaned, 1);
+    spool.request_cache(owner, transfer_id).await?;
+    assert_eq!(provider::next_download(admin_owner, session, 2).await?, Some(binding));
+    assert!(provider::next_download(owner, session, 2).await?.is_none());
+    assert_eq!(
+        spool.fill_cache_parallel(&publication, binding, 2).await?,
+        durable::spool::CacheTick::Ready
+    );
+    let cached = app.get(&path).acting_as(&actor).header("range", "bytes=-32").await;
+    cached
+        .assert_status(206)
+        .assert_header("content-range", "bytes 992-1023/1024");
+    assert_eq!(cached.text().as_bytes(), &[7; 32]);
+    pairings::cancel(&actor, start.id.parse()?).await?;
+    assert!(spool.verified_source(owner, transfer_id).await.is_err());
+    app.get("/transfers/status")
+        .acting_as(&actor)
+        .await
+        .assert_json_path("managed_drive", json!(null));
+    assert!(managed_uploads::resolve(&actor, transfer).await.is_err());
     Ok(())
 }

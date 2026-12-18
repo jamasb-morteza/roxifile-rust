@@ -64,7 +64,7 @@ pub(crate) async fn list_files(user: &User, listing: Listing) -> laravel::Result
                     UNION ALL SELECT d.id,v.depth+1 FROM directories d JOIN visible v ON d.parent_id=v.id WHERE d.user_id={owner} AND d.deleted_at IS NULL AND v.depth<64
                 )
                 SELECT count(*)::bigint
-                FROM files f JOIN storage_objects o ON o.id=f.object_id AND o.user_id=f.user_id JOIN upload_transfers t ON t.id=o.id AND t.user_id=o.user_id JOIN telegram_upload_bindings b ON b.transfer_id=t.id AND b.user_id=t.user_id WHERE t.state='completed' AND t.verified_bytes=o.size_bytes AND t.total_bytes=o.size_bytes AND t.verified_digest=o.sha256 AND t.source_digest=o.sha256 AND t.destination_verified_at=o.verified_at AND t.file_identifier IS NOT NULL AND f.user_id={owner}
+                FROM files f JOIN storage_objects o ON o.id=f.object_id AND o.user_id=f.user_id JOIN upload_transfers t ON t.id=o.id AND t.user_id=o.user_id JOIN telegram_transfer_routes b ON b.transfer_id=t.id AND b.user_id=t.user_id WHERE t.state='completed' AND t.verified_bytes=o.size_bytes AND t.total_bytes=o.size_bytes AND t.verified_digest=o.sha256 AND t.source_digest=o.sha256 AND t.destination_verified_at=o.verified_at AND t.file_identifier IS NOT NULL AND f.user_id={owner}
                 AND NOT EXISTS(SELECT 1 FROM storage_object_deletion_requests r WHERE r.object_id=o.id AND r.user_id=o.user_id)
                 AND ((NOT {global} AND f.directory_id IS NOT DISTINCT FROM CAST({directory} AS bigint))
                   OR ({global} AND (f.directory_id IS NULL OR EXISTS(SELECT 1 FROM visible v WHERE v.id=f.directory_id))))
@@ -73,7 +73,7 @@ pub(crate) async fn list_files(user: &User, listing: Listing) -> laravel::Result
                     SELECT 1 FROM storage_objects oo
                     JOIN files ff ON ff.object_id=oo.id AND ff.user_id=oo.user_id
                     JOIN upload_transfers tt ON tt.id=oo.id AND tt.user_id=oo.user_id
-                    JOIN telegram_upload_bindings bb ON bb.transfer_id=tt.id AND bb.user_id=tt.user_id
+                    JOIN telegram_transfer_routes bb ON bb.transfer_id=tt.id AND bb.user_id=tt.user_id
                     WHERE oo.user_id={owner} AND oo.sha256=o.sha256 AND oo.size_bytes=o.size_bytes
                     AND ff.id<>f.id AND ff.deleted_at IS NULL
                     AND (ff.directory_id IS NULL OR EXISTS (SELECT 1 FROM visible v WHERE v.id=ff.directory_id))
@@ -95,7 +95,7 @@ pub(crate) async fn list_files(user: &User, listing: Listing) -> laravel::Result
                 SELECT f.id,f.name,f.directory_id,f.favorite,f.metadata_revision,f.current_version,f.custom_metadata->>'tags' AS tags,o.size_bytes,encode(o.sha256,'hex') AS sha256,o.original_name,o.mime_type,o.mime_source,floor(extract(epoch FROM f.created_at))::bigint AS created_at,floor(extract(epoch FROM f.updated_at))::bigint AS updated_at,
                 floor(extract(epoch FROM o.verified_at))::bigint AS verified_at,f.deleted_at IS NOT NULL AS trashed,
                 CASE WHEN {global_trash} THEN COALESCE((SELECT '/'||array_to_string(v.path,'/') FROM visible v WHERE v.id=f.directory_id),'/') END AS original_location
-                FROM files f JOIN storage_objects o ON o.id=f.object_id AND o.user_id=f.user_id JOIN upload_transfers t ON t.id=o.id AND t.user_id=o.user_id JOIN telegram_upload_bindings b ON b.transfer_id=t.id AND b.user_id=t.user_id WHERE t.state='completed' AND t.verified_bytes=o.size_bytes AND t.total_bytes=o.size_bytes AND t.verified_digest=o.sha256 AND t.source_digest=o.sha256 AND t.destination_verified_at=o.verified_at AND t.file_identifier IS NOT NULL AND f.user_id={owner}
+                FROM files f JOIN storage_objects o ON o.id=f.object_id AND o.user_id=f.user_id JOIN upload_transfers t ON t.id=o.id AND t.user_id=o.user_id JOIN telegram_transfer_routes b ON b.transfer_id=t.id AND b.user_id=t.user_id WHERE t.state='completed' AND t.verified_bytes=o.size_bytes AND t.total_bytes=o.size_bytes AND t.verified_digest=o.sha256 AND t.source_digest=o.sha256 AND t.destination_verified_at=o.verified_at AND t.file_identifier IS NOT NULL AND f.user_id={owner}
                 AND NOT EXISTS(SELECT 1 FROM storage_object_deletion_requests r WHERE r.object_id=o.id AND r.user_id=o.user_id)
                 AND ((NOT {global} AND f.directory_id IS NOT DISTINCT FROM CAST({directory} AS bigint))
                   OR ({global} AND (f.directory_id IS NULL OR EXISTS(SELECT 1 FROM visible v WHERE v.id=f.directory_id))))
@@ -104,7 +104,7 @@ pub(crate) async fn list_files(user: &User, listing: Listing) -> laravel::Result
                     SELECT 1 FROM storage_objects oo
                     JOIN files ff ON ff.object_id=oo.id AND ff.user_id=oo.user_id
                     JOIN upload_transfers tt ON tt.id=oo.id AND tt.user_id=oo.user_id
-                    JOIN telegram_upload_bindings bb ON bb.transfer_id=tt.id AND bb.user_id=tt.user_id
+                    JOIN telegram_transfer_routes bb ON bb.transfer_id=tt.id AND bb.user_id=tt.user_id
                     WHERE oo.user_id={owner} AND oo.sha256=o.sha256 AND oo.size_bytes=o.size_bytes
                     AND ff.id<>f.id AND ff.deleted_at IS NULL
                     AND (ff.directory_id IS NULL OR EXISTS (SELECT 1 FROM visible v WHERE v.id=ff.directory_id))

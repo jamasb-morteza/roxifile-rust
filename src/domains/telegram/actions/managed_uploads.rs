@@ -1,10 +1,18 @@
 //! A managed reservation never confers access to the administrator's personal session.
-use super::connections::require_verified_owner;
+use super::{
+    connections::require_verified_owner,
+    provider::{ProviderError, UploadDestination},
+};
 use crate::{
     domains::{catalog, storage::quota, transfers::durable::UploadId},
     models::User,
 };
 use laravel::db;
+
+pub fn enabled() -> bool {
+    laravel::config().app.env.as_str() == "testing"
+        || (cfg!(feature = "grammers-client") && std::env::var("ROXIFILE_MANAGED_TRANSFERS").is_ok_and(|v| v == "true"))
+}
 
 /// Only a beneficiary can reserve a fresh, unbound TUS transfer.
 /// No request-provided peer, account ID or session ID enters the binding.
@@ -26,6 +34,14 @@ pub async fn reserve(actor: &User, transfer: UploadId, drive: i64) -> laravel::R
         .await?
         .ok_or_else(|| laravel::abort(409))?;
         let target = lock_target(owner, drive, size).await?;
+        let service: i64 = target.try_get("service_session_id")?;
+        db::query!(
+            "SELECT r.id FROM telegram_sessions s JOIN telegram_proxies r
+            ON r.id=s.proxy_id AND r.user_id=s.user_id AND r.enabled WHERE s.id={service} FOR SHARE OF r"
+        )
+        .select_one()
+        .await?
+        .ok_or(ProviderError::Unavailable)?;
         let generation: i64 = target.try_get("generation")?;
         let account: i64 = target.try_get("managed_account_id")?;
         let session: i64 = target.try_get("service_session_id")?;
@@ -34,9 +50,14 @@ pub async fn reserve(actor: &User, transfer: UploadId, drive: i64) -> laravel::R
         let dc: i32 = target.try_get("verified_home_dc")?;
         let drive_limit: i64 = target.try_get("drive_limit")?;
         let service_limit: Option<i64> = target.try_get("service_limit")?;
+        let destination_kind: String = target.try_get("destination_kind")?;
+        let destination_chat_id: Option<i64> = target.try_get("destination_chat_id")?;
+        let effective_target_id: i64 = target.try_get("effective_target_id")?;
         if let Some(same) = db::query!(
             "SELECT drive_id={drive} AND generation={generation}
-            AND telegram_account_id={telegram} AND dc_id={dc} FROM managed_telegram_uploads WHERE transfer_id={id}"
+            AND telegram_account_id={telegram} AND dc_id={dc}
+            AND destination_kind={destination_kind} AND effective_target_id={effective_target_id}
+            FROM managed_telegram_uploads WHERE transfer_id={id}"
         )
         .scalar::<bool>()
         .await?
@@ -64,8 +85,8 @@ pub async fn reserve(actor: &User, transfer: UploadId, drive: i64) -> laravel::R
         quota::admit(owner, size).await?;
         db::query!(
             "INSERT INTO managed_telegram_uploads
-            (transfer_id,user_id,drive_id,generation,managed_account_id,session_id,telegram_account_id,peer_id,dc_id)
-            VALUES ({id},{owner},{drive},{generation},{account},{session},{telegram},{peer},{dc})"
+            (transfer_id,user_id,drive_id,generation,managed_account_id,session_id,telegram_account_id,peer_id,dc_id,destination_kind,destination_chat_id,effective_target_id)
+            VALUES ({id},{owner},{drive},{generation},{account},{session},{telegram},{peer},{dc},{destination_kind},{destination_chat_id},{effective_target_id})"
         )
         .insert()
         .await?;
@@ -78,6 +99,7 @@ pub async fn reserve(actor: &User, transfer: UploadId, drive: i64) -> laravel::R
 // revocation, so never acquire a pairing lock after locking the drive here.
 async fn lock_target(owner: i64, drive: i64, size: i64) -> laravel::Result<db::Row> {
     db::query!("SELECT a.owner_user_id,d.generation,d.managed_account_id,d.service_session_id,d.peer_id,
+                d.destination_kind,d.destination_chat_id,d.effective_target_id,
                 LEAST(d.quota_bytes,a.quota_mib*1048576) AS drive_limit,
                 a.telegram_account_id,s.verified_home_dc,s.quota_bytes AS service_limit
             FROM managed_telegram_drives d
@@ -89,12 +111,13 @@ async fn lock_target(owner: i64, drive: i64, size: i64) -> laravel::Result<db::R
             JOIN managed_telegram_pairings p ON p.id=d.pairing_id AND p.user_id=d.user_id AND p.peer_id=d.peer_id
                 AND p.managed_account_id=a.id AND p.service_session_id=s.id
             WHERE d.id={drive} AND d.user_id={owner} AND d.state='active' AND p.state='paired'
+              AND (d.destination_kind='direct_user' OR (a.allow_channel_drives AND d.permission_lost_at IS NULL AND d.rights_verified_at IS NOT NULL))
               AND a.state='pairing' AND u.email_verified_at IS NOT NULL AND u.suspended_at IS NULL
               AND beneficiary.suspended_at IS NULL AND beneficiary.email_verified_at IS NOT NULL
               AND s.kind='personal' AND NOT s.shared_enabled AND s.state='authorized' AND s.verified_home_dc IS NOT NULL
               AND s.invalid_session_at IS NULL AND s.dc_migration_required_at IS NULL AND s.authentication_required_at IS NULL
               AND {size}<=LEAST(d.max_file_bytes,a.max_file_mib*1048576,s.max_upload_bytes)
-            FOR UPDATE OF a,d FOR SHARE OF s,admin,u,beneficiary").select_one().await?.ok_or_else(||laravel::abort(403))
+            FOR UPDATE OF a,d FOR SHARE OF s,admin,u,beneficiary").select_one().await?.ok_or(ProviderError::Unavailable.into())
 }
 
 /// Ephemeral routing information only. Re-resolve for each worker attempt.
@@ -105,15 +128,36 @@ pub struct ManagedDestination {
     pub peer: i64,
     pub dc: i32,
     pub generation: i64,
+    pub destination_kind: String,
+    pub destination_chat_id: Option<i64>,
+}
+
+impl ManagedDestination {
+    pub fn destination(&self) -> laravel::Result<UploadDestination> {
+        match self.destination_kind.as_str() {
+            "direct_user" => Ok(UploadDestination::DirectUser(self.peer)),
+            "channel" => {
+                let chat_id = self.destination_chat_id.ok_or(ProviderError::ScopeMismatch)?;
+                UploadDestination::from_db("channel", Some(chat_id))
+            }
+            _ => Err(ProviderError::ScopeMismatch.into()),
+        }
+    }
 }
 
 /// Reject stale reservations even when the original transfer is still queued.
 pub async fn resolve(actor: &User, transfer: UploadId) -> laravel::Result<ManagedDestination> {
     let owner = require_verified_owner(actor).await?;
+    resolve_for_owner(owner, transfer).await
+}
+
+pub(crate) async fn resolve_for_owner(owner: i64, transfer: UploadId) -> laravel::Result<ManagedDestination> {
     let id = transfer.get();
     db::transaction(async |_| {
         let binding = db::query!(
-            "SELECT b.*,t.total_bytes FROM managed_telegram_uploads b
+            "SELECT b.*,t.total_bytes,
+                    (t.state='completed' AND EXISTS(SELECT 1 FROM storage_objects o WHERE o.id=t.id AND o.user_id=t.user_id)) AS verified_object
+             FROM managed_telegram_uploads b
              JOIN upload_transfers t ON (t.id,t.user_id)=(b.transfer_id,b.user_id)
              WHERE b.transfer_id={id} AND b.user_id={owner}
                AND t.tus_terminated_at IS NULL AND t.state NOT IN ('cancelled','failed')
@@ -122,6 +166,7 @@ pub async fn resolve(actor: &User, transfer: UploadId) -> laravel::Result<Manage
         .select_one()
         .await?
         .ok_or_else(|| laravel::abort(404))?;
+        let verified_object: bool = binding.try_get("verified_object")?;
         let target = lock_target(owner, binding.try_get("drive_id")?, binding.try_get("total_bytes")?).await?;
         let destination = ManagedDestination {
             service_owner: target.try_get("owner_user_id")?,
@@ -130,16 +175,100 @@ pub async fn resolve(actor: &User, transfer: UploadId) -> laravel::Result<Manage
             peer: target.try_get("peer_id")?,
             dc: target.try_get("verified_home_dc")?,
             generation: target.try_get("generation")?,
+            destination_kind: target.try_get("destination_kind")?,
+            destination_chat_id: target.try_get("destination_chat_id")?,
         };
+        let generation_matches = destination.generation == binding.try_get::<i64>("generation")?;
         if destination.session != binding.try_get::<i64>("session_id")?
             || destination.account != binding.try_get::<i64>("telegram_account_id")?
             || destination.peer != binding.try_get::<i64>("peer_id")?
             || destination.dc != binding.try_get::<i32>("dc_id")?
-            || destination.generation != binding.try_get::<i64>("generation")?
+            || destination.destination_kind != binding.try_get::<String>("destination_kind")?
+            || destination.destination_chat_id != binding.try_get::<Option<i64>>("destination_chat_id")?
+            || (!verified_object && !generation_matches)
         {
             return Err(laravel::abort(409));
         }
         Ok(destination)
     })
     .await
+}
+
+#[cfg(feature = "grammers-client")]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ManagedChannelTarget {
+    pub drive_id: i64,
+    pub service_session_id: i64,
+    pub beneficiary_peer_id: i64,
+    pub destination_chat_id: i64,
+}
+
+#[cfg(feature = "grammers-client")]
+pub(crate) async fn channel_verification_target(
+    owner: i64,
+    transfer: UploadId,
+) -> laravel::Result<Option<ManagedChannelTarget>> {
+    let id = transfer.get();
+    let row = db::query!(
+        "SELECT drive_id, session_id, peer_id, destination_chat_id
+         FROM managed_telegram_uploads
+         WHERE transfer_id={id} AND user_id={owner} AND destination_kind='channel'"
+    )
+    .select_one()
+    .await?;
+    row.map(|r| {
+        Ok(ManagedChannelTarget {
+            drive_id: r.try_get("drive_id")?,
+            service_session_id: r.try_get("session_id")?,
+            beneficiary_peer_id: r.try_get("peer_id")?,
+            destination_chat_id: r
+                .try_get::<Option<i64>>("destination_chat_id")?
+                .ok_or(ProviderError::ScopeMismatch)?,
+        })
+    })
+    .transpose()
+}
+
+#[derive(Clone, serde::Serialize)]
+pub(crate) struct ManagedDriveOption {
+    pub id: String,
+    pub label: String,
+    pub destination_kind: String,
+    pub destination_title: Option<String>,
+}
+
+pub(crate) async fn available_drives(owner: i64) -> laravel::Result<Vec<ManagedDriveOption>> {
+    if !enabled() {
+        return Ok(Vec::new());
+    }
+    let rows=db::query!("SELECT d.id,d.label,d.destination_kind,d.destination_title FROM managed_telegram_drives d
+        JOIN managed_telegram_pairings p ON p.id=d.pairing_id
+        JOIN managed_telegram_accounts a ON a.id=d.managed_account_id AND a.session_id=d.service_session_id
+        JOIN account_administrators adm ON adm.user_id=a.owner_user_id
+        JOIN users u ON u.id=adm.user_id
+        JOIN users beneficiary ON beneficiary.id=d.user_id
+        JOIN telegram_sessions s ON s.id=a.session_id AND s.user_id=a.owner_user_id AND s.telegram_account_id=a.telegram_account_id
+        JOIN telegram_proxies r ON r.id=s.proxy_id AND r.user_id=s.user_id AND r.enabled
+        WHERE d.user_id={owner} AND d.state='active' AND p.state='paired' AND a.state='pairing'
+        AND (d.destination_kind='direct_user' OR (a.allow_channel_drives AND d.permission_lost_at IS NULL AND d.rights_verified_at IS NOT NULL))
+        AND u.email_verified_at IS NOT NULL AND u.suspended_at IS NULL
+        AND beneficiary.email_verified_at IS NOT NULL AND beneficiary.suspended_at IS NULL
+        AND s.kind='personal' AND NOT s.shared_enabled AND s.state='authorized' AND s.verified_home_dc IS NOT NULL
+        AND s.invalid_session_at IS NULL AND s.dc_migration_required_at IS NULL AND s.authentication_required_at IS NULL
+        ORDER BY (d.destination_kind='direct_user') DESC, d.id ASC")
+        .select().await?;
+    rows.into_iter()
+        .map(|r| {
+            Ok(ManagedDriveOption {
+                id: r.try_get::<i64>("id")?.to_string(),
+                label: r.try_get("label")?,
+                destination_kind: r.try_get("destination_kind")?,
+                destination_title: r.try_get("destination_title")?,
+            })
+        })
+        .collect()
+}
+
+pub(crate) async fn available_drive(owner: i64) -> laravel::Result<Option<ManagedDriveOption>> {
+    Ok(available_drives(owner).await?.into_iter().next())
 }

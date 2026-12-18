@@ -143,6 +143,8 @@ pub(super) fn duplicate_header(request: &Request) -> bool {
         "roxifile-ciphertext-sha256",
         "roxifile-committed-sha256",
         "roxifile-telegram-session",
+        "roxifile-telegram-drive",
+        "roxifile-managed-drive",
         "roxifile-directory",
         "content-type",
         "content-encoding",
@@ -385,13 +387,45 @@ pub async fn create(
         },
         None => None,
     };
+    let managed_drive_id = match request.header("roxifile-managed-drive") {
+        Some(value) => match parse_decimal(Some(value))
+            .map(|bytes| bytes.to_db())
+            .filter(|id| *id > 0)
+        {
+            Some(id) => Some(id),
+            None => {
+                return Ok(response(
+                    StatusCode::BAD_REQUEST,
+                    "Invalid managed Telegram Drive identifier.",
+                ));
+            }
+        },
+        None => None,
+    };
+    if managed_drive_id.is_some() {
+        if !crate::domains::telegram::actions::managed_uploads::enabled() {
+            return Ok(response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Managed Telegram uploads are not enabled.",
+            ));
+        }
+        if session_id.is_some()
+            || drive_id.is_some()
+            || request.header(SOURCE_SHA256_HEADER).is_some()
+            || request.header(PREFIX_SHA256_HEADER).is_some()
+        {
+            return Ok(response(
+                StatusCode::BAD_REQUEST,
+                "Managed storage cannot be combined with another upload destination or protected mode.",
+            ));
+        }
+    }
     if drive_id.is_some() && session_id.is_none() {
         return Ok(response(
             StatusCode::BAD_REQUEST,
             "A storage connection is required for Telegram Drive placement.",
         ));
     }
-    let owner = user_id(&user)?;
     let directory = match request.header("roxifile-directory") {
         None => None,
         Some(value) => match parse_decimal(Some(value)).map(|n| n.to_db()).filter(|n| *n > 0) {
@@ -399,7 +433,7 @@ pub async fn create(
             None => return Ok(response(StatusCode::BAD_REQUEST, "Invalid destination directory.")),
         },
     };
-    if directory.is_some() && session_id.is_none() {
+    if directory.is_some() && session_id.is_none() && managed_drive_id.is_none() {
         return Ok(response(
             StatusCode::BAD_REQUEST,
             "A storage connection is required for directory placement.",
@@ -410,7 +444,7 @@ pub async fn create(
         Err(error) => return Ok(storage_error(&error)),
     };
     let reserved = actions::create_tus_upload(
-        owner,
+        &user,
         &spool,
         actions::TusCreation {
             size,
@@ -421,6 +455,7 @@ pub async fn create(
             ttl_seconds: config.upload_ttl_seconds as i32,
             session_id,
             drive_id,
+            managed_drive_id,
             directory,
         },
     )

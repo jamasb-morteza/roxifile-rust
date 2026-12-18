@@ -50,9 +50,9 @@ pub(crate) async fn evidence(b: UploadBinding) -> laravel::Result<Option<Evidenc
     let destination = b.destination_key();
     let row=db::query!("SELECT o.size_bytes,o.sha256,t.telegram_message_id,t.file_identifier,t.publication_key
         FROM storage_objects o JOIN upload_transfers t ON t.id=o.id AND t.user_id=o.user_id
-        JOIN telegram_upload_bindings b ON b.transfer_id=t.id AND b.user_id=t.user_id
-        JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.user_id
-        WHERE o.id={id} AND o.user_id={owner} AND b.session_id={session} AND b.account_id={account} AND b.dc_id={dc}
+        JOIN telegram_transfer_routes b ON b.transfer_id=t.id AND b.user_id=t.user_id
+        JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.service_owner_id
+        WHERE o.id={id} AND o.user_id={owner} AND b.available AND b.session_id={session} AND b.account_id={account} AND b.dc_id={dc}
         AND s.state='authorized' AND s.invalid_session_at IS NULL AND s.kind IN ('personal','bot') AND (s.kind='personal' OR b.destination IN ('channel','group')) AND s.telegram_account_id=b.account_id AND s.verified_home_dc=b.dc_id
         AND t.state='completed' AND t.destination_key={destination} AND t.telegram_message_id>0
         AND t.total_bytes=o.size_bytes AND t.ingress_bytes=o.size_bytes AND t.confirmed_bytes=o.size_bytes
@@ -110,7 +110,9 @@ pub(crate) async fn evidence(b: UploadBinding) -> laravel::Result<Option<Evidenc
 }
 
 async fn registry_invalid(b: UploadBinding) -> laravel::Result<bool> {
-    Ok(super::registry::info(b.user_id, b.session_id).await?.invalid_session)
+    Ok(super::registry::info(provider::service_owner(b).await?, b.session_id)
+        .await?
+        .invalid_session)
 }
 
 /// An exclusively restored runtime supplies the live transport. The absence

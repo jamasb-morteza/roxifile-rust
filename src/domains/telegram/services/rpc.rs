@@ -189,27 +189,43 @@ pub(crate) async fn record_error<T>(
         .err()
         .is_some_and(|e| e.downcast_ref::<InvalidSession>().is_some())
     {
-        record_invalid_session(b.user_id, b.session_id)
-            .await
-            .map_err(|_| ProviderEvidenceUnstored)?;
+        record_invalid_session(
+            super::provider::service_owner(b)
+                .await
+                .map_err(|_| ProviderEvidenceUnstored)?,
+            b.session_id,
+        )
+        .await
+        .map_err(|_| ProviderEvidenceUnstored)?;
     }
     if result
         .as_ref()
         .err()
         .is_some_and(|e| e.downcast_ref::<AuthenticationRequired>().is_some())
     {
-        record_authentication(b.user_id, b.session_id)
-            .await
-            .map_err(|_| ProviderEvidenceUnstored)?;
+        record_authentication(
+            super::provider::service_owner(b)
+                .await
+                .map_err(|_| ProviderEvidenceUnstored)?,
+            b.session_id,
+        )
+        .await
+        .map_err(|_| ProviderEvidenceUnstored)?;
     }
     if let Some(error) = result
         .as_ref()
         .err()
         .and_then(|e| e.downcast_ref::<DcMigrationRequired>())
     {
-        record_dc_migration(b.user_id, b.session_id, *error)
-            .await
-            .map_err(|_| ProviderEvidenceUnstored)?;
+        record_dc_migration(
+            super::provider::service_owner(b)
+                .await
+                .map_err(|_| ProviderEvidenceUnstored)?,
+            b.session_id,
+            *error,
+        )
+        .await
+        .map_err(|_| ProviderEvidenceUnstored)?;
     }
     // Do not turn a successfully persisted FloodWait into a checkpoint error.
     if let Some(super::publication::RemoteReadError::RateLimited(seconds)) = result
@@ -217,9 +233,15 @@ pub(crate) async fn record_error<T>(
         .err()
         .and_then(|e| e.downcast_ref::<super::publication::RemoteReadError>())
     {
-        super::flood::record(b.user_id, b.session_id, *seconds)
-            .await
-            .map_err(|_| ProviderEvidenceUnstored)?;
+        super::flood::record(
+            super::provider::service_owner(b)
+                .await
+                .map_err(|_| ProviderEvidenceUnstored)?,
+            b.session_id,
+            *seconds,
+        )
+        .await
+        .map_err(|_| ProviderEvidenceUnstored)?;
     }
     result
 }
@@ -228,7 +250,9 @@ pub(crate) async fn call<T>(
     b: super::provider::UploadBinding,
     rpc: impl std::future::Future<Output = laravel::Result<T>>,
 ) -> laravel::Result<T> {
-    ensure_ready(b.user_id, b.session_id).await?;
+    let owner = super::provider::service_owner(b).await?;
+    super::provider::ensure_runtime_binding(b, owner).await?;
+    ensure_ready(owner, b.session_id).await?;
     record_error(b, rpc.await).await
 }
 

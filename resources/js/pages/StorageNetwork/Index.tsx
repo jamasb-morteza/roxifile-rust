@@ -27,6 +27,7 @@ import { useAccountText } from '@/components/account/AccountFields';
 import { CrossProviderTransferPanel } from '@/components/storage-network/CrossProviderTransferPanel';
 import { PairingQrCard } from '@/components/storage-network/PairingQrCard';
 import { QuickDrivePairing } from '@/components/storage-network/QuickDrivePairing';
+import { ManagedChannelDrives } from '@/components/storage-network/ManagedChannelDrives';
 import { RemoteRootBrowser, type RemoteBrowseTarget } from '@/components/storage-network/RemoteRootBrowser';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -254,6 +255,7 @@ export default function StorageNetworkIndex({ network }: { network: StorageNetwo
     function connectionLabel(kind: string): string {
         const labels: Record<string, [string, string]> = {
             mtproto: ['MTProto', 'MTProto'],
+            managed_mtproto: ['Managed MTProto', 'MTProto مدیریت‌شده'],
             direct: ['Iroh QUIC P2P', 'مستقیم Iroh P2P'],
             lan: ['LAN Direct', 'شبکه محلی'],
             relay: ['Relay Fallback', 'رله'],
@@ -698,9 +700,10 @@ export default function StorageNetworkIndex({ network }: { network: StorageNetwo
                     <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
                         {network.providers.map((provider) => {
                             const kind = provider.provider_kind.toLowerCase();
-                            const ProviderIcon = kind === 'telegram' ? Cloud : kind === 's3' ? Database : HardDrive;
-                            const providerTone: IconTone =
-                                kind === 'telegram' ? 'sky' : kind === 's3' ? 'orange' : 'emerald';
+                            const isTelegram = kind === 'telegram' || kind === 'telegram_managed';
+                            const isS3 = kind === 's3' || kind === 's3_compatible';
+                            const ProviderIcon = isTelegram ? Cloud : isS3 ? Database : HardDrive;
+                            const providerTone: IconTone = isTelegram ? 'sky' : isS3 ? 'orange' : 'emerald';
                             return (
                                 <article
                                     key={provider.id}
@@ -790,6 +793,7 @@ export default function StorageNetworkIndex({ network }: { network: StorageNetwo
 
                     <TabsContent value="devices" className="space-y-5">
                         <QuickDrivePairing />
+                        <ManagedChannelDrives />
                         <section aria-label={t('Mesh devices', 'دستگاه‌های متصل')} className="space-y-3">
                             <div className="flex flex-wrap items-center justify-between gap-2">
                                 <h2 className="text-sm font-semibold">

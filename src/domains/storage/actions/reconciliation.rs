@@ -54,8 +54,8 @@ async fn inspect_page(owner: i64, after: i64, exact: Option<i64>) -> laravel::Re
         COALESCE(c.removal_requested,false) AS cache_removal_requested
     FROM page t
     LEFT JOIN storage_objects o ON o.id=t.id AND o.user_id=t.user_id
-    LEFT JOIN telegram_upload_bindings b ON b.transfer_id=t.id AND b.user_id=t.user_id
-    LEFT JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.user_id
+    LEFT JOIN telegram_transfer_routes b ON b.transfer_id=t.id AND b.user_id=t.user_id
+    LEFT JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.service_owner_id AND b.available
     LEFT JOIN storage_object_deletion_requests r ON r.object_id=t.id AND r.user_id=t.user_id
     LEFT JOIN download_cache c ON c.object_id=t.id AND c.user_id=t.user_id
     ORDER BY t.id").select().await?;
