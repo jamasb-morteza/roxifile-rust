@@ -1,5 +1,15 @@
 # Handler / DTO / Action inventory
 
+## ROXI-MTG.03–.07 · 2026-12-18
+
+| Entry point | Telegram action | Authorization and effects |
+| --- | --- | --- |
+| `http/handlers/managed_accounts` | `managed_accounts::{list,register,update}` with `ManagedPolicy` | Verified administrator and own eligible session. Registration starts paused. Precognition does not persist changes. |
+| `http/handlers/pairings` | `pairings::{start,status,confirm,cancel}` | Verified beneficiary. Rate-limited creation and confirmation. Revocation advances the drive generation. |
+| `jobs/pairing::ReceivePairings` | `pairing_receiver::receive` and `pairings::observe` | Grammers build only. The leased runtime verifies the service username and observes private messages. No HTTP proof ingestion. |
+| Minute scheduler | `pairings::expire_pending` | Bounded, concurrent-safe expiry of issued and observed requests. No Telegram session required. |
+| Internal TUS admission | `managed_uploads::{reserve,resolve}` | Binds an owned transfer to a drive, charges quota once and revalidates the service and generation. No public upload selector or remote publication yet. |
+
 Baseline: `d270786` (pre-refactor checkpoint, 2026-12-06). This is an application use-case inventory, not a feature-completion claim. Existing domain functions may already implement the behavior. A candidate may be combined with a related use case or retained as an engine primitive after review; do not generate pass-through wrappers mechanically.
 
 - Extracted = action has been moved from the handler into its owning domain. Validation evidence is tracked in ROADMAP.

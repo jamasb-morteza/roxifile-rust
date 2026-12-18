@@ -1,214 +1,218 @@
 services:
-  postgres:
-    image: postgres:17-alpine
-    restart: unless-stopped
-    environment:
-      POSTGRES_DB: roxi_storage
-      POSTGRES_USER: roxifile_rust
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me-in-production}
-    volumes:
-      - pgdata:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U roxifile_rust -d roxi_storage"]
-      interval: 5s
-      timeout: 5s
-      retries: 12
+    postgres:
+        image: postgres:17-alpine
+        restart: unless-stopped
+        environment:
+            POSTGRES_DB: roxi_storage
+            POSTGRES_USER: roxifile_rust
+            POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me-in-production}
+        volumes:
+            - pgdata:/var/lib/postgresql/data
+        healthcheck:
+            test: ['CMD-SHELL', 'pg_isready -U roxifile_rust -d roxi_storage']
+            interval: 5s
+            timeout: 5s
+            retries: 12
 
-  valkey:
-    image: valkey/valkey:8-alpine
-    restart: unless-stopped
-    command: ["valkey-server", "--appendonly", "yes", "--save", "60", "1000"]
-    volumes:
-      - valkeydata:/data
-    healthcheck:
-      test: ["CMD", "valkey-cli", "ping"]
-      interval: 5s
-      timeout: 5s
-      retries: 12
+    valkey:
+        image: valkey/valkey:8-alpine
+        restart: unless-stopped
+        command: ['valkey-server', '--appendonly', 'yes', '--save', '60', '1000']
+        volumes:
+            - valkeydata:/data
+        healthcheck:
+            test: ['CMD', 'valkey-cli', 'ping']
+            interval: 5s
+            timeout: 5s
+            retries: 12
 
-  migrate:
-    build:
-      context: .
-      dockerfile: Dockerfile
-      args:
-        CARGO_FEATURES: ${CARGO_FEATURES:-grammers-client}
-    restart: "no"
-    env_file:
-      - path: .env.production
-        required: false
-    environment:
-      DATABASE_URL: postgres://roxifile_rust:${POSTGRES_PASSWORD:-change-me-in-production}@postgres:5432/roxi_storage
-      REDIS_URL: redis://valkey:6379
-    command: ["migrate", "--force"]
-    depends_on:
-      postgres:
-        condition: service_healthy
-      valkey:
-        condition: service_healthy
+    migrate:
+        build:
+            context: .
+            dockerfile: Dockerfile
+            args:
+                CARGO_FEATURES: ${CARGO_FEATURES:-grammers-client}
+        restart: 'no'
+        env_file:
+            - path: .env.production
+              required: false
+        environment:
+            DATABASE_URL: postgres://roxifile_rust:${POSTGRES_PASSWORD:-change-me-in-production}@postgres:5432/roxi_storage
+            REDIS_URL: redis://valkey:6379
+        command: ['migrate', '--force']
+        depends_on:
+            postgres:
+                condition: service_healthy
+            valkey:
+                condition: service_healthy
 
-  app:
-    build:
-      context: .
-      dockerfile: Dockerfile
-      args:
-        CARGO_FEATURES: ${CARGO_FEATURES:-grammers-client}
-    restart: unless-stopped
-    stop_signal: SIGTERM
-    stop_grace_period: 30s
-    env_file:
-      - path: .env.production
-        required: false
-    environment:
-      DATABASE_URL: postgres://roxifile_rust:${POSTGRES_PASSWORD:-change-me-in-production}@postgres:5432/roxi_storage
-      REDIS_URL: redis://valkey:6379
-      ROXIFILE_SPOOL_PATH: /var/lib/roxifile/spool
-    volumes:
-      - spool:/var/lib/roxifile/spool
-    command: ["serve", "--host", "0.0.0.0", "--port", "8000"]
-    depends_on:
-      postgres:
-        condition: service_healthy
-      valkey:
-        condition: service_healthy
-      migrate:
-        condition: service_completed_successfully
-    healthcheck:
-      test: ["CMD-SHELL", "h=\"$${APP_URL:-localhost}\"; h=\"$${h#*://}\"; h=\"$${h%%/*}\"; curl --noproxy '*' -fsS -H \"Host: $${h}\" http://127.0.0.1:8000/api/ready"]
-      interval: 15s
-      timeout: 5s
-      start_period: 15s
-      retries: 3
+    app:
+        build:
+            context: .
+            dockerfile: Dockerfile
+            args:
+                CARGO_FEATURES: ${CARGO_FEATURES:-grammers-client}
+        restart: unless-stopped
+        stop_signal: SIGTERM
+        stop_grace_period: 30s
+        env_file:
+            - path: .env.production
+              required: false
+        environment:
+            DATABASE_URL: postgres://roxifile_rust:${POSTGRES_PASSWORD:-change-me-in-production}@postgres:5432/roxi_storage
+            REDIS_URL: redis://valkey:6379
+            ROXIFILE_SPOOL_PATH: /var/lib/roxifile/spool
+        volumes:
+            - spool:/var/lib/roxifile/spool
+        command: ['serve', '--host', '0.0.0.0', '--port', '8000']
+        depends_on:
+            postgres:
+                condition: service_healthy
+            valkey:
+                condition: service_healthy
+            migrate:
+                condition: service_completed_successfully
+        healthcheck:
+            test:
+                [
+                    'CMD-SHELL',
+                    'h="$${APP_URL:-localhost}"; h="$${h#*://}"; h="$${h%%/*}"; curl --noproxy ''*'' -fsS -H "Host: $${h}" http://127.0.0.1:8000/api/ready',
+                ]
+            interval: 15s
+            timeout: 5s
+            start_period: 15s
+            retries: 3
 
-  scheduler:
-    build:
-      context: .
-      dockerfile: Dockerfile
-      args:
-        CARGO_FEATURES: ${CARGO_FEATURES:-grammers-client}
-    restart: unless-stopped
-    stop_signal: SIGTERM
-    stop_grace_period: 30s
-    env_file:
-      - path: .env.production
-        required: false
-    environment:
-      DATABASE_URL: postgres://roxifile_rust:${POSTGRES_PASSWORD:-change-me-in-production}@postgres:5432/roxi_storage
-      REDIS_URL: redis://valkey:6379
-      ROXIFILE_SPOOL_PATH: /var/lib/roxifile/spool
-    volumes:
-      - spool:/var/lib/roxifile/spool
-    command: ["schedule:work"]
-    healthcheck:
-      disable: true
-    depends_on:
-      migrate:
-        condition: service_completed_successfully
-      valkey:
-        condition: service_healthy
+    scheduler:
+        build:
+            context: .
+            dockerfile: Dockerfile
+            args:
+                CARGO_FEATURES: ${CARGO_FEATURES:-grammers-client}
+        restart: unless-stopped
+        stop_signal: SIGTERM
+        stop_grace_period: 30s
+        env_file:
+            - path: .env.production
+              required: false
+        environment:
+            DATABASE_URL: postgres://roxifile_rust:${POSTGRES_PASSWORD:-change-me-in-production}@postgres:5432/roxi_storage
+            REDIS_URL: redis://valkey:6379
+            ROXIFILE_SPOOL_PATH: /var/lib/roxifile/spool
+        volumes:
+            - spool:/var/lib/roxifile/spool
+        command: ['schedule:work']
+        healthcheck:
+            disable: true
+        depends_on:
+            migrate:
+                condition: service_completed_successfully
+            valkey:
+                condition: service_healthy
 
-  worker:
-    build:
-      context: .
-      dockerfile: Dockerfile
-      args:
-        CARGO_FEATURES: ${CARGO_FEATURES:-grammers-client}
-    restart: unless-stopped
-    stop_signal: SIGTERM
-    stop_grace_period: 30s
-    env_file:
-      - path: .env.production
-        required: false
-    environment:
-      DATABASE_URL: postgres://roxifile_rust:${POSTGRES_PASSWORD:-change-me-in-production}@postgres:5432/roxi_storage
-      REDIS_URL: redis://valkey:6379
-      ROXIFILE_SPOOL_PATH: /var/lib/roxifile/spool
-    volumes:
-      - spool:/var/lib/roxifile/spool
-    command: ["queue:work", "--queue", "roxifile-maintenance,default", "--concurrency", "2"]
-    healthcheck:
-      disable: true
-    depends_on:
-      migrate:
-        condition: service_completed_successfully
-      valkey:
-        condition: service_healthy
+    worker:
+        build:
+            context: .
+            dockerfile: Dockerfile
+            args:
+                CARGO_FEATURES: ${CARGO_FEATURES:-grammers-client}
+        restart: unless-stopped
+        stop_signal: SIGTERM
+        stop_grace_period: 30s
+        env_file:
+            - path: .env.production
+              required: false
+        environment:
+            DATABASE_URL: postgres://roxifile_rust:${POSTGRES_PASSWORD:-change-me-in-production}@postgres:5432/roxi_storage
+            REDIS_URL: redis://valkey:6379
+            ROXIFILE_SPOOL_PATH: /var/lib/roxifile/spool
+        volumes:
+            - spool:/var/lib/roxifile/spool
+        command: ['queue:work', '--queue', 'roxifile-maintenance,default', '--concurrency', '2']
+        healthcheck:
+            disable: true
+        depends_on:
+            migrate:
+                condition: service_completed_successfully
+            valkey:
+                condition: service_healthy
 
-  telegram-supervisor:
-    profiles: ["telegram"]
-    build:
-      context: .
-      dockerfile: Dockerfile
-      args:
-        CARGO_FEATURES: grammers-client
-    restart: unless-stopped
-    stop_signal: SIGTERM
-    stop_grace_period: 45s
-    env_file:
-      - path: .env.production
-        required: false
-    environment:
-      DATABASE_URL: postgres://roxifile_rust:${POSTGRES_PASSWORD:-change-me-in-production}@postgres:5432/roxi_storage
-      REDIS_URL: redis://valkey:6379
-      ROXIFILE_SPOOL_PATH: /var/lib/roxifile/spool
-    volumes:
-      - spool:/var/lib/roxifile/spool
-    command: ["telegram:supervise", "--confirm", "--workers", "2", "--width", "4", "--download"]
-    healthcheck:
-      disable: true
-    depends_on:
-      migrate:
-        condition: service_completed_successfully
-      valkey:
-        condition: service_healthy
+    telegram-supervisor:
+        profiles: ['telegram']
+        build:
+            context: .
+            dockerfile: Dockerfile
+            args:
+                CARGO_FEATURES: grammers-client
+        restart: unless-stopped
+        stop_signal: SIGTERM
+        stop_grace_period: 45s
+        env_file:
+            - path: .env.production
+              required: false
+        environment:
+            DATABASE_URL: postgres://roxifile_rust:${POSTGRES_PASSWORD:-change-me-in-production}@postgres:5432/roxi_storage
+            REDIS_URL: redis://valkey:6379
+            ROXIFILE_SPOOL_PATH: /var/lib/roxifile/spool
+        volumes:
+            - spool:/var/lib/roxifile/spool
+        command: ['telegram:supervise', '--confirm', '--workers', '2', '--width', '4', '--download']
+        healthcheck:
+            disable: true
+        depends_on:
+            migrate:
+                condition: service_completed_successfully
+            valkey:
+                condition: service_healthy
 
-  telegram-sysmsg:
-    profiles: ["telegram"]
-    build:
-      context: .
-      dockerfile: Dockerfile
-      args:
-        CARGO_FEATURES: grammers-client
-    restart: unless-stopped
-    stop_signal: SIGTERM
-    stop_grace_period: 30s
-    env_file:
-      - path: .env.production
-        required: false
-    environment:
-      DATABASE_URL: postgres://roxifile_rust:${POSTGRES_PASSWORD:-change-me-in-production}@postgres:5432/roxi_storage
-      REDIS_URL: redis://valkey:6379
-      ROXIFILE_SPOOL_PATH: /var/lib/roxifile/spool
-    command: ["telegram:system-messages-worker"]
-    healthcheck:
-      disable: true
-    depends_on:
-      migrate:
-        condition: service_completed_successfully
-      valkey:
-        condition: service_healthy
+    telegram-sysmsg:
+        profiles: ['telegram']
+        build:
+            context: .
+            dockerfile: Dockerfile
+            args:
+                CARGO_FEATURES: grammers-client
+        restart: unless-stopped
+        stop_signal: SIGTERM
+        stop_grace_period: 30s
+        env_file:
+            - path: .env.production
+              required: false
+        environment:
+            DATABASE_URL: postgres://roxifile_rust:${POSTGRES_PASSWORD:-change-me-in-production}@postgres:5432/roxi_storage
+            REDIS_URL: redis://valkey:6379
+            ROXIFILE_SPOOL_PATH: /var/lib/roxifile/spool
+        command: ['telegram:system-messages-worker']
+        healthcheck:
+            disable: true
+        depends_on:
+            migrate:
+                condition: service_completed_successfully
+            valkey:
+                condition: service_healthy
 
-  caddy:
-    image: caddy:2-alpine
-    restart: unless-stopped
-    ports:
-      - "80:80"
-      - "443:443"
-      - "443:443/udp"
-    environment:
-      ROXIFILE_DOMAIN: ${ROXIFILE_DOMAIN:-localhost}
-      ROXIFILE_ACME_EMAIL: ${ROXIFILE_ACME_EMAIL:-ops@example.com}
-      ROXIFILE_UPSTREAM: app:8000
-    volumes:
-      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
-      - caddy_data:/data
-      - caddy_config:/config
-    depends_on:
-      app:
-        condition: service_healthy
+    caddy:
+        image: caddy:2-alpine
+        restart: unless-stopped
+        ports:
+            - '80:80'
+            - '443:443'
+            - '443:443/udp'
+        environment:
+            ROXIFILE_DOMAIN: ${ROXIFILE_DOMAIN:-localhost}
+            ROXIFILE_ACME_EMAIL: ${ROXIFILE_ACME_EMAIL:-ops@example.com}
+            ROXIFILE_UPSTREAM: app:8000
+        volumes:
+            - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+            - caddy_data:/data
+            - caddy_config:/config
+        depends_on:
+            app:
+                condition: service_healthy
 
 volumes:
-  pgdata:
-  valkeydata:
-  spool:
-  caddy_data:
-  caddy_config:
+    pgdata:
+    valkeydata:
+    spool:
+    caddy_data:
+    caddy_config:

@@ -217,6 +217,16 @@ pub(in crate::domains::identity) async fn update_admin_settings(
             return Err(laravel::abort(403));
         }
 
+        if let Some(session_id) = validated_session_id {
+            let _session = db::query!("SELECT id FROM telegram_sessions WHERE id={session_id} AND user_id={owner} FOR UPDATE")
+                .select_one().await?.ok_or_else(|| laravel::abort_with(422, "Selected Telegram session is unavailable."))?;
+            let managed = db::query!("SELECT EXISTS(SELECT 1 FROM managed_telegram_accounts WHERE session_id={session_id})")
+                .scalar::<bool>().await?;
+            if managed == Some(true) {
+                return Err(laravel::abort_with(422, "Managed storage sessions cannot send system messages."));
+            }
+        }
+
         let mode = transport.as_str();
         db::query!(
             "INSERT INTO app_telegram_messaging_settings (id, transport, admin_telegram_session_id, updated_by_user_id, updated_at)
@@ -368,8 +378,10 @@ pub async fn admin_session_owner(session_id: i64) -> laravel::Result<Option<i64>
          JOIN users u ON u.id = a.user_id
          WHERE s.id = {session_id}
            AND u.email_verified_at IS NOT NULL
+           AND u.suspended_at IS NULL
            AND s.state = 'authorized'
            AND s.invalid_session_at IS NULL
+           AND NOT EXISTS (SELECT 1 FROM managed_telegram_accounts m WHERE m.session_id=s.id)
          LIMIT 1"
     )
     .scalar::<i64>()

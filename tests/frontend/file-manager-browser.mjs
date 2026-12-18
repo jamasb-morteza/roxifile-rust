@@ -500,6 +500,10 @@ let galleryItems = [
         download_url: '/files/16/download',
     },
 ];
+let managedMode = 'paused';
+let policyPreviews = 0;
+let quickState = null;
+const quickCode = 'abc12345'.repeat(4);
 const server = createServer(async (req, res) => {
     const u = new URL(req.url, 'http://127.0.0.1');
     try {
@@ -525,6 +529,7 @@ const server = createServer(async (req, res) => {
                     '/tags/explorer',
                     '/sharing',
                     '/sharing/workspaces',
+                    '/storage-network',
                     '/music',
                     '/gallery',
                     '/account',
@@ -629,6 +634,17 @@ const server = createServer(async (req, res) => {
                             },
                         }
                       : page(u);
+            if (u.pathname === '/storage-network') {
+                responsePage.component = 'StorageNetwork/Index';
+                responsePage.props.network = {
+                    providers: [],
+                    devices: [],
+                    active_pairings: [],
+                    transfers: [],
+                    clipboard_items: [],
+                    s3_connections: [],
+                };
+            }
             if (req.headers['x-inertia']) {
                 send(res, 200, responsePage, { 'X-Inertia': 'true', Vary: 'X-Inertia' });
                 return;
@@ -1061,6 +1077,99 @@ const server = createServer(async (req, res) => {
             if (fav) rows = rows.filter((x) => x.favorite);
             if (q) rows = rows.filter((x) => x.name.toLowerCase().includes(q));
             send(res, 200, { data: rows, total: rows.length, page: 1, per_page: 48, has_more: false });
+            return;
+        }
+        if (u.pathname === '/admin/managed-telegram-accounts' && req.method === 'GET') {
+            return send(res, 200, [
+                {
+                    id: '47',
+                    session_id: '42',
+                    telegram_account_id: '12345',
+                    state: managedMode,
+                    label: 'Dedicated fixture',
+                    username: 'roxi_fixture',
+                    username_verified: false,
+                    healthy: true,
+                    quota_mib: 1024,
+                    max_file_mib: 64,
+                    max_users: 50,
+                },
+            ]);
+        }
+        if (u.pathname === '/admin/managed-telegram-accounts/47' && req.method === 'PATCH') {
+            if (req.headers.precognition === 'true') {
+                policyPreviews++;
+                res.writeHead(204, { Precognition: 'true', 'Precognition-Success': 'true' });
+                return res.end();
+            }
+            let raw = '';
+            for await (const data of req) raw += data;
+            managedMode = JSON.parse(raw).state;
+            return send(res, 200, { state: managedMode });
+        }
+        if (u.pathname === '/account/telegram-pairings') {
+            if (req.method === 'POST') {
+                quickState = 'issued';
+                return send(res, 201, {
+                    id: '22',
+                    username: 'roxi_fixture',
+                    code: quickCode,
+                    quota_mib: 8192,
+                    max_file_mib: 1024,
+                });
+            }
+            return send(res, 200, {
+                id: quickState ? '22' : null,
+                state: quickState,
+                username: 'roxi_fixture',
+                peer_id: quickState === 'issued' ? null : '71623',
+                drive_id: quickState === 'paired' ? '97' : null,
+            });
+        }
+        if (u.pathname === '/account/telegram-pairings/22/confirm' && req.method === 'POST') {
+            let raw = '';
+            for await (const data of req) raw += data;
+            if (quickState !== 'observed' || JSON.parse(raw).peer_id !== '71623') return send(res, 409, {});
+            quickState = 'paired';
+            return send(res, 200, {
+                id: '22',
+                state: quickState,
+                username: 'roxi_fixture',
+                peer_id: '71623',
+                drive_id: '97',
+            });
+        }
+        if (req.method === 'GET' && u.pathname === '/account/telegram-connections') {
+            send(res, 200, {
+                live_auth_enabled: true,
+                is_admin: true,
+                connections: [
+                    {
+                        id: '42',
+                        kind: 'personal',
+                        label: 'Personal account #42',
+                        state: 'authorized',
+                        account_id: '12345',
+                        home_dc: 2,
+                        in_use: true,
+                        is_default: true,
+                        destination_kind: 'saved_messages',
+                        destination_chat_id: null,
+                        destination_title: null,
+                        quota_bytes: null,
+                        used_bytes: '0',
+                        max_upload_bytes: null,
+                        shared_enabled: false,
+                        proxy_id: null,
+                        authentication_required: false,
+                        dc_migration_required: false,
+                    },
+                ],
+                drives: [],
+                shared_with_me: [],
+                invites: [],
+                grants: [],
+            });
             return;
         }
         if (req.method === 'GET' && u.pathname === '/files/offline-owner') {
@@ -1995,6 +2104,20 @@ try {
     assert.equal(await evaluate('document.querySelector("main details").open'), false);
     await evaluate('document.querySelector("main details summary").click()');
     await wait('document.querySelector("main details").open && document.body.innerText.includes("12345")');
+    const servicePanel = `document.querySelector('#managed-telegram-title')?.closest('section')`;
+    await wait(servicePanel + '?.innerText.includes("Dedicated fixture")');
+    await evaluate(
+        `(()=>{const input=${servicePanel}?.querySelector("li input");input?.focus();input?.dispatchEvent(new FocusEvent("focusout",{bubbles:true}));})()`,
+    );
+    for (let attempt = 0; attempt < 50 && !policyPreviews; attempt++) await sleep(100);
+    assert.ok(policyPreviews > 0, 'editing the managed account must send a Precognition request');
+    await evaluate(servicePanel + '.querySelector("input[type=checkbox]").click()');
+    await evaluate(servicePanel + '.querySelector("input[type=checkbox]").focus()');
+    assert.equal(managedMode, 'paused');
+    await evaluate(servicePanel + '.querySelector("li button").click()');
+    await wait(servicePanel + '?.innerText.includes("Settings saved")');
+    assert.equal(managedMode, 'pairing');
+    console.log('PASS: administrator policy preview and pairing opt-in.');
     await button('فارسی');
     await wait('document.querySelector("main").dir === "rtl" && document.body.innerText.includes("تلگرام و پروکسی")');
     await cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
@@ -2830,6 +2953,29 @@ try {
     assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true);
     assert.deepEqual(runtimeErrors, []);
     console.log('PASS: production workspaces page (files, comments, activity) and 390px RTL containment.');
+    await cdp('Page.navigate', { url: base + '/storage-network' });
+    const quickPanel = `document.querySelector('[aria-labelledby="quick-drive-title"]')`;
+    await wait('!!' + quickPanel + '?.querySelector("button")');
+    await evaluate(quickPanel + '.querySelector("button").click()');
+    await wait('!!' + quickPanel + '?.querySelector("a")');
+    assert.equal(
+        await evaluate(quickPanel + '.querySelector("a").href'),
+        'https://t.me/roxi_fixture?text=' + quickCode,
+    );
+    const quickDetails = await evaluate(quickPanel + '.innerText');
+    assert.ok(quickDetails.includes('@roxi_fixture'));
+    assert.ok(quickDetails.includes('8192'));
+    assert.ok(quickDetails.includes('1024'));
+    assert.ok(quickDetails.includes('انتقال فایل هنوز فعال نیست'));
+    quickState = 'observed';
+    await cdp('Page.reload');
+    await wait(quickPanel + '?.innerText.includes("71623")');
+    assert.equal(await evaluate(quickPanel + '.querySelector("a")'), null);
+    await evaluate(quickPanel + '.querySelector("button").click()');
+    await wait(quickPanel + '?.innerText.includes("@roxi_fixture")');
+    assert.equal(quickState, 'paired');
+    assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true);
+    console.log('PASS: Quick Drive pairing with a synthetic private message and explicit confirmation.');
     await cdp('Page.navigate', { url: base + '/music' });
     await wait(
         'location.pathname === "/music" && !!document.body && document.body.innerText.includes("Midnight Prelude")',

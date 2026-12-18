@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { useAccountText } from '@/components/account/AccountFields';
+import { ManagedTelegramAccountsPanel } from '@/components/account/ManagedTelegramAccountsPanel';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { ChoiceCard, ChoiceCardGroup } from '@/components/ui/choice-card';
@@ -1794,6 +1795,7 @@ export function TelegramConnectionsSection({
 
     return (
         <div className="space-y-4">
+            {isAdmin && <ManagedTelegramAccountsPanel locale={locale} connections={connections} />}
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-primary/20 bg-primary/[0.04] p-3.5 dark:bg-primary/[0.08]">
                 <p className="max-w-xl text-xs leading-relaxed text-foreground/85">
                     {t(

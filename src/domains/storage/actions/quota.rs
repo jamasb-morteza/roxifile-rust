@@ -62,6 +62,7 @@ pub async fn usage(user: &crate::models::User) -> laravel::Result<Usage> {
         "SELECT
             (SELECT count(*)::bigint || ':' || count(*) FILTER (WHERE state='completed')::bigint || ':' || count(*) FILTER (WHERE state='cancelled')::bigint || ':' || count(*) FILTER (WHERE spool_state='cleaned')::bigint || ':' || count(*) FILTER (WHERE publication_key IS NOT NULL)::bigint || ':' || count(*) FILTER (WHERE file_identifier IS NOT NULL)::bigint || ':' || COALESCE(sum(total_bytes),0)::bigint FROM upload_transfers WHERE user_id={owner})
             || '|' || (SELECT count(*)::bigint FROM telegram_upload_bindings WHERE user_id={owner})
+            || '|' || (SELECT count(*)::bigint FROM managed_telegram_uploads WHERE user_id={owner})
             || '|' || (SELECT count(*)::bigint || ':' || COALESCE(sum(size_bytes),0)::bigint FROM storage_objects WHERE user_id={owner})
             || '|' || (SELECT count(*)::bigint || ':' || count(*) FILTER (WHERE state='reclaimed')::bigint FROM storage_object_deletion_requests WHERE user_id={owner})
             || '|' || (SELECT COALESCE((SELECT limit_bytes FROM storage_quota_limits WHERE user_id={owner}), -1)::bigint)

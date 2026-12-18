@@ -1,5 +1,9 @@
 # RoxiFile Rust — Feature parity register
 
+## 2026-12-18 target update
+
+Laravel Rust 0.4.0 supersedes the historical 0.3 baseline. [ROXI-MTG](MANAGED-TELEGRAM.md) adds managed MTProto storage as new product scope. Local pilot code covers admin policy, leased username verification, private challenge and confirmation, revocation and internal TUS reservations. The UI discloses that managed file transfers are unavailable. No live Telegram acceptance or release approval. The retired PHP import and legacy row audit remain out of scope.
+
 Initial planning inventory, 2026-12-03. **Not a completed source-code audit.** The original repository is read-only. Entries are imported from the original README feature/roadmap lists and the original roadmap checkboxes; original status is a source claim, not Rust implementation or independent verification. Duplicate source requirements are retained intentionally until mapped to canonical ROXI IDs. Additional routes, schema, services, tests and features must be inventoried in ROXI-00B.
 
 Source snapshot: original HEAD `0e4e4ee96e52916cf4e753b1fe68fc76c47aa662`; original working tree contains uncommitted changes. Source hashes (SHA-256):

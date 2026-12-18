@@ -1,5 +1,22 @@
 # Laravel Rust capability matrix
 
+## 0.4.0 decisions · 2026-12-18
+
+The registry dependency moved from 0.3.0 to 0.4.0 with the existing PostgreSQL, Redis and SQS features. [Release](https://github.com/laravel/rust-framework/releases/tag/v0.4.0). The installed upgrade guide identified no existing framework ULID keys, Typesense literals, conflicting load_where members or old choice-rule syntax needing migration. Old remember-me cookies require a fresh login after session expiry. No new environment key is required for these changes.
+
+| API | Application decision |
+| --- | --- |
+| Precognition, validation.md | Drive creation and managed Telegram policy editing accept live field validation. Only declared input rules run. The action still validates owner, target and quota on submit. Keep login, pairing consumption and MTProto calls outside validation. Client integration remains open. |
+| Unique jobs, queues.md | ReceivePairings uses the managed account ID as unique_id for two minutes with a 90-second job timeout. PostgreSQL session ownership remains authoritative. Bound the single periodic TransferMaintenance dispatch lock to eight minutes for three 120-second attempts plus 40 seconds of backoff and scheduling margin. Use a shared cache per deployment with an isolated namespace. Preserve the spool guard and PostgreSQL leases when locks expire or local fallback runs. |
+| Debounced jobs, queues.md | Consider debounce_for and debounce_id for rebuilding the latest derived media index. Never discard individual Inbox receipts or upload operations. |
+| Filtered relationships, model-relationships.md | Consider with_where and load_where for scoped admin read models when native relationships exist. Keep atomic quota and authorization SQL. |
+| Authentication, authentication.md | Evaluate current-device logout for account settings and native attempt throttles against the existing route throttle. Avoid applying two different lockout policies. |
+| Transaction outcomes, database.md | Use db::observe_transaction() for best-effort commit/rollback metrics. Keep durable receipts and outbox writes in the transaction because an observer can be lost on process exit. |
+| Selective throttling, rate-limiting.md | Pairing can count invalid confirmations via check and hit while retaining a separate overall request limit and durable attempt cap. |
+| Listener inventory, events.md | Run event:list in release smoke checks to inspect synchronous and queued listeners for transfers and future imports. |
+
+## Historical capability baseline
+
 Baseline: installed `laravel-rust` 0.1.5, features `database-postgres`, `redis`, `sqs`. Evidence: version-matched docs bundled with the installed crate and starter source. API availability is not a successful runtime integration test.
 
 | Requirement | Native Laravel / exact docs | Rust contribution | Selected approach | Validation / limitation |

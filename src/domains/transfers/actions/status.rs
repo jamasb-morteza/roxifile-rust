@@ -33,7 +33,7 @@ fn client_id(metadata: &str) -> Option<String> {
 
 pub(crate) async fn get_transfer_status(user: &User) -> laravel::Result<TransferStatus> {
     let owner = catalog::owner(user)?;
-    let sessions = db::query!("SELECT id FROM telegram_sessions WHERE user_id={owner} AND state='authorized' AND (kind='personal' OR (kind='bot' AND destination_kind IN ('channel','group') AND destination_chat_id IS NOT NULL)) AND invalid_session_at IS NULL AND authentication_required_at IS NULL AND dc_migration_required_at IS NULL AND verified_home_dc IS NOT NULL AND protected_upload_mode IS NULL ORDER BY id LIMIT 100").select().await?;
+    let sessions = db::query!("SELECT id FROM telegram_sessions WHERE user_id={owner} AND state='authorized' AND (kind='personal' OR (kind='bot' AND destination_kind IN ('channel','group') AND destination_chat_id IS NOT NULL)) AND invalid_session_at IS NULL AND authentication_required_at IS NULL AND dc_migration_required_at IS NULL AND verified_home_dc IS NOT NULL AND protected_upload_mode IS NULL AND NOT EXISTS (SELECT 1 FROM managed_telegram_accounts m WHERE m.session_id=telegram_sessions.id) ORDER BY id LIMIT 100").select().await?;
     let connections = sessions
         .into_iter()
         .map(|row| row.try_get::<i64>("id").map(|id| id.to_string()))
@@ -50,6 +50,7 @@ pub(crate) async fn get_transfer_status(user: &User) -> laravel::Result<Transfer
            AND s.dc_migration_required_at IS NULL
            AND s.verified_home_dc IS NOT NULL
            AND s.protected_upload_mode IS NULL
+           AND NOT EXISTS (SELECT 1 FROM managed_telegram_accounts m WHERE m.session_id=s.id)
          ORDER BY d.is_default DESC, d.session_id ASC, d.id ASC
          LIMIT 200"
     )

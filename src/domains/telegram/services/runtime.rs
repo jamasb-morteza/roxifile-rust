@@ -94,6 +94,53 @@ async fn resolve_grammers_proxy(
 }
 
 impl Runtime {
+    pub(crate) async fn matches_service_username(&mut self, expected: &str) -> laravel::Result<bool> {
+        self.check_ownership().await?;
+        self.check_flood().await?;
+        let me = match self.client.get_me().await {
+            Ok(user) => user,
+            Err(error) => return Err(self.restore_failure(error).await),
+        };
+        Ok(!me.is_bot() && !expected.is_empty() && me.username().is_some_and(|u| u.eq_ignore_ascii_case(expected)))
+    }
+
+    pub(crate) async fn recent_pairing_proofs(&mut self) -> laravel::Result<Vec<(i64, String)>> {
+        self.check_ownership().await?;
+        self.check_flood().await?;
+        let mut dialogs = self.client.iter_dialogs();
+        let mut proofs = Vec::new();
+        for _ in 0..100 {
+            let dialog = match dialogs.next().await {
+                Ok(Some(dialog)) => dialog,
+                Ok(None) => break,
+                Err(error) => return Err(self.restore_failure(error).await),
+            };
+            let (Peer::User(user), Some(msg)) = (dialog.peer, dialog.last_message) else {
+                continue;
+            };
+            if user.is_self()
+                || user.is_bot()
+                || msg.outgoing()
+                || msg.forward_header().is_some()
+                || msg.edit_date().is_some()
+                || msg.via_bot_id().is_some()
+                || msg.media().is_some()
+                || msg.peer_id() != user.id()
+                || msg.sender_id() != Some(user.id())
+            {
+                continue;
+            }
+            let text = msg.text().trim();
+            if text.len() == 32
+                && text.bytes().all(|b| b.is_ascii_hexdigit())
+                && let Some(peer) = user.id().bare_id()
+            {
+                proofs.push((peer, text.to_owned()));
+            }
+        }
+        Ok(proofs)
+    }
+
     /// Start from a dedicated command/job, outside an enclosing DB transaction.
     /// No default direct connection: the caller must select a trusted route.
     pub async fn start(

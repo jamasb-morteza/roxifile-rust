@@ -63,7 +63,7 @@ pub struct CreateDriveInput {
     #[validate(max_length(120))]
     label: String,
     #[serde(default = "default_dest_kind")]
-    #[validate(max_length(32))]
+    #[validate(one_of(["saved_messages", "channel", "group"]))]
     destination_kind: String,
     #[serde(default)]
     destination_chat_id: Option<serde_json::Value>,

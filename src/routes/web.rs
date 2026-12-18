@@ -11,6 +11,38 @@ use crate::http::handlers::welcome;
 
 pub fn routes(route: &mut Router) {
     crate::domains::identity::http::handlers::account::routes(route);
+    route.get(
+        "/admin/managed-telegram-accounts",
+        crate::domains::telegram::http::handlers::managed_accounts::index,
+    );
+    route
+        .put(
+            "/admin/managed-telegram-accounts/{id}",
+            crate::domains::telegram::http::handlers::managed_accounts::store,
+        )
+        .middleware(Throttle::per_minute(5).bucket("managed-telegram-register"))
+        .middleware(LimitBody::bytes(0));
+    route
+        .patch(
+            "/admin/managed-telegram-accounts/{id}",
+            crate::domains::telegram::http::handlers::managed_accounts::update,
+        )
+        .precognitive()
+        .middleware(Throttle::per_minute(40).bucket("managed-telegram-policy"))
+        .middleware(LimitBody::bytes(4096));
+    use crate::domains::telegram::http::handlers::pairings;
+    route.get("/account/telegram-pairings", pairings::status);
+    route
+        .post("/account/telegram-pairings", pairings::start)
+        .middleware(Throttle::per_minute(5).bucket("managed-pair-start"))
+        .middleware(LimitBody::bytes(0));
+    route
+        .post("/account/telegram-pairings/{id}/confirm", pairings::confirm)
+        .middleware(Throttle::per_minute(8).bucket("managed-pair-confirm"))
+        .middleware(LimitBody::bytes(512));
+    route
+        .delete("/account/telegram-pairings/{id}", pairings::cancel)
+        .middleware(LimitBody::bytes(0));
     route.get("/", welcome::show);
     route.get("/files", files::page);
     route.get(
@@ -443,6 +475,7 @@ pub fn routes(route: &mut Router) {
             "/account/telegram-connections/{id}/drives",
             crate::domains::telegram::http::handlers::drives::store,
         )
+        .precognitive()
         .middleware(Throttle::per_minute(20).bucket("telegram-drive-create"))
         .middleware(LimitBody::bytes(4096));
     route

@@ -249,6 +249,7 @@ pub async fn list_connections(actor: &User) -> laravel::Result<TelegramConnectio
          JOIN telegram_sessions s ON s.id = g.session_id
          JOIN users u ON u.id = g.owner_user_id
          WHERE g.grantee_user_id = {owner}
+           AND NOT EXISTS (SELECT 1 FROM managed_telegram_accounts m WHERE m.session_id=s.id)
            AND g.revoked_at IS NULL
            AND s.state = 'authorized'
            AND s.invalid_session_at IS NULL
@@ -477,8 +478,9 @@ pub async fn update_connection(
 
     db::transaction(async |_| {
         let row = db::query!(
-            "SELECT kind, state, label, is_default, destination_kind, destination_chat_id, destination_title,
-                    quota_bytes, max_upload_bytes, shared_enabled
+                "SELECT kind, state, label, is_default, destination_kind, destination_chat_id, destination_title,
+                    quota_bytes, max_upload_bytes, shared_enabled,
+                    EXISTS(SELECT 1 FROM managed_telegram_accounts m WHERE m.session_id=telegram_sessions.id) AS managed
              FROM telegram_sessions
              WHERE id={session_id} AND user_id={owner}
              FOR UPDATE"
@@ -488,6 +490,9 @@ pub async fn update_connection(
         .ok_or_else(|| laravel::abort(404))?;
 
         let state: String = row.try_get("state")?;
+        if row.try_get::<bool>("managed")? && dto.shared_enabled == Some(true) {
+            return Err(laravel::abort_with(409, "Managed Telegram sessions cannot be shared as personal storage."));
+        }
         if state == "invalidated" {
             return Err(laravel::abort_with(
                 409,
@@ -552,6 +557,20 @@ pub async fn update_connection(
             Some(false) => false,
             None => row.try_get("shared_enabled")?,
         };
+        if next_shared {
+            let conflict = db::query!(
+                "SELECT EXISTS (
+                   SELECT 1 FROM managed_telegram_accounts WHERE session_id={session_id}
+                   UNION ALL
+                   SELECT 1 FROM app_telegram_messaging_settings WHERE admin_telegram_session_id={session_id}
+                 )"
+            )
+            .scalar::<bool>()
+            .await?;
+            if conflict == Some(true) {
+                return Err(laravel::abort_with(409, "This Telegram session is reserved for another service."));
+            }
+        }
 
         let next_default = dto.is_default.unwrap_or(row.try_get("is_default")?);
         if next_default {
@@ -1184,7 +1203,7 @@ pub async fn create_invite(
 
     let invite = db::transaction(async |_| {
         let state =
-            db::query!("SELECT state FROM telegram_sessions WHERE id={session_id} AND user_id={owner} FOR SHARE")
+            db::query!("SELECT state FROM telegram_sessions WHERE id={session_id} AND user_id={owner} FOR UPDATE")
                 .scalar::<String>()
                 .await?
                 .ok_or_else(|| laravel::abort(404))?;
@@ -1193,6 +1212,13 @@ pub async fn create_invite(
                 409,
                 "Only authorized Telegram connections can issue invites.",
             ));
+        }
+        let conflict =
+            db::query!("SELECT EXISTS(SELECT 1 FROM managed_telegram_accounts WHERE session_id={session_id})")
+                .scalar::<bool>()
+                .await?;
+        if conflict == Some(true) {
+            return Err(laravel::abort_with(409, "Managed storage sessions cannot be shared."));
         }
 
         let row = db::query!(
@@ -1287,6 +1313,11 @@ pub async fn accept_invite(actor: &User, token: &str) -> laravel::Result<SharedT
                 "Target Telegram connection is no longer authorized.",
             ));
         }
+        let _locked_session = db::query!("SELECT id FROM telegram_sessions WHERE id={session_id} FOR UPDATE")
+            .select_one().await?.ok_or_else(|| laravel::abort(404))?;
+        let managed = db::query!("SELECT EXISTS(SELECT 1 FROM managed_telegram_accounts WHERE session_id={session_id})")
+            .scalar::<bool>().await?;
+        if managed == Some(true) { return Err(laravel::abort_with(409, "Managed storage sessions cannot be shared.")); }
         let quota_bytes: Option<i64> = inv.try_get("quota_bytes")?;
 
         db::query!(
@@ -1375,13 +1406,16 @@ pub async fn grant_shared_access(
 
     db::transaction(async |_| {
         let sess = db::query!(
-            "SELECT state, shared_enabled FROM telegram_sessions WHERE id={session_id} AND user_id={owner} FOR SHARE"
+            "SELECT state, shared_enabled FROM telegram_sessions WHERE id={session_id} AND user_id={owner} FOR UPDATE"
         )
         .select_one()
         .await?
         .ok_or_else(|| laravel::abort(404))?;
         let state: String = sess.try_get("state")?;
         let shared_enabled: bool = sess.try_get("shared_enabled")?;
+        let managed = db::query!("SELECT EXISTS(SELECT 1 FROM managed_telegram_accounts WHERE session_id={session_id})")
+            .scalar::<bool>().await?;
+        if managed == Some(true) { return Err(laravel::abort_with(409, "Managed storage sessions cannot be shared.")); }
         if state != "authorized" || !shared_enabled {
             return Err(laravel::abort_with(
                 409,

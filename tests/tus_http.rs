@@ -614,6 +614,7 @@ async fn queued_transfer_maintenance_is_locked_replay_safe_and_emits_metrics(app
 
     assert_eq!(TransferMaintenance::NAME, "app::jobs::TransferMaintenance");
     assert_eq!(TransferMaintenance::options().queue, Some("roxifile-maintenance"));
+    assert_eq!(TransferMaintenance::options().unique_for.unwrap().as_secs(), 480);
 
     let user = User::factory().create().await?;
     let owner = i64::try_from(user.id)?;
@@ -3072,5 +3073,16 @@ async fn durable_storage_quota_rejects_growth_and_releases_only_settled_reservat
     assert_eq!(spool.retire_spools().await?.cleaned, 1);
     usage(()).await.assert_json_path("charged_bytes", "80");
     assert_eq!(spool.audit_budget(owner).await?.owner_reserved_bytes, "80");
+    Ok(())
+}
+
+#[laravel::test(app = isolated_tus_app)]
+async fn repeated_scheduler_ticks_queue_one_pending_maintenance_job(app: Application) -> laravel::Result<()> {
+    use app::jobs::{TransferMaintenance, dispatch_maintenance};
+    let queue = laravel::queue::fake();
+    let config = app.config().section::<SpoolStorage>();
+    dispatch_maintenance(config, true).await?;
+    dispatch_maintenance(config, true).await?;
+    queue.assert_pushed_times::<TransferMaintenance>(1);
     Ok(())
 }

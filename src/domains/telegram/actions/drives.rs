@@ -108,6 +108,7 @@ pub(crate) async fn list_owner_drives(owner: i64) -> laravel::Result<Vec<Telegra
          FROM telegram_drives d
          JOIN telegram_sessions s ON s.id = d.session_id AND s.user_id = d.user_id
          WHERE d.user_id = {owner}
+           AND NOT EXISTS (SELECT 1 FROM managed_telegram_accounts m WHERE m.session_id=s.id)
            AND s.state <> 'invalidated'
          ORDER BY d.is_default DESC, d.session_id DESC, d.id ASC
          LIMIT 200"
@@ -231,6 +232,10 @@ pub async fn create_drive(
         .select_one()
         .await?
         .ok_or_else(|| laravel::abort(404))?;
+        if db::query!("SELECT EXISTS (SELECT 1 FROM managed_telegram_accounts WHERE session_id={session_id})")
+            .scalar::<bool>().await? != Some(false) {
+            return Err(laravel::abort(409));
+        }
         let account_kind: String = session.try_get("kind")?;
         let state: String = session.try_get("state")?;
         if state == "invalidated" {

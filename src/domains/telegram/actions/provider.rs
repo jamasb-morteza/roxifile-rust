@@ -119,6 +119,9 @@ async fn bind_with_mode(
     let id = transfer.get();
     db::transaction(async |_| {
         let row=db::query!("SELECT total_bytes,part_size,part_count FROM upload_transfers WHERE id={id} AND user_id={user_id} AND tus_enabled AND tus_terminated_at IS NULL AND tus_expires_at>clock_timestamp() AND state='queued' AND spool_state='retained' AND spool_key IS NOT NULL AND lease_owner IS NULL AND provider_upload_id IS NULL AND generation=1 AND confirmed_bytes=0 AND protected_header IS NULL FOR UPDATE").select_one().await?.ok_or(ProviderError::Unavailable)?;
+        if db::query!("SELECT EXISTS(SELECT 1 FROM managed_telegram_uploads WHERE transfer_id={id})").scalar::<bool>().await? != Some(false) {
+            return Err(ProviderError::ScopeMismatch.into());
+        }
         let size:i64=row.try_get("total_bytes")?;
         let part:i64=row.try_get("part_size")?;
         let count:i64=row.try_get("part_count")?;
@@ -126,6 +129,11 @@ async fn bind_with_mode(
             return Err(ProviderError::Unsupported.into());
         }
         let session=db::query!("SELECT kind,telegram_account_id,verified_home_dc,protected_upload_mode,destination_kind,destination_chat_id,quota_bytes,max_upload_bytes FROM telegram_sessions WHERE id={session_id} AND user_id={user_id} AND kind IN ('personal','bot') AND state='authorized' AND invalid_session_at IS NULL AND authentication_required_at IS NULL AND dc_migration_required_at IS NULL AND verified_home_dc IS NOT NULL FOR SHARE").select_one().await?.ok_or(ProviderError::Unavailable)?;
+        // Recheck after acquiring the session lock so concurrent enrollment is visible.
+        if db::query!("SELECT EXISTS (SELECT 1 FROM managed_telegram_accounts WHERE session_id={session_id})")
+            .scalar::<bool>().await? != Some(false) {
+            return Err(ProviderError::Unavailable.into());
+        }
         let kind: String = session.try_get("kind")?;
         if mode.is_some() && kind != "personal" {
             return Err(ProviderError::Unavailable.into());
@@ -270,7 +278,12 @@ pub async fn read(user_id: i64, transfer: UploadId) -> laravel::Result<Option<Up
 /// account. The same check runs under the transfer row lock before dispatch.
 pub(crate) async fn check_scope(user_id: i64, transfer: UploadId, scope: &str) -> laravel::Result<()> {
     let Some(binding) = read(user_id, transfer).await? else {
-        return if scope.starts_with("telegram:") {
+        let id = transfer.get();
+        // A managed reservation cannot fall through to an unbound transport.
+        let reserved = db::query!("SELECT EXISTS(SELECT 1 FROM managed_telegram_uploads WHERE transfer_id={id})")
+            .scalar::<bool>()
+            .await?;
+        return if scope.starts_with("telegram:") || reserved != Some(false) {
             Err(ProviderError::ScopeMismatch.into())
         } else {
             Ok(())

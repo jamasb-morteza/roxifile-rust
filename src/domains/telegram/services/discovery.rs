@@ -281,6 +281,7 @@ pub struct LiveDiscoveryBackend {
 #[cfg(feature = "grammers-client")]
 impl LiveDiscoveryBackend {
     pub async fn connect(owner: i64, session_id: i64) -> laravel::Result<Self> {
+        super::super::actions::discovery::ensure_authorized_session(owner, session_id).await?;
         let (api_id, _api_hash, proxy_url, allow_direct) =
             super::browser_auth::resolve_runtime_params(owner, session_id).await?;
         let mut runtime =

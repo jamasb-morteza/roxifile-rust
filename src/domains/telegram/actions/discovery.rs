@@ -102,11 +102,11 @@ fn map_indexed_document(row: &laravel::db::Row) -> laravel::Result<IndexedTelegr
     })
 }
 
-async fn ensure_authorized_session(owner: i64, session_id: i64) -> laravel::Result<()> {
+pub(crate) async fn ensure_authorized_session(owner: i64, session_id: i64) -> laravel::Result<()> {
     if session_id <= 0 {
         return Err(laravel::abort_with(422, "Invalid Telegram connection identifier."));
     }
-    let state = db::query!("SELECT state FROM telegram_sessions WHERE id = {session_id} AND user_id = {owner}")
+    let state = db::query!("SELECT state FROM telegram_sessions WHERE id = {session_id} AND user_id = {owner} AND NOT EXISTS (SELECT 1 FROM managed_telegram_accounts m WHERE m.session_id={session_id})")
         .scalar::<String>()
         .await?
         .ok_or_else(|| laravel::abort(404))?;
@@ -124,7 +124,7 @@ async fn ensure_owned_session_exists(owner: i64, session_id: i64) -> laravel::Re
         return Err(laravel::abort_with(422, "Invalid Telegram connection identifier."));
     }
     let exists =
-        db::query!("SELECT EXISTS(SELECT 1 FROM telegram_sessions WHERE id = {session_id} AND user_id = {owner})")
+        db::query!("SELECT EXISTS(SELECT 1 FROM telegram_sessions WHERE id = {session_id} AND user_id = {owner} AND NOT EXISTS (SELECT 1 FROM managed_telegram_accounts m WHERE m.session_id={session_id}))")
             .scalar::<bool>()
             .await?;
     if exists != Some(true) {

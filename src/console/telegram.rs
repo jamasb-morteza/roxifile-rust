@@ -1278,6 +1278,16 @@ pub async fn system_messages_worker(
             };
 
             let mut runtime = Runtime::start(owner_id, session_id, telegram.api_id, proxy, allow_direct).await?;
+            let eligible = system_messaging::admin_session_owner(session_id).await;
+            if !matches!(eligible, Ok(Some(id)) if id == owner_id) {
+                let _ = runtime.shutdown().await;
+                eligible?;
+                for msg in messages {
+                    system_messaging::mark_message_failed(msg.id, "Administration session is unavailable.", false)
+                        .await?;
+                }
+                continue;
+            }
             let restore = runtime.restore().await;
             let Ok(AuthOutcome::Authorized(_)) = restore else {
                 let reason = match restore {

@@ -476,7 +476,8 @@ function FileManager({
         function close(e: PointerEvent) {
             if (!menuRef.current?.contains(e.target as Node)) setMenu(null);
         }
-        function reposition() {
+        function reposition(event: Event) {
+            if (event.target instanceof Node && menuRef.current?.contains(event.target)) return;
             setMenu(null);
         }
         document.addEventListener('pointerdown', close);

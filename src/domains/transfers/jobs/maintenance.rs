@@ -7,7 +7,7 @@ use laravel::{
 #[derive(Queueable)]
 pub struct TransferMaintenance {}
 
-#[job(name = "app::jobs::TransferMaintenance", queue = "roxifile-maintenance", tries = 3, backoff = [10.seconds(), 30.seconds()], timeout = 120.seconds())]
+#[job(name = "app::jobs::TransferMaintenance", queue = "roxifile-maintenance", unique_for = 8.minutes(), tries = 3, backoff = [10.seconds(), 30.seconds()], timeout = 120.seconds())]
 impl TransferMaintenance {
     pub async fn handle(self, config: Section<SpoolStorage>) -> laravel::Result<()> {
         run_maintenance(&config).await

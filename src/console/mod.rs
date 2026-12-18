@@ -8,6 +8,13 @@ use laravel::schedule::{self, Schedule};
 
 #[schedule::tasks]
 fn schedule(schedule: &mut Schedule) {
+    schedule
+        .call(crate::domains::telegram::actions::pairings::expire_pending)
+        .every_minute();
+    #[cfg(feature = "grammers-client")]
+    schedule
+        .call(crate::domains::telegram::jobs::pairing::schedule_receivers)
+        .every_minute();
     schedule.call(transfer_maintenance).every_minute();
     schedule
         .call(crate::domains::networking::proxy_probe::scheduled)
