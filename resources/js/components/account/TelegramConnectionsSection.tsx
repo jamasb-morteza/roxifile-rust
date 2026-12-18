@@ -700,12 +700,17 @@ export function TelegramConnectionsSection({
         }
     }
 
-    async function handleLoadChatPicker(connId: string) {
+    async function handleLoadChatPicker(connId: string, queryText?: string) {
         setActionError(null);
         setBusyKey(`dialogs-${connId}`);
         try {
+            const params = new URLSearchParams({ limit: '200' });
+            const trimmed = queryText?.trim();
+            if (trimmed) {
+                params.set('q', trimmed);
+            }
             const page = await json<{ data: DiscoveredDialogOption[] }>(
-                `/account/telegram-connections/${connId}/dialogs?limit=50`,
+                `/account/telegram-connections/${connId}/dialogs?${params.toString()}`,
             );
             const destinations = page.data.filter((item) => item.peer_kind === 'channel' || item.peer_kind === 'chat');
             setDialogsByConn((prev) => ({ ...prev, [connId]: destinations }));
@@ -1619,12 +1624,31 @@ export function TelegramConnectionsSection({
                                       : t('Load my Telegram chats', 'دریافت لیست چت‌های من')}
                             </Button>
                             {discovered && (
-                                <Input
-                                    value={driveDialogQuery}
-                                    onChange={(e) => setDriveDialogQuery(e.target.value)}
-                                    placeholder={t('Filter chats…', 'جست‌وجوی نام چت…')}
-                                    className="h-8 w-48"
-                                />
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                    <Input
+                                        value={driveDialogQuery}
+                                        onChange={(e) => setDriveDialogQuery(e.target.value)}
+                                        onKeyDown={(e) => {
+                                            if (e.key === 'Enter' && driveDialogQuery.trim()) {
+                                                e.preventDefault();
+                                                void handleLoadChatPicker(targetId, driveDialogQuery);
+                                            }
+                                        }}
+                                        placeholder={t('Filter or search @username…', 'فیلتر یا جست‌وجوی @یوزرنیم…')}
+                                        className="h-8 w-48"
+                                    />
+                                    {driveDialogQuery.trim() && (
+                                        <Button
+                                            type="button"
+                                            size="sm"
+                                            variant="secondary"
+                                            disabled={busyKey === `dialogs-${targetId}`}
+                                            onClick={() => void handleLoadChatPicker(targetId, driveDialogQuery)}
+                                        >
+                                            {t('Search Telegram', 'جست‌وجو در تلگرام')}
+                                        </Button>
+                                    )}
+                                </div>
                             )}
                         </div>
                         {discovered ? (

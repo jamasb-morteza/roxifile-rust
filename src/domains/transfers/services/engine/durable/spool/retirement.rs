@@ -34,7 +34,32 @@ impl Spool {
         {
             return Err(SpoolError::Quota.into());
         }
-        Ok(true)
+        let persisted: String = row.try_get("root_identity")?;
+        if persisted == identity {
+            return Ok(true);
+        }
+        if self.can_upgrade_legacy_identity(&persisted) {
+            let changed = db::query!(
+                "UPDATE upload_spool_budget
+                 SET root_identity={identity}
+                 WHERE singleton AND root_identity={persisted} AND global_limit={global} AND user_limit={user}"
+            )
+            .update()
+            .await?;
+            if changed == 1 {
+                tracing::info!("Upgraded persisted spool root identity from legacy device id to persistent fsid");
+                return Ok(true);
+            }
+            let current = db::query!(
+                "SELECT EXISTS(SELECT 1 FROM upload_spool_budget WHERE singleton AND root_identity={identity} AND global_limit={global} AND user_limit={user})"
+            )
+            .scalar::<bool>()
+            .await?;
+            if current == Some(true) {
+                return Ok(true);
+            }
+        }
+        Err(SpoolError::Quota.into())
     }
 
     /// Explicit operator intent for an already verified Telegram storage

@@ -89,4 +89,16 @@ void test('localizeServerError and errorLabel handle HTTP statuses and safe serv
     });
     assert.equal(errorLabel(err, 'fa'), 'رمز عبور فعلی نادرست است.');
     assert.equal(errorLabel(err, 'en'), 'Current password is incorrect.');
+    assert.equal(
+        localizeServerError(503, 'Spool quota exceeded or configuration differs from the persisted budget.', 'fa'),
+        'سهمیه یا پیکربندی فضای موقت سرور (Spool) با وضعیت ذخیره‌شده همخوانی ندارد یا پر شده است.',
+    );
+    assert.equal(
+        localizeServerError(504, 'Telegram dialog scan timed out before receiving dialogs.', 'fa'),
+        'دریافت فهرست کانال‌ها و چت‌های تلگرام بیش از حد طول کشید. وضعیت پروکسی را بررسی و دوباره تلاش کنید.',
+    );
+    assert.equal(
+        localizeServerError(409, 'Authorize this Telegram connection before browsing its chats and channels.', 'fa'),
+        'ابتدا این اتصال تلگرام را در تنظیمات حساب تأیید و فعال کنید.',
+    );
 });

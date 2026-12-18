@@ -105,11 +105,46 @@ pub struct Spool {
     root: Arc<File>,
     root_path: PathBuf,
     root_identity: String,
+    root_dev: u64,
+    root_ino: u64,
+    root_fsid: u64,
     global_limit: ByteCount,
     user_limit: ByteCount,
     min_free: ByteCount,
     #[cfg(test)]
     disk_fault: Arc<std::sync::Mutex<Option<DiskFault>>>,
+}
+
+fn linux_dev_major(dev: u64) -> u64 {
+    ((dev >> 8) & 0xfff) | ((dev >> 32) & !0xfff)
+}
+
+fn stable_root_identity(dev: u64, ino: u64, fsid: u64) -> String {
+    if fsid != 0 {
+        format!("fsid:{fsid:016x}:{ino}")
+    } else {
+        format!("{dev}:{ino}")
+    }
+}
+
+pub(super) fn legacy_root_identity_matches(persisted: &str, dev: u64, ino: u64, fsid: u64) -> bool {
+    if fsid == 0 {
+        return false;
+    }
+    let Some((dev_str, ino_str)) = persisted.split_once(':') else {
+        return false;
+    };
+    let (Ok(p_dev), Ok(p_ino)) = (dev_str.parse::<u64>(), ino_str.parse::<u64>()) else {
+        return false;
+    };
+    if dev_str != p_dev.to_string() || ino_str != p_ino.to_string() {
+        return false;
+    }
+    if p_ino != ino {
+        return false;
+    }
+    // Btrfs/virtual mounts use dynamic anonymous st_dev (major == 0) that shift across reboots.
+    p_dev == dev || (linux_dev_major(p_dev) == 0 && linux_dev_major(dev) == 0)
 }
 
 fn private_file(file: &File, directory: bool) -> laravel::Result<()> {
@@ -404,17 +439,28 @@ impl Spool {
         };
         let root = open_spool_root(&root_path).map_err(classify_disk_io)?;
         let m = root.metadata().map_err(|error| classify_disk_io(error.into()))?;
-        let root_identity = format!("{}:{}", m.dev(), m.ino());
+        let vfs = fs::fstatvfs(&root).map_err(|error| classify_disk_io(error.into()))?;
+        let root_dev = m.dev();
+        let root_ino = m.ino();
+        let root_fsid = vfs.f_fsid;
+        let root_identity = stable_root_identity(root_dev, root_ino, root_fsid);
         Ok(Self {
             root: Arc::new(root),
             root_path,
             root_identity,
+            root_dev,
+            root_ino,
+            root_fsid,
             global_limit,
             user_limit,
             min_free,
             #[cfg(test)]
             disk_fault: Arc::new(std::sync::Mutex::new(None)),
         })
+    }
+
+    pub(super) fn can_upgrade_legacy_identity(&self, persisted: &str) -> bool {
+        legacy_root_identity_matches(persisted, self.root_dev, self.root_ino, self.root_fsid)
     }
 
     fn check_root(&self) -> laravel::Result<()> {
@@ -581,11 +627,15 @@ impl Spool {
         if metadata.dev() != other.dev() || metadata.ino() != other.ino() {
             return Err(SpoolError::UnsafePath.into());
         }
+        let fs_part = if self.root_fsid != 0 {
+            self.root_fsid
+        } else {
+            metadata.dev()
+        };
         let mut hash = Sha256::new();
         hash.update(format!(
-            "roxifile-session-v1:{machine}:{}:{}:{}:{user}:{id}:",
+            "roxifile-session-v1:{machine}:{}:{fs_part}:{}:{user}:{id}:",
             self.root_identity,
-            metadata.dev(),
             metadata.ino()
         ));
         hash.update(nonce);
@@ -685,7 +735,18 @@ impl Spool {
         db::transaction(async |_| {
             db::query!("INSERT INTO upload_spool_budget (singleton,root_identity,global_limit,user_limit) VALUES (true,{identity},{global},{user_limit}) ON CONFLICT (singleton) DO NOTHING").insert().await?;
             let budget=db::query!("SELECT root_identity,global_limit,user_limit FROM upload_spool_budget WHERE singleton FOR UPDATE").select_one().await?.ok_or(SpoolError::Quota)?;
-            if budget.try_get::<String>("root_identity")? != identity || budget.try_get::<i64>("global_limit")? != global || budget.try_get::<i64>("user_limit")? != user_limit { return Err(SpoolError::Quota.into()); }
+            if budget.try_get::<i64>("global_limit")? != global || budget.try_get::<i64>("user_limit")? != user_limit {
+                return Err(SpoolError::Quota.into());
+            }
+            let persisted: String = budget.try_get("root_identity")?;
+            if persisted != identity {
+                if self.can_upgrade_legacy_identity(&persisted) {
+                    db::query!("UPDATE upload_spool_budget SET root_identity={identity} WHERE singleton AND root_identity={persisted}").update().await?;
+                    tracing::info!("Upgraded persisted spool root identity from legacy device id to persistent fsid");
+                } else {
+                    return Err(SpoolError::Quota.into());
+                }
+            }
             let size_db=size.to_db();
             ensure_capacity(self.root.clone(), self.min_free, size.get()).await?;
             let fits=db::query!("SELECT COALESCE(sum(total_bytes),0)+(SELECT COALESCE(sum(total_bytes),0) FROM download_cache)+(SELECT COALESCE(sum(reserved_bytes),0) FROM source_repairs WHERE released_at IS NULL AND abandoned_at IS NULL)+{size_db} <= {global} AND COALESCE(sum(total_bytes) FILTER (WHERE user_id={user_id}),0)+(SELECT COALESCE(sum(total_bytes),0) FROM download_cache WHERE user_id={user_id})+(SELECT COALESCE(sum(reserved_bytes),0) FROM source_repairs WHERE user_id={user_id} AND released_at IS NULL AND abandoned_at IS NULL)+{size_db} <= {user_limit} FROM upload_transfers WHERE spool_key IS NOT NULL AND spool_state<>'cleaned'").scalar::<bool>().await?;
@@ -708,15 +769,32 @@ impl Spool {
         let id = lease.id.0;
         let user = lease.user_id;
         let identity = self.root_identity.as_str();
-        db::query!("SELECT spool_key::text FROM upload_transfers WHERE id={id} AND user_id={user} AND spool_key IS NOT NULL AND EXISTS (SELECT 1 FROM upload_spool_budget WHERE singleton AND root_identity={identity})").scalar::<String>().await?.ok_or_else(||DurableError::NotOwned.into())
+        if let Some(key) = db::query!("SELECT spool_key::text FROM upload_transfers WHERE id={id} AND user_id={user} AND spool_key IS NOT NULL AND EXISTS (SELECT 1 FROM upload_spool_budget WHERE singleton AND root_identity={identity})").scalar::<String>().await? {
+            return Ok(key);
+        }
+        if matches!(self.retirement_root_matches().await, Ok(true))
+            && let Some(key) = db::query!("SELECT spool_key::text FROM upload_transfers WHERE id={id} AND user_id={user} AND spool_key IS NOT NULL AND EXISTS (SELECT 1 FROM upload_spool_budget WHERE singleton AND root_identity={identity})").scalar::<String>().await?
+        {
+            return Ok(key);
+        }
+        Err(DurableError::NotOwned.into())
     }
 
     async fn key_ingress(&self, lease: &IngressLease) -> laravel::Result<String> {
         let id = lease.id.0;
         let user = lease.user_id;
         let identity = self.root_identity.as_str();
-        db::query!("SELECT spool_key::text FROM upload_transfers WHERE id={id} AND user_id={user} AND tus_enabled AND spool_key IS NOT NULL AND EXISTS (SELECT 1 FROM upload_spool_budget WHERE singleton AND root_identity={identity})")
-            .scalar::<String>().await?.ok_or_else(||DurableError::NotOwned.into())
+        if let Some(key) = db::query!("SELECT spool_key::text FROM upload_transfers WHERE id={id} AND user_id={user} AND tus_enabled AND spool_key IS NOT NULL AND EXISTS (SELECT 1 FROM upload_spool_budget WHERE singleton AND root_identity={identity})")
+            .scalar::<String>().await? {
+            return Ok(key);
+        }
+        if matches!(self.retirement_root_matches().await, Ok(true))
+            && let Some(key) = db::query!("SELECT spool_key::text FROM upload_transfers WHERE id={id} AND user_id={user} AND tus_enabled AND spool_key IS NOT NULL AND EXISTS (SELECT 1 FROM upload_spool_budget WHERE singleton AND root_identity={identity})")
+                .scalar::<String>().await?
+        {
+            return Ok(key);
+        }
+        Err(DurableError::NotOwned.into())
     }
 
     async fn guard(&self, key: &str) -> laravel::Result<Arc<File>> {
@@ -2020,6 +2098,103 @@ mod disk_tests {
         );
         spool.cleanup(&cleanup).await?;
         assert_eq!(durable::read_finalization(owner, id).await?.spool_state, "cleaned");
+        Ok(())
+    }
+
+    #[test]
+    fn stable_root_identity_and_legacy_btrfs_upgrade_rules() {
+        assert_eq!(
+            stable_root_identity(55, 18732755, 0x1c01813e1375cb57),
+            "fsid:1c01813e1375cb57:18732755"
+        );
+        assert_eq!(stable_root_identity(55, 18732755, 0), "55:18732755");
+
+        // Same inode on anonymous/Btrfs mount (major == 0) upgrades safely even when st_dev shifts 54 -> 55.
+        assert!(legacy_root_identity_matches(
+            "54:18732755",
+            55,
+            18732755,
+            0x1c01813e1375cb57
+        ));
+        assert!(legacy_root_identity_matches(
+            "55:18732755",
+            55,
+            18732755,
+            0x1c01813e1375cb57
+        ));
+
+        // Different inode, non-zero major change, zero fsid, or sentinel strings fail closed.
+        assert!(!legacy_root_identity_matches(
+            "54:999999",
+            55,
+            18732755,
+            0x1c01813e1375cb57
+        ));
+        let real_dev_a = (8u64 << 8) | 1;
+        let real_dev_b = (8u64 << 8) | 2;
+        assert!(!legacy_root_identity_matches(
+            &format!("{real_dev_a}:18732755"),
+            real_dev_b,
+            18732755,
+            0x1c01813e1375cb57
+        ));
+        assert!(!legacy_root_identity_matches("54:18732755", 55, 18732755, 0));
+        assert!(!legacy_root_identity_matches(
+            "wrong-host-test",
+            55,
+            18732755,
+            0x1c01813e1375cb57
+        ));
+        assert!(!legacy_root_identity_matches(
+            "fsid:0000000000000001:18732755",
+            55,
+            18732755,
+            0x1c01813e1375cb57
+        ));
+    }
+
+    #[laravel::test(app = disk_test_app)]
+    async fn legacy_anonymous_dev_budget_row_upgrades_to_fsid_while_wrong_root_fails(
+        _app: Application,
+    ) -> laravel::Result<()> {
+        let (root, spool) = fixture()?;
+        if spool.root_fsid == 0 {
+            // Skip fsid-specific assertion if test tempdir filesystem has zero f_fsid.
+            return Ok(());
+        }
+        assert!(spool.root_identity.starts_with("fsid:"));
+        let owner = i64::try_from(User::factory().create().await?.id)?;
+        let _id = spool.reserve(owner, FileSize::new(8)?, nz(4), nz(16), nz(1)).await?;
+
+        // Simulate a legacy row persisted on an anonymous mount (major == 0) whose minor device shifted (e.g. 54 -> current).
+        let legacy_dev = (spool.root_dev & !0xff) | ((spool.root_dev + 1) & 0xff);
+        let legacy_identity = format!("{legacy_dev}:{}", spool.root_ino);
+        db::query!("UPDATE upload_spool_budget SET root_identity={legacy_identity} WHERE singleton")
+            .update()
+            .await?;
+
+        assert!(spool.retirement_root_matches().await?);
+        let persisted = db::query!("SELECT root_identity FROM upload_spool_budget WHERE singleton")
+            .scalar::<String>()
+            .await?
+            .unwrap();
+        assert_eq!(persisted, spool.root_identity);
+
+        // Wrong inode fails closed with SpoolError::Quota and does not rewrite the budget row.
+        let wrong_ino = format!("{legacy_dev}:{}", spool.root_ino + 1);
+        db::query!("UPDATE upload_spool_budget SET root_identity={wrong_ino} WHERE singleton")
+            .update()
+            .await?;
+        let err = spool.retirement_root_matches().await.unwrap_err();
+        assert!(matches!(err.downcast_ref::<SpoolError>(), Some(SpoolError::Quota)));
+
+        // Wrong fsid also fails closed.
+        db::query!("UPDATE upload_spool_budget SET root_identity='fsid:0000000000000000:1' WHERE singleton")
+            .update()
+            .await?;
+        let err = spool.retirement_root_matches().await.unwrap_err();
+        assert!(matches!(err.downcast_ref::<SpoolError>(), Some(SpoolError::Quota)));
+        drop(root);
         Ok(())
     }
 }

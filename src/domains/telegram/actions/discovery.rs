@@ -269,7 +269,7 @@ pub async fn list_session_dialogs_with_backend<B: TelegramDiscoveryBackend>(
 ) -> laravel::Result<DialogListPage> {
     let owner = identity::owner(user)?;
     ensure_authorized_session(owner, session_id).await?;
-    let limit = query.limit.unwrap_or(40).clamp(1, 100);
+    let limit = query.limit.unwrap_or(40).clamp(1, 200);
     let offset = query.offset.unwrap_or(0);
     let kind = query
         .kind

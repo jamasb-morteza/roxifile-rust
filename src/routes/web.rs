@@ -587,13 +587,15 @@ pub fn routes(route: &mut Router) {
             "/account/telegram-connections/{id}/dialogs",
             crate::domains::telegram::http::handlers::discovery::list_dialogs,
         )
-        .middleware(Throttle::per_minute(20).bucket("telegram-discovery-dialogs"));
+        .middleware(Throttle::per_minute(20).bucket("telegram-discovery-dialogs"))
+        .middleware(Timeout::after(90.seconds()));
     route
         .get(
             "/account/telegram-connections/{id}/messages",
             crate::domains::telegram::http::handlers::discovery::list_messages,
         )
-        .middleware(Throttle::per_minute(30).bucket("telegram-discovery-messages"));
+        .middleware(Throttle::per_minute(30).bucket("telegram-discovery-messages"))
+        .middleware(Timeout::after(90.seconds()));
     route.get(
         "/telegram/documents",
         crate::domains::telegram::http::handlers::discovery::list_documents,
@@ -909,6 +911,7 @@ pub fn routes(route: &mut Router) {
             crate::domains::media::http::handlers::library::sync_chat_live,
         )
         .middleware(Throttle::per_minute(20).bucket("media-chat-sync-live"))
+        .middleware(Timeout::after(90.seconds()))
         .middleware(LimitBody::bytes(1024));
     route.get(
         "/media/tracks",

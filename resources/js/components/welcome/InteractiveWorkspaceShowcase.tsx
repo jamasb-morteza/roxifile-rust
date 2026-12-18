@@ -392,6 +392,11 @@ export function InteractiveWorkspaceShowcase() {
                                             <button
                                                 key={item.id}
                                                 type="button"
+                                                aria-label={t(
+                                                    `Preview ${item.kind} ${item.id}`,
+                                                    `پیش‌نمایش آیتم ${item.id}`,
+                                                )}
+                                                aria-pressed={selected}
                                                 onClick={() => setSelectedFileId(item.id)}
                                                 className={cn(
                                                     'group cursor-pointer rounded-xl border p-2.5 text-start transition-all',
@@ -517,6 +522,8 @@ export function InteractiveWorkspaceShowcase() {
                                         <button
                                             key={track.id}
                                             type="button"
+                                            aria-label={t(`Preview track ${idx + 1}`, `پیش‌نمایش قطعه ${idx + 1}`)}
+                                            aria-pressed={active}
                                             onClick={() => {
                                                 setSelectedTrackId(track.id);
                                                 setIsPlaying(true);
@@ -616,6 +623,11 @@ export function InteractiveWorkspaceShowcase() {
                                         <button
                                             key={tile.id}
                                             type="button"
+                                            aria-label={t(
+                                                `Preview ${tile.type} ${tile.id}`,
+                                                `پیش‌نمایش رسانه ${tile.id}`,
+                                            )}
+                                            aria-pressed={active}
                                             onClick={() => setSelectedTileId(tile.id)}
                                             className={cn(
                                                 'group relative flex cursor-pointer flex-col justify-between overflow-hidden rounded-xl border p-2.5 transition-all',

@@ -18,7 +18,7 @@ use crate::observability::cache::{
     get_or_load, invalidate_media_chats, invalidate_music_stats, invalidate_tags, media_chats_key, media_ttl,
     music_stats_key,
 };
-use laravel::db;
+use laravel::{db, prelude::StatusCode};
 
 fn map_chat(row: &laravel::db::Row) -> laravel::Result<MediaChatSummary> {
     Ok(MediaChatSummary {
@@ -316,7 +316,7 @@ pub async fn sync_chat_live_with_backend<B: TelegramDiscoveryBackend>(
         return Err(laravel::abort_with(422, "Invalid media chat identifier."));
     }
     let row = db::query!(
-        "SELECT session_id, peer_kind, external_chat_id
+        "SELECT session_id, peer_kind, external_chat_id, username
          FROM media_chats
          WHERE id = {chat_id} AND user_id = {owner}"
     )
@@ -347,15 +347,32 @@ pub async fn sync_chat_live_with_backend<B: TelegramDiscoveryBackend>(
 
     let peer_kind: String = row.try_get("peer_kind")?;
     let external_chat_id: String = row.try_get("external_chat_id")?;
-    let scanned = discovery::scan_chat_audio_with_backend(
+    let username: Option<String> = row.try_get("username")?;
+    let batch_limit = limit.unwrap_or(50);
+    let scanned = match discovery::scan_chat_audio_with_backend(
         user,
         session_id,
         &peer_kind,
         &external_chat_id,
-        limit.unwrap_or(50),
+        batch_limit,
         backend,
     )
-    .await?;
+    .await
+    {
+        Ok(rows) => rows,
+        Err(err)
+            if err.status() == StatusCode::NOT_FOUND
+                && !external_chat_id.starts_with('@')
+                && username
+                    .as_deref()
+                    .map(str::trim)
+                    .is_some_and(|u| !u.trim_start_matches('@').is_empty()) =>
+        {
+            let handle = format!("@{}", username.as_deref().unwrap_or("").trim().trim_start_matches('@'));
+            discovery::scan_chat_audio_with_backend(user, session_id, &peer_kind, &handle, batch_limit, backend).await?
+        }
+        Err(err) => return Err(err),
+    };
 
     let tracks = scanned
         .into_iter()

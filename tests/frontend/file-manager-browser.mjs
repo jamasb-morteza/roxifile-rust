@@ -478,6 +478,40 @@ let mediaPlaylists = [
         tags: [],
     },
 ];
+let mediaChats = [];
+let mediaChatNextId = 1201;
+const telegramDialogsFixture = [
+    {
+        peer_kind: 'channel',
+        external_chat_id: '70001',
+        title: 'Synth Radio',
+        username: 'synthradio',
+        unread_count: 2,
+    },
+    {
+        peer_kind: 'chat',
+        external_chat_id: '70002',
+        title: 'Ambient Collectors',
+        username: 'ambientclub',
+        unread_count: 0,
+    },
+    {
+        peer_kind: 'saved_messages',
+        external_chat_id: '70003',
+        title: 'Saved Messages',
+        username: null,
+        unread_count: 0,
+    },
+    {
+        peer_kind: 'channel',
+        external_chat_id: '-100999888777',
+        title: 'Special Choices Audio',
+        username: 'special_choices',
+        unread_count: 0,
+    },
+];
+const telegramDialogRequests = [];
+const syncedMediaChatIds = [];
 let galleryItems = [
     {
         id: '13',
@@ -1170,6 +1204,78 @@ const server = createServer(async (req, res) => {
                 invites: [],
                 grants: [],
             });
+            return;
+        }
+        if (req.method === 'GET' && /^\/account\/telegram-connections\/\d+\/dialogs$/.test(u.pathname)) {
+            telegramDialogRequests.push(u.search);
+            const q = (u.searchParams.get('q') ?? '').trim().toLowerCase().replace(/^@+/, '');
+            const offset = Math.max(0, Number(u.searchParams.get('offset') ?? '0') || 0);
+            const allRows = q
+                ? telegramDialogsFixture.filter(
+                      (d) =>
+                          d.title.toLowerCase().includes(q) ||
+                          (d.username && d.username.toLowerCase().includes(q)) ||
+                          d.external_chat_id.toLowerCase().includes(q),
+                  )
+                : telegramDialogsFixture;
+            const pageSize = q ? 200 : 3;
+            const rows = allRows.slice(offset, offset + pageSize);
+            send(res, 200, {
+                data: rows,
+                total: allRows.length,
+                offset,
+                limit: pageSize,
+                has_more: offset + rows.length < allRows.length,
+            });
+            return;
+        }
+        if (req.method === 'GET' && u.pathname === '/telegram/documents') {
+            send(res, 200, { data: [] });
+            return;
+        }
+        if (req.method === 'GET' && u.pathname === '/media/chats') {
+            send(res, 200, { data: mediaChats });
+            return;
+        }
+        if (req.method === 'POST' && u.pathname === '/media/chats') {
+            assert.equal(req.headers['x-csrf-token'], 'fixture-token');
+            let raw = '';
+            for await (const chunk of req) raw += chunk;
+            const body = raw ? JSON.parse(raw) : {};
+            let chat = mediaChats.find((c) => c.external_chat_id === String(body.external_chat_id ?? ''));
+            if (!chat) {
+                chat = {
+                    id: String(mediaChatNextId++),
+                    session_id: body.session_id ? String(body.session_id) : null,
+                    peer_kind: String(body.peer_kind ?? 'chat'),
+                    external_chat_id: String(body.external_chat_id ?? ''),
+                    title: String(body.title ?? ''),
+                    username: body.username ? String(body.username) : null,
+                    last_synced_message_id: 0,
+                    synced_track_count: 0,
+                    last_synced_at_unix: null,
+                };
+                mediaChats = [...mediaChats, chat];
+            }
+            send(res, 200, chat);
+            return;
+        }
+        if (req.method === 'POST' && /^\/media\/chats\/\d+\/sync-live$/.test(u.pathname)) {
+            assert.equal(req.headers['x-csrf-token'], 'fixture-token');
+            const id = u.pathname.split('/')[3];
+            syncedMediaChatIds.push(id);
+            mediaChats = mediaChats.map((c) =>
+                c.id === id
+                    ? {
+                          ...c,
+                          last_synced_message_id: 50,
+                          synced_track_count: c.synced_track_count + 2,
+                          last_synced_at_unix: '1765110000',
+                      }
+                    : c,
+            );
+            const chat = mediaChats.find((c) => c.id === id);
+            send(res, 200, { chat, inserted: 2, duplicates_skipped: 0, skipped_before_cursor: 0 });
             return;
         }
         if (req.method === 'GET' && u.pathname === '/files/offline-owner') {
@@ -3005,6 +3111,107 @@ try {
     assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true);
     assert.deepEqual(runtimeErrors, []);
     console.log('PASS: production Music workspace (library, favorites, playlists) and 390px RTL containment.');
+    await evaluate(
+        `Array.from(document.querySelectorAll('main nav button')).find(b => b.textContent.includes('کتابخانه')).click()`,
+    );
+    await wait(
+        `!!Array.from(document.querySelectorAll('main button')).find(b => b.textContent.includes('همگام‌سازی تلگرام'))`,
+    );
+    await evaluate(
+        `Array.from(document.querySelectorAll('main button')).find(b => b.textContent.includes('همگام‌سازی تلگرام')).click()`,
+    );
+    await wait(
+        '!!document.querySelector("dialog[open][aria-modal=true]") && document.querySelector("dialog[open]").innerText.includes("Synth Radio") && document.querySelector("dialog[open]").innerText.includes("Ambient Collectors") && document.querySelector("dialog[open]").innerText.includes("Saved Messages")',
+    );
+    assert.ok(
+        telegramDialogRequests.some((q) => q.includes('limit=200')),
+        'Music Telegram sync requests up to 200 dialogs per page',
+    );
+    await evaluate(`(() => {
+        const input = document.querySelector('dialog[open] input[type="search"]');
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+        setter.call(input, '@special_choices');
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    await wait(
+        'document.querySelector("dialog[open]").innerText.includes("Special Choices Audio") && !document.querySelector("dialog[open]").innerText.includes("Synth Radio")',
+    );
+    assert.ok(
+        telegramDialogRequests.some((q) => q.includes('special_choices')),
+        'Typing @special_choices triggers automatic server-side dialog lookup',
+    );
+    await evaluate(`(() => {
+        const input = document.querySelector('dialog[open] input[type="search"]');
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+        setter.call(input, '');
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    await wait('document.querySelector("dialog[open]").innerText.includes("Synth Radio")');
+    await wait(
+        '(() => { const b = Array.from(document.querySelectorAll("dialog[open] button")).find(el => el.textContent.includes("بارگذاری بیشتر")); return !!b && !b.disabled; })()',
+    );
+    await evaluate(
+        `Array.from(document.querySelectorAll('dialog[open] button')).find(el => el.textContent.includes('بارگذاری بیشتر')).click()`,
+    );
+    await wait(
+        'document.querySelector("dialog[open]").innerText.includes("Special Choices Audio") && !Array.from(document.querySelectorAll("dialog[open] button")).some(el => el.textContent.includes("بارگذاری بیشتر"))',
+    );
+    assert.equal(
+        await evaluate(
+            '(() => { const d = document.querySelector("dialog[open]"); return !!d && d.scrollWidth <= d.clientWidth; })()',
+        ),
+        true,
+        'Music Telegram sync modal stays horizontally contained in 390px RTL',
+    );
+    await evaluate(
+        `Array.from(document.querySelectorAll('dialog[open] [role="group"] button')).find(b => b.textContent.includes('کانال‌ها')).click()`,
+    );
+    await wait(
+        'document.querySelector("dialog[open]").innerText.includes("Synth Radio") && !document.querySelector("dialog[open]").innerText.includes("Ambient Collectors")',
+    );
+    await evaluate(
+        `Array.from(document.querySelectorAll('dialog[open] [role="group"] button')).find(b => b.textContent.includes('همه')).click()`,
+    );
+    await wait('document.querySelector("dialog[open]").innerText.includes("Ambient Collectors")');
+    await evaluate(
+        `Array.from(document.querySelectorAll('dialog[open] label')).find(l => l.innerText.includes('Synth Radio')).querySelector('input[type="checkbox"]').click()`,
+    );
+    await wait('document.querySelector("dialog[open]").innerText.includes("1 مورد انتخاب‌شده")');
+    await evaluate(`(() => {
+        const input = document.querySelector('dialog[open] input[type="search"]');
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+        setter.call(input, 'Ambient');
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    await wait(
+        'document.querySelector("dialog[open]").innerText.includes("Ambient Collectors") && !document.querySelector("dialog[open]").innerText.includes("Synth Radio")',
+    );
+    await evaluate(
+        `Array.from(document.querySelectorAll('dialog[open] label')).find(l => l.innerText.includes('Ambient Collectors')).querySelector('input[type="checkbox"]').click()`,
+    );
+    await evaluate(`(() => {
+        const input = document.querySelector('dialog[open] input[type="search"]');
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+        setter.call(input, '');
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    await wait(
+        'document.querySelector("dialog[open]").innerText.includes("2 مورد انتخاب‌شده") && document.querySelector("dialog[open]").innerText.includes("افزودن و همگام‌سازی (2)")',
+    );
+    await evaluate(
+        `Array.from(document.querySelectorAll('dialog[open] footer button')).find(b => b.textContent.includes('افزودن و همگام‌سازی (2)')).click()`,
+    );
+    await wait('document.querySelector("dialog[open]").innerText.includes("2 منبع همگام‌سازی شد")');
+    assert.equal(syncedMediaChatIds.length, 2, 'batch sync triggers sync-live for all selected channels');
+    assert.equal(mediaChats.length, 2, 'batch sync creates/upserts media chats for all selected channels');
+    await evaluate(
+        `Array.from(document.querySelectorAll('dialog[open] footer button')).find(b => b.textContent.trim() === 'بستن').click()`,
+    );
+    await wait('!document.querySelector("dialog[open]")');
+    assert.deepEqual(runtimeErrors, []);
+    console.log(
+        'PASS: production Music Telegram sync modal (auto-load, filter, search, multi-select batch sync) and 390px RTL containment.',
+    );
     await cdp('Page.navigate', { url: base + '/gallery' });
     await wait('location.pathname === "/gallery" && !!document.body && document.body.innerText.includes("Pixel.png")');
     assert.equal(await evaluate('document.querySelectorAll("[data-gallery-item]").length'), 2);

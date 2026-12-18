@@ -274,6 +274,44 @@ impl TelegramDiscoveryBackend for LiveDiscoveryBackend {
 }
 
 #[cfg(feature = "grammers-client")]
+fn map_discovery_connect_error(err: laravel::Error) -> laravel::Error {
+    use crate::domains::telegram::actions::registry::SessionError;
+    use crate::domains::transfers::durable::spool::SpoolError;
+    if let Some(session_err) = err.downcast_ref::<SessionError>() {
+        match session_err {
+            SessionError::Unavailable => {
+                return laravel::abort_with(409, "Telegram connection is currently busy in another process.");
+            }
+            SessionError::Corrupt | SessionError::Identity => {
+                return laravel::abort_with(409, "Telegram session data is invalid; please reconnect.");
+            }
+            SessionError::ProxyBeforeDispatch => {
+                return laravel::abort_with(502, "Could not connect to Telegram through the assigned proxy route.");
+            }
+            SessionError::Remote => {
+                return laravel::abort_with(504, "Telegram did not respond in time over the assigned route.");
+            }
+            _ => {}
+        }
+    }
+    if let Some(spool_err) = err.downcast_ref::<SpoolError>() {
+        match spool_err {
+            SpoolError::Quota => {
+                return laravel::abort_with(
+                    503,
+                    "Spool quota exceeded or configuration differs from the persisted budget.",
+                );
+            }
+            SpoolError::Busy => {
+                return laravel::abort_with(409, "Telegram connection is currently busy in another process.");
+            }
+            _ => {}
+        }
+    }
+    err
+}
+
+#[cfg(feature = "grammers-client")]
 pub struct LiveDiscoveryBackend {
     runtime: tokio::sync::Mutex<Option<super::runtime::Runtime>>,
 }
@@ -285,7 +323,9 @@ impl LiveDiscoveryBackend {
         let (api_id, _api_hash, proxy_url, allow_direct) =
             super::browser_auth::resolve_runtime_params(owner, session_id).await?;
         let mut runtime =
-            super::runtime::Runtime::start_for_browser_auth(owner, session_id, api_id, proxy_url, allow_direct).await?;
+            super::runtime::Runtime::start_for_browser_auth(owner, session_id, api_id, proxy_url, allow_direct)
+                .await
+                .map_err(map_discovery_connect_error)?;
         match runtime.restore().await {
             Ok(super::runtime::AuthOutcome::Authorized(_)) => Ok(Self {
                 runtime: tokio::sync::Mutex::new(Some(runtime)),
@@ -296,7 +336,7 @@ impl LiveDiscoveryBackend {
             }
             Err(err) => {
                 let _ = runtime.shutdown().await;
-                Err(err)
+                Err(map_discovery_connect_error(err))
             }
         }
     }

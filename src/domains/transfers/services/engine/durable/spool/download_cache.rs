@@ -57,7 +57,16 @@ impl Spool {
         let user_limit = self.user_limit.to_db();
         db::transaction(async |_|{
             let budget=db::query!("SELECT root_identity,global_limit,user_limit FROM upload_spool_budget WHERE singleton FOR UPDATE").select_one().await?.ok_or(SpoolError::Quota)?;
-            if budget.try_get::<String>("root_identity")?!=identity || budget.try_get::<i64>("global_limit")?!=global || budget.try_get::<i64>("user_limit")?!=user_limit{return Err(SpoolError::Quota.into());}
+            if budget.try_get::<i64>("global_limit")?!=global || budget.try_get::<i64>("user_limit")?!=user_limit{return Err(SpoolError::Quota.into());}
+            let persisted: String = budget.try_get("root_identity")?;
+            if persisted != identity {
+                if self.can_upgrade_legacy_identity(&persisted) {
+                    db::query!("UPDATE upload_spool_budget SET root_identity={identity} WHERE singleton AND root_identity={persisted}").update().await?;
+                    tracing::info!("Upgraded persisted spool root identity from legacy device id to persistent fsid");
+                } else {
+                    return Err(SpoolError::Quota.into());
+                }
+            }
             let status=self.cache_status(user,object).await?;
             if status.state!="missing"{return Ok(status);}
             let size=status.total_bytes.parse::<i64>()?;

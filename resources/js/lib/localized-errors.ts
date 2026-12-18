@@ -68,6 +68,18 @@ const MESSAGE_MAP_FA: ReadonlyArray<readonly [RegExp, string]> = [
     [/playlist folder already exists/i, 'پوشه لیست پخش با این نام از قبل وجود دارد.'],
     [/smart playlists cannot be collaborative/i, 'لیست‌های پخش هوشمند نمی‌توانند مشترک باشند.'],
     [/cannot manually edit smart playlist/i, 'امکان ویرایش دستی قطعات لیست پخش هوشمند وجود ندارد.'],
+    [
+        /spool quota exceeded or configuration differs from the persisted budget/i,
+        'سهمیه یا پیکربندی فضای موقت سرور (Spool) با وضعیت ذخیره‌شده همخوانی ندارد یا پر شده است.',
+    ],
+    [
+        /telegram dialog scan timed out/i,
+        'دریافت فهرست کانال‌ها و چت‌های تلگرام بیش از حد طول کشید. وضعیت پروکسی را بررسی و دوباره تلاش کنید.',
+    ],
+    [
+        /authorize this telegram connection before browsing/i,
+        'ابتدا این اتصال تلگرام را در تنظیمات حساب تأیید و فعال کنید.',
+    ],
     [/storage quota exceeded|quota exceeded/i, 'سهمیه فضای ذخیره‌سازی پر شده است.'],
     [/invalid(?: [a-z_]+)? identifier/i, 'شناسه واردشده نامعتبر است.'],
     [/authentication required/i, 'برای انجام این عملیات باید وارد حساب کاربری شوید.'],

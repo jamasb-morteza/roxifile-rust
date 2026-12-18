@@ -210,6 +210,9 @@ impl Spool {
         if user <= 0 {
             return Err(DurableError::InvalidConfiguration.into());
         }
+        if !self.retirement_root_matches().await? {
+            return Err(SpoolError::Quota.into());
+        }
         let identity = self.root_identity.as_str();
         let global = self.global_limit.to_db();
         let user_limit = self.user_limit.to_db();

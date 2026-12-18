@@ -169,7 +169,7 @@ export async function runProductionUXAudit({ cdp, evaluate, wait, base, temp, sl
         [
             '/',
             'welcome',
-            'document.querySelector("h1")?.textContent.includes("Your files")||document.querySelector("h1")?.textContent.includes("فایل‌های شما")',
+            'document.querySelector("h1")?.textContent.includes("Your personal cloud")||document.querySelector("h1")?.textContent.includes("ابر شخصی شما")',
         ],
         [
             '/missing-page',

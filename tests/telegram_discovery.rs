@@ -40,6 +40,7 @@ struct MockTelegramBackend {
     fresh_ref: Vec<u8>,
     override_refresh_doc_id: Option<i64>,
     always_expire: bool,
+    fail_chat_ids: Vec<String>,
     refresh_calls: Arc<AtomicUsize>,
     read_calls: Arc<AtomicUsize>,
 }
@@ -93,6 +94,9 @@ impl TelegramDiscoveryBackend for MockTelegramBackend {
         offset_id: Option<i32>,
         media_filter: Option<&str>,
     ) -> Result<ScannedMessagesPage, DiscoveryError> {
+        if self.fail_chat_ids.iter().any(|blocked| blocked == external_chat_id) {
+            return Err(DiscoveryError::NotFound);
+        }
         let guard = self.messages.lock().unwrap();
         let filtered: Vec<_> = guard
             .iter()
@@ -529,12 +533,12 @@ async fn telegram_discovery_dialog_search_and_pagination(app: Application) -> la
     let sid = create_authorized_session(owner_id, 910_005, 4).await?;
 
     let mut dialogs = Vec::new();
-    for i in 1..=35 {
+    for i in 1..=235 {
         dialogs.push(DiscoveredDialog {
             peer_kind: "channel".into(),
-            external_chat_id: format!("-10010000{i:02}"),
-            title: format!("Channel {i:02}"),
-            username: Some(format!("chan_{i:02}")),
+            external_chat_id: format!("-10010000{i:03}"),
+            title: format!("Channel {i:03}"),
+            username: Some(format!("chan_{i:03}")),
             unread_count: 0,
         });
     }
@@ -542,7 +546,7 @@ async fn telegram_discovery_dialog_search_and_pagination(app: Application) -> la
         peer_kind: "channel".into(),
         external_chat_id: "-100999888777".into(),
         title: "Choices Music Vault".into(),
-        username: Some("choices".into()),
+        username: Some("special_choices".into()),
         unread_count: 2,
     });
     dialogs.push(DiscoveredDialog {
@@ -555,15 +559,23 @@ async fn telegram_discovery_dialog_search_and_pagination(app: Application) -> la
 
     let backend = MockTelegramBackend {
         dialogs,
+        messages: Arc::new(std::sync::Mutex::new(vec![sample_audio_msg(
+            101,
+            "-100999888777",
+            990101,
+            "Special Choice Track",
+            b"ref_bytes_ok",
+        )])),
+        fail_chat_ids: vec!["-100999888777".into()],
         ..Default::default()
     };
 
-    // Pagination beyond initial 30 items.
+    // Pagination beyond 100 items up to 200 per page.
     let first_page = list_session_dialogs_with_backend(
         &owner,
         sid,
         ListDialogsQuery {
-            limit: Some(30),
+            limit: Some(200),
             offset: Some(0),
             kind: None,
             q: None,
@@ -571,33 +583,33 @@ async fn telegram_discovery_dialog_search_and_pagination(app: Application) -> la
         &backend,
     )
     .await?;
-    assert_eq!(first_page.data.len(), 30);
+    assert_eq!(first_page.data.len(), 200);
     assert!(first_page.has_more);
 
     let second_page = list_session_dialogs_with_backend(
         &owner,
         sid,
         ListDialogsQuery {
-            limit: Some(30),
-            offset: Some(30),
+            limit: Some(200),
+            offset: Some(200),
             kind: None,
             q: None,
         },
         &backend,
     )
     .await?;
-    assert_eq!(second_page.data.len(), 7);
+    assert_eq!(second_page.data.len(), 37);
     assert!(!second_page.has_more);
 
-    // Search query by @username and kind filter finds items past the initial 30 dialogs.
+    // Search query by @username and kind filter finds items past the initial 200 dialogs.
     let by_handle = list_session_dialogs_with_backend(
         &owner,
         sid,
         ListDialogsQuery {
-            limit: Some(50),
+            limit: Some(200),
             offset: Some(0),
             kind: Some("channel".into()),
-            q: Some("  @choices  ".into()),
+            q: Some("  @special_choices  ".into()),
         },
         &backend,
     )
@@ -605,6 +617,23 @@ async fn telegram_discovery_dialog_search_and_pagination(app: Application) -> la
     assert_eq!(by_handle.data.len(), 1);
     assert_eq!(by_handle.data[0].external_chat_id, "-100999888777");
     assert_eq!(by_handle.data[0].title, "Choices Music Vault");
+
+    // sync_chat_live_with_backend falls back to @username when numeric ID returns 404 NotFound.
+    let chat = media_library::upsert_chat(
+        &owner,
+        UpsertMediaChatInput {
+            session_id: Some(sid),
+            peer_kind: "channel".into(),
+            external_chat_id: "-100999888777".into(),
+            title: "Choices Music Vault".into(),
+            username: Some("special_choices".into()),
+        },
+    )
+    .await?;
+    let chat_id = chat.id.parse::<i64>().unwrap();
+    let sync_fallback =
+        media_library::sync_chat_live_with_backend(&owner, chat_id, Some(sid), false, Some(25), &backend).await?;
+    assert_eq!(sync_fallback.inserted, 1);
 
     // Unsupported peer kind returns validation error cleanly even when `q` is provided.
     let invalid_kind = list_session_dialogs_with_backend(

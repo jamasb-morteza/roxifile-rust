@@ -31,6 +31,8 @@ const MAX_AUTH_ATTEMPTS: u8 = 5;
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(15);
 const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_ROUTE_RECONNECTS: u8 = 3;
+const DIALOG_SCAN_BUDGET: Duration = Duration::from_secs(35);
+const FOLDER_SCAN_RPC_LIMIT: i32 = 100;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AuthOutcome {
@@ -1226,80 +1228,78 @@ impl Runtime {
             Challenge::Verified(account) => account,
             _ => return Err(DiscoveryError::Unauthorized),
         };
-        let normalized_limit = limit.clamp(1, 100);
+        let normalized_limit = limit.clamp(1, 200);
         let filter = kind_filter.map(str::trim).filter(|v| !v.is_empty());
         let search = query.map(str::trim).filter(|v| !v.is_empty());
-        let needles = search.map(|raw| {
+        let needles_owned = search.map(|raw| {
             let lower = raw.to_lowercase();
-            let stripped = lower.trim_start_matches('@').to_string();
+            let stripped = strip_handle_prefixes(&lower).to_string();
             (lower, stripped)
         });
+        let needles = needles_owned
+            .as_ref()
+            .map(|(lower, stripped)| (lower.as_str(), stripped.as_str()));
 
-        let mut dialogs = self.client.iter_dialogs();
-        let mut matched: Vec<DiscoveredDialog> = Vec::new();
-        let mut seen_ids = std::collections::HashSet::new();
-        let scan_limit = if search.is_some() { 1000usize } else { 500usize };
-        let max_scan = offset
+        let scan_limit = if search.is_some() { 2_500usize } else { 5_000usize };
+        let target_matches = offset
             .saturating_add(normalized_limit)
             .saturating_add(1)
             .min(scan_limit);
-        let mut scanned = 0usize;
-        let mut hit_cap = false;
 
-        while scanned < scan_limit {
-            let next_dialog = tokio::time::timeout(RPC_DEADLINE, dialogs.next())
-                .await
-                .map_err(|_| DiscoveryError::Unavailable("Telegram dialog scan timed out.".into()))?
-                .map_err(map_invocation_error)?;
-            let Some(dialog) = next_dialog else {
-                break;
-            };
-            scanned += 1;
-            let peer = dialog.peer();
-            let peer_kind = dialog_kind_name(peer, self_account_id);
-            if let Some(target_kind) = filter
-                && target_kind != peer_kind
+        let mut matched: Vec<DiscoveredDialog> = Vec::new();
+        let mut seen_ids = std::collections::HashSet::new();
+        let mut seen_peers = std::collections::HashSet::new();
+
+        if let Some(raw_q) = search {
+            if let Some(handle) = extract_lookup_username(raw_q)
+                && let Some((dialog, _peer_ref)) = self.resolve_username_tl(&handle, self_account_id).await
+                && filter.is_none_or(|target| target == dialog.peer_kind)
+                && seen_ids.insert(dialog.external_chat_id.clone())
             {
-                continue;
+                matched.push(dialog);
             }
-            let external_chat_id = peer
-                .id()
-                .bot_api_dialog_id()
-                .or_else(|| peer.id().bare_id())
-                .unwrap_or(self_account_id)
-                .to_string();
-            let title = if peer_kind == "saved_messages" {
-                "Saved Messages".to_string()
-            } else {
-                peer.name()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(&external_chat_id)
-                    .to_string()
-            };
-            let username = peer.username().map(str::to_string);
-            if let Some((needle, needle_no_at)) = &needles
-                && !dialog_matches_query(&title, username.as_deref(), &external_chat_id, needle, needle_no_at)
+
+            self.append_admined_public_channels(self_account_id, filter, needles, &mut seen_ids, &mut matched)
+                .await;
+        }
+
+        let scan_query = DialogScanQuery {
+            self_account_id,
+            kind_filter: filter,
+            needles,
+            target_matches,
+            scan_limit,
+            deadline: tokio::time::Instant::now() + DIALOG_SCAN_BUDGET,
+        };
+        let mut scanned_total = 0usize;
+        let mut hit_cap = false;
+        for folder_id in [0i32, 1i32] {
+            if matched.len() >= target_matches
+                || scanned_total >= scan_limit
+                || tokio::time::Instant::now() >= scan_query.deadline
             {
-                continue;
-            }
-            let unread_count = match &dialog.raw {
-                tl::enums::Dialog::Dialog(raw) => raw.unread_count,
-                _ => 0,
-            };
-            if seen_ids.insert(external_chat_id.clone()) {
-                matched.push(DiscoveredDialog {
-                    peer_kind: peer_kind.to_string(),
-                    external_chat_id,
-                    title,
-                    username,
-                    unread_count,
-                });
-            }
-            if matched.len() >= max_scan {
-                hit_cap = matched.len() > offset.saturating_add(normalized_limit);
+                hit_cap = true;
                 break;
             }
+            let outcome = self
+                .scan_dialog_folder(
+                    folder_id,
+                    &scan_query,
+                    &mut scanned_total,
+                    &mut seen_peers,
+                    &mut seen_ids,
+                    &mut matched,
+                )
+                .await?;
+            if outcome == FolderScanOutcome::ReachedCap {
+                hit_cap = true;
+                break;
+            }
+        }
+
+        if search.is_none() && matched.len() < target_matches {
+            self.append_admined_public_channels(self_account_id, filter, None, &mut seen_ids, &mut matched)
+                .await;
         }
 
         if let Some(raw_q) = search
@@ -1307,6 +1307,17 @@ impl Runtime {
         {
             self.append_contacts_search_matches(raw_q, self_account_id, filter, &mut seen_ids, &mut matched)
                 .await;
+            if filter.is_none() || filter == Some("channel") {
+                self.append_contacts_search_matches_with_flags(
+                    raw_q,
+                    self_account_id,
+                    filter,
+                    true,
+                    &mut seen_ids,
+                    &mut matched,
+                )
+                .await;
+            }
         }
 
         let total = matched.len();
@@ -1322,6 +1333,217 @@ impl Runtime {
         })
     }
 
+    async fn scan_dialog_folder(
+        &self,
+        folder_id: i32,
+        query: &DialogScanQuery<'_>,
+        scanned_total: &mut usize,
+        seen_peers: &mut std::collections::HashSet<(u8, i64)>,
+        seen_ids: &mut std::collections::HashSet<String>,
+        matched: &mut Vec<DiscoveredDialog>,
+    ) -> Result<FolderScanOutcome, DiscoveryError> {
+        let mut req = tl::functions::messages::GetDialogs {
+            exclude_pinned: false,
+            folder_id: Some(folder_id),
+            offset_date: 0,
+            offset_id: 0,
+            offset_peer: tl::enums::InputPeer::Empty,
+            limit: FOLDER_SCAN_RPC_LIMIT,
+            hash: 0,
+        };
+        let mut prev_cursor: Option<(i32, i32, (u8, i64))> = None;
+
+        loop {
+            if *scanned_total >= query.scan_limit || tokio::time::Instant::now() >= query.deadline {
+                return Ok(FolderScanOutcome::ReachedCap);
+            }
+            let remaining = query.deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                return Ok(FolderScanOutcome::ReachedCap);
+            }
+            let rpc_wait = RPC_DEADLINE.min(remaining);
+            let response = match tokio::time::timeout(rpc_wait, self.client.invoke(&req)).await {
+                Ok(res) => res.map_err(map_invocation_error)?,
+                Err(_) => {
+                    if *scanned_total > 0 || !matched.is_empty() {
+                        return Ok(FolderScanOutcome::ReachedCap);
+                    }
+                    return Err(DiscoveryError::Unavailable("Telegram dialog scan timed out.".into()));
+                }
+            };
+
+            let (dialogs, messages, chats, users, is_final) = match response {
+                tl::enums::messages::Dialogs::Dialogs(d) => (d.dialogs, d.messages, d.chats, d.users, true),
+                tl::enums::messages::Dialogs::Slice(d) => {
+                    let empty = d.dialogs.is_empty();
+                    (d.dialogs, d.messages, d.chats, d.users, empty)
+                }
+                tl::enums::messages::Dialogs::NotModified(_) => return Ok(FolderScanOutcome::Completed),
+            };
+
+            self.cache_tl_peers(&users, &chats, query.self_account_id).await;
+
+            let users_by_id: std::collections::HashMap<i64, &tl::enums::User> =
+                users.iter().map(|u| (tl_user_raw_id(u), u)).collect();
+            let chats_by_id: std::collections::HashMap<i64, &tl::enums::Chat> =
+                chats.iter().map(|c| (c.id(), c)).collect();
+            let mut hit_target_mid_chunk = false;
+
+            for entry in &dialogs {
+                let tl::enums::Dialog::Dialog(raw) = entry else {
+                    continue;
+                };
+                if !seen_peers.insert(tl_peer_key(&raw.peer)) {
+                    continue;
+                }
+                *scanned_total += 1;
+
+                if let Some((dialog, usernames)) =
+                    dialog_from_raw_tl(raw, &users_by_id, &chats_by_id, query.self_account_id)
+                    && query.kind_filter.is_none_or(|target| target == dialog.peer_kind)
+                    && query.needles.is_none_or(|(needle, needle_no_at)| {
+                        dialog_matches_query(
+                            &dialog.title,
+                            &usernames,
+                            &dialog.external_chat_id,
+                            needle,
+                            needle_no_at,
+                        )
+                    })
+                    && seen_ids.insert(dialog.external_chat_id.clone())
+                {
+                    matched.push(dialog);
+                    if matched.len() >= query.target_matches {
+                        hit_target_mid_chunk = true;
+                        break;
+                    }
+                }
+                if *scanned_total >= query.scan_limit {
+                    return Ok(FolderScanOutcome::ReachedCap);
+                }
+            }
+
+            if hit_target_mid_chunk {
+                return Ok(FolderScanOutcome::ReachedCap);
+            }
+            if is_final {
+                return Ok(FolderScanOutcome::Completed);
+            }
+            let Some((next_date, next_id, next_pkey, next_peer)) =
+                advance_get_dialogs_cursor(&dialogs, &messages, &users_by_id, &chats_by_id, req.exclude_pinned)
+            else {
+                return Ok(FolderScanOutcome::Completed);
+            };
+            let cursor_key = (next_date, next_id, next_pkey);
+            if Some(cursor_key) == prev_cursor {
+                return Ok(FolderScanOutcome::Completed);
+            }
+            prev_cursor = Some(cursor_key);
+            req.exclude_pinned = true;
+            req.offset_date = next_date;
+            req.offset_id = next_id;
+            req.offset_peer = next_peer;
+        }
+    }
+
+    async fn resolve_username_tl(
+        &self,
+        handle: &str,
+        self_account_id: i64,
+    ) -> Option<(
+        DiscoveredDialog,
+        Option<(grammers_session::types::PeerRef, String, String)>,
+    )> {
+        let req = tl::functions::contacts::ResolveUsername {
+            username: handle.to_string(),
+            referer: None,
+        };
+        let Ok(Ok(tl::enums::contacts::ResolvedPeer::Peer(resolved))) =
+            tokio::time::timeout(RPC_DEADLINE, self.client.invoke(&req)).await
+        else {
+            return None;
+        };
+        self.cache_tl_peers(&resolved.users, &resolved.chats, self_account_id)
+            .await;
+
+        let target_key = tl_peer_key(&resolved.peer);
+        match target_key.0 {
+            2 => resolved.chats.iter().find_map(|chat| match chat {
+                tl::enums::Chat::Channel(ch) if ch.id == target_key.1 => {
+                    let (dialog, _usernames) = discovered_from_tl_channel(ch, 0);
+                    let peer_ref = peer_ref_from_tl_channel(ch)
+                        .map(|r| (r, ch.title.clone(), tl_channel_kind_name(ch).to_string()));
+                    Some((dialog, peer_ref))
+                }
+                _ => None,
+            }),
+            1 => resolved.chats.iter().find_map(|chat| match chat {
+                tl::enums::Chat::Chat(c) if c.id == target_key.1 && !c.deactivated => {
+                    let (dialog, _usernames) = discovered_from_tl_basic_chat(c, 0);
+                    let peer_ref = peer_ref_from_tl_basic_chat(c).map(|r| (r, c.title.clone(), "chat".to_string()));
+                    Some((dialog, peer_ref))
+                }
+                _ => None,
+            }),
+            0 => resolved.users.iter().find_map(|user| match user {
+                tl::enums::User::User(u) if u.id == target_key.1 => {
+                    let (dialog, _usernames) = discovered_from_tl_user(u, self_account_id, 0);
+                    let peer_ref =
+                        peer_ref_from_tl_user(u).map(|r| (r, dialog.title.clone(), dialog.peer_kind.clone()));
+                    Some((dialog, peer_ref))
+                }
+                _ => None,
+            }),
+            _ => None,
+        }
+    }
+
+    async fn append_admined_public_channels(
+        &self,
+        self_account_id: i64,
+        kind_filter: Option<&str>,
+        needles: Option<(&str, &str)>,
+        seen_ids: &mut std::collections::HashSet<String>,
+        matched: &mut Vec<DiscoveredDialog>,
+    ) {
+        if kind_filter.is_some_and(|k| k != "channel" && k != "chat") {
+            return;
+        }
+        let req = tl::functions::channels::GetAdminedPublicChannels {
+            by_location: false,
+            check_limit: false,
+            for_personal: false,
+            for_community_peer: false,
+        };
+        let Ok(Ok(res)) = tokio::time::timeout(RPC_DEADLINE, self.client.invoke(&req)).await else {
+            return;
+        };
+        let chats = res.chats();
+        self.cache_tl_peers(&[], &chats, self_account_id).await;
+        for chat in &chats {
+            let Some((dialog, usernames)) = discovered_from_tl_chat(chat, 0) else {
+                continue;
+            };
+            if kind_filter.is_some_and(|target| target != dialog.peer_kind) {
+                continue;
+            }
+            if needles.is_some_and(|(needle, needle_no_at)| {
+                !dialog_matches_query(
+                    &dialog.title,
+                    &usernames,
+                    &dialog.external_chat_id,
+                    needle,
+                    needle_no_at,
+                )
+            }) {
+                continue;
+            }
+            if seen_ids.insert(dialog.external_chat_id.clone()) {
+                matched.push(dialog);
+            }
+        }
+    }
+
     async fn append_contacts_search_matches(
         &self,
         raw_q: &str,
@@ -1330,11 +1552,24 @@ impl Runtime {
         seen_ids: &mut std::collections::HashSet<String>,
         matched: &mut Vec<DiscoveredDialog>,
     ) {
-        let rpc_q = raw_q.trim_start_matches('@');
+        self.append_contacts_search_matches_with_flags(raw_q, self_account_id, kind_filter, false, seen_ids, matched)
+            .await;
+    }
+
+    async fn append_contacts_search_matches_with_flags(
+        &self,
+        raw_q: &str,
+        self_account_id: i64,
+        kind_filter: Option<&str>,
+        broadcasts: bool,
+        seen_ids: &mut std::collections::HashSet<String>,
+        matched: &mut Vec<DiscoveredDialog>,
+    ) {
+        let rpc_q = strip_handle_prefixes(raw_q.trim());
         let req = tl::functions::contacts::Search {
-            broadcasts: false,
+            broadcasts,
             bots: false,
-            q: if rpc_q.is_empty() { raw_q } else { rpc_q }.to_string(),
+            q: if rpc_q.is_empty() { raw_q.trim() } else { rpc_q }.to_string(),
             limit: 50,
         };
         let Ok(Ok(tl::enums::contacts::Found::Found(found))) =
@@ -1342,74 +1577,50 @@ impl Runtime {
         else {
             return;
         };
+        self.cache_tl_peers(&found.users, &found.chats, self_account_id).await;
 
-        for chat in found.chats {
-            let (peer_kind, external_chat_id, title, username) = match chat {
-                tl::enums::Chat::Channel(ch) => {
-                    let kind = if ch.megagroup || ch.gigagroup {
-                        "chat"
-                    } else {
-                        "channel"
-                    };
-                    (kind, format!("-100{}", ch.id), ch.title, ch.username)
-                }
-                tl::enums::Chat::Chat(c) if !c.deactivated => ("chat", format!("-{}", c.id), c.title, None),
-                _ => continue,
+        for chat in &found.chats {
+            let Some((dialog, _usernames)) = discovered_from_tl_chat(chat, 0) else {
+                continue;
             };
-            if kind_filter.is_some_and(|target| target != peer_kind) {
+            if kind_filter.is_some_and(|target| target != dialog.peer_kind) {
                 continue;
             }
-            if seen_ids.insert(external_chat_id.clone()) {
-                matched.push(DiscoveredDialog {
-                    peer_kind: peer_kind.to_string(),
-                    external_chat_id,
-                    title,
-                    username,
-                    unread_count: 0,
-                });
+            if seen_ids.insert(dialog.external_chat_id.clone()) {
+                matched.push(dialog);
             }
         }
 
-        for user in found.users {
+        for user in &found.users {
             let tl::enums::User::User(u) = user else {
                 continue;
             };
-            let peer_kind = if u.id == self_account_id {
-                "saved_messages"
-            } else {
-                "user"
-            };
-            if kind_filter.is_some_and(|target| target != peer_kind) {
+            let (dialog, _usernames) = discovered_from_tl_user(u, self_account_id, 0);
+            if kind_filter.is_some_and(|target| target != dialog.peer_kind) {
                 continue;
             }
-            let external_chat_id = u.id.to_string();
-            let title = if peer_kind == "saved_messages" {
-                "Saved Messages".to_string()
-            } else {
-                let full_name = [u.first_name.as_deref(), u.last_name.as_deref()]
-                    .into_iter()
-                    .flatten()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                if !full_name.is_empty() {
-                    full_name
-                } else if let Some(handle) = u.username.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                    handle.to_string()
-                } else {
-                    external_chat_id.clone()
-                }
-            };
-            if seen_ids.insert(external_chat_id.clone()) {
-                matched.push(DiscoveredDialog {
-                    peer_kind: peer_kind.to_string(),
-                    external_chat_id,
-                    title,
-                    username: u.username,
-                    unread_count: 0,
-                });
+            if seen_ids.insert(dialog.external_chat_id.clone()) {
+                matched.push(dialog);
             }
+        }
+    }
+
+    async fn cache_tl_peers(&self, users: &[tl::enums::User], chats: &[tl::enums::Chat], self_account_id: i64) {
+        let mut infos = Vec::with_capacity(users.len() + chats.len());
+        for user in users {
+            if let Some(info) = peer_info_from_tl_user(user, self_account_id) {
+                infos.push(info);
+            }
+        }
+        for chat in chats {
+            if let Some(info) = peer_info_from_tl_chat(chat) {
+                infos.push(info);
+            }
+        }
+        if !infos.is_empty()
+            && let Err(err) = grammers_client::session::Session::cache_peers(self.session.as_ref(), infos).await
+        {
+            tracing::debug!("Failed to cache discovered Telegram peers: {err}");
         }
     }
 
@@ -1670,6 +1881,8 @@ impl Runtime {
         peer_kind: &str,
         external_chat_id: &str,
     ) -> Result<(grammers_session::types::PeerRef, String, String), DiscoveryError> {
+        use grammers_session::types::{ChannelKind, PeerAuth, PeerInfo, PeerRef};
+
         if peer_kind == "saved_messages" || external_chat_id.eq_ignore_ascii_case("self") {
             let me = tokio::time::timeout(RPC_DEADLINE, self.client.get_me())
                 .await
@@ -1689,50 +1902,161 @@ impl Runtime {
             Challenge::Verified(id) => id,
             _ => 0,
         };
-        if let Some(handle) = trimmed.strip_prefix('@').filter(|s| !s.is_empty()) {
-            let peer = tokio::time::timeout(RPC_DEADLINE, self.client.resolve_username(handle))
-                .await
-                .map_err(|_| DiscoveryError::Unavailable("Telegram username lookup timed out.".into()))?
-                .map_err(map_invocation_error)?
-                .ok_or(DiscoveryError::NotFound)?;
-            let peer_ref = peer
-                .to_ref()
-                .await
-                .map_err(|_| DiscoveryError::NotFound)?
-                .ok_or(DiscoveryError::NotFound)?;
-            let kind = dialog_kind_name(&peer, self_account_id).to_string();
-            let title = peer.name().unwrap_or(handle).to_string();
-            return Ok((peer_ref, title, kind));
+        if let Some(handle) = extract_lookup_username(trimmed) {
+            if let Some((_, Some(resolved))) = self.resolve_username_tl(&handle, self_account_id).await {
+                return Ok(resolved);
+            }
+            return Err(DiscoveryError::NotFound);
+        }
+
+        if let Some(peer_id) = parse_bot_api_peer_id(trimmed, peer_kind)
+            && let Ok(Some(info)) = grammers_client::session::Session::peer(self.session.as_ref(), peer_id).await
+        {
+            match info {
+                PeerInfo::Channel {
+                    auth: Some(auth), kind, ..
+                } => {
+                    let canonical = match kind {
+                        Some(ChannelKind::Broadcast | ChannelKind::Community) => "channel",
+                        Some(ChannelKind::Megagroup | ChannelKind::Gigagroup) => "chat",
+                        None => {
+                            if peer_kind == "chat" {
+                                "chat"
+                            } else {
+                                "channel"
+                            }
+                        }
+                    };
+                    return Ok((
+                        PeerRef { id: peer_id, auth },
+                        trimmed.to_string(),
+                        canonical.to_string(),
+                    ));
+                }
+                PeerInfo::Chat { .. } => {
+                    return Ok((
+                        PeerRef {
+                            id: peer_id,
+                            auth: PeerAuth::default(),
+                        },
+                        trimmed.to_string(),
+                        "chat".to_string(),
+                    ));
+                }
+                PeerInfo::User {
+                    id,
+                    auth: Some(auth),
+                    is_self,
+                    ..
+                } => {
+                    let canonical = if is_self == Some(true) || id == self_account_id {
+                        "saved_messages"
+                    } else {
+                        "user"
+                    };
+                    return Ok((
+                        PeerRef { id: peer_id, auth },
+                        trimmed.to_string(),
+                        canonical.to_string(),
+                    ));
+                }
+                _ => {}
+            }
         }
 
         let numeric = trimmed.parse::<i64>().ok();
-        let mut dialogs = self.client.iter_dialogs();
-        let mut scanned = 0usize;
-        while scanned < 500 {
-            let next_dialog = tokio::time::timeout(RPC_DEADLINE, dialogs.next())
-                .await
-                .map_err(|_| DiscoveryError::Unavailable("Telegram dialog lookup timed out.".into()))?
-                .map_err(map_invocation_error)?;
-            let Some(dialog) = next_dialog else {
-                break;
+        let target_bare = numeric.map(bare_id_from_bot_api);
+
+        let admined_req = tl::functions::channels::GetAdminedPublicChannels {
+            by_location: false,
+            check_limit: false,
+            for_personal: false,
+            for_community_peer: false,
+        };
+        if let Ok(Ok(res)) = tokio::time::timeout(RPC_DEADLINE, self.client.invoke(&admined_req)).await {
+            let chats = res.chats();
+            self.cache_tl_peers(&[], &chats, self_account_id).await;
+            for chat in &chats {
+                if let Some(found) = match_tl_chat_for_peer_ref(chat, numeric, target_bare, trimmed) {
+                    return Ok(found);
+                }
+            }
+        }
+
+        let deadline = tokio::time::Instant::now() + DIALOG_SCAN_BUDGET;
+        let mut seen_peers = std::collections::HashSet::new();
+        let mut scanned_total = 0usize;
+        for folder_id in [0i32, 1i32] {
+            let mut req = tl::functions::messages::GetDialogs {
+                exclude_pinned: false,
+                folder_id: Some(folder_id),
+                offset_date: 0,
+                offset_id: 0,
+                offset_peer: tl::enums::InputPeer::Empty,
+                limit: FOLDER_SCAN_RPC_LIMIT,
+                hash: 0,
             };
-            scanned += 1;
-            let peer = dialog.peer();
-            let id_matches = if let Some(target) = numeric {
-                peer.id().bot_api_dialog_id() == Some(target)
-                    || peer.id().bare_id().is_some_and(|bare| bare == target.abs())
-            } else {
-                peer.username().is_some_and(|u| u.eq_ignore_ascii_case(trimmed))
-            };
-            if id_matches {
-                let kind = dialog_kind_name(peer, self_account_id).to_string();
-                let peer_ref = peer
-                    .to_ref()
-                    .await
-                    .map_err(|_| DiscoveryError::NotFound)?
-                    .ok_or(DiscoveryError::NotFound)?;
-                let title = peer.name().unwrap_or(trimmed).to_string();
-                return Ok((peer_ref, title, kind));
+            let mut prev_cursor: Option<(i32, i32, (u8, i64))> = None;
+            loop {
+                if scanned_total >= 3_000 || tokio::time::Instant::now() >= deadline {
+                    break;
+                }
+                let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                let response = match tokio::time::timeout(RPC_DEADLINE.min(remaining), self.client.invoke(&req)).await {
+                    Ok(res) => res.map_err(map_invocation_error)?,
+                    Err(_) => break,
+                };
+                let (dialogs, messages, chats, users, is_final) = match response {
+                    tl::enums::messages::Dialogs::Dialogs(d) => (d.dialogs, d.messages, d.chats, d.users, true),
+                    tl::enums::messages::Dialogs::Slice(d) => {
+                        let empty = d.dialogs.is_empty();
+                        (d.dialogs, d.messages, d.chats, d.users, empty)
+                    }
+                    tl::enums::messages::Dialogs::NotModified(_) => break,
+                };
+                self.cache_tl_peers(&users, &chats, self_account_id).await;
+
+                for chat in &chats {
+                    if let Some(found) = match_tl_chat_for_peer_ref(chat, numeric, target_bare, trimmed) {
+                        return Ok(found);
+                    }
+                }
+                for user in &users {
+                    if let Some(found) =
+                        match_tl_user_for_peer_ref(user, self_account_id, numeric, target_bare, trimmed)
+                    {
+                        return Ok(found);
+                    }
+                }
+
+                let users_by_id: std::collections::HashMap<i64, &tl::enums::User> =
+                    users.iter().map(|u| (tl_user_raw_id(u), u)).collect();
+                let chats_by_id: std::collections::HashMap<i64, &tl::enums::Chat> =
+                    chats.iter().map(|c| (c.id(), c)).collect();
+                for entry in &dialogs {
+                    if let tl::enums::Dialog::Dialog(raw) = entry
+                        && seen_peers.insert(tl_peer_key(&raw.peer))
+                    {
+                        scanned_total += 1;
+                    }
+                }
+                if is_final {
+                    break;
+                }
+                let Some((next_date, next_id, next_pkey, next_peer)) =
+                    advance_get_dialogs_cursor(&dialogs, &messages, &users_by_id, &chats_by_id, req.exclude_pinned)
+                else {
+                    break;
+                };
+                let cursor_key = (next_date, next_id, next_pkey);
+                if Some(cursor_key) == prev_cursor {
+                    break;
+                }
+                prev_cursor = Some(cursor_key);
+                req.exclude_pinned = true;
+                req.offset_date = next_date;
+                req.offset_id = next_id;
+                req.offset_peer = next_peer;
             }
         }
 
@@ -1740,35 +2064,448 @@ impl Runtime {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FolderScanOutcome {
+    Completed,
+    ReachedCap,
+}
+
+struct DialogScanQuery<'a> {
+    self_account_id: i64,
+    kind_filter: Option<&'a str>,
+    needles: Option<(&'a str, &'a str)>,
+    target_matches: usize,
+    scan_limit: usize,
+    deadline: tokio::time::Instant,
+}
+
+fn strip_handle_prefixes(raw: &str) -> &str {
+    let trimmed = raw.trim().trim_end_matches('/');
+    let without_scheme = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .unwrap_or(trimmed);
+    let without_domain = without_scheme
+        .strip_prefix("t.me/")
+        .or_else(|| without_scheme.strip_prefix("telegram.me/"))
+        .unwrap_or(without_scheme);
+    without_domain.trim_start_matches('@')
+}
+
+fn extract_lookup_username(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let has_explicit_prefix = trimmed.starts_with('@')
+        || lower.starts_with("https://t.me/")
+        || lower.starts_with("http://t.me/")
+        || lower.starts_with("t.me/")
+        || lower.starts_with("telegram.me/")
+        || lower.starts_with("https://telegram.me/")
+        || lower.starts_with("http://telegram.me/");
+    let candidate = strip_handle_prefixes(trimmed);
+    if candidate.len() < 3 || candidate.len() > 32 {
+        return None;
+    }
+    if candidate.starts_with('_') || candidate.ends_with('_') {
+        return None;
+    }
+    if !candidate.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return None;
+    }
+    if !candidate.chars().any(|c| c.is_ascii_alphabetic()) {
+        return None;
+    }
+    if !has_explicit_prefix && trimmed.contains(' ') {
+        return None;
+    }
+    Some(candidate.to_string())
+}
+
+fn collect_tl_usernames(primary: Option<&str>, extra: Option<&[tl::enums::Username]>) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut push_unique = |raw: &str| {
+        let trimmed = raw.trim().trim_start_matches('@');
+        if !trimmed.is_empty()
+            && !out
+                .iter()
+                .any(|existing: &String| existing.eq_ignore_ascii_case(trimmed))
+        {
+            out.push(trimmed.to_string());
+        }
+    };
+    if let Some(p) = primary {
+        push_unique(p);
+    }
+    if let Some(items) = extra {
+        for item in items {
+            if let tl::enums::Username::Username(u) = item
+                && !u.expired
+            {
+                push_unique(&u.username);
+            }
+        }
+    }
+    out
+}
+
 fn dialog_matches_query(
     title: &str,
-    username: Option<&str>,
+    usernames: &[String],
     external_chat_id: &str,
     needle: &str,
     needle_no_at: &str,
 ) -> bool {
+    let normalized_handle = strip_handle_prefixes(needle_no_at);
     let title_lower = title.to_lowercase();
-    if title_lower.contains(needle) || (!needle_no_at.is_empty() && title_lower.contains(needle_no_at)) {
+    if title_lower.contains(needle) || (!normalized_handle.is_empty() && title_lower.contains(normalized_handle)) {
         return true;
     }
-    if !needle_no_at.is_empty() && username.is_some_and(|handle| handle.to_lowercase().contains(needle_no_at)) {
+    if !normalized_handle.is_empty()
+        && usernames
+            .iter()
+            .any(|handle| handle.to_lowercase().contains(normalized_handle))
+    {
         return true;
     }
     external_chat_id.contains(needle)
 }
 
-fn dialog_kind_name(peer: &Peer, self_account_id: i64) -> &'static str {
-    match peer {
-        Peer::User(_) => {
-            if peer.id().bare_id() == Some(self_account_id) {
-                "saved_messages"
-            } else {
-                "user"
-            }
+fn bare_id_from_bot_api(target: i64) -> i64 {
+    grammers_session::types::PeerId::from_bot_api_dialog_id(target)
+        .and_then(|pid| pid.bare_id())
+        .unwrap_or_else(|| target.abs())
+}
+
+fn parse_bot_api_peer_id(external_chat_id: &str, peer_kind: &str) -> Option<grammers_session::types::PeerId> {
+    use grammers_session::types::PeerId;
+    let id = external_chat_id.trim().parse::<i64>().ok()?;
+    if id > 0 {
+        match peer_kind {
+            "channel" => return PeerId::channel(id),
+            "chat" => return PeerId::chat(id),
+            _ => {}
         }
-        Peer::Group(_) => "chat",
-        Peer::Channel(_) | Peer::Community(_) => "channel",
     }
+    PeerId::from_bot_api_dialog_id(id)
+}
+
+fn tl_peer_key(peer: &tl::enums::Peer) -> (u8, i64) {
+    match peer {
+        tl::enums::Peer::User(u) => (0, u.user_id),
+        tl::enums::Peer::Chat(c) => (1, c.chat_id),
+        tl::enums::Peer::Channel(c) => (2, c.channel_id),
+    }
+}
+
+fn tl_user_raw_id(user: &tl::enums::User) -> i64 {
+    match user {
+        tl::enums::User::Empty(u) => u.id,
+        tl::enums::User::User(u) => u.id,
+    }
+}
+
+fn build_input_peer(
+    peer: &tl::enums::Peer,
+    users_by_id: &std::collections::HashMap<i64, &tl::enums::User>,
+    chats_by_id: &std::collections::HashMap<i64, &tl::enums::Chat>,
+) -> Option<tl::enums::InputPeer> {
+    match peer {
+        tl::enums::Peer::User(u) => {
+            if let Some(tl::enums::User::User(raw_u)) = users_by_id.get(&u.user_id)
+                && let Some(hash) = raw_u.access_hash
+            {
+                return Some(tl::enums::InputPeer::User(tl::types::InputPeerUser {
+                    user_id: u.user_id,
+                    access_hash: hash,
+                }));
+            }
+            None
+        }
+        tl::enums::Peer::Chat(c) => Some(tl::enums::InputPeer::Chat(tl::types::InputPeerChat {
+            chat_id: c.chat_id,
+        })),
+        tl::enums::Peer::Channel(ch) => {
+            if let Some(tl::enums::Chat::Channel(raw_ch)) = chats_by_id.get(&ch.channel_id)
+                && let Some(hash) = raw_ch.access_hash
+            {
+                return Some(tl::enums::InputPeer::Channel(tl::types::InputPeerChannel {
+                    channel_id: ch.channel_id,
+                    access_hash: hash,
+                }));
+            }
+            None
+        }
+    }
+}
+
+fn tl_channel_kind_name(ch: &tl::types::Channel) -> &'static str {
+    if ch.megagroup || ch.gigagroup {
+        "chat"
+    } else {
+        "channel"
+    }
+}
+
+fn peer_info_from_tl_chat(chat: &tl::enums::Chat) -> Option<grammers_session::types::PeerInfo> {
+    use grammers_session::types::{ChannelKind, PeerAuth, PeerInfo};
+    match chat {
+        tl::enums::Chat::Channel(ch) => Some(PeerInfo::Channel {
+            id: ch.id,
+            auth: (!ch.min).then_some(ch.access_hash).flatten().map(PeerAuth::from_hash),
+            kind: Some(if ch.gigagroup {
+                ChannelKind::Gigagroup
+            } else if ch.broadcast {
+                ChannelKind::Broadcast
+            } else {
+                ChannelKind::Megagroup
+            }),
+        }),
+        tl::enums::Chat::Chat(c) if !c.deactivated => Some(PeerInfo::Chat { id: c.id }),
+        _ => None,
+    }
+}
+
+fn peer_info_from_tl_user(user: &tl::enums::User, self_account_id: i64) -> Option<grammers_session::types::PeerInfo> {
+    use grammers_session::types::{PeerAuth, PeerInfo};
+    match user {
+        tl::enums::User::User(u) => Some(PeerInfo::User {
+            id: u.id,
+            auth: (!u.min).then_some(u.access_hash).flatten().map(PeerAuth::from_hash),
+            bot: Some(u.bot),
+            is_self: Some(u.is_self || u.id == self_account_id),
+        }),
+        tl::enums::User::Empty(_) => None,
+    }
+}
+
+fn discovered_from_tl_channel(ch: &tl::types::Channel, unread_count: i32) -> (DiscoveredDialog, Vec<String>) {
+    let usernames = collect_tl_usernames(ch.username.as_deref(), ch.usernames.as_deref());
+    let primary_username = usernames.first().cloned();
+    let dialog = DiscoveredDialog {
+        peer_kind: tl_channel_kind_name(ch).to_string(),
+        external_chat_id: format!("-100{}", ch.id),
+        title: if ch.title.trim().is_empty() {
+            format!("-100{}", ch.id)
+        } else {
+            ch.title.clone()
+        },
+        username: primary_username,
+        unread_count,
+    };
+    (dialog, usernames)
+}
+
+fn discovered_from_tl_basic_chat(c: &tl::types::Chat, unread_count: i32) -> (DiscoveredDialog, Vec<String>) {
+    let dialog = DiscoveredDialog {
+        peer_kind: "chat".to_string(),
+        external_chat_id: format!("-{}", c.id),
+        title: if c.title.trim().is_empty() {
+            format!("-{}", c.id)
+        } else {
+            c.title.clone()
+        },
+        username: None,
+        unread_count,
+    };
+    (dialog, Vec::new())
+}
+
+fn discovered_from_tl_chat(chat: &tl::enums::Chat, unread_count: i32) -> Option<(DiscoveredDialog, Vec<String>)> {
+    match chat {
+        tl::enums::Chat::Channel(ch) => Some(discovered_from_tl_channel(ch, unread_count)),
+        tl::enums::Chat::Chat(c) if !c.deactivated => Some(discovered_from_tl_basic_chat(c, unread_count)),
+        _ => None,
+    }
+}
+
+fn discovered_from_tl_user(
+    u: &tl::types::User,
+    self_account_id: i64,
+    unread_count: i32,
+) -> (DiscoveredDialog, Vec<String>) {
+    let peer_kind = if u.is_self || u.id == self_account_id {
+        "saved_messages"
+    } else {
+        "user"
+    };
+    let external_chat_id = u.id.to_string();
+    let usernames = collect_tl_usernames(u.username.as_deref(), u.usernames.as_deref());
+    let primary_username = usernames.first().cloned();
+    let title = if peer_kind == "saved_messages" {
+        "Saved Messages".to_string()
+    } else {
+        let full_name = [u.first_name.as_deref(), u.last_name.as_deref()]
+            .into_iter()
+            .flatten()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        if !full_name.is_empty() {
+            full_name
+        } else if let Some(handle) = primary_username.as_deref() {
+            handle.to_string()
+        } else {
+            external_chat_id.clone()
+        }
+    };
+    let dialog = DiscoveredDialog {
+        peer_kind: peer_kind.to_string(),
+        external_chat_id,
+        title,
+        username: primary_username,
+        unread_count,
+    };
+    (dialog, usernames)
+}
+
+fn dialog_from_raw_tl(
+    raw: &tl::types::Dialog,
+    users_by_id: &std::collections::HashMap<i64, &tl::enums::User>,
+    chats_by_id: &std::collections::HashMap<i64, &tl::enums::Chat>,
+    self_account_id: i64,
+) -> Option<(DiscoveredDialog, Vec<String>)> {
+    match &raw.peer {
+        tl::enums::Peer::User(u) => match users_by_id.get(&u.user_id) {
+            Some(tl::enums::User::User(raw_u)) => {
+                Some(discovered_from_tl_user(raw_u, self_account_id, raw.unread_count))
+            }
+            _ => None,
+        },
+        tl::enums::Peer::Chat(c) => match chats_by_id.get(&c.chat_id) {
+            Some(chat) => discovered_from_tl_chat(chat, raw.unread_count),
+            None => None,
+        },
+        tl::enums::Peer::Channel(ch) => match chats_by_id.get(&ch.channel_id) {
+            Some(chat) => discovered_from_tl_chat(chat, raw.unread_count),
+            None => None,
+        },
+    }
+}
+
+fn peer_ref_from_tl_channel(ch: &tl::types::Channel) -> Option<grammers_session::types::PeerRef> {
+    use grammers_session::types::{PeerAuth, PeerId, PeerRef};
+    let id = PeerId::channel(ch.id)?;
+    let auth = PeerAuth::from_hash(ch.access_hash?);
+    Some(PeerRef { id, auth })
+}
+
+fn peer_ref_from_tl_basic_chat(c: &tl::types::Chat) -> Option<grammers_session::types::PeerRef> {
+    use grammers_session::types::{PeerAuth, PeerId, PeerRef};
+    let id = PeerId::chat(c.id)?;
+    Some(PeerRef {
+        id,
+        auth: PeerAuth::default(),
+    })
+}
+
+fn peer_ref_from_tl_user(u: &tl::types::User) -> Option<grammers_session::types::PeerRef> {
+    use grammers_session::types::{PeerAuth, PeerId, PeerRef};
+    let id = PeerId::user(u.id)?;
+    let auth = PeerAuth::from_hash(u.access_hash?);
+    Some(PeerRef { id, auth })
+}
+
+fn match_tl_chat_for_peer_ref(
+    chat: &tl::enums::Chat,
+    numeric: Option<i64>,
+    target_bare: Option<i64>,
+    trimmed: &str,
+) -> Option<(grammers_session::types::PeerRef, String, String)> {
+    match chat {
+        tl::enums::Chat::Channel(ch) => {
+            let bot_id = -1_000_000_000_000i64.saturating_sub(ch.id);
+            let usernames = collect_tl_usernames(ch.username.as_deref(), ch.usernames.as_deref());
+            let matches = numeric.is_some_and(|t| t == bot_id || target_bare == Some(ch.id) || t == ch.id)
+                || usernames.iter().any(|u| u.eq_ignore_ascii_case(trimmed));
+            if matches {
+                let peer_ref = peer_ref_from_tl_channel(ch)?;
+                return Some((peer_ref, ch.title.clone(), tl_channel_kind_name(ch).to_string()));
+            }
+            None
+        }
+        tl::enums::Chat::Chat(c) if !c.deactivated => {
+            let bot_id = -c.id;
+            let matches = numeric.is_some_and(|t| t == bot_id || target_bare == Some(c.id) || t == c.id);
+            if matches {
+                let peer_ref = peer_ref_from_tl_basic_chat(c)?;
+                return Some((peer_ref, c.title.clone(), "chat".to_string()));
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn match_tl_user_for_peer_ref(
+    user: &tl::enums::User,
+    self_account_id: i64,
+    numeric: Option<i64>,
+    target_bare: Option<i64>,
+    trimmed: &str,
+) -> Option<(grammers_session::types::PeerRef, String, String)> {
+    let tl::enums::User::User(u) = user else {
+        return None;
+    };
+    let usernames = collect_tl_usernames(u.username.as_deref(), u.usernames.as_deref());
+    let matches = numeric.is_some_and(|t| t == u.id || target_bare == Some(u.id))
+        || usernames.iter().any(|handle| handle.eq_ignore_ascii_case(trimmed));
+    if !matches {
+        return None;
+    }
+    let peer_ref = peer_ref_from_tl_user(u)?;
+    let (dialog, _) = discovered_from_tl_user(u, self_account_id, 0);
+    Some((peer_ref, dialog.title, dialog.peer_kind))
+}
+
+fn advance_get_dialogs_cursor(
+    dialogs: &[tl::enums::Dialog],
+    messages: &[tl::enums::Message],
+    users_by_id: &std::collections::HashMap<i64, &tl::enums::User>,
+    chats_by_id: &std::collections::HashMap<i64, &tl::enums::Chat>,
+    exclude_pinned: bool,
+) -> Option<(i32, i32, (u8, i64), tl::enums::InputPeer)> {
+    let mut msg_dates: std::collections::HashMap<(u8, i64, i32), i32> = std::collections::HashMap::new();
+    let mut last_msg_date_for_peer: std::collections::HashMap<(u8, i64), i32> = std::collections::HashMap::new();
+    for message in messages {
+        match message {
+            tl::enums::Message::Message(m) => {
+                let pkey = tl_peer_key(&m.peer_id);
+                msg_dates.insert((pkey.0, pkey.1, m.id), m.date);
+                last_msg_date_for_peer.entry(pkey).or_insert(m.date);
+            }
+            tl::enums::Message::Service(m) => {
+                let pkey = tl_peer_key(&m.peer_id);
+                msg_dates.insert((pkey.0, pkey.1, m.id), m.date);
+                last_msg_date_for_peer.entry(pkey).or_insert(m.date);
+            }
+            tl::enums::Message::Empty(_) => {}
+        }
+    }
+
+    let last = dialogs.iter().rev().find_map(|entry| {
+        let tl::enums::Dialog::Dialog(raw) = entry else {
+            return None;
+        };
+        let pkey = tl_peer_key(&raw.peer);
+        let input_peer = build_input_peer(&raw.peer, users_by_id, chats_by_id)?;
+        let date = msg_dates
+            .get(&(pkey.0, pkey.1, raw.top_message))
+            .or_else(|| last_msg_date_for_peer.get(&pkey))
+            .copied()
+            .unwrap_or(0);
+        Some((raw.pinned, raw.top_message, date, pkey, input_peer))
+    })?;
+
+    // On chunk 0, Telegram lists pinned dialogs first regardless of message date.
+    // If the chunk ended while still on a pinned dialog, re-query once with `exclude_pinned = true` from offset 0 so newer unpinned chats are not skipped.
+    if !exclude_pinned && last.0 {
+        return Some((0, 0, (0, 0), tl::enums::InputPeer::Empty));
+    }
+    Some((last.2, last.1, last.3, last.4))
 }
 
 fn extract_raw_message(
@@ -3242,5 +3979,75 @@ mod tests {
             extract_created_channel(empty_updates, true),
             Err(DiscoveryError::Unavailable(_))
         ));
+    }
+
+    #[test]
+    fn extract_lookup_username_and_collectible_matching_cover_handles_and_links() {
+        assert_eq!(
+            extract_lookup_username("@special_choices"),
+            Some("special_choices".into())
+        );
+        assert_eq!(
+            extract_lookup_username("  https://t.me/special_choices/  "),
+            Some("special_choices".into())
+        );
+        assert_eq!(
+            extract_lookup_username("t.me/special_choices"),
+            Some("special_choices".into())
+        );
+        assert_eq!(
+            extract_lookup_username("special_choices"),
+            Some("special_choices".into())
+        );
+        assert_eq!(extract_lookup_username("-1001234567890"), None);
+        assert_eq!(extract_lookup_username("ab"), None);
+        assert_eq!(extract_lookup_username("my channel"), None);
+
+        let extra = vec![
+            tl::enums::Username::Username(tl::types::Username {
+                editable: false,
+                active: true,
+                deletable: false,
+                expired: false,
+                username: "special_choices".into(),
+            }),
+            tl::enums::Username::Username(tl::types::Username {
+                editable: false,
+                active: false,
+                deletable: false,
+                expired: true,
+                username: "expired_alias".into(),
+            }),
+        ];
+        let handles = collect_tl_usernames(Some("main_handle"), Some(&extra));
+        assert_eq!(handles, vec!["main_handle", "special_choices"]);
+        assert!(dialog_matches_query(
+            "Music Archive",
+            &handles,
+            "-100112233",
+            "@special_choices",
+            "special_choices"
+        ));
+        assert!(dialog_matches_query(
+            "Music Archive",
+            &handles,
+            "-100112233",
+            "https://t.me/special_choices",
+            "https://t.me/special_choices"
+        ));
+        assert!(!dialog_matches_query(
+            "Music Archive",
+            &handles,
+            "-100112233",
+            "expired_alias",
+            "expired_alias"
+        ));
+
+        let ch_id = parse_bot_api_peer_id("-1001234567890", "channel").unwrap();
+        assert_eq!(ch_id.bare_id(), Some(1234567890));
+        let bare_ch = parse_bot_api_peer_id("1234567890", "channel").unwrap();
+        assert_eq!(bare_ch, ch_id);
+        let grp_id = parse_bot_api_peer_id("-555666777", "chat").unwrap();
+        assert_eq!(grp_id.bare_id(), Some(555666777));
     }
 }

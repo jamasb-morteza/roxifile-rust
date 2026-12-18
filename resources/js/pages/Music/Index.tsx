@@ -432,9 +432,9 @@ export default function MusicIndex() {
                                     size="sm"
                                     variant="outline"
                                     disabled={busy}
-                                    onClick={() => setTelegramSyncOpen((v) => !v)}
+                                    onClick={() => setTelegramSyncOpen(true)}
                                 >
-                                    <Radio className="size-3.5" aria-hidden="true" />
+                                    <Radio className={`size-3.5 ${iconToneClass('sky')}`} aria-hidden="true" />
                                     {t('Telegram sync', 'همگام‌سازی تلگرام')}
                                 </Button>
                                 <Button
@@ -516,7 +516,11 @@ export default function MusicIndex() {
                     </p>
                 )}
 
-                {telegramSyncOpen && <TelegramSyncPanel onSynced={loadData} />}
+                <TelegramSyncPanel
+                    open={telegramSyncOpen}
+                    onClose={() => setTelegramSyncOpen(false)}
+                    onSynced={loadData}
+                />
 
                 {currentTrack && (
                     <section
