@@ -511,6 +511,12 @@ const telegramDialogsFixture = [
     },
 ];
 const telegramDialogRequests = [];
+let telegramBusy = false;
+let musicAccount = '12345';
+let musicDocumentsRequests = 0;
+let musicStreamUnavailable = true;
+let musicStreamReads = 0;
+let syncBusyOnce = true;
 const syncedMediaChatIds = [];
 let galleryItems = [
     {
@@ -550,6 +556,11 @@ const server = createServer(async (req, res) => {
     try {
         if (req.method === 'GET' && ['/directories', '/files/verified'].includes(u.pathname) && catalogLatency)
             await sleep(catalogLatency);
+        if (u.pathname === '/icon-192.png') {
+            res.writeHead(200, { 'Content-Type': 'image/png' });
+            res.end(await readFile(resolve('public/icon-192.png')));
+            return;
+        }
         if (u.pathname.startsWith('/build/')) {
             const path = resolve(root, u.pathname.slice(7));
             assert.ok(path.startsWith(root + '/'));
@@ -1323,6 +1334,10 @@ const server = createServer(async (req, res) => {
         }
         if (req.method === 'GET' && /^\/account\/telegram-connections\/\d+\/dialogs$/.test(u.pathname)) {
             telegramDialogRequests.push(u.search);
+            if (telegramBusy) {
+                send(res, 409, { message: 'Telegram connection is currently busy in another process.' });
+                return;
+            }
             const q = (u.searchParams.get('q') ?? '').trim().toLowerCase().replace(/^@+/, '');
             const offset = Math.max(0, Number(u.searchParams.get('offset') ?? '0') || 0);
             const allRows = q
@@ -1344,8 +1359,26 @@ const server = createServer(async (req, res) => {
             });
             return;
         }
+        if (req.method === 'GET' && u.pathname === '/media/telegram-connections') {
+            return send(res, 200, {
+                data: [{ id: '42', account_id: musicAccount, label: 'Personal account #42', is_default: true }],
+            });
+        }
         if (req.method === 'GET' && u.pathname === '/telegram/documents') {
-            send(res, 200, { data: [] });
+            musicDocumentsRequests++;
+            send(res, 200, {
+                data: [
+                    {
+                        id: '8801',
+                        session_id: '42',
+                        filename: 'Radio Test.wav',
+                        chat_title: 'Synth Radio',
+                        size_bytes: 48000,
+                        media_kind: 'audio',
+                        imported_file_id: null,
+                    },
+                ],
+            });
             return;
         }
         if (req.method === 'GET' && u.pathname === '/media/chats') {
@@ -1378,7 +1411,22 @@ const server = createServer(async (req, res) => {
         if (req.method === 'POST' && /^\/media\/chats\/\d+\/sync-live$/.test(u.pathname)) {
             assert.equal(req.headers['x-csrf-token'], 'fixture-token');
             const id = u.pathname.split('/')[3];
+            if (syncBusyOnce) {
+                syncBusyOnce = false;
+                return send(res, 409, { message: 'Telegram connection is currently busy in another process.' });
+            }
             syncedMediaChatIds.push(id);
+            if (!mediaTracks.some((track) => track.id === '1002')) {
+                mediaTracks.push({
+                    ...mediaTracks[0],
+                    id: '1002',
+                    file_id: null,
+                    telegram_document_id: '8801',
+                    source_kind: 'chat',
+                    title: 'Radio Test',
+                    favorite: false,
+                });
+            }
             mediaChats = mediaChats.map((c) =>
                 c.id === id
                     ? {
@@ -1419,6 +1467,13 @@ const server = createServer(async (req, res) => {
             res.writeHead(204);
             res.end();
             return;
+        }
+        if (u.pathname === '/telegram/documents/8801/stream') {
+            musicStreamReads++;
+            if (musicStreamUnavailable)
+                return send(res, 409, { message: 'Telegram connection is currently busy in another process.' });
+            res.writeHead(200, { 'Content-Type': 'audio/wav', 'Content-Length': String(wave.length) });
+            return res.end(wave);
         }
         const previewMatch = u.pathname.match(/^\/files\/(\d+)\/(preview|preview-text|download-status|download)$/);
         if (previewMatch && previews.has(previewMatch[1]) && ['HEAD', 'GET'].includes(req.method)) {
@@ -3345,13 +3400,13 @@ try {
     musicAware = true;
     const musicReportsBefore = playbackReports.length;
     await evaluate(
-        `document.querySelector('main audio').muted=true;document.querySelector('button[aria-label*="Midnight Prelude"]:not([aria-pressed])').click()`,
+        `document.querySelector('[data-player-slot] audio').muted=true;document.querySelector('button[aria-label*="Midnight Prelude"]:not([aria-pressed])').click()`,
         true,
     );
-    await wait('document.querySelector("main audio")?.currentTime>0.15');
+    await wait('document.querySelector("[data-player-slot] audio")?.currentTime>0.15');
     for (let i = 0; i < 60 && playbackReports.length === musicReportsBefore; i++) await sleep(100);
     assert.ok(playbackReports.length > musicReportsBefore, 'production Music player emits native buffer feedback');
-    await evaluate('document.querySelector("main audio").pause()');
+    await evaluate('document.querySelector("[data-player-slot] audio").pause()');
     const musicPaused = playbackReports.length;
     await sleep(4200);
     assert.equal(playbackReports.length, musicPaused, 'paused Music player stops reporting');
@@ -3379,9 +3434,45 @@ try {
         '!!document.querySelector("dialog[open][aria-modal=true]") && document.querySelector("dialog[open]").innerText.includes("Synth Radio") && document.querySelector("dialog[open]").innerText.includes("Ambient Collectors") && document.querySelector("dialog[open]").innerText.includes("Saved Messages")',
     );
     assert.ok(
-        telegramDialogRequests.some((q) => q.includes('limit=200')),
-        'Music Telegram sync requests up to 200 dialogs per page',
+        telegramDialogRequests.some((q) => q.includes('limit=80')),
+        'First page fits into a single 100-dialog RPC including lookahead',
     );
+    const firstOpenRequests = telegramDialogRequests.length;
+    assert.equal(firstOpenRequests, 1, 'Initial open fetches only one dialog page');
+    assert.ok(
+        await evaluate(`(() => {
+        const control = document.querySelector('header [data-slot="segmented-control"]');
+        const bounds = control.getBoundingClientRect();
+        const header = control.closest('header').getBoundingClientRect();
+        return bounds.top >= header.top && bounds.bottom <= header.bottom;
+    })()`),
+        'Workspace controls stay within the mobile header',
+    );
+    await evaluate(
+        `Array.from(document.querySelectorAll('dialog[open] footer button')).find(b => b.textContent.trim() === 'بستن').click()`,
+    );
+    await wait('!document.querySelector("dialog[open]")');
+    telegramBusy = true;
+    await evaluate(
+        `Array.from(document.querySelectorAll('main button')).find(b => b.textContent.includes('همگام‌سازی تلگرام')).click()`,
+    );
+    await wait('!!document.querySelector("dialog[open]")');
+    await sleep(400);
+    assert.ok(
+        await evaluate('document.querySelector("dialog[open]").innerText.includes("Synth Radio")'),
+        'Reopening the picker while Telegram is busy must still show recent channels',
+    );
+    assert.equal(telegramDialogRequests.length, firstOpenRequests, 'Reopen must not contend for the session');
+    telegramBusy = false;
+    assert.equal(musicDocumentsRequests, 0, 'Browsing does not load indexed documents');
+    await evaluate(`(() => {
+        const input = document.querySelector('dialog[open] input[type="search"]');
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+        setter.call(input, 'unmatched title');
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    await sleep(800);
+    assert.equal(telegramDialogRequests.length, firstOpenRequests, 'An incomplete title must not scan Telegram');
     await evaluate(`(() => {
         const input = document.querySelector('dialog[open] input[type="search"]');
         const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
@@ -3392,7 +3483,9 @@ try {
         'document.querySelector("dialog[open]").innerText.includes("Special Choices Audio") && !document.querySelector("dialog[open]").innerText.includes("Synth Radio")',
     );
     assert.ok(
-        telegramDialogRequests.some((q) => q.includes('special_choices')),
+        telegramDialogRequests.some(
+            (q) => q.includes('special_choices') && q.includes('limit=1') && q.includes('exact=true'),
+        ),
         'Typing @special_choices triggers automatic server-side dialog lookup',
     );
     await evaluate(`(() => {
@@ -3469,10 +3562,65 @@ try {
     await wait('document.querySelector("dialog[open]").innerText.includes("2 منبع همگام‌سازی شد")');
     assert.equal(syncedMediaChatIds.length, 2, 'batch sync triggers sync-live for all selected channels');
     assert.equal(mediaChats.length, 2, 'batch sync creates/upserts media chats for all selected channels');
+    assert.ok(telegramDialogRequests.some((q) => q.includes('offset=3') && q.includes('limit=200')));
+    const afterSync = telegramDialogRequests.length;
     await evaluate(
         `Array.from(document.querySelectorAll('dialog[open] footer button')).find(b => b.textContent.trim() === 'بستن').click()`,
     );
     await wait('!document.querySelector("dialog[open]")');
+    musicAccount = '54321';
+    await evaluate(
+        `Array.from(document.querySelectorAll('main button')).find(b => b.textContent.includes('همگام‌سازی تلگرام')).click()`,
+    );
+    await wait('document.querySelector("dialog[open]")?.innerText.includes("همگام‌سازی همه")');
+    assert.equal(telegramDialogRequests.length, afterSync, 'Saved sources open without Telegram discovery');
+    assert.equal(musicDocumentsRequests, 0, 'Documents stay collapsed until requested');
+    await evaluate(`document.querySelector('dialog[open] summary').click()`);
+    await wait('document.querySelector("dialog[open] details[open]")?.innerText.includes("Radio Test.wav")');
+    assert.equal(musicDocumentsRequests, 1);
+    await evaluate(
+        `Array.from(document.querySelectorAll('dialog[open] nav button')).find(b => b.textContent.includes('کانال‌ها')).click()`,
+    );
+    await wait('document.querySelector("dialog[open]").innerText.includes("Synth Radio")');
+    assert.equal(telegramDialogRequests.length, afterSync + 1, 'Rebound Telegram account cannot reuse old dialogs');
+    await evaluate(
+        `Array.from(document.querySelectorAll('dialog[open] footer button')).find(b => b.textContent.trim() === 'بستن').click()`,
+    );
+    await wait('!document.querySelector("dialog[open]")');
+    await evaluate(
+        `document.querySelector('[data-player-slot] audio').muted=true;document.querySelector('[data-music-track="1002"] button').click()`,
+        true,
+    );
+    await wait('!!document.querySelector("[data-playback-retry]")');
+    musicStreamUnavailable = false;
+    await evaluate('document.querySelector("[data-playback-retry]").click()', true);
+    await wait('document.querySelector("[data-player-slot] audio").currentTime > 0.2');
+    const starts = musicStreamReads;
+    await evaluate(`document.querySelector('[data-music-track="1002"] button').click()`, true);
+    await wait('document.querySelector("[data-player-slot] audio").paused');
+    assert.ok(
+        await evaluate('document.querySelector("[data-player-slot] audio").currentTime > 0.15'),
+        'Pausing from the row preserves playback position',
+    );
+    await evaluate(`document.querySelector('[data-music-track="1002"] button').click()`, true);
+    await wait('!document.querySelector("[data-player-slot] audio").paused');
+    assert.equal(musicStreamReads, starts, 'Resume must not reopen the Telegram stream');
+    await evaluate(`window.musicAudio = document.querySelector('[data-player-slot] audio');
+        Array.from(document.querySelectorAll('main nav button')).find(b => b.textContent.includes('لیست‌های پخش')).click()`);
+    await wait('document.body.innerText.includes("Focus Mix")');
+    assert.ok(
+        await evaluate(
+            `window.musicAudio === document.querySelector('[data-player-slot] audio') && !window.musicAudio.paused`,
+        ),
+        'Inertia navigation keeps the same audio playing',
+    );
+    assert.ok(
+        await evaluate(
+            `document.querySelector('[data-shell-content]').getBoundingClientRect().bottom <= document.querySelector('[data-player-slot]').getBoundingClientRect().top`,
+        ),
+        'The player does not overlay the library',
+    );
+    await evaluate('document.querySelector("[data-player-slot] audio").pause()');
     assert.deepEqual(runtimeErrors, []);
     console.log(
         'PASS: production Music Telegram sync modal (auto-load, filter, search, multi-select batch sync) and 390px RTL containment.',

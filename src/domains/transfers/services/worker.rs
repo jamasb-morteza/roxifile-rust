@@ -2,7 +2,25 @@
 use crate::domains::telegram::{
     registry::{self, SessionError},
     runtime::{AuthOutcome, Runtime},
+    services::{
+        session_broker::Broker,
+        session_manager::{Route, SessionPool, SharedSession, Work},
+    },
 };
+enum Sender {
+    Operator(Box<Runtime>),
+    Supervised(SharedSession),
+}
+impl std::ops::Deref for Sender {
+    type Target = Runtime;
+    fn deref(&self) -> &Runtime {
+        match self {
+            Self::Operator(runtime) => runtime,
+            Self::Supervised(session) => session,
+        }
+    }
+}
+
 pub(crate) struct ForwardRun<'a> {
     pub(crate) user_id: i64,
     pub(crate) session_id: i64,
@@ -66,9 +84,19 @@ pub(crate) async fn run_forward_session(
         return Ok(());
     }
     crate::domains::telegram::flood::ensure_ready(user_id, session_id).await?;
-    let mut runtime = Runtime::start(user_id, session_id, api_id, proxy, direct).await?;
+    let mut runtime = if slice.is_some() {
+        Sender::Supervised(
+            SharedSession::acquire(user_id, session_id, Route { api_id, proxy, direct }, Work::Transfer).await?,
+        )
+    } else {
+        Sender::Operator(Box::new(
+            Runtime::start(user_id, session_id, api_id, proxy, direct).await?,
+        ))
+    };
     let result = async {
-        if !matches!(runtime.restore().await?, AuthOutcome::Authorized(_)) {
+        if let Sender::Operator(owned) = &mut runtime
+            && !matches!(owned.restore().await?, AuthOutcome::Authorized(_))
+        {
             return Err(SessionError::Identity.into());
         }
         let dc = runtime.forwarding_dc()?;
@@ -78,13 +106,18 @@ pub(crate) async fn run_forward_session(
         let mut controller = AdaptiveWindow::new(width);
         let mut order = DispatchOrder::default();
         let mut pacer = BulkPacer::new(bulk_kib_per_second, std::time::Instant::now());
-        // Recovery uses the same exclusive, restored runtime as forwarding.
+        // Recovery uses the same verified runtime as forwarding.
         // Recheck periodically, not on every productive batch.
         let mut recovery_due = std::time::Instant::now();
         let started = std::time::Instant::now();
         let mut last_work = started;
         while !stopping() {
-            if slice.is_some_and(|(max, idle)| started.elapsed() >= max || last_work.elapsed() >= idle) {
+            // Only yield between drained batches. Operator-owned sessions keep their explicit lifetime.
+            if slice.is_some_and(|(max, idle)| {
+                started.elapsed() >= max
+                    || last_work.elapsed() >= idle
+                    || spool.session_yield_requested(user_id, session_id).unwrap_or(false)
+            }) {
                 break;
             }
             // A wait can be recorded after discovery or during a drained
@@ -102,7 +135,10 @@ pub(crate) async fn run_forward_session(
                     break;
                 }
                 log("Proxy change requested; draining the previous sender.".into());
-                runtime.reconnect_proxy(desired.clone()).await?;
+                // A supervised sender can have readers in flight. The next admission
+                // replaces a mismatched route only after every reader has drained.
+                let Sender::Operator(owned) = &mut runtime else { break };
+                owned.reconnect_proxy(desired.clone()).await?;
                 active_route = Some(desired);
                 controller.route_changed();
                 recovery_due = std::time::Instant::now();
@@ -112,7 +148,7 @@ pub(crate) async fn run_forward_session(
                 continue;
             }
             if std::time::Instant::now() >= recovery_due {
-                runtime.check_ownership().await?;
+                runtime.check_shared_ownership().await?;
                 for (id, outcome) in provider::recover_expired_work(user_id, session_id, dc).await? {
                     log(format!("Transfer {} recovery: {:?}", id.get(), outcome));
                 }
@@ -158,7 +194,7 @@ pub(crate) async fn run_forward_session(
                         matches!(outcome, CacheTick::Progress | CacheTick::Ready)
                     }
                     WorkClass::Upload => {
-                        let decision = if adaptive {
+                        let mut decision = if adaptive {
                             let input = crate::domains::transfers::durable::pipeline::adaptive::read_inputs(
                                 binding,
                                 assigned_proxy,
@@ -168,6 +204,17 @@ pub(crate) async fn run_forward_session(
                         } else {
                             crate::domains::transfers::durable::pipeline::monitoring::Decision::fixed(width)
                         };
+                        // Reserve bandwidth for actual range reads, even during the
+                        // first buffer fill before player telemetry can arrive.
+                        if let Sender::Supervised(shared) = &runtime
+                            && shared.playback_active()
+                            && decision.requested.get() > 2
+                        {
+                            decision.requested = std::num::NonZeroU32::new(2).unwrap();
+                            decision.music_pressure = "active";
+                            decision.music_cap = Some(2);
+                            decision.reasons.push("music_playback");
+                        }
                         pacer.charge(
                             std::time::Instant::now(),
                             u64::from(decision.requested.get()) * 512 * 1024,
@@ -247,7 +294,10 @@ pub(crate) async fn run_forward_session(
         Ok::<(), laravel::Error>(())
     }
     .await;
-    runtime.shutdown().await?;
+    match runtime {
+        Sender::Operator(owned) => owned.shutdown().await?,
+        Sender::Supervised(session) => session.release().await?,
+    }
     result
 }
 
@@ -315,6 +365,8 @@ pub(crate) async fn supervise_transfers(
     if laravel::context::Context::current().is_some() {
         laravel::context::add("worker_id", supervisor_id.clone());
     }
+    let pool = std::sync::Arc::new(SessionPool::default());
+    let broker = Broker::start(spool, pool.clone())?;
     let stop = AtomicBool::new(false);
     let mut active = FuturesUnordered::new();
     let mut running = HashSet::new();
@@ -323,12 +375,13 @@ pub(crate) async fn supervise_transfers(
     let mut discovery_due = Instant::now();
     log("Transfer supervisor ready; assigned SOCKS5 routes only.");
 
-    let result = async {
+    let result = pool.scope(async {
         while !shutdown.is_requested() {
             if active.len() < workers && Instant::now() >= discovery_due {
                 cooldown.retain(|_, until: &mut Instant| *until > Instant::now());
                 if spool.supervisor_root_ready().await? {
-                    let page = orchestration::candidates(cursor).await?;
+                    let shared = pool.owned_ids();
+                    let page = orchestration::candidates_with_owned(cursor, &shared).await?;
                     if page.is_empty() {
                         cursor = 0;
                     }
@@ -339,7 +392,10 @@ pub(crate) async fn supervise_transfers(
                         cursor = candidate.session_id;
                         if running.contains(&cursor)
                             || cooldown.contains_key(&cursor)
-                            || !orchestration::is_ready(candidate, download).await?
+                            || !orchestration::is_ready_with_owner(candidate, download, shared.contains(&cursor)).await?
+                            || spool
+                                .session_yield_requested(candidate.user_id, candidate.session_id)
+                                .unwrap_or(false)
                         {
                             continue;
                         }
@@ -434,12 +490,12 @@ pub(crate) async fn supervise_transfers(
         }
         Ok::<(), laravel::Error>(())
     }
-    .instrument(crate::observability::correlation::worker_span(&supervisor_id, None))
+    .instrument(crate::observability::correlation::worker_span(&supervisor_id, None)))
     .await;
 
     // Never drop in-flight runtime futures on graceful stop or discovery failure.
     stop.store(true, Ordering::Relaxed);
-    while let Some((user_id, session_id, probe_token, result)) = active.next().await {
+    while let Some((user_id, session_id, probe_token, result)) = pool.scope(active.next()).await {
         settle_circuit_outcome(user_id, session_id, probe_token.as_deref(), &result).await;
         if result.is_err() {
             tracing::warn!(
@@ -448,5 +504,7 @@ pub(crate) async fn supervise_transfers(
             );
         }
     }
-    result
+    let drained = broker.shutdown().await;
+    let closed = pool.drain(true).await;
+    result.and(drained).and(closed)
 }

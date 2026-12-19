@@ -600,7 +600,22 @@ pub async fn update_connection(
     load_connection_item(owner, session_id).await
 }
 
+async fn retire_shared_sender(owner: i64, session_id: i64) -> laravel::Result<()> {
+    #[cfg(feature = "grammers-client")]
+    {
+        use super::super::services::session_broker::{self, Command};
+        session_broker::request::<()>(owner, Command::Retire { session: session_id }).await?;
+    }
+    #[cfg(not(feature = "grammers-client"))]
+    let _ = (owner, session_id);
+    Ok(())
+}
+
 async fn reclaim_stale_session_lock(owner: i64, session_id: i64) -> laravel::Result<bool> {
+    #[cfg(feature = "grammers-client")]
+    if super::super::services::session_manager::try_recover_stale_local_lock(owner, session_id).await? {
+        return Ok(true);
+    }
     let changed = db::query!(
         "UPDATE telegram_sessions
          SET owner_token=NULL,
@@ -611,7 +626,7 @@ async fn reclaim_stale_session_lock(owner: i64, session_id: i64) -> laravel::Res
              updated_at=clock_timestamp()
          WHERE id={session_id}
            AND user_id={owner}
-           AND owner_token IS NOT NULL
+           AND owner_token IS NOT NULL AND owner_guard_identity IS NULL
            AND (
                COALESCE(last_heartbeat_at, acquired_at) IS NULL
                OR COALESCE(last_heartbeat_at, acquired_at) < clock_timestamp() - interval '2 minutes'
@@ -630,6 +645,8 @@ pub async fn disconnect_connection(actor: &User, session_id: i64, password: &Pas
     if !laravel::hash::check(password, &actor.password).await {
         return Err(laravel::abort_with(403, "Current password required."));
     }
+
+    retire_shared_sender(owner, session_id).await?;
 
     let state = db::transaction(async |_| {
         let acct_pw = db::query!("SELECT password FROM users WHERE id={owner} AND suspended_at IS NULL FOR SHARE")
@@ -827,7 +844,6 @@ pub async fn create_destination_with_creator<C: TelegramDestinationCreator>(
     .ok_or_else(|| laravel::abort(404))?;
     let kind: String = row.try_get("kind")?;
     let state: String = row.try_get("state")?;
-    let in_use: bool = row.try_get("in_use")?;
     let invalid: bool = row.try_get("invalid")?;
     if kind != "personal" {
         return Err(laravel::abort_with(
@@ -841,13 +857,18 @@ pub async fn create_destination_with_creator<C: TelegramDestinationCreator>(
             "Authorize this Telegram connection before creating a channel or group.",
         ));
     }
-    if in_use && !reclaim_stale_session_lock(owner, session_id).await? {
-        return Err(laravel::abort_with(
-            409,
-            "Telegram connection is currently busy in another process.",
-        ));
+    if row.try_get::<bool>("in_use")? {
+        #[cfg(feature = "grammers-client")]
+        let shared = super::super::services::session_manager::is_shared(owner, session_id).await?;
+        #[cfg(not(feature = "grammers-client"))]
+        let shared = false;
+        if !shared && !reclaim_stale_session_lock(owner, session_id).await? {
+            return Err(laravel::abort_with(
+                409,
+                "Telegram connection is currently busy in another process.",
+            ));
+        }
     }
-
     let created = creator
         .create_destination(owner, session_id, clean_kind, clean_title, clean_about)
         .await
@@ -1536,23 +1557,33 @@ pub async fn release_session_lock(actor: &User, session_id: i64) -> laravel::Res
     if session_id <= 0 {
         return Err(laravel::abort_with(422, "Invalid connection identifier."));
     }
+    retire_shared_sender(owner, session_id).await?;
     browser_auth::cancel_session_challenges(owner, session_id).await?;
 
     db::transaction(async |_| {
-        let updated = db::query!(
-            "UPDATE telegram_sessions
-             SET owner_token=NULL,
-                 owner_guard_identity=NULL,
-                 acquired_at=NULL,
-                 last_heartbeat_at=NULL,
-                 fence=fence+1,
-                 updated_at=clock_timestamp()
-             WHERE id={session_id} AND user_id={owner}"
+        let state = db::query!(
+            "SELECT state, owner_token IS NOT NULL AND owner_guard_identity IS NOT NULL AS guarded
+             FROM telegram_sessions WHERE id={session_id} AND user_id={owner} FOR UPDATE"
         )
-        .update()
-        .await?;
-        if updated == 0 {
-            return Err(laravel::abort(404));
+        .select_one()
+        .await?
+        .ok_or_else(|| laravel::abort(404))?;
+        if state.try_get::<String>("state")? == "authorized" && state.try_get::<bool>("guarded")? {
+            if !reclaim_stale_session_lock(owner, session_id).await? {
+                return Err(laravel::abort_with(
+                    409,
+                    "Telegram connection is currently busy in another process.",
+                ));
+            }
+        } else {
+            db::query!(
+                "UPDATE telegram_sessions
+                 SET owner_token=NULL, owner_guard_identity=NULL, acquired_at=NULL, last_heartbeat_at=NULL,
+                     fence=fence+1, updated_at=clock_timestamp()
+                 WHERE id={session_id} AND user_id={owner}"
+            )
+            .update()
+            .await?;
         }
         identity::record_audit_event(
             Some(owner),

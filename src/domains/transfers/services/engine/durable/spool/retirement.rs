@@ -177,6 +177,7 @@ impl Spool {
                     name,
                     "." | ".."
                         | ".transfer-supervisor.lock"
+                        | ".telegram-runtime.sock"
                         | ".transfer-maintenance.lock"
                         | UPLOAD_POLICY
                         | ACCOUNT_UPLOAD_POLICY
@@ -222,6 +223,7 @@ impl Spool {
                         })
                     || name
                         .strip_prefix(".telegram-session-")
+                        .or_else(|| name.strip_prefix(".telegram-waiting-"))
                         .and_then(|v| v.strip_suffix(".lock"))
                         .and_then(|v| v.split_once('-'))
                         .is_some_and(|(user, id)| {

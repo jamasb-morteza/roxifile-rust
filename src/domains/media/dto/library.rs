@@ -42,7 +42,7 @@ pub struct SyncChatTracksInput {
     pub tracks: Vec<DiscoveredMessageTrack>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SyncChatTracksResult {
     pub chat: MediaChatSummary,
     pub inserted: i64,

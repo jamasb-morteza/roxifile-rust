@@ -47,6 +47,7 @@ export function useMusicPlayer() {
         setShuffle(false);
     }, []);
     useEffect(() => {
+        const element = audio.current;
         const clear = () => reset();
         const scopeChanged = (event: StorageEvent) => {
             if (
@@ -64,7 +65,11 @@ export function useMusicPlayer() {
             window.removeEventListener('pagehide', clear);
             window.removeEventListener('storage', scopeChanged);
             sequence.current++;
-            audio.current?.pause();
+            if (element) {
+                element.pause();
+                element.removeAttribute('src');
+                element.load();
+            }
             if (graph.current) {
                 void graph.current.context.close().catch(() => {});
                 graph.current = null;
@@ -73,7 +78,8 @@ export function useMusicPlayer() {
     }, [reset]);
     const play = useCallback((element: HTMLAudioElement, token: number) => {
         if (graph.current?.context.state === 'suspended') void graph.current.context.resume().catch(() => {});
-        void element.play().catch(() => {
+        void element.play().catch((err) => {
+            if (err instanceof DOMException && err.name === 'AbortError') return;
             if (sequence.current === token) {
                 setPlaying(false);
                 setLoading(false);
@@ -123,20 +129,21 @@ export function useMusicPlayer() {
             setLoading(false);
         }
     }
-    function togglePlay() {
+    const togglePlay = useCallback(() => {
         const element = audio.current;
         if (!element || !track) return;
+        if (error || element.error) {
+            select(track);
+            return;
+        }
         if (!element.paused) {
             element.pause();
             return;
         }
         setError(false);
-        if (error) {
-            select(track);
-            return;
-        }
+        setLoading(true);
         play(element, sequence.current);
-    }
+    }, [track, error, select, play]);
     function seek(value: number) {
         const element = audio.current;
         if (!element || !Number.isFinite(element.duration) || !Number.isFinite(value)) return;
@@ -186,6 +193,7 @@ export function useMusicPlayer() {
             setError(false);
         },
         onPause: () => {
+            if (!audio.current?.paused) return;
             setPlaying(false);
             setLoading(false);
         },

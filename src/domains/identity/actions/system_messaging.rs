@@ -344,6 +344,66 @@ pub async fn claim_next_admin_messages(limit: i64) -> laravel::Result<Vec<Queued
     .await
 }
 
+#[cfg(feature = "grammers-client")]
+pub(crate) async fn deliver_claimed(owner: i64, session: i64, message: i64, direct: bool) -> laravel::Result<()> {
+    use crate::domains::telegram::services::{
+        session_broker::{self, Command},
+        session_manager::{Route, SharedSession, Work},
+    };
+    if admin_session_owner(session).await? != Some(owner) {
+        return Err(laravel::abort(403));
+    }
+    if session_broker::request::<()>(
+        owner,
+        Command::Notify {
+            session,
+            message,
+            direct,
+        },
+    )
+    .await?
+    .is_some()
+    {
+        return Ok(());
+    }
+    let login = laravel::config().section::<crate::config::TelegramLogin>().clone();
+    let proxy = match crate::domains::networking::proxy_registry::assigned(owner, session).await {
+        Ok(assigned) => Some(assigned.route.into_url()),
+        Err(_) if !direct && !login.proxy_url.trim().is_empty() => Some(login.proxy_url),
+        Err(_) if direct => None,
+        _ => return Err(laravel::abort(422)),
+    };
+    let route = Route {
+        api_id: login.api_id,
+        direct: direct && proxy.is_none(),
+        proxy,
+    };
+    let runtime = SharedSession::acquire(owner, session, route, Work::Notification).await?;
+    let result = async {
+        if admin_session_owner(session).await? != Some(owner) {
+            return Err(laravel::abort(403));
+        }
+        let row = db::query!(
+            "SELECT recipient_username,recipient_telegram_user_id,body FROM telegram_system_messages
+             WHERE id={message} AND admin_telegram_session_id={session} AND transport='admin_account' AND status='sending'"
+        )
+        .select_one()
+        .await?
+        .ok_or_else(|| laravel::abort(404))?;
+        let username: Option<String> = row.try_get("recipient_username")?;
+        let body: String = row.try_get("body")?;
+        runtime.send_direct_message(username.as_deref(), row.try_get("recipient_telegram_user_id")?, &body).await?;
+        // Never replay a confirmed remote send if its local acknowledgement fails.
+        mark_message_sent(message).await.map_err(|_|laravel::abort(504))
+    }
+    .await;
+    let cleanup = runtime.release().await;
+    if cleanup.is_err() {
+        tracing::warn!("Telegram notification sender cleanup failed");
+    }
+    result
+}
+
 pub async fn mark_message_sent(message_id: i64) -> laravel::Result<()> {
     db::query!(
         "UPDATE telegram_system_messages
@@ -363,7 +423,7 @@ pub async fn mark_message_failed(message_id: i64, error: &str, retryable: bool) 
         "UPDATE telegram_system_messages
          SET status = CASE WHEN {retryable} AND attempts < {MAX_SYSTEM_MESSAGE_ATTEMPTS} THEN 'queued' ELSE 'failed' END,
              last_error = {truncated}
-         WHERE id = {message_id}"
+         WHERE id = {message_id} AND status='sending'"
     )
     .update()
     .await?;

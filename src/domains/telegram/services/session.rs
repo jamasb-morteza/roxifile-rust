@@ -127,10 +127,20 @@ impl PostgresSession {
     }
 
     async fn mutate(&self, apply: impl FnOnce(&mut Snapshot) + Send) -> Result<(), SessionError> {
+        self.mutate_if_changed(move |snapshot| {
+            apply(snapshot);
+            true
+        })
+        .await
+    }
+
+    async fn mutate_if_changed(&self, apply: impl FnOnce(&mut Snapshot) -> bool + Send) -> Result<(), SessionError> {
         let _guard = self.writes.lock().await;
         let mut next = self.read()?.clone();
         let previous_dc = next.home_dc;
-        apply(&mut next);
+        if !apply(&mut next) {
+            return Ok(());
+        }
         if next.home_dc != previous_dc && self.lease.account_id().is_some() {
             let target = Some(next.home_dc).filter(|dc| (1..=5).contains(dc));
             self.context
@@ -209,14 +219,29 @@ impl Session for PostgresSession {
     }
     fn cache_peers(&self, peers: Vec<PeerInfo>) -> BoxFuture<'_, Result<(), Self::Error>> {
         Box::pin(async move {
-            self.mutate(move |s| {
+            if peers.is_empty() {
+                return Ok(());
+            }
+            self.mutate_if_changed(move |s| {
+                let mut by_id: std::collections::HashMap<_, _> = s
+                    .peers
+                    .iter()
+                    .enumerate()
+                    .map(|(index, peer)| (peer.id(), index))
+                    .collect();
+                let mut changed = false;
                 for peer in peers {
-                    if let Some(old) = s.peers.iter_mut().find(|p| p.id() == peer.id()) {
+                    let index = *by_id.entry(peer.id()).or_insert(s.peers.len());
+                    if let Some(old) = s.peers.get_mut(index) {
+                        let before = old.clone();
                         old.extend_info(&peer);
+                        changed |= *old != before;
                     } else {
                         s.peers.push(peer);
+                        changed = true;
                     }
                 }
+                changed
             })
             .await
         })

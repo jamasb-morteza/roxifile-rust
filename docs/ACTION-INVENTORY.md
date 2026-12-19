@@ -228,6 +228,12 @@ Source: `src/domains/media/actions/library.rs`, `src/domains/media/dto/library.r
 
 | Use case (Rust function name) | Domain status |
 | --- | --- |
+| `broker_actor`, `candidates_with_owned`, `is_ready_with_owner` | Telegram actions reload the active actor and include only this supervisor’s held sessions alongside unowned transfer candidates. The session manager checks the actual lease before work |
+| `receive_for_owner`, `deliver_claimed` | Managed inbox and identity messaging recheck service eligibility and use distinct permits on the same verified sender. Message delivery reloads the claimed row by ID |
+| `list_discovery_connections` | `telegram/actions/discovery.rs` lists eligible personal sessions for the current owner without loading settings, drives or quota details |
+| `list_session_dialogs` | `telegram/actions/discovery.rs` retains paginated search and adds an explicit single-username lookup for the Music picker |
+| `sync_chat_live` | `media/actions/library.rs` reads one audio page, releases the sync permit and skips old messages before indexing and the locked library update |
+| `stream_document_range` | `telegram/actions/discovery.rs` authorizes metadata and range requests and streams aligned chunks with bounded buffering and reference recovery |
 | `list_chats` | Implemented in `media/actions/library.rs`; owner-scoped Telegram chat/channel music sources |
 | `upsert_chat` | Implemented in `media/actions/library.rs`; owner-locked chat/channel upsert with external cursor |
 | `sync_chat_tracks` | Implemented in `media/actions/library.rs`; incremental message cursor, fingerprint/track identity deduplication |

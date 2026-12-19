@@ -4,6 +4,7 @@ import {
     ChevronDown,
     ChevronUp,
     ListMusic,
+    RefreshCw,
     Music2,
     Pause,
     Play,
@@ -40,15 +41,22 @@ export default function MusicPlayerBar({ player: p, locale }: { player: MusicPla
                 disabled={!canPrevious}
                 onClick={() => p.step(-1)}
             >
-                <SkipBack />
+                <SkipBack className="rtl:rotate-180" />
             </Button>
             <Button
                 size="icon"
-                aria-label={p.playing ? t('Pause', 'توقف پخش') : t('Play', 'پخش')}
+                data-playback-retry={p.error || undefined}
+                aria-label={
+                    p.error
+                        ? t('Retry playback', 'تلاش دوباره برای پخش')
+                        : p.playing || p.loading
+                          ? t('Pause', 'توقف پخش')
+                          : t('Play', 'پخش')
+                }
                 disabled={!track}
                 onClick={p.togglePlay}
             >
-                {p.playing ? <Pause /> : <Play />}
+                {p.error ? <RefreshCw /> : p.playing || p.loading ? <Pause /> : <Play />}
             </Button>
             <Button
                 size="icon"
@@ -57,7 +65,7 @@ export default function MusicPlayerBar({ player: p, locale }: { player: MusicPla
                 disabled={!canNext}
                 onClick={() => p.step(1)}
             >
-                <SkipForward />
+                <SkipForward className="rtl:rotate-180" />
             </Button>
         </div>
     );
@@ -89,7 +97,7 @@ export default function MusicPlayerBar({ player: p, locale }: { player: MusicPla
                                     <button
                                         className="flex w-full min-w-0 items-center gap-2 p-2 text-start hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
                                         aria-current={item.id === track.id || undefined}
-                                        onClick={() => p.select(item)}
+                                        onClick={() => (item.id === track.id ? p.togglePlay() : p.select(item))}
                                     >
                                         <Artwork source={item.artwork} className="size-8" />
                                         <span className="min-w-0 flex-1 truncate text-sm">
@@ -107,6 +115,10 @@ export default function MusicPlayerBar({ player: p, locale }: { player: MusicPla
                     ) : (
                         <>
                             <div className="flex flex-wrap items-center gap-2">
+                                <Button size="sm" variant="ghost" onClick={p.reset}>
+                                    <X />
+                                    {t('Stop and close', 'توقف و بستن')}
+                                </Button>
                                 <Button variant="outline" size="sm" aria-pressed={p.shuffle} onClick={p.toggleShuffle}>
                                     <Shuffle />
                                     {t('Shuffle', 'تصادفی')}
@@ -188,7 +200,7 @@ export default function MusicPlayerBar({ player: p, locale }: { player: MusicPla
                         </p>
                         {p.error && track && (
                             <p role="alert" className="text-xs text-danger-text">
-                                {t('Playback failed. Play to retry.', 'پخش ناموفق بود؛ دوباره پخش کنید.')}
+                                {t('Playback failed. Try again.', 'پخش ناموفق بود. دوباره تلاش کنید.')}
                             </p>
                         )}
                         {p.loading && track && (

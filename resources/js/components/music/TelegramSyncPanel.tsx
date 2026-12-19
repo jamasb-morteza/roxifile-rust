@@ -15,15 +15,38 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAccountText } from '@/components/account/AccountFields';
-import type { TelegramConnectionItem } from '@/components/account/TelegramConnectionsSection';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { IconBadge, iconToneClass, type IconTone } from '@/components/ui/icon-badge';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
-import { errorLabel, json, mutate } from '@/lib/catalog-ui';
+import { errorLabel, json, mutate, RequestError } from '@/lib/catalog-ui';
 import { storageSize } from '@/lib/storage-usage';
 import { useLocale } from '@/lib/ui-preferences';
+
+type MusicConnection = { id: string; label: string; account_id: string; is_default: boolean };
+
+const dialogFreshnessMs = 5 * 60_000;
+const handlePattern = /^(?:@|(?:https?:\/\/)?(?:t|telegram)\.me\/)([a-z0-9_]{3,32})\/?$/i;
+
+function matchesDialog(dialog: DiscoveredDialogItem, query: string) {
+    const raw = query.trim().toLowerCase();
+    const handle = raw.match(handlePattern)?.[1] ?? raw.replace(/^@+/, '');
+    return (
+        !raw ||
+        dialog.title.toLowerCase().includes(raw) ||
+        (!!handle && dialog.username?.toLowerCase().includes(handle)) ||
+        dialog.external_chat_id.includes(raw)
+    );
+}
+
+function connectionBusy(err: unknown) {
+    return (
+        err instanceof RequestError &&
+        err.status === 409 &&
+        err.serverMessage === 'Telegram connection is currently busy in another process.'
+    );
+}
 
 type MediaChatItem = {
     id: string;
@@ -128,13 +151,14 @@ export function TelegramSyncPanel({
     const t = useAccountText();
     const locale = useLocale();
     const dialogRef = useRef<HTMLDialogElement>(null);
-    const searchInputRef = useRef<HTMLInputElement>(null);
     const autoLoadedConnectionRef = useRef<string | null>(null);
     const dialogsAbortRef = useRef<AbortController | null>(null);
     const dialogsOffsetRef = useRef(0);
     const dialogsRequestIdRef = useRef(0);
     const baseDialogsRef = useRef<{
         connectionId: string;
+        accountId: string;
+        loadedAt: number;
         items: DiscoveredDialogItem[];
         hasMore: boolean;
         offset: number;
@@ -143,11 +167,15 @@ export function TelegramSyncPanel({
     const lastAutoSearchRef = useRef<string | null>(null);
 
     const [activeTab, setActiveTab] = useState<ModalTab>('browse');
-    const [connections, setConnections] = useState<TelegramConnectionItem[]>([]);
+    const [authorizedConnections, setConnections] = useState<MusicConnection[]>([]);
+    const [overviewError, setOverviewError] = useState<string | null>(null);
+    const [overviewAttempt, setOverviewAttempt] = useState(0);
+    const [documentsOpen, setDocumentsOpen] = useState(false);
+    const [waiting, setWaiting] = useState(false);
     const [overviewLoaded, setOverviewLoaded] = useState(false);
     const [selectedConnectionId, setSelectedConnectionId] = useState('');
     const [chats, setChats] = useState<MediaChatItem[]>([]);
-    const [documents, setDocuments] = useState<IndexedDocumentItem[]>([]);
+    const [documents, setDocuments] = useState<IndexedDocumentItem[] | null>(null);
 
     const [dialogs, setDialogs] = useState<DiscoveredDialogItem[]>([]);
     const [dialogsHasMore, setDialogsHasMore] = useState(false);
@@ -163,41 +191,22 @@ export function TelegramSyncPanel({
     const [notice, setNotice] = useState<string | null>(null);
     const [error, setError] = useState<string | null>(null);
 
-    const authorizedConnections = useMemo(
-        () => connections.filter((conn) => conn.state === 'authorized'),
-        [connections],
-    );
-
+    const selectedAccount = authorizedConnections.find((conn) => conn.id === selectedConnectionId)?.account_id;
     const syncedChatsByExternalId = useMemo(() => {
         const map = new Map<string, MediaChatItem>();
         for (const chat of chats) {
-            map.set(chat.external_chat_id, chat);
+            if (chat.session_id === selectedConnectionId) map.set(chat.external_chat_id, chat);
         }
         return map;
-    }, [chats]);
+    }, [chats, selectedConnectionId]);
 
     const filteredDialogs = useMemo(() => {
-        const raw = searchQuery.trim().toLowerCase();
-        const noAt = raw.replace(/^@+/, '');
-        return dialogs.filter((dialog) => {
-            if (!matchesKindFilter(dialog.peer_kind, kindFilter)) return false;
-            if (!raw) return true;
-            if (dialog.title.toLowerCase().includes(raw)) return true;
-            if (dialog.username && dialog.username.toLowerCase().includes(noAt)) return true;
-            return dialog.external_chat_id.toLowerCase().includes(raw);
-        });
-    }, [dialogs, kindFilter, searchQuery]);
-
-    const hasAnyLocalMatch = useMemo(() => {
-        const raw = searchQuery.trim().toLowerCase();
-        if (!raw) return true;
-        const noAt = raw.replace(/^@+/, '');
-        return dialogs.some((dialog) => {
-            if (dialog.title.toLowerCase().includes(raw)) return true;
-            if (dialog.username && dialog.username.toLowerCase().includes(noAt)) return true;
-            return dialog.external_chat_id.toLowerCase().includes(raw);
-        });
-    }, [dialogs, searchQuery]);
+        const remote = !!serverQuery && searchQuery.trim() === serverQuery;
+        return dialogs.filter(
+            (dialog) =>
+                matchesKindFilter(dialog.peer_kind, kindFilter) && (remote || matchesDialog(dialog, searchQuery)),
+        );
+    }, [dialogs, kindFilter, searchQuery, serverQuery]);
 
     const kindCounts = useMemo(() => {
         const counts = { all: dialogs.length, channel: 0, chat: 0, direct: 0 };
@@ -211,34 +220,54 @@ export function TelegramSyncPanel({
 
     const selectedDialogs = useMemo(() => Array.from(selectedByKey.values()), [selectedByKey]);
 
-    const loadOverview = useCallback(async (signal?: AbortSignal) => {
-        const emptyConnections: { data?: TelegramConnectionItem[]; connections?: TelegramConnectionItem[] } = {
-            data: [],
-        };
-        const [connRes, chatsRes, docsRes] = await Promise.all([
-            json<{ data?: TelegramConnectionItem[]; connections?: TelegramConnectionItem[] }>(
-                '/account/telegram-connections',
-                { signal },
-            ).catch(() => emptyConnections),
-            json<{ data: MediaChatItem[] }>('/media/chats', { signal }).catch(() => ({ data: [] as MediaChatItem[] })),
-            json<{ data: IndexedDocumentItem[] }>('/telegram/documents?limit=25', { signal }).catch(() => ({
-                data: [] as IndexedDocumentItem[],
-            })),
-        ]);
-        if (signal?.aborted) return;
+    const loadOverview = useCallback(
+        async (signal?: AbortSignal) => {
+            try {
+                const [connections, sources] = await Promise.all([
+                    json<{ data: MusicConnection[] }>('/media/telegram-connections', { signal }),
+                    json<{ data: MediaChatItem[] }>('/media/chats', { signal }),
+                ]);
+                if (signal?.aborted) return;
+                const list = connections.data;
+                const preferred = list.find((conn) => conn.is_default) ?? list[0];
+                const cached = baseDialogsRef.current;
+                if (
+                    cached &&
+                    (!list.some((conn) => conn.id === cached.connectionId && conn.account_id === cached.accountId) ||
+                        Date.now() - cached.loadedAt >= dialogFreshnessMs)
+                ) {
+                    baseDialogsRef.current = null;
+                    setDialogs([]);
+                    setSelectedByKey(new Map());
+                }
+                setConnections(list);
+                setSelectedConnectionId((prev) =>
+                    list.some((conn) => conn.id === prev) ? prev : (preferred?.id ?? ''),
+                );
+                setChats(sources.data);
+                if (signal) setActiveTab(sources.data.length ? 'sources' : 'browse');
+                setOverviewError(null);
+                setOverviewLoaded(true);
+            } catch (err) {
+                if (!signal?.aborted) setOverviewError(errorLabel(err, locale));
+            }
+        },
+        [locale],
+    );
 
-        const list: TelegramConnectionItem[] = connRes.data ?? connRes.connections ?? [];
-        setConnections(list);
-        const authorized = list.filter((conn) => conn.state === 'authorized');
-        const preferred = authorized.find((conn) => conn.is_default) ?? authorized[0];
-        setSelectedConnectionId((prev) => {
-            if (prev && authorized.some((conn) => conn.id === prev)) return prev;
-            return preferred?.id ?? '';
-        });
-        setChats(chatsRes.data);
-        setDocuments(docsRes.data);
-        setOverviewLoaded(true);
-    }, []);
+    useEffect(() => {
+        if (!open || activeTab !== 'sources' || !documentsOpen || !overviewLoaded || importingDocId) return;
+        const controller = new AbortController();
+        setDocuments(null);
+        void json<{ data: IndexedDocumentItem[] }>('/telegram/documents?limit=25', { signal: controller.signal })
+            .then((res) => {
+                if (!controller.signal.aborted) setDocuments(res.data);
+            })
+            .catch((err) => {
+                if (!controller.signal.aborted) setError(errorLabel(err, locale));
+            });
+        return () => controller.abort();
+    }, [open, activeTab, documentsOpen, overviewLoaded, importingDocId, locale]);
 
     const cancelPendingDialogsFetch = useCallback(() => {
         dialogsRequestIdRef.current += 1;
@@ -246,6 +275,7 @@ export function TelegramSyncPanel({
         dialogsAbortRef.current = null;
         inFlightQueryRef.current = null;
         setLoadingDialogs(false);
+        setWaiting(false);
     }, []);
 
     const fetchDialogs = useCallback(
@@ -253,14 +283,14 @@ export function TelegramSyncPanel({
             connectionId,
             append,
             queryText,
-            offsetOverride,
+            exact,
         }: {
             connectionId: string;
             append: boolean;
             queryText: string;
-            offsetOverride?: number;
+            exact?: boolean;
         }) => {
-            if (!connectionId) return;
+            if (!connectionId || !selectedAccount) return;
             const requestId = ++dialogsRequestIdRef.current;
             dialogsAbortRef.current?.abort();
             const controller = new AbortController();
@@ -272,25 +302,33 @@ export function TelegramSyncPanel({
             setError(null);
             if (!append) {
                 setNotice(null);
-                dialogsOffsetRef.current = 0;
             }
 
             try {
-                const nextOffset = append ? (offsetOverride ?? dialogsOffsetRef.current) : 0;
+                const nextOffset = append ? dialogsOffsetRef.current : 0;
                 const params = new URLSearchParams({
-                    limit: '200',
+                    limit: exact ? '1' : append ? '200' : '80',
                     offset: String(nextOffset),
                 });
+                if (exact) params.set('exact', 'true');
                 if (trimmedQuery) {
                     params.set('q', trimmedQuery);
                 }
-                const res = await json<DiscoveredDialogPage>(
-                    `/account/telegram-connections/${connectionId}/dialogs?${params.toString()}`,
-                    { signal: controller.signal },
-                );
+                const read = () =>
+                    json<DiscoveredDialogPage>(
+                        `/account/telegram-connections/${connectionId}/dialogs?${params.toString()}`,
+                        { signal: controller.signal },
+                    );
+                const res = await read().catch(async (err) => {
+                    if (!connectionBusy(err) || controller.signal.aborted) throw err;
+                    setWaiting(true);
+                    await new Promise((resolve) => window.setTimeout(resolve, 1200));
+                    if (controller.signal.aborted) throw err;
+                    return read();
+                });
                 if (controller.signal.aborted || dialogsRequestIdRef.current !== requestId) return;
 
-                const nextHasMore = Boolean(res.has_more);
+                const nextHasMore = Boolean(res.has_more && res.data.length);
                 const resolvedOffset = res.offset + res.data.length;
                 if (trimmedQuery === '') {
                     const nextBase =
@@ -305,6 +343,8 @@ export function TelegramSyncPanel({
                             : res.data;
                     baseDialogsRef.current = {
                         connectionId,
+                        accountId: selectedAccount,
+                        loadedAt: append ? (baseDialogsRef.current?.loadedAt ?? Date.now()) : Date.now(),
                         items: nextBase,
                         hasMore: nextHasMore,
                         offset: resolvedOffset,
@@ -340,121 +380,117 @@ export function TelegramSyncPanel({
                     inFlightQueryRef.current = null;
                     dialogsAbortRef.current = null;
                     setLoadingDialogs(false);
+                    setWaiting(false);
                 }
             }
         },
-        [locale],
+        [locale, selectedAccount],
     );
 
     useEffect(() => {
-        if (!open) {
-            autoLoadedConnectionRef.current = null;
-            baseDialogsRef.current = null;
-            lastAutoSearchRef.current = null;
-            cancelPendingDialogsFetch();
-            setSearchQuery('');
-            setServerQuery('');
-            return;
-        }
+        if (!open) return;
         const el = dialogRef.current;
         const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-        if (el && !el.open) {
-            el.showModal();
-        }
+        if (el && !el.open) el.showModal();
         const controller = new AbortController();
+        setOverviewError(null);
         void loadOverview(controller.signal);
-
         return () => {
             controller.abort();
-            baseDialogsRef.current = null;
-            lastAutoSearchRef.current = null;
             cancelPendingDialogsFetch();
-            if (el?.open) {
-                el.close();
-            }
-            if (previousFocus?.isConnected) {
-                previousFocus.focus();
-            }
+            autoLoadedConnectionRef.current = null;
+            lastAutoSearchRef.current = null;
+            setOverviewLoaded(false);
+            setConnections([]);
+            setDocumentsOpen(false);
+            setDocuments(null);
+            setDialogs([]);
+            setSelectedByKey(new Map());
+            setDialogsHasMore(false);
+            setSearchQuery('');
+            setServerQuery('');
+            setKindFilter('all');
+            setError(null);
+            setNotice(null);
+            if (el?.open) el.close();
+            if (previousFocus?.isConnected) previousFocus.focus();
         };
-    }, [open, loadOverview, cancelPendingDialogsFetch]);
+    }, [open, loadOverview, cancelPendingDialogsFetch, overviewAttempt]);
+
+    const restoreBase = useCallback(() => {
+        const cached = baseDialogsRef.current;
+        if (!cached || cached.connectionId !== selectedConnectionId || cached.accountId !== selectedAccount)
+            return false;
+        setDialogs(cached.items);
+        setDialogsHasMore(cached.hasMore);
+        dialogsOffsetRef.current = cached.offset;
+        setServerQuery('');
+        return true;
+    }, [selectedConnectionId, selectedAccount]);
 
     useEffect(() => {
-        if (!open || !overviewLoaded || !selectedConnectionId) return;
+        if (!open || !overviewLoaded || activeTab !== 'browse' || !selectedAccount || syncingBatch) return;
         if (autoLoadedConnectionRef.current === selectedConnectionId) return;
         autoLoadedConnectionRef.current = selectedConnectionId;
-        void fetchDialogs({ connectionId: selectedConnectionId, append: false, queryText: '', offsetOverride: 0 });
-    }, [open, overviewLoaded, selectedConnectionId, fetchDialogs]);
+        if (!restoreBase()) void fetchDialogs({ connectionId: selectedConnectionId, append: false, queryText: '' });
+    }, [
+        open,
+        overviewLoaded,
+        activeTab,
+        selectedAccount,
+        selectedConnectionId,
+        syncingBatch,
+        restoreBase,
+        fetchDialogs,
+    ]);
 
     useEffect(() => {
-        if (!open || !overviewLoaded || activeTab !== 'browse' || !selectedConnectionId || syncingBatch) return;
-        if (autoLoadedConnectionRef.current !== selectedConnectionId) return;
         const trimmed = searchQuery.trim();
-        if (trimmed === '') {
-            const hasActiveServerQuery =
-                serverQuery !== '' || (inFlightQueryRef.current !== null && inFlightQueryRef.current !== '');
-            if (!hasActiveServerQuery) return;
-            cancelPendingDialogsFetch();
-            lastAutoSearchRef.current = null;
-            const cached = baseDialogsRef.current;
-            if (cached && cached.connectionId === selectedConnectionId) {
-                setDialogs(cached.items);
-                setDialogsHasMore(cached.hasMore);
-                dialogsOffsetRef.current = cached.offset;
-                setServerQuery('');
-                setNotice(null);
-                setError(null);
-                return;
-            }
-            const timer = window.setTimeout(() => {
-                void fetchDialogs({
-                    connectionId: selectedConnectionId,
-                    append: false,
-                    queryText: '',
-                    offsetOverride: 0,
-                });
-            }, 250);
-            return () => window.clearTimeout(timer);
-        }
-        if (trimmed === serverQuery) return;
-        if (serverQuery !== '' && !hasAnyLocalMatch && baseDialogsRef.current?.connectionId === selectedConnectionId) {
-            const cached = baseDialogsRef.current;
-            setDialogs(cached.items);
-            setDialogsHasMore(cached.hasMore);
-            dialogsOffsetRef.current = cached.offset;
-            setServerQuery('');
-            setNotice(null);
-            setError(null);
+        if (
+            !open ||
+            !overviewLoaded ||
+            activeTab !== 'browse' ||
+            !selectedAccount ||
+            syncingBatch ||
+            loadingDialogs ||
+            trimmed === serverQuery ||
+            !handlePattern.test(trimmed) ||
+            dialogs.some((item) => matchesDialog(item, trimmed))
+        )
             return;
-        }
-        if (hasAnyLocalMatch || loadingDialogs) return;
-        const isHandleOrLink = trimmed.startsWith('@') || trimmed.includes('t.me/');
-        const shouldAutoSearch = (trimmed.length >= 3 || isHandleOrLink) && (dialogsHasMore || isHandleOrLink);
         const autoKey = `${selectedConnectionId}:${trimmed}`;
-        if (!shouldAutoSearch || lastAutoSearchRef.current === autoKey) return;
+        if (lastAutoSearchRef.current === autoKey) return;
         const timer = window.setTimeout(() => {
             lastAutoSearchRef.current = autoKey;
-            void fetchDialogs({
-                connectionId: selectedConnectionId,
-                append: false,
-                queryText: trimmed,
-                offsetOverride: 0,
-            });
+            void fetchDialogs({ connectionId: selectedConnectionId, append: false, queryText: trimmed, exact: true });
         }, 650);
         return () => window.clearTimeout(timer);
     }, [
         open,
         overviewLoaded,
         activeTab,
+        selectedAccount,
         selectedConnectionId,
         syncingBatch,
+        loadingDialogs,
         searchQuery,
         serverQuery,
-        hasAnyLocalMatch,
-        loadingDialogs,
-        dialogsHasMore,
-        cancelPendingDialogsFetch,
+        dialogs,
         fetchDialogs,
     ]);
+
+    function changeSearch(value: string) {
+        setSearchQuery(value);
+        lastAutoSearchRef.current = null;
+        if (inFlightQueryRef.current) cancelPendingDialogsFetch();
+        if (serverQuery && !restoreBase()) {
+            setDialogs([]);
+            setServerQuery('');
+            setDialogsHasMore(false);
+        }
+        setError(null);
+        setNotice(null);
+    }
 
     if (!open) {
         return null;
@@ -484,132 +520,82 @@ export function TelegramSyncPanel({
         setSelectedByKey(new Map());
     }
 
-    async function handleSyncDialogsBatch(targets: DiscoveredDialogItem[]) {
-        if (targets.length === 0 || syncingBatch) return;
+    async function syncSources(targets: (DiscoveredDialogItem | MediaChatItem)[]) {
+        if (!targets.length || syncingBatch) return;
         cancelPendingDialogsFetch();
         setSyncingBatch(true);
         setError(null);
         setNotice(null);
-
         let insertedTotal = 0;
-        let duplicatesTotal = 0;
-        let succeededCount = 0;
-        const failedTitles: string[] = [];
-        const succeededKeys = new Set<string>();
-        let lastErrorMessage: string | null = null;
-
+        let succeeded = 0;
+        const failed: string[] = [];
+        const finished = new Set<string>();
         try {
-            for (let i = 0; i < targets.length; i += 1) {
-                const dialog = targets[i];
-                setSyncProgress({ current: i + 1, total: targets.length, title: dialog.title });
+            for (const [index, item] of targets.entries()) {
+                setSyncProgress({ current: index + 1, total: targets.length, title: item.title });
                 try {
-                    const chat = await mutate<MediaChatItem>('/media/chats', 'POST', {
-                        session_id: selectedConnectionId ? Number(selectedConnectionId) : undefined,
-                        peer_kind: mapChatKindForMedia(dialog.peer_kind),
-                        external_chat_id: dialog.external_chat_id,
-                        title: dialog.title,
-                        username: dialog.username ?? undefined,
+                    const saved = 'id' in item ? item : syncedChatsByExternalId.get(item.external_chat_id);
+                    const sessionId = saved?.session_id ?? selectedConnectionId;
+                    if (!authorizedConnections.some((conn) => conn.id === sessionId)) {
+                        failed.push(
+                            t(
+                                `${item.title} needs its original connection.`,
+                                `اتصال اصلی «${item.title}» در دسترس نیست.`,
+                            ),
+                        );
+                        continue;
+                    }
+                    const chat =
+                        saved ??
+                        (await mutate<MediaChatItem>('/media/chats', 'POST', {
+                            session_id: Number(sessionId),
+                            peer_kind: mapChatKindForMedia(item.peer_kind),
+                            external_chat_id: item.external_chat_id,
+                            title: item.title,
+                            username: item.username ?? undefined,
+                        }));
+                    const sync = () =>
+                        mutate<SyncLiveResult>(`/media/chats/${chat.id}/sync-live`, 'POST', {
+                            session_id: Number(sessionId),
+                            limit: 50,
+                        });
+                    const result = await sync().catch(async (err) => {
+                        if (!connectionBusy(err)) throw err;
+                        setWaiting(true);
+                        await new Promise((resolve) => window.setTimeout(resolve, 1200));
+                        return sync();
                     });
-                    const res = await mutate<SyncLiveResult>(`/media/chats/${chat.id}/sync-live`, 'POST', {
-                        session_id: selectedConnectionId ? Number(selectedConnectionId) : undefined,
-                        limit: 50,
-                    });
-                    insertedTotal += res.inserted;
-                    duplicatesTotal += res.duplicates_skipped;
-                    succeededCount += 1;
-                    succeededKeys.add(dialogKey(dialog));
+                    insertedTotal += result.inserted;
+                    succeeded++;
+                    finished.add(dialogKey(item));
                 } catch (err) {
-                    failedTitles.push(dialog.title);
-                    lastErrorMessage = errorLabel(err, locale);
+                    failed.push(`${item.title} — ${errorLabel(err, locale)}`);
+                    if (err instanceof RequestError && err.status === 429) {
+                        if (index + 1 < targets.length)
+                            failed.push(
+                                t(
+                                    'Rate limit reached. Remaining sources were skipped.',
+                                    'به محدودیت درخواست رسیدیم. منابع باقی‌مانده همگام نشدند.',
+                                ),
+                            );
+                        break;
+                    }
+                } finally {
+                    setWaiting(false);
                 }
             }
-
-            if (succeededKeys.size > 0) {
-                setSelectedByKey((prev) => {
-                    const next = new Map(prev);
-                    for (const key of succeededKeys) next.delete(key);
-                    return next;
-                });
-                await loadOverview();
-                await onSynced();
-            }
-
-            if (succeededCount > 0) {
-                setNotice(
-                    t(
-                        `Synced ${succeededCount} source(s): ${insertedTotal} new tracks (${duplicatesTotal} duplicates skipped).`,
-                        `${succeededCount} منبع همگام‌سازی شد: ${insertedTotal} قطعه جدید اضافه و ${duplicatesTotal} مورد تکراری رد شد.`,
-                    ),
-                );
-            }
-            if (failedTitles.length > 0) {
-                setError(
-                    t(
-                        `Failed for ${failedTitles.join(', ')}: ${lastErrorMessage ?? 'Unknown error'}`,
-                        `خطا در همگام‌سازی ${failedTitles.join('، ')}: ${lastErrorMessage ?? 'خطای نامشخص'}`,
-                    ),
-                );
-            }
-        } finally {
-            setSyncProgress(null);
-            setSyncingBatch(false);
-        }
-    }
-
-    async function handleSyncSavedChats(targets: MediaChatItem[]) {
-        if (targets.length === 0 || syncingBatch) return;
-        cancelPendingDialogsFetch();
-        setSyncingBatch(true);
-        setError(null);
-        setNotice(null);
-
-        let insertedTotal = 0;
-        let duplicatesTotal = 0;
-        let succeededCount = 0;
-        const failedTitles: string[] = [];
-        let lastErrorMessage: string | null = null;
-
-        try {
-            for (let i = 0; i < targets.length; i += 1) {
-                const chat = targets[i];
-                const sessionForChat = chat.session_id
-                    ? Number(chat.session_id)
-                    : selectedConnectionId
-                      ? Number(selectedConnectionId)
-                      : undefined;
-                setSyncProgress({ current: i + 1, total: targets.length, title: chat.title });
-                try {
-                    const res = await mutate<SyncLiveResult>(`/media/chats/${chat.id}/sync-live`, 'POST', {
-                        session_id: sessionForChat,
-                        limit: 50,
-                    });
-                    insertedTotal += res.inserted;
-                    duplicatesTotal += res.duplicates_skipped;
-                    succeededCount += 1;
-                } catch (err) {
-                    failedTitles.push(chat.title);
-                    lastErrorMessage = errorLabel(err, locale);
-                }
-            }
-
-            if (succeededCount > 0) {
-                await loadOverview();
+            setSelectedByKey((prev) => new Map([...prev].filter(([key]) => !finished.has(key))));
+            await loadOverview();
+            if (succeeded) {
                 await onSynced();
                 setNotice(
                     t(
-                        `Synced ${succeededCount} source(s): ${insertedTotal} new tracks (${duplicatesTotal} duplicates skipped).`,
-                        `${succeededCount} منبع همگام‌سازی شد: ${insertedTotal} قطعه جدید اضافه و ${duplicatesTotal} مورد تکراری رد شد.`,
+                        `Synced ${succeeded} source(s) · ${insertedTotal} new tracks`,
+                        `${succeeded} منبع همگام‌سازی شد · ${insertedTotal} قطعه جدید`,
                     ),
                 );
             }
-            if (failedTitles.length > 0) {
-                setError(
-                    t(
-                        `Failed for ${failedTitles.join(', ')}: ${lastErrorMessage ?? 'Unknown error'}`,
-                        `خطا در همگام‌سازی ${failedTitles.join('، ')}: ${lastErrorMessage ?? 'خطای نامشخص'}`,
-                    ),
-                );
-            }
+            if (failed.length) setError(failed.join(' · '));
         } finally {
             setSyncProgress(null);
             setSyncingBatch(false);
@@ -660,60 +646,50 @@ export function TelegramSyncPanel({
             onClick={(event) => {
                 if (event.target === dialogRef.current && !syncingBatch) onClose();
             }}
-            className="m-auto w-[min(44rem,calc(100vw-1.5rem))] max-h-[88dvh] overflow-hidden rounded-2xl border border-border/80 bg-card p-0 text-foreground shadow-2xl open:flex open:flex-col backdrop:bg-black/45"
+            className="m-auto w-[min(42rem,calc(100vw-1rem))] max-h-[92dvh] overflow-hidden rounded-2xl border border-border/80 bg-card p-0 text-foreground shadow-2xl open:flex open:flex-col backdrop:bg-black/45"
         >
-            <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-border/75 bg-card px-4 py-3.5 sm:px-5">
-                <div className="flex min-w-0 items-center gap-3">
-                    <IconBadge icon={Radio} tone="sky" size="md" />
+            <header className="flex shrink-0 items-center justify-between gap-2 border-b bg-card px-3 py-2.5 sm:px-5">
+                <div className="flex min-w-0 flex-1 items-center gap-2">
+                    <IconBadge icon={Radio} tone="sky" size="sm" />
                     <div className="min-w-0">
                         <h2 id="telegram-sync-modal-title" className="truncate text-sm font-semibold sm:text-base">
                             {t('Sync from Telegram', 'همگام‌سازی از تلگرام')}
                         </h2>
-                        <p className="truncate text-xs text-muted-foreground">
-                            {t(
-                                'Pick one or multiple channels, groups, or chats to import audio tracks.',
-                                'یک یا چند کانال، گروه یا چت را انتخاب کنید تا فایل‌های صوتی آن به کتابخانه اضافه شود.',
-                            )}
-                        </p>
+                        {authorizedConnections.length === 1 && (
+                            <p className="truncate text-xs text-muted-foreground" dir="auto">
+                                {authorizedConnections[0].label || `Telegram #${authorizedConnections[0].id}`}
+                            </p>
+                        )}
                     </div>
                 </div>
                 <div className="flex items-center gap-2">
                     {authorizedConnections.length > 1 ? (
                         <select
                             aria-label={t('Telegram connection', 'اتصال تلگرام')}
-                            className="h-8 max-w-44 rounded-lg border border-input bg-background px-2 text-xs font-medium"
+                            className="h-8 max-w-28 sm:max-w-44 rounded-lg border border-input bg-background px-2 text-xs font-medium"
                             value={selectedConnectionId}
-                            disabled={syncingBatch || loadingDialogs}
+                            disabled={syncingBatch}
                             onChange={(event) => {
                                 const nextId = event.target.value;
-                                autoLoadedConnectionRef.current = nextId;
-                                baseDialogsRef.current = null;
+                                cancelPendingDialogsFetch();
+                                autoLoadedConnectionRef.current = null;
                                 lastAutoSearchRef.current = null;
                                 setSelectedConnectionId(nextId);
                                 setDialogs([]);
                                 setSelectedByKey(new Map());
                                 setDialogsHasMore(false);
-                                dialogsOffsetRef.current = 0;
                                 setServerQuery('');
-                                void fetchDialogs({
-                                    connectionId: nextId,
-                                    append: false,
-                                    queryText: searchQuery,
-                                    offsetOverride: 0,
-                                });
+                                setSearchQuery('');
+                                setError(null);
+                                setNotice(null);
                             }}
                         >
                             {authorizedConnections.map((conn) => (
                                 <option key={conn.id} value={conn.id}>
-                                    {conn.label || `${conn.kind} #${conn.id}`}
+                                    {conn.label || `Telegram #${conn.id}`}
                                 </option>
                             ))}
                         </select>
-                    ) : authorizedConnections.length === 1 ? (
-                        <Badge variant="outline" className="text-xs">
-                            {authorizedConnections[0].label ||
-                                `${authorizedConnections[0].kind} #${authorizedConnections[0].id}`}
-                        </Badge>
                     ) : null}
                     <Button
                         type="button"
@@ -728,8 +704,15 @@ export function TelegramSyncPanel({
                 </div>
             </header>
 
-            <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3.5 sm:px-5">
-                {!overviewLoaded ? (
+            <div className="min-h-0 min-w-0 flex-1 overflow-y-auto px-3 py-3 sm:px-5">
+                {overviewError ? (
+                    <div role="alert" className="space-y-2 text-sm text-danger-text">
+                        <p>{overviewError}</p>
+                        <Button size="sm" variant="outline" onClick={() => setOverviewAttempt((n) => n + 1)}>
+                            {t('Retry', 'تلاش دوباره')}
+                        </Button>
+                    </div>
+                ) : !overviewLoaded ? (
                     <div className="space-y-2.5 py-2" role="status" aria-label={t('Loading…', 'در حال بارگذاری…')}>
                         {Array.from({ length: 4 }, (_, i) => (
                             <div key={i} className="flex items-center gap-3 rounded-xl border border-border/75 p-3">
@@ -773,19 +756,22 @@ export function TelegramSyncPanel({
                         <div className="flex flex-wrap items-center justify-between gap-2">
                             <nav
                                 aria-label={t('Sync modal sections', 'بخش‌های همگام‌سازی')}
-                                className="inline-flex items-center gap-1 rounded-xl border border-border/75 bg-muted/35 p-1"
+                                className="grid min-w-0 flex-1 grid-cols-2 items-center gap-1 rounded-xl bg-muted/55 p-1"
                             >
                                 <Button
                                     type="button"
                                     size="sm"
                                     variant={activeTab === 'browse' ? 'secondary' : 'ghost'}
                                     aria-pressed={activeTab === 'browse'}
-                                    className="h-7 px-2.5 text-xs"
+                                    className="h-8 min-w-0 gap-1 px-1 text-xs sm:px-2"
                                     onClick={() => setActiveTab('browse')}
                                 >
-                                    <CheckSquare className={`size-3.5 ${iconToneClass('sky')}`} aria-hidden="true" />
+                                    <CheckSquare
+                                        className={`hidden size-3.5 sm:block ${iconToneClass('sky')}`}
+                                        aria-hidden="true"
+                                    />
                                     {t('Channels & chats', 'کانال‌ها و چت‌ها')}
-                                    <Badge variant="outline" className="tabular-nums">
+                                    <Badge variant="outline" className="hidden tabular-nums sm:inline-flex">
                                         {dialogs.length}
                                     </Badge>
                                 </Button>
@@ -794,12 +780,22 @@ export function TelegramSyncPanel({
                                     size="sm"
                                     variant={activeTab === 'sources' ? 'secondary' : 'ghost'}
                                     aria-pressed={activeTab === 'sources'}
-                                    className="h-7 px-2.5 text-xs"
-                                    onClick={() => setActiveTab('sources')}
+                                    className="h-8 min-w-0 gap-1 px-1 text-xs sm:px-2"
+                                    onClick={() => {
+                                        if (loadingDialogs) {
+                                            cancelPendingDialogsFetch();
+                                            autoLoadedConnectionRef.current = null;
+                                        }
+                                        setError(null);
+                                        setActiveTab('sources');
+                                    }}
                                 >
-                                    <ListChecks className={`size-3.5 ${iconToneClass('emerald')}`} aria-hidden="true" />
+                                    <ListChecks
+                                        className={`hidden size-3.5 sm:block ${iconToneClass('emerald')}`}
+                                        aria-hidden="true"
+                                    />
                                     {t('Synced sources', 'منابع متصل‌شده')}
-                                    <Badge variant="outline" className="tabular-nums">
+                                    <Badge variant="outline" className="hidden tabular-nums sm:inline-flex">
                                         {chats.length}
                                     </Badge>
                                 </Button>
@@ -818,7 +814,6 @@ export function TelegramSyncPanel({
                                             connectionId: selectedConnectionId,
                                             append: false,
                                             queryText: searchQuery,
-                                            offsetOverride: 0,
                                         });
                                     }}
                                 >
@@ -826,11 +821,16 @@ export function TelegramSyncPanel({
                                         className={`size-3.5 ${loadingDialogs ? 'animate-spin' : ''}`}
                                         aria-hidden="true"
                                     />
-                                    {t('Refresh', 'تازه‌سازی')}
+                                    <span className="hidden sm:inline">{t('Refresh', 'تازه‌سازی')}</span>
                                 </Button>
                             )}
                         </div>
 
+                        {waiting && (
+                            <p role="status" className="text-xs text-muted-foreground">
+                                {t('Telegram is busy. Retrying…', 'اتصال تلگرام مشغول است. در حال تلاش دوباره…')}
+                            </p>
+                        )}
                         {notice && (
                             <p
                                 role="status"
@@ -854,47 +854,47 @@ export function TelegramSyncPanel({
                                     className="flex flex-wrap items-center gap-2"
                                     onSubmit={(event) => {
                                         event.preventDefault();
+                                        if (loadingDialogs || syncingBatch) return;
                                         lastAutoSearchRef.current = `${selectedConnectionId}:${searchQuery.trim()}`;
                                         void fetchDialogs({
                                             connectionId: selectedConnectionId,
                                             append: false,
                                             queryText: searchQuery,
-                                            offsetOverride: 0,
                                         });
                                     }}
                                 >
-                                    <div className="relative min-w-48 flex-1">
+                                    <div className="relative min-w-0 flex-1">
                                         <Search
                                             className="pointer-events-none absolute top-1/2 start-3 size-3.5 -translate-y-1/2 text-primary"
                                             aria-hidden="true"
                                         />
                                         <Input
-                                            ref={searchInputRef}
                                             type="search"
                                             value={searchQuery}
                                             disabled={syncingBatch}
-                                            onChange={(event) => setSearchQuery(event.target.value)}
-                                            placeholder={t(
-                                                'Filter or search by name, @username, or t.me/…',
-                                                'جست‌وجو با نام، @یوزرنیم یا لینک کانال/گروه…',
-                                            )}
+                                            onChange={(event) => changeSearch(event.target.value)}
+                                            placeholder={t('Name, @username or link', 'نام، شناسه یا لینک کانال')}
                                             aria-label={t('Search Telegram dialogs', 'جست‌وجوی گفت‌وگوهای تلگرام')}
                                             className="h-9 ps-9 text-xs"
                                         />
                                     </div>
                                     <Button
+                                        aria-label={t('Search Telegram', 'جست‌وجو در تلگرام')}
                                         type="submit"
                                         size="sm"
                                         variant="secondary"
                                         disabled={loadingDialogs || syncingBatch}
                                     >
                                         <Search className="size-3.5" aria-hidden="true" />
-                                        {t('Search Telegram', 'جست‌وجو در تلگرام')}
+                                        <span className="hidden sm:inline">
+                                            {t('Search Telegram', 'جست‌وجو در تلگرام')}
+                                        </span>
+                                        <span className="sm:hidden">{t('Search', 'جست‌وجو')}</span>
                                     </Button>
                                 </form>
 
                                 <div
-                                    className="flex flex-wrap items-center gap-1.5"
+                                    className="grid grid-cols-4 gap-1 sm:flex"
                                     role="group"
                                     aria-label={t('Dialog type filters', 'فیلتر نوع گفت‌وگو')}
                                 >
@@ -912,15 +912,15 @@ export function TelegramSyncPanel({
                                             size="sm"
                                             variant={kindFilter === id ? 'secondary' : 'outline'}
                                             aria-pressed={kindFilter === id}
-                                            className="h-7 px-2.5 text-xs"
+                                            className="h-8 min-w-0 gap-1 px-1 text-xs sm:px-2"
                                             onClick={() => setKindFilter(id)}
                                         >
                                             <FilterIcon
-                                                className={`size-3 ${iconToneClass(tone)}`}
+                                                className={`hidden size-3 sm:block ${iconToneClass(tone)}`}
                                                 aria-hidden="true"
                                             />
                                             {label}
-                                            <span className="text-[11px] tabular-nums text-muted-foreground">
+                                            <span className="hidden text-[11px] tabular-nums text-muted-foreground min-[370px]:inline">
                                                 {total}
                                             </span>
                                         </Button>
@@ -928,7 +928,7 @@ export function TelegramSyncPanel({
                                 </div>
 
                                 {filteredDialogs.length > 0 && (
-                                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/60 bg-muted/25 px-3 py-1.5 text-xs">
+                                    <div className="flex flex-wrap items-center justify-between gap-1 text-xs">
                                         <div className="flex items-center gap-2">
                                             <Button
                                                 type="button"
@@ -993,7 +993,7 @@ export function TelegramSyncPanel({
                                         ))}
                                     </div>
                                 ) : filteredDialogs.length === 0 ? (
-                                    <div className="space-y-3 rounded-xl border border-dashed border-border/80 bg-muted/15 p-6 text-center text-xs text-muted-foreground">
+                                    <div className="space-y-3 rounded-xl border border-dashed border-border/80 bg-muted/15 p-4 text-center text-xs wrap-anywhere text-muted-foreground">
                                         <p>
                                             {searchQuery.trim()
                                                 ? t(
@@ -1014,15 +1014,11 @@ export function TelegramSyncPanel({
                                                         connectionId: selectedConnectionId,
                                                         append: false,
                                                         queryText: searchQuery,
-                                                        offsetOverride: 0,
                                                     });
                                                 }}
                                             >
                                                 <Search className="size-3.5" aria-hidden="true" />
-                                                {t(
-                                                    `Search Telegram for "${searchQuery.trim()}"`,
-                                                    `جست‌وجو در تلگرام برای «${searchQuery.trim()}»`,
-                                                )}
+                                                {t('Search all Telegram dialogs', 'جست‌وجو در کل تلگرام')}
                                             </Button>
                                         )}
                                         {dialogsHasMore && (
@@ -1064,7 +1060,7 @@ export function TelegramSyncPanel({
                                                 <label
                                                     key={key}
                                                     className={
-                                                        'flex cursor-pointer items-center gap-3 rounded-xl border px-3 py-2.5 transition-all select-none ' +
+                                                        'flex min-w-0 cursor-pointer items-center gap-2.5 rounded-lg border px-2.5 py-2 transition-colors select-none ' +
                                                         (checked
                                                             ? 'border-primary bg-primary/[0.06] ring-1 ring-primary/25 dark:bg-primary/[0.12]'
                                                             : 'border-border/75 bg-background/60 hover:border-primary/40 hover:bg-accent/35')
@@ -1079,16 +1075,15 @@ export function TelegramSyncPanel({
                                                     />
                                                     <IconBadge icon={visual.icon} tone={visual.tone} size="sm" />
                                                     <div className="min-w-0 flex-1">
-                                                        <div
-                                                            className="truncate text-xs font-semibold sm:text-sm"
-                                                            dir="auto"
-                                                        >
-                                                            {dialog.title}
+                                                        <div className="truncate text-xs font-semibold sm:text-sm">
+                                                            <bdi>{dialog.title}</bdi>
                                                         </div>
                                                         <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
                                                             <span>{visual.label}</span>
                                                             {dialog.username && (
-                                                                <span dir="ltr">· @{dialog.username}</span>
+                                                                <span className="truncate" dir="ltr">
+                                                                    @{dialog.username}
+                                                                </span>
                                                             )}
                                                         </div>
                                                     </div>
@@ -1119,15 +1114,11 @@ export function TelegramSyncPanel({
                                                             connectionId: selectedConnectionId,
                                                             append: false,
                                                             queryText: searchQuery,
-                                                            offsetOverride: 0,
                                                         });
                                                     }}
                                                 >
                                                     <Search className="size-3.5" aria-hidden="true" />
-                                                    {t(
-                                                        `Search all Telegram dialogs for "${searchQuery.trim()}"`,
-                                                        `جست‌وجو در کل تلگرام برای «${searchQuery.trim()}»`,
-                                                    )}
+                                                    {t('Search all Telegram dialogs', 'جست‌وجو در کل تلگرام')}
                                                 </Button>
                                             </div>
                                         )}
@@ -1183,8 +1174,8 @@ export function TelegramSyncPanel({
                                         <div className="flex items-center justify-between gap-2">
                                             <p className="text-xs text-muted-foreground">
                                                 {t(
-                                                    'These channels and chats stay ready for one-click incremental audio sync.',
-                                                    'این کانال‌ها و چت‌ها برای همگام‌سازی سریع قطعه‌های جدید ذخیره شده‌اند.',
+                                                    'Check the 50 latest audio messages per source.',
+                                                    'در هر منبع، ۵۰ پیام صوتی آخر بررسی می‌شود.',
                                                 )}
                                             </p>
                                             <Button
@@ -1192,7 +1183,7 @@ export function TelegramSyncPanel({
                                                 size="sm"
                                                 variant="outline"
                                                 disabled={syncingBatch || authorizedConnections.length === 0}
-                                                onClick={() => void handleSyncSavedChats(chats)}
+                                                onClick={() => void syncSources(chats)}
                                             >
                                                 <RefreshCw
                                                     className={`size-3.5 ${syncingBatch ? 'animate-spin' : ''}`}
@@ -1216,16 +1207,29 @@ export function TelegramSyncPanel({
                                                                 size="sm"
                                                             />
                                                             <div className="min-w-0 space-y-0.5">
-                                                                <div className="truncate font-semibold" dir="auto">
-                                                                    {chat.title}
+                                                                <div className="truncate font-semibold">
+                                                                    <bdi>{chat.title}</bdi>
                                                                 </div>
                                                                 <div className="text-muted-foreground">
                                                                     {visual.label} ·{' '}
                                                                     {t(
-                                                                        `${chat.synced_track_count} tracks · cursor #${chat.last_synced_message_id}`,
-                                                                        `${chat.synced_track_count} قطعه · نشانگر #${chat.last_synced_message_id}`,
+                                                                        `${chat.synced_track_count} tracks`,
+                                                                        `${chat.synced_track_count} قطعه`,
                                                                     )}
                                                                 </div>
+                                                                <p className="text-muted-foreground">
+                                                                    {chat.last_synced_at_unix
+                                                                        ? new Date(
+                                                                              Number(chat.last_synced_at_unix) * 1000,
+                                                                          ).toLocaleString(
+                                                                              locale === 'fa' ? 'fa-IR' : 'en',
+                                                                              {
+                                                                                  dateStyle: 'short',
+                                                                                  timeStyle: 'short',
+                                                                              },
+                                                                          )
+                                                                        : t('Not synced yet', 'هنوز همگام نشده')}
+                                                                </p>
                                                             </div>
                                                         </div>
                                                         <Button
@@ -1235,7 +1239,7 @@ export function TelegramSyncPanel({
                                                             disabled={
                                                                 syncingBatch || authorizedConnections.length === 0
                                                             }
-                                                            onClick={() => void handleSyncSavedChats([chat])}
+                                                            onClick={() => void syncSources([chat])}
                                                         >
                                                             <RefreshCw className="size-3.5" aria-hidden="true" />
                                                             {t('Sync now', 'همگام‌سازی')}
@@ -1247,58 +1251,65 @@ export function TelegramSyncPanel({
                                     </>
                                 )}
 
-                                {documents.length > 0 && (
-                                    <details className="rounded-xl border border-border/75 bg-muted/15 p-3 text-xs">
-                                        <summary className="cursor-pointer font-medium">
-                                            {t(
-                                                `Indexed chat documents (${documents.length})`,
-                                                `اسناد فهرست‌شده تلگرام (${documents.length})`,
-                                            )}
-                                        </summary>
-                                        <div className="mt-2.5 divide-y rounded-lg border border-border/70 bg-card">
-                                            {documents.map((doc) => (
-                                                <div
-                                                    key={doc.id}
-                                                    className="flex flex-wrap items-center justify-between gap-2 px-3 py-2"
-                                                >
-                                                    <div className="min-w-0">
-                                                        <div className="truncate font-medium" dir="auto">
-                                                            {doc.filename}
-                                                        </div>
-                                                        <div className="truncate text-muted-foreground">
-                                                            {doc.chat_title || doc.external_chat_id} ·{' '}
-                                                            {storageSize(
-                                                                BigInt(Math.max(0, Math.trunc(doc.size_bytes))),
-                                                            )}
-                                                        </div>
+                                <details
+                                    open={documentsOpen}
+                                    onToggle={(e) => setDocumentsOpen(e.currentTarget.open)}
+                                    className="rounded-xl border border-border/75 bg-muted/15 p-3 text-xs"
+                                >
+                                    <summary className="cursor-pointer font-medium">
+                                        {t('Indexed chat documents', 'اسناد فهرست‌شده تلگرام')}
+                                    </summary>
+                                    <div className="mt-2.5 divide-y rounded-lg border border-border/70 bg-card">
+                                        {documents === null && !error && (
+                                            <p role="status" className="p-2 text-muted-foreground">
+                                                {t('Loading documents…', 'در حال دریافت اسناد…')}
+                                            </p>
+                                        )}
+                                        {documents?.length === 0 && (
+                                            <p className="p-2 text-muted-foreground">
+                                                {t('No indexed documents.', 'سندی فهرست نشده است.')}
+                                            </p>
+                                        )}
+                                        {documents?.map((doc) => (
+                                            <div
+                                                key={doc.id}
+                                                className="flex flex-wrap items-center justify-between gap-2 px-3 py-2"
+                                            >
+                                                <div className="min-w-0">
+                                                    <div className="truncate font-medium">
+                                                        <bdi>{doc.filename}</bdi>
                                                     </div>
-                                                    <Button
-                                                        type="button"
-                                                        size="sm"
-                                                        variant={doc.imported_file_id ? 'secondary' : 'outline'}
-                                                        disabled={syncingBatch || importingDocId !== null}
-                                                        onClick={() => void handleImportToFiles(doc)}
-                                                    >
-                                                        <FolderDown className="size-3.5" aria-hidden="true" />
-                                                        {doc.imported_file_id
-                                                            ? t(
-                                                                  `In Files #${doc.imported_file_id}`,
-                                                                  `در فایل‌ها #${doc.imported_file_id}`,
-                                                              )
-                                                            : t('Import to Files', 'افزودن به فایل‌ها')}
-                                                    </Button>
+                                                    <div className="truncate text-muted-foreground">
+                                                        {doc.chat_title || doc.external_chat_id} ·{' '}
+                                                        {storageSize(BigInt(Math.max(0, Math.trunc(doc.size_bytes))))}
+                                                    </div>
                                                 </div>
-                                            ))}
-                                        </div>
-                                    </details>
-                                )}
+                                                <Button
+                                                    type="button"
+                                                    size="sm"
+                                                    variant={doc.imported_file_id ? 'secondary' : 'outline'}
+                                                    disabled={syncingBatch || importingDocId !== null}
+                                                    onClick={() => void handleImportToFiles(doc)}
+                                                >
+                                                    <FolderDown className="size-3.5" aria-hidden="true" />
+                                                    {doc.imported_file_id
+                                                        ? t(
+                                                              `In Files #${doc.imported_file_id}`,
+                                                              `در فایل‌ها #${doc.imported_file_id}`,
+                                                          )
+                                                        : t('Import to Files', 'افزودن به فایل‌ها')}
+                                                </Button>
+                                            </div>
+                                        ))}
+                                    </div>
+                                </details>
                             </div>
                         )}
                     </div>
                 )}
             </div>
 
-            <footer className="shrink-0 border-t border-border/75 bg-card px-4 py-3 sm:px-5">
+            <footer className="shrink-0 border-t bg-card px-3 py-2.5 sm:px-5">
                 {syncProgress ? (
                     <div className="space-y-1.5" role="status">
                         <div className="flex items-center justify-between gap-2 text-xs font-medium">
@@ -1321,7 +1332,7 @@ export function TelegramSyncPanel({
                     </div>
                 ) : (
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-xs text-muted-foreground">
+                        <span className="hidden text-xs text-muted-foreground sm:inline">
                             {authorizedConnections.length > 0 && activeTab === 'browse'
                                 ? selectedDialogs.length > 0
                                     ? t(
@@ -1334,7 +1345,7 @@ export function TelegramSyncPanel({
                                       )
                                 : null}
                         </span>
-                        <div className="flex flex-wrap items-center gap-2">
+                        <div className="flex flex-1 flex-wrap items-center justify-end gap-2">
                             <Button type="button" size="sm" variant="outline" onClick={onClose}>
                                 {t('Close', 'بستن')}
                             </Button>
@@ -1343,7 +1354,7 @@ export function TelegramSyncPanel({
                                     type="button"
                                     size="sm"
                                     disabled={selectedDialogs.length === 0 || syncingBatch || !selectedConnectionId}
-                                    onClick={() => void handleSyncDialogsBatch(selectedDialogs)}
+                                    onClick={() => void syncSources(selectedDialogs)}
                                 >
                                     <Radio className="size-3.5" aria-hidden="true" />
                                     {t(

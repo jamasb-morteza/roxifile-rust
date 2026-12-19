@@ -102,7 +102,7 @@ export async function runSharingChecks({ evaluate, wait, click, cdp, screenshot,
     await wait('!' + form + ' && document.querySelectorAll("[data-request-id]").length===2');
     await screenshot('sharing-requests-desktop');
     await link('/workspaces');
-    await wait('document.querySelectorAll("[data-workspace-id]").length===3');
+    await wait('document.querySelectorAll("[data-workspace-panel] [data-workspace-id]").length===3');
     await screenshot('shared-workspaces-desktop');
     await evaluate('document.querySelector("[data-workspace-id=team]").click()');
     await wait(ws + '?.innerText.includes("Design team")&&location.search.includes("id=team")');

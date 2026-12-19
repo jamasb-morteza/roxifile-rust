@@ -933,6 +933,10 @@ pub fn routes(route: &mut Router) {
             crate::domains::sharing::http::handlers::workspaces::mark_read,
         )
         .middleware(LimitBody::bytes(0));
+    route.get(
+        "/media/telegram-connections",
+        crate::domains::telegram::http::handlers::discovery::list_connections,
+    );
     route.get("/music", crate::domains::media::http::handlers::pages::music);
     route.get("/gallery", crate::domains::media::http::handlers::pages::gallery);
     route.get("/media/gallery", crate::domains::media::http::handlers::gallery::index);

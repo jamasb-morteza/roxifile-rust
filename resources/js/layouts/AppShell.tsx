@@ -35,6 +35,7 @@ import {
 } from '../components/ui/breadcrumb';
 import { SidebarGroup, SidebarGroupLabel, SidebarMenu, SidebarMenuItem } from '../components/ui/sidebar';
 import { Button } from '../components/ui/button';
+import { MusicPlayback } from '../components/music/MusicPlayback';
 import TransferManager from '../components/transfers/TransferManager';
 import { NavigationGuard } from './navigation-guard';
 import { workspaces, type Workspace } from './workspaces';
@@ -93,6 +94,7 @@ export default function AppShell({
         collection?: string | null;
         administrator?: boolean;
         profileName?: string | null;
+        playbackOwner?: string | null;
     }>();
     const locale = useLocale();
     const nav = useRef<HTMLDialogElement>(null);
@@ -482,7 +484,7 @@ export default function AppShell({
                 className="hidden lg:flex w-1.5 -ms-0.5 shrink-0 cursor-col-resize select-none items-center justify-center bg-transparent transition-colors hover:bg-primary/20 focus-visible:bg-primary/30 focus-visible:outline-none data-[resizing=true]:bg-primary/35"
             />
             <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-                <header className="flex h-11 shrink-0 items-center gap-2 border-b border-border/75 bg-background page-gutter">
+                <header className="flex h-11 shrink-0 items-center gap-1 min-[390px]:gap-2 border-b border-border/75 bg-background page-gutter">
                     <Button
                         ref={trigger}
                         type="button"
@@ -497,10 +499,11 @@ export default function AppShell({
                     </Button>
                     <span className="inline-flex items-center gap-1.5 text-sm font-semibold tracking-tight lg:hidden">
                         <BrandMark className="size-5 shrink-0" />
-                        RoxiFile
+                        <span className="max-[390px]:sr-only">RoxiFile</span>
                     </span>
                     {registry.length > 1 ? (
                         <SegmentedControl
+                            className="shrink-0 flex-nowrap"
                             aria-label={t('Workspace', 'فضای کاری')}
                             value={workspace.id}
                             disabled={navigationBlocked}
@@ -575,30 +578,29 @@ export default function AppShell({
                         </BreadcrumbList>
                     </Breadcrumb>
                 </div>
-                <div
-                    id="shell-content"
-                    data-shell-content
-                    tabIndex={-1}
-                    className="min-h-0 flex-1 overflow-auto [scrollbar-gutter:stable]"
-                    scroll-region=""
-                >
-                    <NavigationGuard.Provider value={setNavigationBlocked}>
-                        <div
-                            key={[
-                                page.component,
-                                page.props.collection ?? '',
-                                page.props.trash ? '1' : '0',
-                                page.props.directory ?? '',
-                            ].join(':')}
-                            className="page-enter min-h-full"
-                        >
-                            {children}
-                        </div>
-                    </NavigationGuard.Provider>
-                </div>
-                <div data-player-slot className="shrink-0">
-                    {player}
-                </div>
+                <MusicPlayback locale={locale} player={player} key={page.props.playbackOwner ?? 'guest'}>
+                    <div
+                        id="shell-content"
+                        data-shell-content
+                        tabIndex={-1}
+                        className="min-h-0 flex-1 overflow-auto [scrollbar-gutter:stable]"
+                        scroll-region=""
+                    >
+                        <NavigationGuard.Provider value={setNavigationBlocked}>
+                            <div
+                                key={[
+                                    page.component,
+                                    page.props.collection ?? '',
+                                    page.props.trash ? '1' : '0',
+                                    page.props.directory ?? '',
+                                ].join(':')}
+                                className="page-enter min-h-full"
+                            >
+                                {children}
+                            </div>
+                        </NavigationGuard.Provider>
+                    </div>
+                </MusicPlayback>
                 <div data-transfer-slot className="shrink-0 border-t border-border/75 bg-background">
                     <TransferManager
                         directory={inFiles ? (page.props.directory ?? null) : null}

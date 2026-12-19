@@ -9,15 +9,13 @@ import {
     Plus,
     Radio,
     RefreshCw,
-    SkipBack,
-    SkipForward,
     Sparkles,
     Trash2,
-    Volume2,
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AccountField, useAccountText } from '@/components/account/AccountFields';
-import { timeLabel } from '@/components/music/player-state';
+import { timeLabel, type MusicTrack } from '@/components/music/player-state';
+import { usePlayback } from '@/components/music/MusicPlayback';
 import { TelegramSyncPanel } from '@/components/music/TelegramSyncPanel';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -35,7 +33,6 @@ import {
     type PageSizeOption,
 } from '@/lib/catalog-ui';
 import { useLocale } from '@/lib/ui-preferences';
-import { watchStoragePlayback } from '@/lib/playback-feedback';
 
 export type TrackSummary = {
     id: string;
@@ -160,109 +157,101 @@ export default function MusicIndex() {
     const [plSmartArtist, setPlSmartArtist] = useState('');
     const [addTrackId, setAddTrackId] = useState('');
 
-    // Minimal player state
-    const audioRef = useRef<HTMLAudioElement>(null);
-    const [currentTrack, setCurrentTrack] = useState<TrackSummary | null>(null);
-    const [playing, setPlaying] = useState(false);
-    const [currentTime, setCurrentTime] = useState(0);
-    const [duration, setDuration] = useState(0);
-    const [volume, setVolume] = useState(0.85);
+    const player = usePlayback();
+    const request = useRef<AbortController | null>(null);
+    const [query, setQuery] = useState('');
+
+    useEffect(() => {
+        const timer = window.setTimeout(() => setQuery(search.trim()), 250);
+        return () => window.clearTimeout(timer);
+    }, [search]);
 
     useNavigationGuard(busy);
 
     const loadData = useCallback(async () => {
+        request.current?.abort();
+        const controller = new AbortController();
+        request.current = controller;
+        const { signal } = controller;
         setLoading(true);
         setError(null);
         try {
-            const params = new URLSearchParams();
-            if (search.trim()) params.set('q', search.trim());
+            if (view === 'stats') {
+                const result = await json<ListeningStatsSummary>('/media/stats', { signal });
+                if (!signal.aborted) setStats(result);
+                return;
+            }
+            const params = new URLSearchParams({ sort, page: String(page), per_page: String(perPage) });
+            if (query) params.set('q', query);
             if (view === 'favorites') params.set('favorite', 'true');
-            params.set('sort', sort);
-            params.set('page', String(page));
-            params.set('per_page', String(perPage));
-
-            const [tracksRes, playlistsRes, statsRes, filesRes] = await Promise.all([
-                json<TrackListResponse>(`/media/tracks?${params.toString()}`),
-                json<{ data: PlaylistSummary[] }>('/media/playlists'),
-                view === 'stats' ? json<ListeningStatsSummary>('/media/stats') : Promise.resolve(null),
-                json<CatalogPage<FileEntry>>('/files/verified').catch(() => ({ data: [], next_cursor: null })),
+            const [tracksRes, lists] = await Promise.all([
+                json<TrackListResponse>(`/media/tracks?${params.toString()}`, { signal }),
+                view === 'playlists' ? json<{ data: PlaylistSummary[] }>('/media/playlists', { signal }) : null,
             ]);
+            if (signal.aborted) return;
             setTracks(tracksRes.data);
             setTotalTracks(tracksRes.total);
-            setPlaylists(playlistsRes.data);
-            if (statsRes) setStats(statsRes);
-            setAudioFiles(filesRes.data.filter((f) => !f.trashed));
+            if (lists) setPlaylists(lists.data);
         } catch (err) {
-            setError(errorLabel(err, locale));
+            if (!signal.aborted) setError(errorLabel(err, locale));
         } finally {
-            setLoading(false);
+            if (!signal.aborted) setLoading(false);
         }
-    }, [locale, page, perPage, search, sort, view]);
+    }, [locale, page, perPage, query, sort, view]);
 
     useEffect(() => {
         void loadData();
+        return () => request.current?.abort();
     }, [loadData]);
 
     useEffect(() => {
-        if (audioRef.current) audioRef.current.volume = volume;
-    }, [volume]);
+        if (!registerOpen) return;
+        const controller = new AbortController();
+        void json<CatalogPage<FileEntry>>('/files/verified', { signal: controller.signal })
+            .then((result) => {
+                if (!controller.signal.aborted) setAudioFiles(result.data.filter((file) => !file.trashed));
+            })
+            .catch((err) => {
+                if (!controller.signal.aborted) setError(errorLabel(err, locale));
+            });
+        return () => controller.abort();
+    }, [registerOpen, locale]);
 
-    const playbackFile = currentTrack?.file_id;
-    useEffect(() => {
-        if (!playbackFile || !audioRef.current) return;
-        return watchStoragePlayback(audioRef.current, `/files/${playbackFile}/preview`);
-    }, [playbackFile]);
-
-    function trackStreamUrl(track: TrackSummary): string | null {
-        if (track.file_id) return `/files/${track.file_id}/preview`;
-        if (track.telegram_document_id) return `/telegram/documents/${track.telegram_document_id}/stream`;
-        return null;
-    }
-
-    function startTrack(track: TrackSummary) {
-        const streamUrl = trackStreamUrl(track);
-        if (!streamUrl) {
+    function startTrack(track: TrackSummary, list = tracks) {
+        if (track.id === player.track?.id) {
+            player.togglePlay();
+            return;
+        }
+        const queue: MusicTrack[] = list.flatMap((item) => {
+            const source = item.file_id
+                ? `/files/${item.file_id}/preview`
+                : item.telegram_document_id
+                  ? `/telegram/documents/${item.telegram_document_id}/stream`
+                  : null;
+            if (!source) return [];
+            return [
+                {
+                    id: item.id,
+                    title: item.title,
+                    artist: item.artist || t('Unknown artist', 'هنرمند نامشخص'),
+                    album: item.album,
+                    duration: item.duration_seconds,
+                    source,
+                },
+            ];
+        });
+        const selected = queue.find((item) => item.id === track.id);
+        if (!selected) {
             setError(
                 t(
-                    'This chat-discovered track must be synced/downloaded to storage before browser playback.',
-                    'این قطعه از چت تلگرام پیدا شده و پیش از پخش در مرورگر باید در فضای ذخیره‌سازی ثبت شود.',
+                    'Sync this track or add it to storage before playback.',
+                    'برای پخش، قطعه را همگام‌سازی یا به فایل‌ها اضافه کنید.',
                 ),
             );
             return;
         }
         setError(null);
-        setCurrentTrack(track);
-        setCurrentTime(0);
-        setDuration(track.duration_seconds || 0);
-        const audio = audioRef.current;
-        if (!audio) return;
-        audio.src = streamUrl;
-        audio.play().then(
-            () => setPlaying(true),
-            () => setPlaying(false),
-        );
-    }
-
-    function togglePlayPause() {
-        const audio = audioRef.current;
-        if (!audio || !currentTrack) return;
-        if (audio.paused) {
-            audio.play().then(
-                () => setPlaying(true),
-                () => setPlaying(false),
-            );
-        } else {
-            audio.pause();
-            setPlaying(false);
-        }
-    }
-
-    function stepTrack(delta: -1 | 1) {
-        const playable = tracks.filter((tr) => Boolean(tr.file_id || tr.telegram_document_id));
-        if (playable.length === 0) return;
-        const idx = currentTrack ? playable.findIndex((tr) => tr.id === currentTrack.id) : -1;
-        const nextIdx = idx < 0 ? 0 : (idx + delta + playable.length) % playable.length;
-        startTrack(playable[nextIdx]);
+        player.select(selected, queue);
     }
 
     async function handleToggleFavorite(track: TrackSummary) {
@@ -273,7 +262,6 @@ export default function MusicIndex() {
                 favorite: !track.favorite,
             });
             setTracks((prev) => prev.map((tr) => (tr.id === updated.id ? updated : tr)));
-            if (currentTrack?.id === updated.id) setCurrentTrack(updated);
         } catch (err) {
             setError(errorLabel(err, locale));
         } finally {
@@ -387,43 +375,22 @@ export default function MusicIndex() {
     return (
         <main lang={locale} dir={locale === 'fa' ? 'rtl' : 'ltr'} className="min-h-full">
             <Head title={heading} />
-            <audio
-                ref={audioRef}
-                preload="metadata"
-                onTimeUpdate={() => setCurrentTime(audioRef.current?.currentTime ?? 0)}
-                onLoadedMetadata={() => setDuration(audioRef.current?.duration ?? 0)}
-                onEnded={() => {
-                    setPlaying(false);
-                    if (currentTrack) {
-                        void mutate(`/media/tracks/${currentTrack.id}/plays`, 'POST', {
-                            listened_seconds: Math.max(1, Math.round(duration || currentTrack.duration_seconds || 1)),
-                            completed: true,
-                        }).catch(() => {});
-                    }
-                    stepTrack(1);
-                }}
-            />
             <div className="workspace-frame workspace-page">
                 <header className="workspace-heading">
                     <div className="min-w-0 space-y-1">
                         <h1 className="page-title">{heading}</h1>
-                        <p className="text-sm text-muted-foreground">
-                            {t(
-                                'Personal audio library, playlists, and playback.',
-                                'کتابخانه صوتی شخصی، لیست‌های پخش و پخش‌کننده.',
-                            )}
-                        </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5">
                         <Button
                             type="button"
                             size="sm"
                             variant="outline"
+                            aria-label={t('Refresh', 'تازه‌سازی')}
                             disabled={loading || busy}
                             onClick={() => void loadData()}
                         >
                             <RefreshCw className={`size-3.5 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
-                            {t('Refresh', 'تازه‌سازی')}
+                            <span className="hidden sm:inline">{t('Refresh', 'تازه‌سازی')}</span>
                         </Button>
                         {(view === 'library' || view === 'favorites') && (
                             <>
@@ -462,11 +429,15 @@ export default function MusicIndex() {
                     </div>
                 </header>
 
-                <nav aria-label={t('Music views', 'بخش‌های موسیقی')} className="flex flex-wrap items-center gap-1.5">
+                <nav
+                    aria-label={t('Music views', 'بخش‌های موسیقی')}
+                    className="grid grid-cols-2 items-center gap-1 rounded-xl bg-muted/50 p-1 min-[360px]:grid-cols-[1fr_1.25fr_1.35fr_0.75fr] sm:flex sm:w-fit"
+                >
                     <Button
                         type="button"
                         size="sm"
-                        variant={view === 'library' ? 'secondary' : 'outline'}
+                        variant={view === 'library' ? 'secondary' : 'ghost'}
+                        className="min-w-0 gap-1 px-0 text-xs sm:px-3 max-sm:[&_svg]:hidden"
                         onClick={() => router.visit('/music')}
                     >
                         <Music className={`size-3.5 ${iconToneClass('violet')}`} aria-hidden="true" />
@@ -475,7 +446,8 @@ export default function MusicIndex() {
                     <Button
                         type="button"
                         size="sm"
-                        variant={view === 'favorites' ? 'secondary' : 'outline'}
+                        variant={view === 'favorites' ? 'secondary' : 'ghost'}
+                        className="min-w-0 gap-1 px-0 text-xs sm:px-3 max-sm:[&_svg]:hidden"
                         onClick={() => router.visit('/music?view=favorites')}
                     >
                         <Heart className={`size-3.5 ${iconToneClass('rose')}`} aria-hidden="true" />
@@ -484,7 +456,8 @@ export default function MusicIndex() {
                     <Button
                         type="button"
                         size="sm"
-                        variant={view === 'playlists' ? 'secondary' : 'outline'}
+                        variant={view === 'playlists' ? 'secondary' : 'ghost'}
+                        className="min-w-0 gap-1 px-0 text-xs sm:px-3 max-sm:[&_svg]:hidden"
                         onClick={() => router.visit('/music?view=playlists')}
                     >
                         <ListMusic className={`size-3.5 ${iconToneClass('indigo')}`} aria-hidden="true" />
@@ -493,7 +466,8 @@ export default function MusicIndex() {
                     <Button
                         type="button"
                         size="sm"
-                        variant={view === 'stats' ? 'secondary' : 'outline'}
+                        variant={view === 'stats' ? 'secondary' : 'ghost'}
+                        className="min-w-0 gap-1 px-0 text-xs sm:px-3 max-sm:[&_svg]:hidden"
                         onClick={() => router.visit('/music?view=stats')}
                     >
                         <BarChart3 className={`size-3.5 ${iconToneClass('emerald')}`} aria-hidden="true" />
@@ -521,82 +495,6 @@ export default function MusicIndex() {
                     onClose={() => setTelegramSyncOpen(false)}
                     onSynced={loadData}
                 />
-
-                {currentTrack && (
-                    <section
-                        aria-label={t('Now playing', 'در حال پخش')}
-                        className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-primary/25 bg-primary/[0.04] p-3.5 text-sm shadow-xs dark:bg-primary/[0.08]"
-                    >
-                        <div className="flex min-w-0 flex-1 items-center gap-3">
-                            <IconBadge icon={Music} tone="violet" size="sm" />
-                            <div className="min-w-0 flex-1">
-                                <p className="truncate font-semibold">{currentTrack.title}</p>
-                                <p className="truncate text-xs text-muted-foreground">
-                                    {currentTrack.artist || t('Unknown artist', 'هنرمند نامشخص')}
-                                </p>
-                            </div>
-                        </div>
-                        <div className="flex flex-wrap items-center gap-2">
-                            <Button
-                                type="button"
-                                size="icon"
-                                variant="outline"
-                                aria-label={t('Previous track', 'قطعه قبلی')}
-                                onClick={() => stepTrack(-1)}
-                            >
-                                <SkipBack className="size-4 rtl:rotate-180" aria-hidden="true" />
-                            </Button>
-                            <Button
-                                type="button"
-                                size="icon"
-                                aria-label={playing ? t('Pause', 'توقف') : t('Play', 'پخش')}
-                                onClick={togglePlayPause}
-                            >
-                                {playing ? (
-                                    <Pause className="size-4" aria-hidden="true" />
-                                ) : (
-                                    <Play className="size-4" aria-hidden="true" />
-                                )}
-                            </Button>
-                            <Button
-                                type="button"
-                                size="icon"
-                                variant="outline"
-                                aria-label={t('Next track', 'قطعه بعدی')}
-                                onClick={() => stepTrack(1)}
-                            >
-                                <SkipForward className="size-4 rtl:rotate-180" aria-hidden="true" />
-                            </Button>
-                            <span dir="ltr" className="text-xs tabular-nums text-muted-foreground">
-                                {timeLabel(currentTime)} / {timeLabel(duration)}
-                            </span>
-                            <input
-                                type="range"
-                                aria-label={t('Seek position', 'موقعیت پخش')}
-                                min={0}
-                                max={Math.max(1, Math.floor(duration || 1))}
-                                value={Math.min(Math.floor(currentTime), Math.max(1, Math.floor(duration || 1)))}
-                                onChange={(e) => {
-                                    const next = Number(e.target.value);
-                                    if (audioRef.current) audioRef.current.currentTime = next;
-                                    setCurrentTime(next);
-                                }}
-                                className="w-24 accent-foreground"
-                            />
-                            <Volume2 className="size-4 text-muted-foreground" aria-hidden="true" />
-                            <input
-                                type="range"
-                                aria-label={t('Volume', 'بلندی صدا')}
-                                min={0}
-                                max={1}
-                                step={0.05}
-                                value={volume}
-                                onChange={(e) => setVolume(Number(e.target.value))}
-                                className="w-16 accent-foreground"
-                            />
-                        </div>
-                    </section>
-                )}
 
                 {registerOpen && (view === 'library' || view === 'favorites') && (
                     <form
@@ -723,19 +621,24 @@ export default function MusicIndex() {
                         ) : (
                             <div className="divide-y rounded-xl border border-border/75 bg-card shadow-xs">
                                 {tracks.map((track) => {
-                                    const active = currentTrack?.id === track.id;
+                                    const active = player.track?.id === track.id;
+                                    const playing = player.playing || player.loading;
                                     return (
                                         <article
                                             key={track.id}
                                             data-music-track={track.id}
-                                            className={`workspace-heading p-3 ${active ? 'bg-primary/[0.06] dark:bg-primary/[0.12]' : ''}`}
+                                            className={`flex items-center justify-between gap-2 px-3 py-2 ${active ? 'bg-primary/[0.06] dark:bg-primary/[0.12]' : ''}`}
                                         >
                                             <div className="flex min-w-0 flex-1 items-center gap-3">
                                                 <Button
                                                     type="button"
                                                     size="icon"
                                                     variant={active && playing ? 'default' : 'outline'}
-                                                    aria-label={t(`Play ${track.title}`, `پخش ${track.title}`)}
+                                                    aria-label={
+                                                        active && playing
+                                                            ? t(`Pause ${track.title}`, `توقف ${track.title}`)
+                                                            : t(`Play ${track.title}`, `پخش ${track.title}`)
+                                                    }
                                                     onClick={() => startTrack(track)}
                                                 >
                                                     {active && playing ? (
@@ -989,7 +892,7 @@ export default function MusicIndex() {
                                                 <button
                                                     type="button"
                                                     className="min-w-0 flex-1 text-start font-medium hover:underline"
-                                                    onClick={() => startTrack(tr)}
+                                                    onClick={() => startTrack(tr, selectedPlaylist.tracks)}
                                                 >
                                                     {tr.title}
                                                 </button>

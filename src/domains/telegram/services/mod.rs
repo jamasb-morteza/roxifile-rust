@@ -12,3 +12,7 @@ pub mod rpc;
 pub mod runtime;
 #[cfg(feature = "grammers-client")]
 pub mod session;
+#[cfg(feature = "grammers-client")]
+pub(crate) mod session_broker;
+#[cfg(feature = "grammers-client")]
+pub(crate) mod session_manager;

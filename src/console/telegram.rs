@@ -861,7 +861,7 @@ pub async fn roxi_discovery_qa(
 
         let dialogs_started = std::time::Instant::now();
         let dialogs = runtime
-            .list_dialogs(10, 0, None, None)
+            .list_dialogs(10, 0, None, None, false)
             .await
             .map_err(|e| e.into_laravel_error())?;
         let dialogs_ms = dialogs_started.elapsed().as_millis();
@@ -1262,66 +1262,15 @@ pub async fn system_messages_worker(
                 continue;
             };
 
-            let proxy = match crate::domains::networking::proxy_registry::assigned(owner_id, session_id).await {
-                Ok(assigned) => Some(assigned.route.into_url()),
-                Err(_) if !allow_direct && !telegram.proxy_url.trim().is_empty() => Some(telegram.proxy_url.clone()),
-                Err(_) if allow_direct => None,
-                Err(_) => {
-                    for msg in messages {
-                        system_messaging::mark_message_failed(
-                            msg.id,
-                            "No proxy or direct permission available for administration Telegram worker.",
-                            true,
-                        )
-                        .await?;
-                    }
-                    continue;
-                }
-            };
-
-            let mut runtime = Runtime::start(owner_id, session_id, telegram.api_id, proxy, allow_direct).await?;
-            let eligible = system_messaging::admin_session_owner(session_id).await;
-            if !matches!(eligible, Ok(Some(id)) if id == owner_id) {
-                let _ = runtime.shutdown().await;
-                eligible?;
-                for msg in messages {
-                    system_messaging::mark_message_failed(msg.id, "Administration session is unavailable.", false)
-                        .await?;
-                }
-                continue;
-            }
-            let restore = runtime.restore().await;
-            let Ok(AuthOutcome::Authorized(_)) = restore else {
-                let reason = match restore {
-                    Ok(_) => "Administration Telegram session requires re-authorization.".to_owned(),
-                    Err(err) => err.to_string(),
-                };
-                for msg in messages {
-                    system_messaging::mark_message_failed(msg.id, &reason, true).await?;
-                }
-                let _ = runtime.shutdown().await;
-                continue;
-            };
-
             for msg in messages {
-                match runtime
-                    .send_direct_message(
-                        msg.recipient_username.as_deref(),
-                        msg.recipient_telegram_user_id,
-                        &msg.body,
-                    )
-                    .await
-                {
-                    Ok(()) => {
-                        system_messaging::mark_message_sent(msg.id).await?;
-                        console.info(format!("Delivered Telegram system message #{}", msg.id));
-                    }
-                    Err(err) => {
-                        system_messaging::mark_message_failed(msg.id, &err.to_string(), true).await?;
+                match system_messaging::deliver_claimed(owner_id, session_id, msg.id, allow_direct).await {
+                    Ok(()) => console.info(format!("Delivered Telegram system message #{}", msg.id)),
+                    Err(error) => {
+                        let retry = !matches!(error.status().as_u16(), 403 | 404 | 504);
+                        system_messaging::mark_message_failed(msg.id, "Telegram delivery unavailable.", retry).await?;
                     }
                 }
             }
-            runtime.shutdown().await?;
         }
 
         if once || shutdown.is_requested() {

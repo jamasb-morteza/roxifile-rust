@@ -70,6 +70,8 @@ pub struct Runtime {
     heartbeat: JoinHandle<()>,
     ownership_failed: Arc<AtomicBool>,
     evidence_unstored: AtomicBool,
+    #[cfg(test)]
+    pub(super) music_fixture: Option<(ScannedMessagesPage, Arc<tokio::sync::Notify>)>,
     challenge: Challenge,
     attempts: u8,
     api_id: i32,
@@ -259,8 +261,8 @@ fn extract_updates_batch(
 }
 
 impl Runtime {
-    pub(crate) async fn fetch_update_state(&mut self) -> laravel::Result<UpdateCursor> {
-        self.check_ownership().await?;
+    pub(crate) async fn fetch_update_state(&self) -> laravel::Result<UpdateCursor> {
+        self.check_shared_ownership().await?;
         self.check_flood().await?;
         let state =
             match tokio::time::timeout(RPC_DEADLINE, self.client.invoke(&tl::functions::updates::GetState {})).await {
@@ -277,11 +279,8 @@ impl Runtime {
         })
     }
 
-    pub(crate) async fn fetch_update_difference(
-        &mut self,
-        cursor: UpdateCursor,
-    ) -> laravel::Result<UpdateDifferenceBatch> {
-        self.check_ownership().await?;
+    pub(crate) async fn fetch_update_difference(&self, cursor: UpdateCursor) -> laravel::Result<UpdateDifferenceBatch> {
+        self.check_shared_ownership().await?;
         self.check_flood().await?;
         let self_account_id = match self.challenge {
             Challenge::Verified(account) => account,
@@ -385,14 +384,14 @@ impl Runtime {
     }
 
     pub(crate) async fn scan_channel_inbox_messages(
-        &mut self,
+        &self,
         channel_chat_id: i64,
         after_message_id: i32,
     ) -> laravel::Result<Vec<IncomingInboxMessage>> {
         use super::provider::UploadDestination;
         use super::publication::telegram::normalize_bot_api_chat_id;
 
-        self.check_ownership().await?;
+        self.check_shared_ownership().await?;
         self.check_flood().await?;
         let self_account_id = match self.challenge {
             Challenge::Verified(account) => account,
@@ -433,8 +432,8 @@ impl Runtime {
         Ok(extract_updates_batch(self_account_id, &messages, &users).inbox_messages)
     }
 
-    pub(crate) async fn matches_service_username(&mut self, expected: &str) -> laravel::Result<bool> {
-        self.check_ownership().await?;
+    pub(crate) async fn matches_service_username(&self, expected: &str) -> laravel::Result<bool> {
+        self.check_shared_ownership().await?;
         self.check_flood().await?;
         let me = match self.client.get_me().await {
             Ok(user) => user,
@@ -443,8 +442,8 @@ impl Runtime {
         Ok(!me.is_bot() && !expected.is_empty() && me.username().is_some_and(|u| u.eq_ignore_ascii_case(expected)))
     }
 
-    pub(crate) async fn recent_pairing_proofs(&mut self) -> laravel::Result<Vec<(i64, String)>> {
-        self.check_ownership().await?;
+    pub(crate) async fn recent_pairing_proofs(&self) -> laravel::Result<Vec<(i64, String)>> {
+        self.check_shared_ownership().await?;
         self.check_flood().await?;
         let mut dialogs = self.client.iter_dialogs();
         let mut proofs = Vec::new();
@@ -481,7 +480,7 @@ impl Runtime {
     }
 
     pub(crate) async fn verify_managed_channel_rights(
-        &mut self,
+        &self,
         channel_chat_id: i64,
         beneficiary_peer_id: i64,
     ) -> laravel::Result<Result<String, &'static str>> {
@@ -489,7 +488,7 @@ impl Runtime {
         use super::publication::telegram::{check_managed_channel_rights, normalize_bot_api_chat_id};
         use grammers_client::InvocationError;
 
-        self.check_ownership().await?;
+        self.check_shared_ownership().await?;
         self.check_flood().await?;
         let dc_id = self.forwarding_dc()?;
         let (true, bare_id) = normalize_bot_api_chat_id(UploadDestination::Channel(channel_chat_id))? else {
@@ -568,13 +567,13 @@ impl Runtime {
     }
 
     pub(crate) async fn recent_channel_proofs(
-        &mut self,
+        &self,
         pending_peers: &[i64],
     ) -> laravel::Result<Vec<(i64, String, i64, String)>> {
         if pending_peers.is_empty() {
             return Ok(Vec::new());
         }
-        self.check_ownership().await?;
+        self.check_shared_ownership().await?;
         self.check_flood().await?;
         let mut dialogs = self.client.iter_dialogs();
         let mut candidates = Vec::new();
@@ -611,7 +610,7 @@ impl Runtime {
         let mut proofs = Vec::new();
         for (channel_chat_id, code) in candidates {
             for &peer_id in pending_peers {
-                self.check_ownership().await?;
+                self.check_shared_ownership().await?;
                 if let Ok(title) = self.verify_managed_channel_rights(channel_chat_id, peer_id).await? {
                     proofs.push((channel_chat_id, title, peer_id, code));
                     break;
@@ -685,6 +684,8 @@ impl Runtime {
             heartbeat,
             ownership_failed,
             evidence_unstored: AtomicBool::new(false),
+            #[cfg(test)]
+            music_fixture: None,
             challenge: Challenge::Idle,
             attempts: 0,
             api_id,
@@ -716,6 +717,33 @@ impl Runtime {
     /// Check persisted ownership at every logical RPC boundary, not per byte.
     /// Once uncertain, this runtime cannot resume even if the DB recovers.
     pub async fn check_ownership(&mut self) -> laravel::Result<()> {
+        let result = self.check_shared_ownership().await;
+        if result.is_err() {
+            self.challenge = Challenge::Blocked;
+        }
+        result
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_verified_fixture(&mut self, account: i64) {
+        assert_eq!(self.session.lease().account_id(), Some(account));
+        self.challenge = Challenge::Verified(account);
+    }
+
+    pub(crate) fn verified_account(&self) -> Option<i64> {
+        match self.challenge {
+            Challenge::Verified(id)
+                if !self.ownership_failed.load(Ordering::Acquire)
+                    && !self.heartbeat.is_finished()
+                    && self.runner.as_ref().is_some_and(|task| !task.is_finished()) =>
+            {
+                Some(id)
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) async fn check_shared_ownership(&self) -> laravel::Result<()> {
         let valid = tokio::time::timeout(
             HEARTBEAT_TIMEOUT,
             super::rpc::ensure_valid_session(self.session.lease().user_id(), self.session.lease().id()),
@@ -725,7 +753,6 @@ impl Runtime {
             && error.downcast_ref::<super::rpc::InvalidSession>().is_some()
         {
             self.ownership_failed.store(true, Ordering::Release);
-            self.challenge = Challenge::Blocked;
             return Err(super::rpc::InvalidSession.into());
         }
         if !matches!(valid, Ok(Ok(())))
@@ -738,7 +765,6 @@ impl Runtime {
             )
         {
             self.ownership_failed.store(true, Ordering::Release);
-            self.challenge = Challenge::Blocked;
             self.client.disconnect();
             return Err(SessionError::Unavailable.into());
         }
@@ -749,13 +775,9 @@ impl Runtime {
         .await
         {
             Ok(Ok(())) => Ok(()),
-            Ok(Err(error)) if error.downcast_ref::<super::rpc::DcMigrationRequired>().is_some() => {
-                self.challenge = Challenge::Blocked;
-                Err(error)
-            }
+            Ok(Err(error)) if error.downcast_ref::<super::rpc::DcMigrationRequired>().is_some() => Err(error),
             _ => {
                 self.ownership_failed.store(true, Ordering::Release);
-                self.challenge = Challenge::Blocked;
                 self.client.disconnect();
                 Err(SessionError::Unavailable.into())
             }
@@ -1474,12 +1496,12 @@ impl Runtime {
     }
 
     pub async fn forward_with_decision(
-        &mut self,
+        &self,
         spool: &crate::domains::transfers::durable::spool::Spool,
         binding: super::provider::UploadBinding,
         decision: crate::domains::transfers::durable::pipeline::monitoring::Decision,
     ) -> laravel::Result<crate::domains::transfers::durable::pipeline::TickReport> {
-        self.check_ownership().await?;
+        self.check_shared_ownership().await?;
         use crate::domains::transfers::durable::pipeline::{self, telegram::TelegramParts};
         if !matches!(self.challenge, Challenge::Verified(account) if account==binding.account_id)
             || self.session.lease().id() != binding.session_id
@@ -1502,11 +1524,11 @@ impl Runtime {
     }
 
     pub async fn publish(
-        &mut self,
+        &self,
         spool: &crate::domains::transfers::durable::spool::Spool,
         binding: super::provider::UploadBinding,
     ) -> laravel::Result<super::publication::MessageLocator> {
-        self.check_ownership().await?;
+        self.check_shared_ownership().await?;
         if !matches!(self.challenge, Challenge::Verified(account) if account==binding.account_id)
             || self.session.lease().id() != binding.session_id
             || self.forwarding_dc()? != binding.dc_id
@@ -1639,12 +1661,12 @@ impl Runtime {
     }
 
     pub async fn download_cache(
-        &mut self,
+        &self,
         spool: &crate::domains::transfers::durable::spool::Spool,
         binding: super::provider::UploadBinding,
         width: u32,
     ) -> laravel::Result<crate::domains::transfers::durable::spool::CacheTick> {
-        self.check_ownership().await?;
+        self.check_shared_ownership().await?;
         if !matches!(self.challenge,Challenge::Verified(account) if account==binding.account_id)
             || self.session.lease().id() != binding.session_id
             || self.forwarding_dc()? != binding.dc_id
@@ -1685,12 +1707,12 @@ impl Runtime {
     }
 
     pub async fn send_direct_message(
-        &mut self,
+        &self,
         username: Option<&str>,
         telegram_user_id: Option<i64>,
         text: &str,
     ) -> laravel::Result<()> {
-        self.check_ownership().await?;
+        self.check_shared_ownership().await?;
         super::rpc::ensure_ready(self.session.lease().user_id(), self.session.lease().id()).await?;
         let Challenge::Verified(_) = self.challenge else {
             return Err(SessionError::Identity.into());
@@ -1731,11 +1753,22 @@ impl Runtime {
             }
         }
         let target = peer_ref.ok_or(SessionError::Remote)?;
-        tokio::time::timeout(RPC_DEADLINE, self.client.send_message(target, text))
-            .await
-            .map_err(|_| SessionError::Remote)?
-            .map_err(|_| SessionError::Remote)?;
-        Ok(())
+        self.check_shared_ownership().await?;
+        super::rpc::ensure_ready(self.session.lease().user_id(), self.session.lease().id()).await?;
+        match tokio::time::timeout(RPC_DEADLINE, self.client.send_message(target, text)).await {
+            Ok(Ok(_)) => Ok(()),
+            Ok(Err(error)) => {
+                let reason = self.restore_failure(error).await;
+                if matches!(
+                    reason.downcast_ref::<super::publication::RemoteReadError>(),
+                    Some(super::publication::RemoteReadError::RateLimited(_))
+                ) {
+                    return Err(laravel::abort(429));
+                }
+                Err(laravel::abort(504))
+            }
+            Err(_) => Err(laravel::abort(504)),
+        }
     }
 
     async fn replace_joined_sender(&mut self, route: ProxyRoute, account: i64, dc: i32) -> laravel::Result<()> {
@@ -1864,11 +1897,12 @@ impl Runtime {
     }
 
     pub async fn list_dialogs(
-        &mut self,
+        &self,
         limit: usize,
         offset: usize,
         kind_filter: Option<&str>,
         query: Option<&str>,
+        exact: bool,
     ) -> Result<DialogListPage, DiscoveryError> {
         self.ensure_verified_for_discovery().await?;
         let self_account_id = match self.challenge {
@@ -1878,6 +1912,22 @@ impl Runtime {
         let normalized_limit = limit.clamp(1, 200);
         let filter = kind_filter.map(str::trim).filter(|v| !v.is_empty());
         let search = query.map(str::trim).filter(|v| !v.is_empty());
+        if exact {
+            let mut data = Vec::new();
+            if let Some(handle) = search.and_then(extract_lookup_username)
+                && let Some((dialog, _)) = self.resolve_username_tl(&handle, self_account_id).await?
+                && filter.is_none_or(|target| target == dialog.peer_kind)
+            {
+                data.push(dialog);
+            }
+            return Ok(DialogListPage {
+                total: data.len(),
+                data: data.into_iter().skip(offset).collect(),
+                offset,
+                limit: normalized_limit,
+                has_more: false,
+            });
+        }
         let needles_owned = search.map(|raw| {
             let lower = raw.to_lowercase();
             let stripped = strip_handle_prefixes(&lower).to_string();
@@ -1899,7 +1949,7 @@ impl Runtime {
 
         if let Some(raw_q) = search {
             if let Some(handle) = extract_lookup_username(raw_q)
-                && let Some((dialog, _peer_ref)) = self.resolve_username_tl(&handle, self_account_id).await
+                && let Ok(Some((dialog, _peer_ref))) = self.resolve_username_tl(&handle, self_account_id).await
                 && filter.is_none_or(|target| target == dialog.peer_kind)
                 && seen_ids.insert(dialog.external_chat_id.clone())
             {
@@ -2010,7 +2060,7 @@ impl Runtime {
             }
             let rpc_wait = RPC_DEADLINE.min(remaining);
             let response = match tokio::time::timeout(rpc_wait, self.client.invoke(&req)).await {
-                Ok(res) => res.map_err(map_invocation_error)?,
+                Ok(res) => self.discovery_result(res).await?,
                 Err(_) => {
                     if *scanned_total > 0 || !matched.is_empty() {
                         return Ok(FolderScanOutcome::ReachedCap);
@@ -2097,24 +2147,36 @@ impl Runtime {
         &self,
         handle: &str,
         self_account_id: i64,
-    ) -> Option<(
-        DiscoveredDialog,
-        Option<(grammers_session::types::PeerRef, String, String)>,
-    )> {
+    ) -> Result<
+        Option<(
+            DiscoveredDialog,
+            Option<(grammers_session::types::PeerRef, String, String)>,
+        )>,
+        DiscoveryError,
+    > {
         let req = tl::functions::contacts::ResolveUsername {
             username: handle.to_string(),
             referer: None,
         };
-        let Ok(Ok(tl::enums::contacts::ResolvedPeer::Peer(resolved))) =
-            tokio::time::timeout(RPC_DEADLINE, self.client.invoke(&req)).await
-        else {
-            return None;
+        let resolved = match tokio::time::timeout(RPC_DEADLINE, self.client.invoke(&req)).await {
+            Ok(Ok(tl::enums::contacts::ResolvedPeer::Peer(peer))) => peer,
+            Ok(Err(InvocationError::Rpc(rpc)))
+                if matches!(rpc.name.as_str(), "USERNAME_NOT_OCCUPIED" | "USERNAME_INVALID") =>
+            {
+                return Ok(None);
+            }
+            Ok(Err(error)) => return self.discovery_result(Err(error)).await,
+            Err(_) => {
+                return Err(DiscoveryError::Unavailable(
+                    "Telegram username lookup timed out.".into(),
+                ));
+            }
         };
         self.cache_tl_peers(&resolved.users, &resolved.chats, self_account_id)
             .await;
 
         let target_key = tl_peer_key(&resolved.peer);
-        match target_key.0 {
+        Ok(match target_key.0 {
             2 => resolved.chats.iter().find_map(|chat| match chat {
                 tl::enums::Chat::Channel(ch) if ch.id == target_key.1 => {
                     let (dialog, _usernames) = discovered_from_tl_channel(ch, 0);
@@ -2142,7 +2204,7 @@ impl Runtime {
                 _ => None,
             }),
             _ => None,
-        }
+        })
     }
 
     async fn append_admined_public_channels(
@@ -2162,7 +2224,10 @@ impl Runtime {
             for_personal: false,
             for_community_peer: false,
         };
-        let Ok(Ok(res)) = tokio::time::timeout(RPC_DEADLINE, self.client.invoke(&req)).await else {
+        let Ok(res) = self
+            .discovery_rpc(self.client.invoke(&req), "Telegram channel search timed out.")
+            .await
+        else {
             return;
         };
         let chats = res.chats();
@@ -2219,8 +2284,9 @@ impl Runtime {
             q: if rpc_q.is_empty() { raw_q.trim() } else { rpc_q }.to_string(),
             limit: 50,
         };
-        let Ok(Ok(tl::enums::contacts::Found::Found(found))) =
-            tokio::time::timeout(RPC_DEADLINE, self.client.invoke(&req)).await
+        let Ok(tl::enums::contacts::Found::Found(found)) = self
+            .discovery_rpc(self.client.invoke(&req), "Telegram contact search timed out.")
+            .await
         else {
             return;
         };
@@ -2272,7 +2338,7 @@ impl Runtime {
     }
 
     pub async fn list_messages(
-        &mut self,
+        &self,
         peer_kind: &str,
         external_chat_id: &str,
         limit: usize,
@@ -2280,6 +2346,11 @@ impl Runtime {
         media_filter: Option<&str>,
     ) -> Result<ScannedMessagesPage, DiscoveryError> {
         self.ensure_verified_for_discovery().await?;
+        #[cfg(test)]
+        if let Some((page, _)) = &self.music_fixture {
+            assert_eq!(media_filter, Some("audio"));
+            return Ok(page.clone());
+        }
         let (peer_ref, chat_title, canonical_peer_kind) =
             self.resolve_discovery_peer(peer_kind, external_chat_id).await?;
         let normalized_limit = limit.clamp(1, 100);
@@ -2300,10 +2371,9 @@ impl Runtime {
                 iter = iter.offset_id(oid);
             }
             while messages.len() < fetch_target {
-                let next_msg = tokio::time::timeout(RPC_DEADLINE, iter.next())
-                    .await
-                    .map_err(|_| DiscoveryError::Unavailable("Telegram message search timed out.".into()))?
-                    .map_err(map_invocation_error)?;
+                let next_msg = self
+                    .discovery_rpc(iter.next(), "Telegram message search timed out.")
+                    .await?;
                 let Some(msg) = next_msg else {
                     break;
                 };
@@ -2320,10 +2390,9 @@ impl Runtime {
                 iter = iter.offset_id(oid);
             }
             while messages.len() < fetch_target {
-                let next_msg = tokio::time::timeout(RPC_DEADLINE, iter.next())
-                    .await
-                    .map_err(|_| DiscoveryError::Unavailable("Telegram history read timed out.".into()))?
-                    .map_err(map_invocation_error)?;
+                let next_msg = self
+                    .discovery_rpc(iter.next(), "Telegram history read timed out.")
+                    .await?;
                 let Some(msg) = next_msg else {
                     break;
                 };
@@ -2353,7 +2422,7 @@ impl Runtime {
     }
 
     pub async fn refresh_document_reference(
-        &mut self,
+        &self,
         peer_kind: &str,
         external_chat_id: &str,
         message_id: i32,
@@ -2364,10 +2433,12 @@ impl Runtime {
             return Err(DiscoveryError::InvalidFileReference);
         }
         let (peer_ref, _, _) = self.resolve_discovery_peer(peer_kind, external_chat_id).await?;
-        let fetched = tokio::time::timeout(RPC_DEADLINE, self.client.get_messages_by_id(peer_ref, &[message_id]))
-            .await
-            .map_err(|_| DiscoveryError::Unavailable("Telegram message refresh timed out.".into()))?
-            .map_err(map_invocation_error)?;
+        let fetched = self
+            .discovery_rpc(
+                self.client.get_messages_by_id(peer_ref, &[message_id]),
+                "Telegram message refresh timed out.",
+            )
+            .await?;
 
         let Some(Some(msg)) = fetched.into_iter().next() else {
             return Err(DiscoveryError::NotFound);
@@ -2390,7 +2461,7 @@ impl Runtime {
     }
 
     pub async fn read_document_chunk(
-        &mut self,
+        &self,
         locator: &RawDocumentLocator,
         offset: i64,
         limit: i32,
@@ -2398,6 +2469,13 @@ impl Runtime {
         self.ensure_verified_for_discovery().await?;
         if !self.proxied && !self.allow_direct {
             return Err(DiscoveryError::Unauthorized);
+        }
+        #[cfg(test)]
+        if let Some((_, refill)) = &self.music_fixture {
+            if offset > 0 {
+                refill.notified().await;
+            }
+            return Ok(vec![if offset == 0 { 1 } else { 2 }; limit as usize]);
         }
         let dc_id = if is_valid_media_dc(locator.dc_id) {
             locator.dc_id
@@ -2436,12 +2514,13 @@ impl Runtime {
                     if !self.proxied && !self.allow_direct {
                         return Err(DiscoveryError::Unauthorized);
                     }
-                    tokio::time::timeout(RPC_DEADLINE, self.client.invoke_in_dc(target_dc, &request))
-                        .await
-                        .map_err(|_| DiscoveryError::Unavailable("Telegram secondary DC file read timed out.".into()))?
-                        .map_err(map_invocation_error)?
+                    self.discovery_rpc(
+                        self.client.invoke_in_dc(target_dc, &request),
+                        "Telegram secondary DC file read timed out.",
+                    )
+                    .await?
                 } else {
-                    return Err(map_invocation_error(err));
+                    return self.discovery_result(Err(err)).await;
                 }
             }
         };
@@ -2455,7 +2534,7 @@ impl Runtime {
     }
 
     pub async fn create_storage_destination(
-        &mut self,
+        &self,
         destination_kind: &str,
         title: &str,
         about: &str,
@@ -2482,10 +2561,9 @@ impl Runtime {
             address: None,
             ttl_period: None,
         };
-        let updates = tokio::time::timeout(RPC_DEADLINE, self.client.invoke(&request))
-            .await
-            .map_err(|_| DiscoveryError::Unavailable("Telegram channel creation timed out.".into()))?
-            .map_err(map_invocation_error)?;
+        let updates = self
+            .discovery_rpc(self.client.invoke(&request), "Telegram channel creation timed out.")
+            .await?;
 
         let (chat_id, bare_id, access_hash, created_title) = extract_created_channel(updates, broadcast)?;
         let peer_info = PeerInfo::Channel {
@@ -2512,11 +2590,42 @@ impl Runtime {
         })
     }
 
-    async fn ensure_verified_for_discovery(&mut self) -> Result<(), DiscoveryError> {
-        self.check_ownership().await.map_err(|_| DiscoveryError::Unauthorized)?;
+    async fn discovery_rpc<T>(
+        &self,
+        call: impl std::future::Future<Output = Result<T, InvocationError>>,
+        timeout_message: &'static str,
+    ) -> Result<T, DiscoveryError> {
+        let result = tokio::time::timeout(RPC_DEADLINE, call)
+            .await
+            .map_err(|_| DiscoveryError::Unavailable(timeout_message.into()))?;
+        self.discovery_result(result).await
+    }
+
+    async fn discovery_result<T>(&self, result: Result<T, InvocationError>) -> Result<T, DiscoveryError> {
+        match result {
+            Ok(value) => Ok(value),
+            Err(error) => {
+                let mapped = map_invocation_error(&error);
+                // A provider block observed by any reader also applies to uploads
+                // and other readers of this sender. Keep file redirects local.
+                if matches!(mapped, DiscoveryError::FloodWait(_) | DiscoveryError::Unauthorized) {
+                    let _ = self.restore_failure(error).await;
+                }
+                Err(mapped)
+            }
+        }
+    }
+
+    async fn ensure_verified_for_discovery(&self) -> Result<(), DiscoveryError> {
+        self.check_shared_ownership()
+            .await
+            .map_err(|_| DiscoveryError::Unauthorized)?;
         super::rpc::ensure_ready(self.session.lease().user_id(), self.session.lease().id())
             .await
-            .map_err(|err| DiscoveryError::Unavailable(err.to_string()))?;
+            .map_err(|err| match err.downcast_ref::<super::publication::RemoteReadError>() {
+                Some(super::publication::RemoteReadError::RateLimited(seconds)) => DiscoveryError::FloodWait(*seconds),
+                _ => DiscoveryError::Unauthorized,
+            })?;
         if !matches!(self.challenge, Challenge::Verified(_)) {
             return Err(DiscoveryError::Unauthorized);
         }
@@ -2531,10 +2640,9 @@ impl Runtime {
         use grammers_session::types::{ChannelKind, PeerAuth, PeerInfo, PeerRef};
 
         if peer_kind == "saved_messages" || external_chat_id.eq_ignore_ascii_case("self") {
-            let me = tokio::time::timeout(RPC_DEADLINE, self.client.get_me())
-                .await
-                .map_err(|_| DiscoveryError::Unavailable("Telegram get_me timed out.".into()))?
-                .map_err(map_invocation_error)?;
+            let me = self
+                .discovery_rpc(self.client.get_me(), "Telegram get_me timed out.")
+                .await?;
             let peer = Peer::User(me);
             let peer_ref = peer
                 .to_ref()
@@ -2550,7 +2658,7 @@ impl Runtime {
             _ => 0,
         };
         if let Some(handle) = extract_lookup_username(trimmed) {
-            if let Some((_, Some(resolved))) = self.resolve_username_tl(&handle, self_account_id).await {
+            if let Some((_, Some(resolved))) = self.resolve_username_tl(&handle, self_account_id).await? {
                 return Ok(resolved);
             }
             return Err(DiscoveryError::NotFound);
@@ -2650,7 +2758,7 @@ impl Runtime {
                 }
                 let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
                 let response = match tokio::time::timeout(RPC_DEADLINE.min(remaining), self.client.invoke(&req)).await {
-                    Ok(res) => res.map_err(map_invocation_error)?,
+                    Ok(res) => self.discovery_result(res).await?,
                     Err(_) => break,
                 };
                 let (dialogs, messages, chats, users, is_final) = match response {
@@ -3312,7 +3420,7 @@ fn parse_file_migrate_dc(error: &InvocationError) -> Option<i32> {
     }
 }
 
-fn map_invocation_error(error: InvocationError) -> DiscoveryError {
+fn map_invocation_error(error: &InvocationError) -> DiscoveryError {
     match error {
         InvocationError::Rpc(rpc) if rpc.name == "FILE_REFERENCE_EXPIRED" => DiscoveryError::FileReferenceExpired,
         InvocationError::Rpc(rpc)
@@ -3323,10 +3431,10 @@ fn map_invocation_error(error: InvocationError) -> DiscoveryError {
         {
             DiscoveryError::InvalidFileReference
         }
-        InvocationError::Rpc(rpc) if super::rpc::flood_seconds(&rpc).is_some() => {
-            DiscoveryError::FloodWait(super::rpc::flood_seconds(&rpc).unwrap_or(30))
+        InvocationError::Rpc(rpc) if super::rpc::flood_seconds(rpc).is_some() => {
+            DiscoveryError::FloodWait(super::rpc::flood_seconds(rpc).unwrap_or(30))
         }
-        InvocationError::Rpc(rpc) if super::rpc::is_invalid_session(&rpc) || super::rpc::is_authentication(&rpc) => {
+        InvocationError::Rpc(rpc) if super::rpc::is_invalid_session(rpc) || super::rpc::is_authentication(rpc) => {
             DiscoveryError::Unauthorized
         }
         InvocationError::Rpc(rpc) => DiscoveryError::Unavailable(format!("Telegram RPC error: {}", rpc.name)),

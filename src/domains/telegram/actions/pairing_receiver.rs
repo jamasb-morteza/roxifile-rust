@@ -4,8 +4,10 @@ use crate::domains::telegram::{
         managed_inbox, pairings,
     },
     jobs::inbox as inbox_jobs,
-    runtime::{AuthOutcome, Runtime},
-    services::browser_auth,
+    services::{
+        session_broker::{self, Command},
+        session_manager::{Route, SharedSession, Work},
+    },
 };
 use laravel::db;
 use std::collections::BTreeSet;
@@ -39,6 +41,10 @@ pub async fn due_accounts() -> laravel::Result<Vec<i64>> {
 }
 
 pub async fn receive(id: i64) -> laravel::Result<()> {
+    receive_for_owner(id, None).await
+}
+
+pub(crate) async fn receive_for_owner(id: i64, expected_owner: Option<i64>) -> laravel::Result<()> {
     let Some(row) = db::query!(
         "SELECT a.session_id,a.owner_user_id,a.telegram_account_id,a.username,a.allow_channel_drives,a.allow_inbox,
             EXISTS (SELECT 1 FROM managed_telegram_pairings p WHERE p.managed_account_id=a.id
@@ -55,14 +61,23 @@ pub async fn receive(id: i64) -> laravel::Result<()> {
     let session: i64 = row.try_get("session_id")?;
     let account: i64 = row.try_get("telegram_account_id")?;
     let username: String = row.try_get("username")?;
-    let (api_id, _, proxy, direct) = browser_auth::resolve_runtime_params(owner, session).await?;
-    let mut runtime = Runtime::start(owner, session, api_id, proxy, direct).await?;
+    if expected_owner.is_some_and(|expected| expected != owner) {
+        return Err(laravel::abort(404));
+    }
+    if session_broker::request::<()>(owner, Command::Inbox { account: id })
+        .await?
+        .is_some()
+    {
+        return Ok(());
+    }
+    let runtime =
+        SharedSession::acquire(owner, session, Route::for_account(owner, session).await?, Work::Inbox).await?;
     let mut affected_drives = BTreeSet::<(i64, i64)>::new();
     let result = tokio::time::timeout(Duration::from_secs(50), async {
-        if runtime.restore().await? != AuthOutcome::Authorized(account) {
+        if runtime.verified_account() != Some(account) {
             return Err(laravel::abort(409));
         }
-        runtime.check_ownership().await?;
+        runtime.check_shared_ownership().await?;
         let Some(current) = db::query!(
             "SELECT a.username, a.allow_channel_drives, a.allow_inbox,
                 EXISTS (SELECT 1 FROM managed_telegram_pairings p
@@ -92,7 +107,7 @@ pub async fn receive(id: i64) -> laravel::Result<()> {
             return Ok(());
         }
         let matches = runtime.matches_service_username(&current_username).await?;
-        runtime.check_ownership().await?;
+        runtime.check_shared_ownership().await?;
         let changed = db::query!(
             "UPDATE managed_telegram_accounts SET username_verified_at=CASE WHEN {matches} THEN clock_timestamp() ELSE NULL END
              WHERE id={id} AND owner_user_id={owner} AND state='pairing' AND username={username} AND telegram_account_id={account} AND session_id={session}"
@@ -118,14 +133,14 @@ pub async fn receive(id: i64) -> laravel::Result<()> {
         match cursor {
             None => {
                 let initial = runtime.fetch_update_state().await?;
-                runtime.check_ownership().await?;
+                runtime.check_shared_ownership().await?;
                 let _ = managed_inbox::persist_cursor_and_receipts(id, session, Some(initial), &[]).await?;
                 cursor = Some(initial);
                 need_fallback_proof_scan = true;
             }
             Some(cur) if cur.resync_required => {
                 let reanchored = runtime.fetch_update_state().await?;
-                runtime.check_ownership().await?;
+                runtime.check_shared_ownership().await?;
                 let _ = managed_inbox::persist_cursor_and_receipts(id, session, Some(reanchored), &[]).await?;
                 cursor = Some(reanchored);
                 need_fallback_proof_scan = true;
@@ -135,25 +150,25 @@ pub async fn receive(id: i64) -> laravel::Result<()> {
 
         if let Some(mut active_cursor) = cursor && !need_fallback_proof_scan {
             for _ in 0..MAX_DIFF_SLICES {
-                runtime.check_ownership().await?;
+                runtime.check_shared_ownership().await?;
                 let batch = runtime.fetch_update_difference(active_cursor).await?;
                 if batch.too_long {
                     let reanchored = runtime.fetch_update_state().await?;
-                    runtime.check_ownership().await?;
+                    runtime.check_shared_ownership().await?;
                     let _ = managed_inbox::persist_cursor_and_receipts(id, session, Some(reanchored), &[]).await?;
                     need_fallback_proof_scan = true;
                     break;
                 }
                 if pending {
                     for (peer, code) in batch.pairing_proofs {
-                        runtime.check_ownership().await?;
+                        runtime.check_shared_ownership().await?;
                         pairings::observe(session, account, peer, &code).await?;
                     }
                 }
                 if allow_channel_drives && !pending_channel_peers.is_empty() {
                     for (channel_chat_id, code) in batch.channel_proof_candidates {
                         for &peer_id in pending_channel_peers {
-                            runtime.check_ownership().await?;
+                            runtime.check_shared_ownership().await?;
                             if let Ok(title) = runtime.verify_managed_channel_rights(channel_chat_id, peer_id).await? {
                                 managed_channels::observe(
                                     session,
@@ -170,7 +185,7 @@ pub async fn receive(id: i64) -> laravel::Result<()> {
                         }
                     }
                 }
-                runtime.check_ownership().await?;
+                runtime.check_shared_ownership().await?;
                 let persisted = managed_inbox::persist_cursor_and_receipts(
                     id,
                     session,
@@ -189,7 +204,7 @@ pub async fn receive(id: i64) -> laravel::Result<()> {
         if need_fallback_proof_scan {
             if pending {
                 for (peer, code) in runtime.recent_pairing_proofs().await? {
-                    runtime.check_ownership().await?;
+                    runtime.check_shared_ownership().await?;
                     pairings::observe(session, account, peer, &code).await?;
                 }
             }
@@ -198,7 +213,7 @@ pub async fn receive(id: i64) -> laravel::Result<()> {
                     .recent_channel_proofs(pending_channel_peers)
                     .await?
                 {
-                    runtime.check_ownership().await?;
+                    runtime.check_shared_ownership().await?;
                     managed_channels::observe(
                         session,
                         account,
@@ -215,7 +230,7 @@ pub async fn receive(id: i64) -> laravel::Result<()> {
 
         if allow_inbox {
             for channel in managed_inbox::due_inbox_channel_drives(id).await? {
-                runtime.check_ownership().await?;
+                runtime.check_shared_ownership().await?;
                 let msgs = runtime
                     .scan_channel_inbox_messages(channel.channel_chat_id, channel.cursor_message_id)
                     .await?;
@@ -228,7 +243,7 @@ pub async fn receive(id: i64) -> laravel::Result<()> {
 
         if let Some(channel_work) = channel_work {
             for check in channel_work.drive_checks {
-                runtime.check_ownership().await?;
+                runtime.check_shared_ownership().await?;
                 match runtime
                     .verify_managed_channel_rights(check.channel_chat_id, check.beneficiary_peer_id)
                     .await?
@@ -257,7 +272,7 @@ pub async fn receive(id: i64) -> laravel::Result<()> {
         Ok(())
     })
     .await;
-    let shutdown = runtime.shutdown().await;
+    let shutdown = runtime.release().await;
     result.map_err(|_| laravel::abort(504))??;
     shutdown?;
 

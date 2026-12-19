@@ -10,7 +10,7 @@ use crate::domains::{
     catalog, identity,
     telegram::{
         discovery,
-        discovery_service::{LiveDiscoveryBackend, TelegramDiscoveryBackend},
+        discovery_service::{DiscoveryError, LiveDiscoveryBackend, ScannedMessagesPage, TelegramDiscoveryBackend},
     },
 };
 use crate::models::User;
@@ -18,7 +18,7 @@ use crate::observability::cache::{
     get_or_load, invalidate_media_chats, invalidate_music_stats, invalidate_tags, media_chats_key, media_ttl,
     music_stats_key,
 };
-use laravel::{db, prelude::StatusCode};
+use laravel::db;
 
 fn map_chat(row: &laravel::db::Row) -> laravel::Result<MediaChatSummary> {
     Ok(MediaChatSummary {
@@ -285,22 +285,36 @@ pub async fn sync_chat_live(
     full_resync: bool,
     limit: Option<usize>,
 ) -> laravel::Result<SyncChatTracksResult> {
-    let owner = identity::owner(user)?;
-    if chat_id <= 0 {
-        return Err(laravel::abort_with(422, "Invalid media chat identifier."));
-    }
-    let chat_row = db::query!("SELECT session_id FROM media_chats WHERE id = {chat_id} AND user_id = {owner}")
-        .select_one()
+    #[cfg(feature = "grammers-client")]
+    {
+        use crate::domains::telegram::services::session_broker::{self, Command};
+        if let Some(result) = session_broker::request(
+            identity::owner(user)?,
+            Command::Sync {
+                chat: chat_id,
+                session: session_id_override,
+                full: full_resync,
+                limit,
+            },
+        )
         .await?
-        .ok_or_else(|| laravel::abort_with(404, "Media chat unavailable."))?;
-    let stored_session: Option<i64> = chat_row.try_get("session_id")?;
-    let session_id = session_id_override
-        .or(stored_session)
-        .ok_or_else(|| laravel::abort_with(422, "Select an authorized Telegram connection to sync this chat."))?;
-    let backend = LiveDiscoveryBackend::connect(owner, session_id).await?;
-    let result = sync_chat_live_with_backend(user, chat_id, Some(session_id), full_resync, limit, &backend).await;
-    let _ = backend.shutdown().await;
-    result
+        {
+            return Ok(result);
+        }
+    }
+    let source = load_sync_source(user, chat_id, session_id_override).await?;
+    #[cfg(feature = "grammers-client")]
+    let backend = LiveDiscoveryBackend::connect_for(
+        source.owner,
+        source.session_id,
+        crate::domains::telegram::services::session_manager::Work::Sync,
+    )
+    .await?;
+    #[cfg(not(feature = "grammers-client"))]
+    let backend = LiveDiscoveryBackend::connect(source.owner, source.session_id).await?;
+    let scanned = source.fetch_audio(limit, &backend).await;
+    backend.shutdown().await?;
+    source.store_audio(user, full_resync, scanned?).await
 }
 
 pub async fn sync_chat_live_with_backend<B: TelegramDiscoveryBackend>(
@@ -311,12 +325,28 @@ pub async fn sync_chat_live_with_backend<B: TelegramDiscoveryBackend>(
     limit: Option<usize>,
     backend: &B,
 ) -> laravel::Result<SyncChatTracksResult> {
+    let source = load_sync_source(user, chat_id, session_id_override).await?;
+    let scanned = source.fetch_audio(limit, backend).await?;
+    source.store_audio(user, full_resync, scanned).await
+}
+
+struct SyncSource {
+    owner: i64,
+    chat_id: i64,
+    session_id: i64,
+    peer_kind: String,
+    external_chat_id: String,
+    username: Option<String>,
+    cursor: i64,
+}
+
+async fn load_sync_source(user: &User, chat_id: i64, session_id_override: Option<i64>) -> laravel::Result<SyncSource> {
     let owner = identity::owner(user)?;
     if chat_id <= 0 {
         return Err(laravel::abort_with(422, "Invalid media chat identifier."));
     }
     let row = db::query!(
-        "SELECT session_id, peer_kind, external_chat_id, username
+        "SELECT session_id, peer_kind, external_chat_id, username, last_synced_message_id
          FROM media_chats
          WHERE id = {chat_id} AND user_id = {owner}"
     )
@@ -328,69 +358,106 @@ pub async fn sync_chat_live_with_backend<B: TelegramDiscoveryBackend>(
     let session_id = session_id_override
         .or(stored_session)
         .ok_or_else(|| laravel::abort_with(422, "Select an authorized Telegram connection to sync this chat."))?;
-    if let Some(override_sid) = session_id_override {
-        let ok = db::query!(
-            "SELECT EXISTS(SELECT 1 FROM telegram_sessions WHERE id = {override_sid} AND user_id = {owner})"
-        )
-        .scalar::<bool>()
-        .await?;
-        if ok != Some(true) {
-            return Err(laravel::abort(404));
-        }
+    discovery::ensure_authorized_session(owner, session_id).await?;
+    if stored_session != Some(session_id) {
         db::query!(
-            "UPDATE media_chats SET session_id = {override_sid}, updated_at = clock_timestamp()
+            "UPDATE media_chats SET session_id = {session_id}, updated_at = clock_timestamp()
              WHERE id = {chat_id} AND user_id = {owner}"
         )
         .update()
         .await?;
+        invalidate_media_chats(owner).await;
+    }
+    Ok(SyncSource {
+        owner,
+        chat_id,
+        session_id,
+        peer_kind: row.try_get("peer_kind")?,
+        external_chat_id: row.try_get("external_chat_id")?,
+        username: row.try_get("username")?,
+        cursor: row.try_get("last_synced_message_id")?,
+    })
+}
+
+impl SyncSource {
+    async fn fetch_audio<B: TelegramDiscoveryBackend>(
+        &self,
+        limit: Option<usize>,
+        backend: &B,
+    ) -> laravel::Result<ScannedMessagesPage> {
+        let limit = limit.unwrap_or(50).clamp(1, 100);
+        let result = backend
+            .list_messages(&self.peer_kind, &self.external_chat_id, limit, None, Some("audio"))
+            .await;
+        if matches!(result, Err(DiscoveryError::NotFound))
+            && !self.external_chat_id.starts_with('@')
+            && let Some(name) = self
+                .username
+                .as_deref()
+                .map(|s| s.trim().trim_start_matches('@'))
+                .filter(|s| !s.is_empty())
+        {
+            return backend
+                .list_messages(&self.peer_kind, &format!("@{name}"), limit, None, Some("audio"))
+                .await
+                .map_err(DiscoveryError::into_laravel_error);
+        }
+        result.map_err(DiscoveryError::into_laravel_error)
     }
 
-    let peer_kind: String = row.try_get("peer_kind")?;
-    let external_chat_id: String = row.try_get("external_chat_id")?;
-    let username: Option<String> = row.try_get("username")?;
-    let batch_limit = limit.unwrap_or(50);
-    let scanned = match discovery::scan_chat_audio_with_backend(
-        user,
-        session_id,
-        &peer_kind,
-        &external_chat_id,
-        batch_limit,
-        backend,
-    )
-    .await
-    {
-        Ok(rows) => rows,
-        Err(err)
-            if err.status() == StatusCode::NOT_FOUND
-                && !external_chat_id.starts_with('@')
-                && username
-                    .as_deref()
-                    .map(str::trim)
-                    .is_some_and(|u| !u.trim_start_matches('@').is_empty()) =>
-        {
-            let handle = format!("@{}", username.as_deref().unwrap_or("").trim().trim_start_matches('@'));
-            discovery::scan_chat_audio_with_backend(user, session_id, &peer_kind, &handle, batch_limit, backend).await?
+    async fn store_audio(
+        self,
+        user: &User,
+        full_resync: bool,
+        mut scanned: ScannedMessagesPage,
+    ) -> laravel::Result<SyncChatTracksResult> {
+        discovery::ensure_authorized_session(self.owner, self.session_id).await?;
+        let mut skipped = 0;
+        if !full_resync {
+            scanned.messages.retain(|msg| {
+                let past = i64::from(msg.message_id) <= self.cursor;
+                if past && msg.document.is_some() {
+                    skipped += 1;
+                }
+                !past
+            });
         }
-        Err(err) => return Err(err),
-    };
+        let page = discovery::index_message_page(
+            self.owner,
+            self.session_id,
+            self.peer_kind,
+            self.external_chat_id,
+            scanned,
+        )
+        .await?;
+        let tracks = page
+            .data
+            .into_iter()
+            .filter_map(|msg| {
+                Some((
+                    msg.message_id,
+                    msg.indexed_document_id.and_then(|id| id.parse().ok()),
+                    msg.document?,
+                ))
+            })
+            .map(|(msg_id, doc_row_id, doc)| DiscoveredMessageTrack {
+                external_message_id: i64::from(msg_id),
+                telegram_document_id: doc_row_id,
+                fingerprint: None,
+                title: doc.title,
+                artist: (!doc.artist.is_empty()).then_some(doc.artist),
+                album: (!doc.album.is_empty()).then_some(doc.album),
+                genre: None,
+                duration_seconds: doc.duration_seconds,
+                size_bytes: doc.size_bytes,
+                mime_type: Some(doc.mime_type),
+            })
+            .collect();
 
-    let tracks = scanned
-        .into_iter()
-        .map(|(msg_id, doc_row_id, doc)| DiscoveredMessageTrack {
-            external_message_id: i64::from(msg_id),
-            telegram_document_id: doc_row_id,
-            fingerprint: None,
-            title: doc.title,
-            artist: (!doc.artist.is_empty()).then_some(doc.artist),
-            album: (!doc.album.is_empty()).then_some(doc.album),
-            genre: None,
-            duration_seconds: doc.duration_seconds,
-            size_bytes: doc.size_bytes,
-            mime_type: Some(doc.mime_type),
-        })
-        .collect();
-
-    sync_chat_tracks(user, chat_id, SyncChatTracksInput { full_resync, tracks }).await
+        let mut result = sync_chat_tracks(user, self.chat_id, SyncChatTracksInput { full_resync, tracks }).await?;
+        result.skipped_before_cursor += skipped;
+        Ok(result)
+    }
 }
 
 pub async fn register_storage_track(user: &User, input: RegisterStorageTrackInput) -> laravel::Result<TrackSummary> {

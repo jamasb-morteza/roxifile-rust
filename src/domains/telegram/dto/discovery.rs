@@ -1,6 +1,14 @@
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Serialize)]
+pub struct DiscoveryConnection {
+    pub id: String,
+    pub label: String,
+    pub account_id: String,
+    pub is_default: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DiscoveredDialog {
     pub peer_kind: String,
     pub external_chat_id: String,
@@ -9,7 +17,7 @@ pub struct DiscoveredDialog {
     pub unread_count: i32,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DialogListPage {
     pub data: Vec<DiscoveredDialog>,
     pub total: usize,
@@ -20,7 +28,7 @@ pub struct DialogListPage {
 
 /// Public message document metadata. Secret/ephemeral MTProto `access_hash`
 /// and `file_reference` bytes live only in internal locator structs.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DiscoveredDocument {
     pub message_id: i32,
     pub document_id: String,
@@ -60,7 +68,7 @@ pub struct RawDiscoveredMessage {
     pub raw_locator: Option<RawDocumentLocator>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DiscoveredMessage {
     pub message_id: i32,
     pub chat_title: String,
@@ -71,7 +79,7 @@ pub struct DiscoveredMessage {
     pub imported_file_id: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MessageHistoryPage {
     pub peer_kind: String,
     pub external_chat_id: String,
@@ -81,7 +89,7 @@ pub struct MessageHistoryPage {
     pub has_more: bool,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct IndexedTelegramDocument {
     pub id: String,
     pub session_id: String,
@@ -147,13 +155,13 @@ pub struct ImportTelegramDocumentResult {
     pub track_id: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RefreshReferenceResult {
     pub document: IndexedTelegramDocument,
     pub refreshed: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct StreamRangeOutput {
     pub status_code: u16,
     pub filename: String,
@@ -161,19 +169,21 @@ pub struct StreamRangeOutput {
     pub total_size: u64,
     pub start: u64,
     pub end_inclusive: u64,
+    #[serde(skip)]
     pub bytes: Vec<u8>,
     pub refreshed_reference: bool,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ListDialogsQuery {
     pub limit: Option<usize>,
     pub offset: Option<usize>,
     pub kind: Option<String>,
     pub q: Option<String>,
+    pub exact: bool,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ListMessagesQuery {
     pub peer_kind: String,
     pub external_chat_id: String,

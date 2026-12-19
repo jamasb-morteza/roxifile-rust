@@ -10,6 +10,7 @@ impl inertia::Middleware for HandleInertiaRequests {
         let profile_name = user.as_ref().map(|actor| actor.name.clone());
         Ok(props! {
             profileName => profile_name,
+            playbackOwner => user.as_ref().map(|actor| actor.id.to_string()),
             administrator => inertia::lazy(async move || {
                 match user {
                     Some(actor) => is_administrator(&actor).await,

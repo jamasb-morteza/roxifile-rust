@@ -70,12 +70,27 @@ mod postgres_backend {
             .unwrap();
         assert!(!encrypted.contains(&"42".repeat(256)));
         assert!(!encrypted.contains("home_dc"));
+        session
+            .cache_peers(vec![PeerInfo::Chat { id: 42 }, PeerInfo::Chat { id: 42 }])
+            .await?;
+        let unchanged = db::query!("SELECT encrypted_snapshot={encrypted} FROM telegram_sessions WHERE id={id}")
+            .scalar::<bool>()
+            .await?;
+        assert_eq!(
+            unchanged,
+            Some(true),
+            "revisiting the same peers should not rewrite the session checkpoint"
+        );
+        session
+            .cache_peers(vec![PeerInfo::Chat { id: 42 }, PeerInfo::Chat { id: 43 }])
+            .await?;
         assert!(PostgresSession::open(owner, id).await.is_err());
         session.close().await?;
         let restored = PostgresSession::open(owner, id).await?;
         assert_eq!(restored.home_dc_id()?, 2);
         assert_eq!(restored.dc_option(2)?.unwrap().auth_key, Some([0x42; 256]));
         assert!(restored.peer(PeerId::chat_unchecked(42)).await?.is_some());
+        assert!(restored.peer(PeerId::chat_unchecked(43)).await?.is_some());
         assert_eq!(restored.updates_state().await?.pts, 123);
         restored.close().await?;
         Ok(())

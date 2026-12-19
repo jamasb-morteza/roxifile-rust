@@ -590,6 +590,28 @@ impl Spool {
         .map_err(classify_disk_io)
     }
 
+    #[cfg(feature = "grammers-client")]
+    pub(crate) fn telegram_socket(&self) -> PathBuf {
+        use std::os::fd::AsRawFd;
+        PathBuf::from(format!(
+            "/proc/self/fd/{}/.telegram-runtime.sock",
+            self.root.as_raw_fd()
+        ))
+    }
+
+    // This independent flock only signals demand. It never grants session ownership.
+    #[cfg(feature = "grammers-client")]
+    pub(crate) fn request_session_yield(&self, user: i64, id: i64) -> laravel::Result<Option<File>> {
+        let name = format!(".telegram-waiting-{user}-{id}.lock");
+        try_flock(&self.root, &name, FlockOperation::NonBlockingLockShared)
+    }
+
+    #[cfg(feature = "grammers-client")]
+    pub(crate) fn session_yield_requested(&self, user: i64, id: i64) -> laravel::Result<bool> {
+        let name = format!(".telegram-waiting-{user}-{id}.lock");
+        Ok(try_flock(&self.root, &name, FlockOperation::NonBlockingLockExclusive)?.is_none())
+    }
+
     /// Recovery must open the original existing inode, never create a new lock.
     #[cfg(feature = "grammers-client")]
     pub(crate) fn lock_session(&self, user: i64, id: i64, create: bool) -> laravel::Result<SessionProcessGuard> {

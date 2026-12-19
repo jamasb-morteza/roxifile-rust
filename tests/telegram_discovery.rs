@@ -1,8 +1,8 @@
 use app::domains::media::{actions::library as media_library, dto::library::UpsertMediaChatInput};
 use app::domains::telegram::{
     actions::discovery::{
-        list_session_dialogs_with_backend, list_session_messages_with_backend, refresh_document_reference_with_backend,
-        stream_document_range_with_backend,
+        DocumentRange, list_session_dialogs_with_backend, list_session_messages_with_backend,
+        refresh_document_reference_with_backend, stream_document_range_with_backend,
     },
     dto::discovery::{
         DialogListPage, DiscoveredDialog, DiscoveredDocument, ListDialogsQuery, ListMessagesQuery,
@@ -52,6 +52,7 @@ impl TelegramDiscoveryBackend for MockTelegramBackend {
         offset: usize,
         kind_filter: Option<&str>,
         query: Option<&str>,
+        exact: bool,
     ) -> Result<DialogListPage, DiscoveryError> {
         let needle = query.map(str::trim).filter(|v| !v.is_empty()).map(str::to_lowercase);
         let needle_no_at = needle
@@ -63,6 +64,10 @@ impl TelegramDiscoveryBackend for MockTelegramBackend {
             .iter()
             .filter(|d| kind_filter.is_none_or(|k| d.peer_kind == k))
             .filter(|d| {
+                if exact {
+                    return needle_no_at
+                        .is_some_and(|n| d.username.as_deref().is_some_and(|u| u.eq_ignore_ascii_case(n)));
+                }
                 let Some(raw_needle) = needle.as_deref() else {
                     return true;
                 };
@@ -229,6 +234,7 @@ async fn telegram_discovery_dialogs_messages_indexing_and_secret_redaction(app: 
         &owner,
         sid,
         ListDialogsQuery {
+            exact: false,
             limit: Some(10),
             offset: Some(0),
             kind: Some("channel".into()),
@@ -388,6 +394,10 @@ async fn telegram_live_music_sync_incremental_cursor_and_document_link(app: Appl
     assert_eq!(tracks.len(), 2);
     assert!(tracks.iter().all(|t| t["telegram_document_id"].is_string()));
 
+    let original =
+        db::query!("SELECT updated_at::text FROM telegram_chat_documents WHERE session_id={sid} AND message_id=101")
+            .scalar::<String>()
+            .await?;
     // Add message #103 and resync incrementally; #101 & #102 must be skipped by cursor.
     messages
         .lock()
@@ -397,6 +407,14 @@ async fn telegram_live_music_sync_incremental_cursor_and_document_link(app: Appl
     assert_eq!(sync2.inserted, 1);
     assert_eq!(sync2.skipped_before_cursor, 2);
     assert_eq!(sync2.chat.last_synced_message_id, 103);
+    let after =
+        db::query!("SELECT updated_at::text FROM telegram_chat_documents WHERE session_id={sid} AND message_id=101")
+            .scalar::<String>()
+            .await?;
+    assert_eq!(
+        original, after,
+        "incremental sync must not re-index tracks behind its cursor"
+    );
 
     // Foreign actor cannot invoke live sync HTTP endpoint on owner's chat.
     app.post(format!("/media/chats/{chat_id}/sync-live"))
@@ -409,7 +427,7 @@ async fn telegram_live_music_sync_incremental_cursor_and_document_link(app: Appl
 }
 
 #[laravel::test]
-async fn telegram_streaming_file_reference_recovery_and_range_slice(_app: Application) -> laravel::Result<()> {
+async fn telegram_streaming_file_reference_recovery_and_range_slice(app: Application) -> laravel::Result<()> {
     let owner = User::factory().create().await?;
     let owner_id = i64::try_from(owner.id)?;
     let sid = create_authorized_session(owner_id, 910_004, 4).await?;
@@ -470,6 +488,27 @@ async fn telegram_streaming_file_reference_recovery_and_range_slice(_app: Applic
     .await?;
     let doc_row_id: i64 = page.data[0].indexed_document_id.as_ref().unwrap().parse()?;
 
+    let path = format!("/telegram/documents/{doc_row_id}/stream");
+    let lease = app::domains::telegram::registry::acquire(i64::try_from(owner.id)?, sid).await?;
+    let stranger = User::factory().create().await?;
+    app.request(laravel::http::Method::HEAD, &path)
+        .acting_as(&stranger)
+        .await
+        .assert_not_found();
+    app.request(laravel::http::Method::HEAD, &path)
+        .acting_as(&owner)
+        .header("range", "bytes=0-511")
+        .await
+        .assert_status(206)
+        .assert_header("content-range", "bytes 0-511/614400");
+    app.get(&path)
+        .acting_as(&owner)
+        .header("range", "bytes=9999999-")
+        .await
+        .assert_status(416)
+        .assert_header("content-range", "bytes */614400");
+    app::domains::telegram::registry::release(&lease).await?;
+
     // Read across the 512 KiB boundary; initial stale_ref triggers automatic FILE_REFERENCE_EXPIRED recovery!
     let start = 524_000u64;
     let end = 525_023u64;
@@ -500,6 +539,21 @@ async fn telegram_streaming_file_reference_recovery_and_range_slice(_app: Applic
     assert_eq!(stream2.status_code, 206);
     assert!(!stream2.refreshed_reference);
     assert_eq!(stream2.bytes, payload[0..512]);
+
+    let mut reader = DocumentRange::prepare(&owner, doc_row_id, Some("bytes=0-"), false).await?;
+    let reads = backend.read_calls.load(Ordering::Relaxed);
+    let boundary = 512 * 1024;
+    assert_eq!(reader.read_next(&backend).await?, payload[..boundary]);
+    assert_eq!(backend.read_calls.load(Ordering::Relaxed), reads + 1);
+    assert!(reader.has_bytes());
+    assert_eq!(reader.read_next(&backend).await?, payload[boundary..]);
+    assert!(!reader.has_bytes());
+    let truncated = MockTelegramBackend {
+        payload: Arc::new(payload[..boundary].to_vec()),
+        ..backend.clone()
+    };
+    let mut reader = DocumentRange::prepare(&owner, doc_row_id, Some("bytes=524288-"), false).await?;
+    assert!(reader.read_next(&truncated).await.is_err());
     assert_eq!(backend.refresh_calls.load(Ordering::Relaxed), 1);
 
     // Out-of-range returns 416; HEAD returns 206 with empty body.
@@ -575,6 +629,7 @@ async fn telegram_discovery_dialog_search_and_pagination(app: Application) -> la
         &owner,
         sid,
         ListDialogsQuery {
+            exact: false,
             limit: Some(200),
             offset: Some(0),
             kind: None,
@@ -590,6 +645,7 @@ async fn telegram_discovery_dialog_search_and_pagination(app: Application) -> la
         &owner,
         sid,
         ListDialogsQuery {
+            exact: false,
             limit: Some(200),
             offset: Some(200),
             kind: None,
@@ -606,6 +662,7 @@ async fn telegram_discovery_dialog_search_and_pagination(app: Application) -> la
         &owner,
         sid,
         ListDialogsQuery {
+            exact: false,
             limit: Some(200),
             offset: Some(0),
             kind: Some("channel".into()),
@@ -617,6 +674,31 @@ async fn telegram_discovery_dialog_search_and_pagination(app: Application) -> la
     assert_eq!(by_handle.data.len(), 1);
     assert_eq!(by_handle.data[0].external_chat_id, "-100999888777");
     assert_eq!(by_handle.data[0].title, "Choices Music Vault");
+
+    let exact_miss = list_session_dialogs_with_backend(
+        &owner,
+        sid,
+        ListDialogsQuery {
+            q: Some("@special".into()),
+            exact: true,
+            limit: Some(1),
+            ..Default::default()
+        },
+        &backend,
+    )
+    .await?;
+    assert!(exact_miss.data.is_empty() && !exact_miss.has_more);
+    let normal_page = list_session_dialogs_with_backend(
+        &owner,
+        sid,
+        ListDialogsQuery {
+            limit: Some(1),
+            ..Default::default()
+        },
+        &backend,
+    )
+    .await?;
+    assert!(normal_page.has_more);
 
     // sync_chat_live_with_backend falls back to @username when numeric ID returns 404 NotFound.
     let chat = media_library::upsert_chat(
@@ -640,6 +722,7 @@ async fn telegram_discovery_dialog_search_and_pagination(app: Application) -> la
         &owner,
         sid,
         ListDialogsQuery {
+            exact: false,
             limit: Some(50),
             offset: Some(0),
             kind: Some("invalid".into()),
@@ -661,5 +744,38 @@ async fn telegram_discovery_dialog_search_and_pagination(app: Application) -> la
         http_res.assert_status(503);
     }
 
+    Ok(())
+}
+
+#[laravel::test]
+async fn music_discovery_connections_exclude_other_users_unavailable_and_service_sessions(
+    app: Application,
+) -> laravel::Result<()> {
+    let owner = User::factory().create().await?;
+    let stranger = User::factory().create().await?;
+    let user_id = i64::try_from(owner.id)?;
+    let sid = create_authorized_session(user_id, 920_001, 2).await?;
+    create_authorized_session(i64::try_from(stranger.id)?, 920_002, 2).await?;
+    let path = "/media/telegram-connections";
+    app.get(path)
+        .header("accept", "application/json")
+        .await
+        .assert_status(401);
+    let visible = app.get(path).acting_as(&owner).await;
+    visible.assert_ok();
+    assert_eq!(
+        visible.json()["data"],
+        json!([{"id":sid.to_string(),"label":"Session 920001","account_id":"920001","is_default":true}])
+    );
+    db::query!("UPDATE telegram_sessions SET authentication_required_at=clock_timestamp() WHERE id={sid}")
+        .update()
+        .await?;
+    assert_eq!(app.get(path).acting_as(&owner).await.json()["data"], json!([]));
+    db::query!("UPDATE telegram_sessions SET authentication_required_at=NULL WHERE id={sid}")
+        .update()
+        .await?;
+    db::query!("INSERT INTO managed_telegram_accounts (session_id,owner_user_id,telegram_account_id,state,username,quota_mib,max_file_mib,max_users)
+        VALUES ({sid},{user_id},920001,'pairing','fixture_music',1024,100,10)").insert().await?;
+    assert_eq!(app.get(path).acting_as(&owner).await.json()["data"], json!([]));
     Ok(())
 }

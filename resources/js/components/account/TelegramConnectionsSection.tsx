@@ -2289,7 +2289,6 @@ export function TelegramConnectionsSection({
                                                     type="button"
                                                     variant="default"
                                                     size="sm"
-                                                    disabled={connection.in_use}
                                                     onClick={() => openAddDriveModal(connection)}
                                                 >
                                                     <Plus className="size-3.5" aria-hidden="true" />
@@ -2301,9 +2300,7 @@ export function TelegramConnectionsSection({
                                                     type="button"
                                                     variant={autoCreateId === connection.id ? 'secondary' : 'outline'}
                                                     size="sm"
-                                                    disabled={
-                                                        connection.in_use || busyKey === `autocreate-${connection.id}`
-                                                    }
+                                                    disabled={busyKey === `autocreate-${connection.id}`}
                                                     onClick={() => openAutoCreate(connection)}
                                                 >
                                                     <Sparkles
@@ -2341,7 +2338,6 @@ export function TelegramConnectionsSection({
                                                 type="button"
                                                 variant="outline"
                                                 size="sm"
-                                                disabled={connection.in_use}
                                                 onClick={() => {
                                                     setEditingId(null);
                                                     setAutoCreateId(null);

@@ -1,11 +1,15 @@
+#[cfg(feature = "grammers-client")]
+use super::super::services::session_broker::{self, Command};
 use super::super::{
     dto::discovery::{
-        DialogListPage, DiscoveredMessage, ImportTelegramDocumentInput, ImportTelegramDocumentResult,
-        IndexTelegramDocumentInput, IndexedTelegramDocument, ListDialogsQuery, ListIndexedDocumentsQuery,
-        ListMessagesQuery, MessageHistoryPage, RawDocumentLocator, RefreshReferenceResult, StreamRangeOutput,
+        DialogListPage, DiscoveredMessage, DiscoveryConnection, ImportTelegramDocumentInput,
+        ImportTelegramDocumentResult, IndexTelegramDocumentInput, IndexedTelegramDocument, ListDialogsQuery,
+        ListIndexedDocumentsQuery, ListMessagesQuery, MessageHistoryPage, RawDocumentLocator, RefreshReferenceResult,
+        StreamRangeOutput,
     },
     services::discovery::{
-        DiscoveryError, LiveDiscoveryBackend, TelegramDiscoveryBackend, read_chunk_with_reference_recovery,
+        DiscoveryError, LiveDiscoveryBackend, ScannedMessagesPage, TelegramDiscoveryBackend,
+        read_chunk_with_reference_recovery,
     },
 };
 use crate::domains::{catalog, identity, transfers::services::range::range};
@@ -102,11 +106,49 @@ fn map_indexed_document(row: &laravel::db::Row) -> laravel::Result<IndexedTelegr
     })
 }
 
+#[cfg(feature = "grammers-client")]
+pub(crate) async fn broker_actor(owner: i64) -> laravel::Result<User> {
+    if db::query!("SELECT EXISTS(SELECT 1 FROM users WHERE id={owner} AND suspended_at IS NULL)")
+        .scalar::<bool>()
+        .await?
+        != Some(true)
+    {
+        return Err(laravel::abort(403));
+    }
+    User::find_or_fail(u64::try_from(owner)?).await
+}
+
+pub async fn list_discovery_connections(user: &User) -> laravel::Result<Vec<DiscoveryConnection>> {
+    let owner = identity::owner(user)?;
+    db::query!(
+        "SELECT s.id, s.label, s.telegram_account_id, s.is_default
+         FROM telegram_sessions s
+         WHERE s.user_id={owner} AND s.kind='personal' AND s.state='authorized'
+           AND s.telegram_account_id IS NOT NULL AND s.invalid_session_at IS NULL
+           AND s.authentication_required_at IS NULL AND s.dc_migration_required_at IS NULL
+           AND NOT EXISTS (SELECT 1 FROM managed_telegram_accounts m WHERE m.session_id=s.id)
+         ORDER BY s.is_default DESC, s.id DESC"
+    )
+    .select()
+    .await?
+    .iter()
+    .map(|row| {
+        Ok(DiscoveryConnection {
+            id: row.try_get::<i64>("id")?.to_string(),
+            account_id: row.try_get::<i64>("telegram_account_id")?.to_string(),
+            label: row.try_get("label")?,
+            is_default: row.try_get("is_default")?,
+        })
+    })
+    .collect()
+}
+
 pub(crate) async fn ensure_authorized_session(owner: i64, session_id: i64) -> laravel::Result<()> {
     if session_id <= 0 {
         return Err(laravel::abort_with(422, "Invalid Telegram connection identifier."));
     }
-    let state = db::query!("SELECT state FROM telegram_sessions WHERE id = {session_id} AND user_id = {owner} AND NOT EXISTS (SELECT 1 FROM managed_telegram_accounts m WHERE m.session_id={session_id})")
+    let state = db::query!("SELECT CASE WHEN invalid_session_at IS NOT NULL OR authentication_required_at IS NOT NULL OR dc_migration_required_at IS NOT NULL
+        THEN 'unavailable' ELSE state END FROM telegram_sessions WHERE id = {session_id} AND user_id = {owner} AND NOT EXISTS (SELECT 1 FROM managed_telegram_accounts m WHERE m.session_id={session_id})")
         .scalar::<String>()
         .await?
         .ok_or_else(|| laravel::abort(404))?;
@@ -255,6 +297,18 @@ pub async fn list_session_dialogs(
 ) -> laravel::Result<DialogListPage> {
     let owner = identity::owner(user)?;
     ensure_authorized_session(owner, session_id).await?;
+    #[cfg(feature = "grammers-client")]
+    if let Some(result) = session_broker::request(
+        owner,
+        Command::Dialogs {
+            session: session_id,
+            query: query.clone(),
+        },
+    )
+    .await?
+    {
+        return Ok(result);
+    }
     let backend = LiveDiscoveryBackend::connect(owner, session_id).await?;
     let result = list_session_dialogs_with_backend(user, session_id, query, &backend).await;
     let _ = backend.shutdown().await;
@@ -285,7 +339,7 @@ pub async fn list_session_dialogs_with_backend<B: TelegramDiscoveryBackend>(
         .filter(|v| !v.is_empty())
         .map(|v| v.chars().take(128).collect::<String>());
     backend
-        .list_dialogs(limit, offset, kind.as_deref(), search.as_deref())
+        .list_dialogs(limit, offset, kind.as_deref(), search.as_deref(), query.exact)
         .await
         .map_err(DiscoveryError::into_laravel_error)
 }
@@ -297,6 +351,18 @@ pub async fn list_session_messages(
 ) -> laravel::Result<MessageHistoryPage> {
     let owner = identity::owner(user)?;
     ensure_authorized_session(owner, session_id).await?;
+    #[cfg(feature = "grammers-client")]
+    if let Some(result) = session_broker::request(
+        owner,
+        Command::History {
+            session: session_id,
+            query: query.clone(),
+        },
+    )
+    .await?
+    {
+        return Ok(result);
+    }
     let backend = LiveDiscoveryBackend::connect(owner, session_id).await?;
     let result = list_session_messages_with_backend(user, session_id, query, &backend).await;
     let _ = backend.shutdown().await;
@@ -330,6 +396,16 @@ pub async fn list_session_messages_with_backend<B: TelegramDiscoveryBackend>(
         .await
         .map_err(DiscoveryError::into_laravel_error)?;
 
+    index_message_page(owner, session_id, peer_kind, external_chat_id, scanned).await
+}
+
+pub(crate) async fn index_message_page(
+    owner: i64,
+    session_id: i64,
+    peer_kind: String,
+    external_chat_id: String,
+    scanned: ScannedMessagesPage,
+) -> laravel::Result<MessageHistoryPage> {
     let mut to_index = Vec::new();
     for msg in &scanned.messages {
         if let (Some(doc), Some(raw)) = (&msg.document, &msg.raw_locator) {
@@ -636,6 +712,17 @@ pub async fn refresh_document_reference(user: &User, document_row_id: i64) -> la
     let owner = identity::owner(user)?;
     let session_id = load_session_id_for_document(owner, document_row_id).await?;
     ensure_authorized_session(owner, session_id).await?;
+    #[cfg(feature = "grammers-client")]
+    if let Some(result) = session_broker::request(
+        owner,
+        Command::Refresh {
+            document: document_row_id,
+        },
+    )
+    .await?
+    {
+        return Ok(result);
+    }
     let backend = LiveDiscoveryBackend::connect(owner, session_id).await?;
     let result = refresh_document_reference_with_backend(user, document_row_id, &backend).await;
     let _ = backend.shutdown().await;
@@ -696,19 +783,169 @@ pub async fn refresh_document_reference_with_backend<B: TelegramDiscoveryBackend
     })
 }
 
+pub struct DocumentRange {
+    pub output: StreamRangeOutput,
+    owner: i64,
+    session_id: i64,
+    document_row_id: i64,
+    locator: RawDocumentLocator,
+    cursor: u64,
+    end: u64,
+}
+
+impl DocumentRange {
+    pub async fn prepare(
+        user: &User,
+        document_row_id: i64,
+        range_header: Option<&str>,
+        head_only: bool,
+    ) -> laravel::Result<Self> {
+        let owner = identity::owner(user)?;
+        let (session_id, locator, filename, mime_type, size_bytes) =
+            load_document_locator(owner, document_row_id).await?;
+        ensure_authorized_session(owner, session_id).await?;
+        if size_bytes <= 0 {
+            return Err(laravel::abort_with(404, "Telegram document has no readable payload."));
+        }
+        let total_size = u64::try_from(size_bytes)?;
+        let (start, end, status_code) = match range(range_header, total_size) {
+            Some((start, end, true)) => (start, end.min(start.saturating_add(MAX_PARTIAL_WINDOW)), 206),
+            Some((_, end, false)) if head_only || end <= MAX_FULL_STREAM_BYTES => (0, end, 200),
+            _ => (0, 0, 416),
+        };
+        Ok(Self {
+            owner,
+            session_id,
+            document_row_id,
+            locator,
+            cursor: start,
+            end: if head_only { start } else { end },
+            output: StreamRangeOutput {
+                status_code,
+                filename,
+                mime_type,
+                total_size,
+                start,
+                end_inclusive: end.saturating_sub(1),
+                bytes: Vec::new(),
+                refreshed_reference: false,
+            },
+        })
+    }
+
+    pub fn has_bytes(&self) -> bool {
+        self.cursor < self.end
+    }
+
+    pub async fn read_next<B: TelegramDiscoveryBackend>(&mut self, backend: &B) -> laravel::Result<Vec<u8>> {
+        if !self.has_bytes() {
+            return Ok(Vec::new());
+        }
+        let chunk_size = STREAM_CHUNK as u64;
+        let chunk_offset = (self.cursor / chunk_size) * chunk_size;
+        let owner = self.owner;
+        let document_row_id = self.document_row_id;
+        let document_id = self.locator.document_id;
+        let session_id = self.session_id;
+        let (chunk_bytes, did_refresh) = read_chunk_with_reference_recovery(
+            backend,
+            &mut self.locator,
+            chunk_offset as i64,
+            STREAM_CHUNK as i32,
+            |refreshed| async move {
+                let access_hash = refreshed.access_hash;
+                let dc_id = refreshed.dc_id;
+                let file_ref = refreshed.file_reference;
+                let changed = db::query!(
+                    "UPDATE telegram_chat_documents
+                     SET access_hash = {access_hash},
+                         dc_id = CASE WHEN {dc_id} > 0 THEN {dc_id} ELSE dc_id END,
+                         file_reference = {file_ref},
+                         file_reference_refreshed_at = clock_timestamp(),
+                         updated_at = clock_timestamp()
+                     WHERE id = {document_row_id} AND user_id = {owner} AND document_id = {document_id} AND session_id = {session_id}"
+                )
+                .update()
+                .await?;
+                if changed != 1 {
+                    return Err(laravel::abort(404));
+                }
+                Ok(())
+            },
+        )
+        .await
+        .map_err(DiscoveryError::into_laravel_error)?;
+
+        self.output.refreshed_reference |= did_refresh;
+        let start = (self.cursor - chunk_offset) as usize;
+        let end = (self.end - chunk_offset).min(chunk_size) as usize;
+        let bytes = chunk_bytes
+            .get(start..end)
+            .ok_or_else(|| laravel::abort_with(502, "Unexpected EOF while streaming from Telegram."))?;
+        self.cursor += bytes.len() as u64;
+        Ok(bytes.to_vec())
+    }
+}
+
 pub async fn stream_document_range(
     user: &User,
     document_row_id: i64,
     range_header: Option<&str>,
     head_only: bool,
-) -> laravel::Result<StreamRangeOutput> {
-    let owner = identity::owner(user)?;
-    let session_id = load_session_id_for_document(owner, document_row_id).await?;
-    ensure_authorized_session(owner, session_id).await?;
-    let backend = LiveDiscoveryBackend::connect(owner, session_id).await?;
-    let result = stream_document_range_with_backend(user, document_row_id, range_header, head_only, &backend).await;
-    let _ = backend.shutdown().await;
-    result
+) -> laravel::Result<(
+    StreamRangeOutput,
+    Option<tokio::sync::mpsc::Receiver<laravel::Result<Vec<u8>>>>,
+)> {
+    let mut reader = DocumentRange::prepare(user, document_row_id, range_header, head_only).await?;
+    if !reader.has_bytes() {
+        return Ok((reader.output, None));
+    }
+    #[cfg(feature = "grammers-client")]
+    if let Some(result) = session_broker::stream(reader.owner, document_row_id, range_header).await? {
+        return Ok(result);
+    }
+    #[cfg(feature = "grammers-client")]
+    let backend = LiveDiscoveryBackend::connect_for(
+        reader.owner,
+        reader.session_id,
+        super::super::services::session_manager::Work::Playback,
+    )
+    .await?;
+    #[cfg(not(feature = "grammers-client"))]
+    let backend = LiveDiscoveryBackend::connect(reader.owner, reader.session_id).await?;
+    // Resolve failures and expired references before committing HTTP headers.
+    let first = reader.read_next(&backend).await?;
+    if !reader.has_bytes() {
+        reader.output.bytes = first;
+        backend.shutdown().await?;
+        return Ok((reader.output, None));
+    }
+
+    let mut output = reader.output.clone();
+    output.bytes = first;
+    // One range window at most. A suspended browser must not pin the Telegram lease.
+    let (tx, rx) = tokio::sync::mpsc::channel((MAX_PARTIAL_WINDOW / STREAM_CHUNK as u64) as usize);
+    laravel::task::spawn(async move {
+        while reader.has_bytes() && !tx.is_closed() {
+            let result = tokio::select! {
+                _ = tx.closed() => break,
+                result = reader.read_next(&backend) => result,
+            };
+            let failed = result.is_err();
+            if !matches!(
+                tokio::time::timeout(std::time::Duration::from_secs(10), tx.send(result)).await,
+                Ok(Ok(()))
+            ) || failed
+            {
+                break;
+            }
+        }
+        drop(tx);
+        if backend.shutdown().await.is_err() {
+            tracing::warn!("Telegram stream shutdown failed");
+        }
+    });
+    Ok((output, Some(rx)))
 }
 
 pub async fn stream_document_range_with_backend<B: TelegramDiscoveryBackend>(
@@ -718,154 +955,12 @@ pub async fn stream_document_range_with_backend<B: TelegramDiscoveryBackend>(
     head_only: bool,
     backend: &B,
 ) -> laravel::Result<StreamRangeOutput> {
-    let owner = identity::owner(user)?;
-    let (session_id, mut locator, filename, mime_type, size_bytes) =
-        load_document_locator(owner, document_row_id).await?;
-    ensure_authorized_session(owner, session_id).await?;
-    if size_bytes <= 0 {
-        return Err(laravel::abort_with(404, "Telegram document has no readable payload."));
+    let mut reader = DocumentRange::prepare(user, document_row_id, range_header, head_only).await?;
+    while reader.has_bytes() {
+        let chunk = reader.read_next(backend).await?;
+        reader.output.bytes.extend(chunk);
     }
-    let total_size = u64::try_from(size_bytes)?;
-    let Some((start, raw_end, partial)) = range(range_header, total_size) else {
-        return Ok(StreamRangeOutput {
-            status_code: 416,
-            filename,
-            mime_type,
-            total_size,
-            start: 0,
-            end_inclusive: 0,
-            bytes: Vec::new(),
-            refreshed_reference: false,
-        });
-    };
-
-    let effective_end = if partial {
-        raw_end.min(start.saturating_add(MAX_PARTIAL_WINDOW))
-    } else {
-        raw_end
-    };
-    let end_inclusive = effective_end.saturating_sub(1);
-    let status_code = if partial { 206 } else { 200 };
-
-    if head_only {
-        return Ok(StreamRangeOutput {
-            status_code,
-            filename,
-            mime_type,
-            total_size,
-            start,
-            end_inclusive,
-            bytes: Vec::new(),
-            refreshed_reference: false,
-        });
-    }
-
-    if !partial && effective_end.saturating_sub(start) > MAX_FULL_STREAM_BYTES {
-        return Err(laravel::abort_with(
-            416,
-            "Large Telegram stream requires an HTTP Range request header.",
-        ));
-    }
-
-    let mut out = Vec::with_capacity((effective_end - start) as usize);
-    let mut refreshed_any = false;
-    let chunk_size = STREAM_CHUNK as u64;
-    let mut chunk_offset = (start / chunk_size) * chunk_size;
-
-    while chunk_offset < effective_end {
-        let (chunk_bytes, did_refresh) = read_chunk_with_reference_recovery(
-            backend,
-            &mut locator,
-            chunk_offset as i64,
-            STREAM_CHUNK as i32,
-            |refreshed| async move {
-                let access_hash = refreshed.access_hash;
-                let dc_id = refreshed.dc_id;
-                let file_ref = refreshed.file_reference;
-                db::query!(
-                    "UPDATE telegram_chat_documents
-                     SET access_hash = {access_hash},
-                         dc_id = CASE WHEN {dc_id} > 0 THEN {dc_id} ELSE dc_id END,
-                         file_reference = {file_ref},
-                         file_reference_refreshed_at = clock_timestamp(),
-                         updated_at = clock_timestamp()
-                     WHERE id = {document_row_id} AND user_id = {owner}"
-                )
-                .update()
-                .await?;
-                Ok(())
-            },
-        )
-        .await
-        .map_err(DiscoveryError::into_laravel_error)?;
-
-        refreshed_any |= did_refresh;
-        if chunk_bytes.is_empty() {
-            return Err(laravel::abort_with(
-                502,
-                "Unexpected EOF while streaming from Telegram.",
-            ));
-        }
-        let slice_start = start.saturating_sub(chunk_offset) as usize;
-        let max_slice_end = effective_end.saturating_sub(chunk_offset) as usize;
-        let slice_end = max_slice_end.min(chunk_bytes.len());
-        if slice_start < slice_end {
-            out.extend_from_slice(&chunk_bytes[slice_start..slice_end]);
-        }
-        chunk_offset = chunk_offset.saturating_add(chunk_bytes.len() as u64);
-        if (chunk_bytes.len() as u64) < chunk_size && chunk_offset < effective_end {
-            break;
-        }
-    }
-
-    Ok(StreamRangeOutput {
-        status_code,
-        filename,
-        mime_type,
-        total_size,
-        start,
-        end_inclusive,
-        bytes: out,
-        refreshed_reference: refreshed_any,
-    })
-}
-
-pub(crate) async fn scan_chat_audio_with_backend<B: TelegramDiscoveryBackend>(
-    user: &User,
-    session_id: i64,
-    peer_kind: &str,
-    external_chat_id: &str,
-    limit: usize,
-    backend: &B,
-) -> laravel::Result<
-    Vec<(
-        i32,
-        Option<i64>,
-        crate::domains::telegram::dto::discovery::DiscoveredDocument,
-    )>,
-> {
-    let page = list_session_messages_with_backend(
-        user,
-        session_id,
-        ListMessagesQuery {
-            peer_kind: peer_kind.to_string(),
-            external_chat_id: external_chat_id.to_string(),
-            limit: Some(limit.clamp(1, 100)),
-            offset_id: None,
-            filter: Some("audio".to_string()),
-        },
-        backend,
-    )
-    .await?;
-
-    let mut out = Vec::new();
-    for msg in page.data {
-        if let Some(doc) = msg.document {
-            let doc_row_id = msg.indexed_document_id.and_then(|s| s.parse::<i64>().ok());
-            out.push((msg.message_id, doc_row_id, doc));
-        }
-    }
-    Ok(out)
+    Ok(reader.output)
 }
 
 async fn load_session_id_for_document(owner: i64, document_row_id: i64) -> laravel::Result<i64> {

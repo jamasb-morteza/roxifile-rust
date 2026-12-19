@@ -6,7 +6,7 @@ use crate::domains::telegram::{
     },
 };
 use crate::models::User;
-use laravel::http::Method;
+use laravel::http::{Method, Streamed};
 use laravel::prelude::*;
 
 fn parse_id(raw: &str) -> laravel::Result<i64> {
@@ -50,6 +50,7 @@ pub struct ListDialogsParams {
     offset: Option<usize>,
     kind: Option<String>,
     q: Option<String>,
+    exact: Option<bool>,
 }
 
 #[laravel::query]
@@ -123,6 +124,11 @@ pub struct ImportDocumentPayload {
     register_music_track: Option<bool>,
 }
 
+pub async fn list_connections(user: Authenticated<User>) -> laravel::Result<Response> {
+    let data = discovery::list_discovery_connections(&user).await?;
+    json_response(serde_json::json!({"data": data}), StatusCode::OK)
+}
+
 pub async fn list_dialogs(
     user: Authenticated<User>,
     Params(id): Params<String>,
@@ -136,6 +142,7 @@ pub async fn list_dialogs(
             offset: query.offset,
             kind: query.kind,
             q: query.q,
+            exact: query.exact.unwrap_or(false),
         },
     )
     .await?;
@@ -253,7 +260,7 @@ pub async fn stream_document(
     } else {
         request.header("range")
     };
-    let output = discovery::stream_document_range(&user, parse_id(&id)?, header, head_only).await?;
+    let (output, remaining) = discovery::stream_document_range(&user, parse_id(&id)?, header, head_only).await?;
 
     if output.status_code == 416 {
         let resp = Response::new("")
@@ -267,7 +274,18 @@ pub async fn stream_document(
     } else {
         output.total_size
     };
-    let mut resp = Response::new(output.bytes)
+    let body = if let Some(mut chunks) = remaining {
+        Response::new(Streamed::channel(move |sender| async move {
+            sender.send(output.bytes).await?;
+            while let Some(chunk) = chunks.recv().await {
+                sender.send(chunk?).await?;
+            }
+            Ok(())
+        }))
+    } else {
+        Response::new(output.bytes)
+    };
+    let mut resp = body
         .with_status(if output.status_code == 206 {
             StatusCode::PARTIAL_CONTENT
         } else {

@@ -1,5 +1,11 @@
 # RoxiFile Rust — Feature parity register
 
+## 2026-12-19 Music validation update
+
+The [single-host supervisor](TELEGRAM-SESSIONS.md#interactive-music-and-supervised-transfers) now multiplexes playback, sync and other authorized activity for a connection. A separate application process committed a track during a blocked audio refill with simulated Telegram data. Live throughput and multi-host coordination remain unverified.
+
+`LEG-0287`, `LEG-0288` and `LEG-0291` have partial local coverage under [ROXI-16A](ROADMAP.md#roxi-16a--telegram-music-discovery) and [ROXI-16C](ROADMAP.md#roxi-16c--music-player). The personal-account picker, incremental latest-page sync, range reader and persistent production player were exercised with isolated PostgreSQL fixtures and synthetic browser responses. Complete history recovery, shared-account behavior and live Telegram performance remain outside this evidence. The original inventory below records the initial planning state.
+
 ## 2026-12-18 target update
 
 Laravel Rust 0.4.0 supersedes the historical 0.3 baseline. [ROXI-MTG](MANAGED-TELEGRAM.md) adds managed MTProto storage as new product scope. Local pilot implementation now covers `ROXI-MTG.03–.10` locally: admin policy (including `allow_channel_drives` and `allow_inbox`), leased username verification, durable MTProto update cursor (`updates.getState`/`updates.getDifference` + channel delta scan), Precognition, Quick Drive and Private Channel Drive enrollment/proof/permission-loss/recovery, revocation, managed TUS upload -> publication -> download -> Range -> SHA-256 verification (behind `ROXIFILE_MANAGED_TRANSFERS=true` outside tests), opt-in Telegram Inbox (deduplicated receipts, `DrainManagedInbox`, zero-reupload `inbox_reference` import, `.roxif`/`ROXIF001` exclusion, `source_missing` reporting, quota retry, plaintext disclosure UI), beneficiary-scoped search indexing without admin session leaks, `TransferManager` & Storage Network EN/FA UI, and local automated acceptance tests. Live dedicated-account MTProto acceptance, Group Drive (`MTG.11`), Private Vault (`MTG.12`), Inbox media classification (`MTG.13`), and release approval remain open. The retired PHP import and legacy row audit remain out of scope.

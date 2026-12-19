@@ -13,11 +13,17 @@ pub struct SessionCandidate {
 /// Scan a bounded keyset page; only registered, unowned, explicitly routed
 /// personal sessions with durable work are candidates. No secrets are read.
 pub async fn candidates(after: i64) -> laravel::Result<Vec<SessionCandidate>> {
+    candidates_with_owned(after, &[]).await
+}
+
+pub(crate) async fn candidates_with_owned(after: i64, shared: &[i64]) -> laravel::Result<Vec<SessionCandidate>> {
+    let shared_json = serde_json::to_string(shared)?;
     let rows = db::query!("SELECT s.id,s.user_id,s.verified_home_dc
         FROM telegram_sessions s
         JOIN telegram_proxies p ON p.id=s.proxy_id AND p.user_id=s.user_id AND p.enabled
         WHERE s.id>{after} AND s.state='authorized' AND s.kind IN ('personal','bot')
-        AND s.owner_token IS NULL AND s.verified_home_dc IS NOT NULL
+        AND (s.owner_token IS NULL OR s.id IN (SELECT value::bigint FROM jsonb_array_elements_text(CAST({shared_json} AS jsonb))))
+        AND s.verified_home_dc IS NOT NULL
         AND s.invalid_session_at IS NULL AND s.authentication_required_at IS NULL AND s.dc_migration_required_at IS NULL AND (s.flood_until IS NULL OR s.flood_until<=clock_timestamp())
         AND (
             (s.circuit_state='closed' AND (s.cooldown_until IS NULL OR s.cooldown_until<=clock_timestamp()))
@@ -51,6 +57,14 @@ pub async fn candidates(after: i64) -> laravel::Result<Vec<SessionCandidate>> {
 /// Reuse the exact dispatch predicates, including flood waits, backpressure
 /// and uncertain-publication gates, before opening an MTProto connection.
 pub async fn is_ready(candidate: SessionCandidate, download: bool) -> laravel::Result<bool> {
+    is_ready_with_owner(candidate, download, false).await
+}
+
+pub(crate) async fn is_ready_with_owner(
+    candidate: SessionCandidate,
+    download: bool,
+    shared: bool,
+) -> laravel::Result<bool> {
     let SessionCandidate {
         user_id,
         session_id,
@@ -64,7 +78,7 @@ pub async fn is_ready(candidate: SessionCandidate, download: bool) -> laravel::R
         WHERE s.id={session_id} AND s.user_id={user_id} AND s.verified_home_dc={dc_id}
         AND s.state='authorized' AND s.kind IN ('personal','bot')
         AND (s.kind='personal' OR (s.destination_kind IN ('channel','group') AND s.destination_chat_id IS NOT NULL))
-        AND s.owner_token IS NULL
+        AND (s.owner_token IS NULL OR {shared})
         AND s.invalid_session_at IS NULL AND s.authentication_required_at IS NULL
         AND s.dc_migration_required_at IS NULL AND (s.flood_until IS NULL OR s.flood_until<=clock_timestamp())
         AND (
