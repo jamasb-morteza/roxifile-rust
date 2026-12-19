@@ -536,6 +536,9 @@ let galleryItems = [
 ];
 let managedMode = 'paused';
 let managedAllowChannelDrives = false;
+let managedAllowInbox = false;
+let inboxDrives = [];
+let inboxReceipts = [];
 let policyPreviews = 0;
 let quickState = null;
 const quickCode = 'abc12345'.repeat(4);
@@ -1132,6 +1135,7 @@ const server = createServer(async (req, res) => {
                     max_file_mib: 64,
                     max_users: 50,
                     allow_channel_drives: managedAllowChannelDrives,
+                    allow_inbox: managedAllowInbox,
                 },
             ]);
         }
@@ -1146,7 +1150,12 @@ const server = createServer(async (req, res) => {
             const parsed = JSON.parse(raw);
             managedMode = parsed.state;
             managedAllowChannelDrives = Boolean(parsed.allow_channel_drives);
-            return send(res, 200, { state: managedMode, allow_channel_drives: managedAllowChannelDrives });
+            managedAllowInbox = Boolean(parsed.allow_inbox);
+            return send(res, 200, {
+                state: managedMode,
+                allow_channel_drives: managedAllowChannelDrives,
+                allow_inbox: managedAllowInbox,
+            });
         }
         if (u.pathname === '/account/telegram-channel-drives' && req.method === 'GET') {
             return send(res, 200, {
@@ -1220,6 +1229,32 @@ const server = createServer(async (req, res) => {
             channelDrives = [];
             res.writeHead(204);
             return res.end();
+        }
+        if (u.pathname === '/account/telegram-inbox' && req.method === 'GET') {
+            return send(res, 200, {
+                inbox_allowed: managedAllowInbox,
+                drives: inboxDrives,
+                receipts: inboxReceipts,
+            });
+        }
+        if (u.pathname === '/account/telegram-inbox/drives/97' && req.method === 'PATCH') {
+            let raw = '';
+            for await (const data of req) raw += data;
+            const parsed = JSON.parse(raw);
+            inboxDrives = inboxDrives.map((d) =>
+                d.id === '97' ? { ...d, inbox_enabled: Boolean(parsed.inbox_enabled) } : d,
+            );
+            return send(res, 200, inboxDrives[0]);
+        }
+        if (u.pathname === '/account/telegram-inbox/receipts/502/retry' && req.method === 'POST') {
+            inboxReceipts = inboxReceipts.map((r) =>
+                r.id === '502' ? { ...r, state: 'pending', failure_reason: null } : r,
+            );
+            return send(
+                res,
+                200,
+                inboxReceipts.find((r) => r.id === '502'),
+            );
         }
         if (u.pathname === '/account/telegram-pairings') {
             if (req.method === 'POST') {
@@ -2299,12 +2334,14 @@ try {
     assert.ok(policyPreviews > 0, 'editing the managed account must send a Precognition request');
     await evaluate(servicePanel + '.querySelector("input[type=checkbox]").click()');
     await evaluate(servicePanel + '.querySelector("[data-allow-channel-drives]").click()');
+    await evaluate(servicePanel + '.querySelector("[data-allow-inbox]").click()');
     await evaluate(servicePanel + '.querySelector("input[type=checkbox]").focus()');
     assert.equal(managedMode, 'paused');
     await evaluate(servicePanel + '.querySelector("li button").click()');
     await wait(servicePanel + '?.innerText.includes("Settings saved")');
     assert.equal(managedMode, 'pairing');
     assert.equal(managedAllowChannelDrives, true);
+    assert.equal(managedAllowInbox, true);
     console.log('PASS: administrator policy preview and pairing opt-in.');
     await button('فارسی');
     await wait('document.querySelector("main").dir === "rtl" && document.body.innerText.includes("تلگرام و پروکسی")');
@@ -3198,6 +3235,107 @@ try {
     assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true);
     console.log(
         'PASS: Private Channel Drive challenge, confirmation, permission-loss recovery UI, and RTL containment.',
+    );
+    inboxDrives = [
+        {
+            id: '97',
+            label: 'Quick Drive',
+            destination_kind: 'direct_user',
+            destination_title: null,
+            state: 'active',
+            inbox_allowed: true,
+            inbox_enabled: false,
+            inbox_directory_id: null,
+            inbox_cursor_message_id: 44,
+            inbox_last_drained_at_unix: '1765110100',
+            inbox_last_error: null,
+            pending_count: 0,
+            imported_count: 1,
+            missing_count: 1,
+        },
+    ];
+    inboxReceipts = [
+        {
+            id: '501',
+            drive_id: '97',
+            peer_kind: 'direct_user',
+            message_id: 41,
+            filename: 'notes-inbox.pdf',
+            mime_type: 'application/pdf',
+            size_bytes: '4096',
+            media_kind: 'document',
+            is_protected_payload: false,
+            state: 'imported',
+            file_id: '881',
+            failure_reason: null,
+            message_date_unix: '1765110050',
+        },
+        {
+            id: '502',
+            drive_id: '97',
+            peer_kind: 'direct_user',
+            message_id: 42,
+            filename: 'retry-me.zip',
+            mime_type: 'application/zip',
+            size_bytes: '8192',
+            media_kind: 'document',
+            is_protected_payload: false,
+            state: 'quota_exceeded',
+            file_id: null,
+            failure_reason: 'quota_exceeded',
+            message_date_unix: '1765110060',
+        },
+        {
+            id: '503',
+            drive_id: '97',
+            peer_kind: 'direct_user',
+            message_id: 43,
+            filename: 'vault.roxif',
+            mime_type: 'application/x-roxifile-encrypted',
+            size_bytes: '2048',
+            media_kind: 'document',
+            is_protected_payload: true,
+            state: 'skipped_protected',
+            file_id: null,
+            failure_reason: 'protected_payload_excluded',
+            message_date_unix: '1765110070',
+        },
+        {
+            id: '504',
+            drive_id: '97',
+            peer_kind: 'direct_user',
+            message_id: 44,
+            filename: 'deleted.mp3',
+            mime_type: 'audio/mpeg',
+            size_bytes: '1024',
+            media_kind: 'audio',
+            is_protected_payload: false,
+            state: 'source_missing',
+            file_id: null,
+            failure_reason: 'source_message_missing',
+            message_date_unix: '1765110080',
+        },
+    ];
+    await cdp('Page.reload');
+    const inboxPanel = `document.querySelector('[data-managed-telegram-inbox]')`;
+    await wait(inboxPanel + '?.innerText.includes("notes-inbox.pdf")');
+    const inboxText = await evaluate(inboxPanel + '.innerText');
+    assert.ok(inboxText.includes('رمزنشده'), 'Inbox must disclose plaintext visibility in Persian');
+    assert.ok(inboxText.includes('رمزنگاری‌شده (ردشده)'), 'Protected payload must show excluded status');
+    assert.ok(inboxText.includes('پیام اصلی در تلگرام دیگر در دسترس نیست'), 'Missing source must be disclosed');
+    await evaluate(
+        `Array.from(${inboxPanel}.querySelectorAll("button")).find(b => b.textContent.includes("فعال‌سازی صندوق")).click()`,
+    );
+    await wait(inboxPanel + '?.innerText.includes("صندوق فعال")');
+    assert.equal(inboxDrives[0].inbox_enabled, true);
+    await evaluate(
+        `Array.from(${inboxPanel}.querySelectorAll("button")).find(b => b.textContent.includes("تلاش مجدد")).click()`,
+    );
+    await wait(inboxPanel + '?.querySelector("[data-inbox-receipt=\\"502\\"]")?.innerText.includes("در انتظار")');
+    assert.equal(inboxReceipts.find((r) => r.id === '502').state, 'pending');
+    assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true);
+    console.log(
+        'PASS: Opt-in Telegram Inbox toggle, plaintext disclosure, receipt statuses, retry, and 390px RTL containment.',
     );
     await cdp('Page.navigate', { url: base + '/music' });
     await wait(

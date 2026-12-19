@@ -6,8 +6,9 @@ use super::{
     registry::{self, ConnectionKind, SessionError, SessionState},
     session::PostgresSession,
 };
-use crate::domains::telegram::dto::discovery::{
-    DialogListPage, DiscoveredDialog, DiscoveredDocument, RawDiscoveredMessage, RawDocumentLocator,
+use crate::domains::telegram::dto::{
+    discovery::{DialogListPage, DiscoveredDialog, DiscoveredDocument, RawDiscoveredMessage, RawDocumentLocator},
+    managed_inbox::{IncomingInboxMessage, UpdateCursor},
 };
 use grammers_client::{
     Client, InvocationError, SenderPool, SignInError,
@@ -95,7 +96,343 @@ async fn resolve_grammers_proxy(
     }
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct UpdateDifferenceBatch {
+    pub cursor: UpdateCursor,
+    pub has_more: bool,
+    pub too_long: bool,
+    pub pairing_proofs: Vec<(i64, String)>,
+    pub channel_proof_candidates: Vec<(i64, String)>,
+    pub inbox_messages: Vec<IncomingInboxMessage>,
+}
+
+struct ExtractedUpdates {
+    pairing_proofs: Vec<(i64, String)>,
+    channel_proof_candidates: Vec<(i64, String)>,
+    inbox_messages: Vec<IncomingInboxMessage>,
+}
+
+fn extract_updates_batch(
+    self_account_id: i64,
+    messages: &[tl::enums::Message],
+    users: &[tl::enums::User],
+) -> ExtractedUpdates {
+    let mut user_flags = std::collections::HashMap::<i64, (bool, bool)>::new();
+    for user in users {
+        if let tl::enums::User::User(u) = user {
+            user_flags.insert(u.id, (u.is_self, u.bot));
+        }
+    }
+
+    let mut pairing_proofs = Vec::new();
+    let mut channel_proof_candidates = Vec::new();
+    let mut inbox_messages = Vec::new();
+
+    for raw in messages {
+        let tl::enums::Message::Message(msg) = raw else {
+            continue;
+        };
+        if msg.id <= 0 {
+            continue;
+        }
+        let sender_user_id = match &msg.from_id {
+            Some(tl::enums::Peer::User(u)) => Some(u.user_id),
+            None => match &msg.peer_id {
+                tl::enums::Peer::User(u) if !msg.out => Some(u.user_id),
+                _ => None,
+            },
+            _ => None,
+        };
+        let (sender_is_self, sender_is_bot) = sender_user_id
+            .and_then(|uid| user_flags.get(&uid).copied())
+            .unwrap_or((sender_user_id == Some(self_account_id), false));
+        let has_media = msg.media.is_some();
+        let is_original = !msg.out
+            && msg.fwd_from.is_none()
+            && msg.edit_date.is_none()
+            && msg.via_bot_id.is_none()
+            && !sender_is_self;
+
+        if !has_media && is_original {
+            let text = msg.message.trim();
+            match &msg.peer_id {
+                tl::enums::Peer::User(peer)
+                    if peer.user_id > 0
+                        && peer.user_id != self_account_id
+                        && !sender_is_bot
+                        && !user_flags.get(&peer.user_id).is_some_and(|(_, bot)| *bot)
+                        && sender_user_id == Some(peer.user_id)
+                        && text.len() == 32
+                        && text.bytes().all(|b| b.is_ascii_hexdigit()) =>
+                {
+                    pairing_proofs.push((peer.user_id, text.to_owned()));
+                }
+                tl::enums::Peer::Channel(ch) if ch.channel_id > 0 => {
+                    if let Some(hex) = text.strip_prefix("ROXI-CH-").or_else(|| text.strip_prefix("roxi-ch-"))
+                        && hex.len() == 32
+                        && hex.bytes().all(|b| b.is_ascii_hexdigit())
+                        && let Some(bot_chat_id) = ch
+                            .channel_id
+                            .checked_add(1_000_000_000_000)
+                            .and_then(i64::checked_neg)
+                            .filter(|id| *id <= -1_000_000_000_001)
+                    {
+                        channel_proof_candidates.push((bot_chat_id, text.to_owned()));
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let (peer_kind, peer_id) = match &msg.peer_id {
+            tl::enums::Peer::User(u) if u.user_id > 0 && u.user_id != self_account_id => ("direct_user", u.user_id),
+            tl::enums::Peer::Channel(ch) if ch.channel_id > 0 => {
+                let Some(bot_chat_id) = ch
+                    .channel_id
+                    .checked_add(1_000_000_000_000)
+                    .and_then(i64::checked_neg)
+                    .filter(|id| *id <= -1_000_000_000_001)
+                else {
+                    continue;
+                };
+                ("channel", bot_chat_id)
+            }
+            _ => continue,
+        };
+
+        let Some(tl::enums::MessageMedia::Document(media)) = &msg.media else {
+            continue;
+        };
+        let Some(tl::enums::Document::Document(doc)) = &media.document else {
+            continue;
+        };
+        if doc.id <= 0 || doc.size <= 0 {
+            continue;
+        }
+        let mut filename = format!("telegram-{}.bin", doc.id);
+        let mut media_kind = "document";
+        for attr in &doc.attributes {
+            match attr {
+                tl::enums::DocumentAttribute::Filename(f) if !f.file_name.trim().is_empty() => {
+                    filename = f.file_name.clone();
+                }
+                tl::enums::DocumentAttribute::Audio(_) => media_kind = "audio",
+                tl::enums::DocumentAttribute::Video(_) if media_kind != "audio" => media_kind = "video",
+                _ => {}
+            }
+        }
+        let mime_type = if doc.mime_type.trim().is_empty() {
+            "application/octet-stream".to_owned()
+        } else {
+            doc.mime_type.clone()
+        };
+        if media_kind == "document" {
+            let lower_mime = mime_type.to_ascii_lowercase();
+            if lower_mime.starts_with("audio/") {
+                media_kind = "audio";
+            } else if lower_mime.starts_with("video/") {
+                media_kind = "video";
+            }
+        }
+        inbox_messages.push(IncomingInboxMessage {
+            peer_kind: peer_kind.to_owned(),
+            peer_id,
+            message_id: msg.id,
+            document_id: Some(doc.id),
+            dc_id: doc.dc_id,
+            filename,
+            mime_type,
+            size_bytes: doc.size,
+            media_kind: media_kind.to_owned(),
+            caption: msg.message.clone(),
+            message_date_unix: Some(i64::from(msg.date)),
+            outgoing: msg.out,
+            sender_is_bot,
+        });
+    }
+
+    ExtractedUpdates {
+        pairing_proofs,
+        channel_proof_candidates,
+        inbox_messages,
+    }
+}
+
 impl Runtime {
+    pub(crate) async fn fetch_update_state(&mut self) -> laravel::Result<UpdateCursor> {
+        self.check_ownership().await?;
+        self.check_flood().await?;
+        let state =
+            match tokio::time::timeout(RPC_DEADLINE, self.client.invoke(&tl::functions::updates::GetState {})).await {
+                Ok(Ok(tl::enums::updates::State::State(state))) => state,
+                Ok(Err(error)) => return Err(self.restore_failure(error).await),
+                Err(_) => return Err(SessionError::Unavailable.into()),
+            };
+        Ok(UpdateCursor {
+            pts: state.pts.max(0),
+            qts: state.qts.max(0),
+            date: state.date.max(0),
+            seq: state.seq.max(0),
+            resync_required: false,
+        })
+    }
+
+    pub(crate) async fn fetch_update_difference(
+        &mut self,
+        cursor: UpdateCursor,
+    ) -> laravel::Result<UpdateDifferenceBatch> {
+        self.check_ownership().await?;
+        self.check_flood().await?;
+        let self_account_id = match self.challenge {
+            Challenge::Verified(account) => account,
+            _ => return Err(SessionError::Identity.into()),
+        };
+        let req = tl::functions::updates::GetDifference {
+            pts: cursor.pts.max(0),
+            pts_limit: None,
+            pts_total_limit: Some(100),
+            date: cursor.date.max(0),
+            qts: cursor.qts.max(0),
+            qts_limit: None,
+        };
+        let diff = match tokio::time::timeout(RPC_DEADLINE, self.client.invoke(&req)).await {
+            Ok(Ok(diff)) => diff,
+            Ok(Err(error)) => return Err(self.restore_failure(error).await),
+            Err(_) => return Err(SessionError::Unavailable.into()),
+        };
+        match diff {
+            tl::enums::updates::Difference::Empty(empty) => Ok(UpdateDifferenceBatch {
+                cursor: UpdateCursor {
+                    pts: cursor.pts.max(0),
+                    qts: cursor.qts.max(0),
+                    date: empty.date.max(cursor.date).max(0),
+                    seq: empty.seq.max(0),
+                    resync_required: false,
+                },
+                has_more: false,
+                too_long: false,
+                pairing_proofs: Vec::new(),
+                channel_proof_candidates: Vec::new(),
+                inbox_messages: Vec::new(),
+            }),
+            tl::enums::updates::Difference::Difference(d) => {
+                let tl::enums::updates::State::State(next_state) = d.state;
+                let mut all_messages = d.new_messages;
+                for upd in d.other_updates {
+                    match upd {
+                        tl::enums::Update::NewMessage(m) => all_messages.push(m.message),
+                        tl::enums::Update::NewChannelMessage(m) => all_messages.push(m.message),
+                        _ => {}
+                    }
+                }
+                let extracted = extract_updates_batch(self_account_id, &all_messages, &d.users);
+                Ok(UpdateDifferenceBatch {
+                    cursor: UpdateCursor {
+                        pts: next_state.pts.max(0),
+                        qts: next_state.qts.max(0),
+                        date: next_state.date.max(0),
+                        seq: next_state.seq.max(0),
+                        resync_required: false,
+                    },
+                    has_more: false,
+                    too_long: false,
+                    pairing_proofs: extracted.pairing_proofs,
+                    channel_proof_candidates: extracted.channel_proof_candidates,
+                    inbox_messages: extracted.inbox_messages,
+                })
+            }
+            tl::enums::updates::Difference::Slice(s) => {
+                let tl::enums::updates::State::State(next_state) = s.intermediate_state;
+                let mut all_messages = s.new_messages;
+                for upd in s.other_updates {
+                    match upd {
+                        tl::enums::Update::NewMessage(m) => all_messages.push(m.message),
+                        tl::enums::Update::NewChannelMessage(m) => all_messages.push(m.message),
+                        _ => {}
+                    }
+                }
+                let extracted = extract_updates_batch(self_account_id, &all_messages, &s.users);
+                Ok(UpdateDifferenceBatch {
+                    cursor: UpdateCursor {
+                        pts: next_state.pts.max(0),
+                        qts: next_state.qts.max(0),
+                        date: next_state.date.max(0),
+                        seq: next_state.seq.max(0),
+                        resync_required: false,
+                    },
+                    has_more: true,
+                    too_long: false,
+                    pairing_proofs: extracted.pairing_proofs,
+                    channel_proof_candidates: extracted.channel_proof_candidates,
+                    inbox_messages: extracted.inbox_messages,
+                })
+            }
+            tl::enums::updates::Difference::TooLong(t) => Ok(UpdateDifferenceBatch {
+                cursor: UpdateCursor {
+                    pts: t.pts.max(0),
+                    qts: cursor.qts.max(0),
+                    date: cursor.date.max(0),
+                    seq: cursor.seq.max(0),
+                    resync_required: true,
+                },
+                has_more: false,
+                too_long: true,
+                pairing_proofs: Vec::new(),
+                channel_proof_candidates: Vec::new(),
+                inbox_messages: Vec::new(),
+            }),
+        }
+    }
+
+    pub(crate) async fn scan_channel_inbox_messages(
+        &mut self,
+        channel_chat_id: i64,
+        after_message_id: i32,
+    ) -> laravel::Result<Vec<IncomingInboxMessage>> {
+        use super::provider::UploadDestination;
+        use super::publication::telegram::normalize_bot_api_chat_id;
+
+        self.check_ownership().await?;
+        self.check_flood().await?;
+        let self_account_id = match self.challenge {
+            Challenge::Verified(account) => account,
+            _ => return Err(SessionError::Identity.into()),
+        };
+        let dc_id = self.forwarding_dc()?;
+        let (true, bare_id) = normalize_bot_api_chat_id(UploadDestination::Channel(channel_chat_id))? else {
+            return Ok(Vec::new());
+        };
+        let Ok(access_hash) = self.resolve_channel_access_hash(channel_chat_id, bare_id, dc_id).await else {
+            return Ok(Vec::new());
+        };
+        let req = tl::functions::messages::GetHistory {
+            peer: tl::types::InputPeerChannel {
+                channel_id: bare_id,
+                access_hash,
+            }
+            .into(),
+            offset_id: 0,
+            offset_date: 0,
+            add_offset: 0,
+            limit: 50,
+            max_id: 0,
+            min_id: after_message_id.max(0),
+            hash: 0,
+        };
+        let history = match tokio::time::timeout(RPC_DEADLINE, self.client.invoke_in_dc(dc_id, &req)).await {
+            Ok(Ok(res)) => res,
+            Ok(Err(error)) => return Err(self.restore_failure(error).await),
+            Err(_) => return Err(SessionError::Unavailable.into()),
+        };
+        let (messages, users) = match history {
+            tl::enums::messages::Messages::Messages(m) => (m.messages, m.users),
+            tl::enums::messages::Messages::Slice(m) => (m.messages, m.users),
+            tl::enums::messages::Messages::ChannelMessages(m) => (m.messages, m.users),
+            tl::enums::messages::Messages::NotModified(_) => return Ok(Vec::new()),
+        };
+        Ok(extract_updates_batch(self_account_id, &messages, &users).inbox_messages)
+    }
+
     pub(crate) async fn matches_service_username(&mut self, expected: &str) -> laravel::Result<bool> {
         self.check_ownership().await?;
         self.check_flood().await?;
@@ -4359,5 +4696,274 @@ mod tests {
         assert_eq!(bare_ch, ch_id);
         let grp_id = parse_bot_api_peer_id("-555666777", "chat").unwrap();
         assert_eq!(grp_id.bare_id(), Some(555666777));
+    }
+
+    #[test]
+    fn extract_updates_batch_separates_proofs_media_echoes_bots_and_protected() {
+        let user_alice = tl::enums::User::User(tl::types::User {
+            is_self: false,
+            contact: false,
+            mutual_contact: false,
+            deleted: false,
+            bot: false,
+            bot_chat_history: false,
+            bot_nochats: false,
+            verified: false,
+            restricted: false,
+            min: false,
+            bot_inline_geo: false,
+            support: false,
+            scam: false,
+            apply_min_photo: false,
+            fake: false,
+            bot_attach_menu: false,
+            premium: false,
+            attach_menu_enabled: false,
+            bot_can_edit: false,
+            close_friend: false,
+            stories_hidden: false,
+            stories_unavailable: false,
+            contact_require_premium: false,
+            bot_business: false,
+            bot_has_main_app: false,
+            bot_forum_view: false,
+            bot_forum_can_manage_topics: false,
+            bot_can_manage_bots: false,
+            bot_guestchat: false,
+            bot_guard: false,
+            bot_forum_sidebar: false,
+            id: 5001,
+            access_hash: None,
+            first_name: Some("Alice".into()),
+            last_name: None,
+            username: None,
+            phone: None,
+            photo: None,
+            status: None,
+            bot_info_version: None,
+            restriction_reason: None,
+            bot_inline_placeholder: None,
+            lang_code: None,
+            emoji_status: None,
+            usernames: None,
+            stories_max_id: None,
+            color: None,
+            profile_color: None,
+            bot_active_users: None,
+            bot_verification_icon: None,
+            send_paid_messages_stars: None,
+            linked_community_id: None,
+        });
+        let user_bot = tl::enums::User::User(tl::types::User {
+            is_self: false,
+            contact: false,
+            mutual_contact: false,
+            deleted: false,
+            bot: true,
+            bot_chat_history: false,
+            bot_nochats: false,
+            verified: false,
+            restricted: false,
+            min: false,
+            bot_inline_geo: false,
+            support: false,
+            scam: false,
+            apply_min_photo: false,
+            fake: false,
+            bot_attach_menu: false,
+            premium: false,
+            attach_menu_enabled: false,
+            bot_can_edit: false,
+            close_friend: false,
+            stories_hidden: false,
+            stories_unavailable: false,
+            contact_require_premium: false,
+            bot_business: false,
+            bot_has_main_app: false,
+            bot_forum_view: false,
+            bot_forum_can_manage_topics: false,
+            bot_can_manage_bots: false,
+            bot_guestchat: false,
+            bot_guard: false,
+            bot_forum_sidebar: false,
+            id: 9001,
+            access_hash: None,
+            first_name: Some("HelperBot".into()),
+            last_name: None,
+            username: None,
+            phone: None,
+            photo: None,
+            status: None,
+            bot_info_version: None,
+            restriction_reason: None,
+            bot_inline_placeholder: None,
+            lang_code: None,
+            emoji_status: None,
+            usernames: None,
+            stories_max_id: None,
+            color: None,
+            profile_color: None,
+            bot_active_users: None,
+            bot_verification_icon: None,
+            send_paid_messages_stars: None,
+            linked_community_id: None,
+        });
+
+        let make_msg = |id: i32,
+                        out: bool,
+                        peer: tl::enums::Peer,
+                        from_id: Option<tl::enums::Peer>,
+                        text: &str,
+                        media: Option<tl::enums::MessageMedia>| {
+            tl::enums::Message::Message(tl::types::Message {
+                out,
+                mentioned: false,
+                media_unread: false,
+                silent: false,
+                post: false,
+                from_scheduled: false,
+                legacy: false,
+                edit_hide: false,
+                pinned: false,
+                noforwards: false,
+                invert_media: false,
+                offline: false,
+                video_processing_pending: false,
+                paid_suggested_post_stars: false,
+                paid_suggested_post_ton: false,
+                id,
+                from_id,
+                from_boosts_applied: None,
+                from_rank: None,
+                peer_id: peer,
+                saved_peer_id: None,
+                fwd_from: None,
+                via_bot_id: None,
+                via_business_bot_id: None,
+                guestchat_via_from: None,
+                reply_to: None,
+                date: 1_765_000_100,
+                message: text.into(),
+                media,
+                reply_markup: None,
+                entities: None,
+                views: None,
+                forwards: None,
+                replies: None,
+                edit_date: None,
+                post_author: None,
+                grouped_id: None,
+                reactions: None,
+                restriction_reason: None,
+                ttl_period: None,
+                quick_reply_shortcut_id: None,
+                effect: None,
+                factcheck: None,
+                report_delivery_until_date: None,
+                paid_message_stars: None,
+                suggested_post: None,
+                schedule_repeat_period: None,
+                summary_from_language: None,
+                rich_message: None,
+            })
+        };
+
+        let make_doc_media = |doc_id: i64, name: &str, mime: &str| {
+            Some(tl::enums::MessageMedia::Document(tl::types::MessageMediaDocument {
+                nopremium: false,
+                spoiler: false,
+                video: false,
+                round: false,
+                voice: false,
+                document: Some(tl::enums::Document::Document(tl::types::Document {
+                    id: doc_id,
+                    access_hash: 1,
+                    file_reference: vec![1, 2, 3],
+                    date: 1_765_000_100,
+                    mime_type: mime.into(),
+                    size: 2048,
+                    thumbs: None,
+                    video_thumbs: None,
+                    dc_id: 4,
+                    attributes: vec![tl::enums::DocumentAttribute::Filename(
+                        tl::types::DocumentAttributeFilename { file_name: name.into() },
+                    )],
+                })),
+                alt_documents: None,
+                video_cover: None,
+                video_timestamp: None,
+                ttl_seconds: None,
+            }))
+        };
+
+        let pairing_code = "0123456789abcdef0123456789abcdef";
+        let channel_code = "ROXI-CH-abcdef0123456789abcdef0123456789";
+        let messages = vec![
+            make_msg(
+                10,
+                false,
+                tl::types::PeerUser { user_id: 5001 }.into(),
+                None,
+                pairing_code,
+                None,
+            ),
+            make_msg(
+                11,
+                false,
+                tl::types::PeerUser { user_id: 9001 }.into(),
+                Some(tl::types::PeerUser { user_id: 9001 }.into()),
+                pairing_code,
+                None,
+            ),
+            make_msg(
+                12,
+                false,
+                tl::types::PeerChannel { channel_id: 777 }.into(),
+                None,
+                channel_code,
+                None,
+            ),
+            make_msg(
+                13,
+                false,
+                tl::types::PeerUser { user_id: 5001 }.into(),
+                None,
+                "track",
+                make_doc_media(701, "song.mp3", "audio/mpeg"),
+            ),
+            make_msg(
+                14,
+                true,
+                tl::types::PeerUser { user_id: 5001 }.into(),
+                None,
+                "echo",
+                make_doc_media(702, "echo.pdf", "application/pdf"),
+            ),
+            make_msg(
+                15,
+                false,
+                tl::types::PeerChannel { channel_id: 777 }.into(),
+                None,
+                "secret",
+                make_doc_media(703, "vault.roxif", "application/x-roxifile-encrypted"),
+            ),
+        ];
+
+        let extracted = extract_updates_batch(42, &messages, &[user_alice, user_bot]);
+        assert_eq!(extracted.pairing_proofs, vec![(5001, pairing_code.to_owned())]);
+        assert_eq!(
+            extracted.channel_proof_candidates,
+            vec![(-1_000_000_000_777, channel_code.to_owned())]
+        );
+        let inbox = extracted.inbox_messages;
+        assert_eq!(inbox.len(), 3);
+        assert_eq!(inbox[0].peer_kind, "direct_user");
+        assert_eq!(inbox[0].message_id, 13);
+        assert_eq!(inbox[0].media_kind, "audio");
+        assert!(!inbox[0].outgoing);
+        assert!(inbox[1].outgoing);
+        assert_eq!(inbox[2].peer_kind, "channel");
+        assert_eq!(inbox[2].peer_id, -1_000_000_000_777);
+        assert_eq!(inbox[2].filename, "vault.roxif");
     }
 }

@@ -17,6 +17,7 @@ pub struct ManagedTelegramAccount {
     pub max_file_mib: i64,
     pub max_users: i64,
     pub allow_channel_drives: bool,
+    pub allow_inbox: bool,
     pub healthy: bool,
 }
 
@@ -34,6 +35,7 @@ fn map(row: &db::Row) -> laravel::Result<ManagedTelegramAccount> {
         max_file_mib: row.try_get("max_file_mib")?,
         max_users: row.try_get("max_users")?,
         allow_channel_drives: row.try_get("allow_channel_drives")?,
+        allow_inbox: row.try_get("allow_inbox")?,
         healthy: row.try_get("healthy")?,
     })
 }
@@ -45,7 +47,7 @@ pub async fn list(actor: &User) -> laravel::Result<Vec<ManagedTelegramAccount>> 
     }
     let rows = db::query!(
         "SELECT m.id, m.session_id, m.owner_user_id, m.telegram_account_id, m.state,
-                m.label, m.username, m.quota_mib, m.max_file_mib, m.max_users, m.allow_channel_drives,
+                m.label, m.username, m.quota_mib, m.max_file_mib, m.max_users, m.allow_channel_drives, m.allow_inbox,
                 COALESCE(m.username_verified_at > clock_timestamp() - interval '15 minutes', FALSE) AS username_verified,
                 COALESCE(s.state='authorized' AND s.invalid_session_at IS NULL
                  AND s.authentication_required_at IS NULL AND s.dc_migration_required_at IS NULL
@@ -89,7 +91,7 @@ pub async fn register(actor: &User, session_id: i64) -> laravel::Result<ManagedT
            WHERE managed_telegram_accounts.owner_user_id=EXCLUDED.owner_user_id
              AND managed_telegram_accounts.telegram_account_id=EXCLUDED.telegram_account_id
          RETURNING id, session_id, owner_user_id, telegram_account_id, state,
-                  label, username, quota_mib, max_file_mib, max_users, allow_channel_drives,
+                  label, username, quota_mib, max_file_mib, max_users, allow_channel_drives, allow_inbox,
                   COALESCE((SELECT s.state='authorized' AND s.invalid_session_at IS NULL AND s.authentication_required_at IS NULL
                     AND s.dc_migration_required_at IS NULL AND s.verified_home_dc IS NOT NULL AND NOT s.shared_enabled
                     AND s.kind='personal' AND s.telegram_account_id=managed_telegram_accounts.telegram_account_id
@@ -113,6 +115,7 @@ pub async fn update(actor: &User, managed_id: i64, policy: ManagedPolicy) -> lar
         max_users,
         state,
         allow_channel_drives,
+        allow_inbox,
     } = policy;
     let state = state.as_str();
     let label = label.trim();
@@ -150,6 +153,7 @@ pub async fn update(actor: &User, managed_id: i64, policy: ManagedPolicy) -> lar
              username={username}, quota_mib={quota_mib},
              max_file_mib={max_file_mib}, max_users={max_users}, state={state},
              allow_channel_drives=COALESCE({allow_channel_drives}, m.allow_channel_drives),
+             allow_inbox=COALESCE({allow_inbox}, m.allow_inbox),
              updated_at=clock_timestamp()
          FROM telegram_sessions s
          WHERE m.id={managed_id} AND m.owner_user_id={owner}
@@ -167,7 +171,7 @@ pub async fn update(actor: &User, managed_id: i64, policy: ManagedPolicy) -> lar
            AND EXISTS (SELECT 1 FROM account_administrators a JOIN users u ON u.id=a.user_id
                        WHERE a.user_id=m.owner_user_id AND u.email_verified_at IS NOT NULL AND u.suspended_at IS NULL)
          RETURNING m.id, m.session_id, m.owner_user_id, m.telegram_account_id, m.state,
-                   m.label, m.username, m.quota_mib, m.max_file_mib, m.max_users, m.allow_channel_drives,
+                   m.label, m.username, m.quota_mib, m.max_file_mib, m.max_users, m.allow_channel_drives, m.allow_inbox,
                    COALESCE(m.username_verified_at > clock_timestamp() - interval '15 minutes', FALSE) AS username_verified,
                    COALESCE(s.state='authorized' AND s.invalid_session_at IS NULL AND s.authentication_required_at IS NULL
                     AND s.dc_migration_required_at IS NULL AND s.verified_home_dc IS NOT NULL AND NOT s.shared_enabled

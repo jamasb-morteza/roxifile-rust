@@ -76,6 +76,20 @@ pub fn routes(route: &mut Router) {
     route
         .delete("/account/telegram-channel-drives/{id}", managed_channels::destroy)
         .middleware(LimitBody::bytes(0));
+    use crate::domains::telegram::http::handlers::managed_inbox;
+    route.get("/account/telegram-inbox", managed_inbox::index);
+    route
+        .patch("/account/telegram-inbox/drives/{id}", managed_inbox::update_drive)
+        .precognitive()
+        .middleware(Throttle::per_minute(20).bucket("managed-inbox-config"))
+        .middleware(LimitBody::bytes(512));
+    route
+        .post(
+            "/account/telegram-inbox/receipts/{id}/retry",
+            managed_inbox::retry_receipt,
+        )
+        .middleware(Throttle::per_minute(15).bucket("managed-inbox-retry"))
+        .middleware(LimitBody::bytes(0));
     route.get("/", welcome::show);
     route.get("/files", files::page);
     route.get(

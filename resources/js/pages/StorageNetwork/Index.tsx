@@ -28,6 +28,7 @@ import { CrossProviderTransferPanel } from '@/components/storage-network/CrossPr
 import { PairingQrCard } from '@/components/storage-network/PairingQrCard';
 import { QuickDrivePairing } from '@/components/storage-network/QuickDrivePairing';
 import { ManagedChannelDrives } from '@/components/storage-network/ManagedChannelDrives';
+import { ManagedTelegramInbox } from '@/components/storage-network/ManagedTelegramInbox';
 import { RemoteRootBrowser, type RemoteBrowseTarget } from '@/components/storage-network/RemoteRootBrowser';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -794,6 +795,7 @@ export default function StorageNetworkIndex({ network }: { network: StorageNetwo
                     <TabsContent value="devices" className="space-y-5">
                         <QuickDrivePairing />
                         <ManagedChannelDrives />
+                        <ManagedTelegramInbox />
                         <section aria-label={t('Mesh devices', 'دستگاه‌های متصل')} className="space-y-3">
                             <div className="flex flex-wrap items-center justify-between gap-2">
                                 <h2 className="text-sm font-semibold">

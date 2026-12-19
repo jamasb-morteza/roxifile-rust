@@ -18,13 +18,14 @@ type Account = {
     max_file_mib: number;
     max_users: number;
     allow_channel_drives: boolean;
+    allow_inbox: boolean;
     healthy: boolean;
     username_verified: boolean;
 };
 type Candidate = { id: string; kind: string; label: string; state: string; shared_enabled: boolean };
 type Draft = Pick<
     Account,
-    'label' | 'username' | 'quota_mib' | 'max_file_mib' | 'max_users' | 'state' | 'allow_channel_drives'
+    'label' | 'username' | 'quota_mib' | 'max_file_mib' | 'max_users' | 'state' | 'allow_channel_drives' | 'allow_inbox'
 >;
 const draftOf = (account: Account): Draft => ({
     label: account.label,
@@ -34,6 +35,7 @@ const draftOf = (account: Account): Draft => ({
     max_users: account.max_users,
     state: account.state,
     allow_channel_drives: Boolean(account.allow_channel_drives),
+    allow_inbox: Boolean(account.allow_inbox),
 });
 
 export function ManagedTelegramAccountsPanel({ locale, connections }: { locale: Locale; connections: Candidate[] }) {
@@ -295,6 +297,19 @@ export function ManagedTelegramAccountsPanel({ locale, connections }: { locale: 
                                             }
                                         />
                                         {t('Allow Private Channel Drives', 'اجازه درایو کانال خصوصی')}
+                                    </label>
+                                    <label className="flex items-center gap-2 text-sm">
+                                        <input
+                                            data-allow-inbox
+                                            type="checkbox"
+                                            checked={draft.allow_inbox}
+                                            onChange={(event) =>
+                                                patchDraft(account.id, {
+                                                    allow_inbox: event.target.checked,
+                                                })
+                                            }
+                                        />
+                                        {t('Allow Telegram Inbox', 'اجازه صندوق ورودی تلگرام')}
                                     </label>
                                 </div>
                                 <Button

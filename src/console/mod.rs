@@ -15,6 +15,9 @@ fn schedule(schedule: &mut Schedule) {
     schedule
         .call(crate::domains::telegram::jobs::pairing::schedule_receivers)
         .every_minute();
+    schedule
+        .call(crate::domains::telegram::jobs::inbox::schedule_inbox_drains)
+        .every_minute();
     schedule.call(transfer_maintenance).every_minute();
     schedule
         .call(crate::domains::networking::proxy_probe::scheduled)
