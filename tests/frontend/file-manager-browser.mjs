@@ -3294,6 +3294,7 @@ try {
         `Array.from(document.querySelectorAll('dialog[open] label')).find(l => l.innerText.includes('Synth Radio')).querySelector('input[type="checkbox"]').click()`,
     );
     await wait('document.querySelector("dialog[open]").innerText.includes("1 مورد انتخاب‌شده")');
+    const dialogReqCountBeforeLocalFilter = telegramDialogRequests.length;
     await evaluate(`(() => {
         const input = document.querySelector('dialog[open] input[type="search"]');
         const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
@@ -3305,6 +3306,15 @@ try {
     );
     await evaluate(
         `Array.from(document.querySelectorAll('dialog[open] label')).find(l => l.innerText.includes('Ambient Collectors')).querySelector('input[type="checkbox"]').click()`,
+    );
+    await wait(
+        '(() => { const b = Array.from(document.querySelectorAll("dialog[open] footer button")).find(el => el.textContent.includes("افزودن و همگام‌سازی (2)")); return !!b && !b.disabled; })()',
+    );
+    await sleep(800);
+    assert.equal(
+        telegramDialogRequests.length,
+        dialogReqCountBeforeLocalFilter,
+        'Typing a filter matching locally loaded dialogs must not trigger an extra Telegram search',
     );
     await evaluate(`(() => {
         const input = document.querySelector('dialog[open] input[type="search"]');

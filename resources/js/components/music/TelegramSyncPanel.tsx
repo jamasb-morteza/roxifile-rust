@@ -133,6 +133,14 @@ export function TelegramSyncPanel({
     const dialogsAbortRef = useRef<AbortController | null>(null);
     const dialogsOffsetRef = useRef(0);
     const dialogsRequestIdRef = useRef(0);
+    const baseDialogsRef = useRef<{
+        connectionId: string;
+        items: DiscoveredDialogItem[];
+        hasMore: boolean;
+        offset: number;
+    } | null>(null);
+    const inFlightQueryRef = useRef<string | null>(null);
+    const lastAutoSearchRef = useRef<string | null>(null);
 
     const [activeTab, setActiveTab] = useState<ModalTab>('browse');
     const [connections, setConnections] = useState<TelegramConnectionItem[]>([]);
@@ -180,6 +188,17 @@ export function TelegramSyncPanel({
         });
     }, [dialogs, kindFilter, searchQuery]);
 
+    const hasAnyLocalMatch = useMemo(() => {
+        const raw = searchQuery.trim().toLowerCase();
+        if (!raw) return true;
+        const noAt = raw.replace(/^@+/, '');
+        return dialogs.some((dialog) => {
+            if (dialog.title.toLowerCase().includes(raw)) return true;
+            if (dialog.username && dialog.username.toLowerCase().includes(noAt)) return true;
+            return dialog.external_chat_id.toLowerCase().includes(raw);
+        });
+    }, [dialogs, searchQuery]);
+
     const kindCounts = useMemo(() => {
         const counts = { all: dialogs.length, channel: 0, chat: 0, direct: 0 };
         for (const dialog of dialogs) {
@@ -221,6 +240,14 @@ export function TelegramSyncPanel({
         setOverviewLoaded(true);
     }, []);
 
+    const cancelPendingDialogsFetch = useCallback(() => {
+        dialogsRequestIdRef.current += 1;
+        dialogsAbortRef.current?.abort();
+        dialogsAbortRef.current = null;
+        inFlightQueryRef.current = null;
+        setLoadingDialogs(false);
+    }, []);
+
     const fetchDialogs = useCallback(
         async ({
             connectionId,
@@ -238,6 +265,8 @@ export function TelegramSyncPanel({
             dialogsAbortRef.current?.abort();
             const controller = new AbortController();
             dialogsAbortRef.current = controller;
+            const trimmedQuery = queryText.trim();
+            inFlightQueryRef.current = trimmedQuery;
 
             setLoadingDialogs(true);
             setError(null);
@@ -248,7 +277,6 @@ export function TelegramSyncPanel({
 
             try {
                 const nextOffset = append ? (offsetOverride ?? dialogsOffsetRef.current) : 0;
-                const trimmedQuery = queryText.trim();
                 const params = new URLSearchParams({
                     limit: '200',
                     offset: String(nextOffset),
@@ -262,14 +290,36 @@ export function TelegramSyncPanel({
                 );
                 if (controller.signal.aborted || dialogsRequestIdRef.current !== requestId) return;
 
-                setDialogs((prev) => {
-                    if (!append) return res.data;
-                    const seen = new Set(prev.map(dialogKey));
-                    return [...prev, ...res.data.filter((item) => !seen.has(dialogKey(item)))];
-                });
+                const nextHasMore = Boolean(res.has_more);
+                const resolvedOffset = res.offset + res.data.length;
+                if (trimmedQuery === '') {
+                    const nextBase =
+                        append && baseDialogsRef.current?.connectionId === connectionId
+                            ? (() => {
+                                  const seen = new Set(baseDialogsRef.current.items.map(dialogKey));
+                                  return [
+                                      ...baseDialogsRef.current.items,
+                                      ...res.data.filter((item) => !seen.has(dialogKey(item))),
+                                  ];
+                              })()
+                            : res.data;
+                    baseDialogsRef.current = {
+                        connectionId,
+                        items: nextBase,
+                        hasMore: nextHasMore,
+                        offset: resolvedOffset,
+                    };
+                    setDialogs(nextBase);
+                } else {
+                    setDialogs((prev) => {
+                        if (!append) return res.data;
+                        const seen = new Set(prev.map(dialogKey));
+                        return [...prev, ...res.data.filter((item) => !seen.has(dialogKey(item)))];
+                    });
+                }
                 setServerQuery(trimmedQuery);
-                setDialogsHasMore(Boolean(res.has_more));
-                dialogsOffsetRef.current = res.offset + res.data.length;
+                setDialogsHasMore(nextHasMore);
+                dialogsOffsetRef.current = resolvedOffset;
                 if (res.data.length === 0 && !append) {
                     const isFa = locale === 'fa';
                     setNotice(
@@ -287,6 +337,8 @@ export function TelegramSyncPanel({
                 setError(errorLabel(err, locale));
             } finally {
                 if (dialogsRequestIdRef.current === requestId) {
+                    inFlightQueryRef.current = null;
+                    dialogsAbortRef.current = null;
                     setLoadingDialogs(false);
                 }
             }
@@ -297,9 +349,9 @@ export function TelegramSyncPanel({
     useEffect(() => {
         if (!open) {
             autoLoadedConnectionRef.current = null;
-            dialogsRequestIdRef.current += 1;
-            dialogsAbortRef.current?.abort();
-            setLoadingDialogs(false);
+            baseDialogsRef.current = null;
+            lastAutoSearchRef.current = null;
+            cancelPendingDialogsFetch();
             setSearchQuery('');
             setServerQuery('');
             return;
@@ -314,9 +366,9 @@ export function TelegramSyncPanel({
 
         return () => {
             controller.abort();
-            dialogsRequestIdRef.current += 1;
-            dialogsAbortRef.current?.abort();
-            setLoadingDialogs(false);
+            baseDialogsRef.current = null;
+            lastAutoSearchRef.current = null;
+            cancelPendingDialogsFetch();
             if (el?.open) {
                 el.close();
             }
@@ -324,7 +376,7 @@ export function TelegramSyncPanel({
                 previousFocus.focus();
             }
         };
-    }, [open, loadOverview]);
+    }, [open, loadOverview, cancelPendingDialogsFetch]);
 
     useEffect(() => {
         if (!open || !overviewLoaded || !selectedConnectionId) return;
@@ -337,23 +389,72 @@ export function TelegramSyncPanel({
         if (!open || !overviewLoaded || activeTab !== 'browse' || !selectedConnectionId || syncingBatch) return;
         if (autoLoadedConnectionRef.current !== selectedConnectionId) return;
         const trimmed = searchQuery.trim();
-        if (trimmed === serverQuery) return;
-        const shouldAutoSearch =
-            trimmed === '' || trimmed.length >= 3 || trimmed.startsWith('@') || trimmed.includes('t.me/');
-        if (!shouldAutoSearch) return;
-        const timer = window.setTimeout(
-            () => {
+        if (trimmed === '') {
+            const hasActiveServerQuery =
+                serverQuery !== '' || (inFlightQueryRef.current !== null && inFlightQueryRef.current !== '');
+            if (!hasActiveServerQuery) return;
+            cancelPendingDialogsFetch();
+            lastAutoSearchRef.current = null;
+            const cached = baseDialogsRef.current;
+            if (cached && cached.connectionId === selectedConnectionId) {
+                setDialogs(cached.items);
+                setDialogsHasMore(cached.hasMore);
+                dialogsOffsetRef.current = cached.offset;
+                setServerQuery('');
+                setNotice(null);
+                setError(null);
+                return;
+            }
+            const timer = window.setTimeout(() => {
                 void fetchDialogs({
                     connectionId: selectedConnectionId,
                     append: false,
-                    queryText: trimmed,
+                    queryText: '',
                     offsetOverride: 0,
                 });
-            },
-            trimmed === '' ? 250 : 550,
-        );
+            }, 250);
+            return () => window.clearTimeout(timer);
+        }
+        if (trimmed === serverQuery) return;
+        if (serverQuery !== '' && !hasAnyLocalMatch && baseDialogsRef.current?.connectionId === selectedConnectionId) {
+            const cached = baseDialogsRef.current;
+            setDialogs(cached.items);
+            setDialogsHasMore(cached.hasMore);
+            dialogsOffsetRef.current = cached.offset;
+            setServerQuery('');
+            setNotice(null);
+            setError(null);
+            return;
+        }
+        if (hasAnyLocalMatch || loadingDialogs) return;
+        const isHandleOrLink = trimmed.startsWith('@') || trimmed.includes('t.me/');
+        const shouldAutoSearch = (trimmed.length >= 3 || isHandleOrLink) && (dialogsHasMore || isHandleOrLink);
+        const autoKey = `${selectedConnectionId}:${trimmed}`;
+        if (!shouldAutoSearch || lastAutoSearchRef.current === autoKey) return;
+        const timer = window.setTimeout(() => {
+            lastAutoSearchRef.current = autoKey;
+            void fetchDialogs({
+                connectionId: selectedConnectionId,
+                append: false,
+                queryText: trimmed,
+                offsetOverride: 0,
+            });
+        }, 650);
         return () => window.clearTimeout(timer);
-    }, [open, overviewLoaded, activeTab, selectedConnectionId, syncingBatch, searchQuery, serverQuery, fetchDialogs]);
+    }, [
+        open,
+        overviewLoaded,
+        activeTab,
+        selectedConnectionId,
+        syncingBatch,
+        searchQuery,
+        serverQuery,
+        hasAnyLocalMatch,
+        loadingDialogs,
+        dialogsHasMore,
+        cancelPendingDialogsFetch,
+        fetchDialogs,
+    ]);
 
     if (!open) {
         return null;
@@ -385,6 +486,7 @@ export function TelegramSyncPanel({
 
     async function handleSyncDialogsBatch(targets: DiscoveredDialogItem[]) {
         if (targets.length === 0 || syncingBatch) return;
+        cancelPendingDialogsFetch();
         setSyncingBatch(true);
         setError(null);
         setNotice(null);
@@ -456,6 +558,7 @@ export function TelegramSyncPanel({
 
     async function handleSyncSavedChats(targets: MediaChatItem[]) {
         if (targets.length === 0 || syncingBatch) return;
+        cancelPendingDialogsFetch();
         setSyncingBatch(true);
         setError(null);
         setNotice(null);
@@ -584,6 +687,8 @@ export function TelegramSyncPanel({
                             onChange={(event) => {
                                 const nextId = event.target.value;
                                 autoLoadedConnectionRef.current = nextId;
+                                baseDialogsRef.current = null;
+                                lastAutoSearchRef.current = null;
                                 setSelectedConnectionId(nextId);
                                 setDialogs([]);
                                 setSelectedByKey(new Map());
@@ -707,14 +812,15 @@ export function TelegramSyncPanel({
                                     variant="ghost"
                                     disabled={loadingDialogs || syncingBatch}
                                     aria-label={t('Refresh Telegram dialogs', 'به‌روزرسانی فهرست تلگرام')}
-                                    onClick={() =>
+                                    onClick={() => {
+                                        lastAutoSearchRef.current = null;
                                         void fetchDialogs({
                                             connectionId: selectedConnectionId,
                                             append: false,
                                             queryText: searchQuery,
                                             offsetOverride: 0,
-                                        })
-                                    }
+                                        });
+                                    }}
                                 >
                                     <RefreshCw
                                         className={`size-3.5 ${loadingDialogs ? 'animate-spin' : ''}`}
@@ -748,6 +854,7 @@ export function TelegramSyncPanel({
                                     className="flex flex-wrap items-center gap-2"
                                     onSubmit={(event) => {
                                         event.preventDefault();
+                                        lastAutoSearchRef.current = `${selectedConnectionId}:${searchQuery.trim()}`;
                                         void fetchDialogs({
                                             connectionId: selectedConnectionId,
                                             append: false,
@@ -901,14 +1008,15 @@ export function TelegramSyncPanel({
                                                 size="sm"
                                                 variant="outline"
                                                 disabled={loadingDialogs || syncingBatch}
-                                                onClick={() =>
+                                                onClick={() => {
+                                                    lastAutoSearchRef.current = `${selectedConnectionId}:${searchQuery.trim()}`;
                                                     void fetchDialogs({
                                                         connectionId: selectedConnectionId,
                                                         append: false,
                                                         queryText: searchQuery,
                                                         offsetOverride: 0,
-                                                    })
-                                                }
+                                                    });
+                                                }}
                                             >
                                                 <Search className="size-3.5" aria-hidden="true" />
                                                 {t(
@@ -1005,14 +1113,15 @@ export function TelegramSyncPanel({
                                                     size="sm"
                                                     variant="ghost"
                                                     disabled={loadingDialogs || syncingBatch}
-                                                    onClick={() =>
+                                                    onClick={() => {
+                                                        lastAutoSearchRef.current = `${selectedConnectionId}:${searchQuery.trim()}`;
                                                         void fetchDialogs({
                                                             connectionId: selectedConnectionId,
                                                             append: false,
                                                             queryText: searchQuery,
                                                             offsetOverride: 0,
-                                                        })
-                                                    }
+                                                        });
+                                                    }}
                                                 >
                                                     <Search className="size-3.5" aria-hidden="true" />
                                                     {t(
@@ -1233,12 +1342,7 @@ export function TelegramSyncPanel({
                                 <Button
                                     type="button"
                                     size="sm"
-                                    disabled={
-                                        selectedDialogs.length === 0 ||
-                                        syncingBatch ||
-                                        loadingDialogs ||
-                                        !selectedConnectionId
-                                    }
+                                    disabled={selectedDialogs.length === 0 || syncingBatch || !selectedConnectionId}
                                     onClick={() => void handleSyncDialogsBatch(selectedDialogs)}
                                 >
                                     <Radio className="size-3.5" aria-hidden="true" />

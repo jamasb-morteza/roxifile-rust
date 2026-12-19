@@ -329,7 +329,13 @@ impl Runtime {
         let spool = laravel::config().section::<crate::config::SpoolStorage>().open()?;
         let session = Arc::new(PostgresSession::open_guarded(user_id, id, &spool).await?);
         let proxied = parsed_route.is_some();
-        let (grammers_proxy_url, http_bridge) = resolve_grammers_proxy(parsed_route).await?;
+        let (grammers_proxy_url, http_bridge) = match resolve_grammers_proxy(parsed_route).await {
+            Ok(resolved) => resolved,
+            Err(error) => {
+                let _ = registry::release(session.lease()).await;
+                return Err(error);
+            }
+        };
         let (client, runner) = Self::sender(&session, api_id, grammers_proxy_url);
         let ownership_failed = Arc::new(AtomicBool::new(false));
         let heartbeat = Self::spawn_heartbeat(session.clone(), ownership_failed.clone(), HEARTBEAT_INTERVAL);
