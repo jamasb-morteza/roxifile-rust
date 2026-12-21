@@ -84,6 +84,7 @@ pub struct Runtime {
     activity: ActivitySender,
     proxied: bool,
     allow_direct: bool,
+    secondary_dc_auth_times: tokio::sync::Mutex<std::collections::HashMap<i32, tokio::time::Instant>>,
 }
 
 async fn resolve_grammers_proxy(
@@ -702,6 +703,7 @@ impl Runtime {
             activity,
             proxied,
             allow_direct,
+            secondary_dc_auth_times: tokio::sync::Mutex::new(std::collections::HashMap::new()),
         })
     }
 
@@ -2593,17 +2595,17 @@ impl Runtime {
             }
             return Ok(vec![if offset == 0 { 1 } else { 2 }; limit as usize]);
         }
-        let dc_id = if is_valid_media_dc(locator.dc_id) {
+        let home_dc = self.forwarding_dc().map_err(|_| DiscoveryError::Unauthorized)?;
+        let mut current_dc = if is_valid_media_dc(locator.dc_id) {
             locator.dc_id
         } else {
-            let fallback = self.forwarding_dc().unwrap_or(0);
-            if !is_valid_media_dc(fallback) {
-                return Err(DiscoveryError::Unavailable(
-                    "Invalid secondary media DC identifier.".into(),
-                ));
-            }
-            fallback
+            home_dc
         };
+        if !is_valid_media_dc(current_dc) {
+            return Err(DiscoveryError::Unavailable(
+                "Invalid secondary media DC identifier.".into(),
+            ));
+        }
         let location = tl::enums::InputFileLocation::InputDocumentFileLocation(tl::types::InputDocumentFileLocation {
             id: locator.document_id,
             access_hash: locator.access_hash,
@@ -2617,25 +2619,35 @@ impl Runtime {
             offset,
             limit,
         };
-        let first_attempt = tokio::time::timeout(RPC_DEADLINE, self.client.invoke_in_dc(dc_id, &request))
-            .await
-            .map_err(|_| DiscoveryError::Unavailable("Telegram file read timed out.".into()))?;
-
-        let result = match first_attempt {
-            Ok(file) => file,
-            Err(err) => {
-                if let Some(target_dc) = parse_file_migrate_dc(&err).filter(|&target| target != dc_id) {
-                    // Fail closed before retrying against a migrated secondary media DC:
-                    // keep using the same proxied SenderPool (or explicit direct route).
-                    if !self.proxied && !self.allow_direct {
-                        return Err(DiscoveryError::Unauthorized);
+        let mut migrated = false;
+        let mut exported_dc: Option<i32> = None;
+        let result = loop {
+            let attempt = tokio::time::timeout(RPC_DEADLINE, self.client.invoke_in_dc(current_dc, &request))
+                .await
+                .map_err(|_| DiscoveryError::Unavailable("Telegram file read timed out.".into()))?;
+            match attempt {
+                Ok(file) => break file,
+                Err(err) => {
+                    if let Some(target_dc) = parse_file_migrate_dc(&err).filter(|&target| target != current_dc)
+                        && !migrated
+                    {
+                        // Fail closed before retrying against a migrated secondary media DC:
+                        // keep using the same proxied SenderPool (or explicit direct route).
+                        if !self.proxied && !self.allow_direct {
+                            return Err(DiscoveryError::Unauthorized);
+                        }
+                        current_dc = target_dc;
+                        migrated = true;
+                        continue;
                     }
-                    self.discovery_rpc(
-                        self.client.invoke_in_dc(target_dc, &request),
-                        "Telegram secondary DC file read timed out.",
-                    )
-                    .await?
-                } else {
+                    if is_auth_key_unregistered(&err) && current_dc != home_dc && exported_dc != Some(current_dc) {
+                        self.authorize_secondary_media_dc(home_dc, current_dc).await?;
+                        exported_dc = Some(current_dc);
+                        continue;
+                    }
+                    if current_dc != home_dc {
+                        return self.secondary_dc_discovery_result(Err(err)).await;
+                    }
                     return self.discovery_result(Err(err)).await;
                 }
             }
@@ -2733,6 +2745,64 @@ impl Runtime {
                 Err(mapped)
             }
         }
+    }
+
+    async fn secondary_dc_discovery_result<T>(&self, result: Result<T, InvocationError>) -> Result<T, DiscoveryError> {
+        match result {
+            Ok(value) => Ok(value),
+            Err(error) => {
+                if self.proxied && super::proxy::before_dispatch(&error) {
+                    return Err(DiscoveryError::ProxyUnavailable);
+                }
+                let mapped = map_secondary_dc_invocation_error(&error);
+                // Only FloodWait from a secondary media DC applies to the home-DC session;
+                // never let secondary DC auth/invalid-session errors wipe the primary key.
+                if matches!(mapped, DiscoveryError::FloodWait(_)) {
+                    let _ = self.restore_failure(error).await;
+                }
+                Err(mapped)
+            }
+        }
+    }
+
+    async fn authorize_secondary_media_dc(&self, home_dc: i32, target_dc: i32) -> Result<(), DiscoveryError> {
+        if target_dc == home_dc || !is_valid_media_dc(target_dc) {
+            return Ok(());
+        }
+        if !self.proxied && !self.allow_direct {
+            return Err(DiscoveryError::Unauthorized);
+        }
+        let mut times = self.secondary_dc_auth_times.lock().await;
+        if times
+            .get(&target_dc)
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(5))
+        {
+            return Ok(());
+        }
+        let tl::enums::auth::ExportedAuthorization::Authorization(exported) = self
+            .discovery_rpc(
+                self.client
+                    .invoke_in_dc(home_dc, &tl::functions::auth::ExportAuthorization { dc_id: target_dc }),
+                "Telegram secondary media DC authorization export timed out.",
+            )
+            .await?;
+        let imported = tokio::time::timeout(
+            RPC_DEADLINE,
+            self.client.invoke_in_dc(
+                target_dc,
+                &tl::functions::auth::ImportAuthorization {
+                    id: exported.id,
+                    bytes: exported.bytes,
+                },
+            ),
+        )
+        .await
+        .map_err(|_| {
+            DiscoveryError::Unavailable("Telegram secondary media DC authorization import timed out.".into())
+        })?;
+        self.secondary_dc_discovery_result(imported).await?;
+        times.insert(target_dc, tokio::time::Instant::now());
+        Ok(())
     }
 
     async fn ensure_verified_for_discovery(&self) -> Result<(), DiscoveryError> {
@@ -3536,6 +3606,31 @@ fn parse_file_migrate_dc(error: &InvocationError) -> Option<i32> {
             .and_then(|rest| rest.parse::<i32>().ok())
             .filter(|&dc| is_valid_media_dc(dc)),
         _ => None,
+    }
+}
+
+fn is_auth_key_unregistered(error: &InvocationError) -> bool {
+    matches!(error, InvocationError::Rpc(rpc) if rpc.name == "AUTH_KEY_UNREGISTERED")
+}
+
+fn map_secondary_dc_invocation_error(error: &InvocationError) -> DiscoveryError {
+    match error {
+        InvocationError::Rpc(rpc) if rpc.name == "FILE_REFERENCE_EXPIRED" => DiscoveryError::FileReferenceExpired,
+        InvocationError::Rpc(rpc)
+            if matches!(
+                rpc.name.as_str(),
+                "FILE_REFERENCE_INVALID" | "FILE_REFERENCE_EMPTY" | "FILE_ID_INVALID"
+            ) =>
+        {
+            DiscoveryError::InvalidFileReference
+        }
+        InvocationError::Rpc(rpc) if super::rpc::flood_seconds(rpc).is_some() => {
+            DiscoveryError::FloodWait(super::rpc::flood_seconds(rpc).unwrap_or(30))
+        }
+        InvocationError::Rpc(rpc) if super::rpc::is_invalid_session(rpc) || super::rpc::is_authentication(rpc) => {
+            DiscoveryError::Unavailable("Telegram secondary media DC authorization failed.".into())
+        }
+        _ => map_invocation_error(error),
     }
 }
 
@@ -5261,5 +5356,50 @@ mod tests {
         assert_eq!(inbox[2].peer_kind, "channel");
         assert_eq!(inbox[2].peer_id, -1_000_000_000_777);
         assert_eq!(inbox[2].filename, "vault.roxif");
+    }
+
+    #[test]
+    fn secondary_dc_auth_errors_never_invalidate_home_session() {
+        let make_rpc = |code: i32, msg: &str| {
+            InvocationError::Rpc(grammers_client::sender::RpcError::from(tl::types::RpcError {
+                error_code: code,
+                error_message: msg.to_owned(),
+            }))
+        };
+        let auth_unreg = make_rpc(401, "AUTH_KEY_UNREGISTERED");
+        let auth_invalid = make_rpc(401, "AUTH_KEY_INVALID");
+        let revoked = make_rpc(401, "SESSION_REVOKED");
+        let file_migrate = make_rpc(303, "FILE_MIGRATE_4");
+        let ref_expired = make_rpc(400, "FILE_REFERENCE_EXPIRED");
+        let flood_wait = make_rpc(420, "FLOOD_WAIT_17");
+
+        assert!(is_auth_key_unregistered(&auth_unreg));
+        assert!(!is_auth_key_unregistered(&revoked));
+        assert!(!is_auth_key_unregistered(&file_migrate));
+
+        for err in [&auth_unreg, &auth_invalid, &revoked] {
+            let mapped = map_secondary_dc_invocation_error(err);
+            assert!(
+                matches!(mapped, DiscoveryError::Unavailable(_)),
+                "expected Unavailable for secondary DC error, got {mapped:?}"
+            );
+            assert_eq!(mapped.into_laravel_error().status().as_u16(), 503);
+        }
+
+        assert_eq!(
+            map_secondary_dc_invocation_error(&ref_expired),
+            DiscoveryError::FileReferenceExpired
+        );
+        assert_eq!(
+            map_secondary_dc_invocation_error(&flood_wait),
+            DiscoveryError::FloodWait(17)
+        );
+
+        assert_eq!(map_invocation_error(&auth_unreg), DiscoveryError::Unauthorized);
+        assert_eq!(map_invocation_error(&revoked), DiscoveryError::Unauthorized);
+        assert_eq!(
+            map_invocation_error(&auth_unreg).into_laravel_error().status().as_u16(),
+            409
+        );
     }
 }
