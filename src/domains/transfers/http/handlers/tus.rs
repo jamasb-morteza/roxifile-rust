@@ -144,6 +144,7 @@ pub(super) fn duplicate_header(request: &Request) -> bool {
         "roxifile-committed-sha256",
         "roxifile-telegram-session",
         "roxifile-telegram-drive",
+        "roxifile-telegram-recipient",
         "roxifile-managed-drive",
         "roxifile-directory",
         "content-type",
@@ -387,6 +388,16 @@ pub async fn create(
         },
         None => None,
     };
+    let recipient_id = match request.header("roxifile-telegram-recipient") {
+        Some(value) => match parse_decimal(Some(value))
+            .map(|n| n.to_db())
+            .filter(|n| *n > 0 && drive_id.is_some())
+        {
+            Some(id) => Some(id),
+            None => return Ok(response(StatusCode::BAD_REQUEST, "Invalid Telegram Drive recipient.")),
+        },
+        None => None,
+    };
     let managed_drive_id = match request.header("roxifile-managed-drive") {
         Some(value) => match parse_decimal(Some(value))
             .map(|bytes| bytes.to_db())
@@ -455,6 +466,7 @@ pub async fn create(
             ttl_seconds: config.upload_ttl_seconds as i32,
             session_id,
             drive_id,
+            recipient_id,
             managed_drive_id,
             directory,
         },

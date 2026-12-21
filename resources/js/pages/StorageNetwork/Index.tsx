@@ -836,7 +836,7 @@ export default function StorageNetworkIndex({
                             <Cloud className="size-3.5" aria-hidden="true" />
                             {t('Telegram Drives', 'درایوهای تلگرام')}
                             <Badge variant="secondary" className="ms-1 px-1.5 text-[10px]">
-                                {telegramProviders.length}
+                                {telegramProviders.filter((provider) => provider.id !== 'telegram:default').length}
                             </Badge>
                         </TabsTrigger>
                         <TabsTrigger value="transfers" data-storage-tab="transfers">

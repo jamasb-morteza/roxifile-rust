@@ -673,6 +673,10 @@ const quickCode = 'abc12345'.repeat(4);
 let channelChallengeState = null;
 let channelDrives = [];
 let telegramDrivesFixture = [];
+let newDriveConnection;
+let botConnected = false;
+let workConnected = true;
+let showServiceSession = false;
 const channelCode = 'ROXI-CH-' + 'def98765'.repeat(4);
 const server = createServer(async (req, res) => {
     const u = new URL(req.url, 'http://127.0.0.1');
@@ -888,7 +892,21 @@ const server = createServer(async (req, res) => {
             if (u.pathname === '/storage-network') {
                 responsePage.component = 'StorageNetwork/Index';
                 responsePage.props.network = {
-                    providers: [],
+                    providers: telegramDrivesFixture.length
+                        ? telegramDrivesFixture.map((drive) => ({
+                              provider_kind: 'telegram',
+                              id: 'telegram:drive:' + drive.id,
+                              name: drive.label,
+                              online: true,
+                          }))
+                        : [
+                              {
+                                  provider_kind: 'telegram',
+                                  id: 'telegram:default',
+                                  name: 'Telegram Cloud',
+                                  online: false,
+                              },
+                          ],
                     devices: [],
                     active_pairings: [],
                     transfers: [],
@@ -2007,7 +2025,7 @@ const server = createServer(async (req, res) => {
             let raw = '';
             for await (const chunk of req) raw += chunk;
             const parsed = JSON.parse(raw);
-            return send(res, 201, {
+            newDriveConnection = {
                 id: '45',
                 kind: parsed.kind || 'personal',
                 label: parsed.label || 'My Telegram',
@@ -2028,7 +2046,31 @@ const server = createServer(async (req, res) => {
                 proxy_failure_limit: 3,
                 authentication_required: false,
                 dc_migration_required: false,
+            };
+            telegramDrivesFixture.push({
+                id: '900',
+                session_id: '45',
+                account_kind: parsed.kind,
+                account_label: parsed.label,
+                account_state: 'pending',
+                label: parsed.label,
+                destination_kind: parsed.destination_kind,
+                destination_chat_id: parsed.destination_chat_id ?? null,
+                destination_title: null,
+                quota_bytes: null,
+                used_bytes: '0',
+                max_upload_bytes: null,
+                is_default: parsed.is_default,
             });
+            return send(res, 201, newDriveConnection);
+        }
+        if (req.method === 'POST' && u.pathname === '/account/telegram-connections/45/auth/phone') {
+            newDriveConnection.state = 'authorized';
+            return send(res, 200, { status: 'authorized', account_id: '12347' });
+        }
+        if (req.method === 'POST' && u.pathname === '/account/telegram-connections/43/auth/bot') {
+            botConnected = true;
+            return send(res, 200, { status: 'authorized', account_id: '12348' });
         }
         if (req.method === 'GET' && u.pathname === '/account/telegram-connections') {
             send(res, 200, {
@@ -2062,7 +2104,7 @@ const server = createServer(async (req, res) => {
                         id: '43',
                         kind: 'bot',
                         label: 'Archive bot',
-                        state: 'pending',
+                        state: botConnected ? 'authorized' : 'pending',
                         account_id: null,
                         in_use: false,
                         is_default: false,
@@ -2077,7 +2119,7 @@ const server = createServer(async (req, res) => {
                         id: '44',
                         kind: 'personal',
                         label: 'Work',
-                        state: 'authorized',
+                        state: workConnected ? 'authorized' : 'invalid_session',
                         account_id: '12346',
                         in_use: false,
                         is_default: false,
@@ -2088,6 +2130,18 @@ const server = createServer(async (req, res) => {
                         shared_enabled: false,
                         proxy_id: null,
                     },
+                    ...(showServiceSession
+                        ? [
+                              {
+                                  id: '46',
+                                  state: 'authorized',
+                                  kind: 'personal',
+                                  managed: true,
+                                  label: 'Managed service account',
+                              },
+                          ]
+                        : []),
+                    ...(newDriveConnection ? [newDriveConnection] : []),
                 ],
                 drives: telegramDrivesFixture,
                 shared_with_me: [],
@@ -2101,11 +2155,19 @@ const server = createServer(async (req, res) => {
             let raw = '';
             for await (const chunk of req) raw += chunk;
             const parsed = JSON.parse(raw);
+            if (['private_chat', 'bot_chat'].includes(parsed.destination_kind)) {
+                assert.equal(parsed.recipient_confirmed, true);
+                assert.equal(
+                    parsed.recipient_token,
+                    parsed.destination_kind === 'bot_chat' ? 'test-bot' : 'test-person',
+                );
+                assert.equal(parsed.is_default, false);
+            }
             const created = {
                 id: String(701 + telegramDrivesFixture.length),
                 session_id: match[1],
-                account_kind: 'personal',
-                account_label: telegramLabel,
+                account_kind: match[1] === '43' ? 'bot' : 'personal',
+                account_label: match[1] === '44' ? 'Work' : match[1] === '43' ? 'Archive bot' : telegramLabel,
                 account_state: 'authorized',
                 label: parsed.label || 'Saved Messages',
                 destination_kind: parsed.destination_kind || 'saved_messages',
@@ -2125,7 +2187,36 @@ const server = createServer(async (req, res) => {
             return;
         }
         if (req.method === 'GET' && /^\/account\/telegram-connections\/\d+\/dialogs$/.test(u.pathname)) {
-            telegramDialogRequests.push(u.search);
+            const drivePicker = u.searchParams.get('drive_recipients') === 'true';
+            if (!drivePicker) telegramDialogRequests.push(u.search);
+            if (drivePicker) {
+                const data = [
+                    ...telegramDialogsFixture,
+                    {
+                        peer_kind: 'user',
+                        is_bot: false,
+                        external_chat_id: '810123',
+                        title: 'Test Person',
+                        username: 'test_person',
+                    },
+                    {
+                        peer_kind: 'user',
+                        is_bot: true,
+                        external_chat_id: '810124',
+                        title: 'Test Bot',
+                        username: 'example_bot',
+                    },
+                    { peer_kind: 'user', external_chat_id: '810125', title: 'Unsupported', username: null },
+                ];
+                send(res, 200, {
+                    data,
+                    total: data.length,
+                    offset: 0,
+                    has_more: false,
+                    recipient_tokens: { 810123: 'test-person', 810124: 'test-bot' },
+                });
+                return;
+            }
             if (telegramBusy) {
                 send(res, 409, { message: 'Telegram connection is currently busy in another process.' });
                 return;
@@ -4500,45 +4591,200 @@ try {
         await wait('!!document.querySelector(\'[data-storage-tab="telegram"]\')');
         await evaluate('document.querySelector(\'[data-storage-tab="telegram"]\').click()');
     };
+    showServiceSession = true;
     await openTelegramTab();
-    await wait('!!document.querySelector("[data-add-telegram-drive-slot]")');
-    await evaluate('document.querySelector("[data-add-telegram-drive-slot]").click()');
-    await wait('!!document.querySelector(\'[data-add-telegram-drive-dialog] [data-tg-drive-mode="saved"]\')');
-    await evaluate('document.querySelector(\'[data-add-telegram-drive-dialog] [data-tg-drive-mode="saved"]\').click()');
-    await wait('!!document.querySelector(\'[data-add-telegram-drive-dialog] button[type="submit"]\')');
-    await evaluate('document.querySelector(\'[data-add-telegram-drive-dialog] button[type="submit"]\').click()');
-    await wait('!!document.querySelector(\'[data-telegram-drive-card="701"]\')');
-    // Offline/pending card 43 lets the user sign in inline right on /storage-network.
-    await wait('!!document.querySelector(\'[data-telegram-drive-connect="43"]\')');
-    await evaluate('document.querySelector(\'[data-telegram-drive-connect="43"]\').click()');
-    await wait(
-        '!!document.querySelector(\'[data-telegram-inline-auth-dialog] [data-telegram-inline-auth-form="43"]\')',
-    );
-    assert.equal(await evaluate('location.pathname'), '/storage-network');
-    await cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
-    await cdp('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
-    await wait('!document.querySelector("[data-telegram-inline-auth-dialog]")');
-    // Creating a brand-new Telegram account stays inside the modal and advances straight to inline sign-in.
-    await evaluate('document.querySelector("[data-add-telegram-drive-slot]").click()');
-    await wait('!!document.querySelector(\'[data-add-telegram-drive-dialog] [data-tg-dialog-mode="new_account"]\')');
-    await evaluate(
-        'document.querySelector(\'[data-add-telegram-drive-dialog] [data-tg-dialog-mode="new_account"]\').click()',
-    );
-    await wait("!!document.querySelector('[data-add-telegram-drive-dialog] [data-tg-inline-create-submit]')");
-    await evaluate("document.querySelector('[data-add-telegram-drive-dialog] [data-tg-inline-create-submit]').click()");
-    await wait('!!document.querySelector(\'[data-add-telegram-drive-dialog] [data-telegram-inline-auth-form="45"]\')');
-    assert.equal(await evaluate('location.pathname'), '/storage-network');
+    const driveModal = '[data-add-telegram-drive-dialog]';
+    const driveGroup = (id) => '[data-telegram-connection-card="' + id + '"]';
+    const driveIn = (id, drive) => driveGroup(id) + ' [data-telegram-drive-card="' + drive + '"]';
+    const openDrivePicker = async () => {
+        await accountClick('[data-add-telegram-drive-slot]');
+        await wait('!!' + accountElement('[data-choose-connection="44"]'));
+        assert.equal(
+            await evaluate('!!document.querySelector("[data-tg-drive-mode], [data-selected-connection]")'),
+            false,
+        );
+    };
+    const driveCapture = async (name) => {
+        await evaluate('document.fonts.ready.then(() => true)');
+        await evaluate(
+            'Promise.all(document.getAnimations().filter(a => a.effect?.getTiming().iterations === 1).map(a => a.finished.catch(() => {}))).then(() => true)',
+        );
+        await writeFile(
+            join(temp, name + '.png'),
+            Buffer.from((await cdp('Page.captureScreenshot', { format: 'png' })).data, 'base64'),
+        );
+    };
+    await wait('document.querySelectorAll("[data-telegram-connection-card]").length === 3');
     assert.equal(
-        await evaluate('document.documentElement.scrollWidth <= window.innerWidth'),
+        await evaluate(accountElement('[data-storage-tab="telegram"]') + '.textContent.trim().endsWith("0")'),
         true,
-        'Telegram Drives tab card grid and inline auth modal stay contained in 390px RTL',
     );
-    await cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
-    await cdp('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
-    await wait('!document.querySelector("[data-add-telegram-drive-dialog]")');
+    await openDrivePicker();
+    assert.equal(await evaluate('document.querySelectorAll("[data-choose-connection]").length'), 3);
+    assert.equal(await evaluate('!!' + accountElement('[data-choose-connection="46"]')), false);
+    await driveCapture('telegram-connection-picker-rtl');
+    await accountClick('[data-choose-connection="42"]');
+    await input('#sn-tg-auto-title', 'Personal draft');
+    await accountClick('[data-change-connection]');
+    await accountClick('[data-choose-connection="44"]');
+    assert.equal(await evaluate(accountElement('#sn-tg-auto-title') + '.value'), '');
+    await accountClick('[data-tg-drive-mode="saved"]');
+    await accountClick('[data-tg-add-destination]');
+    await wait('!!' + accountElement(driveIn('44', '701')));
+    assert.equal(
+        telegramDrivesFixture[0].session_id,
+        '44',
+        'explicit destination must override the default connection',
+    );
+    assert.equal(telegramDrivesFixture[0].destination_kind, 'saved_messages');
+    await accountClick('[data-add-drive-for="44"]');
+    await accountClick('[data-tg-drive-mode="saved"]');
+    await wait('!!' + accountElement(driveModal + ' [role=status]'));
+    assert.equal(
+        await evaluate('!!' + accountElement('[data-tg-add-destination]')),
+        false,
+        'Saved Messages cannot be added twice',
+    );
+    await accountClick('[data-tg-drive-mode="pick"]');
+    await wait('!!' + accountElement('[data-drive-chat="70002"]'));
+    assert.equal(
+        await evaluate('!!' + accountElement('[data-drive-chat="70003"]')),
+        false,
+        'Saved Messages is never a channel',
+    );
+    await accountClick('[data-drive-chat="70002"]');
+    await accountClick('[data-tg-add-destination]');
+    await wait('!!' + accountElement(driveIn('44', '702')));
+    assert.equal(telegramDrivesFixture[1].destination_kind, 'group');
+    assert.equal(telegramDrivesFixture[1].is_default, false, 'adding a drive keeps the existing default');
+    await openDrivePicker();
+    await accountClick('[data-choose-connection="44"]');
+    await accountClick('[data-tg-drive-mode="pick"]');
+    await wait(accountElement('[data-drive-chat="70002"]') + '?.disabled');
+    await accountClick('[data-drive-chat="70001"]');
+    await accountClick('[data-tg-add-destination]');
+    await wait('!!' + accountElement(driveIn('44', '703')));
+    await wait(
+        'document.querySelectorAll("[data-telegram-connection-card=\\"44\\"] [data-telegram-drive-card]").length === 3',
+    );
+    for (const id of ['701', '702', '703']) {
+        const label = await evaluate(
+            accountElement(driveIn('44', id) + ' [data-drive-connection="44"]') + '.innerText',
+        );
+        assert.match(label, /Work/);
+        assert.match(label, /متصل/);
+    }
+    assert.equal(await evaluate('!!' + accountElement(driveGroup('42') + ' [data-telegram-drive-card]')), false);
+    await evaluate(accountElement(driveIn('44', '702')) + '.scrollIntoView({block:"center"})');
+    await driveCapture('telegram-grouped-drives-rtl');
+    await cdp('Emulation.setDeviceMetricsOverride', { width: 1857, height: 945, deviceScaleFactor: 1, mobile: false });
+    await evaluate(accountElement('[data-telegram-drive-grid]') + '.scrollIntoView({block:"center"})');
+    await driveCapture('telegram-desktop-rtl');
+    await cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
+    await accountClick('[data-add-drive-for="44"]');
+    workConnected = false;
+    await evaluate('window.dispatchEvent(new Event("roxifile:telegram-connections-changed"))');
+    await wait('!' + accountElement('[data-selected-connection]'));
+    assert.equal(
+        await evaluate('!!' + accountElement('[data-tg-add-destination]')),
+        false,
+        'availability changes cannot retarget a draft',
+    );
+    await closeAccountDialog(driveModal);
+    workConnected = true;
+    await evaluate('window.dispatchEvent(new Event("roxifile:telegram-connections-changed"))');
+    await wait('!!' + accountElement('[data-add-drive-for="44"]'));
+    await accountClick('[data-telegram-drive-connect="43"]');
+    await wait('!!' + accountElement('[data-telegram-inline-auth-dialog] [data-telegram-inline-auth-form="43"]'));
+    await closeAccountDialog(driveModal);
+    await openDrivePicker();
+    await accountClick('[data-choose-connection="43"]');
+    await input('#inline-bot-43', 'synthetic-test-only');
+    await accountClick('[data-telegram-inline-auth-form="43"] button[type="submit"]');
+    await wait('!!' + accountElement('[data-selected-connection="43"]'));
+    assert.equal(await evaluate('!!' + accountElement('[data-tg-drive-mode="saved"]')), false);
+    await input('#sn-tg-auto-title', 'Bot backups');
+    await input('#sn-tg-bot-chat-id', '-1001234567890');
+    await accountClick('[data-tg-add-destination]');
+    await wait('!!' + accountElement(driveIn('43', '704')));
+    await openDrivePicker();
+    await accountClick('[data-tg-dialog-mode="new_account"]');
+    await pickSelect('#sn-tg-new-proxy', '71');
+    await input('#sn-tg-new-label', 'New connection');
+    await accountClick('[data-tg-inline-create-submit]');
+    await wait('!!' + accountElement(driveModal + ' [data-telegram-inline-auth-form="45"]'));
+    assert.equal(await evaluate('location.pathname'), '/storage-network');
+    assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true);
+    assert.deepEqual(newDriveConnection.proxy_ids, ['71']);
+    await input('#inline-phone-45', '+15550100000');
+    await accountClick('[data-telegram-inline-auth-form="45"] button[type="submit"]');
+    await wait('!!' + accountElement('[data-selected-connection="45"]'));
+    await accountClick('[data-tg-drive-mode="saved"]');
+    await wait('!!' + accountElement(driveModal + ' [role=status]'));
+    await closeAccountDialog(driveModal);
+    await wait('!!' + accountElement(driveIn('45', '900')));
+    await cdp('Emulation.clearDeviceMetricsOverride');
+    await chooseLocale({ evaluate, wait }, 'en');
+    await wait(accountElement(driveIn('44', '702')) + '.innerText.includes("Connected")');
+    assert.ok(await evaluate(accountElement(driveIn('44', '702')) + '.getBoundingClientRect().height < 216'));
+    assert.ok(
+        await evaluate(
+            accountElement(driveIn('44', '702')) +
+                '.getBoundingClientRect().width < ' +
+                accountElement('[data-telegram-drive-grid]') +
+                '.clientWidth * 0.54',
+        ),
+    );
+    await evaluate(accountElement('[data-telegram-drive-grid]') + '.scrollIntoView({block:"center"})');
+    await driveCapture('telegram-grouped-drives-en');
+    await button('Add Drive', 'document.querySelector("main section")');
+    await wait('!!' + accountElement('[data-choose-connection="45"]'));
+    await accountClick('[data-choose-connection="44"]');
+    await driveCapture('telegram-drive-destination-en');
+    assert.match(await evaluate(accountElement('[data-selected-connection="44"]') + '.innerText'), /3 drives/);
+    await accountClick('[data-tg-drive-mode="pick"]');
+    await wait('!!' + accountElement('[data-drive-chat="810123"]'));
+    assert.equal(await evaluate('!!' + accountElement('[data-drive-chat="810125"]')), false);
+    await accountClick('[data-drive-chat="810123"]');
+    assert.equal(await evaluate(accountElement('[data-tg-add-destination]') + '.disabled'), true);
+    assert.equal(await evaluate('!!' + accountElement('#sn-tg-default')), false);
+    await accountClick('#sn-tg-confirm-recipient');
+    await accountClick('[data-drive-chat="810124"]');
+    assert.equal(await evaluate(accountElement('#sn-tg-confirm-recipient') + '.checked'), false);
+    await accountClick('#sn-tg-confirm-recipient');
+    await driveCapture('telegram-recipient-confirmation-en');
+    await accountClick('[data-tg-add-destination]');
+    await wait('!' + accountElement(driveModal));
+    assert.equal(telegramDrivesFixture.at(-1).destination_kind, 'bot_chat');
+    await openDrivePicker();
+    await accountClick('[data-choose-connection="44"]');
+    await accountClick('[data-tg-drive-mode="pick"]');
+    await wait('!!' + accountElement('[data-drive-chat="810123"]'));
+    await accountClick('[data-drive-chat="810123"]');
+    await accountClick('#sn-tg-confirm-recipient');
+    await accountClick('[data-tg-add-destination]');
+    await wait('!' + accountElement(driveModal));
+    assert.equal(telegramDrivesFixture.at(-1).destination_kind, 'private_chat');
+    await wait(accountElement(driveIn('44', telegramDrivesFixture.at(-1).id)) + '?.innerText.includes("810123")');
+    assert.equal(
+        await evaluate(
+            accountElement(driveIn('44', telegramDrivesFixture.at(-1).id)) + '.innerText.includes("Set as default")',
+        ),
+        false,
+    );
+    // Restore the pending bot used by the player warning and reconnection scenarios.
+    botConnected = false;
+    showServiceSession = false;
+    newDriveConnection = undefined;
+    telegramDrivesFixture = [];
+    await evaluate('window.dispatchEvent(new Event("roxifile:telegram-connections-changed"))');
+    await chooseLocale({ evaluate, wait }, 'fa');
+    await cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
+    assert.deepEqual(runtimeErrors, []);
     console.log(
-        'PASS: Telegram Drives tab card grid, Add Telegram Drive slot, inline reconnect, and in-dialog new account sign-in.',
+        'PASS: Telegram connection picker, grouped drives, explicit non-default targets, duplicate prevention, stale connections, bot and new account sign-in, RTL/EN.',
     );
+    console.log('Telegram screenshots: ' + temp);
     const quickPanel = `document.querySelector('[aria-labelledby="quick-drive-title"]')`;
     await wait('!!' + quickPanel + '?.querySelector("button")');
     await evaluate(quickPanel + '.querySelector("button").click()');

@@ -39,10 +39,12 @@ pub(crate) async fn get_transfer_status(user: &User) -> laravel::Result<Transfer
         .map(|row| row.try_get::<i64>("id").map(|id| id.to_string()))
         .collect::<Result<Vec<_>, _>>()?;
     let drive_rows = db::query!(
-        "SELECT d.id, d.session_id, d.label, s.label AS account_label, d.destination_kind, d.destination_title, d.is_default
+        "SELECT d.id, d.session_id, d.label, s.label AS account_label, d.destination_kind, d.destination_title, d.is_default,
+                CASE WHEN d.confirmed_sender_id IS NOT NULL THEN d.destination_chat_id END AS recipient_id
          FROM telegram_drives d
          JOIN telegram_sessions s ON s.id = d.session_id AND s.user_id = d.user_id
          WHERE d.user_id = {owner}
+           AND (d.confirmed_sender_id IS NULL OR d.confirmed_sender_id=s.telegram_account_id)
            AND s.state = 'authorized'
            AND (s.kind = 'personal' OR (s.kind = 'bot' AND d.destination_kind IN ('channel','group') AND d.destination_chat_id IS NOT NULL))
            AND s.invalid_session_at IS NULL
@@ -66,6 +68,7 @@ pub(crate) async fn get_transfer_status(user: &User) -> laravel::Result<Transfer
                 account_label: row.try_get("account_label")?,
                 destination_kind: row.try_get("destination_kind")?,
                 destination_title: row.try_get("destination_title")?,
+                recipient_id: row.try_get::<Option<i64>>("recipient_id")?.map(|v| v.to_string()),
                 is_default: row.try_get("is_default")?,
             })
         })

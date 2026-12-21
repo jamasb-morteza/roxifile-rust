@@ -510,9 +510,11 @@ ROXI-21B.19 secure control plane: storage/actions/mesh_control_session.rs valida
 
 | Component / Action | Implementation |
 | --- | --- |
-| `telegram/actions/drives.rs` (`list_drives`, `create_drive`, `update_drive`, `delete_drive`, `ensure_session_drive_for_destination`) | Owner-scoped multi-drive CRUD (`Saved Messages`, auto-created private channel/supergroup, picked dialog, or manual chat) per connected `telegram_sessions` account with per-drive quota, max upload cap, user default switching, and audit events (`telegram/http/handlers/drives.rs`) |
-| `telegram/actions/provider.rs` (`bind_drive`) | Per-drive TUS admission enforcing drive destination (`destination_kind`, `destination_chat_id`), `max_upload_bytes`, and cumulative `quota_bytes`, storing `drive_id` in `telegram_upload_bindings` (`transfers/http/handlers/tus.rs` `Roxifile-Telegram-Drive` header) |
-| `storage/actions/mesh.rs` & `transfers/actions/status.rs` | Surfaces each active `telegram_drives` entry in `StorageNetwork` (`telegram:drive:{id}`) and human-friendly `TransferDriveOption` list in `/transfers/status` |
+| `telegram/actions/connections.rs` and `telegram/actions/drives.rs` | Identify managed connections, list personal drives by session and handle owner-scoped CRUD. Only ordinary destinations can be promoted to default, including on deletion. |
+| `telegram/actions/drives.rs` (`drive_dialogs`, `create_drive`) | Opt-in dialog discovery issues a ten-minute encrypted proof for eligible people and bots. Creation rechecks the owner, session, sender, recipient, type, title, expiry and explicit confirmation under the session lock. |
+| `telegram/actions/provider.rs` (`bind_drive`) and `transfers/actions/ingress.rs` | Reserve TUS uploads with quota and file-size checks. Manual drives require matching session, drive and `Roxifile-Telegram-Recipient` headers. The locked drive determines the target. |
+| `storage/actions/mesh.rs` and `transfers/actions/status.rs` | List owner drives separately from service storage. Only manual drives carry a recipient ID in the upload selector. |
+| `telegram/actions/orchestration.rs`, `telegram/services/runtime.rs`, `telegram/actions/publication.rs` and durable finalization | Route personal `private_chat` and `bot_chat` transfers, check the Telegram peer and bot flag before publication and verify the destination against the bound transfer. Managed `direct_user` retains its pairing and generation checks. |
 
 ## Self-Hosted Mesh Client Distribution — storage
 

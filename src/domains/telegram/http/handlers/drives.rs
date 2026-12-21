@@ -59,11 +59,15 @@ fn default_dest_kind() -> String {
 #[laravel::input]
 #[validate(authenticated)]
 pub struct CreateDriveInput {
+    #[validate(max_length(4096))]
+    recipient_token: Option<String>,
+    #[serde(default)]
+    recipient_confirmed: bool,
     #[serde(default)]
     #[validate(max_length(120))]
     label: String,
     #[serde(default = "default_dest_kind")]
-    #[validate(one_of(["saved_messages", "channel", "group"]))]
+    #[validate(one_of(["saved_messages", "channel", "group", "private_chat", "bot_chat"]))]
     destination_kind: String,
     #[serde(default)]
     destination_chat_id: Option<serde_json::Value>,
@@ -101,6 +105,8 @@ pub async fn store(
         &actor,
         parse_id(&id)?,
         CreateTelegramDriveDto {
+            recipient_token: form.recipient_token,
+            recipient_confirmed: form.recipient_confirmed,
             label: form.label,
             destination_kind: form.destination_kind,
             destination_chat_id: parse_opt_i64(form.destination_chat_id)?,

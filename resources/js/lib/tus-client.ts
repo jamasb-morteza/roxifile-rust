@@ -119,6 +119,7 @@ export async function createUpload(
     clientId?: string,
     driveId?: string | null,
     managedDriveId?: string | null,
+    recipientId?: string | null,
 ): Promise<string> {
     const size = blobSize(file);
     if (
@@ -130,6 +131,8 @@ export async function createUpload(
     ) {
         throw new Error('Invalid catalog filename');
     }
+    if (recipientId != null && (!driveId || !connection || managedDriveId || !/^[1-9]\d*$/.test(recipientId)))
+        throw new Error('Invalid Telegram Drive recipient');
     const capabilities = await request('/tus', { method: 'OPTIONS', signal });
     if (!capabilities.ok || capabilities.headers.get('Tus-Version') !== VERSION) throw new Error('TUS unavailable');
     if (size > parseByteCount(capabilities.headers.get('Tus-Max-Size'))) throw new TusError(413);
@@ -142,6 +145,7 @@ export async function createUpload(
     } else {
         headers['Roxifile-Telegram-Session'] = connection;
         if (driveId) headers['Roxifile-Telegram-Drive'] = driveId;
+        if (recipientId) headers['Roxifile-Telegram-Recipient'] = recipientId;
     }
     if (directory) headers['Roxifile-Directory'] = directory;
     // POST has no idempotency guarantee: never automatically retry it.

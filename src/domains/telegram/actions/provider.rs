@@ -17,6 +17,8 @@ pub enum ProviderError {
 pub enum UploadDestination {
     SavedMessages,
     DirectUser(i64),
+    PrivateChat(i64),
+    BotChat(i64),
     Channel(i64),
     Group(i64),
 }
@@ -25,6 +27,8 @@ impl UploadDestination {
     pub fn from_db(kind: &str, chat_id: Option<i64>) -> laravel::Result<Self> {
         match (kind, chat_id) {
             ("direct_user", Some(id)) if id > 0 => Ok(Self::DirectUser(id)),
+            ("private_chat", Some(id)) if id > 0 => Ok(Self::PrivateChat(id)),
+            ("bot_chat", Some(id)) if id > 0 => Ok(Self::BotChat(id)),
             ("saved_messages", None) => Ok(Self::SavedMessages),
             ("channel", Some(id)) if id != 0 => Ok(Self::Channel(id)),
             ("group", Some(id)) if id != 0 => Ok(Self::Group(id)),
@@ -35,6 +39,8 @@ impl UploadDestination {
     pub fn kind(self) -> &'static str {
         match self {
             Self::DirectUser(_) => "direct_user",
+            Self::PrivateChat(_) => "private_chat",
+            Self::BotChat(_) => "bot_chat",
             Self::SavedMessages => "saved_messages",
             Self::Channel(_) => "channel",
             Self::Group(_) => "group",
@@ -44,7 +50,9 @@ impl UploadDestination {
     pub fn chat_id(self) -> Option<i64> {
         match self {
             Self::SavedMessages => None,
-            Self::DirectUser(id) | Self::Channel(id) | Self::Group(id) => Some(id),
+            Self::PrivateChat(id) | Self::BotChat(id) | Self::DirectUser(id) | Self::Channel(id) | Self::Group(id) => {
+                Some(id)
+            }
         }
     }
 
@@ -54,7 +62,9 @@ impl UploadDestination {
 
     pub fn destination_key(self, account_id: i64) -> String {
         match self {
-            Self::DirectUser(peer) => format!("telegram:direct_user:{account_id}/{peer}"),
+            Self::DirectUser(peer) | Self::PrivateChat(peer) | Self::BotChat(peer) => {
+                format!("telegram:{}:{account_id}/{peer}", self.kind())
+            }
             Self::SavedMessages => format!("telegram:saved_messages:{account_id}"),
             Self::Channel(chat_id) => format!("telegram:channel:{account_id}/{chat_id}"),
             Self::Group(chat_id) => format!("telegram:group:{account_id}/{chat_id}"),
@@ -109,6 +119,17 @@ impl UploadBinding {
                 ),
             };
         }
+        if let UploadDestination::PrivateChat(peer) | UploadDestination::BotChat(peer) = self.destination {
+            return format!(
+                "telegram:{}:{}:{}-{}-{}-{}",
+                self.session_id,
+                self.account_id,
+                self.dc_id,
+                self.destination.kind(),
+                peer,
+                self.transfer.get()
+            );
+        }
         format!("telegram:{}:{}:{}", self.session_id, self.account_id, self.dc_id)
     }
 
@@ -120,7 +141,7 @@ impl UploadBinding {
 /// Only a fresh transfer with no forwarding history can be bound. The browser
 /// selects a session (and optional Drive), never a peer, account identity or DC.
 pub async fn bind(user_id: i64, transfer: UploadId, session_id: i64) -> laravel::Result<UploadBinding> {
-    bind_with_mode(user_id, transfer, session_id, None, None).await
+    bind_with_mode(user_id, transfer, session_id, None, None, None).await
 }
 
 pub async fn bind_drive(
@@ -128,8 +149,9 @@ pub async fn bind_drive(
     transfer: UploadId,
     session_id: i64,
     drive_id: Option<i64>,
+    recipient_id: Option<i64>,
 ) -> laravel::Result<UploadBinding> {
-    bind_with_mode(user_id, transfer, session_id, drive_id, None).await
+    bind_with_mode(user_id, transfer, session_id, drive_id, recipient_id, None).await
 }
 
 pub(crate) async fn bind_protected(
@@ -138,7 +160,7 @@ pub(crate) async fn bind_protected(
     session_id: i64,
     mode: super::registry::ProtectedUploadMode,
 ) -> laravel::Result<UploadBinding> {
-    bind_with_mode(user_id, transfer, session_id, None, Some(mode.as_str())).await
+    bind_with_mode(user_id, transfer, session_id, None, None, Some(mode.as_str())).await
 }
 
 async fn bind_with_mode(
@@ -146,6 +168,7 @@ async fn bind_with_mode(
     transfer: UploadId,
     session_id: i64,
     drive_id: Option<i64>,
+    recipient_id: Option<i64>,
     mode: Option<&str>,
 ) -> laravel::Result<UploadBinding> {
     let id = transfer.get();
@@ -173,19 +196,24 @@ async fn bind_with_mode(
         if session.try_get::<Option<String>>("protected_upload_mode")?.as_deref()!=mode{
             return Err(ProviderError::ScopeMismatch.into());
         }
+        let account_id:i64=session.try_get("telegram_account_id")?;
         let session_quota_bytes: Option<i64> = session.try_get("quota_bytes")?;
         let session_max_upload_bytes: Option<i64> = session.try_get("max_upload_bytes")?;
 
         let (resolved_drive_id, dest_kind, dest_chat_id, drive_quota_bytes, drive_max_upload_bytes) =
             if let Some(did) = drive_id {
                 let drive = db::query!(
-                    "SELECT destination_kind, destination_chat_id, quota_bytes, max_upload_bytes
+                    "SELECT destination_kind, destination_chat_id, quota_bytes, max_upload_bytes, confirmed_sender_id
                      FROM telegram_drives
                      WHERE id={did} AND session_id={session_id} AND user_id={user_id} FOR SHARE"
                 )
                 .select_one()
                 .await?
                 .ok_or(ProviderError::Unavailable)?;
+                if let Some(sender) = drive.try_get::<Option<i64>>("confirmed_sender_id")?
+                    && sender != account_id {
+                    return Err(ProviderError::ScopeMismatch.into());
+                }
                 (
                     Some(did),
                     drive.try_get::<String>("destination_kind")?,
@@ -208,11 +236,20 @@ async fn bind_with_mode(
             };
 
         let destination = UploadDestination::from_db(&dest_kind, dest_chat_id)?;
-        if matches!(destination,UploadDestination::DirectUser(_)) { return Err(ProviderError::Unsupported.into()); }
+        // The explicit selection confirms the locked drive's peer. It never supplies a target.
+        match destination {
+            UploadDestination::DirectUser(_) => return Err(ProviderError::Unsupported.into()),
+            UploadDestination::PrivateChat(peer) | UploadDestination::BotChat(peer) => {
+                if drive_id.is_none() || recipient_id != Some(peer) || peer == account_id || kind != "personal" {
+                    return Err(ProviderError::ScopeMismatch.into());
+                }
+            }
+            _ if recipient_id.is_some() => return Err(ProviderError::ScopeMismatch.into()),
+            _ => {}
+        }
         if kind == "bot" && !destination.is_channel_or_group() {
             return Err(ProviderError::Unavailable.into());
         }
-        let account_id:i64=session.try_get("telegram_account_id")?;
         let dc_id:i32=session.try_get("verified_home_dc")?;
         // A replay of this exact binding consumes no second reservation.
         if let Some(binding)=read(user_id,transfer).await? {
@@ -433,7 +470,7 @@ async fn next_work(
         JOIN upload_transfers t ON t.id=b.transfer_id AND t.user_id=b.user_id
         JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.service_owner_id AND s.telegram_account_id=b.account_id
         WHERE b.service_owner_id={user_id} AND b.available AND b.session_id={session_id} AND b.dc_id={dc_id}
-        AND s.state='authorized' AND s.kind IN ('personal','bot') AND b.destination IN ('saved_messages','channel','group','direct_user')
+        AND s.state='authorized' AND s.kind IN ('personal','bot') AND b.destination IN ('saved_messages','channel','group','private_chat','bot_chat','direct_user')
         AND (s.kind='personal' OR b.destination IN ('channel','group'))
         AND s.verified_home_dc=b.dc_id
         AND s.invalid_session_at IS NULL AND s.authentication_required_at IS NULL AND s.dc_migration_required_at IS NULL AND (s.flood_until IS NULL OR s.flood_until<=clock_timestamp())
@@ -506,7 +543,7 @@ pub async fn next_download(user_id: i64, session_id: i64, dc_id: i32) -> laravel
         JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.service_owner_id AND s.telegram_account_id=b.account_id
         JOIN upload_transfers t ON t.id=b.transfer_id AND t.user_id=b.user_id
         WHERE b.service_owner_id={user_id} AND b.available AND b.session_id={session_id} AND b.dc_id={dc_id}
-        AND s.state='authorized' AND s.kind IN ('personal','bot') AND b.destination IN ('saved_messages','channel','group','direct_user')
+        AND s.state='authorized' AND s.kind IN ('personal','bot') AND b.destination IN ('saved_messages','channel','group','private_chat','bot_chat','direct_user')
         AND (s.kind='personal' OR b.destination IN ('channel','group'))
         AND s.verified_home_dc=b.dc_id
         AND s.invalid_session_at IS NULL AND s.authentication_required_at IS NULL AND s.dc_migration_required_at IS NULL AND (s.flood_until IS NULL OR s.flood_until<=clock_timestamp())

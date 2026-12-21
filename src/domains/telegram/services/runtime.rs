@@ -1278,6 +1278,10 @@ impl Runtime {
     }
 
     async fn resolve_user_access_hash(&self, user_id: i64) -> laravel::Result<i64> {
+        self.resolve_recipient_access_hash(user_id, false).await
+    }
+
+    async fn resolve_recipient_access_hash(&self, user_id: i64, expect_bot: bool) -> laravel::Result<i64> {
         use super::provider::ProviderError;
         use grammers_session::types::{PeerId, PeerInfo};
 
@@ -1294,7 +1298,7 @@ impl Runtime {
             .await
             .map_err(|_| ProviderError::Unavailable)?
         {
-            if id != user_id || bot != Some(false) || is_self != Some(false) {
+            if id != user_id || bot != Some(expect_bot) || is_self != Some(false) {
                 return Err(ProviderError::ScopeMismatch.into());
             }
             return Ok(auth.hash());
@@ -1313,7 +1317,7 @@ impl Runtime {
             if let Peer::User(u) = dialog.peer()
                 && u.id().bare_id() == Some(user_id)
             {
-                if u.is_bot() || u.is_self() {
+                if u.is_bot() != expect_bot || u.is_self() {
                     return Err(ProviderError::ScopeMismatch.into());
                 }
                 if let Some(peer_ref) = u.to_ref().await.map_err(|_| ProviderError::Unavailable)? {
@@ -1440,11 +1444,18 @@ impl Runtime {
                 }
                 return Ok((false, TargetPeer::SavedMessages, None));
             }
-            UploadDestination::DirectUser(user_id) => {
+            UploadDestination::DirectUser(user_id)
+            | UploadDestination::PrivateChat(user_id)
+            | UploadDestination::BotChat(user_id) => {
                 if is_bot || user_id == binding.account_id {
                     return Err(ProviderError::ScopeMismatch.into());
                 }
-                let access_hash = self.resolve_user_access_hash(user_id).await?;
+                let access_hash = self
+                    .resolve_recipient_access_hash(
+                        user_id,
+                        matches!(binding.destination, UploadDestination::BotChat(_)),
+                    )
+                    .await?;
                 return Ok((false, TargetPeer::DirectUser { user_id, access_hash }, None));
             }
             UploadDestination::Channel(id) | UploadDestination::Group(id) => id,
@@ -3256,6 +3267,7 @@ fn discovered_from_tl_channel(ch: &tl::types::Channel, unread_count: i32) -> (Di
     let usernames = collect_tl_usernames(ch.username.as_deref(), ch.usernames.as_deref());
     let primary_username = usernames.first().cloned();
     let dialog = DiscoveredDialog {
+        is_bot: None,
         peer_kind: tl_channel_kind_name(ch).to_string(),
         external_chat_id: format!("-100{}", ch.id),
         title: if ch.title.trim().is_empty() {
@@ -3271,6 +3283,7 @@ fn discovered_from_tl_channel(ch: &tl::types::Channel, unread_count: i32) -> (Di
 
 fn discovered_from_tl_basic_chat(c: &tl::types::Chat, unread_count: i32) -> (DiscoveredDialog, Vec<String>) {
     let dialog = DiscoveredDialog {
+        is_bot: None,
         peer_kind: "chat".to_string(),
         external_chat_id: format!("-{}", c.id),
         title: if c.title.trim().is_empty() {
@@ -3324,6 +3337,7 @@ fn discovered_from_tl_user(
         }
     };
     let dialog = DiscoveredDialog {
+        is_bot: (peer_kind == "user" && !u.deleted && !u.min && u.access_hash.is_some()).then_some(u.bot),
         peer_kind: peer_kind.to_string(),
         external_chat_id,
         title,

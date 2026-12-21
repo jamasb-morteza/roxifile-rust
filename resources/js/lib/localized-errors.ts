@@ -107,6 +107,15 @@ const MESSAGE_MAP_FA: ReadonlyArray<readonly [RegExp, string]> = [
         'سهمیه یا پیکربندی فضای موقت سرور (Spool) با وضعیت ذخیره‌شده همخوانی ندارد یا پر شده است.',
     ],
     [
+        /refresh your chats and confirm the exact telegram recipient/i,
+        'گفت‌وگوها را تازه‌سازی کنید و نام و شناسهٔ گیرنده را دوباره تأیید کنید.',
+    ],
+    [
+        /recipient drives require manual selection/i,
+        'درایو گیرنده فقط دستی انتخاب می‌شود و نمی‌توانید نام آن را تغییر دهید.',
+    ],
+    [/sign in to a personal telegram connection first/i, 'ابتدا وارد حساب شخصی تلگرام شوید.'],
+    [
         /telegram dialog scan timed out/i,
         'دریافت فهرست کانال‌ها و چت‌های تلگرام بیش از حد طول کشید. وضعیت پروکسی را بررسی و دوباره تلاش کنید.',
     ],

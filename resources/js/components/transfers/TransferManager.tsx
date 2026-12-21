@@ -1,3 +1,4 @@
+import { automaticUploadDrive, isRecipientDrive, type UploadDriveLike } from './upload-drive-options';
 import { toast } from '@ui-sdk/react/toast';
 import DownloadConcurrencyDetails, { type DownloadObservation } from './DownloadConcurrencyDetails';
 import ConcurrencyDetails, { type ConcurrencyObservation } from './ConcurrencyDetails';
@@ -101,15 +102,6 @@ type HistoryEntry = {
     size_bytes: string;
     completed_at_unix: string;
 };
-type TransferDriveOption = {
-    id: string;
-    session_id: string;
-    label: string;
-    account_label: string;
-    destination_kind: string;
-    destination_title: string | null;
-    is_default: boolean;
-};
 type ManagedDriveOption = {
     id: string;
     label: string;
@@ -119,7 +111,7 @@ type ManagedDriveOption = {
 type Snapshot = {
     owner: string;
     connections: string[];
-    drives?: TransferDriveOption[];
+    drives?: UploadDriveLike[];
     managed_drive?: ManagedDriveOption | null;
     managed_drives?: ManagedDriveOption[];
     uploads: Upload[];
@@ -133,6 +125,7 @@ type QueueItem = {
     size: string;
     connection: string;
     driveId?: string | null;
+    recipientId?: string | null;
     managedDriveId?: string | null;
     directory: string | null;
     folders: string[];
@@ -210,6 +203,12 @@ function restore(owner: string): QueueItem[] {
                     !x.folders.every((p: unknown) => typeof p === 'string') ||
                     (x.directory !== null && typeof x.directory !== 'string') ||
                     (x.driveId !== undefined && x.driveId !== null && typeof x.driveId !== 'string') ||
+                    (x.recipientId != null &&
+                        (typeof x.recipientId !== 'string' ||
+                            !/^[1-9]\d*$/.test(x.recipientId) ||
+                            !x.driveId ||
+                            !x.connection ||
+                            x.managedDriveId)) ||
                     (x.managedDriveId !== undefined &&
                         x.managedDriveId !== null &&
                         typeof x.managedDriveId !== 'string')
@@ -437,6 +436,7 @@ export default memo(function TransferManager({
     const [active, setActive] = useState<Active | null>(null);
     const [connection, setConnection] = useState('');
     const [driveId, setDriveId] = useState('');
+    const [manualDrive, setManualDrive] = useState<UploadDriveLike>();
     const [managedDriveId, setManagedDriveId] = useState('');
     const [destination, setDestination] = useState<{ id: string | null; name: string } | null>(null);
     const [picking, setPicking] = useState(false);
@@ -465,6 +465,10 @@ export default memo(function TransferManager({
     const previous = useRef<{ snapshot: Snapshot; time: number; rates: Record<string, Rate> } | null>(null);
     const alive = useRef(true);
     const mutation = useRef(false);
+    const manualDriveRef = useRef(manualDrive);
+    manualDriveRef.current = manualDrive;
+    const composerOpenRef = useRef(uploadComposerOpen);
+    composerOpenRef.current = uploadComposerOpen;
     const managedDriveIdRef = useRef(managedDriveId);
     managedDriveIdRef.current = managedDriveId;
     const queueRef = useRef(queue);
@@ -476,6 +480,19 @@ export default memo(function TransferManager({
             : snapshot?.managed_drive
               ? [snapshot.managed_drive]
               : [];
+    const activeRecipient =
+        manualDrive &&
+        snapshot?.drives?.find(
+            (d) =>
+                d.id === manualDrive.id &&
+                d.session_id === manualDrive.session_id &&
+                d.destination_kind === manualDrive.destination_kind &&
+                d.recipient_id &&
+                d.recipient_id === manualDrive.recipient_id &&
+                d.destination_title === manualDrive.destination_title,
+        );
+    const selectedConnection = manualDrive ? (activeRecipient?.session_id ?? '') : connection;
+    const selectedDriveId = manualDrive ? (activeRecipient?.id ?? '') : driveId;
     const selectedManagedDrive = availableManagedDrives.find((d) => d.id === managedDriveId) ?? null;
     const notificationsSupported = typeof window !== 'undefined' && 'Notification' in window;
     async function toggleBrowserNotifications() {
@@ -697,6 +714,7 @@ export default memo(function TransferManager({
                     setConnection('');
                     setDriveId('');
                     setManagedDriveId('');
+                    setManualDrive(undefined);
                     setDestination(null);
                     setError('');
                     setNotices([]);
@@ -770,15 +788,9 @@ export default memo(function TransferManager({
                 if (!activeManagedId && availableDrives.length > 0) {
                     setDriveId((currentDriveId) => {
                         const baseId = ownerChanged ? '' : currentDriveId;
-                        const chosen =
-                            availableDrives.find((d) => d.id === baseId) ??
-                            availableDrives.find((d) => d.is_default) ??
-                            availableDrives[0];
-                        if (chosen) {
-                            setConnection(chosen.session_id);
-                            return chosen.id;
-                        }
-                        return baseId;
+                        const chosen = automaticUploadDrive(availableDrives, baseId);
+                        setConnection(chosen?.session_id ?? '');
+                        return chosen?.id ?? '';
                     });
                 } else if (
                     availableDrives.length === 0 &&
@@ -938,6 +950,7 @@ export default memo(function TransferManager({
                         setConnection('');
                         setDriveId('');
                         setManagedDriveId('');
+                        setManualDrive(undefined);
                         setSnapshot(null);
                         historyOwner.current = null;
                         setHistory({ data: [], next_cursor: null });
@@ -981,6 +994,7 @@ export default memo(function TransferManager({
             setError('');
             setDestination(null);
             setPicking(false);
+            setManualDrive(undefined);
             setUploadComposerOpen(true);
         }
         window.addEventListener('roxifile:open-upload', openUpload);
@@ -991,13 +1005,14 @@ export default memo(function TransferManager({
         if (expanded && view === 'history' && historyDetails.current) historyDetails.current.open = true;
     }, [expanded, view]);
 
-    function add(selected: DroppedFile[]): boolean {
+    function add(selected: DroppedFile[], fromComposer = false): boolean {
         if (
             !snapshot ||
             stale ||
             trash ||
             (managedDriveId && !selectedManagedDrive) ||
-            (!selectedManagedDrive && !snapshot.connections.includes(connection))
+            (manualDrive && (!fromComposer || !uploadComposerOpen || !activeRecipient || selectedManagedDrive)) ||
+            (!selectedManagedDrive && !snapshot.connections.includes(selectedConnection))
         ) {
             setError(
                 t('Select an available storage destination first.', 'ابتدا مقصد ذخیره‌سازی در دسترس را انتخاب کنید.'),
@@ -1024,8 +1039,9 @@ export default memo(function TransferManager({
                 size: blobSize(file).toString(),
                 directory: target,
                 folders,
-                connection: selectedManagedDrive ? '' : connection,
-                driveId: driveId || null,
+                connection: selectedManagedDrive ? '' : selectedConnection,
+                driveId: selectedDriveId || null,
+                recipientId: activeRecipient?.recipient_id,
                 managedDriveId: selectedManagedDrive ? managedDriveId : null,
                 fingerprint: null,
                 path: null,
@@ -1037,6 +1053,7 @@ export default memo(function TransferManager({
         save([...queueRef.current, ...additions]);
         setView((current) => (current === 'all' ? 'all' : 'uploads'));
         setUploadFilter('all');
+        setManualDrive(undefined);
         setUploadComposerOpen(false);
         toast.success(
             additions.length === 1
@@ -1068,10 +1085,11 @@ export default memo(function TransferManager({
                 const path = (file.webkitRelativePath ?? '').split('/').filter(Boolean);
                 return { file, folders: path.length ? path.slice(0, -1) : [] };
             }),
+            true,
         );
         event.target.value = '';
     }
-    async function drop(event: DragEvent) {
+    async function drop(event: DragEvent, fromComposer = false) {
         if (!event.dataTransfer.types.includes('Files')) return;
         event.preventDefault();
         event.stopPropagation();
@@ -1086,7 +1104,8 @@ export default memo(function TransferManager({
                 );
                 return;
             }
-            add(selected);
+            if (fromComposer && (manualDrive !== manualDriveRef.current || !composerOpenRef.current)) return;
+            addRef.current(selected, fromComposer);
         } catch (e) {
             setError(e instanceof Error ? e.message : 'Could not read dropped files');
         }
@@ -1172,6 +1191,7 @@ export default memo(function TransferManager({
                         item.key,
                         item.managedDriveId ? null : item.driveId,
                         item.managedDriveId,
+                        item.recipientId,
                     );
                     creating = false;
                     change(item.key, { path, state: 'queued', error: undefined });
@@ -2486,7 +2506,10 @@ export default memo(function TransferManager({
                 open={uploadComposerOpen && !trash}
                 onOpenChange={(next) => {
                     setUploadComposerOpen(next);
-                    if (!next) setPicking(false);
+                    if (!next) {
+                        setPicking(false);
+                        setManualDrive(undefined);
+                    }
                 }}
                 connections={snapshot?.connections ?? []}
                 drives={snapshot?.drives ?? []}
@@ -2496,26 +2519,36 @@ export default memo(function TransferManager({
                 managedDriveId={managedDriveId}
                 onManagedDriveChange={(nextId) => {
                     setManagedDriveId(nextId);
+                    setManualDrive(undefined);
                     if (nextId) {
                         setConnection('');
                         setDriveId('');
                     } else {
                         const availableDrives = snapshot?.drives ?? [];
-                        const chosen = availableDrives.find((d) => d.is_default) ?? availableDrives[0];
+                        const chosen = automaticUploadDrive(availableDrives);
                         if (chosen) {
                             setDriveId(chosen.id);
                             setConnection(chosen.session_id);
                         }
                     }
                 }}
-                driveId={driveId}
+                driveId={selectedDriveId}
                 onDriveChange={(nextDriveId) => {
-                    setDriveId(nextDriveId);
                     const picked = snapshot?.drives?.find((d) => d.id === nextDriveId);
+                    if (picked && isRecipientDrive(picked.destination_kind)) {
+                        setManualDrive(picked);
+                        return;
+                    }
+                    setManualDrive(undefined);
+                    setDriveId(nextDriveId);
                     setConnection(picked?.session_id ?? '');
                 }}
-                connection={connection}
-                onConnectionChange={setConnection}
+                connection={selectedConnection}
+                onConnectionChange={(id) => {
+                    setManualDrive(undefined);
+                    setDriveId('');
+                    setConnection(id);
+                }}
                 destination={destination}
                 directory={directory}
                 picking={picking}
@@ -2529,7 +2562,7 @@ export default memo(function TransferManager({
                 error={error}
                 locale={locale}
                 onSelectFiles={select}
-                onDropFiles={drop}
+                onDropFiles={(event) => drop(event, true)}
             />
         </aside>
     );

@@ -29,6 +29,7 @@ pub struct ActiveProxy {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct TelegramConnectionItem {
+    pub managed: bool,
     pub id: String,
     pub kind: String,
     pub label: String,

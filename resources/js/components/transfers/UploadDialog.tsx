@@ -1,6 +1,8 @@
 import { Link } from '@inertiajs/react';
 import {
     Bookmark,
+    Bot,
+    UserRound,
     Folder,
     FolderOpen,
     HardDrive,
@@ -29,17 +31,9 @@ import {
 import { IconBadge } from '@/components/ui/icon-badge';
 import { Spinner } from '@/components/ui/spinner';
 import type { Locale } from '@/lib/catalog-ui';
-import { formatUploadDriveCards } from './upload-drive-options';
+import { formatUploadDriveCards, isRecipientDrive, type UploadDriveLike } from './upload-drive-options';
 
-export type UploadDriveOption = {
-    id: string;
-    session_id: string;
-    label: string;
-    account_label: string;
-    destination_kind: string;
-    destination_title: string | null;
-    is_default: boolean;
-};
+export type UploadDriveOption = UploadDriveLike;
 
 export type UploadManagedDriveOption = {
     id: string;
@@ -106,6 +100,7 @@ export function UploadDialog({
 
     const hasAnyDestination = connections.length > 0 || availableManagedDrives.length > 0;
     const driveCards = formatUploadDriveCards(drives, locale);
+    const recipient = drives.find((d) => d.id === driveId && isRecipientDrive(d.destination_kind));
     const targetLabel = destination?.name ?? (directory ? `#${directory}` : t('My files', 'فایل‌های من'));
     const inputDisabled = stale || readingFiles || (!selectedManagedDrive && !connection);
     const isDragging = dragDepth > 0;
@@ -376,11 +371,15 @@ export function UploadDialog({
                                         >
                                             {driveCards.map((card) => {
                                                 const DriveIcon =
-                                                    card.kind === 'saved_messages'
-                                                        ? Bookmark
-                                                        : card.kind === 'channel'
-                                                          ? Radio
-                                                          : Users;
+                                                    card.kind === 'private_chat'
+                                                        ? UserRound
+                                                        : card.kind === 'bot_chat'
+                                                          ? Bot
+                                                          : card.kind === 'saved_messages'
+                                                            ? Bookmark
+                                                            : card.kind === 'channel'
+                                                              ? Radio
+                                                              : Users;
                                                 const tone =
                                                     card.kind === 'saved_messages'
                                                         ? 'amber'
@@ -403,6 +402,27 @@ export function UploadDialog({
                                                 );
                                             })}
                                         </ChoiceCardGroup>
+                                        {recipient && (
+                                            <p
+                                                role="status"
+                                                data-upload-recipient
+                                                className="rounded-lg border border-amber-500/35 bg-amber-500/5 p-2.5 text-xs leading-5"
+                                            >
+                                                <bdi className="break-all font-semibold">
+                                                    {recipient.destination_title}
+                                                </bdi>{' '}
+                                                ·{' '}
+                                                <bdi dir="ltr" className="font-mono">
+                                                    {recipient.recipient_id}
+                                                </bdi>
+                                                <span className="block">
+                                                    {t(
+                                                        'This recipient can see and save the files in this upload. Your selection resets afterward.',
+                                                        'این گیرنده می‌تواند فایل‌های این نوبت آپلود را ببیند و ذخیره کند. برای نوبت بعد باید دوباره انتخابش کنید.',
+                                                    )}
+                                                </span>
+                                            </p>
+                                        )}
                                     </div>
                                 ) : (
                                     <div className="space-y-1.5">

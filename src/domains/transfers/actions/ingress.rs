@@ -31,6 +31,7 @@ pub(in crate::domains::transfers) struct TusCreation<'a> {
     pub(in crate::domains::transfers) ttl_seconds: i32,
     pub(in crate::domains::transfers) session_id: Option<i64>,
     pub(in crate::domains::transfers) drive_id: Option<i64>,
+    pub(in crate::domains::transfers) recipient_id: Option<i64>,
     pub(in crate::domains::transfers) managed_drive_id: Option<i64>,
     pub(in crate::domains::transfers) directory: Option<i64>,
 }
@@ -49,6 +50,7 @@ pub(in crate::domains::transfers) async fn create_tus_upload(
         ttl_seconds,
         session_id,
         drive_id,
+        recipient_id,
         managed_drive_id,
         directory,
     } = input;
@@ -82,7 +84,7 @@ pub(in crate::domains::transfers) async fn create_tus_upload(
             .await?;
         if let Some(session_id) = session_id {
             let info = durable::tus_info(owner, &reservation.0).await?;
-            provider::bind_drive(owner, info.id, session_id, drive_id).await?;
+            provider::bind_drive(owner, info.id, session_id, drive_id, recipient_id).await?;
             catalog::set_upload_directory(owner, info.id.get(), directory).await?;
         }
         if let Some(drive_id) = managed_drive_id {

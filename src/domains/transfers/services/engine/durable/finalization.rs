@@ -220,7 +220,7 @@ pub(crate) async fn record_telegram_receipt(
         AND EXISTS(SELECT 1 FROM telegram_transfer_routes b WHERE b.transfer_id={id} AND b.user_id={user}
             AND (
                 (b.destination = 'saved_messages' AND {destination} = 'telegram:saved_messages:' || b.account_id::text)
-                OR (b.destination IN ('channel', 'group', 'direct_user') AND b.destination_chat_id IS NOT NULL
+                OR (b.destination IN ('channel', 'group', 'private_chat', 'bot_chat', 'direct_user') AND b.destination_chat_id IS NOT NULL
                     AND {destination} = 'telegram:' || b.destination || ':' || b.account_id::text || '/' || b.destination_chat_id::text)
             ))"
     )

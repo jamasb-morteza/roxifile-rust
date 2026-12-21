@@ -1,3 +1,4 @@
+import { isRecipientDrive } from '@/components/transfers/upload-drive-options';
 import { toast } from '@ui-sdk/react/toast';
 import {
     Bookmark,
@@ -59,6 +60,7 @@ export interface InitialTelegramConnection {
 }
 
 export interface TelegramConnectionItem {
+    managed?: boolean;
     id: string;
     kind: string;
     label: string;
@@ -501,6 +503,11 @@ export function TelegramConnectionsSection({
     ): string {
         if (conn.destination_kind === 'saved_messages') {
             return t('Saved Messages', 'پیام‌های ذخیره‌شده');
+        }
+        if (isRecipientDrive(conn.destination_kind ?? '')) {
+            const type =
+                conn.destination_kind === 'bot_chat' ? t('Bot chat', 'چت با ربات') : t('Private chat', 'چت خصوصی');
+            return [type, conn.destination_chat_id, t('Manual uploads only', 'فقط آپلود دستی')].join(' · ');
         }
         const kindLabel = conn.destination_kind === 'channel' ? t('Channel', 'کانال') : t('Group', 'گروه');
         if (conn.destination_title) {
@@ -2361,6 +2368,10 @@ export function TelegramConnectionsSection({
                                                             className="size-3.5 shrink-0 text-amber-500"
                                                             aria-hidden="true"
                                                         />
+                                                    ) : drive.destination_kind === 'bot_chat' ? (
+                                                        <Bot className="size-3.5 shrink-0" aria-hidden="true" />
+                                                    ) : drive.destination_kind === 'private_chat' ? (
+                                                        <UserRound className="size-3.5 shrink-0" aria-hidden="true" />
                                                     ) : drive.destination_kind === 'channel' ? (
                                                         <Radio
                                                             className="size-3.5 shrink-0 text-sky-500"
@@ -2389,7 +2400,7 @@ export function TelegramConnectionsSection({
                                                 </div>
                                             </div>
                                             <div className="flex shrink-0 items-center gap-1">
-                                                {!drive.is_default && (
+                                                {!drive.is_default && !isRecipientDrive(drive.destination_kind) && (
                                                     <Button
                                                         type="button"
                                                         variant="ghost"

@@ -37,6 +37,8 @@ let measuredResponse = null;
 let measuredOwner = '9007199254740993';
 const measuredBytes = Buffer.from('0123456789');
 let managedDriveOption = null;
+let personalDrives = [];
+let directHeaders;
 let managedCreatedHeaders = null;
 let failure;
 const send = (res, status, data, headers = {}) => {
@@ -152,6 +154,7 @@ const server = createServer(async (req, res) => {
             send(res, 200, {
                 owner: '9007199254740993',
                 connections: ['42'],
+                drives: personalDrives,
                 managed_drive: managedDriveOption,
                 managed_drives: managedDriveOption ? [managedDriveOption] : [],
                 uploads: [
@@ -422,6 +425,11 @@ const server = createServer(async (req, res) => {
         }
         if (path === '/tus' && req.method === 'POST') {
             assert.equal(req.headers['x-csrf-token'], 'fixture-token');
+            if (req.headers['roxifile-telegram-recipient']) {
+                directHeaders = { ...req.headers };
+                tus(res, 201, { Location: '/tus/' + managedId });
+                return;
+            }
             if (req.headers['roxifile-managed-drive']) {
                 assert.equal(req.headers['roxifile-telegram-session'], undefined);
                 assert.equal(req.headers['roxifile-telegram-drive'], undefined);
@@ -1255,6 +1263,58 @@ try {
     );
     await wait('!' + uploadDialog);
     console.log('PASS: TransferManager managed drive selection enables upload inputs and isolates TUS headers.');
+    personalDrives = [
+        {
+            id: '97',
+            session_id: '42',
+            account_label: 'Work',
+            label: 'Example bot',
+            destination_title: 'Example bot',
+            destination_kind: 'bot_chat',
+            recipient_id: '880013',
+            is_default: false,
+        },
+    ];
+    await evaluate('window.dispatchEvent(new Event("roxifile:transfer-refresh"))');
+    const openManualComposer = () => evaluate('window.dispatchEvent(new Event("roxifile:open-upload"))');
+    const manualCard = `document.querySelector('[data-upload-drive-card="97"]')`;
+    const manualInput = uploadDialog + '.querySelector("input[type=file]")';
+    await openManualComposer();
+    await wait(manualCard + '?.getAttribute("aria-checked")==="false" && ' + manualInput + '.disabled');
+    await evaluate(manualCard + '.click()');
+    await wait(
+        'document.querySelector("[data-upload-recipient]")?.innerText.includes("880013") && !' +
+            manualInput +
+            '.disabled',
+    );
+    await evaluate(
+        `Array.from(document.querySelectorAll('[data-upload-dialog] button')).find(b=>b.textContent.trim()==='Close').click()`,
+    );
+    await wait('!' + uploadDialog);
+    await openManualComposer();
+    await wait(manualCard + '?.getAttribute("aria-checked")==="false" && ' + manualInput + '.disabled');
+    await evaluate(manualCard + '.click()');
+    await wait('!' + manualInput + '.disabled');
+    await evaluate(
+        '(()=>{const dt=new DataTransfer();dt.items.add(new File([new Uint8Array(16)],"manual.bin"));const input=' +
+            manualInput +
+            ';input.files=dt.files;input.dispatchEvent(new Event("change",{bubbles:true}));})()',
+    );
+    await wait('!' + uploadDialog);
+    for (let i = 0; i < 100 && !directHeaders; i++) await sleep(100);
+    assert.equal(directHeaders?.['roxifile-telegram-recipient'], '880013');
+    assert.equal(directHeaders?.['roxifile-telegram-session'], '42');
+    assert.equal(directHeaders?.['roxifile-telegram-drive'], '97');
+    assert.equal(directHeaders?.['roxifile-managed-drive'], undefined);
+    await openManualComposer();
+    await wait(manualCard + '?.getAttribute("aria-checked")==="false" && ' + manualInput + '.disabled');
+    await evaluate(
+        `Array.from(document.querySelectorAll('[data-upload-dialog] button')).find(b=>b.textContent.trim()==='Close').click()`,
+    );
+    await wait('!' + uploadDialog);
+    console.log(
+        'PASS: Recipient drive needs explicit selection, discloses recipient and resets on close and after a batch.',
+    );
     await evaluate(viewButton('All') + '.click()');
     await cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
     await chooseLocale({ evaluate, wait }, 'fa');

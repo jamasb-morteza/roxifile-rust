@@ -2,6 +2,10 @@
 
 > [Delivery order, 2026-12-20](ROADMAP.md#current-delivery-order). Telegram and Mesh are the current focus. All other planned features precede S3-specific work, including S3 transfers and recovery. Historical mock tests do not establish that S3-to-Telegram Move safely preserves the file.
 
+## 2026-12-22 Telegram connections and drive destinations
+
+ROXI-TG-DRIVES.09–.11 covers compact drive cards with explicit connection status, connection selection and inline sign-in. Personal connections support Saved Messages, groups, channels and owner-confirmed private or bot conversations. Direct recipient drives require a manual choice for each upload batch. Managed service storage and bot connections retain separate rules. Local tests use synthetic dialogs and transport. Live Telegram delivery and release remain pending. See the [product flow](PRODUCT-UX.md#connect-first-telegram-accounts--multi-drive-ux-roxi-tg-drives) and [validation record](ROADMAP.md#roxi-tg-drives--telegram-accounts-vs-multi-drive-architecture--connect-first-ux).
+
 ## 2026-12-20 Telegram and Linux Mesh transfer review
 
 ROXI-04A.07, ROXI-05D.09–.12, ROXI-08 and ROXI-21B.12–.14 have a [local copy implementation and recovery contract](TRANSFER-ENGINE.md#telegram-and-linux-mesh-copies). The earlier source-only Mesh check and Telegram upload staging did not prove destination delivery. The new Linux agent reads back a published destination and the Telegram worker reconciles publication with the same durable transfer. PostgreSQL, loopback HTTP, filesystem, simulated Telegram and Chromium checks are local evidence. Release validation remains open for real service interruption, physical device restart, native platform coverage and shared bandwidth enforcement. S3 remains last.

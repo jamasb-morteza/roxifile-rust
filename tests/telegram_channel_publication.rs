@@ -475,3 +475,104 @@ async fn saved_messages_backward_compatibility_preserved(app: Application) -> la
     );
     Ok(())
 }
+
+#[laravel::test(app = isolated_tus_app)]
+async fn manual_recipient_requires_a_matching_drive_session_and_peer_before_publication(
+    app: Application,
+) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let owner = i64::try_from(user.id)?;
+    let spool = app.config().section::<SpoolStorage>().open()?;
+    let session =
+        authorized_session_with_destination(owner, ConnectionKind::Personal, 91001, "saved_messages", None, true)
+            .await?;
+    for (kind, peer, expected) in [
+        ("private_chat", 91002_i64, UploadDestination::PrivateChat(91002)),
+        ("bot_chat", 91003_i64, UploadDestination::BotChat(91003)),
+    ] {
+        let drive = db::query!(
+            "INSERT INTO telegram_drives
+            (session_id,user_id,label,destination_kind,destination_chat_id,destination_title,confirmed_sender_id)
+            VALUES ({session},{owner},'Recipient',{kind},{peer},'Recipient',91001) RETURNING id"
+        )
+        .scalar::<i64>()
+        .await?
+        .unwrap();
+        let status = app.get("/transfers/status").acting_as(&user).await;
+        status.assert_ok();
+        let drive_id = drive.to_string();
+        let recipient_id = peer.to_string();
+        assert!(
+            status.json()["drives"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|d| d["id"] == drive_id && d["recipient_id"] == recipient_id && d["is_default"] == false)
+        );
+        let request = || {
+            app.post("/tus")
+                .acting_as(&user)
+                .header("tus-resumable", "1.0.0")
+                .header("upload-length", "1024")
+                .header("roxifile-telegram-session", session.to_string())
+        };
+        request()
+            .header("roxifile-telegram-recipient", peer.to_string())
+            .await
+            .assert_status(400);
+        let manual = || request().header("roxifile-telegram-drive", drive.to_string());
+        manual().await.assert_status(409);
+        manual()
+            .header("roxifile-telegram-recipient", "99999")
+            .await
+            .assert_status(409);
+        manual()
+            .header("roxifile-telegram-recipient", "-1")
+            .await
+            .assert_status(400);
+        db::query!("UPDATE telegram_drives SET confirmed_sender_id=91999 WHERE id={drive}")
+            .update()
+            .await?;
+        manual()
+            .header("roxifile-telegram-recipient", peer.to_string())
+            .await
+            .assert_status(409);
+        db::query!("UPDATE telegram_drives SET confirmed_sender_id=91001 WHERE id={drive}")
+            .update()
+            .await?;
+        let response = manual().header("roxifile-telegram-recipient", peer.to_string()).await;
+        response.assert_created();
+        let public_id = response.header("location").unwrap().rsplit('/').next().unwrap();
+        let id = durable::tus_info(owner, public_id).await?.id;
+        let binding = provider::read(owner, id).await?.unwrap();
+        assert_eq!(binding.destination, expected);
+        assert_eq!(binding.managed_generation, None);
+        let data = vec![0x45; 1024];
+        let ingress = durable::acquire_ingress(owner, id, 60).await?;
+        spool.append_ingress(&ingress, ByteCount::ZERO, data.clone()).await?;
+        durable::release_ingress(&ingress).await?;
+        let transport = MockDestinationTransport::new(binding, data, peer as i32, peer + 1000);
+        forward_all(&spool, &transport, binding).await?;
+        assert_eq!(provider::next_publication(owner, session, 2).await?, Some(binding));
+        let other = UploadBinding {
+            destination: UploadDestination::PrivateChat(91999),
+            ..binding
+        };
+        let wrong_transport = MockDestinationTransport::new(other, vec![0x45; 1024], 12, 13);
+        assert!(
+            publication::publish_and_verify(&spool, &wrong_transport, binding)
+                .await
+                .is_err()
+        );
+        assert_eq!(wrong_transport.random_id.load(Ordering::SeqCst), 0);
+        let locator = publication::publish_and_verify(&spool, &transport, binding).await?;
+        assert_eq!(locator.destination, expected);
+        assert_eq!(
+            remote_audit::audit(&transport, binding, true).await?,
+            AuditOutcome::ContentMatches
+        );
+    }
+    let (_, fallback) = create_and_upload_bound(&app, &user, &spool, session, 1024, vec![0x42; 1024]).await?;
+    assert_eq!(fallback.destination, UploadDestination::SavedMessages);
+    Ok(())
+}

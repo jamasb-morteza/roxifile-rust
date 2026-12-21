@@ -18,8 +18,9 @@ pub struct TelegramDriveItem {
     pub created_at: String,
 }
 
-#[derive(Debug, Clone)]
 pub struct CreateTelegramDriveDto {
+    pub recipient_token: Option<String>,
+    pub recipient_confirmed: bool,
     pub label: String,
     pub destination_kind: String,
     pub destination_chat_id: Option<i64>,
@@ -35,4 +36,11 @@ pub struct UpdateTelegramDriveDto {
     pub quota_bytes: Option<Option<i64>>,
     pub max_upload_bytes: Option<Option<i64>>,
     pub is_default: Option<bool>,
+}
+
+#[derive(Serialize)]
+pub struct DriveDialogs {
+    #[serde(flatten)]
+    pub page: super::discovery::DialogListPage,
+    pub recipient_tokens: std::collections::BTreeMap<String, String>,
 }

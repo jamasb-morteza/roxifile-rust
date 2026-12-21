@@ -1,5 +1,5 @@
 use crate::domains::telegram::{
-    actions::discovery,
+    actions::{discovery, drives},
     dto::discovery::{
         ImportTelegramDocumentInput, IndexTelegramDocumentInput, ListDialogsQuery, ListIndexedDocumentsQuery,
         ListMessagesQuery,
@@ -46,6 +46,7 @@ fn allowed_stream_mime(mime: &str) -> &str {
 
 #[laravel::query]
 pub struct ListDialogsParams {
+    drive_recipients: Option<bool>,
     limit: Option<usize>,
     offset: Option<usize>,
     kind: Option<String>,
@@ -134,9 +135,10 @@ pub async fn list_dialogs(
     Params(id): Params<String>,
     Query(query): Query<ListDialogsParams>,
 ) -> laravel::Result<Response> {
+    let session_id = parse_id(&id)?;
     let page = discovery::list_session_dialogs(
         &user,
-        parse_id(&id)?,
+        session_id,
         ListDialogsQuery {
             limit: query.limit,
             offset: query.offset,
@@ -146,6 +148,9 @@ pub async fn list_dialogs(
         },
     )
     .await?;
+    if query.drive_recipients == Some(true) {
+        return json_response(drives::drive_dialogs(&user, session_id, page).await?, StatusCode::OK);
+    }
     json_response(page, StatusCode::OK)
 }
 

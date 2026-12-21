@@ -172,13 +172,19 @@ Placeholders wait 180 ms before appearing and stay visible for at least 300 ms o
 
 ## Connect-First Telegram Accounts & Multi-Drive UX (`ROXI-TG-DRIVES`)
 
+In Storage Network, each compact card represents one drive. Its heading identifies the destination. The second line pairs the connection name with a written status and a colored indicator. Connections without drives have an explicit empty or sign-in state. The grid uses one, two or three columns according to available space. Service storage stays in a separate section.
+
+The dashed add card and toolbar action open the same connection picker. It lists the account type, label, connection ID, status, drive count and channel count. Users can sign in, create a connection inline or select an existing connection. The plus button on a drive starts with that connection selected. Changing connections discards the previous destination draft.
+
+For a personal connection, choosing an existing chat can also select a person or bot. Display their Telegram name, numeric ID and available username. Require the connection owner to check an initially empty confirmation that the recipient can see and save the files. Clear confirmation whenever the recipient changes. These drives never become defaults. Each upload batch requires manual selection, displays the name and ID again and resets on close or queueing. A bot connection still writes only to a group or channel.
+
 - **Clear 3-layer product model**:
   - **Account Settings → Telegram & Proxies** opens the account cards. Each authorized account has a Drives button with a count. Add Drive is available from that dialog and from the account menu.
   - **Connect-First onboarding** uses a three-step dialog.
     1. *Step 1 (Account type & friendly label)*: Personal account vs. Bot — **never asks a personal account user for a `chat_id` upfront**.
     2. *Step 2 (Sign in right inside the modal)*: Phone/Code/2FA, Quick QR login link, or Bot token.
     3. *Step 3 (First Drive setup, also reused by `+ Add Drive`)*: Auto-create private channel/group (title only, zero manual `chat_id`), pick visually from recent Telegram dialogs, 1-click Saved Messages, or collapsible advanced manual Chat ID entry.
-  - **Storage Network (`StorageNetwork/Index.tsx`) & Uploader (`TransferManager.tsx`)**: Lists every active Telegram Drive alongside S3 buckets and Mesh devices with direct `Manage / Add Drive` links, and shows human-friendly Drive names (instead of raw `Telegram #id`) in the upload target selector.
+  - **Storage Network and uploader** show the parent connection on each drive card. The upload selector distinguishes personal destinations from managed storage and identifies manual-only destinations.
 
 ## Music Telegram Sync Modal & Persistent Btrfs Spool Identity (2026-12-15)
 

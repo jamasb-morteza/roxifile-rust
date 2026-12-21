@@ -219,6 +219,7 @@ async fn telegram_discovery_dialogs_messages_indexing_and_secret_redaction(app: 
     let backend = MockTelegramBackend {
         dialogs: vec![
             DiscoveredDialog {
+                is_bot: None,
                 peer_kind: "saved_messages".into(),
                 external_chat_id: "910001".into(),
                 title: "Saved Messages".into(),
@@ -226,6 +227,7 @@ async fn telegram_discovery_dialogs_messages_indexing_and_secret_redaction(app: 
                 unread_count: 0,
             },
             DiscoveredDialog {
+                is_bot: None,
                 peer_kind: "channel".into(),
                 external_chat_id: "-100222333444".into(),
                 title: "Synthwave Archive".into(),
@@ -956,6 +958,7 @@ async fn telegram_discovery_dialog_search_and_pagination(app: Application) -> la
     let mut dialogs = Vec::new();
     for i in 1..=235 {
         dialogs.push(DiscoveredDialog {
+            is_bot: None,
             peer_kind: "channel".into(),
             external_chat_id: format!("-10010000{i:03}"),
             title: format!("Channel {i:03}"),
@@ -964,6 +967,7 @@ async fn telegram_discovery_dialog_search_and_pagination(app: Application) -> la
         });
     }
     dialogs.push(DiscoveredDialog {
+        is_bot: None,
         peer_kind: "channel".into(),
         external_chat_id: "-100999888777".into(),
         title: "Choices Music Vault".into(),
@@ -971,6 +975,7 @@ async fn telegram_discovery_dialog_search_and_pagination(app: Application) -> la
         unread_count: 2,
     });
     dialogs.push(DiscoveredDialog {
+        is_bot: None,
         peer_kind: "chat".into(),
         external_chat_id: "-555666777".into(),
         title: "Choices Listeners Group".into(),

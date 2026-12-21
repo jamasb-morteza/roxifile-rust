@@ -360,3 +360,30 @@ void test('507 stops automatic PATCH retries and explicit retry resumes at autho
     assert.equal(patches, 2);
     assert.equal(offset, 4n);
 });
+
+void test('recipient header requires a manually selected personal drive and exact decimal identifier', async () => {
+    const file = new File(['a'], 'example.txt');
+    const create = (drive: string | null, managed: string | null, id: string) =>
+        createUpload(
+            file,
+            'f'.repeat(64),
+            '9',
+            null,
+            signal(),
+            async (_url, init) => {
+                if (init.method === 'OPTIONS') return answer(200, { 'Tus-Version': '1.0.0', 'Tus-Max-Size': '4' });
+                const headers = new Headers(init.headers);
+                assert.equal(headers.get('Roxifile-Telegram-Drive'), '22');
+                assert.equal(headers.get('Roxifile-Telegram-Recipient'), '9007199254740993');
+                return answer(201, { Location: path });
+            },
+            undefined,
+            drive,
+            managed,
+            id,
+        );
+    assert.equal(await create('22', null, '9007199254740993'), path);
+    await assert.rejects(create(null, null, '123'), /recipient/);
+    await assert.rejects(create('22', '33', '123'), /recipient/);
+    await assert.rejects(create('22', null, '-123'), /recipient/);
+});

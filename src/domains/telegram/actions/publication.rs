@@ -552,7 +552,9 @@ pub(crate) mod telegram {
     pub(crate) fn normalize_bot_api_chat_id(destination: UploadDestination) -> laravel::Result<(bool, i64)> {
         match destination {
             UploadDestination::SavedMessages => Err(ProviderError::Unsupported.into()),
-            UploadDestination::DirectUser(_) => Err(ProviderError::Unsupported.into()),
+            UploadDestination::PrivateChat(_) | UploadDestination::BotChat(_) | UploadDestination::DirectUser(_) => {
+                Err(ProviderError::Unsupported.into())
+            }
             UploadDestination::Channel(id) => {
                 if id <= -1_000_000_000_001 {
                     let bare = id
@@ -896,7 +898,8 @@ pub(crate) mod telegram {
                     match users.as_slice() {
                         [tl::enums::User::User(user)]
                             if user.id == user_id
-                                && !user.bot
+                                && user.bot == matches!(self.binding.destination, UploadDestination::BotChat(_))
+                                && !user.deleted
                                 && !user.is_self
                                 && !user.min
                                 && user.access_hash.is_some() =>

@@ -10,6 +10,8 @@ pub struct DiscoveryConnection {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DiscoveredDialog {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_bot: Option<bool>,
     pub peer_kind: String,
     pub external_chat_id: String,
     pub title: String,

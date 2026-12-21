@@ -123,6 +123,7 @@ pub(crate) fn validate_destination(
 
 fn map_connection_row(row: &laravel::db::Row) -> laravel::Result<TelegramConnectionItem> {
     Ok(TelegramConnectionItem {
+        managed: row.try_get("managed")?,
         id: row.try_get::<i64>("id")?.to_string(),
         kind: row.try_get("kind")?,
         label: row.try_get("label")?,
@@ -163,6 +164,7 @@ fn map_connection_row(row: &laravel::db::Row) -> laravel::Result<TelegramConnect
 async fn load_connection_item(owner: i64, session_id: i64) -> laravel::Result<TelegramConnectionItem> {
     let row = db::query!(
         "SELECT s.id, s.kind, s.label,
+            EXISTS(SELECT 1 FROM managed_telegram_accounts m WHERE m.session_id=s.id) AS managed,
             CASE WHEN s.invalid_session_at IS NOT NULL AND s.state <> 'invalidated' THEN 'invalid_session' ELSE s.state END AS state,
             s.telegram_account_id, s.verified_home_dc, (s.owner_token IS NOT NULL) AS in_use,
             s.is_default, s.destination_kind, s.destination_chat_id, s.destination_title,
@@ -247,6 +249,7 @@ pub async fn list_connections(actor: &User) -> laravel::Result<TelegramConnectio
 
     let rows = db::query!(
         "SELECT s.id, s.kind, s.label,
+            EXISTS(SELECT 1 FROM managed_telegram_accounts m WHERE m.session_id=s.id) AS managed,
             CASE WHEN s.invalid_session_at IS NOT NULL AND s.state <> 'invalidated' THEN 'invalid_session' ELSE s.state END AS state,
             s.telegram_account_id, s.verified_home_dc, (s.owner_token IS NOT NULL) AS in_use,
             s.is_default, s.destination_kind, s.destination_chat_id, s.destination_title,

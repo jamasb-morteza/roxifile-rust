@@ -2,14 +2,96 @@ use crate::domains::{
     identity,
     telegram::{
         actions::connections::{require_verified_owner, validate_destination, validate_label, validate_positive_opt},
-        dto::drives::{CreateTelegramDriveDto, TelegramDriveItem, UpdateTelegramDriveDto},
+        dto::{
+            discovery::DialogListPage,
+            drives::{CreateTelegramDriveDto, DriveDialogs, TelegramDriveItem, UpdateTelegramDriveDto},
+        },
     },
 };
 use crate::models::User;
-use laravel::db;
+use laravel::{crypt, db};
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 const MAX_DRIVES_PER_SESSION: i64 = 20;
+
+#[derive(Serialize, Deserialize)]
+struct RecipientProof {
+    drive_owner: i64,
+    session: i64,
+    sender: i64,
+    recipient: i64,
+    kind: String,
+    title: String,
+    expires: i64,
+}
+
+pub(crate) async fn drive_dialogs(actor: &User, session: i64, page: DialogListPage) -> laravel::Result<DriveDialogs> {
+    let owner = require_verified_owner(actor).await?;
+    let sender = db::query!(
+        "SELECT telegram_account_id FROM telegram_sessions s
+         WHERE s.id={session} AND s.user_id={owner} AND s.kind='personal' AND s.state='authorized'
+           AND s.telegram_account_id IS NOT NULL AND s.invalid_session_at IS NULL
+           AND s.authentication_required_at IS NULL AND s.dc_migration_required_at IS NULL
+           AND NOT EXISTS (SELECT 1 FROM managed_telegram_accounts m WHERE m.session_id=s.id)"
+    )
+    .scalar::<i64>()
+    .await?
+    .ok_or_else(|| laravel::abort(404))?;
+    let mut recipient_tokens = std::collections::BTreeMap::new();
+    let expires = laravel::now().timestamp().as_second() + 600;
+    for chat in &page.data {
+        let (Some(bot), Ok(recipient)) = (chat.is_bot, chat.external_chat_id.parse::<i64>()) else {
+            continue;
+        };
+        if chat.peer_kind != "user"
+            || recipient <= 0
+            || recipient == sender
+            || chat.title.trim().is_empty()
+            || chat.title.trim() == chat.external_chat_id
+            || chat.title.chars().count() > 200
+        {
+            continue;
+        }
+        let token = crypt::encrypt(RecipientProof {
+            drive_owner: owner,
+            session,
+            sender,
+            recipient,
+            kind: if bot { "bot_chat" } else { "private_chat" }.to_owned(),
+            title: chat.title.trim().to_owned(),
+            expires,
+        })?;
+        recipient_tokens.insert(chat.external_chat_id.clone(), token);
+    }
+    Ok(DriveDialogs { page, recipient_tokens })
+}
+
+fn confirmed_recipient(
+    dto: &CreateTelegramDriveDto,
+    owner: i64,
+    session: i64,
+    sender: i64,
+) -> laravel::Result<RecipientProof> {
+    let invalid = || laravel::abort_with(422, "Refresh your chats and confirm the exact Telegram recipient.");
+    let proof: RecipientProof =
+        crypt::decrypt(dto.recipient_token.as_deref().ok_or_else(invalid)?).map_err(|_| invalid())?;
+    if !dto.recipient_confirmed
+        || dto.is_default
+        || proof.drive_owner != owner
+        || proof.session != session
+        || proof.sender != sender
+        || proof.recipient == sender
+        || proof.recipient <= 0
+        || proof.kind != dto.destination_kind
+        || Some(proof.recipient) != dto.destination_chat_id
+        || Some(proof.title.as_str()) != dto.destination_title.as_deref().map(str::trim)
+        || proof.expires <= laravel::now().timestamp().as_second()
+    {
+        return Err(invalid());
+    }
+    Ok(proof)
+}
 
 fn default_drive_label(raw_label: &str, dest_kind: &str, dest_title: Option<&str>) -> String {
     let trimmed = raw_label.trim();
@@ -223,7 +305,9 @@ pub async fn create_drive(
 
     let drive_id = db::transaction(async |_| {
         let session = db::query!(
-            "SELECT kind, state FROM telegram_sessions WHERE id={session_id} AND user_id={owner} FOR UPDATE"
+            "SELECT kind, state, telegram_account_id,
+                    (invalid_session_at IS NULL AND authentication_required_at IS NULL AND dc_migration_required_at IS NULL) AS ready
+             FROM telegram_sessions WHERE id={session_id} AND user_id={owner} FOR UPDATE"
         )
         .select_one()
         .await?
@@ -240,12 +324,25 @@ pub async fn create_drive(
                 "Reconnect this Telegram account before adding a Drive.",
             ));
         }
-        let (dest_kind, dest_chat_id, dest_title) = validate_destination(
-            &account_kind,
-            &dto.destination_kind,
-            dto.destination_chat_id,
-            dto.destination_title.as_deref(),
-        )?;
+        let personal_chat = matches!(dto.destination_kind.as_str(), "private_chat" | "bot_chat");
+        let sender = session.try_get::<Option<i64>>("telegram_account_id")?;
+        let (dest_kind, dest_chat_id, dest_title) = if personal_chat {
+            if account_kind != "personal" || state != "authorized" || !session.try_get::<bool>("ready")? {
+                return Err(laravel::abort_with(409, "Sign in to a personal Telegram connection first."));
+            }
+            let proof = confirmed_recipient(&dto, owner, session_id, sender.ok_or_else(|| laravel::abort(409))?)?;
+            (proof.kind, Some(proof.recipient), Some(proof.title))
+        } else {
+            if dto.recipient_token.is_some() || dto.recipient_confirmed {
+                return Err(laravel::abort(422));
+            }
+            validate_destination(
+                &account_kind,
+                &dto.destination_kind,
+                dto.destination_chat_id,
+                dto.destination_title.as_deref(),
+            )?
+        };
 
         let duplicate = if dest_kind == "saved_messages" {
             db::query!(
@@ -256,7 +353,10 @@ pub async fn create_drive(
                 == Some(true)
         } else {
             db::query!(
-                "SELECT EXISTS(SELECT 1 FROM telegram_drives WHERE session_id={session_id} AND user_id={owner} AND destination_kind={dest_kind} AND destination_chat_id={dest_chat_id})"
+                "SELECT EXISTS(SELECT 1 FROM telegram_drives
+                 WHERE session_id={session_id} AND user_id={owner}
+                   AND (destination_kind={dest_kind} OR ({personal_chat} AND confirmed_sender_id IS NOT NULL))
+                   AND destination_chat_id={dest_chat_id})"
             )
             .scalar::<bool>()
             .await?
@@ -280,23 +380,38 @@ pub async fn create_drive(
             ));
         }
 
-        let final_label = default_drive_label(&clean_label, &dest_kind, dest_title.as_deref());
-        let id = upsert_drive_in_tx(
-            owner,
-            UpsertDriveParams {
-                session_id,
-                label: final_label,
-                dest_kind: dest_kind.clone(),
-                dest_chat_id,
-                dest_title: dest_title.clone(),
-                quota_bytes,
-                max_upload_bytes,
-                make_default: dto.is_default,
-            },
-        )
-        .await?;
+        let id = if personal_chat {
+            // Recipient drives are never a session fallback, even if this is the only drive.
+            let label: String = dest_title.as_deref().unwrap_or_default().chars().take(120).collect();
+            db::query!(
+                "INSERT INTO telegram_drives
+                 (session_id, user_id, label, destination_kind, destination_chat_id, destination_title,
+                  quota_bytes, max_upload_bytes, confirmed_sender_id)
+                 VALUES ({session_id}, {owner}, {label}, {dest_kind}, {dest_chat_id}, {dest_title},
+                         {quota_bytes}, {max_upload_bytes}, {sender}) RETURNING id"
+            )
+            .scalar::<i64>()
+            .await?
+            .ok_or_else(|| laravel::abort(500))?
+        } else {
+            let final_label = default_drive_label(&clean_label, &dest_kind, dest_title.as_deref());
+            upsert_drive_in_tx(
+                owner,
+                UpsertDriveParams {
+                    session_id,
+                    label: final_label,
+                    dest_kind: dest_kind.clone(),
+                    dest_chat_id,
+                    dest_title: dest_title.clone(),
+                    quota_bytes,
+                    max_upload_bytes,
+                    make_default: dto.is_default,
+                },
+            )
+            .await?
+        };
 
-        if count == 0 || dto.is_default {
+        if !personal_chat && (count == 0 || dto.is_default) {
             db::query!(
                 "UPDATE telegram_sessions
                  SET destination_kind={dest_kind},
@@ -318,7 +433,8 @@ pub async fn create_drive(
                 "drive_id": id,
                 "session_id": session_id,
                 "destination_kind": dest_kind,
-                "destination_chat_id": dest_chat_id,
+                "destination_chat_id": if personal_chat { None } else { dest_chat_id },
+                "recipient_confirmed": personal_chat,
             }),
         )
         .await?;
@@ -382,6 +498,10 @@ pub async fn update_drive(
             ));
         }
 
+        if matches!(row.try_get::<String>("destination_kind")?.as_str(), "private_chat" | "bot_chat")
+            && (dto.is_default == Some(true) || dto.label.is_some()) {
+            return Err(laravel::abort_with(422, "Recipient drives require manual selection and cannot be renamed."));
+        }
         let current_default: bool = row.try_get("is_default")?;
         let next_default = dto.is_default.unwrap_or(current_default);
         if dto.is_default == Some(true) {
@@ -480,7 +600,7 @@ pub async fn delete_drive(actor: &User, drive_id: i64) -> laravel::Result<()> {
                      SELECT d.id
                      FROM telegram_drives d
                      JOIN telegram_sessions s ON s.id = d.session_id AND s.user_id = d.user_id
-                     WHERE d.user_id={owner} AND s.state <> 'invalidated'
+                     WHERE d.user_id={owner} AND s.state <> 'invalidated' AND d.confirmed_sender_id IS NULL
                      ORDER BY (d.session_id = {session_id}) DESC, d.id ASC
                      LIMIT 1
                  )"
@@ -504,4 +624,152 @@ pub async fn delete_drive(actor: &User, drive_id: i64) -> laravel::Result<()> {
 
     crate::observability::cache::invalidate_storage_capabilities(owner).await;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domains::telegram::dto::discovery::DiscoveredDialog;
+    use laravel::testing::prelude::*;
+
+    fn test_app() -> Application {
+        crate::testing::create()
+    }
+
+    #[laravel::test(app = test_app)]
+    async fn recipient_proof_is_scoped_to_owner_sender_session_and_expiration(
+        _app: Application,
+    ) -> laravel::Result<()> {
+        let now = laravel::now().timestamp().as_second();
+        let token = |expires| {
+            crypt::encrypt(RecipientProof {
+                drive_owner: 1,
+                session: 2,
+                sender: 3,
+                recipient: 4,
+                kind: "private_chat".into(),
+                title: "Person".into(),
+                expires,
+            })
+        };
+        let mut dto = CreateTelegramDriveDto {
+            recipient_token: Some(token(now + 600)?),
+            recipient_confirmed: true,
+            label: String::new(),
+            destination_kind: "private_chat".into(),
+            destination_chat_id: Some(4),
+            destination_title: Some("Person".into()),
+            quota_bytes: None,
+            max_upload_bytes: None,
+            is_default: false,
+        };
+        assert!(confirmed_recipient(&dto, 1, 2, 3).is_ok());
+        for (owner, session, sender) in [(9, 2, 3), (1, 9, 3), (1, 2, 9)] {
+            assert!(confirmed_recipient(&dto, owner, session, sender).is_err());
+        }
+        dto.recipient_token = Some(token(now - 1)?);
+        assert!(confirmed_recipient(&dto, 1, 2, 3).is_err());
+        Ok(())
+    }
+
+    #[laravel::test(app = test_app)]
+    async fn owner_confirms_the_discovered_recipient_and_manual_drives_never_become_default(
+        app: Application,
+    ) -> laravel::Result<()> {
+        let user = User::factory().create().await?;
+        let other = User::factory().create().await?;
+        let owner = i64::try_from(user.id)?;
+        let connection = app
+            .post("/account/telegram-connections")
+            .acting_as(&user)
+            .json(json!({"kind":"personal","label":"Work","is_default":true}))
+            .await;
+        connection.assert_created();
+        let session: i64 = connection.json()["id"].as_str().unwrap().parse()?;
+        db::query!(
+            "UPDATE telegram_sessions SET state='authorized', telegram_account_id=81111,
+            verified_home_dc=2, encrypted_snapshot='fixture' WHERE id={session} AND user_id={owner}"
+        )
+        .update()
+        .await?;
+        let default_id = db::query!("SELECT id FROM telegram_drives WHERE session_id={session} AND is_default")
+            .scalar::<i64>()
+            .await?
+            .unwrap();
+        let dialog = |id: &str, title: &str, is_bot| DiscoveredDialog {
+            external_chat_id: id.to_owned(),
+            peer_kind: "user".into(),
+            title: title.to_owned(),
+            is_bot,
+            username: None,
+            unread_count: 0,
+        };
+        let page = DialogListPage {
+            data: vec![
+                dialog("81111", "Self", Some(false)),
+                dialog("81112", "Person", Some(false)),
+                dialog("81113", "Robot", Some(true)),
+                dialog("81114", "Unknown", None),
+                dialog("81115", "81115", Some(false)),
+            ],
+            offset: 0,
+            limit: 200,
+            total: 5,
+            has_more: false,
+        };
+        assert!(drive_dialogs(&other, session, page.clone()).await.is_err());
+        let tokens = drive_dialogs(&user, session, page).await?.recipient_tokens;
+        assert_eq!(tokens.len(), 2);
+        let path = format!("/account/telegram-connections/{session}/drives");
+        for (peer, title, kind) in [("81112", "Person", "private_chat"), ("81113", "Robot", "bot_chat")] {
+            let valid = json!({"destination_kind":kind, "destination_chat_id":peer, "destination_title":title,
+                "recipient_token":tokens[peer],"recipient_confirmed":true,"label":"Incorrect name"});
+            app.post(&path)
+                .acting_as(&other)
+                .json(valid.clone())
+                .await
+                .assert_status(404);
+            for (field, wrong) in [
+                ("recipient_confirmed", json!(false)),
+                ("recipient_token", json!(null)),
+                ("destination_chat_id", json!("81114")),
+                ("destination_title", json!("Different")),
+                ("is_default", json!(true)),
+                ("recipient_token", json!("invalid")),
+                (
+                    "destination_kind",
+                    json!(if kind == "bot_chat" { "private_chat" } else { "bot_chat" }),
+                ),
+            ] {
+                let mut invalid = valid.clone();
+                invalid[field] = wrong;
+                app.post(&path).acting_as(&user).json(invalid).await.assert_status(422);
+            }
+            let response = app.post(&path).acting_as(&user).json(valid.clone()).await;
+            response.assert_created();
+            assert_eq!(response.json()["label"], title);
+            assert_eq!(response.json()["is_default"], false);
+            let id = response.json()["id"].as_str().unwrap().to_owned();
+            app.post(&path).acting_as(&user).json(valid).await.assert_status(409);
+            for patch in [json!({"is_default":true}), json!({"label":"Saved Messages"})] {
+                app.patch(format!("/account/telegram-drives/{id}"))
+                    .acting_as(&user)
+                    .json(patch)
+                    .await
+                    .assert_status(422);
+            }
+        }
+        delete_drive(&user, default_id).await?;
+        let drives = list_drives(&user).await?;
+        assert_eq!(drives.len(), 2);
+        assert!(drives.iter().all(|drive| !drive.is_default));
+        assert_eq!(
+            db::query!("SELECT destination_kind FROM telegram_sessions WHERE id={session}")
+                .scalar::<String>()
+                .await?
+                .as_deref(),
+            Some("saved_messages")
+        );
+        Ok(())
+    }
 }

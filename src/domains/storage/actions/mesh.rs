@@ -620,8 +620,9 @@ pub(crate) async fn list_storage_network(user: &User) -> laravel::Result<Storage
          JOIN telegram_sessions s ON s.id = d.session_id AND s.user_id = d.user_id
          WHERE d.user_id = {owner}
            AND s.state <> 'invalidated'
+           AND NOT EXISTS (SELECT 1 FROM managed_telegram_accounts m WHERE m.session_id=s.id)
          ORDER BY d.is_default DESC, d.id ASC
-         LIMIT 50"
+         LIMIT 200"
     )
     .select()
     .await?;
@@ -630,7 +631,9 @@ pub(crate) async fn list_storage_network(user: &User) -> laravel::Result<Storage
 
     let mut providers = if tg_drive_rows.is_empty() {
         let tg_authorized = db::query!(
-            "SELECT EXISTS(SELECT 1 FROM telegram_sessions WHERE user_id = {owner} AND state = 'authorized' AND invalid_session_at IS NULL AND authentication_required_at IS NULL AND dc_migration_required_at IS NULL)"
+            "SELECT EXISTS(SELECT 1 FROM telegram_sessions s WHERE user_id = {owner} AND state = 'authorized'
+                AND invalid_session_at IS NULL AND authentication_required_at IS NULL AND dc_migration_required_at IS NULL
+                AND NOT EXISTS (SELECT 1 FROM managed_telegram_accounts m WHERE m.session_id=s.id))"
         )
         .scalar::<bool>()
         .await?

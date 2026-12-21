@@ -52,6 +52,29 @@ async fn managed_telegram_registration_is_paused_idempotent_and_admin_scoped(app
         .await
         .assert_created()
         .assert_json_path("state", json!("paused"));
+    let session_id = session.to_string();
+    let connections = app.get("/account/telegram-connections").acting_as(&admin).await;
+    connections.assert_ok();
+    assert!(
+        connections.json()["connections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|connection| connection["id"] == session_id && connection["managed"] == true)
+    );
+    let personal_drives = connections.json()["drives"].as_array().unwrap().clone();
+    assert!(personal_drives.iter().all(|drive| drive["session_id"] != session_id));
+    let network = app.get("/storage-network/overview").acting_as(&admin).await;
+    network.assert_ok();
+    assert_eq!(
+        network.json()["providers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|p| p["id"].as_str().unwrap().starts_with("telegram:drive:"))
+            .count(),
+        personal_drives.len()
+    );
     app.patch(format!("/account/telegram-connections/{session}"))
         .acting_as(&admin)
         .json(json!({"shared_enabled": true}))

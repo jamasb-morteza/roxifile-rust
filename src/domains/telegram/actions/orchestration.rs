@@ -45,7 +45,7 @@ pub(crate) async fn candidates_with_owned(after: i64, shared: &[i64]) -> laravel
             LEFT JOIN download_cache c ON c.object_id=t.id AND c.user_id=t.user_id
             WHERE b.session_id=s.id AND b.service_owner_id=s.user_id AND b.available AND b.account_id=s.telegram_account_id
             AND b.dc_id=s.verified_home_dc
-            AND b.destination IN ('saved_messages','channel','group','direct_user')
+            AND b.destination IN ('saved_messages','channel','group','private_chat','bot_chat','direct_user')
             AND (s.kind='personal' OR b.destination IN ('channel','group'))
             AND ((t.protected_header IS NULL AND t.lease_owner IS NULL AND (t.state IN ('queued','transferring','ready_to_publish')
                     OR (t.state='retry_waiting' AND t.retry_at<=clock_timestamp())))
@@ -135,7 +135,7 @@ pub(crate) async fn is_ready_with_owner(
         JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.service_owner_id AND s.telegram_account_id=b.account_id
         WHERE b.service_owner_id={user_id} AND b.available AND b.session_id={session_id} AND b.dc_id={dc_id}
         AND s.state='authorized' AND s.kind IN ('personal','bot')
-        AND b.destination IN ('saved_messages','channel','group','direct_user')
+        AND b.destination IN ('saved_messages','channel','group','private_chat','bot_chat','direct_user')
         AND (s.kind='personal' OR b.destination IN ('channel','group'))
         AND s.verified_home_dc=b.dc_id
         AND s.invalid_session_at IS NULL AND s.authentication_required_at IS NULL AND s.dc_migration_required_at IS NULL AND (s.flood_until IS NULL OR s.flood_until<=clock_timestamp())

@@ -56,6 +56,8 @@ pub(crate) struct TransferDriveOption {
     pub(crate) account_label: String,
     pub(crate) destination_kind: String,
     pub(crate) destination_title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) recipient_id: Option<String>,
     pub(crate) is_default: bool,
 }
 
