@@ -29,6 +29,7 @@ const TEST_RSA_PKCS8_DER_B64: &str = "MIIEvAIBADANBgkqhkiG9w0BAQEFAASCBKYwggSiAg
 struct MockAuthServers {
     base_url: String,
     bot_messages: Arc<Mutex<Vec<(i64, String)>>>,
+    webhook_calls: Arc<Mutex<Vec<(String, serde_json::Value)>>>,
 }
 
 fn mock_servers() -> &'static MockAuthServers {
@@ -37,22 +38,29 @@ fn mock_servers() -> &'static MockAuthServers {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock auth server");
         let addr = listener.local_addr().expect("mock auth server local addr");
         let messages = Arc::new(Mutex::new(Vec::new()));
+        let webhook_calls = Arc::new(Mutex::new(Vec::new()));
         let messages_bg = Arc::clone(&messages);
+        let webhook_bg = Arc::clone(&webhook_calls);
 
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
-                handle_mock_connection(stream, &messages_bg);
+                handle_mock_connection(stream, &messages_bg, &webhook_bg);
             }
         });
 
         MockAuthServers {
             base_url: format!("http://{addr}"),
             bot_messages: messages,
+            webhook_calls,
         }
     })
 }
 
-fn handle_mock_connection(mut stream: std::net::TcpStream, messages: &Arc<Mutex<Vec<(i64, String)>>>) {
+fn handle_mock_connection(
+    mut stream: std::net::TcpStream,
+    messages: &Arc<Mutex<Vec<(i64, String)>>>,
+    webhook_calls: &Arc<Mutex<Vec<(String, serde_json::Value)>>>,
+) {
     let mut buffer = Vec::new();
     let mut chunk = [0u8; 4096];
     let mut header_end = None;
@@ -117,6 +125,20 @@ fn handle_mock_connection(mut stream: std::net::TcpStream, messages: &Arc<Mutex<
             messages.lock().expect("lock messages").push((chat_id, text.to_owned()));
         }
         ("200 OK", r#"{"ok":true,"result":{"message_id":1}}"#.to_owned())
+    } else if request_line.starts_with(&format!("POST /bot{TEST_BOT_TOKEN}/setWebhook ")) {
+        let parsed = serde_json::from_slice::<serde_json::Value>(body).unwrap_or_default();
+        webhook_calls
+            .lock()
+            .expect("lock webhook calls")
+            .push(("setWebhook".to_owned(), parsed));
+        ("200 OK", r#"{"ok":true,"result":true}"#.to_owned())
+    } else if request_line.starts_with(&format!("POST /bot{TEST_BOT_TOKEN}/deleteWebhook ")) {
+        let parsed = serde_json::from_slice::<serde_json::Value>(body).unwrap_or_default();
+        webhook_calls
+            .lock()
+            .expect("lock webhook calls")
+            .push(("deleteWebhook".to_owned(), parsed));
+        ("200 OK", r#"{"ok":true,"result":true}"#.to_owned())
     } else {
         ("404 Not Found", r#"{"error":"not_found"}"#.to_owned())
     };
@@ -138,6 +160,7 @@ fn social_auth_app() -> Application {
             ("GOOGLE_JWKS_URL", &format!("{}/jwks", server.base_url)),
             ("TELEGRAM_LOGIN_BOT_USERNAME", TEST_BOT_USERNAME),
             ("TELEGRAM_LOGIN_BOT_TOKEN", TEST_BOT_TOKEN),
+            ("TELEGRAM_LOGIN_BOT_WEBHOOK_SECRET", "test_webhook_secret_01"),
             ("TELEGRAM_BOT_API_URL", &server.base_url),
         ])
         .create()
@@ -555,6 +578,235 @@ async fn authenticated_user_can_link_telegram_and_sign_in_with_bot_code(app: App
         .await
         .assert_status(403)
         .assert_guest();
+
+    Ok(())
+}
+
+fn to_persian_digits(input: &str) -> String {
+    input
+        .chars()
+        .map(|c| match c {
+            '0'..='9' => char::from_u32(0x06F0 + (c as u32 - '0' as u32)).unwrap(),
+            other => other,
+        })
+        .collect()
+}
+
+fn extract_verify_nonce(deep_link: &str) -> String {
+    deep_link
+        .split_once("?start=verify_")
+        .expect("deep link with verify nonce")
+        .1
+        .to_owned()
+}
+
+#[laravel::test(app = social_auth_app)]
+async fn telegram_bot_verification_flow_enforces_secret_persists_attempts_and_links_uniquely(
+    app: Application,
+) -> laravel::Result<()> {
+    let user1 = User::factory().unverified().create().await?;
+    let user2 = User::factory().unverified().create().await?;
+    let user1_id = i64::try_from(user1.id)?;
+    let user2_id = i64::try_from(user2.id)?;
+
+    let login1 = app
+        .post("/login")
+        .form([("email", user1.email.as_str()), ("password", "password")])
+        .await;
+    login1.assert_redirect_to("/files").assert_authenticated_as(&user1);
+
+    let first_page = app.get("/verify-email").with_cookies_from(&login1).await;
+    first_page.assert_ok();
+    let link1 = first_page
+        .assert_inertia()
+        .prop("telegram_verification.deep_link")
+        .and_then(|value| value.as_str())
+        .expect("deep_link")
+        .to_owned();
+    assert!(link1.starts_with(&format!("https://t.me/{TEST_BOT_USERNAME}?start=verify_")));
+    let nonce1 = extract_verify_nonce(&link1);
+
+    // Reloading reuses the same active challenge within the session.
+    let second_page = app.get("/verify-email").with_cookies_from(&login1).await;
+    second_page.assert_ok();
+    assert_eq!(
+        second_page
+            .assert_inertia()
+            .prop("telegram_verification.deep_link")
+            .and_then(|value| value.as_str()),
+        Some(link1.as_str())
+    );
+
+    let webhook_body = |tg_id: i64, username: &str, text: &str| {
+        json!({
+            "update_id": 1001,
+            "message": {
+                "message_id": 10,
+                "from": { "id": tg_id, "is_bot": false, "first_name": "Sara", "username": username },
+                "chat": { "id": tg_id, "type": "private" },
+                "text": text
+            }
+        })
+    };
+
+    // Missing or wrong secret token -> 403.
+    app.post("/api/webhooks/telegram-bot")
+        .json(webhook_body(
+            880001,
+            "sara_bot_test",
+            &format!("/start verify_{nonce1}"),
+        ))
+        .await
+        .assert_status(403);
+    app.post("/api/webhooks/telegram-bot")
+        .header("X-Telegram-Bot-Api-Secret-Token", "wrong_secret")
+        .json(webhook_body(
+            880001,
+            "sara_bot_test",
+            &format!("/start verify_{nonce1}"),
+        ))
+        .await
+        .assert_status(403);
+
+    // Valid secret delivers 6-digit code via mock Bot API.
+    app.post("/api/webhooks/telegram-bot")
+        .header("X-Telegram-Bot-Api-Secret-Token", "test_webhook_secret_01")
+        .json(webhook_body(
+            880001,
+            "sara_bot_test",
+            &format!("/start verify_{nonce1}"),
+        ))
+        .await
+        .assert_ok();
+
+    let code = {
+        let messages = mock_servers().bot_messages.lock().expect("lock");
+        let (chat_id, text) = messages
+            .iter()
+            .rev()
+            .find(|(id, _)| *id == 880001)
+            .expect("bot verification code message");
+        assert_eq!(*chat_id, 880001);
+        extract_six_digit_code(text)
+    };
+
+    // Wrong code -> 422 AND persists attempts increment.
+    let wrong_code = if code == "000000" { "111111" } else { "000000" };
+    app.post("/verify-email/telegram/verify")
+        .with_cookies_from(&login1)
+        .json(json!({ "code": wrong_code }))
+        .await
+        .assert_status(422);
+    let attempts = db::query!(
+        "SELECT attempts FROM account_telegram_bot_verifications WHERE user_id = {user1_id} ORDER BY id DESC LIMIT 1"
+    )
+    .scalar::<i32>()
+    .await?;
+    assert_eq!(attempts, Some(1));
+
+    // Correct code entered with Persian digits verifies & links account 1-to-1.
+    app.post("/verify-email/telegram/verify")
+        .with_cookies_from(&login1)
+        .json(json!({ "code": to_persian_digits(&code) }))
+        .await
+        .assert_redirect_to("/files");
+
+    assert!(User::find_or_fail(user1.id).await?.email_verified_at.is_some());
+    app.assert_database_has(
+        "account_telegram_identities",
+        json!({ "user_id": user1_id, "telegram_user_id": 880001, "username": "sara_bot_test" }),
+    )
+    .await;
+
+    // Second unverified user cannot reuse the already-linked Telegram account.
+    let login2 = app
+        .post("/login")
+        .form([("email", user2.email.as_str()), ("password", "password")])
+        .await;
+    login2.assert_redirect_to("/files").assert_authenticated_as(&user2);
+    let user2_page = app.get("/verify-email").with_cookies_from(&login2).await;
+    user2_page.assert_ok();
+    let link2 = user2_page
+        .assert_inertia()
+        .prop("telegram_verification.deep_link")
+        .and_then(|value| value.as_str())
+        .expect("deep_link 2")
+        .to_owned();
+    let nonce2 = extract_verify_nonce(&link2);
+
+    let msg_before = mock_servers().bot_messages.lock().expect("lock").len();
+    app.post("/api/webhooks/telegram-bot")
+        .header("X-Telegram-Bot-Api-Secret-Token", "test_webhook_secret_01")
+        .json(webhook_body(
+            880001,
+            "sara_bot_test",
+            &format!("/start verify_{nonce2}"),
+        ))
+        .await
+        .assert_ok();
+    {
+        let messages = mock_servers().bot_messages.lock().expect("lock");
+        assert_eq!(messages.len(), msg_before + 1);
+        assert!(messages.last().unwrap().1.contains("already linked"));
+    }
+    let user2_code_hash = db::query!(
+        "SELECT code_hash FROM account_telegram_bot_verifications WHERE user_id = {user2_id} ORDER BY id DESC LIMIT 1"
+    )
+    .scalar::<Option<String>>()
+    .await?
+    .flatten();
+    assert!(user2_code_hash.is_none());
+
+    app.post("/verify-email/telegram/verify")
+        .with_cookies_from(&login2)
+        .json(json!({ "code": code }))
+        .await
+        .assert_status(422);
+    assert!(User::find_or_fail(user2.id).await?.email_verified_at.is_none());
+
+    // Refreshing user2's link invalidates the old nonce.
+    let refreshed = app.post("/verify-email/telegram/link").with_cookies_from(&login2).await;
+    refreshed.assert_redirect();
+    let user2_new_page = app.get("/verify-email").with_cookies_from(&login2).await;
+    let new_link2 = user2_new_page
+        .assert_inertia()
+        .prop("telegram_verification.deep_link")
+        .and_then(|value| value.as_str())
+        .expect("refreshed deep_link 2")
+        .to_owned();
+    assert_ne!(new_link2, link2);
+
+    let before_expired = mock_servers().bot_messages.lock().expect("lock").len();
+    app.post("/api/webhooks/telegram-bot")
+        .header("X-Telegram-Bot-Api-Secret-Token", "test_webhook_secret_01")
+        .json(webhook_body(880002, "new_user_tg", &format!("/start verify_{nonce2}")))
+        .await
+        .assert_ok();
+    {
+        let messages = mock_servers().bot_messages.lock().expect("lock");
+        assert_eq!(messages.len(), before_expired + 1);
+        assert!(messages.last().unwrap().1.contains("expired"));
+    }
+
+    // Webhook setup/delete helpers send expected Bot API requests.
+    let base = mock_servers().base_url.as_str();
+    let hook_calls_before = mock_servers().webhook_calls.lock().expect("lock").len();
+    app::domains::identity::telegram_auth::set_telegram_bot_webhook(
+        base,
+        TEST_BOT_TOKEN,
+        "https://example.test/api/webhooks/telegram-bot",
+        "test_webhook_secret_01",
+    )
+    .await?;
+    app::domains::identity::telegram_auth::delete_telegram_bot_webhook(base, TEST_BOT_TOKEN).await?;
+    let calls = mock_servers().webhook_calls.lock().expect("lock");
+    assert_eq!(calls.len(), hook_calls_before + 2);
+    assert_eq!(calls[hook_calls_before].0, "setWebhook");
+    assert_eq!(
+        calls[hook_calls_before].1["secret_token"].as_str(),
+        Some("test_webhook_secret_01")
+    );
+    assert_eq!(calls[hook_calls_before + 1].0, "deleteWebhook");
 
     Ok(())
 }

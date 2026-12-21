@@ -157,3 +157,19 @@ void test('Telegram auth and connection 409 errors map to accurate Persian guida
         assert.doesNotMatch(localized, /هیچ تغییر گروهی ناقصی/);
     }
 });
+
+void test('Telegram bot verification errors map to accurate Persian guidance', () => {
+    assert.match(
+        localizeServerError(422, 'Invalid or expired Telegram verification code.', 'fa'),
+        /کد تأیید تلگرام نامعتبر/,
+    );
+    assert.match(localizeServerError(503, 'Telegram verification is not configured.', 'fa'), /پیکربندی نشده است/);
+    assert.match(
+        localizeServerError(409, 'Telegram account is already linked to another user.', 'fa'),
+        /RoxiFile دیگر استفاده شده/,
+    );
+    assert.match(
+        localizeServerError(409, 'Another Telegram account is already linked to this user.', 'fa'),
+        /حساب تلگرام دیگر متصل شده/,
+    );
+});

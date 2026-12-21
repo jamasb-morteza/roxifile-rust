@@ -87,6 +87,17 @@ pub fn routes(route: &mut Router) {
             .post("/verify-email", resend)
             .middleware(Throttle::per_minute(6).bucket("account-resend"));
         route
+            .post(
+                "/verify-email/telegram/link",
+                super::telegram::refresh_verification_link,
+            )
+            .middleware(Throttle::per_minute(6).bucket("telegram-verify-link"))
+            .middleware(LimitBody::bytes(256));
+        route
+            .post("/verify-email/telegram/verify", super::telegram::verify_bot_code)
+            .middleware(Throttle::per_minute(10).bucket("telegram-verify-code"))
+            .middleware(LimitBody::bytes(512));
+        route
             .get("/verify-email/{id}/{hash}", verify)
             .middleware(Throttle::per_minute(6).bucket("account-verify"));
         route.get("/account", account_page);
@@ -387,11 +398,29 @@ pub async fn reset(passwords: Passwords<User>, Valid(form): Valid<Reset>) -> lar
 }
 
 #[laravel::auth::page(verification_notice)]
-pub async fn verification_page(user: Authenticated<User>) -> Page {
-    inertia::render(
+pub async fn verification_page(user: Authenticated<User>, session: Session) -> laravel::Result<Response> {
+    if user.email_verified_at.is_some() {
+        return Ok(Redirect::to("/files").into_response());
+    }
+    let cached_nonce: Option<String> = session.get("tg_bot_verify_nonce");
+    let telegram_verification =
+        match auth_actions::ensure_telegram_bot_verification_challenge(&user, cached_nonce.as_deref()).await? {
+            Some((state, nonce)) => {
+                session.put("tg_bot_verify_nonce", &nonce);
+                Some(state)
+            }
+            None => None,
+        };
+    Ok(inertia::render(
         "Auth/AccountForm",
-        props! { "mode" => "verify", "email" => &user.email },
+        props! {
+            "mode" => "verify",
+            "email" => &user.email,
+            "email_verification_enabled" => auth_actions::email_verification_available(),
+            "telegram_verification" => telegram_verification,
+        },
     )
+    .into_response())
 }
 
 pub async fn resend(user: Authenticated<User>, verification: EmailVerification<User>) -> laravel::Result<Redirect> {

@@ -1,7 +1,8 @@
 use super::super::dto::auth::{
-    LoginDto, RegisterUserDto, ResetPasswordDto, SendPasswordResetLinkDto, TelegramCodeRequestDto,
-    TelegramCodeVerifyDto, TelegramLinkCodeRequestDto, TelegramLinkCodeVerifyDto, TelegramRecoveryRequestDto,
-    TelegramRecoveryResetDto, TelegramWidgetAuthDto,
+    LoginDto, RegisterUserDto, ResetPasswordDto, SendPasswordResetLinkDto, TelegramBotCodeVerifyDto,
+    TelegramBotVerificationState, TelegramBotWebhookMessage, TelegramCodeRequestDto, TelegramCodeVerifyDto,
+    TelegramLinkCodeRequestDto, TelegramLinkCodeVerifyDto, TelegramRecoveryRequestDto, TelegramRecoveryResetDto,
+    TelegramWidgetAuthDto,
 };
 use super::super::services::{google_one_tap, telegram_auth};
 use crate::config::TelegramAuth;
@@ -53,7 +54,7 @@ pub(crate) async fn register_user(
     .await?;
     auth.login(&user).await?;
     tracing::info!(user_id = user.id, event = "registration", "Account security event");
-    if secure_mail_available() {
+    if !telegram_bot_verification_configured() && secure_mail_available() {
         verification.send_link(&user).await?;
     }
     Ok(())
@@ -79,6 +80,523 @@ pub(crate) async fn reset_password(passwords: Passwords<User>, dto: ResetPasswor
     let user = passwords.reset(&dto.email, &dto.token, &dto.password).await?;
     tracing::info!(user_id = user.id, event = "password_reset", "Account security event");
     Ok(())
+}
+
+pub(crate) fn email_verification_available() -> bool {
+    secure_mail_available()
+}
+
+pub(crate) fn telegram_bot_verification_configured() -> bool {
+    telegram_auth_config().is_some_and(|cfg| cfg.configured() && cfg.resolved_webhook_secret().is_some())
+}
+
+pub(crate) async fn ensure_telegram_bot_verification_challenge(
+    actor: &User,
+    cached_nonce: Option<&str>,
+) -> laravel::Result<Option<(TelegramBotVerificationState, String)>> {
+    if actor.email_verified_at.is_some() {
+        return Ok(None);
+    }
+    let Some(config) = telegram_auth_config().filter(|cfg| cfg.configured() && cfg.resolved_webhook_secret().is_some())
+    else {
+        return Ok(None);
+    };
+    let Some(bot_username) = config.normalized_username().map(str::to_owned) else {
+        return Ok(None);
+    };
+    let actor_id = i64::try_from(actor.id)?;
+    let has_active_code = db::query!(
+        "SELECT EXISTS(
+            SELECT 1 FROM account_telegram_bot_verifications
+            WHERE user_id = {actor_id}
+              AND consumed_at IS NULL
+              AND code_hash IS NOT NULL
+              AND code_expires_at > clock_timestamp()
+        )"
+    )
+    .scalar::<bool>()
+    .await?
+    .unwrap_or(false);
+
+    if let Some(nonce) = cached_nonce.filter(|value| is_valid_verification_nonce(value)) {
+        let token_hash = telegram_auth::sha256_hex(nonce);
+        if let Some(row) = db::query!(
+            "SELECT floor(extract(epoch FROM expires_at))::bigint::text AS expires_at_unix,
+                    (code_hash IS NOT NULL AND code_expires_at > clock_timestamp()) AS row_code_sent
+             FROM account_telegram_bot_verifications
+             WHERE user_id = {actor_id}
+               AND token_hash = {token_hash}
+               AND consumed_at IS NULL
+               AND expires_at > clock_timestamp()
+             LIMIT 1"
+        )
+        .select_one()
+        .await?
+        {
+            let expires_at_unix: String = row.try_get("expires_at_unix")?;
+            let row_code_sent: bool = row.try_get("row_code_sent")?;
+            let deep_link = format!("https://t.me/{bot_username}?start=verify_{nonce}");
+            return Ok(Some((
+                TelegramBotVerificationState {
+                    bot_username,
+                    deep_link,
+                    code_sent: row_code_sent || has_active_code,
+                    expires_at_unix,
+                },
+                nonce.to_owned(),
+            )));
+        }
+    }
+
+    let nonce = random_verification_nonce()?;
+    let token_hash = telegram_auth::sha256_hex(&nonce);
+    let expires_at_unix = db::query!(
+        "INSERT INTO account_telegram_bot_verifications (user_id, token_hash, expires_at)
+         VALUES ({actor_id}, {token_hash}, clock_timestamp() + interval '15 minutes')
+         RETURNING floor(extract(epoch FROM expires_at))::bigint::text AS expires_at_unix"
+    )
+    .insert_returning()
+    .await?
+    .ok_or_else(|| laravel::abort_with(500, "Failed to create Telegram verification challenge."))?
+    .try_get::<String>("expires_at_unix")?;
+
+    let deep_link = format!("https://t.me/{bot_username}?start=verify_{nonce}");
+    Ok(Some((
+        TelegramBotVerificationState {
+            bot_username,
+            deep_link,
+            code_sent: has_active_code,
+            expires_at_unix,
+        },
+        nonce,
+    )))
+}
+
+pub(crate) async fn refresh_telegram_bot_verification_challenge(
+    actor: &User,
+) -> laravel::Result<(TelegramBotVerificationState, String)> {
+    let config = telegram_auth_config()
+        .filter(|cfg| cfg.configured() && cfg.resolved_webhook_secret().is_some())
+        .ok_or_else(|| laravel::abort_with(503, "Telegram verification is not configured."))?;
+    let bot_username = config
+        .normalized_username()
+        .map(str::to_owned)
+        .ok_or_else(|| laravel::abort_with(503, "Telegram verification is not configured."))?;
+    let actor_id = i64::try_from(actor.id)?;
+    let nonce = random_verification_nonce()?;
+    let token_hash = telegram_auth::sha256_hex(&nonce);
+
+    let expires_at_unix = db::transaction(async |_| {
+        db::query!(
+            "UPDATE account_telegram_bot_verifications
+             SET consumed_at = clock_timestamp(), updated_at = clock_timestamp()
+             WHERE user_id = {actor_id} AND consumed_at IS NULL"
+        )
+        .update()
+        .await?;
+        db::query!(
+            "INSERT INTO account_telegram_bot_verifications (user_id, token_hash, expires_at)
+             VALUES ({actor_id}, {token_hash}, clock_timestamp() + interval '15 minutes')
+             RETURNING floor(extract(epoch FROM expires_at))::bigint::text AS expires_at_unix"
+        )
+        .insert_returning()
+        .await?
+        .ok_or_else(|| laravel::abort_with(500, "Failed to refresh Telegram verification challenge."))?
+        .try_get::<String>("expires_at_unix")
+    })
+    .await?;
+
+    let deep_link = format!("https://t.me/{bot_username}?start=verify_{nonce}");
+    Ok((
+        TelegramBotVerificationState {
+            bot_username,
+            deep_link,
+            code_sent: false,
+            expires_at_unix,
+        },
+        nonce,
+    ))
+}
+
+pub(crate) async fn handle_telegram_bot_webhook(
+    secret_header: Option<&str>,
+    message: Option<TelegramBotWebhookMessage>,
+) -> laravel::Result<()> {
+    let config = telegram_auth_config()
+        .filter(|cfg| cfg.configured())
+        .ok_or_else(|| laravel::abort_with(404, "Telegram verification is not configured."))?;
+    let expected_secret = config
+        .resolved_webhook_secret()
+        .ok_or_else(|| laravel::abort_with(404, "Telegram verification is not configured."))?;
+    let provided_secret = secret_header.unwrap_or("").trim();
+    if provided_secret.is_empty()
+        || !telegram_auth::constant_time_eq_bytes(provided_secret.as_bytes(), expected_secret.as_bytes())
+    {
+        return Err(laravel::abort_with(403, "Invalid Telegram webhook secret."));
+    }
+
+    let Some(msg) = message else {
+        return Ok(());
+    };
+    if msg.chat_type != "private"
+        || msg.from_is_bot
+        || msg.chat_id <= 0
+        || msg.from_id <= 0
+        || msg.chat_id != msg.from_id
+    {
+        return Ok(());
+    }
+
+    let bot_username = config.normalized_username().unwrap_or("");
+    let Some(payload) = parse_bot_start_payload(&msg.text, bot_username) else {
+        return Ok(());
+    };
+
+    let Some(nonce) = payload
+        .and_then(|value| value.strip_prefix("verify_"))
+        .filter(|value| is_valid_verification_nonce(value))
+    else {
+        let help = "برای تأیید حساب RoxiFile، لطفاً از طریق لینک داخل صفحهٔ تأیید حساب بات را باز کنید.\nOpen the verification link from RoxiFile to get your 6-digit code.";
+        telegram_auth::send_telegram_bot_message(&config.bot_api_url, &config.bot_token, msg.chat_id, help).await?;
+        return Ok(());
+    };
+
+    enum WebhookOutcome {
+        Reply(String),
+        SendCode(String),
+    }
+
+    let token_hash = telegram_auth::sha256_hex(nonce);
+    let from_id = msg.from_id;
+    let chat_id = msg.chat_id;
+    let clean_username = msg
+        .from_username
+        .as_deref()
+        .map(|value| value.trim().trim_start_matches('@'))
+        .filter(|value| !value.is_empty())
+        .map(|value| value.chars().take(64).collect::<String>());
+    let clean_first: String = {
+        let trimmed = msg.from_first_name.trim();
+        if trimmed.is_empty() {
+            "Telegram".to_owned()
+        } else {
+            trimmed.chars().take(255).collect()
+        }
+    };
+    let clean_last = msg
+        .from_last_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.chars().take(255).collect::<String>());
+
+    let outcome = db::transaction(async |_| {
+        let Some(row) = db::query!(
+            "SELECT id, user_id
+             FROM account_telegram_bot_verifications
+             WHERE token_hash = {token_hash}
+               AND consumed_at IS NULL
+               AND expires_at > clock_timestamp()
+             LIMIT 1
+             FOR UPDATE"
+        )
+        .select_one()
+        .await?
+        else {
+            return Ok::<_, laravel::Error>(WebhookOutcome::Reply(
+                "این لینک تأیید نامعتبر است یا منقضی شده. لطفاً از RoxiFile لینک جدید بسازید.\nThis verification link is invalid or expired."
+                    .to_owned(),
+            ));
+        };
+
+        let row_id: i64 = row.try_get("id")?;
+        let target_user_id: i64 = row.try_get("user_id")?;
+
+        let Some(user_row) = db::query!(
+            "SELECT (suspended_at IS NOT NULL) AS suspended, (email_verified_at IS NOT NULL) AS verified
+             FROM users
+             WHERE id = {target_user_id}
+             FOR SHARE"
+        )
+        .select_one()
+        .await?
+        else {
+            db::query!(
+                "UPDATE account_telegram_bot_verifications
+                 SET consumed_at = clock_timestamp(), updated_at = clock_timestamp()
+                 WHERE id = {row_id}"
+            )
+            .update()
+            .await?;
+            return Ok(WebhookOutcome::Reply(
+                "این حساب در دسترس نیست.\nThis account is unavailable.".to_owned(),
+            ));
+        };
+
+        if user_row.try_get::<bool>("suspended")? {
+            db::query!(
+                "UPDATE account_telegram_bot_verifications
+                 SET consumed_at = clock_timestamp(), updated_at = clock_timestamp()
+                 WHERE id = {row_id}"
+            )
+            .update()
+            .await?;
+            return Ok(WebhookOutcome::Reply(
+                "این حساب تعلیق شده است.\nThis account is unavailable.".to_owned(),
+            ));
+        }
+
+        if user_row.try_get::<bool>("verified")? {
+            db::query!(
+                "UPDATE account_telegram_bot_verifications
+                 SET consumed_at = clock_timestamp(), updated_at = clock_timestamp()
+                 WHERE id = {row_id}"
+            )
+            .update()
+            .await?;
+            return Ok(WebhookOutcome::Reply(
+                "این حساب قبلاً تأیید شده است.\nThis account is already verified.".to_owned(),
+            ));
+        }
+
+        if let Some(existing_owner) = db::query!(
+            "SELECT user_id FROM account_telegram_identities WHERE telegram_user_id = {from_id} LIMIT 1"
+        )
+        .scalar::<i64>()
+        .await?
+            && existing_owner != target_user_id
+        {
+            return Ok(WebhookOutcome::Reply(
+                "این حساب تلگرام قبلاً برای تأیید یا اتصال به یک حساب RoxiFile دیگر استفاده شده است.\nThis Telegram account is already linked to another RoxiFile account."
+                    .to_owned(),
+            ));
+        }
+
+        if let Some(Some(existing_tg_id)) = db::query!(
+            "SELECT telegram_user_id FROM account_telegram_identities WHERE user_id = {target_user_id} LIMIT 1"
+        )
+        .scalar::<Option<i64>>()
+        .await?
+            && existing_tg_id != from_id
+        {
+            return Ok(WebhookOutcome::Reply(
+                "این حساب RoxiFile قبلاً به یک حساب تلگرام دیگر متصل شده است.\nThis RoxiFile account is already linked to another Telegram account."
+                    .to_owned(),
+            ));
+        }
+
+        let code = random_six_digit_code()?;
+        let code_hash = telegram_auth::sha256_hex(&code);
+        db::query!(
+            "UPDATE account_telegram_bot_verifications
+             SET telegram_user_id = {from_id},
+                 telegram_chat_id = {chat_id},
+                 telegram_username = {clean_username},
+                 telegram_first_name = {clean_first},
+                 telegram_last_name = {clean_last},
+                 code_hash = {code_hash},
+                 code_issued_at = clock_timestamp(),
+                 code_expires_at = clock_timestamp() + interval '5 minutes',
+                 attempts = 0,
+                 updated_at = clock_timestamp()
+             WHERE id = {row_id}"
+        )
+        .update()
+        .await?;
+
+        Ok(WebhookOutcome::SendCode(code))
+    })
+    .await?;
+
+    let text = match outcome {
+        WebhookOutcome::Reply(reply) => reply,
+        WebhookOutcome::SendCode(code) => format!(
+            "کد تأیید حساب RoxiFile شما: {code}\nاعتبار: ۵ دقیقه.\n\nYour RoxiFile verification code: {code} (valid for 5 minutes)."
+        ),
+    };
+    telegram_auth::send_telegram_bot_message(&config.bot_api_url, &config.bot_token, chat_id, &text).await?;
+    Ok(())
+}
+
+pub(crate) async fn verify_telegram_bot_verification_code(
+    actor: &User,
+    dto: TelegramBotCodeVerifyDto,
+) -> laravel::Result<()> {
+    let normalized = telegram_auth::normalize_otp_digits(&dto.code);
+    if normalized.len() != 6 || !normalized.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(laravel::abort_with(
+            422,
+            "Invalid or expired Telegram verification code.",
+        ));
+    }
+    let actor_id = i64::try_from(actor.id)?;
+    let submitted_hash = telegram_auth::sha256_hex(&normalized);
+
+    enum BotVerifyOutcome {
+        InvalidOrExpired,
+        WrongCode,
+        TelegramTaken,
+        UserAlreadyLinked,
+        Verified,
+    }
+
+    let outcome = db::transaction(async |_| {
+        let Some(row) = db::query!(
+            "SELECT id, code_hash, telegram_user_id, telegram_username, telegram_first_name, telegram_last_name
+             FROM account_telegram_bot_verifications
+             WHERE user_id = {actor_id}
+               AND consumed_at IS NULL
+               AND code_hash IS NOT NULL
+               AND telegram_user_id IS NOT NULL
+               AND code_expires_at > clock_timestamp()
+               AND attempts < 5
+             ORDER BY code_issued_at DESC NULLS LAST, id DESC
+             LIMIT 1
+             FOR UPDATE"
+        )
+        .select_one()
+        .await?
+        else {
+            return Ok::<_, laravel::Error>(BotVerifyOutcome::InvalidOrExpired);
+        };
+
+        let row_id: i64 = row.try_get("id")?;
+        let stored_hash: String = row.try_get("code_hash")?;
+        if !telegram_auth::constant_time_eq_hex(&submitted_hash, &stored_hash) {
+            db::query!(
+                "UPDATE account_telegram_bot_verifications
+                 SET attempts = attempts + 1, updated_at = clock_timestamp()
+                 WHERE id = {row_id}"
+            )
+            .update()
+            .await?;
+            return Ok(BotVerifyOutcome::WrongCode);
+        }
+
+        let tg_id: i64 = row.try_get("telegram_user_id")?;
+        let raw_username: Option<String> = row.try_get("telegram_username")?;
+        let first_name: String = row
+            .try_get::<Option<String>>("telegram_first_name")?
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| "Telegram".to_owned());
+        let last_name: Option<String> = row.try_get("telegram_last_name")?;
+
+        if let Some(existing_owner) =
+            db::query!("SELECT user_id FROM account_telegram_identities WHERE telegram_user_id = {tg_id} LIMIT 1")
+                .scalar::<i64>()
+                .await?
+            && existing_owner != actor_id
+        {
+            return Ok(BotVerifyOutcome::TelegramTaken);
+        }
+
+        if let Some(Some(existing_tg_id)) =
+            db::query!("SELECT telegram_user_id FROM account_telegram_identities WHERE user_id = {actor_id} LIMIT 1")
+                .scalar::<Option<i64>>()
+                .await?
+            && existing_tg_id != tg_id
+        {
+            return Ok(BotVerifyOutcome::UserAlreadyLinked);
+        }
+
+        let safe_username = match raw_username.filter(|value| !value.trim().is_empty()) {
+            Some(handle) => {
+                let lower = handle.to_ascii_lowercase();
+                let taken_by_other = db::query!(
+                    "SELECT user_id FROM account_telegram_identities WHERE lower(username) = {lower} LIMIT 1"
+                )
+                .scalar::<i64>()
+                .await?
+                .is_some_and(|owner_id| owner_id != actor_id);
+                if taken_by_other { None } else { Some(handle) }
+            }
+            None => None,
+        };
+
+        db::query!(
+            "INSERT INTO account_telegram_identities (user_id, telegram_user_id, username, first_name, last_name)
+             VALUES ({actor_id}, {tg_id}, {safe_username}, {first_name}, {last_name})
+             ON CONFLICT (user_id) DO UPDATE
+             SET telegram_user_id = EXCLUDED.telegram_user_id,
+                 username = COALESCE(EXCLUDED.username, account_telegram_identities.username),
+                 first_name = EXCLUDED.first_name,
+                 last_name = EXCLUDED.last_name,
+                 updated_at = clock_timestamp()"
+        )
+        .insert()
+        .await?;
+
+        db::query!(
+            "UPDATE users
+             SET email_verified_at = COALESCE(email_verified_at, clock_timestamp()),
+                 updated_at = clock_timestamp()
+             WHERE id = {actor_id}"
+        )
+        .update()
+        .await?;
+
+        db::query!(
+            "UPDATE account_telegram_bot_verifications
+             SET consumed_at = clock_timestamp(), updated_at = clock_timestamp()
+             WHERE user_id = {actor_id} AND consumed_at IS NULL"
+        )
+        .update()
+        .await?;
+
+        Ok(BotVerifyOutcome::Verified)
+    })
+    .await?;
+
+    match outcome {
+        BotVerifyOutcome::InvalidOrExpired | BotVerifyOutcome::WrongCode => Err(laravel::abort_with(
+            422,
+            "Invalid or expired Telegram verification code.",
+        )),
+        BotVerifyOutcome::TelegramTaken => Err(laravel::abort_with(
+            409,
+            "Telegram account is already linked to another user.",
+        )),
+        BotVerifyOutcome::UserAlreadyLinked => Err(laravel::abort_with(
+            409,
+            "Another Telegram account is already linked to this user.",
+        )),
+        BotVerifyOutcome::Verified => {
+            tracing::info!(
+                user_id = actor.id,
+                event = "telegram_bot_verified",
+                "Account security event"
+            );
+            Ok(())
+        }
+    }
+}
+
+fn parse_bot_start_payload<'a>(text: &'a str, bot_username: &str) -> Option<Option<&'a str>> {
+    let mut parts = text.split_whitespace();
+    let command = parts.next()?;
+    let matches_start = if command.eq_ignore_ascii_case("/start") {
+        true
+    } else if !bot_username.is_empty() {
+        command.split_once('@').is_some_and(|(cmd, target)| {
+            cmd.eq_ignore_ascii_case("/start") && target.eq_ignore_ascii_case(bot_username)
+        })
+    } else {
+        false
+    };
+    matches_start.then(|| parts.next())
+}
+
+fn is_valid_verification_nonce(nonce: &str) -> bool {
+    (1..=64).contains(&nonce.len())
+        && nonce
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
+fn random_verification_nonce() -> laravel::Result<String> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).map_err(|_| std::io::Error::other("randomness unavailable"))?;
+    Ok(URL_SAFE_NO_PAD.encode(bytes))
 }
 
 pub(crate) async fn send_email_verification(

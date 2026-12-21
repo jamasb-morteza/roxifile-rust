@@ -21,6 +21,8 @@ pub struct TelegramAuth {
     pub bot_username: String,
     #[env("TELEGRAM_LOGIN_BOT_TOKEN", default = "")]
     pub bot_token: String,
+    #[env("TELEGRAM_LOGIN_BOT_WEBHOOK_SECRET", default = "")]
+    pub webhook_secret: String,
     #[env("TELEGRAM_BOT_API_URL", default = "https://api.telegram.org")]
     pub bot_api_url: String,
 }
@@ -34,6 +36,33 @@ impl TelegramAuth {
     pub fn configured(&self) -> bool {
         self.normalized_username().is_some() && !self.bot_token.trim().is_empty()
     }
+
+    pub fn resolved_webhook_secret(&self) -> Option<String> {
+        let explicit = self.webhook_secret.trim();
+        if !explicit.is_empty() {
+            let valid = (1..=256).contains(&explicit.len())
+                && explicit
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'));
+            return valid.then(|| explicit.to_owned());
+        }
+        if !self.configured() {
+            return None;
+        }
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        hasher.update(b"roxi-telegram-bot-webhook-v1:");
+        hasher.update(laravel::config().app.key.as_deref().unwrap_or("").as_bytes());
+        hasher.update(b":");
+        hasher.update(self.bot_token.trim().as_bytes());
+        let digest = hasher.finalize();
+        let mut out = String::with_capacity(64);
+        for byte in digest {
+            use std::fmt::Write as _;
+            let _ = write!(out, "{byte:02x}");
+        }
+        Some(out)
+    }
 }
 
 impl fmt::Debug for TelegramAuth {
@@ -41,6 +70,7 @@ impl fmt::Debug for TelegramAuth {
         f.debug_struct("TelegramAuth")
             .field("bot_username", &self.bot_username)
             .field("bot_token", &"[redacted]")
+            .field("webhook_secret", &"[redacted]")
             .field("bot_api_url", &self.bot_api_url)
             .finish()
     }

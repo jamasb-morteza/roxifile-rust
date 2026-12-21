@@ -54,6 +54,10 @@ Baseline source: `src/http/handlers/account.rs; google.rs`.
 | `reset_password` | Extracted |
 | `send_email_verification` | Extracted |
 | `verify_email` | Extracted |
+| `ensure_telegram_bot_verification_challenge` | Implemented in `identity/actions/auth.rs`; reuses active nonce per session, returns `t.me/<bot>?start=verify_<nonce>` deep link |
+| `refresh_telegram_bot_verification_challenge` | Implemented in `identity/actions/auth.rs`; rotates nonce and invalidates prior unconsumed challenges |
+| `handle_telegram_bot_webhook` | Implemented in `identity/actions/auth.rs`; constant-time secret header verification, private `/start verify_<nonce>`, 1-to-1 Telegram identity check, sends 6-digit OTP via Bot API |
+| `verify_telegram_bot_verification_code` | Implemented in `identity/actions/auth.rs`; normalized 6-digit OTP check with persisted attempt cap, links `account_telegram_identities`, sets `email_verified_at` |
 | `authenticate_with_google` | Extracted |
 
 ## Account & Security — identity — ROXI-REF-02

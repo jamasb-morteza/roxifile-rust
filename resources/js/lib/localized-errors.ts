@@ -229,6 +229,19 @@ const MESSAGE_MAP_FA: ReadonlyArray<readonly [RegExp, string]> = [
         /telegram authorization challenge expired or unknown/i,
         'مهلت کد یا لینک ورود تلگرام به پایان رسیده است. دوباره درخواست کد یا لینک جدید دهید.',
     ],
+    [
+        /invalid or expired telegram verification code/i,
+        'کد تأیید تلگرام نامعتبر است یا مهلت آن به پایان رسیده است. لینک بات را دوباره باز کنید و کد تازه بگیرید.',
+    ],
+    [/telegram verification is not configured/i, 'تأیید حساب از طریق بات تلگرام روی این سرور پیکربندی نشده است.'],
+    [
+        /telegram account is already linked to another user/i,
+        'این حساب تلگرام قبلاً برای تأیید یا اتصال به یک حساب RoxiFile دیگر استفاده شده است.',
+    ],
+    [
+        /another telegram account is already linked to this user/i,
+        'حساب RoxiFile شما قبلاً به یک حساب تلگرام دیگر متصل شده است.',
+    ],
 ];
 
 function fieldLabelFa(rawField: string): string {

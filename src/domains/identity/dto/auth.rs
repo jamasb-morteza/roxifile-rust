@@ -1,4 +1,28 @@
 use laravel::hash::Password;
+use serde::Serialize;
+
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct TelegramBotVerificationState {
+    pub bot_username: String,
+    pub deep_link: String,
+    pub code_sent: bool,
+    pub expires_at_unix: String,
+}
+
+pub(crate) struct TelegramBotCodeVerifyDto {
+    pub code: String,
+}
+
+pub(crate) struct TelegramBotWebhookMessage {
+    pub chat_id: i64,
+    pub chat_type: String,
+    pub from_id: i64,
+    pub from_is_bot: bool,
+    pub from_username: Option<String>,
+    pub from_first_name: String,
+    pub from_last_name: Option<String>,
+    pub text: String,
+}
 
 pub(crate) struct LoginDto {
     pub email: String,

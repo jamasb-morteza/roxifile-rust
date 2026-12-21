@@ -281,6 +281,17 @@ const page = (u) => ({
                           ? 'fixture@example.test'
                           : undefined,
                       token: u.pathname === '/reset-password/fixture-token' ? 'fixture-token' : undefined,
+                      ...(u.pathname === '/verify-email' && u.searchParams.get('tg_verify') === '1'
+                          ? {
+                                email_verification_enabled: false,
+                                telegram_verification: {
+                                    bot_username: 'roxi_verify_bot',
+                                    deep_link: 'https://t.me/roxi_verify_bot?start=verify_fixture_nonce_1234',
+                                    code_sent: true,
+                                    expires_at_unix: '1796380900',
+                                },
+                            }
+                          : {}),
                       errors: {},
                   }
                 : u.pathname === '/account'
@@ -2138,6 +2149,15 @@ const server = createServer(async (req, res) => {
                 limit: pageSize,
                 has_more: offset + rows.length < allRows.length,
             });
+            return;
+        }
+        if (req.method === 'POST' && u.pathname === '/verify-email/telegram/verify') {
+            let raw = '';
+            for await (const chunk of req) raw += chunk;
+            const body = raw ? JSON.parse(raw) : {};
+            assert.equal(body.code, '۱۲۳۴۵۶');
+            res.writeHead(303, { Location: '/files' });
+            res.end();
             return;
         }
         if (req.method === 'GET' && u.pathname === '/media/telegram-connections') {
@@ -4317,6 +4337,26 @@ try {
     console.log(
         'PASS: all six auth modes, Persian RTL, recovery and verification form contracts, expired-link fallback.',
     );
+    await cdp('Page.navigate', { url: base + '/verify-email?tg_verify=1' });
+    await wait('document.querySelector("h1")?.textContent === "تأیید حساب با تلگرام"');
+    assert.equal(
+        await evaluate(
+            'getComputedStyle(document.querySelector("main")).direction === "rtl" && document.documentElement.scrollWidth <= innerWidth',
+        ),
+        true,
+        'Telegram bot verification page stays horizontally contained in RTL',
+    );
+    assert.equal(
+        await evaluate(
+            'document.querySelector("[data-telegram-verify-link]")?.getAttribute("href") === "https://t.me/roxi_verify_bot?start=verify_fixture_nonce_1234" && !!document.querySelector("[data-telegram-verify-refresh]")',
+        ),
+        true,
+        'Telegram bot verification link and refresh control render properly',
+    );
+    await input('[data-telegram-verify-form] input[name="code"]', '۱۲۳۴۵۶');
+    await evaluate('document.querySelector("[data-telegram-verify-form] button[type=submit]").click()');
+    await wait('location.pathname === "/files"');
+    console.log('PASS: Telegram bot verification page, deep link, refresh button, Persian digits submit, RTL mobile.');
     await cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
     await cdp('Page.navigate', { url: base + '/admin' });
     await wait('location.pathname === "/admin" && !!document.querySelector("main table")');

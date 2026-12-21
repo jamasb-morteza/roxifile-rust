@@ -321,7 +321,9 @@ export default function AccountSettings({
                                                 href="/verify-email"
                                                 className={buttonVariants({ variant: 'outline', size: 'sm' })}
                                             >
-                                                {t('Verify email', 'تأیید ایمیل')}
+                                                {telegram_bot_username
+                                                    ? t('Verify via Telegram', 'تأیید با تلگرام')
+                                                    : t('Verify email', 'تأیید ایمیل')}
                                             </Link>
                                         )}
                                     </div>

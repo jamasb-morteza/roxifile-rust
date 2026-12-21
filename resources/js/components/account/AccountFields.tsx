@@ -27,6 +27,8 @@ const statuses: Record<string, string> = {
     'Telegram verification code sent.': 'کد تأیید به تلگرام ارسال شد.',
     'If a linked Telegram account matches, a recovery code has been sent.':
         'اگر حساب تلگرام متصلی یافت شود، کد بازیابی ارسال خواهد شد.',
+    'Telegram verification link refreshed.': 'لینک جدید تأیید تلگرام ساخته شد.',
+    'Account verified via Telegram.': 'حساب شما با موفقیت از طریق تلگرام تأیید شد.',
 };
 
 export function AccountStatus({ status }: { status: unknown }) {

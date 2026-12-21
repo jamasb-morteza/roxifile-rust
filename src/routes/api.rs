@@ -12,6 +12,14 @@ pub fn routes(route: &mut Router) {
 
     route.get("/ready", readiness::show);
 
+    route
+        .post(
+            "/webhooks/telegram-bot",
+            crate::domains::identity::http::handlers::telegram::bot_webhook,
+        )
+        .middleware(Throttle::per_minute(120).bucket("telegram-bot-webhook"))
+        .middleware(LimitBody::bytes(65536));
+
     route.get("/v1/openapi.json", api_v1::openapi);
 
     route
