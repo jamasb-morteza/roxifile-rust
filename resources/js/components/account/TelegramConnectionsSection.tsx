@@ -32,6 +32,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { IconBadge } from '@/components/ui/icon-badge';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { AppSelect } from '@/components/ui/select';
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
 import { Switch } from '@/components/ui/switch';
 import { useNavigationGuard } from '@/layouts/navigation-guard';
@@ -1858,14 +1859,15 @@ export function TelegramConnectionsSection({
                     <div className="mt-3 grid gap-3 sm:grid-cols-2">
                         <div className="space-y-1">
                             <Label>{t('Destination kind', 'نوع مقصد')}</Label>
-                            <select
+                            <AppSelect
+                                aria-label={t('Destination kind', 'نوع مقصد')}
                                 value={driveManualKind}
-                                onChange={(e) => setDriveManualKind(e.target.value as 'channel' | 'group')}
-                                className="h-9 w-full rounded-lg border border-input bg-background px-3 text-sm"
-                            >
-                                <option value="channel">{t('Private channel', 'کانال خصوصی')}</option>
-                                <option value="group">{t('Private group', 'گروه خصوصی')}</option>
-                            </select>
+                                onValueChange={(nextValue) => setDriveManualKind(nextValue as 'channel' | 'group')}
+                                options={[
+                                    { value: 'channel', label: t('Private channel', 'کانال خصوصی') },
+                                    { value: 'group', label: t('Private group', 'گروه خصوصی') },
+                                ]}
+                            />
                         </div>
                         <div className="space-y-1">
                             <Label>{t('Target chat ID', 'شناسه عددی چت')}</Label>
@@ -2041,22 +2043,26 @@ export function TelegramConnectionsSection({
                                 </div>
                                 <div className="space-y-1">
                                     <Label htmlFor={`tg-edit-dest-${connection.id}`}>{t('Destination', 'مقصد')}</Label>
-                                    <select
+                                    <AppSelect
                                         id={`tg-edit-dest-${connection.id}`}
+                                        aria-label={t('Destination', 'مقصد')}
                                         value={editDestKind}
-                                        onChange={(e) =>
-                                            setEditDestKind(e.target.value as 'saved_messages' | 'channel' | 'group')
+                                        onValueChange={(nextValue) =>
+                                            setEditDestKind(nextValue as 'saved_messages' | 'channel' | 'group')
                                         }
-                                        className="h-9 w-full rounded-lg border border-input bg-background px-3 text-sm"
-                                    >
-                                        {isPersonal && (
-                                            <option value="saved_messages">
-                                                {t('Saved Messages', 'پیام‌های ذخیره‌شده')}
-                                            </option>
-                                        )}
-                                        <option value="channel">{t('Private channel', 'کانال خصوصی')}</option>
-                                        <option value="group">{t('Private group', 'گروه خصوصی')}</option>
-                                    </select>
+                                        options={[
+                                            ...(isPersonal
+                                                ? [
+                                                      {
+                                                          value: 'saved_messages',
+                                                          label: t('Saved Messages', 'پیام‌های ذخیره‌شده'),
+                                                      },
+                                                  ]
+                                                : []),
+                                            { value: 'channel', label: t('Private channel', 'کانال خصوصی') },
+                                            { value: 'group', label: t('Private group', 'گروه خصوصی') },
+                                        ]}
+                                    />
                                 </div>
                                 {editDestKind !== 'saved_messages' && (
                                     <>
@@ -2675,17 +2681,18 @@ export function TelegramConnectionsSection({
                                             <Label htmlFor="tg-create-bot-kind">
                                                 {t('Initial destination', 'مقصد اولیه')}
                                             </Label>
-                                            <select
+                                            <AppSelect
                                                 id="tg-create-bot-kind"
+                                                aria-label={t('Initial destination', 'مقصد اولیه')}
                                                 value={createDestKind}
-                                                onChange={(e) =>
-                                                    setCreateDestKind(e.target.value as 'channel' | 'group')
+                                                onValueChange={(nextValue) =>
+                                                    setCreateDestKind(nextValue as 'channel' | 'group')
                                                 }
-                                                className="h-9 w-full rounded-lg border border-input bg-background px-3 text-sm"
-                                            >
-                                                <option value="channel">{t('Private channel', 'کانال خصوصی')}</option>
-                                                <option value="group">{t('Private group', 'گروه خصوصی')}</option>
-                                            </select>
+                                                options={[
+                                                    { value: 'channel', label: t('Private channel', 'کانال خصوصی') },
+                                                    { value: 'group', label: t('Private group', 'گروه خصوصی') },
+                                                ]}
+                                            />
                                         </div>
                                         <div className="space-y-1">
                                             <Label htmlFor="tg-create-chat-id">
@@ -2796,18 +2803,15 @@ export function TelegramConnectionsSection({
                                     {t('Invite another verified user', 'دعوت کاربر تأییدشده دیگر')}
                                 </p>
                                 <div className="grid gap-2 sm:grid-cols-3">
-                                    <select
+                                    <AppSelect
                                         aria-label={t('Source connection', 'اتصال مبدأ')}
                                         value={inviteSessionId || authorizedConnections[0]?.id || ''}
-                                        onChange={(e) => setInviteSessionId(e.target.value)}
-                                        className="h-9 w-full min-w-0 rounded-lg border border-input bg-background px-2 text-sm"
-                                    >
-                                        {authorizedConnections.map((c) => (
-                                            <option key={c.id} value={c.id}>
-                                                #{c.id} {c.label || c.kind}
-                                            </option>
-                                        ))}
-                                    </select>
+                                        onValueChange={setInviteSessionId}
+                                        options={authorizedConnections.map((c) => ({
+                                            value: c.id,
+                                            label: `#${c.id} ${c.label || c.kind}`,
+                                        }))}
+                                    />
                                     <Input
                                         type="email"
                                         value={inviteEmail}
@@ -2824,7 +2828,7 @@ export function TelegramConnectionsSection({
                                         placeholder={t('Quota MiB (optional)', 'سهمیه (مگابایت)')}
                                     />
                                 </div>
-                                <Button type="submit" size="sm" disabled={busyKey === 'invite-create'}>
+                                <Button type="submit" size="sm" loading={busyKey === 'invite-create'}>
                                     {t('Create invite token', 'ساخت کد دعوت')}
                                 </Button>
                                 {issuedInviteToken && (
@@ -2866,12 +2870,7 @@ export function TelegramConnectionsSection({
                                         required
                                     />
                                 </div>
-                                <Button
-                                    type="submit"
-                                    variant="outline"
-                                    size="sm"
-                                    disabled={busyKey === 'invite-accept'}
-                                >
+                                <Button type="submit" variant="outline" size="sm" loading={busyKey === 'invite-accept'}>
                                     {t('Accept', 'پذیرش')}
                                 </Button>
                             </form>
@@ -2886,18 +2885,15 @@ export function TelegramConnectionsSection({
                                     {t('Grant shared Roxi connection access', 'اعطای دسترسی اتصال اشتراکی Roxi')}
                                 </p>
                                 <div className="grid gap-2 sm:grid-cols-3">
-                                    <select
+                                    <AppSelect
                                         aria-label={t('Shared connection', 'اتصال اشتراکی')}
                                         value={grantSessionId || sharedEnabledConnections[0]?.id || ''}
-                                        onChange={(e) => setGrantSessionId(e.target.value)}
-                                        className="h-9 w-full min-w-0 rounded-lg border border-input bg-background px-2 text-sm"
-                                    >
-                                        {sharedEnabledConnections.map((c) => (
-                                            <option key={c.id} value={c.id}>
-                                                #{c.id} {c.label || c.kind}
-                                            </option>
-                                        ))}
-                                    </select>
+                                        onValueChange={setGrantSessionId}
+                                        options={sharedEnabledConnections.map((c) => ({
+                                            value: c.id,
+                                            label: `#${c.id} ${c.label || c.kind}`,
+                                        }))}
+                                    />
                                     <Input
                                         type="email"
                                         value={grantEmail}

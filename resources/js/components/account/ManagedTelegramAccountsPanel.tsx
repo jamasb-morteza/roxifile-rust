@@ -13,6 +13,7 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { AppSelect } from '@/components/ui/select';
 import { errorLabel, json, mutate, RequestError } from '@/lib/catalog-ui';
 import type { Locale } from '@/lib/catalog-ui';
 
@@ -230,19 +231,19 @@ export function ManagedTelegramAccountsPanel({ locale, connections }: { locale: 
                                 <Label htmlFor="managed-telegram-session">
                                     {t('Authorized personal account', 'حساب شخصی احرازشده')}
                                 </Label>
-                                <select
+                                <AppSelect
                                     id="managed-telegram-session"
+                                    aria-label={t('Authorized personal account', 'حساب شخصی احرازشده')}
                                     value={sessionId}
-                                    onChange={(event) => setSessionId(event.target.value)}
-                                    className="h-9 w-full rounded-md border bg-background px-3 text-sm"
-                                >
-                                    <option value="">{t('Select an account', 'انتخاب حساب')}</option>
-                                    {eligible.map((item) => (
-                                        <option key={item.id} value={item.id}>
-                                            {item.label} · #{item.id}
-                                        </option>
-                                    ))}
-                                </select>
+                                    onValueChange={setSessionId}
+                                    options={[
+                                        { value: '', label: t('Select an account', 'انتخاب حساب') },
+                                        ...eligible.map((item) => ({
+                                            value: item.id,
+                                            label: `${item.label} · #${item.id}`,
+                                        })),
+                                    ]}
+                                />
                             </div>
                         </div>
                         <DialogFooter>
@@ -251,8 +252,9 @@ export function ManagedTelegramAccountsPanel({ locale, connections }: { locale: 
                             </DialogClose>
                             <Button
                                 type="button"
+                                loading={busy !== null}
                                 onClick={() => void register()}
-                                disabled={!sessionId || busy !== null}
+                                disabled={!sessionId}
                             >
                                 {busy === 'register' ? (
                                     <LoaderCircle className="size-3.5 animate-spin" />

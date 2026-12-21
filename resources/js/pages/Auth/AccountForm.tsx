@@ -253,7 +253,7 @@ export default function AccountForm({
                                                 {localizeValidationMessage(message, locale)}
                                             </p>
                                         ))}
-                                        <Button type="submit" disabled={processing} className="h-11 w-full">
+                                        <Button type="submit" loading={processing} className="h-11 w-full">
                                             {mode === 'verify'
                                                 ? t('Resend verification link', 'ارسال مجدد پیوند تأیید')
                                                 : t(...titles[mode])}

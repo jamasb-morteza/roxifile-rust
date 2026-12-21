@@ -23,6 +23,7 @@ import DestinationPicker from '@/components/file-manager/DestinationPicker';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { ChoiceCard, ChoiceCardGroup } from '@/components/ui/choice-card';
+import { AppSelect } from '@/components/ui/select';
 import { IconBadge, iconToneClass } from '@/components/ui/icon-badge';
 import { Input } from '@/components/ui/input';
 import { useNavigationGuard } from '@/layouts/navigation-guard';
@@ -687,33 +688,34 @@ export default function SharingIndex() {
                             </ChoiceCardGroup>
                         </div>
                         <div className="grid gap-3 sm:grid-cols-2">
-                            <label className="block space-y-1">
+                            <div className="block space-y-1">
                                 <span>
                                     {targetKind === 'file'
                                         ? t('Select file', 'انتخاب فایل')
                                         : t('Select folder', 'انتخاب پوشه')}
                                 </span>
-                                <select
-                                    className="h-9 w-full rounded-md border border-input bg-background px-2 text-sm"
+                                <AppSelect
+                                    aria-label={
+                                        targetKind === 'file'
+                                            ? t('Select file', 'انتخاب فایل')
+                                            : t('Select folder', 'انتخاب پوشه')
+                                    }
                                     value={targetId}
-                                    onChange={(e) => setTargetId(e.target.value)}
-                                >
-                                    <option value="">
-                                        {t('Choose or enter ID below…', 'انتخاب یا ورود شناسه در پایین…')}
-                                    </option>
-                                    {targetKind === 'file'
-                                        ? files.map((f) => (
-                                              <option key={f.id} value={f.id}>
-                                                  {f.name} (#{f.id})
-                                              </option>
-                                          ))
-                                        : directories.map((d) => (
-                                              <option key={d.id} value={d.id}>
-                                                  {d.name} (#{d.id})
-                                              </option>
-                                          ))}
-                                </select>
-                            </label>
+                                    onValueChange={setTargetId}
+                                    options={[
+                                        {
+                                            value: '',
+                                            label: t('Choose or enter ID below…', 'انتخاب یا ورود شناسه در پایین…'),
+                                        },
+                                        ...(targetKind === 'file'
+                                            ? files.map((f) => ({ value: f.id, label: `${f.name} (#${f.id})` }))
+                                            : directories.map((d) => ({
+                                                  value: d.id,
+                                                  label: `${d.name} (#${d.id})`,
+                                              }))),
+                                    ]}
+                                />
+                            </div>
                             <AccountField
                                 id="share-target-id"
                                 label={t('Target ID', 'شناسه منبع')}
@@ -734,20 +736,21 @@ export default function SharingIndex() {
                                     required
                                 />
                             )}
-                            <label className="block space-y-1">
+                            <div className="block space-y-1">
                                 <span>{t('Expiration', 'انقضا')}</span>
-                                <select
-                                    className="h-9 w-full rounded-md border border-input bg-background px-2 text-sm"
+                                <AppSelect
+                                    aria-label={t('Expiration', 'انقضا')}
                                     value={linkExpirySecs}
-                                    onChange={(e) => setLinkExpirySecs(e.target.value)}
-                                >
-                                    <option value="">{t('No expiration', 'بدون انقضا')}</option>
-                                    <option value="3600">{t('1 hour', '۱ ساعت')}</option>
-                                    <option value="86400">{t('24 hours', '۲۴ ساعت')}</option>
-                                    <option value="604800">{t('7 days', '۷ روز')}</option>
-                                    <option value="2592000">{t('30 days', '۳۰ روز')}</option>
-                                </select>
-                            </label>
+                                    onValueChange={setLinkExpirySecs}
+                                    options={[
+                                        { value: '', label: t('No expiration', 'بدون انقضا') },
+                                        { value: '3600', label: t('1 hour', '۱ ساعت') },
+                                        { value: '86400', label: t('24 hours', '۲۴ ساعت') },
+                                        { value: '604800', label: t('7 days', '۷ روز') },
+                                        { value: '2592000', label: t('30 days', '۳۰ روز') },
+                                    ]}
+                                />
+                            </div>
                             <AccountField
                                 id="share-max-downloads"
                                 label={t('Download limit (optional)', 'سقف دانلود (اختیاری)')}
@@ -838,19 +841,20 @@ export default function SharingIndex() {
                                     </Button>
                                 </div>
                             </div>
-                            <label className="block space-y-1">
+                            <div className="block space-y-1">
                                 <span>{t('Expiration', 'انقضا')}</span>
-                                <select
-                                    className="h-9 w-full rounded-md border border-input bg-background px-2 text-sm"
+                                <AppSelect
+                                    aria-label={t('Expiration', 'انقضا')}
                                     value={requestExpirySecs}
-                                    onChange={(e) => setRequestExpirySecs(e.target.value)}
-                                >
-                                    <option value="">{t('No expiration', 'بدون انقضا')}</option>
-                                    <option value="3600">{t('1 hour', '۱ ساعت')}</option>
-                                    <option value="86400">{t('24 hours', '۲۴ ساعت')}</option>
-                                    <option value="604800">{t('7 days', '۷ روز')}</option>
-                                </select>
-                            </label>
+                                    onValueChange={setRequestExpirySecs}
+                                    options={[
+                                        { value: '', label: t('No expiration', 'بدون انقضا') },
+                                        { value: '3600', label: t('1 hour', '۱ ساعت') },
+                                        { value: '86400', label: t('24 hours', '۲۴ ساعت') },
+                                        { value: '604800', label: t('7 days', '۷ روز') },
+                                    ]}
+                                />
+                            </div>
                             <AccountField
                                 id="request-max-submissions"
                                 label={t('Submission limit (optional)', 'سقف ارسال (اختیاری)')}

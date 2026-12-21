@@ -3,6 +3,7 @@ import { Button, buttonVariants } from '@/components/ui/button';
 import { ChoiceCard, ChoiceCardGroup } from '@/components/ui/choice-card';
 import { IconBadge, iconToneClass } from '@/components/ui/icon-badge';
 import { Input } from '@/components/ui/input';
+import { AppSelect } from '@/components/ui/select';
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
 import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -283,20 +284,17 @@ export default function Search() {
         options: [string, string][],
     ) {
         return (
-            <label className="block min-w-0 space-y-1 text-xs">
+            <div className="block min-w-0 space-y-1 text-xs">
                 <span className="font-medium text-muted-foreground">{label}</span>
-                <select
-                    className={field}
+                <AppSelect
+                    aria-label={label}
+                    size="sm"
+                    className="h-8 text-xs"
                     value={definition[key] ?? ''}
-                    onChange={(e) => put(key, e.target.value || undefined)}
-                >
-                    {options.map(([value, title]) => (
-                        <option key={value} value={value}>
-                            {title}
-                        </option>
-                    ))}
-                </select>
-            </label>
+                    onValueChange={(nextValue) => put(key, nextValue || undefined)}
+                    options={options.map(([value, title]) => ({ value, label: title }))}
+                />
+            </div>
         );
     }
     function input(label: string, key: 'mime' | 'extension' | 'description' | 'metadata_key' | 'metadata_value') {
@@ -653,31 +651,36 @@ export default function Search() {
                                             {input(t('Extension', 'پسوند'), 'extension')}
                                             {input('MIME', 'mime')}
                                             {input(t('Description', 'توضیحات'), 'description')}
-                                            <label className="block min-w-0 space-y-1 text-xs">
+                                            <div className="block min-w-0 space-y-1 text-xs">
                                                 <span className="font-medium text-muted-foreground">
                                                     {t('Favorites', 'علاقه‌مندی‌ها')}
                                                 </span>
-                                                <select
-                                                    className={field}
+                                                <AppSelect
+                                                    aria-label={t('Favorites', 'علاقه‌مندی‌ها')}
+                                                    size="sm"
+                                                    className="h-8 text-xs"
                                                     value={
                                                         definition.favorite == null ? '' : String(definition.favorite)
                                                     }
-                                                    onChange={(e) =>
+                                                    onValueChange={(nextValue) =>
                                                         put(
                                                             'favorite',
-                                                            e.target.value === ''
-                                                                ? undefined
-                                                                : e.target.value === 'true',
+                                                            nextValue === '' ? undefined : nextValue === 'true',
                                                         )
                                                     }
-                                                >
-                                                    <option value="">{t('Any', 'همه')}</option>
-                                                    <option value="true">
-                                                        {t('Favorites only', 'فقط علاقه‌مندی‌ها')}
-                                                    </option>
-                                                    <option value="false">{t('Not favorites', 'غیرعلاقه‌مندی‌ها')}</option>
-                                                </select>
-                                            </label>
+                                                    options={[
+                                                        { value: '', label: t('Any', 'همه') },
+                                                        {
+                                                            value: 'true',
+                                                            label: t('Favorites only', 'فقط علاقه‌مندی‌ها'),
+                                                        },
+                                                        {
+                                                            value: 'false',
+                                                            label: t('Not favorites', 'غیرعلاقه‌مندی‌ها'),
+                                                        },
+                                                    ]}
+                                                />
+                                            </div>
                                         </div>
                                     </div>
 
@@ -754,24 +757,27 @@ export default function Search() {
                                                     }}
                                                 />
                                             </label>
-                                            <label className="block min-w-0 space-y-1 text-xs">
+                                            <div className="block min-w-0 space-y-1 text-xs">
                                                 <span className="font-medium text-muted-foreground">
                                                     {t('Tag match', 'تطبیق برچسب')}
                                                 </span>
-                                                <select
-                                                    className={field}
+                                                <AppSelect
                                                     aria-label={t('Tag match logic', 'منطق تطبیق برچسب')}
+                                                    size="sm"
+                                                    className="h-8 text-xs"
                                                     value={definition.tag_mode ?? 'all'}
-                                                    onChange={(e) =>
-                                                        put('tag_mode', e.target.value === 'any' ? 'any' : 'all')
+                                                    onValueChange={(nextValue) =>
+                                                        put('tag_mode', nextValue === 'any' ? 'any' : 'all')
                                                     }
-                                                >
-                                                    <option value="all">
-                                                        {t('All tags (AND)', 'همه برچسب‌ها (AND)')}
-                                                    </option>
-                                                    <option value="any">{t('Any tag (OR)', 'هر برچسب (OR)')}</option>
-                                                </select>
-                                            </label>
+                                                    options={[
+                                                        {
+                                                            value: 'all',
+                                                            label: t('All tags (AND)', 'همه برچسب‌ها (AND)'),
+                                                        },
+                                                        { value: 'any', label: t('Any tag (OR)', 'هر برچسب (OR)') },
+                                                    ]}
+                                                />
+                                            </div>
                                             <label className="block min-w-0 space-y-1 text-xs sm:col-span-2">
                                                 <span className="font-medium text-muted-foreground">
                                                     {t('Exclude tags', 'برچسب‌های مستثنا')}

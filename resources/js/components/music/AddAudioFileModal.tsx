@@ -1,4 +1,4 @@
-import { Plus } from 'lucide-react';
+import { Plus, UploadCloud } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { AccountField, useAccountText } from '@/components/account/AccountFields';
 import { Button } from '@/components/ui/button';
@@ -11,6 +11,7 @@ import {
     DialogTitle,
 } from '@/components/ui/dialog';
 import { IconBadge } from '@/components/ui/icon-badge';
+import { AppSelect } from '@/components/ui/select';
 import { errorLabel, json, mutate, type FileEntry, type Page as CatalogPage } from '@/lib/catalog-ui';
 import { useLocale } from '@/lib/ui-preferences';
 
@@ -127,31 +128,37 @@ export function AddAudioFileModal({
 
                 <form className="space-y-3.5 text-sm" onSubmit={(e) => void handleSubmit(e)}>
                     <div className="grid gap-3 sm:grid-cols-2">
-                        <label className="block space-y-1 text-xs">
+                        <div className="block space-y-1 text-xs">
                             <span className="font-medium">{t('Verified file', 'فایل تأییدشده')}</span>
-                            <select
-                                className="h-9 w-full min-w-0 rounded-md border border-input bg-background px-2 text-sm"
+                            <AppSelect
+                                data-add-audio-file-select
+                                aria-label={t('Verified file', 'فایل تأییدشده')}
                                 value={regFileId}
                                 disabled={loadingFiles || submitting}
-                                onChange={(e) => {
-                                    const id = e.target.value;
+                                placeholder={
+                                    loadingFiles
+                                        ? t('Loading files…', 'در حال بارگذاری فایل‌ها…')
+                                        : t('Choose file…', 'انتخاب فایل…')
+                                }
+                                onValueChange={(id) => {
                                     setRegFileId(id);
                                     const found = audioFiles.find((f) => f.id === id);
                                     if (found && !regTitle) setRegTitle(found.name.replace(/\.[^.]+$/, ''));
                                 }}
-                            >
-                                <option value="">
-                                    {loadingFiles
-                                        ? t('Loading files…', 'در حال بارگذاری فایل‌ها…')
-                                        : t('Choose file…', 'انتخاب فایل…')}
-                                </option>
-                                {audioFiles.map((f) => (
-                                    <option key={f.id} value={f.id}>
-                                        {f.name} (#{f.id})
-                                    </option>
-                                ))}
-                            </select>
-                        </label>
+                                options={[
+                                    {
+                                        value: '',
+                                        label: loadingFiles
+                                            ? t('Loading files…', 'در حال بارگذاری فایل‌ها…')
+                                            : t('Choose file…', 'انتخاب فایل…'),
+                                    },
+                                    ...audioFiles.map((f) => ({
+                                        value: f.id,
+                                        label: `${f.name} (#${f.id})`,
+                                    })),
+                                ]}
+                            />
+                        </div>
                         <AccountField
                             id="music-reg-file-id"
                             label={t('File ID', 'شناسه فایل')}
@@ -196,6 +203,25 @@ export function AddAudioFileModal({
                             onChange={(e) => setRegGenre(e.target.value)}
                         />
                     </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed border-border/75 bg-muted/25 px-3 py-2 text-xs">
+                        <span className="text-muted-foreground">
+                            {t("Haven't uploaded your audio file yet?", 'فایل صوتی هنوز آپلود نشده؟')}
+                        </span>
+                        <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="h-7 gap-1.5 text-xs"
+                            disabled={submitting}
+                            onClick={() => {
+                                onOpenChange(false);
+                                window.dispatchEvent(new Event('roxifile:open-upload'));
+                            }}
+                        >
+                            <UploadCloud className="size-3.5" aria-hidden="true" />
+                            {t('Upload audio file', 'آپلود فایل صوتی')}
+                        </Button>
+                    </div>
                     <DialogFooter className="pt-1">
                         <Button
                             type="button"
@@ -206,7 +232,12 @@ export function AddAudioFileModal({
                         >
                             {t('Cancel', 'انصراف')}
                         </Button>
-                        <Button type="submit" size="sm" disabled={submitting || !regFileId.trim() || !regTitle.trim()}>
+                        <Button
+                            type="submit"
+                            size="sm"
+                            loading={submitting}
+                            disabled={!regFileId.trim() || !regTitle.trim()}
+                        >
                             {t('Add track', 'افزودن قطعه')}
                         </Button>
                     </DialogFooter>

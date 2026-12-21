@@ -1,4 +1,5 @@
 import { buttonVariants } from '@/components/ui/button';
+import { AppSelect } from '@/components/ui/select';
 import { useEffect, useRef, useState } from 'react';
 import { errorLabel, json, mutate, type FileEntry, type Locale } from '../../lib/catalog-ui';
 
@@ -122,24 +123,31 @@ export default function FileVersions({
                     </div>
                     {!data.trashed && (
                         <section className="space-y-2 border-t border-border pt-3 ">
-                            <label className="block text-sm">
-                                {t('New version from another verified file', 'نسخه جدید از فایل تأییدشده دیگر')}
-                                <select
-                                    className="mt-1 w-full rounded-md border p-2"
+                            <div className="block text-sm">
+                                <span>
+                                    {t('New version from another verified file', 'نسخه جدید از فایل تأییدشده دیگر')}
+                                </span>
+                                <AppSelect
+                                    aria-label={t(
+                                        'New version from another verified file',
+                                        'نسخه جدید از فایل تأییدشده دیگر',
+                                    )}
+                                    className="mt-1"
                                     value={source}
                                     disabled={busy || data.current_version >= 100}
-                                    onChange={(e) => setSource(e.target.value)}
-                                >
-                                    <option value="">
-                                        {t('Choose a loaded file', 'یک فایل بارگذاری‌شده را انتخاب کنید')}
-                                    </option>
-                                    {sources.map((f) => (
-                                        <option key={f.id} value={f.id}>
-                                            {f.name} (#{f.id})
-                                        </option>
-                                    ))}
-                                </select>
-                            </label>
+                                    onValueChange={setSource}
+                                    options={[
+                                        {
+                                            value: '',
+                                            label: t('Choose a loaded file', 'یک فایل بارگذاری‌شده را انتخاب کنید'),
+                                        },
+                                        ...sources.map((f) => ({
+                                            value: f.id,
+                                            label: `${f.name} (#${f.id})`,
+                                        })),
+                                    ]}
+                                />
+                            </div>
                             <p className="text-xs text-muted-foreground">
                                 {t(
                                     'Upload a replacement first, then select it here. Only files in the loaded view are offered. No new Telegram upload is performed.',

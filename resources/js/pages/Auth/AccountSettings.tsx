@@ -10,6 +10,7 @@ import { SlidersHorizontal, Database, Fingerprint, Waypoints } from 'lucide-reac
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
 import { Button, buttonVariants } from '@/components/ui/button';
+import { AppSelect } from '@/components/ui/select';
 import { IconBadge, type IconTone } from '@/components/ui/icon-badge';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { AccountField, AccountStatus, useAccountText } from '@/components/account/AccountFields';
@@ -236,19 +237,19 @@ export default function AccountSettings({
                         aria-label={t('Account sections', 'بخش‌های حساب')}
                         className="min-w-0 self-start rounded-xl border border-border/75 bg-card/70 shadow-2xs md:flex md:flex-col md:gap-1 md:p-1.5"
                     >
-                        <select
-                            aria-label={t('Account section', 'بخش تنظیمات حساب')}
-                            className="h-10 w-full rounded-xl bg-card px-3 text-sm font-medium focus-visible:ring-2 focus-visible:ring-ring md:hidden"
-                            value={section}
-                            disabled={pending}
-                            onChange={(event) => setSection(event.target.value as Section)}
-                        >
-                            {sections.map(({ id, title }) => (
-                                <option key={id} value={id}>
-                                    {title}
-                                </option>
-                            ))}
-                        </select>
+                        <div className="md:hidden">
+                            <AppSelect
+                                aria-label={t('Account section', 'بخش تنظیمات حساب')}
+                                className="h-10 rounded-xl border-0 bg-card px-3 text-sm font-medium shadow-none"
+                                value={section}
+                                disabled={pending}
+                                onValueChange={(nextValue) => setSection(nextValue as Section)}
+                                options={sections.map(({ id, title }) => ({
+                                    value: id,
+                                    label: title,
+                                }))}
+                            />
+                        </div>
                         {sections.map(({ id, title, icon: Icon, tone }) => (
                             <Button
                                 key={id}

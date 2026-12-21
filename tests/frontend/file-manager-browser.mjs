@@ -244,25 +244,27 @@ const page = (u) => ({
     component:
         u.pathname === '/'
             ? 'Welcome'
-            : u.pathname === '/missing-page'
-              ? 'Error'
-              : authModes.has(u.pathname)
-                ? 'Auth/AccountForm'
-                : u.pathname === '/search'
-                  ? 'Search/Index'
-                  : u.pathname === '/tags/explorer'
-                    ? 'Tags/Index'
-                    : u.pathname === '/sharing'
-                      ? 'Sharing/Index'
-                      : u.pathname === '/sharing/workspaces'
-                        ? 'Workspaces/Index'
-                        : u.pathname === '/music'
-                          ? 'Music/Index'
-                          : u.pathname === '/gallery'
-                            ? 'Gallery/Index'
-                            : u.pathname === '/account'
-                              ? 'Auth/AccountSettings'
-                              : 'Files/Index',
+            : u.pathname === '/help'
+              ? 'Help/Index'
+              : u.pathname === '/missing-page'
+                ? 'Error'
+                : authModes.has(u.pathname)
+                  ? 'Auth/AccountForm'
+                  : u.pathname === '/search'
+                    ? 'Search/Index'
+                    : u.pathname === '/tags/explorer'
+                      ? 'Tags/Index'
+                      : u.pathname === '/sharing'
+                        ? 'Sharing/Index'
+                        : u.pathname === '/sharing/workspaces'
+                          ? 'Workspaces/Index'
+                          : u.pathname === '/music'
+                            ? 'Music/Index'
+                            : u.pathname === '/gallery'
+                              ? 'Gallery/Index'
+                              : u.pathname === '/account'
+                                ? 'Auth/AccountSettings'
+                                : 'Files/Index',
     props: {
         playbackOwner: u.pathname === '/' || authModes.has(u.pathname) ? undefined : '7',
         ...(u.pathname === '/'
@@ -670,6 +672,7 @@ const server = createServer(async (req, res) => {
             (authModes.has(u.pathname) ||
                 [
                     '/',
+                    '/help',
                     '/missing-page',
                     '/files',
                     '/search',
@@ -2448,11 +2451,42 @@ try {
                 JSON.stringify(value) +
                 ');e.dispatchEvent(new Event("input",{bubbles:true}));})()',
         );
+    const pickSelect = async (selector, value) => {
+        await wait(`!!document.querySelector(${JSON.stringify(selector)})`);
+        await evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
+        const optSel = `[role="option"][data-select-option-value=${JSON.stringify(String(value))}]`;
+        await wait(`!!document.querySelector(${JSON.stringify(optSel)})`);
+        await evaluate(`document.querySelector(${JSON.stringify(optSel)}).click()`);
+        await wait(
+            `document.querySelector(${JSON.stringify(selector)})?.getAttribute("data-select-value") === ${JSON.stringify(String(value))} && document.querySelector(${JSON.stringify(selector)})?.getAttribute("aria-expanded") === "false"`,
+        );
+    };
     await cdp('Runtime.enable');
     await cdp('Page.enable');
     await cdp('Page.navigate', { url: base + '/files' });
     await wait(row('file:9007199254740993') + '!==null');
     await button('Upload');
+    await wait('!!document.querySelector("[data-upload-dialog]")');
+    assert.equal(
+        await evaluate('document.querySelector("[data-transfer-slot] aside > button").getAttribute("aria-expanded")'),
+        'false',
+        'Opening Upload dialog must keep bottom Transfers drawer calmly collapsed',
+    );
+    assert.equal(
+        await evaluate('getComputedStyle(document.querySelector("[data-upload-dialog]")).position === "fixed"'),
+        true,
+        'Upload dialog renders as a centered modal dialog',
+    );
+    assert.equal(
+        await evaluate('document.querySelectorAll("[data-upload-dialog] select").length'),
+        0,
+        'Upload dialog renders ChoiceCards without native select elements',
+    );
+    await evaluate(
+        `Array.from(document.querySelectorAll('[data-upload-dialog] button')).find(b => b.textContent.trim() === 'Close').click()`,
+    );
+    await wait('!document.querySelector("[data-upload-dialog]")');
+    await evaluate('document.querySelector("[data-transfer-slot] aside > button").click()');
     await wait(
         'document.querySelector("[data-transfer-slot] aside > button").getAttribute("aria-expanded") === "true"',
     );
@@ -2660,13 +2694,9 @@ try {
     await evaluate(
         'Array.from(document.querySelectorAll("[role=dialog] summary")).find(s=>s.textContent.includes("AND/OR")).click()',
     );
-    await evaluate(
-        '(()=>{const e=document.querySelector("[role=dialog] select[aria-label=Field]");e.value="tag:tag";e.dispatchEvent(new Event("change",{bubbles:true}));})()',
-    );
-    await wait('!!document.querySelector("[role=dialog] select[aria-label=\\"Tag match\\"]")');
-    await evaluate(
-        '(()=>{const e=document.querySelector("[role=dialog] select[aria-label=\\"Tag match\\"]");e.value="exclude";e.dispatchEvent(new Event("change",{bubbles:true}));})()',
-    );
+    await pickSelect('[role="dialog"] button[aria-label="Field"]', 'tag:tag');
+    await wait('!!document.querySelector(\'[role="dialog"] button[aria-label="Tag match"]\')');
+    await pickSelect('[role="dialog"] button[aria-label="Tag match"]', 'exclude');
     await input('[role="dialog"] input[aria-label="Tag value"]', 'draft');
     await button('Apply conditions');
     await wait(
@@ -2727,10 +2757,14 @@ try {
         '512.0 MiB',
     );
     assert.equal(
-        await evaluate('document.querySelector("main [aria-expanded]")?.getAttribute("aria-expanded")'),
+        await evaluate(
+            'Array.from(document.querySelectorAll("main button[aria-expanded]")).find(b => b.textContent.includes("Advanced usage details"))?.getAttribute("aria-expanded")',
+        ),
         'false',
     );
-    await evaluate('document.querySelector("main [aria-expanded]").click()');
+    await evaluate(
+        'Array.from(document.querySelectorAll("main button[aria-expanded]")).find(b => b.textContent.includes("Advanced usage details")).click()',
+    );
     await wait('document.body.innerText.includes("Logical file size")');
     assert.equal(
         await evaluate(
@@ -2773,22 +2807,22 @@ try {
         'document.body.innerText.includes("Offline storage on this device") && document.body.innerText.includes("64.0 MiB")',
     );
     assert.equal(
-        await evaluate('document.querySelector("main [aria-expanded]")?.getAttribute("aria-expanded")'),
+        await evaluate(
+            'Array.from(document.querySelectorAll("main button[aria-expanded]")).find(b => b.textContent.includes("Browser storage estimate"))?.getAttribute("aria-expanded")',
+        ),
         'false',
     );
-    await evaluate('document.querySelector("main [aria-expanded]").click()');
-    await wait('document.body.innerText.includes("Origin-wide estimate")');
     await evaluate(
-        '(()=>{const e=Array.from(document.querySelectorAll("main select")).find(s=>s.querySelector("option[value=dark]"));e.value="dark";e.dispatchEvent(new Event("change",{bubbles:true}));})()',
+        'Array.from(document.querySelectorAll("main button[aria-expanded]")).find(b => b.textContent.includes("Browser storage estimate")).click()',
     );
+    await wait('document.body.innerText.includes("Origin-wide estimate")');
+    await pickSelect('main [data-storage-theme-select]', 'dark');
     await wait('document.documentElement.classList.contains("dark")');
     assert.equal(
         await evaluate(`document.querySelector('header [data-preferences="theme"]').getAttribute('data-theme')`),
         'dark',
     );
-    await evaluate(
-        '(()=>{const e=Array.from(document.querySelectorAll("main select")).find(s=>s.querySelector("option[value=system]"));e.value="system";e.dispatchEvent(new Event("change",{bubbles:true}));})()',
-    );
+    await pickSelect('main [data-storage-theme-select]', 'system');
     assert.equal(
         await evaluate(`document.querySelector('header [data-preferences="theme"]').getAttribute('data-theme')`),
         'system',
@@ -2858,9 +2892,12 @@ try {
             'Array.from(document.querySelectorAll("[data-telegram-proxy-route]")).map((el)=>el.getAttribute("data-telegram-proxy-route"))',
         );
     const addConnectionProxy = async (id) => {
-        await evaluate(
-            `(()=>{const e=document.querySelector('[data-telegram-proxy-add]');e.value=${JSON.stringify(id)};e.dispatchEvent(new Event('change',{bubbles:true}));})()`,
-        );
+        await wait('!!document.querySelector("[data-telegram-proxy-add]")');
+        await evaluate('document.querySelector("[data-telegram-proxy-add]").click()');
+        const optSel = `[role="option"][data-select-option-value=${JSON.stringify(id)}]`;
+        await wait(`!!document.querySelector(${JSON.stringify(optSel)})`);
+        await evaluate(`document.querySelector(${JSON.stringify(optSel)}).click()`);
+        await wait(`!!document.querySelector('[data-telegram-proxy-route="${id}"]')`);
     };
     await addConnectionProxy('72');
     await addConnectionProxy('71');
@@ -3019,7 +3056,12 @@ try {
 
     await wait('!!document.querySelector("[data-telegram-card]")');
     assert.equal(await sharesRow('[data-telegram-card]'), false);
-    assert.equal(await evaluate('document.querySelector("main nav select").value'), 'connections');
+    assert.equal(
+        await evaluate(
+            'document.querySelector("main nav button[aria-label=\\"بخش تنظیمات حساب\\"]").getAttribute("data-select-value")',
+        ),
+        'connections',
+    );
     await cdp('Emulation.setDeviceMetricsOverride', { width: 320, height: 568, deviceScaleFactor: 1, mobile: false });
     await wait('innerWidth === 320');
     await wait(
@@ -3060,9 +3102,7 @@ try {
     await wait('innerWidth > 1024');
     await cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
     await wait('innerWidth === 390');
-    await evaluate(
-        `(()=>{const e=document.querySelector('main nav select[aria-label="Account section"]');e.value='proxies';e.dispatchEvent(new Event('change',{bubbles:true}));})()`,
-    );
+    await pickSelect('main nav button[aria-label="Account section"]', 'proxies');
     await wait('document.querySelectorAll("[data-proxy-card]").length===2');
     assert.equal(await evaluate('document.querySelectorAll("[data-telegram-card]").length'), 0);
     assert.equal(
@@ -3074,9 +3114,7 @@ try {
         join(temp, 'proxy-settings-english-mobile.png'),
         Buffer.from((await cdp('Page.captureScreenshot', { format: 'png' })).data, 'base64'),
     );
-    await evaluate(
-        `(()=>{const e=document.querySelector('main nav select[aria-label="Account section"]');e.value='connections';e.dispatchEvent(new Event('change',{bubbles:true}));})()`,
-    );
+    await pickSelect('main nav button[aria-label="Account section"]', 'connections');
     await wait('!!document.querySelector("[data-telegram-card]")');
     await cdp('Emulation.clearDeviceMetricsOverride');
     await wait('innerWidth > 1024');
@@ -3924,14 +3962,15 @@ try {
         `[...document.querySelectorAll('main [role=tab]')].find(tab => tab.textContent.includes('انتقال')).click()`,
     );
     await wait(
-        `document.querySelector('#cross-mesh-root')?.value==='13' && document.body.innerText.includes('در انتظار بارگذاری تلگرام')`,
+        `document.querySelector('#cross-mesh-root')?.getAttribute('data-select-value')==='13' && document.body.innerText.includes('در انتظار بارگذاری تلگرام')`,
     );
     const crossPanel = "document.querySelector('#cross-route-select').closest('section')";
-    assert.equal(await evaluate(`document.querySelector('#cross-op-select option[value=move]')===null`), true);
-    await evaluate(
-        `(() => {const s=document.querySelector('#cross-route-select');s.value='mesh_to_telegram';s.dispatchEvent(new Event('change',{bubbles:true}));})()`,
-    );
-    await wait(`document.querySelector('#cross-mesh-root')?.value==='12'`);
+    await evaluate(`document.querySelector('#cross-op-select').click()`);
+    await wait('document.querySelectorAll("[role=option]").length > 0');
+    assert.equal(await evaluate('document.querySelector("[role=option][data-select-option-value=move]")===null'), true);
+    await evaluate(`document.querySelector('#cross-op-select').click()`);
+    await pickSelect('#cross-route-select', 'mesh_to_telegram');
+    await wait(`document.querySelector('#cross-mesh-root')?.getAttribute('data-select-value')==='12'`);
     assert.equal(await evaluate(`document.querySelector('#cross-mesh-path').required`), true);
     const readBefore = crossReads;
     crossStatus = 'completed';
@@ -4407,11 +4446,7 @@ try {
     await evaluate(`document.querySelector('dialog[open] summary').click()`);
     await wait('document.querySelector("dialog[open] details[open]")?.innerText.includes("Radio Test.wav")');
     assert.equal(musicDocumentsRequests, 1);
-    await evaluate(`(() => {
-        const sel = document.querySelector('dialog[open] [data-sync-playlist-select]');
-        Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(sel, '__new__');
-        sel.dispatchEvent(new Event('change', { bubbles: true }));
-    })()`);
+    await pickSelect('dialog[open] [data-sync-playlist-select]', '__new__');
     await wait(`!!document.querySelector('dialog[open] [data-sync-new-playlist-name]')`);
     assert.equal(
         await evaluate(
@@ -4475,9 +4510,28 @@ try {
         await wait(
             `document.querySelector('[data-onboarding-step="${stepId}"]').getAttribute('aria-selected') === 'true'`,
         );
+        if (stepId === 'upload' || stepId === 'music') {
+            await wait(`!!document.querySelector('[data-onboarding-dialog] [data-tutorial-clip="${stepId}"]')`);
+            assert.equal(
+                await evaluate(
+                    `(() => { const c = document.querySelector('[data-onboarding-dialog] [data-tutorial-clip="${stepId}"]'); return !!c && c.scrollWidth <= c.clientWidth; })()`,
+                ),
+                true,
+                `${stepId} mini-tutorial clip stays horizontally contained in 390px RTL`,
+            );
+            await evaluate(
+                `document.querySelector('[data-onboarding-dialog] [data-tutorial-clip="${stepId}"] [data-tutorial-scene="1"]').click()`,
+            );
+            await wait(
+                `document.querySelector('[data-onboarding-dialog] [data-tutorial-clip="${stepId}"] [data-tutorial-scene="1"]').getAttribute('aria-pressed') === 'true'`,
+            );
+            await evaluate(
+                `document.querySelector('[data-onboarding-dialog] [data-tutorial-clip="${stepId}"] [data-tutorial-toggle]').click()`,
+            );
+        }
     }
     await evaluate(
-        `Array.from(document.querySelectorAll('[data-onboarding-dialog] button')).find(b => b.textContent.includes('انتخاب کانال موسیقی')).click()`,
+        `Array.from(document.querySelectorAll('[data-onboarding-dialog] button')).find(b => b.textContent.includes('همگام‌سازی کانال موسیقی')).click()`,
     );
     await wait(
         '!!document.querySelector("dialog[open][aria-modal=true]#telegram-sync-modal-title, dialog[open][aria-modal=true] #telegram-sync-modal-title")',
@@ -4486,7 +4540,48 @@ try {
         `Array.from(document.querySelectorAll('dialog[open] footer button')).find(b => b.textContent.trim() === 'بستن').click()`,
     );
     await wait('!document.querySelector("dialog[open]")');
-    console.log('PASS: continuous Music channel auto-load & guided 4-step Onboarding dialog.');
+    // Verify sidebar Help link and interactive /help docs in 390px RTL.
+    await evaluate(`document.querySelector('header button[aria-haspopup=dialog]').click()`);
+    await wait('!!document.querySelector("dialog[data-mobile-drawer] [data-sidebar-help]")');
+    await evaluate(`document.querySelector("dialog[data-mobile-drawer] [data-sidebar-help]").click()`);
+    await wait('location.pathname === "/help" && !!document.querySelector("[data-help-search]")');
+    await inspectPersianFont({ cdp, evaluate }, 'main');
+    assert.equal(
+        await evaluate(
+            'document.querySelector("[data-shell-content]").scrollWidth <= document.querySelector("[data-shell-content]").clientWidth',
+        ),
+        true,
+        'Help page stays horizontally contained in 390px RTL',
+    );
+    assert.equal(
+        await evaluate(
+            'document.querySelectorAll("[data-help-group]").length === 3 && Array.from(document.querySelectorAll("[data-help-group]")).every(el => el.tagName !== "BUTTON" && getComputedStyle(el).pointerEvents === "none")',
+        ),
+        true,
+        'Help group headers are distinct non-clickable headings',
+    );
+    for (const sec of ['mesh', 'introduction', 'howto-upload', 'howto-music', 'howto-devices', 'faq']) {
+        await evaluate(`document.querySelector('[data-help-nav="${sec}"]').click()`);
+        await wait(`document.querySelector('[data-help-nav="${sec}"]').getAttribute('aria-current') === 'page'`);
+        if (sec === 'mesh') {
+            await evaluate(`document.querySelector('[data-mesh-mode="relay"]').click()`);
+            await wait(`document.querySelector('[data-mesh-mode="relay"]').getAttribute('aria-pressed') === 'true'`);
+        }
+    }
+    await evaluate(`document.querySelector('[data-help-faq="internet-drop"]').click()`);
+    await wait(`document.querySelector('[data-help-faq="internet-drop"]').getAttribute('aria-expanded') === 'true'`);
+    await evaluate(`(() => {
+        const input = document.querySelector('[data-help-search]');
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+        setter.call(input, 'آپلود');
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    await wait('!!document.querySelector("[data-help-search-results]")');
+    await evaluate(`history.back()`);
+    await wait('location.pathname === "/music"');
+    console.log(
+        'PASS: continuous Music channel auto-load, Upload dialog, Onboarding tutorial clips & interactive /help docs.',
+    );
     files.push(file('5501', 'Studio Demo.mp3', null, false));
     await evaluate(
         `Array.from(document.querySelectorAll('main button')).find(b => b.textContent.includes('افزودن فایل صوتی')).click()`,
@@ -4506,14 +4601,10 @@ try {
         true,
         'Add audio file modal stays horizontally contained in 390px RTL',
     );
-    await wait(
-        '(() => { const s = document.querySelector(\'[role="dialog"] select\'); return !!s && s.options.length > 1; })()',
-    );
-    await evaluate(`(() => {
-        const s = document.querySelector('[role="dialog"] select');
-        Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(s, s.options[1].value);
-        s.dispatchEvent(new Event('change', { bubbles: true }));
-    })()`);
+    await wait('!!document.querySelector(\'[role="dialog"] [data-add-audio-file-select]\')');
+    await evaluate(`document.querySelector('[role="dialog"] [data-add-audio-file-select]').click()`);
+    await wait('!!document.querySelector(\'[role="option"][data-select-option-value="5501"]\')');
+    await evaluate(`document.querySelector('[role="option"][data-select-option-value="5501"]').click()`);
     await wait('document.querySelector(\'[role="dialog"] #music-reg-title\').value.trim().length > 0');
     await evaluate('document.querySelector(\'[role="dialog"] button[type="submit"]\').click()');
     await wait('!document.querySelector(\'[role="dialog"]\')');
@@ -4633,22 +4724,14 @@ try {
     // Keyboard mute shortcut & Player options (crossfade, visualizer mode & FFT persistence).
     await evaluate(`document.querySelector('[data-player-slot] button[aria-label="تنظیمات پخش"]').click()`);
     await wait('!!document.querySelector("[data-player-crossfade]")');
-    await evaluate(`(() => {
-        const cf = document.querySelector('[data-player-crossfade]');
-        Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(cf, '4');
-        cf.dispatchEvent(new Event('change', { bubbles: true }));
-    })()`);
+    await pickSelect('[data-player-crossfade]', '4');
     await evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'm', bubbles: true, cancelable: true }))`);
     await wait('document.querySelector("[data-player-mute]")?.getAttribute("aria-pressed") === "true"');
     await evaluate('document.querySelector("[data-wave-settings]").click()');
     await wait('!!document.querySelector("[data-visualizer-mode=bars]")');
     await evaluate('document.querySelector("[data-visualizer-mode=bars]").click()');
     await wait('JSON.parse(localStorage.getItem("roxifile.visualizer-prefs.v1:7") || "{}").mode === "bars"');
-    await evaluate(`(() => {
-        const fft = document.querySelector('[data-visualizer-fft]');
-        Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(fft, '512');
-        fft.dispatchEvent(new Event('change', { bubbles: true }));
-    })()`);
+    await pickSelect('[data-visualizer-fft]', '512');
     await wait('JSON.parse(localStorage.getItem("roxifile.visualizer-prefs.v1:7") || "{}").fftSize === 512');
     await press('Escape');
     await wait('!document.querySelector("[data-visualizer-mode]")');
@@ -4697,11 +4780,7 @@ try {
     // Multi-facet Filters panel (min rating = 5 keeps rated track, hides unrated).
     await evaluate('document.querySelector("[data-music-filters-toggle]").click()');
     await wait('!!document.querySelector("[data-music-filter-rating]")');
-    await evaluate(`(() => {
-        const sel = document.querySelector('[data-music-filter-rating]');
-        Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(sel, '5');
-        sel.dispatchEvent(new Event('change', { bubbles: true }));
-    })()`);
+    await pickSelect('[data-music-filter-rating]', '5');
     await evaluate('document.querySelector("[data-apply-filters]").click()');
     await wait('!document.querySelector("[data-music-filter-rating]")');
     await wait(
@@ -4769,24 +4848,14 @@ try {
     }
     await cdp('Page.navigate', { url: base + '/files' });
     await wait('location.pathname === "/files" && !!document.querySelector("[data-testid=page-size-select]")');
-    await evaluate(`(() => {
-        const sel = document.querySelector('[data-testid="page-size-select"]');
-        const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set;
-        setter.call(sel, '200');
-        sel.dispatchEvent(new Event('change', { bubbles: true }));
-    })()`);
+    await pickSelect('[data-testid="page-size-select"]', '200');
     await wait('document.querySelector("[data-virtualized=true]") !== null');
     const virtualizedDomRows = await evaluate('document.querySelectorAll("tr[data-entry]").length');
     assert.ok(
         virtualizedDomRows >= 5 && virtualizedDomRows < 80,
         'virtualized table bounds DOM rows: ' + virtualizedDomRows,
     );
-    await evaluate(`(() => {
-        const sel = document.querySelector('[data-testid="page-size-select"]');
-        const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set;
-        setter.call(sel, '25');
-        sel.dispatchEvent(new Event('change', { bubbles: true }));
-    })()`);
+    await pickSelect('[data-testid="page-size-select"]', '25');
     await wait('document.querySelectorAll("tr[data-entry^=\\"file:\\"]").length === 25');
     await input('[data-testid="goto-page-input"]', '3');
     await evaluate('document.querySelector("[data-testid=goto-page-submit]").click()');

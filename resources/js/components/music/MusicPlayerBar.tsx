@@ -24,6 +24,7 @@ import {
 import type { Locale } from '../../lib/catalog-ui';
 import type { VisualizerMode } from '../../lib/media-player-engine';
 import { Button } from '../ui/button';
+import { AppSelect } from '../ui/select';
 import Artwork from './Artwork';
 import { nextTrack, timeLabel } from './player-state';
 import type { MusicPlayer } from './useMusicPlayer';
@@ -151,6 +152,7 @@ export default function MusicPlayerBar({
             (panel === 'queue' ? queueButton : settingsButton).current?.focus();
         };
         const outside = (event: PointerEvent) => {
+            if (event.target instanceof Element && event.target.closest('[data-slot="select-content"]')) return;
             if (event.target instanceof Node && !root.current?.contains(event.target)) setPanel(null);
         };
         document.addEventListener('keydown', keyDown);
@@ -310,34 +312,27 @@ export default function MusicPlayerBar({
                         >
                             {p.repeat === 'one' ? <Repeat1 /> : <Repeat />}
                         </Button>
-                        <label
+                        <div
                             title={crossfadeLabel}
-                            className="relative grid size-8 place-items-center rounded-full text-muted-foreground hover:bg-accent focus-within:ring-2 focus-within:ring-ring data-[active=true]:bg-primary/10 data-[active=true]:text-primary"
+                            className="relative flex h-8 items-center gap-1 rounded-full px-1 text-muted-foreground data-[active=true]:text-primary"
                             data-active={p.crossfadeSeconds > 0}
                         >
-                            <Blend aria-hidden="true" className="size-4" />
-                            {p.crossfadeSeconds > 0 && (
-                                <span
-                                    aria-hidden="true"
-                                    className="absolute end-0 bottom-0 grid size-3.5 place-items-center rounded-full bg-primary text-[10px] leading-none text-primary-foreground"
-                                >
-                                    {p.crossfadeSeconds}
-                                </span>
-                            )}
-                            <select
+                            <Blend aria-hidden="true" className="size-4 shrink-0" />
+                            <AppSelect
                                 data-player-crossfade
                                 aria-label={t('Crossfade duration', 'مدت محو تدریجی')}
-                                className="absolute inset-0 size-full cursor-pointer opacity-0"
-                                value={p.crossfadeSeconds}
-                                onChange={(e) => p.setCrossfadeSeconds(Number(e.target.value))}
-                            >
-                                {CROSSFADE_OPTIONS.map((sec) => (
-                                    <option key={sec} value={sec}>
-                                        {sec === 0 ? t('Off', 'خاموش') : t(`${sec}s`, `${sec} ثانیه`)}
-                                    </option>
-                                ))}
-                            </select>
-                        </label>
+                                size="sm"
+                                side="top"
+                                align="end"
+                                className="h-7 w-22 gap-1 px-2 text-xs text-foreground"
+                                value={String(p.crossfadeSeconds)}
+                                onValueChange={(val) => p.setCrossfadeSeconds(Number(val))}
+                                options={CROSSFADE_OPTIONS.map((sec) => ({
+                                    value: String(sec),
+                                    label: sec === 0 ? t('Off', 'خاموش') : t(`${sec}s`, `${sec} ثانیه`),
+                                }))}
+                            />
+                        </div>
                     </div>
                 </div>
                 <div className="flex shrink-0 items-center">
@@ -467,26 +462,26 @@ export default function MusicPlayerBar({
                             </Button>
                             {advanced && (
                                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-muted/50 p-2 text-xs">
-                                    <label className="flex items-center gap-1 text-muted-foreground">
+                                    <div className="flex items-center gap-1.5 text-muted-foreground">
                                         <span>FFT</span>
-                                        <select
+                                        <AppSelect
                                             data-visualizer-fft
                                             aria-label={t('Visualizer FFT size', 'اندازه FFT نمایشگر')}
-                                            className="h-7 rounded border border-input bg-background px-1.5 text-xs text-foreground"
-                                            value={p.visualizerPrefs.fftSize}
-                                            onChange={(e) =>
+                                            size="sm"
+                                            side="top"
+                                            className="h-7 w-20 px-2 text-xs text-foreground"
+                                            value={String(p.visualizerPrefs.fftSize)}
+                                            onValueChange={(val) =>
                                                 p.updateVisualizerPrefs({
-                                                    fftSize: Number(e.target.value) as 512 | 1024 | 2048,
+                                                    fftSize: Number(val) as 512 | 1024 | 2048,
                                                 })
                                             }
-                                        >
-                                            {FFT_OPTIONS.map((size) => (
-                                                <option key={size} value={size}>
-                                                    {size}
-                                                </option>
-                                            ))}
-                                        </select>
-                                    </label>
+                                            options={FFT_OPTIONS.map((size) => ({
+                                                value: String(size),
+                                                label: String(size),
+                                            }))}
+                                        />
+                                    </div>
                                     <label className="flex min-w-32 items-center gap-1.5 text-muted-foreground">
                                         <span>{t('Smoothing', 'نرمی')}</span>
                                         <input

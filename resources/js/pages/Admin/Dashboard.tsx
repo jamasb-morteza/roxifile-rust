@@ -18,6 +18,7 @@ import MeshQosCard from '@/components/admin/MeshQosCard';
 import { Badge } from '@/components/ui/badge';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { IconBadge, type IconTone } from '@/components/ui/icon-badge';
+import { AppSelect } from '@/components/ui/select';
 import { errorLabel, mutate } from '@/lib/catalog-ui';
 import { storageSize } from '@/lib/storage-usage';
 import { useLocale } from '@/lib/ui-preferences';
@@ -254,23 +255,30 @@ function TelegramMessagingCard({ settings }: { settings: TelegramSystemMessaging
                         <label htmlFor="tg-msg-transport" className="text-xs font-medium">
                             {t('Delivery transport', 'روش ارسال پیام‌ها و OTP')}
                         </label>
-                        <select
+                        <AppSelect
                             id="tg-msg-transport"
+                            aria-label={t('Delivery transport', 'روش ارسال پیام‌ها و OTP')}
                             value={transport}
-                            onChange={(event) => setTransport(event.target.value)}
-                            className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs"
-                        >
-                            <option value="disabled">{t('Disabled (OTP off)', 'غیرفعال (بدون OTP تلگرام)')}</option>
-                            <option value="admin_account">
-                                {t(
-                                    'Administration Telegram Account (Direct MTProto, no bot needed)',
-                                    'اکانت مدیریتی تلگرام (ارسال مستقیم بدون نیاز به ربات)',
-                                )}
-                            </option>
-                            <option value="bot" disabled={!settings.bot_configured}>
-                                {t('Telegram Bot API (TELEGRAM_LOGIN_BOT_TOKEN)', 'ربات تلگرام (Telegram Bot API)')}
-                            </option>
-                        </select>
+                            onValueChange={setTransport}
+                            options={[
+                                { value: 'disabled', label: t('Disabled (OTP off)', 'غیرفعال (بدون OTP تلگرام)') },
+                                {
+                                    value: 'admin_account',
+                                    label: t(
+                                        'Administration Telegram Account (Direct MTProto, no bot needed)',
+                                        'اکانت مدیریتی تلگرام (ارسال مستقیم بدون نیاز به ربات)',
+                                    ),
+                                },
+                                {
+                                    value: 'bot',
+                                    label: t(
+                                        'Telegram Bot API (TELEGRAM_LOGIN_BOT_TOKEN)',
+                                        'ربات تلگرام (Telegram Bot API)',
+                                    ),
+                                    disabled: !settings.bot_configured,
+                                },
+                            ]}
+                        />
                     </div>
 
                     {transport === 'admin_account' && (
@@ -286,21 +294,20 @@ function TelegramMessagingCard({ settings }: { settings: TelegramSystemMessaging
                                     )}
                                 </p>
                             ) : (
-                                <select
+                                <AppSelect
                                     id="tg-admin-session"
+                                    aria-label={t('Administration Telegram session', 'نشست تلگرام اکانت مدیریتی')}
                                     value={sessionId}
-                                    onChange={(event) => setSessionId(event.target.value)}
+                                    onValueChange={setSessionId}
                                     required
-                                    className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs"
-                                >
-                                    <option value="">{t('Select session…', 'انتخاب نشست…')}</option>
-                                    {authorizedAdminSessions.map((item) => (
-                                        <option key={item.id} value={item.id}>
-                                            #{item.id} · {item.kind}
-                                            {item.account_id ? ` (TG ${item.account_id})` : ''}
-                                        </option>
-                                    ))}
-                                </select>
+                                    options={[
+                                        { value: '', label: t('Select session…', 'انتخاب نشست…') },
+                                        ...authorizedAdminSessions.map((item) => ({
+                                            value: item.id,
+                                            label: `#${item.id} · ${item.kind}${item.account_id ? ` (TG ${item.account_id})` : ''}`,
+                                        })),
+                                    ]}
+                                />
                             )}
                         </div>
                     )}

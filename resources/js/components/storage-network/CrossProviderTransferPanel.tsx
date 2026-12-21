@@ -5,6 +5,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { AppSelect } from '@/components/ui/select';
 import { errorLabel, type FileEntry, json, mutate, type Page } from '@/lib/catalog-ui';
 import { localizeServerError } from '@/lib/localized-errors';
 import { storageSize } from '@/lib/storage-usage';
@@ -410,24 +411,29 @@ export function CrossProviderTransferPanel({ s3Count, deviceCount }: Props) {
                         <Label htmlFor="cross-route-select" className="text-xs">
                             {t('Route', 'مسیر انتقال')}
                         </Label>
-                        <select
+                        <AppSelect
                             id="cross-route-select"
+                            aria-label={t('Route', 'مسیر انتقال')}
+                            className="text-xs"
                             value={routeMode}
-                            onChange={(e) => handleRouteChange(e.target.value as TransferRoute)}
-                            className="flex h-9 w-full rounded-md border border-input bg-background px-2.5 text-xs"
-                        >
-                            <option value="telegram_to_s3">{t('Telegram -> S3 Bucket', 'تلگرام به باکت S3')}</option>
-                            <option value="s3_to_telegram">{t('S3 Bucket -> Telegram', 'باکت S3 به تلگرام')}</option>
-                            <option value="telegram_to_mesh">
-                                {t('Telegram -> Storage Mesh', 'تلگرام به شبکه Mesh')}
-                            </option>
-                            <option value="mesh_to_telegram">
-                                {t('Storage Mesh -> Telegram', 'شبکه Mesh به تلگرام')}
-                            </option>
-                            <option value="telegram_migrate">
-                                {t('Telegram Account A -> B', 'مهاجرت بین حساب تلگرام')}
-                            </option>
-                        </select>
+                            onValueChange={(nextValue) => handleRouteChange(nextValue as TransferRoute)}
+                            options={[
+                                { value: 'telegram_to_s3', label: t('Telegram -> S3 Bucket', 'تلگرام به باکت S3') },
+                                { value: 's3_to_telegram', label: t('S3 Bucket -> Telegram', 'باکت S3 به تلگرام') },
+                                {
+                                    value: 'telegram_to_mesh',
+                                    label: t('Telegram -> Storage Mesh', 'تلگرام به شبکه Mesh'),
+                                },
+                                {
+                                    value: 'mesh_to_telegram',
+                                    label: t('Storage Mesh -> Telegram', 'شبکه Mesh به تلگرام'),
+                                },
+                                {
+                                    value: 'telegram_migrate',
+                                    label: t('Telegram Account A -> B', 'مهاجرت بین حساب تلگرام'),
+                                },
+                            ]}
+                        />
                     </div>
 
                     {routeMode !== 'telegram_migrate' && (
@@ -435,19 +441,24 @@ export function CrossProviderTransferPanel({ s3Count, deviceCount }: Props) {
                             <Label htmlFor="cross-op-select" className="text-xs">
                                 {t('Operation', 'عملیات')}
                             </Label>
-                            <select
+                            <AppSelect
                                 id="cross-op-select"
+                                aria-label={t('Operation', 'عملیات')}
+                                className="text-xs"
                                 value={operation}
-                                onChange={(e) => setOperation(e.target.value as 'copy' | 'move')}
-                                className="flex h-9 w-full rounded-md border border-input bg-background px-2.5 text-xs"
-                            >
-                                <option value="copy">{t('Copy (verified)', 'کپی تاییدشده')}</option>
-                                {routeMode !== 'telegram_to_mesh' && routeMode !== 'mesh_to_telegram' && (
-                                    <option value="move">
-                                        {t('Move (trash source)', 'انتقال (حذف مبدا پس از تایید)')}
-                                    </option>
-                                )}
-                            </select>
+                                onValueChange={(nextValue) => setOperation(nextValue as 'copy' | 'move')}
+                                options={[
+                                    { value: 'copy', label: t('Copy (verified)', 'کپی تاییدشده') },
+                                    ...(routeMode !== 'telegram_to_mesh' && routeMode !== 'mesh_to_telegram'
+                                        ? [
+                                              {
+                                                  value: 'move',
+                                                  label: t('Move (trash source)', 'انتقال (حذف مبدا پس از تایید)'),
+                                              },
+                                          ]
+                                        : []),
+                                ]}
+                            />
                         </div>
                     )}
 
@@ -458,22 +469,21 @@ export function CrossProviderTransferPanel({ s3Count, deviceCount }: Props) {
                             <Label htmlFor="cross-source-file" className="text-xs">
                                 {t('Verified Telegram File', 'فایل تاییدشده تلگرام')}
                             </Label>
-                            <select
+                            <AppSelect
                                 id="cross-source-file"
+                                aria-label={t('Verified Telegram File', 'فایل تاییدشده تلگرام')}
+                                className="text-xs"
                                 value={sourceFileId}
-                                onChange={(e) => setSourceFileId(e.target.value)}
-                                className="flex h-9 w-full rounded-md border border-input bg-background px-2.5 text-xs"
-                            >
-                                {files.length === 0 ? (
-                                    <option value="">{t('No verified files', 'فایل تاییدشده‌ای نیست')}</option>
-                                ) : (
-                                    files.map((file) => (
-                                        <option key={file.id} value={file.id}>
-                                            #{file.id} · {file.name}
-                                        </option>
-                                    ))
-                                )}
-                            </select>
+                                onValueChange={setSourceFileId}
+                                options={
+                                    files.length === 0
+                                        ? [{ value: '', label: t('No verified files', 'فایل تاییدشده‌ای نیست') }]
+                                        : files.map((file) => ({
+                                              value: file.id,
+                                              label: `#${file.id} · ${file.name}`,
+                                          }))
+                                }
+                            />
                         </div>
                     )}
 
@@ -483,18 +493,17 @@ export function CrossProviderTransferPanel({ s3Count, deviceCount }: Props) {
                                 <Label htmlFor="cross-src-s3" className="text-xs">
                                     {t('Source S3 Bucket', 'باکت S3 مبدا')}
                                 </Label>
-                                <select
+                                <AppSelect
                                     id="cross-src-s3"
+                                    aria-label={t('Source S3 Bucket', 'باکت S3 مبدا')}
+                                    className="text-xs"
                                     value={sourceS3Id}
-                                    onChange={(e) => setSourceS3Id(e.target.value)}
-                                    className="flex h-9 w-full rounded-md border border-input bg-background px-2.5 text-xs"
-                                >
-                                    {(overview?.s3_connections ?? []).map((conn) => (
-                                        <option key={conn.id} value={conn.id}>
-                                            {conn.label} ({conn.bucket})
-                                        </option>
-                                    ))}
-                                </select>
+                                    onValueChange={setSourceS3Id}
+                                    options={(overview?.s3_connections ?? []).map((conn) => ({
+                                        value: conn.id,
+                                        label: `${conn.label} (${conn.bucket})`,
+                                    }))}
+                                />
                             </div>
                             <div className="space-y-1">
                                 <Label htmlFor="cross-src-key" className="text-xs">
@@ -518,18 +527,17 @@ export function CrossProviderTransferPanel({ s3Count, deviceCount }: Props) {
                                 <Label htmlFor="cross-dst-s3" className="text-xs">
                                     {t('Destination S3 Bucket', 'باکت S3 مقصد')}
                                 </Label>
-                                <select
+                                <AppSelect
                                     id="cross-dst-s3"
+                                    aria-label={t('Destination S3 Bucket', 'باکت S3 مقصد')}
+                                    className="text-xs"
                                     value={destS3Id}
-                                    onChange={(e) => setDestS3Id(e.target.value)}
-                                    className="flex h-9 w-full rounded-md border border-input bg-background px-2.5 text-xs"
-                                >
-                                    {(overview?.s3_connections ?? []).map((conn) => (
-                                        <option key={conn.id} value={conn.id}>
-                                            {conn.label} ({conn.bucket})
-                                        </option>
-                                    ))}
-                                </select>
+                                    onValueChange={setDestS3Id}
+                                    options={(overview?.s3_connections ?? []).map((conn) => ({
+                                        value: conn.id,
+                                        label: `${conn.label} (${conn.bucket})`,
+                                    }))}
+                                />
                             </div>
                             <div className="space-y-1">
                                 <Label htmlFor="cross-dst-key" className="text-xs">
@@ -553,18 +561,17 @@ export function CrossProviderTransferPanel({ s3Count, deviceCount }: Props) {
                             <Label htmlFor="cross-dst-tg" className="text-xs">
                                 {t('Destination Telegram Connection', 'اتصال تلگرام مقصد')}
                             </Label>
-                            <select
+                            <AppSelect
                                 id="cross-dst-tg"
+                                aria-label={t('Destination Telegram Connection', 'اتصال تلگرام مقصد')}
+                                className="text-xs"
                                 value={destTelegramId}
-                                onChange={(e) => setDestTelegramId(e.target.value)}
-                                className="flex h-9 w-full rounded-md border border-input bg-background px-2.5 text-xs"
-                            >
-                                {(overview?.telegram_connections ?? []).map((tg) => (
-                                    <option key={tg.id} value={tg.id}>
-                                        {tg.label} ({tg.destination_kind})
-                                    </option>
-                                ))}
-                            </select>
+                                onValueChange={setDestTelegramId}
+                                options={(overview?.telegram_connections ?? []).map((tg) => ({
+                                    value: tg.id,
+                                    label: `${tg.label} (${tg.destination_kind})`,
+                                }))}
+                            />
                         </div>
                     )}
 
@@ -588,39 +595,37 @@ export function CrossProviderTransferPanel({ s3Count, deviceCount }: Props) {
                                 <Label htmlFor="cross-mesh-device" className="text-xs">
                                     {t('Mesh Device', 'دستگاه Mesh')}
                                 </Label>
-                                <select
+                                <AppSelect
                                     id="cross-mesh-device"
+                                    aria-label={t('Mesh Device', 'دستگاه Mesh')}
+                                    className="text-xs"
                                     value={selectedDevice?.id ?? ''}
-                                    onChange={(e) => {
-                                        const dev = activeDevices.find((d) => d.id === e.target.value);
-                                        setMeshDeviceId(e.target.value);
+                                    onValueChange={(nextDeviceId) => {
+                                        const dev = activeDevices.find((d) => d.id === nextDeviceId);
+                                        setMeshDeviceId(nextDeviceId);
                                         setMeshRootId(dev?.roots[0]?.id ?? '');
                                     }}
-                                    className="flex h-9 w-full rounded-md border border-input bg-background px-2.5 text-xs"
-                                >
-                                    {activeDevices.map((dev) => (
-                                        <option key={dev.id} value={dev.id}>
-                                            {dev.name}
-                                        </option>
-                                    ))}
-                                </select>
+                                    options={activeDevices.map((dev) => ({
+                                        value: dev.id,
+                                        label: dev.name,
+                                    }))}
+                                />
                             </div>
                             <div className="space-y-1">
                                 <Label htmlFor="cross-mesh-root" className="text-xs">
                                     {t('Mesh Root', 'مسیر مشترک Mesh')}
                                 </Label>
-                                <select
+                                <AppSelect
                                     id="cross-mesh-root"
+                                    aria-label={t('Mesh Root', 'مسیر مشترک Mesh')}
+                                    className="text-xs"
                                     value={selectedRoot?.id ?? ''}
-                                    onChange={(e) => setMeshRootId(e.target.value)}
-                                    className="flex h-9 w-full rounded-md border border-input bg-background px-2.5 text-xs"
-                                >
-                                    {roots.map((root) => (
-                                        <option key={root.id} value={root.id}>
-                                            {root.label}
-                                        </option>
-                                    ))}
-                                </select>
+                                    onValueChange={setMeshRootId}
+                                    options={roots.map((root) => ({
+                                        value: root.id,
+                                        label: root.label,
+                                    }))}
+                                />
                             </div>
                             <div className="space-y-1">
                                 <Label htmlFor="cross-mesh-path" className="text-xs">
@@ -667,10 +672,10 @@ export function CrossProviderTransferPanel({ s3Count, deviceCount }: Props) {
                     <Button
                         type="submit"
                         size="sm"
+                        loading={busyKey === 'create'}
                         disabled={
-                            busyKey === 'create' ||
-                            (meshRoute &&
-                                (!selectedRoot || (routeMode === 'mesh_to_telegram' ? !destTelegramId : !sourceFileId)))
+                            meshRoute &&
+                            (!selectedRoot || (routeMode === 'mesh_to_telegram' ? !destTelegramId : !sourceFileId))
                         }
                     >
                         <ShieldCheck className="size-3.5" aria-hidden="true" />

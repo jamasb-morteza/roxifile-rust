@@ -4,6 +4,7 @@ import { ChoiceCard, ChoiceCardGroup } from '@/components/ui/choice-card';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { IconBadge, type IconTone } from '@/components/ui/icon-badge';
 import { Progress } from '@/components/ui/progress';
+import { AppSelect } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useLoadingIndicator } from '@/hooks/use-loading-indicator';
 import { Badge } from '@/components/ui/badge';
@@ -308,8 +309,6 @@ export function AdvancedSettings() {
             /* localStorage unavailable */
         }
     }
-    const field =
-        'h-9 w-full rounded-lg border border-input bg-background px-2.5 text-sm focus-visible:outline-2 focus-visible:outline-ring';
     return (
         <div className="space-y-6">
             <section className="space-y-4">
@@ -386,25 +385,34 @@ export function AdvancedSettings() {
                 </div>
 
                 <div className="grid gap-3 rounded-xl border border-border/75 bg-muted/20 p-3 sm:grid-cols-2">
-                    <label className="space-y-1 text-sm">
+                    <div className="space-y-1 text-sm">
                         <span className="text-xs font-medium text-muted-foreground">{t('Language', 'زبان')}</span>
-                        <select
-                            className={field}
+                        <AppSelect
+                            aria-label={t('Language', 'زبان')}
+                            className="bg-background"
                             value={locale}
-                            onChange={(e) => setLocale(e.target.value === 'fa' ? 'fa' : 'en')}
-                        >
-                            <option value="en">English</option>
-                            <option value="fa">فارسی</option>
-                        </select>
-                    </label>
-                    <label className="space-y-1 text-sm">
+                            onValueChange={(next) => setLocale(next === 'fa' ? 'fa' : 'en')}
+                            options={[
+                                { value: 'en', label: 'English' },
+                                { value: 'fa', label: 'فارسی' },
+                            ]}
+                        />
+                    </div>
+                    <div className="space-y-1 text-sm">
                         <span className="text-xs font-medium text-muted-foreground">{t('Theme', 'تم')}</span>
-                        <select className={field} value={theme} onChange={(e) => setTheme(e.target.value as Theme)}>
-                            <option value="system">{t('System', 'سیستم')}</option>
-                            <option value="light">{t('Light', 'روشن')}</option>
-                            <option value="dark">{t('Dark', 'تیره')}</option>
-                        </select>
-                    </label>
+                        <AppSelect
+                            data-storage-theme-select
+                            aria-label={t('Theme', 'تم')}
+                            className="bg-background"
+                            value={theme}
+                            onValueChange={(next) => setTheme(next as Theme)}
+                            options={[
+                                { value: 'system', label: t('System', 'سیستم') },
+                                { value: 'light', label: t('Light', 'روشن') },
+                                { value: 'dark', label: t('Dark', 'تیره') },
+                            ]}
+                        />
+                    </div>
                 </div>
             </section>
 
@@ -416,7 +424,7 @@ export function AdvancedSettings() {
                             {t('Offline storage on this device', 'فضای آفلاین این دستگاه')}
                         </h3>
                     </div>
-                    <Button size="sm" variant="outline" disabled={loading} onClick={() => setRevision((v) => v + 1)}>
+                    <Button size="sm" variant="outline" loading={loading} onClick={() => setRevision((v) => v + 1)}>
                         {t('Refresh estimate', 'تازه‌سازی برآورد')}
                     </Button>
                 </div>
@@ -505,29 +513,28 @@ export function AdvancedSettings() {
                                 tone="rose"
                             />
                         </ChoiceCardGroup>
-                        <label className="block space-y-1 text-xs">
+                        <div className="block space-y-1 text-xs">
                             <span className="font-medium text-muted-foreground">
                                 {t('Preferred offline driver', 'درایور ترجیحی آفلاین')}
                             </span>
-                            <select
-                                className={field}
+                            <AppSelect
                                 aria-label={t('Preferred offline driver', 'درایور ترجیحی آفلاین')}
+                                className="bg-background"
                                 value={preferredDriver}
-                                onChange={(e) =>
-                                    persistOfflinePreference(e.target.value as OfflineDriverId, logoutRetention)
+                                onValueChange={(next) =>
+                                    persistOfflinePreference(next as OfflineDriverId, logoutRetention)
                                 }
-                            >
-                                <option value="opfs" disabled={!capabilities.opfs}>
-                                    OPFS
-                                </option>
-                                <option value="indexeddb" disabled={!capabilities.indexedDb}>
-                                    IndexedDB
-                                </option>
-                                <option value="local" disabled={!capabilities.fileSystemAccess}>
-                                    {t('Local folder (File System Access)', 'پوشه محلی')}
-                                </option>
-                            </select>
-                        </label>
+                                options={[
+                                    { value: 'opfs', label: 'OPFS', disabled: !capabilities.opfs },
+                                    { value: 'indexeddb', label: 'IndexedDB', disabled: !capabilities.indexedDb },
+                                    {
+                                        value: 'local',
+                                        label: t('Local folder (File System Access)', 'پوشه محلی'),
+                                        disabled: !capabilities.fileSystemAccess,
+                                    },
+                                ]}
+                            />
+                        </div>
                     </div>
                 )}
                 <p className="text-xs text-muted-foreground">

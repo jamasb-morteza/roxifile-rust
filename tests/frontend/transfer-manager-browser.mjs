@@ -665,16 +665,34 @@ try {
     await connectBrowser();
     await preparePage();
     const aside = 'document.querySelector(' + JSON.stringify('aside[aria-label="Transfer manager"]') + ')';
+    const uploadDialog = 'document.querySelector("[data-upload-dialog]")';
+    const pickSelect = async (selector, value) => {
+        await wait(`!!document.querySelector(${JSON.stringify(selector)})`);
+        await evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
+        const optSel = `[role="option"][data-select-option-value=${JSON.stringify(String(value))}]`;
+        await wait(`!!document.querySelector(${JSON.stringify(optSel)})`);
+        await evaluate(`document.querySelector(${JSON.stringify(optSel)}).click()`);
+        await wait(
+            `document.querySelector(${JSON.stringify(selector)})?.getAttribute("data-select-value") === ${JSON.stringify(String(value))}`,
+        );
+    };
     await wait(aside + '!==null');
     await evaluate(aside + '.querySelector("button").click()');
     await evaluate(
         `Array.from(document.querySelectorAll('button')).find(b => b.getAttribute('aria-label') === 'New upload').click()`,
     );
-    await wait(aside + '.querySelector(' + JSON.stringify('select option[value="42"]') + ')!==null');
-    await evaluate(
-        '(()=>{const s=' +
-            aside +
-            '.querySelector("select"); s.value="42"; s.dispatchEvent(new Event("change",{bubbles:true}));})()',
+    await wait(
+        uploadDialog + '!==null && ' + uploadDialog + '.querySelector("[data-upload-connection-card=\\"42\\"]")!==null',
+    );
+    assert.equal(
+        await evaluate(uploadDialog + '.querySelectorAll("select").length'),
+        0,
+        'UploadDialog uses ChoiceCards with zero native selects',
+    );
+    await evaluate(uploadDialog + '.querySelector("[data-upload-connection-card=\\"42\\"]").click()');
+    await wait(
+        uploadDialog +
+            '.querySelector("[data-upload-connection-card=\\"42\\"]").getAttribute("aria-checked") === "true"',
     );
     const selectFile = (selector, wrong = false) =>
         evaluate(
@@ -701,7 +719,11 @@ try {
                 aside +
                 '.dispatchEvent(new DragEvent("drop",{bubbles:true,cancelable:true,dataTransfer:dt}));})()',
         );
-    await wait('!' + aside + '.querySelector("input[type=file]").disabled');
+    await wait('!' + uploadDialog + '.querySelector("input[type=file]").disabled');
+    await evaluate(
+        `Array.from(document.querySelectorAll('[data-upload-dialog] button')).find(b => b.textContent.trim() === 'Close').click()`,
+    );
+    await wait('!' + uploadDialog);
     await dropFile();
     await wait(aside + '.innerText.includes("Retry waiting")');
     await wait(
@@ -879,18 +901,10 @@ try {
     await evaluate(viewButton('Uploads') + '.click()');
     await wait(aside + '.innerText.includes("fixture.bin")');
     assert.equal(await evaluate(aside + '.innerText.includes("archive-oldest.bin")'), false);
-    await evaluate(
-        '(()=>{const e=Array.from(' +
-            aside +
-            '.querySelectorAll("select")).find(s=>s.querySelector("option[value=attention]"));e.value="attention";e.dispatchEvent(new Event("change",{bubbles:true}));})()',
-    );
+    await pickSelect('[data-upload-filter-select]', 'attention');
     await wait(aside + '.innerText.includes("failed.bin")');
     assert.equal(await evaluate(aside + '.innerText.includes("cancelled.bin")'), false);
-    await evaluate(
-        '(()=>{const e=Array.from(' +
-            aside +
-            '.querySelectorAll("select")).find(s=>s.querySelector("option[value=attention]"));e.value="all";e.dispatchEvent(new Event("change",{bubbles:true}));})()',
-    );
+    await pickSelect('[data-upload-filter-select]', 'all');
     await evaluate(viewButton('All') + '.click()');
     await wait(aside + '.innerText.includes("cancelled.bin")');
     assert.equal(upload.offset, 1048576);
@@ -1195,46 +1209,51 @@ try {
         destination_title: 'My Private Archive',
     };
     await evaluate('window.dispatchEvent(new Event("roxifile:transfer-refresh"))');
-    await wait(aside + '.querySelector("select[data-managed-drive-select]")!==null');
     await evaluate(viewButton('Uploads') + '.click()');
     await evaluate(
         `(() => {
             const btn = Array.from(document.querySelectorAll('button')).find(b => b.getAttribute('aria-label') === 'New upload');
-            if (btn && btn.getAttribute('aria-pressed') !== 'true') btn.click();
+            if (btn) btn.click();
         })()`,
     );
-    await wait(aside + '.querySelector("select[data-managed-drive-select] option[value=\\"98\\"]")!==null');
-    await evaluate(
-        '(()=>{const s=' +
-            aside +
-            '.querySelector("select[data-managed-drive-select]"); s.value="98"; s.dispatchEvent(new Event("change",{bubbles:true}));})()',
-    );
     await wait(
-        aside + '.innerText.includes("Private Channel") && !' + aside + '.querySelector("input[type=file]").disabled',
+        uploadDialog + '!==null && ' + uploadDialog + '.querySelector("[data-managed-drive-card=\\"98\\"]")!==null',
+    );
+    await evaluate(uploadDialog + '.querySelector("[data-managed-drive-card=\\"98\\"]").click()');
+    await wait(
+        uploadDialog +
+            '.innerText.includes("Private Channel") && !' +
+            uploadDialog +
+            '.querySelector("input[type=file]").disabled',
     );
     assert.equal(
         await evaluate(
-            'Array.from(' +
-                aside +
-                '.querySelectorAll("select:not([data-managed-drive-select])")).some(s => { const txt = s.closest("label")?.textContent ?? ""; return txt.includes("Telegram Drive") || txt.includes("Storage connection"); })',
+            uploadDialog + '.querySelectorAll("[data-upload-drive-card], [data-upload-connection-card]").length',
         ),
-        false,
-        'personal storage select must hide when managed drive is chosen',
+        0,
+        'personal storage cards must hide when managed drive is chosen',
     );
     await evaluate(
         '(()=>{const dt=new DataTransfer();dt.items.add(new File([new Uint8Array(16)],"managed.bin"));const input=' +
-            aside +
+            uploadDialog +
             '.querySelector("input[type=file]");input.files=dt.files;input.dispatchEvent(new Event("change",{bubbles:true}));})()',
     );
+    await wait('!' + uploadDialog);
     for (let i = 0; i < 100 && !managedCreatedHeaders; i++) await sleep(100);
     assert.equal(managedCreatedHeaders?.['roxifile-managed-drive'], '98');
     assert.equal(managedCreatedHeaders?.['roxifile-telegram-session'], undefined);
     managedDriveOption = null;
     await evaluate(
-        '(()=>{const s=' +
-            aside +
-            '.querySelector("select[data-managed-drive-select]"); if (s) { s.value=""; s.dispatchEvent(new Event("change",{bubbles:true})); }})()',
+        `Array.from(document.querySelectorAll('button')).find(b => b.getAttribute('aria-label') === 'New upload').click()`,
     );
+    await wait(uploadDialog + '!==null');
+    await evaluate(
+        '(()=>{const c=' + uploadDialog + '.querySelector("[data-managed-drive-card=\\"\\"]"); if (c) c.click();})()',
+    );
+    await evaluate(
+        `Array.from(document.querySelectorAll('[data-upload-dialog] button')).find(b => b.textContent.trim() === 'Close').click()`,
+    );
+    await wait('!' + uploadDialog);
     console.log('PASS: TransferManager managed drive selection enables upload inputs and isolates TUS headers.');
     await evaluate(viewButton('All') + '.click()');
     await cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });

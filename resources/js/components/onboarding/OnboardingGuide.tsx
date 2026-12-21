@@ -1,4 +1,4 @@
-import { Link, router } from '@inertiajs/react';
+import { Link } from '@inertiajs/react';
 import {
     Bookmark,
     Check,
@@ -17,6 +17,7 @@ import {
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { toast } from '@ui-sdk/react/toast';
 import { useAccountText } from '@/components/account/AccountFields';
+import { usePendingVisit } from '@/hooks/use-pending-visit';
 import { Button } from '@/components/ui/button';
 import { ChoiceCard, ChoiceCardGroup } from '@/components/ui/choice-card';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -37,6 +38,7 @@ import {
     type OnboardingProgress,
     type OnboardingStep,
 } from './onboarding-state';
+import { OnboardingTutorialClip } from './OnboardingTutorialClip';
 
 type ConnectionDrive = {
     id: string;
@@ -102,6 +104,7 @@ export function OnboardingGuide({
 }) {
     const t = useAccountText();
     const locale = useLocale();
+    const { pendingKey, visit } = usePendingVisit();
     const [open, setOpen] = useState(false);
     const [loaded, setLoaded] = useState(false);
     const [progress, setProgress] = useState<OnboardingProgress>(() => emptyOnboardingProgress());
@@ -122,6 +125,7 @@ export function OnboardingGuide({
     const [driveTitle, setDriveTitle] = useState('RoxiFile Drive');
 
     const autoCheckedOwnerRef = useRef<string | null>(null);
+    const userPickedStepRef = useRef(false);
     const summaryCallbackRef = useRef(onSummaryChange);
     summaryCallbackRef.current = onSummaryChange;
     const isFilesRoot =
@@ -251,10 +255,11 @@ export function OnboardingGuide({
             void fetchProgress();
         };
         const onOpen = () => {
+            userPickedStepRef.current = false;
             setError(null);
             setOpen(true);
             void fetchProgress().then((next) => {
-                if (next) setStep(resolveInitialOnboardingStep(next));
+                if (next && !userPickedStepRef.current) setStep(resolveInitialOnboardingStep(next));
             });
         };
         window.addEventListener('roxifile:telegram-connections-changed', onRefresh);
@@ -464,19 +469,23 @@ export function OnboardingGuide({
     }
 
     function handleStartUpload() {
-        setOpen(false);
         clearSecrets();
         if (typeof window !== 'undefined' && window.location.pathname === '/files') {
+            setOpen(false);
             window.dispatchEvent(new Event('roxifile:open-upload'));
         } else {
-            router.visit('/files?action=upload');
+            visit('files-upload', '/files?action=upload', () => setOpen(false));
         }
     }
 
     function handleOpenMusicSync() {
-        setOpen(false);
         clearSecrets();
-        router.visit('/music?action=sync');
+        visit('music-sync', '/music?action=sync', () => setOpen(false));
+    }
+
+    function handleOpenMusicAddAudio() {
+        clearSecrets();
+        visit('music-add', '/music?action=add-audio', () => setOpen(false));
     }
 
     function handleSkipForNow() {
@@ -544,6 +553,7 @@ export function OnboardingGuide({
                                 data-onboarding-step={item.id}
                                 disabled={Boolean(busy)}
                                 onClick={() => {
+                                    userPickedStepRef.current = true;
                                     setError(null);
                                     setStep(item.id);
                                 }}
@@ -651,7 +661,12 @@ export function OnboardingGuide({
                                                 required
                                             />
                                         </div>
-                                        <Button type="submit" size="sm" disabled={Boolean(busy) || !twoFactorPassword}>
+                                        <Button
+                                            type="submit"
+                                            size="sm"
+                                            loading={busy === 'auth-password'}
+                                            disabled={Boolean(busy) || !twoFactorPassword}
+                                        >
                                             <KeyRound className="size-3.5" aria-hidden="true" />
                                             {busy === 'auth-password'
                                                 ? t('Checking…', 'در حال بررسی…')
@@ -680,6 +695,7 @@ export function OnboardingGuide({
                                                 <Button
                                                     type="submit"
                                                     size="sm"
+                                                    loading={busy === 'auth-code'}
                                                     disabled={Boolean(busy) || !code.trim()}
                                                 >
                                                     {busy === 'auth-code'
@@ -716,7 +732,12 @@ export function OnboardingGuide({
                                                     required
                                                 />
                                             </div>
-                                            <Button type="submit" size="sm" disabled={Boolean(busy) || !phone.trim()}>
+                                            <Button
+                                                type="submit"
+                                                size="sm"
+                                                loading={busy === 'auth-phone'}
+                                                disabled={Boolean(busy) || !phone.trim()}
+                                            >
                                                 <Send className="size-3.5" aria-hidden="true" />
                                                 {busy === 'auth-phone'
                                                     ? t('Sending code…', 'در حال ارسال کد…')
@@ -743,13 +764,11 @@ export function OnboardingGuide({
                                             <Button
                                                 type="button"
                                                 size="sm"
+                                                loading={busy === 'auth-qr-poll'}
                                                 disabled={Boolean(busy)}
                                                 onClick={() => void handlePollQr()}
                                             >
-                                                <RefreshCw
-                                                    className={`size-3.5 ${busy === 'auth-qr-poll' ? 'animate-spin' : ''}`}
-                                                    aria-hidden="true"
-                                                />
+                                                <RefreshCw className="size-3.5" aria-hidden="true" />
                                                 {t('I approved it', 'تأیید کردم')}
                                             </Button>
                                         </div>
@@ -765,6 +784,7 @@ export function OnboardingGuide({
                                         <Button
                                             type="button"
                                             size="sm"
+                                            loading={busy === 'auth-qr'}
                                             disabled={Boolean(busy)}
                                             onClick={() => void handleStartQr()}
                                         >
@@ -861,6 +881,7 @@ export function OnboardingGuide({
                                     <Button
                                         type="button"
                                         size="sm"
+                                        loading={busy === 'drive'}
                                         disabled={Boolean(busy)}
                                         onClick={() => void handleCreateFirstDrive()}
                                     >
@@ -886,51 +907,31 @@ export function OnboardingGuide({
                     <div className="space-y-4 text-sm tab-panel-arrive">
                         <p className="text-xs leading-6 text-muted-foreground">
                             {t(
-                                'Try uploading a small file to see how fast it lands in your new Drive.',
-                                'یک فایل کوچک آپلود کنید تا نحوهٔ ذخیره شدن و نمایش پیشرفت آن را ببینید.',
+                                'Watch this short walkthrough, then upload a small file to try it yourself.',
+                                'این آموزش کوتاه را ببینید و بعد برای امتحان، یک فایل کوچک آپلود کنید.',
                             )}
                         </p>
-                        {progress.hasUploadedFile ? (
-                            <div className="space-y-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-4">
-                                <div className="flex items-center gap-2 text-sm font-medium text-emerald-800 dark:text-emerald-200">
-                                    <CheckCircle2 className="size-4 shrink-0" aria-hidden="true" />
-                                    <span>
-                                        {t('Your first file is already uploaded!', 'اولین فایل شما آپلود شده است!')}
-                                    </span>
-                                </div>
-                                <Button type="button" size="sm" onClick={() => setStep('music')}>
-                                    {t('Next: Music channel', 'بعدی: کانال موسیقی')}
-                                </Button>
+                        <OnboardingTutorialClip mode="upload" locale={locale} />
+                        {progress.hasUploadedFile && (
+                            <div className="flex items-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2.5 text-xs font-medium text-emerald-800 dark:text-emerald-200">
+                                <CheckCircle2 className="size-4 shrink-0" aria-hidden="true" />
+                                <span>
+                                    {t('Your first file is already uploaded!', 'اولین فایل شما آپلود شده است!')}
+                                </span>
                             </div>
-                        ) : (
-                            <ol className="space-y-2 rounded-xl border border-border/75 bg-muted/20 p-3.5 text-xs leading-6">
-                                <li>
-                                    {t(
-                                        '1. Click "Upload your first file" below (or drag a file onto My files).',
-                                        '۱. روی «آپلود اولین فایل» بزنید (یا یک فایل را روی صفحه بکشید و رها کنید).',
-                                    )}
-                                </li>
-                                <li>
-                                    {t(
-                                        '2. Your new default Drive is picked automatically.',
-                                        '۲. درایو پیش‌فرض شما به‌صورت خودکار انتخاب می‌شود.',
-                                    )}
-                                </li>
-                                <li>
-                                    {t(
-                                        '3. Watch live upload progress in the bar at the bottom of the screen.',
-                                        '۳. پیشرفت زندهٔ آپلود و تأیید آن را در نوار پایین صفحه ببینید.',
-                                    )}
-                                </li>
-                            </ol>
                         )}
                         <div className="flex flex-wrap items-center gap-2">
-                            <Button type="button" size="sm" onClick={handleStartUpload}>
+                            <Button
+                                type="button"
+                                size="sm"
+                                loading={pendingKey === 'files-upload'}
+                                onClick={handleStartUpload}
+                            >
                                 <Upload className="size-3.5" aria-hidden="true" />
                                 {t('Upload your first file', 'آپلود اولین فایل')}
                             </Button>
                             <Button type="button" size="sm" variant="outline" onClick={() => setStep('music')}>
-                                {t('Skip to Music', 'رفتن به مرحله موسیقی')}
+                                {t('Next: Music', 'بعدی: موسیقی')}
                             </Button>
                         </div>
                     </div>
@@ -940,10 +941,11 @@ export function OnboardingGuide({
                     <div className="space-y-4 text-sm tab-panel-arrive">
                         <p className="text-xs leading-6 text-muted-foreground">
                             {t(
-                                'Turn any Telegram music channel into a streaming library without downloading files first. When you search, RoxiFile keeps loading the rest of your channels automatically.',
-                                'هر کانال موسیقی تلگرام را بدون نیاز به دانلود قبلی به کتابخانهٔ پخش آنلاین تبدیل کنید. هنگام جست‌وجو، بقیهٔ کانال‌های شما به‌صورت خودکار لود می‌شوند.',
+                                'Sync any Telegram music channel or add your own uploaded MP3 files to listen online without downloading first.',
+                                'یک کانال موسیقی تلگرام را همگام‌سازی کنید یا فایل صوتی خودتان را اضافه کنید تا بدون دانلود قبلی آنلاین گوش دهید.',
                             )}
                         </p>
+                        <OnboardingTutorialClip mode="music" locale={locale} />
                         {progress.hasMusicChannel && (
                             <div className="flex items-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs font-medium text-emerald-800 dark:text-emerald-200">
                                 <CheckCircle2 className="size-4 shrink-0" aria-hidden="true" />
@@ -956,11 +958,26 @@ export function OnboardingGuide({
                             </div>
                         )}
                         <div className="flex flex-wrap items-center gap-2">
-                            <Button type="button" size="sm" onClick={handleOpenMusicSync}>
+                            <Button
+                                type="button"
+                                size="sm"
+                                loading={pendingKey === 'music-sync'}
+                                onClick={handleOpenMusicSync}
+                            >
                                 <Music className="size-3.5" aria-hidden="true" />
-                                {t('Pick a Music channel', 'انتخاب کانال موسیقی از تلگرام')}
+                                {t('Sync a Music channel', 'همگام‌سازی کانال موسیقی')}
                             </Button>
-                            <Button type="button" size="sm" variant="outline" onClick={handleSkipForNow}>
+                            <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                loading={pendingKey === 'music-add'}
+                                onClick={handleOpenMusicAddAudio}
+                            >
+                                <Upload className="size-3.5" aria-hidden="true" />
+                                {t('Add audio file', 'افزودن فایل صوتی')}
+                            </Button>
+                            <Button type="button" size="sm" variant="ghost" onClick={handleSkipForNow}>
                                 {t('Finish', 'پایان راهنما')}
                             </Button>
                         </div>

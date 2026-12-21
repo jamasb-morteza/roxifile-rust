@@ -1,6 +1,7 @@
 import { ArrowDown, ArrowUp, Trash2, Waypoints } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
+import { AppSelect } from '@/components/ui/select';
 import { useAccountText } from '@/components/account/AccountFields';
 
 export interface TelegramProxyOption {
@@ -154,33 +155,35 @@ export function TelegramProxyRouteEditor({
                     <Label htmlFor={`tg-proxy-add-${connectionId}`} className="text-xs">
                         {t('Add proxy', 'افزودن پروکسی')}
                     </Label>
-                    <select
+                    <AppSelect
                         id={`tg-proxy-add-${connectionId}`}
-                        className="h-9 w-full rounded-lg border border-input bg-background px-2 text-sm"
                         data-telegram-proxy-add
+                        aria-label={t('Add proxy', 'افزودن پروکسی')}
                         disabled={disabled || status !== 'ready' || remaining.length === 0 || value.length >= 10}
                         value=""
-                        onChange={(event) => {
-                            if (event.target.value) onChange([...value, event.target.value]);
+                        onValueChange={(nextValue) => {
+                            if (nextValue) onChange([...value, nextValue]);
                         }}
-                    >
-                        <option value="">
-                            {status === 'loading'
-                                ? t('Loading…', 'در حال دریافت…')
-                                : status === 'failed'
-                                  ? t('List unavailable', 'فهرست در دسترس نیست')
-                                  : value.length >= 10
-                                    ? t('10 proxies selected', '۱۰ پروکسی انتخاب شده')
-                                    : remaining.length
-                                      ? t('Choose a saved proxy', 'انتخاب پروکسی ذخیره‌شده')
-                                      : t('No more enabled proxies', 'پروکسی فعال دیگری نیست')}
-                        </option>
-                        {remaining.map((proxy) => (
-                            <option key={proxy.id} value={proxy.id}>
-                                {proxy.name} ({proxy.host}:{proxy.port})
-                            </option>
-                        ))}
-                    </select>
+                        options={[
+                            {
+                                value: '',
+                                label:
+                                    status === 'loading'
+                                        ? t('Loading…', 'در حال دریافت…')
+                                        : status === 'failed'
+                                          ? t('List unavailable', 'فهرست در دسترس نیست')
+                                          : value.length >= 10
+                                            ? t('10 proxies selected', '۱۰ پروکسی انتخاب شده')
+                                            : remaining.length
+                                              ? t('Choose a saved proxy', 'انتخاب پروکسی ذخیره‌شده')
+                                              : t('No more enabled proxies', 'پروکسی فعال دیگری نیست'),
+                            },
+                            ...remaining.map((proxy) => ({
+                                value: proxy.id,
+                                label: `${proxy.name} (${proxy.host}:${proxy.port})`,
+                            })),
+                        ]}
+                    />
                 </div>
                 {status === 'ready' && !options.length && (
                     <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">

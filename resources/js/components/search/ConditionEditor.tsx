@@ -1,6 +1,7 @@
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { AppSelect } from '@/components/ui/select';
 import { Layers, ListFilter, Plus, RotateCcw, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { type Locale } from '../../lib/catalog-ui';
@@ -14,8 +15,6 @@ export type Rule =
 
 const blank = (): Rule => ({ op: 'text', field: 'name', value: '', mode: 'contains' });
 const root = (): Rule => ({ op: 'all', rules: [blank()] });
-const control =
-    'h-8 max-w-full min-w-0 rounded-md border border-input bg-background px-2 py-1 text-xs focus-visible:outline-2 focus-visible:outline-ring';
 
 function valid(rule: Rule, depth = 1, count = { n: 0 }): boolean {
     count.n++;
@@ -220,47 +219,47 @@ export default function ConditionEditor({
 
         return (
             <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-border/75 bg-card p-1.5">
-                <select
-                    className={control + ' w-full sm:w-auto'}
-                    aria-label={t('Field', 'فیلد')}
-                    value={fieldKey(leaf)}
-                    onChange={(e) => chooseField(e.target.value)}
-                >
-                    <optgroup label={t('Text', 'متن')}>
-                        <option value="text:name">{t('Name', 'نام')}</option>
-                        <option value="text:extension">{t('Extension', 'پسوند')}</option>
-                        <option value="text:description">{t('Description', 'توضیحات')}</option>
-                        <option value="text:mime">MIME</option>
-                        <option value="text:kind">{t('Entry type', 'نوع آیتم')}</option>
-                        <option value="text:provider">{t('Provider', 'ارائه‌دهنده')}</option>
-                    </optgroup>
-                    <optgroup label={t('Range', 'بازه')}>
-                        <option value="range:size">{t('Size (bytes)', 'حجم (بایت)')}</option>
-                        <option value="range:created">{t('Created (Unix s)', 'ایجاد (یونیکس)')}</option>
-                        <option value="range:updated">{t('Updated (Unix s)', 'ویرایش (یونیکس)')}</option>
-                    </optgroup>
-                    <optgroup label={t('Metadata', 'فراداده')}>
-                        <option value="metadata:custom">{t('Custom metadata', 'فراداده دلخواه')}</option>
-                    </optgroup>
-                    <optgroup label={t('Tags', 'برچسب‌ها')}>
-                        <option value="tag:tag">{t('Tag', 'برچسب')}</option>
-                    </optgroup>
-                </select>
+                <div className="w-full sm:w-44">
+                    <AppSelect
+                        aria-label={t('Field', 'فیلد')}
+                        size="sm"
+                        className="h-8 text-xs"
+                        value={fieldKey(leaf)}
+                        onValueChange={chooseField}
+                        options={[
+                            { value: 'text:name', label: t('Name', 'نام') },
+                            { value: 'text:extension', label: t('Extension', 'پسوند') },
+                            { value: 'text:description', label: t('Description', 'توضیحات') },
+                            { value: 'text:mime', label: 'MIME' },
+                            { value: 'text:kind', label: t('Entry type', 'نوع آیتم') },
+                            { value: 'text:provider', label: t('Provider', 'ارائه‌دهنده') },
+                            { value: 'range:size', label: t('Size (bytes)', 'حجم (بایت)') },
+                            { value: 'range:created', label: t('Created (Unix s)', 'ایجاد (یونیکس)') },
+                            { value: 'range:updated', label: t('Updated (Unix s)', 'ویرایش (یونیکس)') },
+                            { value: 'metadata:custom', label: t('Custom metadata', 'فراداده دلخواه') },
+                            { value: 'tag:tag', label: t('Tag', 'برچسب') },
+                        ]}
+                    />
+                </div>
 
                 {leaf.op === 'text' && (
                     <>
-                        <select
-                            className={control + ' w-full sm:w-auto'}
-                            aria-label={t('Match mode', 'نوع تطبیق')}
-                            value={leaf.mode}
-                            onChange={(e) =>
-                                update({ ...leaf, mode: e.target.value as 'exact' | 'prefix' | 'contains' })
-                            }
-                        >
-                            <option value="contains">{t('Contains', 'شامل')}</option>
-                            <option value="exact">{t('Exact', 'دقیق')}</option>
-                            <option value="prefix">{t('Prefix', 'پیشوند')}</option>
-                        </select>
+                        <div className="w-full sm:w-28">
+                            <AppSelect
+                                aria-label={t('Match mode', 'نوع تطبیق')}
+                                size="sm"
+                                className="h-8 text-xs"
+                                value={leaf.mode}
+                                onValueChange={(nextValue) =>
+                                    update({ ...leaf, mode: nextValue as 'exact' | 'prefix' | 'contains' })
+                                }
+                                options={[
+                                    { value: 'contains', label: t('Contains', 'شامل') },
+                                    { value: 'exact', label: t('Exact', 'دقیق') },
+                                    { value: 'prefix', label: t('Prefix', 'پیشوند') },
+                                ]}
+                            />
+                        </div>
                         <Input
                             className="h-8 min-w-0 flex-1 text-xs sm:min-w-36"
                             aria-label={t('Value', 'مقدار')}
@@ -298,15 +297,19 @@ export default function ConditionEditor({
 
                 {leaf.op === 'tag' && (
                     <>
-                        <select
-                            className={control + ' w-full sm:w-auto'}
-                            aria-label={t('Tag match', 'تطبیق برچسب')}
-                            value={leaf.negate ? 'exclude' : 'include'}
-                            onChange={(e) => update({ ...leaf, negate: e.target.value === 'exclude' })}
-                        >
-                            <option value="include">{t('Has tag', 'دارای برچسب')}</option>
-                            <option value="exclude">{t('Does not have tag', 'فاقد برچسب')}</option>
-                        </select>
+                        <div className="w-full sm:w-40">
+                            <AppSelect
+                                aria-label={t('Tag match', 'تطبیق برچسب')}
+                                size="sm"
+                                className="h-8 text-xs"
+                                value={leaf.negate ? 'exclude' : 'include'}
+                                onValueChange={(nextValue) => update({ ...leaf, negate: nextValue === 'exclude' })}
+                                options={[
+                                    { value: 'include', label: t('Has tag', 'دارای برچسب') },
+                                    { value: 'exclude', label: t('Does not have tag', 'فاقد برچسب') },
+                                ]}
+                            />
+                        </div>
                         <Input
                             className="h-8 min-w-0 flex-1 text-xs sm:min-w-36"
                             aria-label={t('Tag value', 'مقدار برچسب')}

@@ -35,6 +35,7 @@ export function ChoiceCard({
     preview,
     className,
     testId,
+    ...dataProps
 }: {
     selected: boolean;
     onSelect: () => void;
@@ -47,6 +48,7 @@ export function ChoiceCard({
     preview?: ReactNode;
     className?: string;
     testId?: string;
+    [key: `data-${string}`]: string | number | boolean | undefined;
 }) {
     return (
         <button
@@ -57,6 +59,7 @@ export function ChoiceCard({
             data-testid={testId}
             data-selected={selected ? 'true' : undefined}
             onClick={onSelect}
+            {...dataProps}
             className={cn(
                 'interactive-card group relative flex min-w-0 items-start gap-3 rounded-xl border p-3.5 text-start transition-all outline-none',
                 'focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50',

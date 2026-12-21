@@ -19,6 +19,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { IconBadge, iconToneClass, type IconTone } from '@/components/ui/icon-badge';
 import { Input } from '@/components/ui/input';
+import { AppSelect } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
 import { errorLabel, json, mutate, RequestError } from '@/lib/catalog-ui';
 import { storageSize } from '@/lib/storage-usage';
@@ -204,6 +205,11 @@ export function TelegramSyncPanel({
     const t = useAccountText();
     const locale = useLocale();
     const dialogRef = useRef<HTMLDialogElement>(null);
+    const [dialogContainer, setDialogContainer] = useState<HTMLDialogElement | null>(null);
+    const setDialogRef = useCallback((node: HTMLDialogElement | null) => {
+        dialogRef.current = node;
+        setDialogContainer(node);
+    }, []);
     const defaultPlaylistIdRef = useRef(defaultPlaylistId);
     defaultPlaylistIdRef.current = defaultPlaylistId;
     const autoLoadedConnectionRef = useRef<string | null>(null);
@@ -936,7 +942,7 @@ export function TelegramSyncPanel({
 
     return (
         <dialog
-            ref={dialogRef}
+            ref={setDialogRef}
             aria-modal="true"
             aria-labelledby="telegram-sync-modal-title"
             dir={locale === 'fa' ? 'rtl' : 'ltr'}
@@ -966,13 +972,14 @@ export function TelegramSyncPanel({
                 </div>
                 <div className="flex items-center gap-2">
                     {authorizedConnections.length > 1 ? (
-                        <select
+                        <AppSelect
                             aria-label={t('Telegram connection', 'اتصال تلگرام')}
-                            className="h-8 max-w-28 sm:max-w-44 rounded-lg border border-input bg-background px-2 text-xs font-medium"
+                            container={dialogContainer}
+                            size="sm"
+                            className="h-8 w-32 sm:w-44 text-xs font-medium"
                             value={selectedConnectionId}
                             disabled={syncingBatch}
-                            onChange={(event) => {
-                                const nextId = event.target.value;
+                            onValueChange={(nextId) => {
                                 cancelPendingDialogsFetch();
                                 autoLoadedConnectionRef.current = null;
                                 lastAutoSearchRef.current = null;
@@ -988,13 +995,11 @@ export function TelegramSyncPanel({
                                 setError(null);
                                 setNotice(null);
                             }}
-                        >
-                            {authorizedConnections.map((conn) => (
-                                <option key={conn.id} value={conn.id}>
-                                    {conn.label || `Telegram #${conn.id}`}
-                                </option>
-                            ))}
-                        </select>
+                            options={authorizedConnections.map((conn) => ({
+                                value: conn.id,
+                                label: conn.label || `Telegram #${conn.id}`,
+                            }))}
+                        />
                     ) : null}
                     <Button
                         type="button"
@@ -1083,22 +1088,24 @@ export function TelegramSyncPanel({
                         >
                             {t('Sync to playlist', 'همگام‌سازی در لیست پخش')}
                         </label>
-                        <select
+                        <AppSelect
                             id="music-sync-playlist"
                             data-sync-playlist-select
                             aria-label={t('Sync to playlist', 'همگام‌سازی در لیست پخش')}
-                            className="h-8 min-w-0 max-w-full flex-1 rounded-lg border border-input bg-background px-2 text-xs font-medium"
+                            container={dialogContainer}
+                            size="sm"
+                            className="h-8 min-w-0 max-w-full flex-1 text-xs font-medium"
                             value={playlistTarget}
-                            onChange={(event) => setPlaylistTarget(event.target.value)}
-                        >
-                            <option value="">{t('Library only (no playlist)', 'فقط کتابخانه (بدون لیست پخش)')}</option>
-                            <option value="__new__">{t('+ Create new playlist…', '+ ساخت لیست پخش جدید…')}</option>
-                            {playlists.map((pl) => (
-                                <option key={pl.id} value={pl.id}>
-                                    {pl.name} ({pl.track_count})
-                                </option>
-                            ))}
-                        </select>
+                            onValueChange={(nextValue) => setPlaylistTarget(nextValue)}
+                            options={[
+                                { value: '', label: t('Library only (no playlist)', 'فقط کتابخانه (بدون لیست پخش)') },
+                                { value: '__new__', label: t('+ Create new playlist…', '+ ساخت لیست پخش جدید…') },
+                                ...playlists.map((pl) => ({
+                                    value: pl.id,
+                                    label: `${pl.name} (${pl.track_count})`,
+                                })),
+                            ]}
+                        />
                         {playlistTarget === '__new__' && (
                             <Input
                                 type="text"
@@ -1131,7 +1138,8 @@ export function TelegramSyncPanel({
                             type="button"
                             size="sm"
                             variant="outline"
-                            disabled={syncingBatch || syncLimit === undefined || playlistInvalid}
+                            loading={syncingBatch}
+                            disabled={syncLimit === undefined || playlistInvalid}
                             onClick={() => void syncSources(retryTargets)}
                         >
                             {t('Retry', 'تلاش دوباره')}
@@ -1874,6 +1882,7 @@ export function TelegramSyncPanel({
                                                     type="button"
                                                     size="sm"
                                                     variant={doc.imported_file_id ? 'secondary' : 'outline'}
+                                                    loading={importingDocId === doc.id}
                                                     disabled={syncingBatch || importingDocId !== null}
                                                     onClick={() => void handleImportToFiles(doc)}
                                                 >
@@ -1998,7 +2007,8 @@ export function TelegramSyncPanel({
                                     <Button
                                         type="button"
                                         size="sm"
-                                        disabled={syncingBatch || syncLimit === undefined || playlistInvalid}
+                                        loading={syncingBatch}
+                                        disabled={syncLimit === undefined || playlistInvalid}
                                         onClick={() => void syncSources(selectedSavedChats)}
                                     >
                                         <Radio className="size-3.5" aria-hidden="true" />

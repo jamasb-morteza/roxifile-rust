@@ -12,6 +12,7 @@ import {
 } from '@ui-sdk/react/command';
 import {
     Clock,
+    CircleHelp,
     Folder,
     FolderPlus,
     HardDrive,
@@ -244,6 +245,12 @@ export function CommandPalette({
             label: t('Account settings & Telegram', 'تنظیمات حساب و تلگرام'),
             keywords: ['account', 'telegram', 'settings', 'حساب', 'تلگرام'],
             icon: Settings,
+        },
+        {
+            value: '/help',
+            label: t('Help & documentation', 'راهنما و مستندات'),
+            keywords: ['help', 'docs', 'guide', 'tutorial', 'faq', 'راهنما', 'آموزش', 'مستندات', 'سوال'],
+            icon: CircleHelp,
         },
     ];
 

@@ -44,6 +44,7 @@ import {
 import { IconBadge, type IconTone } from '@/components/ui/icon-badge';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { AppSelect } from '@/components/ui/select';
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
 import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -1142,29 +1143,35 @@ export default function StorageNetworkIndex({ network }: { network: StorageNetwo
                                                             <Label htmlFor={`rk-${device.id}`} className="text-xs">
                                                                 {t('Kind', 'نوع حافظه')}
                                                             </Label>
-                                                            <select
+                                                            <AppSelect
                                                                 id={`rk-${device.id}`}
+                                                                aria-label={t('Kind', 'نوع حافظه')}
                                                                 value={rootKind}
-                                                                onChange={(e) => setRootKind(e.target.value)}
-                                                                className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs"
-                                                            >
-                                                                <option value="external_drive">
-                                                                    {rootKindLabel('external_drive')}
-                                                                </option>
-                                                                <option value="internal_drive">
-                                                                    {rootKindLabel('internal_drive')}
-                                                                </option>
-                                                                <option value="removable">
-                                                                    {rootKindLabel('removable')}
-                                                                </option>
-                                                                <option value="nas">{rootKindLabel('nas')}</option>
-                                                                <option value="mobile_storage">
-                                                                    {rootKindLabel('mobile_storage')}
-                                                                </option>
-                                                                <option value="directory">
-                                                                    {rootKindLabel('directory')}
-                                                                </option>
-                                                            </select>
+                                                                onValueChange={setRootKind}
+                                                                options={[
+                                                                    {
+                                                                        value: 'external_drive',
+                                                                        label: rootKindLabel('external_drive'),
+                                                                    },
+                                                                    {
+                                                                        value: 'internal_drive',
+                                                                        label: rootKindLabel('internal_drive'),
+                                                                    },
+                                                                    {
+                                                                        value: 'removable',
+                                                                        label: rootKindLabel('removable'),
+                                                                    },
+                                                                    { value: 'nas', label: rootKindLabel('nas') },
+                                                                    {
+                                                                        value: 'mobile_storage',
+                                                                        label: rootKindLabel('mobile_storage'),
+                                                                    },
+                                                                    {
+                                                                        value: 'directory',
+                                                                        label: rootKindLabel('directory'),
+                                                                    },
+                                                                ]}
+                                                            />
                                                         </div>
                                                         <div className="space-y-1">
                                                             <Label htmlFor={`rp-${device.id}`} className="text-xs">
@@ -1404,21 +1411,16 @@ export default function StorageNetworkIndex({ network }: { network: StorageNetwo
                                         <Label htmlFor="mesh-xfer-src-root" className="text-xs">
                                             {t('Source device & root', 'مبدا (دستگاه و مسیر خواندنی)')}
                                         </Label>
-                                        <select
+                                        <AppSelect
                                             id="mesh-xfer-src-root"
+                                            aria-label={t('Source device & root', 'مبدا (دستگاه و مسیر خواندنی)')}
                                             value={effectiveSrc}
-                                            onChange={(e) => setSrcSelection(e.target.value)}
-                                            className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs"
-                                        >
-                                            {readableRoots.map(({ device, root }) => (
-                                                <option
-                                                    key={`${device.id}:${root.id}`}
-                                                    value={`${device.id}:${root.id}`}
-                                                >
-                                                    {device.name} · {root.label} (/{root.relative_label_path})
-                                                </option>
-                                            ))}
-                                        </select>
+                                            onValueChange={setSrcSelection}
+                                            options={readableRoots.map(({ device, root }) => ({
+                                                value: `${device.id}:${root.id}`,
+                                                label: `${device.name} · ${root.label} (/${root.relative_label_path})`,
+                                            }))}
+                                        />
                                         <Input
                                             aria-label={t('Source relative file path', 'مسیر فایل در مبدا')}
                                             dir="ltr"
@@ -1434,21 +1436,16 @@ export default function StorageNetworkIndex({ network }: { network: StorageNetwo
                                         <Label htmlFor="mesh-xfer-dst-root" className="text-xs">
                                             {t('Destination device & root', 'مقصد (دستگاه و مسیر نوشتنی)')}
                                         </Label>
-                                        <select
+                                        <AppSelect
                                             id="mesh-xfer-dst-root"
+                                            aria-label={t('Destination device & root', 'مقصد (دستگاه و مسیر نوشتنی)')}
                                             value={effectiveDst}
-                                            onChange={(e) => setDstSelection(e.target.value)}
-                                            className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs"
-                                        >
-                                            {writableRoots.map(({ device, root }) => (
-                                                <option
-                                                    key={`${device.id}:${root.id}`}
-                                                    value={`${device.id}:${root.id}`}
-                                                >
-                                                    {device.name} · {root.label} (/{root.relative_label_path})
-                                                </option>
-                                            ))}
-                                        </select>
+                                            onValueChange={setDstSelection}
+                                            options={writableRoots.map(({ device, root }) => ({
+                                                value: `${device.id}:${root.id}`,
+                                                label: `${device.name} · ${root.label} (/${root.relative_label_path})`,
+                                            }))}
+                                        />
                                         <Input
                                             aria-label={t('Destination relative file path', 'مسیر مقصد')}
                                             dir="ltr"
@@ -1667,31 +1664,34 @@ export default function StorageNetworkIndex({ network }: { network: StorageNetwo
                                 />
                                 <div className="flex flex-wrap items-end justify-between gap-2">
                                     <div className="flex flex-wrap gap-2">
-                                        <select
-                                            aria-label={t('Target device', 'دستگاه مقصد')}
-                                            value={clipboardTarget}
-                                            onChange={(e) => setClipboardTarget(e.target.value)}
-                                            className="flex h-9 rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs"
-                                        >
-                                            <option value="">{t('All paired devices', 'همه دستگاه‌های متصل')}</option>
-                                            {activeDevices.map((d) => (
-                                                <option key={d.id} value={d.id}>
-                                                    {d.name} ({platformLabel(d.platform)})
-                                                </option>
-                                            ))}
-                                        </select>
-                                        <select
-                                            aria-label={t('Expiration', 'زمان انقضا')}
-                                            value={clipboardTtl}
-                                            onChange={(e) => setClipboardTtl(e.target.value)}
-                                            className="flex h-9 rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs"
-                                        >
-                                            <option value="900">{t('Expires in 15m', 'انقضا: ۱۵ دقیقه')}</option>
-                                            <option value="3600">{t('Expires in 1h', 'انقضا: ۱ ساعت')}</option>
-                                            <option value="86400">{t('Expires in 24h', 'انقضا: ۲۴ ساعت')}</option>
-                                        </select>
+                                        <div className="w-48">
+                                            <AppSelect
+                                                aria-label={t('Target device', 'دستگاه مقصد')}
+                                                value={clipboardTarget}
+                                                onValueChange={setClipboardTarget}
+                                                options={[
+                                                    { value: '', label: t('All paired devices', 'همه دستگاه‌های متصل') },
+                                                    ...activeDevices.map((d) => ({
+                                                        value: d.id,
+                                                        label: `${d.name} (${platformLabel(d.platform)})`,
+                                                    })),
+                                                ]}
+                                            />
+                                        </div>
+                                        <div className="w-40">
+                                            <AppSelect
+                                                aria-label={t('Expiration', 'زمان انقضا')}
+                                                value={clipboardTtl}
+                                                onValueChange={setClipboardTtl}
+                                                options={[
+                                                    { value: '900', label: t('Expires in 15m', 'انقضا: ۱۵ دقیقه') },
+                                                    { value: '3600', label: t('Expires in 1h', 'انقضا: ۱ ساعت') },
+                                                    { value: '86400', label: t('Expires in 24h', 'انقضا: ۲۴ ساعت') },
+                                                ]}
+                                            />
+                                        </div>
                                     </div>
-                                    <Button type="submit" size="sm" disabled={busyKey === 'clipboard-send'}>
+                                    <Button type="submit" size="sm" loading={busyKey === 'clipboard-send'}>
                                         <Clipboard className="size-3.5" aria-hidden="true" />
                                         {t('Send snippet', 'ارسال به کلیپ‌بورد شبکه')}
                                     </Button>

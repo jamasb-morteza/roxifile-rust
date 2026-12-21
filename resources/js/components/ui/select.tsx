@@ -2,6 +2,7 @@ import * as SelectPrimitive from '@ui-sdk/react/select';
 import { CheckIcon, ChevronDownIcon, ChevronUpIcon } from 'lucide-react';
 import * as React from 'react';
 
+import { decodeSelectValue, encodeSelectValue } from '@/components/ui/select-value';
 import { cn } from '@/lib/utils';
 
 const Select = SelectPrimitive.Select;
@@ -53,7 +54,7 @@ function SelectContent({
     return (
         <SelectPrimitive.SelectContent
             className={cn(
-                'bg-popover text-popover-foreground data-open:animate-in data-closed:animate-out data-closed:fill-mode-forwards data-closed:fade-out-0 data-open:fade-in-0 data-closed:zoom-out-95 data-open:zoom-in-95 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 relative z-50 flex max-h-(--available-height) min-w-[8rem] origin-(--transform-origin) flex-col overflow-hidden rounded-md border shadow-md',
+                'bg-popover text-popover-foreground data-open:animate-in data-closed:animate-out data-closed:fill-mode-forwards data-closed:fade-out-0 data-open:fade-in-0 data-closed:zoom-out-95 data-open:zoom-in-95 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 relative z-[70] flex max-h-(--available-height) min-w-[8rem] origin-(--transform-origin) flex-col overflow-hidden rounded-xl border border-border/85 shadow-lg',
                 className,
             )}
             side={side}
@@ -96,14 +97,14 @@ function SelectItem({
     return (
         <SelectPrimitive.SelectItem
             className={cn(
-                "data-highlighted:bg-accent data-highlighted:text-accent-foreground [&_svg:not([class*='text-'])]:text-muted-foreground relative flex w-full cursor-default items-center gap-2 rounded-sm py-1.5 pr-8 pl-2 text-sm outline-hidden select-none data-[disabled]:pointer-events-none data-[disabled]:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 *:[span]:last:flex *:[span]:last:items-center *:[span]:last:gap-2",
+                "data-highlighted:bg-accent data-highlighted:text-accent-foreground [&_svg:not([class*='text-'])]:text-muted-foreground relative flex w-full cursor-default items-center gap-2 rounded-lg py-1.5 pe-8 ps-2 text-start text-sm outline-hidden select-none data-[disabled]:pointer-events-none data-[disabled]:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 *:[span]:last:flex *:[span]:last:items-center *:[span]:last:gap-2",
                 className,
             )}
             {...props}
         >
-            <span className="absolute right-2 flex size-3.5 items-center justify-center">
+            <span className="absolute end-2 flex size-3.5 items-center justify-center">
                 <SelectPrimitive.SelectItemIndicator>
-                    <CheckIcon className="size-4" />
+                    <CheckIcon className="size-4 text-primary" />
                 </SelectPrimitive.SelectItemIndicator>
             </span>
             <SelectPrimitive.SelectItemText>{children}</SelectPrimitive.SelectItemText>
@@ -157,7 +158,124 @@ function SelectScrollDownButton({
     );
 }
 
+export type AppSelectOption = {
+    value: string;
+    label: string;
+    disabled?: boolean;
+    description?: string;
+};
+
+type AppSelectProps = {
+    options: readonly AppSelectOption[];
+    value: string;
+    onValueChange: (value: string) => void;
+    placeholder?: string;
+    disabled?: boolean;
+    size?: 'sm' | 'default';
+    id?: string;
+    name?: string;
+    'aria-label'?: string;
+    'aria-labelledby'?: string;
+    'aria-describedby'?: string;
+    'aria-invalid'?: boolean | 'true' | 'false';
+    className?: string;
+    contentClassName?: string;
+    container?: HTMLElement | null;
+    dir?: 'ltr' | 'rtl';
+    align?: 'start' | 'center' | 'end';
+    side?: 'top' | 'bottom' | 'left' | 'right';
+    required?: boolean;
+    'data-testid'?: string;
+    [key: `data-${string}`]: string | number | boolean | undefined;
+};
+
+function AppSelect({
+    options,
+    value,
+    onValueChange,
+    placeholder,
+    disabled,
+    size = 'default',
+    id,
+    name,
+    className,
+    contentClassName,
+    container,
+    dir,
+    align = 'start',
+    side = 'bottom',
+    required,
+    ...triggerProps
+}: AppSelectProps) {
+    const encodedValue = encodeSelectValue(value);
+    const hasMatch = options.some((opt) => opt.value === value);
+    const selectedOption = hasMatch ? options.find((opt) => opt.value === value) : undefined;
+    const selectValueProp = hasMatch ? encodedValue : null;
+    const [labelEscapeContainer, setLabelEscapeContainer] = React.useState<HTMLElement | null>(null);
+    const triggerRef = React.useCallback((node: HTMLButtonElement | null) => {
+        if (!node) return;
+        const ancestorLabel = node.closest('label');
+        setLabelEscapeContainer(ancestorLabel?.parentElement ?? null);
+    }, []);
+    const resolvedContainer = container ?? labelEscapeContainer ?? undefined;
+
+    return (
+        <Select
+            value={selectValueProp}
+            name={name}
+            disabled={disabled}
+            required={required}
+            container={resolvedContainer}
+            onValueChange={(next) => {
+                onValueChange(decodeSelectValue(next));
+            }}
+        >
+            <SelectTrigger
+                ref={triggerRef}
+                id={id}
+                size={size}
+                dir={dir}
+                data-select-value={value}
+                className={cn('w-full min-w-0 rounded-lg bg-background', className)}
+                {...triggerProps}
+            >
+                <SelectValue placeholder={placeholder}>
+                    {selectedOption ? <span className="truncate">{selectedOption.label}</span> : undefined}
+                </SelectValue>
+            </SelectTrigger>
+            <SelectContent
+                dir={dir}
+                align={align}
+                side={side}
+                container={resolvedContainer}
+                className={cn('max-w-[calc(100vw-1rem)]', contentClassName)}
+            >
+                {options.map((option) => (
+                    <SelectItem
+                        key={option.value === '' ? '__empty__' : option.value}
+                        value={encodeSelectValue(option.value)}
+                        disabled={option.disabled}
+                        data-select-option-value={option.value}
+                    >
+                        {option.description ? (
+                            <span className="flex min-w-0 flex-col items-start text-start">
+                                <span className="truncate">{option.label}</span>
+                                <span className="text-[11px] font-normal text-muted-foreground">
+                                    {option.description}
+                                </span>
+                            </span>
+                        ) : (
+                            <span className="truncate">{option.label}</span>
+                        )}
+                    </SelectItem>
+                ))}
+            </SelectContent>
+        </Select>
+    );
+}
+
 export {
+    AppSelect,
     Select,
     SelectContent,
     SelectGroup,
@@ -168,4 +286,6 @@ export {
     SelectSeparator,
     SelectTrigger,
     SelectValue,
+    decodeSelectValue,
+    encodeSelectValue,
 };

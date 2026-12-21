@@ -28,6 +28,7 @@ import {
     RefreshCw,
     FolderOpen,
     Trash2,
+    UploadCloud,
     Ellipsis,
     Copy,
     FolderInput,
@@ -116,6 +117,7 @@ type Collection = 'favorites' | 'recent' | 'duplicates';
 import FileVersions from '../../components/file-manager/FileVersions';
 import OfflinePins from '../../components/file-manager/OfflinePins';
 import { activateOfflineOwner, OFFLINE_OWNER_EVENT, OFFLINE_OWNER_KEY } from '../../lib/offline-pins';
+import { readDroppedFiles, type DropItem } from '../../lib/dropped-files';
 
 type Props = {
     offline_owner?: string;
@@ -356,6 +358,7 @@ function FileManager({
     const [anchor, setAnchor] = useState<string | null>(null);
     const [menu, setMenu] = useState<Menu | null>(null);
     const [dropTarget, setDropTarget] = useState<string | null>(null);
+    const [externalDragDepth, setExternalDragDepth] = useState(0);
     const locked = useRef(false);
     const mounted = useRef(true);
     const drag = useRef<Entry[]>([]);
@@ -569,10 +572,15 @@ function FileManager({
         window.addEventListener('roxifile:quick-new-folder', onQuickNewFolder);
         if (typeof window !== 'undefined') {
             const act = new URLSearchParams(window.location.search).get('action');
-            if (act === 'upload' && !trash && !collection && !unavailable) {
-                window.setTimeout(() => window.dispatchEvent(new Event('roxifile:open-upload')), 80);
-            } else if (act === 'new-folder' && !trash && !collection && !unavailable) {
-                window.setTimeout(() => begin({ kind: 'create' }), 80);
+            if ((act === 'upload' || act === 'new-folder') && !trash && !collection && !unavailable) {
+                const clean = new URL(window.location.href);
+                clean.searchParams.delete('action');
+                window.history.replaceState(window.history.state, '', clean.pathname + clean.search + clean.hash);
+                if (act === 'upload') {
+                    window.setTimeout(() => window.dispatchEvent(new Event('roxifile:open-upload')), 80);
+                } else {
+                    window.setTimeout(() => begin({ kind: 'create' }), 80);
+                }
             }
         }
         return () => {
@@ -1531,8 +1539,65 @@ function FileManager({
         );
     }
 
+    const canAcceptExternalDrop = !trash && !collection && !unavailable && !action;
+    const isExternalFileDrag = (event: DragEvent) =>
+        canAcceptExternalDrop &&
+        event.dataTransfer.types.includes('Files') &&
+        !event.dataTransfer.types.includes('application/x-roxifile-catalog');
+
     return (
-        <main ref={mainRef} dir={locale === 'fa' ? 'rtl' : 'ltr'} lang={locale} className="min-h-full">
+        <main
+            ref={mainRef}
+            dir={locale === 'fa' ? 'rtl' : 'ltr'}
+            lang={locale}
+            className="relative min-h-full"
+            onDragEnter={(event) => {
+                if (!isExternalFileDrag(event)) return;
+                event.preventDefault();
+                setExternalDragDepth((d) => d + 1);
+            }}
+            onDragOver={(event) => {
+                if (!isExternalFileDrag(event)) return;
+                event.preventDefault();
+                event.dataTransfer.dropEffect = 'copy';
+            }}
+            onDragLeave={(event) => {
+                if (!isExternalFileDrag(event)) return;
+                setExternalDragDepth((d) => Math.max(0, d - 1));
+            }}
+            onDrop={(event) => {
+                if (!isExternalFileDrag(event)) return;
+                event.preventDefault();
+                setExternalDragDepth(0);
+                const items = Array.from(event.dataTransfer.items).filter((item) => item.kind === 'file') as DropItem[];
+                void readDroppedFiles(items)
+                    .then((dropped) => {
+                        if (dropped.length > 0) {
+                            window.dispatchEvent(
+                                new CustomEvent('roxifile:drop-files', { detail: { files: dropped } }),
+                            );
+                        }
+                    })
+                    .catch((e: unknown) => {
+                        toast.error(
+                            e instanceof Error
+                                ? e.message
+                                : t('Could not read dropped files.', 'خواندن فایل‌های رهاشده ناموفق بود.'),
+                        );
+                    });
+            }}
+        >
+            {externalDragDepth > 0 && canAcceptExternalDrop && (
+                <div
+                    data-files-drop-overlay
+                    className="pointer-events-none absolute inset-2 z-30 flex flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-primary bg-primary/10 backdrop-blur-[2px]"
+                >
+                    <IconBadge icon={UploadCloud} tone="sky" size="md" />
+                    <p className="text-sm font-semibold text-foreground">
+                        {t('Drop files to upload here', 'فایل‌ها را اینجا رها کنید تا آپلود شوند')}
+                    </p>
+                </div>
+            )}
             <Head title={t('Files — RoxiFile', 'فایل‌ها — RoxiFile')} />
             <div className="workspace-frame workspace-page gap-2">
                 <header className="flex min-w-0 flex-col gap-1.5" data-file-header>
@@ -2162,22 +2227,28 @@ function FileManager({
                         {(folders.next_cursor || files.next_cursor) && (
                             <div className="flex gap-2 p-3">
                                 {folders.next_cursor && (
-                                    <button
-                                        className={button}
+                                    <Button
+                                        type="button"
+                                        size="sm"
+                                        variant="outline"
+                                        loading={busy}
                                         disabled={unavailable}
                                         onClick={() => void more('folders')}
                                     >
                                         {t('More folders', 'پوشه‌های بیشتر')}
-                                    </button>
+                                    </Button>
                                 )}
                                 {files.next_cursor && (
-                                    <button
-                                        className={button}
+                                    <Button
+                                        type="button"
+                                        size="sm"
+                                        variant="outline"
+                                        loading={busy}
                                         disabled={unavailable}
                                         onClick={() => void more('files')}
                                     >
                                         {t('More files', 'فایل‌های بیشتر')}
-                                    </button>
+                                    </Button>
                                 )}
                             </div>
                         )}
@@ -2582,20 +2653,27 @@ function FileManager({
                                 </div>
                             )}
                             <div className="mt-4 flex flex-wrap gap-2">
-                                <button
-                                    className={button}
+                                <Button
+                                    type="button"
+                                    size="sm"
+                                    loading={busy}
                                     disabled={
-                                        busy ||
                                         ((action.kind === 'rename' || action.kind === 'create') && !value.trim()) ||
                                         (action.kind === 'purge' && value !== 'PERMANENTLY_DELETE')
                                     }
                                     onClick={() => void apply()}
                                 >
                                     {busy ? t('Saving…', 'در حال ذخیره…') : t('Confirm', 'تأیید')}
-                                </button>
-                                <button className={button} disabled={busy} onClick={() => setAction(null)}>
+                                </Button>
+                                <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={busy}
+                                    onClick={() => setAction(null)}
+                                >
                                     {t('Cancel', 'انصراف')}
-                                </button>
+                                </Button>
                             </div>
                         </>
                     )}

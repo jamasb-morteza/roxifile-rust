@@ -3,6 +3,7 @@ import { Button, buttonVariants } from '@/components/ui/button';
 import { ColorSwatchPicker } from '@/components/ui/color-swatch-picker';
 import { IconBadge } from '@/components/ui/icon-badge';
 import { Input } from '@/components/ui/input';
+import { AppSelect } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useLoadingIndicator } from '@/hooks/use-loading-indicator';
 import { useNavigationGuard } from '@/layouts/navigation-guard';
@@ -40,9 +41,6 @@ const COLOR_DOTS: Record<string, string> = {
     violet: 'bg-violet-500',
     rose: 'bg-rose-500',
 };
-
-const selectClass =
-    'h-8 w-full min-w-0 rounded-md border border-input bg-background px-2.5 py-1 text-[13px] focus-visible:outline-2 focus-visible:outline-ring';
 
 function parseParentId(raw: string): number | null {
     if (!raw.trim()) return null;
@@ -480,24 +478,24 @@ export default function TagExplorer() {
                                     label={t('Edit color', 'ویرایش رنگ')}
                                 />
                             </div>
-                            <select
-                                className={selectClass}
-                                aria-label={t('Edit parent tag', 'ویرایش برچسب والد')}
-                                value={editParentId}
-                                disabled={busyAction}
-                                onChange={(e) => setEditParentId(e.target.value)}
-                            >
-                                <option value="">{t('No parent', 'بدون والد')}</option>
-                                {tags
-                                    .filter((candidate) => candidate.id !== tag.id)
-                                    .map((candidate) => (
-                                        <option key={candidate.id} value={candidate.id}>
-                                            {candidate.name}
-                                        </option>
-                                    ))}
-                            </select>
+                            <div className="w-40">
+                                <AppSelect
+                                    aria-label={t('Edit parent tag', 'ویرایش برچسب والد')}
+                                    size="sm"
+                                    className="h-8 text-xs"
+                                    value={editParentId}
+                                    disabled={busyAction}
+                                    onValueChange={setEditParentId}
+                                    options={[
+                                        { value: '', label: t('No parent', 'بدون والد') },
+                                        ...tags
+                                            .filter((candidate) => candidate.id !== tag.id)
+                                            .map((candidate) => ({ value: candidate.id, label: candidate.name })),
+                                    ]}
+                                />
+                            </div>
                             <div className="flex items-center gap-1.5">
-                                <Button type="submit" size="sm" className="h-8 text-xs" disabled={busyAction}>
+                                <Button type="submit" size="sm" className="h-8 text-xs" loading={busyAction}>
                                     {t('Save', 'ذخیره')}
                                 </Button>
                                 <Button
@@ -519,24 +517,26 @@ export default function TagExplorer() {
                             onSubmit={(e) => void handleMerge(e, tag.id)}
                         >
                             <span className="text-xs text-muted-foreground">{t('Merge into:', 'ادغام در:')}</span>
-                            <select
-                                className={selectClass + ' sm:w-48'}
-                                aria-label={t('Merge target tag', 'برچسب مقصد ادغام')}
-                                value={mergeTargetId}
-                                disabled={busyAction}
-                                onChange={(e) => setMergeTargetId(e.target.value)}
-                            >
-                                {mergeCandidates.map((candidate) => (
-                                    <option key={candidate.id} value={candidate.id}>
-                                        {candidate.name}
-                                    </option>
-                                ))}
-                            </select>
+                            <div className="w-48">
+                                <AppSelect
+                                    aria-label={t('Merge target tag', 'برچسب مقصد ادغام')}
+                                    size="sm"
+                                    className="h-8 text-xs"
+                                    value={mergeTargetId}
+                                    disabled={busyAction}
+                                    onValueChange={setMergeTargetId}
+                                    options={mergeCandidates.map((candidate) => ({
+                                        value: candidate.id,
+                                        label: candidate.name,
+                                    }))}
+                                />
+                            </div>
                             <Button
                                 type="submit"
                                 size="sm"
                                 className="h-8 text-xs"
-                                disabled={busyAction || !mergeTargetId}
+                                loading={busyAction}
+                                disabled={!mergeTargetId}
                             >
                                 {t('Confirm merge', 'تأیید ادغام')}
                             </Button>
@@ -634,25 +634,26 @@ export default function TagExplorer() {
                                     label={t('Tag color', 'رنگ برچسب')}
                                 />
                             </div>
-                            <select
-                                className={selectClass}
-                                aria-label={t('Parent tag', 'برچسب والد')}
-                                value={newParentId}
-                                disabled={busyAction}
-                                onChange={(e) => setNewParentId(e.target.value)}
-                            >
-                                <option value="">{t('No parent', 'بدون والد')}</option>
-                                {tags.map((candidate) => (
-                                    <option key={candidate.id} value={candidate.id}>
-                                        {candidate.name}
-                                    </option>
-                                ))}
-                            </select>
+                            <div className="w-40">
+                                <AppSelect
+                                    aria-label={t('Parent tag', 'برچسب والد')}
+                                    size="sm"
+                                    className="h-8 text-xs"
+                                    value={newParentId}
+                                    disabled={busyAction}
+                                    onValueChange={setNewParentId}
+                                    options={[
+                                        { value: '', label: t('No parent', 'بدون والد') },
+                                        ...tags.map((candidate) => ({ value: candidate.id, label: candidate.name })),
+                                    ]}
+                                />
+                            </div>
                             <Button
                                 type="submit"
                                 size="sm"
                                 className="h-8 text-xs"
-                                disabled={busyAction || !newName.trim()}
+                                loading={busyAction}
+                                disabled={!newName.trim()}
                             >
                                 {t('Create tag', 'ساخت برچسب')}
                             </Button>

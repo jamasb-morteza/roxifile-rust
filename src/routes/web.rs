@@ -91,6 +91,7 @@ pub fn routes(route: &mut Router) {
         .middleware(Throttle::per_minute(15).bucket("managed-inbox-retry"))
         .middleware(LimitBody::bytes(0));
     route.get("/", welcome::show);
+    route.get("/help", crate::http::handlers::help::show);
     route.get("/files", files::page);
     route.get(
         "/files/duplicates",

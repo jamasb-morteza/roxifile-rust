@@ -22,6 +22,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { IconBadge, iconToneClass } from '@/components/ui/icon-badge';
 import { Input } from '@/components/ui/input';
+import { AppSelect } from '@/components/ui/select';
 import { useNavigationGuard } from '@/layouts/navigation-guard';
 import { errorLabel, json, mutate, type FileEntry, type Page as CatalogPage } from '@/lib/catalog-ui';
 import { useLocale } from '@/lib/ui-preferences';
@@ -758,21 +759,21 @@ export default function WorkspacesIndex() {
                                             className="flex flex-wrap items-end gap-2 rounded-lg border bg-card p-3 text-sm"
                                             onSubmit={(e) => void handleAttachFile(e)}
                                         >
-                                            <label className="min-w-[12rem] flex-1 space-y-1">
+                                            <div className="min-w-[12rem] flex-1 space-y-1">
                                                 <span>{t('Attach file from library', 'پیوست فایل از کتابخانه')}</span>
-                                                <select
-                                                    className="h-9 w-full rounded-md border border-input bg-background px-2 text-sm"
+                                                <AppSelect
+                                                    aria-label={t('Attach file from library', 'پیوست فایل از کتابخانه')}
                                                     value={attachFileId}
-                                                    onChange={(e) => setAttachFileId(e.target.value)}
-                                                >
-                                                    <option value="">{t('Choose file…', 'انتخاب فایل…')}</option>
-                                                    {files.map((f) => (
-                                                        <option key={f.id} value={f.id}>
-                                                            {f.name} (#{f.id})
-                                                        </option>
-                                                    ))}
-                                                </select>
-                                            </label>
+                                                    onValueChange={setAttachFileId}
+                                                    options={[
+                                                        { value: '', label: t('Choose file…', 'انتخاب فایل…') },
+                                                        ...files.map((f) => ({
+                                                            value: f.id,
+                                                            label: `${f.name} (#${f.id})`,
+                                                        })),
+                                                    ]}
+                                                />
+                                            </div>
                                             <div className="w-36">
                                                 <AccountField
                                                     id="attach-file-id"
@@ -867,22 +868,25 @@ export default function WorkspacesIndex() {
                                                 onChange={(e) => setInviteEmail(e.target.value)}
                                                 required
                                             />
-                                            <label className="block space-y-1.5">
+                                            <div className="block space-y-1.5">
                                                 <span className="text-sm font-medium">{t('Role', 'نقش')}</span>
-                                                <select
-                                                    className="h-9 w-full rounded-md border border-input bg-background px-2 text-sm"
+                                                <AppSelect
+                                                    aria-label={t('Role', 'نقش')}
                                                     value={inviteRole}
-                                                    onChange={(e) => setInviteRole(e.target.value)}
-                                                >
-                                                    {assignable.map((r) => (
-                                                        <option key={r} value={r}>
-                                                            {roleLabel(r)}
-                                                        </option>
-                                                    ))}
-                                                </select>
-                                            </label>
+                                                    onValueChange={setInviteRole}
+                                                    options={assignable.map((r) => ({
+                                                        value: r,
+                                                        label: roleLabel(r),
+                                                    }))}
+                                                />
+                                            </div>
                                             <div className="flex items-end">
-                                                <Button type="submit" size="sm" disabled={busy || !inviteEmail.trim()}>
+                                                <Button
+                                                    type="submit"
+                                                    size="sm"
+                                                    loading={busy}
+                                                    disabled={!inviteEmail.trim()}
+                                                >
                                                     <UserPlus className="size-3.5" aria-hidden="true" />
                                                     {t('Invite', 'دعوت')}
                                                 </Button>
@@ -922,27 +926,28 @@ export default function WorkspacesIndex() {
                                                     <div className="flex flex-wrap items-center gap-2">
                                                         {manageable ? (
                                                             <>
-                                                                <select
-                                                                    aria-label={t(
-                                                                        `Role for ${m.name}`,
-                                                                        `نقش برای ${m.name}`,
-                                                                    )}
-                                                                    className="h-8 rounded-md border border-input bg-background px-2 text-xs"
-                                                                    value={m.role}
-                                                                    disabled={busy}
-                                                                    onChange={(e) =>
-                                                                        void handleMemberRoleChange(
-                                                                            m.user_id,
-                                                                            e.target.value,
-                                                                        )
-                                                                    }
-                                                                >
-                                                                    {assignable.map((r) => (
-                                                                        <option key={r} value={r}>
-                                                                            {roleLabel(r)}
-                                                                        </option>
-                                                                    ))}
-                                                                </select>
+                                                                <div className="w-32">
+                                                                    <AppSelect
+                                                                        aria-label={t(
+                                                                            `Role for ${m.name}`,
+                                                                            `نقش برای ${m.name}`,
+                                                                        )}
+                                                                        size="sm"
+                                                                        className="h-8 text-xs"
+                                                                        value={m.role}
+                                                                        disabled={busy}
+                                                                        onValueChange={(nextRole) =>
+                                                                            void handleMemberRoleChange(
+                                                                                m.user_id,
+                                                                                nextRole,
+                                                                            )
+                                                                        }
+                                                                        options={assignable.map((r) => ({
+                                                                            value: r,
+                                                                            label: roleLabel(r),
+                                                                        }))}
+                                                                    />
+                                                                </div>
                                                                 <Button
                                                                     type="button"
                                                                     size="sm"
@@ -1014,25 +1019,31 @@ export default function WorkspacesIndex() {
                                             />
                                         </label>
                                         {detail.items.length > 0 && (
-                                            <label className="block space-y-1">
+                                            <div className="block space-y-1">
                                                 <span>{t('Related file (optional)', 'فایل مرتبط (اختیاری)')}</span>
-                                                <select
-                                                    className="h-9 w-full max-w-sm rounded-md border border-input bg-background px-2 text-sm"
-                                                    value={commentFileId}
-                                                    onChange={(e) => setCommentFileId(e.target.value)}
-                                                >
-                                                    <option value="">
-                                                        {t('Workspace general', 'عمومی فضای کاری')}
-                                                    </option>
-                                                    {detail.items.map((item) => (
-                                                        <option key={item.file_id} value={item.file_id}>
-                                                            {item.display_name}
-                                                        </option>
-                                                    ))}
-                                                </select>
-                                            </label>
+                                                <div className="max-w-sm">
+                                                    <AppSelect
+                                                        aria-label={t(
+                                                            'Related file (optional)',
+                                                            'فایل مرتبط (اختیاری)',
+                                                        )}
+                                                        value={commentFileId}
+                                                        onValueChange={setCommentFileId}
+                                                        options={[
+                                                            {
+                                                                value: '',
+                                                                label: t('Workspace general', 'عمومی فضای کاری'),
+                                                            },
+                                                            ...detail.items.map((item) => ({
+                                                                value: item.file_id,
+                                                                label: item.display_name,
+                                                            })),
+                                                        ]}
+                                                    />
+                                                </div>
+                                            </div>
                                         )}
-                                        <Button type="submit" size="sm" disabled={busy || !commentBody.trim()}>
+                                        <Button type="submit" size="sm" loading={busy} disabled={!commentBody.trim()}>
                                             {t('Post comment', 'ارسال دیدگاه')}
                                         </Button>
                                     </form>

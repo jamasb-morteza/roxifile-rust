@@ -2,6 +2,7 @@ import { Link, router, usePage } from '@inertiajs/react';
 import {
     BarChart3,
     ChevronUp,
+    CircleHelp,
     Clock,
     Folder,
     HardDrive,
@@ -36,6 +37,7 @@ import {
 } from '../components/ui/breadcrumb';
 import { SidebarGroup, SidebarGroupLabel, SidebarMenu, SidebarMenuItem } from '../components/ui/sidebar';
 import { Button } from '../components/ui/button';
+import { Spinner } from '../components/ui/spinner';
 import { MusicPlayback } from '../components/music/MusicPlayback';
 import TransferManager from '../components/transfers/TransferManager';
 import { NavigationGuard } from './navigation-guard';
@@ -110,6 +112,7 @@ export default function AppShell({
     const [mobileOpen, setMobileOpen] = useState(false);
     const [commandOpen, setCommandOpen] = useState(false);
     const [signingOut, setSigningOut] = useState(false);
+    const [pendingHref, setPendingHref] = useState<string | null>(null);
     const [navigationBlocked, setNavigationBlocked] = useState(false);
     const [onboardingSummary, setOnboardingSummary] = useState({ completed: 0, total: 4, loaded: false });
     const [sidebarWidth, setSidebarWidth] = useState<number>(() => readStoredSidebarWidth());
@@ -289,7 +292,24 @@ export default function AppShell({
     }, []);
     useEffect(() => {
         nav.current?.close();
+        setPendingHref(null);
     }, [page.url]);
+
+    useEffect(() => {
+        const stopStart = router.on('start', (event) => {
+            const visit = event.detail.visit;
+            if (visit.method !== 'get') return;
+            const url = visit.url;
+            setPendingHref(url.pathname + url.search);
+        });
+        const stopFinish = router.on('finish', () => {
+            setPendingHref(null);
+        });
+        return () => {
+            stopStart();
+            stopFinish();
+        };
+    }, []);
 
     useEffect(() => {
         if (mobileOpen && nav.current && !nav.current.open) nav.current.showModal();
@@ -297,11 +317,13 @@ export default function AppShell({
 
     const currentLabel =
         links.find((link) => link.active)?.label ??
-        (inFiles && page.props.collection
-            ? t('Matching content', 'محتوای مشابه')
-            : inFiles
-              ? t('My files', 'فایل‌های من')
-              : t('Account', 'حساب کاربری'));
+        (page.component === 'Help/Index'
+            ? t('Help & guide', 'راهنما و مستندات')
+            : inFiles && page.props.collection
+              ? t('Matching content', 'محتوای مشابه')
+              : inFiles
+                ? t('My files', 'فایل‌های من')
+                : t('Account', 'حساب کاربری'));
 
     function guardNavigation(event: MouseEvent) {
         if (navigationBlocked) event.preventDefault();
@@ -323,6 +345,9 @@ export default function AppShell({
                 >
                     <IconBadge icon={Icon} tone={tone} size="xs" />
                     <span className="min-w-0 truncate">{label}</span>
+                    {pendingHref === href && (
+                        <Spinner className="ms-auto size-3.5 shrink-0 text-primary" aria-hidden="true" />
+                    )}
                 </Link>
             </SidebarMenuItem>
         );
@@ -375,7 +400,11 @@ export default function AppShell({
                         <span className="min-w-0 flex-1 truncate text-start text-[13px] font-medium">
                             {page.props.profileName || t('Profile', 'پروفایل')}
                         </span>
-                        <ChevronUp className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                        {signingOut ? (
+                            <Spinner className="size-3.5 shrink-0 text-primary" aria-hidden="true" />
+                        ) : (
+                            <ChevronUp className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                        )}
                     </DropdownMenuTrigger>
                     <DropdownMenuContent side="top" align="start" container={mobile ? drawerContainer : undefined}>
                         <DropdownMenuItem
@@ -478,6 +507,20 @@ export default function AppShell({
                             </Button>
                         )}
                     <SidebarStorageMeter disabled={navigationBlocked} />
+                    <Link
+                        href="/help"
+                        data-sidebar-help
+                        aria-current={page.component === 'Help/Index' ? 'page' : undefined}
+                        aria-disabled={navigationBlocked || undefined}
+                        onClick={guardNavigation}
+                        className="mb-2 flex h-8 w-full items-center gap-2 rounded-xl border border-transparent px-2 text-xs font-medium text-sidebar-foreground/85 transition-all hover:bg-sidebar-accent/75 hover:text-sidebar-foreground focus-visible:outline-2 focus-visible:outline-ring aria-[current=page]:border-primary/25 aria-[current=page]:bg-primary/10 aria-[current=page]:text-foreground aria-disabled:opacity-50"
+                    >
+                        <IconBadge icon={CircleHelp} tone="indigo" size="xs" />
+                        <span className="truncate">{t('Help', 'راهنما')}</span>
+                        {pendingHref === '/help' && (
+                            <Spinner className="ms-auto size-3.5 shrink-0 text-primary" aria-hidden="true" />
+                        )}
+                    </Link>
                     {profileMenu()}
                 </div>
             </aside>
@@ -787,6 +830,23 @@ export default function AppShell({
                                 </Button>
                             )}
                         <SidebarStorageMeter disabled={navigationBlocked} onNavigate={() => nav.current?.close()} />
+                        <Link
+                            href="/help"
+                            data-sidebar-help
+                            aria-current={page.component === 'Help/Index' ? 'page' : undefined}
+                            aria-disabled={navigationBlocked || undefined}
+                            onClick={(event) => {
+                                guardNavigation(event);
+                                if (!event.defaultPrevented) nav.current?.close();
+                            }}
+                            className="flex h-8 w-full items-center gap-2 rounded-xl border border-transparent px-2 text-xs font-medium text-sidebar-foreground/85 transition-all hover:bg-sidebar-accent/75 hover:text-sidebar-foreground focus-visible:outline-2 focus-visible:outline-ring aria-[current=page]:border-primary/25 aria-[current=page]:bg-primary/10 aria-[current=page]:text-foreground aria-disabled:opacity-50"
+                        >
+                            <IconBadge icon={CircleHelp} tone="indigo" size="xs" />
+                            <span className="truncate">{t('Help', 'راهنما')}</span>
+                            {pendingHref === '/help' && (
+                                <Spinner className="ms-auto size-3.5 shrink-0 text-primary" aria-hidden="true" />
+                            )}
+                        </Link>
                         {profileMenu(true)}
                     </div>
                 </dialog>

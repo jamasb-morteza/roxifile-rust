@@ -11,7 +11,7 @@ void createInertiaApp({
     layout: (name) => (usesAppShell(name) ? AppShell : undefined),
     progress: {
         color: 'var(--primary)',
-        delay: 120,
+        delay: 40,
         showSpinner: false,
     },
 });

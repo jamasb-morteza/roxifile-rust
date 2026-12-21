@@ -3,6 +3,7 @@ import { useAccountText } from '@/components/account/AccountFields';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
+import { AppSelect } from '@/components/ui/select';
 import type { MusicTagOption } from './TrackManageModal';
 
 export const emptyMusicFilters = { source_kind: '', min_rating: '', tag: '', artist: '', album: '', genre: '' };
@@ -23,7 +24,6 @@ export function MusicFiltersDialog({
 }) {
     const t = useAccountText();
     const [draft, setDraft] = useState(filters);
-    const selectClass = 'h-9 w-full min-w-0 rounded-md border border-input bg-background px-2 text-sm';
     function field(key: keyof MusicFilters) {
         return {
             value: draft[key],
@@ -64,26 +64,37 @@ export function MusicFiltersDialog({
                     }}
                 >
                     <div className="grid gap-3 text-sm sm:grid-cols-2">
-                        <label className="grid min-w-0 gap-1.5">
-                            {t('Source', 'منبع')}
-                            <select data-music-filter-source className={selectClass} {...field('source_kind')}>
-                                <option value="">{t('All sources', 'همه منابع')}</option>
-                                <option value="storage">{t('Storage', 'فایل‌ها')}</option>
-                                <option value="chat">{t('Telegram', 'تلگرام')}</option>
-                                <option value="copied">{t('Copied', 'کپی‌شده')}</option>
-                            </select>
-                        </label>
-                        <label className="grid min-w-0 gap-1.5">
-                            {t('Minimum rating', 'حداقل امتیاز')}
-                            <select data-music-filter-rating className={selectClass} {...field('min_rating')}>
-                                <option value="">{t('Any rating', 'هر امتیازی')}</option>
-                                {[1, 2, 3, 4, 5].map((n) => (
-                                    <option key={n} value={n}>
-                                        {t(`${n}+ stars`, `${n} ستاره و بیشتر`)}
-                                    </option>
-                                ))}
-                            </select>
-                        </label>
+                        <div className="grid min-w-0 gap-1.5">
+                            <span>{t('Source', 'منبع')}</span>
+                            <AppSelect
+                                data-music-filter-source
+                                aria-label={t('Source', 'منبع')}
+                                value={draft.source_kind}
+                                onValueChange={(value) => setDraft((current) => ({ ...current, source_kind: value }))}
+                                options={[
+                                    { value: '', label: t('All sources', 'همه منابع') },
+                                    { value: 'storage', label: t('Storage', 'فایل‌ها') },
+                                    { value: 'chat', label: t('Telegram', 'تلگرام') },
+                                    { value: 'copied', label: t('Copied', 'کپی‌شده') },
+                                ]}
+                            />
+                        </div>
+                        <div className="grid min-w-0 gap-1.5">
+                            <span>{t('Minimum rating', 'حداقل امتیاز')}</span>
+                            <AppSelect
+                                data-music-filter-rating
+                                aria-label={t('Minimum rating', 'حداقل امتیاز')}
+                                value={draft.min_rating}
+                                onValueChange={(value) => setDraft((current) => ({ ...current, min_rating: value }))}
+                                options={[
+                                    { value: '', label: t('Any rating', 'هر امتیازی') },
+                                    ...[1, 2, 3, 4, 5].map((n) => ({
+                                        value: String(n),
+                                        label: t(`${n}+ stars`, `${n} ستاره و بیشتر`),
+                                    })),
+                                ]}
+                            />
+                        </div>
                         <label className="grid min-w-0 gap-1.5">
                             {t('Artist', 'هنرمند')}
                             <Input {...field('artist')} />
@@ -96,24 +107,25 @@ export function MusicFiltersDialog({
                             {t('Genre', 'سبک')}
                             <Input {...field('genre')} />
                         </label>
-                        <label className="grid min-w-0 gap-1.5">
-                            {t('Tag', 'برچسب')}
-                            <select
+                        <div className="grid min-w-0 gap-1.5">
+                            <span>{t('Tag', 'برچسب')}</span>
+                            <AppSelect
                                 data-music-filter-tag
-                                className={selectClass}
+                                aria-label={t('Tag', 'برچسب')}
                                 disabled={loadingTags}
-                                {...field('tag')}
-                            >
-                                <option value="">
-                                    {loadingTags ? t('Loading…', 'در حال دریافت…') : t('All tags', 'همه برچسب‌ها')}
-                                </option>
-                                {tags.map((tag) => (
-                                    <option key={tag.id} value={tag.name}>
-                                        {tag.name}
-                                    </option>
-                                ))}
-                            </select>
-                        </label>
+                                value={draft.tag}
+                                onValueChange={(value) => setDraft((current) => ({ ...current, tag: value }))}
+                                options={[
+                                    {
+                                        value: '',
+                                        label: loadingTags
+                                            ? t('Loading…', 'در حال دریافت…')
+                                            : t('All tags', 'همه برچسب‌ها'),
+                                    },
+                                    ...tags.map((tag) => ({ value: tag.name, label: tag.name })),
+                                ]}
+                            />
+                        </div>
                     </div>
                     <div className="flex flex-wrap items-center justify-end gap-2">
                         <Button

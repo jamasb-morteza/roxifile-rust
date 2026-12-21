@@ -3,6 +3,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { AppSelect } from '@/components/ui/select';
 import {
     PAGE_SIZE_OPTIONS,
     computePagination,
@@ -54,26 +55,25 @@ export function PaginationBar({
             className="flex flex-wrap items-center justify-between gap-2 border-t border-border/75 bg-muted/20 px-3 py-2 text-xs text-muted-foreground"
         >
             <div className="flex flex-wrap items-center gap-2">
-                <label className="flex items-center gap-1.5">
+                <div className="flex items-center gap-1.5">
                     <span>{t('Rows', 'تعداد')}</span>
-                    <select
+                    <AppSelect
                         data-testid="page-size-select"
                         aria-label={t('Rows per page', 'تعداد در صفحه')}
-                        className="h-7 rounded-md border border-input bg-background px-1.5 text-xs text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                        size="sm"
+                        className="h-7 w-18 px-2 text-xs text-foreground"
                         disabled={disabled}
-                        value={perPage}
-                        onChange={(e) => {
-                            const next = Number(e.target.value) as PageSizeOption;
+                        value={String(perPage)}
+                        onValueChange={(nextValue) => {
+                            const next = Number(nextValue) as PageSizeOption;
                             if (next !== perPage) onPerPageChange(next);
                         }}
-                    >
-                        {PAGE_SIZE_OPTIONS.map((option) => (
-                            <option key={option} value={option}>
-                                {option}
-                            </option>
-                        ))}
-                    </select>
-                </label>
+                        options={PAGE_SIZE_OPTIONS.map((option) => ({
+                            value: String(option),
+                            label: String(option),
+                        }))}
+                    />
+                </div>
                 {total > 0 && (
                     <span className="tabular-nums">
                         {t(`${start}–${end} of ${total}`, `${start} تا ${end} از ${total}`)}

@@ -2,6 +2,7 @@ import * as ButtonPrimitive from '@ui-sdk/react/button';
 import { cva, type VariantProps } from 'class-variance-authority';
 import * as React from 'react';
 
+import { Spinner } from '@/components/ui/spinner';
 import { cn } from '@/lib/utils';
 
 const buttonVariants = cva(
@@ -35,12 +36,40 @@ function Button({
     className,
     variant,
     size,
+    loading = false,
+    disabled,
+    children,
     ...props
 }: Omit<React.ComponentProps<typeof ButtonPrimitive.Button>, 'className'> &
     VariantProps<typeof buttonVariants> & {
         className?: string;
+        loading?: boolean;
     }) {
-    return <ButtonPrimitive.Button className={cn(buttonVariants({ variant, size, className }))} {...props} />;
+    const content =
+        typeof children === 'function' ? (
+            (state: Parameters<typeof children>[0]) => (
+                <>
+                    {loading && <Spinner className="size-3.5 shrink-0" aria-hidden="true" />}
+                    {children(state)}
+                </>
+            )
+        ) : (
+            <>
+                {loading && <Spinner className="size-3.5 shrink-0" aria-hidden="true" />}
+                {children}
+            </>
+        );
+    return (
+        <ButtonPrimitive.Button
+            className={cn(buttonVariants({ variant, size, className }))}
+            disabled={Boolean(disabled || loading)}
+            aria-busy={loading || undefined}
+            data-loading={loading ? 'true' : undefined}
+            {...props}
+        >
+            {content}
+        </ButtonPrimitive.Button>
+    );
 }
 
 export { Button, buttonVariants };

@@ -1,7 +1,6 @@
 import { Head, router, usePage } from '@inertiajs/react';
 import {
     ArrowLeft,
-    ArrowDownWideNarrow,
     LayoutGrid,
     List,
     Search,
@@ -31,6 +30,7 @@ import { Button } from '@/components/ui/button';
 import { ChoiceCard, ChoiceCardGroup } from '@/components/ui/choice-card';
 import { IconBadge } from '@/components/ui/icon-badge';
 import { Input } from '@/components/ui/input';
+import { AppSelect } from '@/components/ui/select';
 import { PaginationBar } from '@/components/ui/PaginationBar';
 import { useNavigationGuard } from '@/layouts/navigation-guard';
 import { errorLabel, json, mutate, type PageSizeOption } from '@/lib/catalog-ui';
@@ -224,8 +224,10 @@ export default function MusicIndex() {
     useEffect(() => {
         if (typeof window === 'undefined') return;
         const params = new URLSearchParams(url.split('?')[1] ?? window.location.search);
-        if (params.get('action') === 'sync') {
-            setTelegramSyncOpen(true);
+        const action = params.get('action');
+        if (action === 'sync' || action === 'add-audio') {
+            if (action === 'sync') setTelegramSyncOpen(true);
+            if (action === 'add-audio') setRegisterOpen(true);
             const clean = new URL(window.location.href);
             clean.searchParams.delete('action');
             window.history.replaceState(window.history.state, '', clean.pathname + clean.search + clean.hash);
@@ -683,27 +685,24 @@ export default function MusicIndex() {
                                     </Badge>
                                 )}
                             </Button>
-                            <label
-                                className="relative grid h-9 w-8 shrink-0 place-items-center rounded-md border border-input bg-card focus-within:ring-2 focus-within:ring-ring sm:w-auto"
-                                title={t('Sort tracks', 'مرتب‌سازی قطعات')}
-                            >
-                                <ArrowDownWideNarrow className="pointer-events-none size-4 sm:absolute sm:start-2" />
-                                <select
+                            <div className="w-28 shrink-0 sm:w-32" title={t('Sort tracks', 'مرتب‌سازی قطعات')}>
+                                <AppSelect
                                     aria-label={t('Sort tracks', 'مرتب‌سازی قطعات')}
-                                    className="h-full cursor-pointer rounded-md bg-card ps-8 pe-2 text-xs max-sm:absolute max-sm:inset-0 max-sm:w-full max-sm:opacity-0"
+                                    className="h-9 bg-card text-xs"
                                     value={sort}
-                                    onChange={(e) => {
-                                        setSort(e.target.value as typeof sort);
+                                    onValueChange={(val) => {
+                                        setSort(val as typeof sort);
                                         setPage(1);
                                     }}
-                                >
-                                    <option value="recent">{t('Recent', 'اخیر')}</option>
-                                    <option value="title">{t('Title', 'عنوان')}</option>
-                                    <option value="artist">{t('Artist', 'هنرمند')}</option>
-                                    <option value="plays">{t('Most played', 'پرپخش‌ترین')}</option>
-                                    <option value="rating">{t('Top rated', 'امتیاز')}</option>
-                                </select>
-                            </label>
+                                    options={[
+                                        { value: 'recent', label: t('Recent', 'اخیر') },
+                                        { value: 'title', label: t('Title', 'عنوان') },
+                                        { value: 'artist', label: t('Artist', 'هنرمند') },
+                                        { value: 'plays', label: t('Most played', 'پرپخش‌ترین') },
+                                        { value: 'rating', label: t('Top rated', 'امتیاز') },
+                                    ]}
+                                />
+                            </div>
                             <div className="flex h-9 items-center rounded-md border bg-muted/50 p-0.5">
                                 <Button
                                     size="icon"
