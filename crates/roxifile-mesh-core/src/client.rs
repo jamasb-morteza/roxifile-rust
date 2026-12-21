@@ -16,6 +16,16 @@ pub struct PairRequest {
     pub public_key_spki: Option<String>,
 }
 
+#[derive(Clone, Debug, Serialize)]
+pub struct CreateAgentRootRequest {
+    pub label: String,
+    pub root_kind: String,
+    pub relative_label_path: String,
+    pub mount_identity: Option<String>,
+    pub allow_read: bool,
+    pub allow_write: bool,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DeviceSummary {
     #[serde(default)]
@@ -296,6 +306,18 @@ impl MeshControlClient {
         let resp = self
             .http
             .post(format!("{}/api/v1/mesh/pair", self.base_url))
+            .header("content-type", "application/json")
+            .body(serde_json::to_vec(req)?)
+            .send()
+            .await?;
+        decode_json(resp).await
+    }
+
+    pub async fn create_root(&self, bearer: &str, req: &CreateAgentRootRequest) -> MeshResult<SharedRootManifest> {
+        let resp = self
+            .http
+            .post(format!("{}/api/v1/mesh/roots", self.base_url))
+            .bearer_auth(bearer)
             .header("content-type", "application/json")
             .body(serde_json::to_vec(req)?)
             .send()

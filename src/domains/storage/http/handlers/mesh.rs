@@ -140,6 +140,23 @@ pub struct CreateSharedRootInput {
 }
 
 #[laravel::input]
+#[validate(anyone)]
+pub struct AgentCreateRootInput {
+    #[validate(required, max_length(100))]
+    label: String,
+    #[validate(max_length(24))]
+    root_kind: Option<String>,
+    #[validate(required, max_length(255))]
+    relative_label_path: String,
+    #[validate(max_length(255))]
+    mount_identity: Option<String>,
+    #[serde(default = "default_true")]
+    allow_read: bool,
+    #[serde(default = "default_true")]
+    allow_write: bool,
+}
+
+#[laravel::input]
 #[validate(authenticated)]
 pub struct UpdateRootGrantsInput {
     allow_read: bool,
@@ -226,6 +243,36 @@ pub async fn create_root(
     )
     .await?;
     json_response(serde_json::json!({ "data": root }), StatusCode::CREATED)
+}
+
+pub async fn agent_create_root(form: ValidRequest<AgentCreateRootInput>) -> laravel::Result<Response> {
+    let device = actions::authenticate_mesh_device(
+        form.request().header("authorization"),
+        form.request().header("x-roxifile-session"),
+        false,
+    )
+    .await?;
+    let root_kind = form
+        .root_kind
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("directory")
+        .to_owned();
+    let root = actions::agent_create_shared_root(
+        device,
+        CreateSharedRootDto {
+            label: form.label.clone(),
+            root_kind,
+            relative_label_path: form.relative_label_path.clone(),
+            mount_identity: form.mount_identity.clone(),
+            allow_read: form.allow_read,
+            allow_write: form.allow_write,
+            allow_delete: false,
+        },
+    )
+    .await?;
+    json_response(root, StatusCode::CREATED)
 }
 
 pub async fn update_root(

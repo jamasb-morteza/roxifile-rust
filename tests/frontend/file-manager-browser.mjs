@@ -665,6 +665,30 @@ const channelCode = 'ROXI-CH-' + 'def98765'.repeat(4);
 const server = createServer(async (req, res) => {
     const u = new URL(req.url, 'http://127.0.0.1');
     try {
+        if (u.pathname === '/storage-network/pairings' && req.method === 'POST') {
+            let raw = '';
+            for await (const chunk of req) raw += chunk;
+            const parsed = JSON.parse(raw);
+            return send(res, 201, {
+                token: {
+                    id: '91',
+                    label: parsed.label,
+                    platform: parsed.platform,
+                    expires_at_unix: '1900000000',
+                },
+                pairing_code: 'rxp_fixture_pairing_code_123456',
+            });
+        }
+        if (u.pathname === '/storage-network/overview' && req.method === 'GET') {
+            return send(res, 200, {
+                providers: [],
+                devices: [],
+                active_pairings: [],
+                transfers: [],
+                clipboard_items: [],
+                s3_connections: [],
+            });
+        }
         if (u.pathname === '/storage-network/capabilities') {
             send(res, 200, {
                 capabilities: [],
@@ -4315,6 +4339,35 @@ try {
     assert.deepEqual(runtimeErrors, []);
     console.log('PASS: production workspaces page (files, comments, activity) and 390px RTL containment.');
     await cdp('Page.navigate', { url: base + '/storage-network' });
+    await wait('!!document.querySelector("[data-add-device-slot]")');
+    assert.equal(
+        await evaluate('!!document.querySelector(\'[aria-labelledby="quick-drive-title"]\')'),
+        false,
+        'Devices tab must stay clean without Quick Drive Telegram card',
+    );
+    await evaluate('document.querySelector("[data-add-device-slot]").click()');
+    await wait('!!document.querySelector(\'[data-pair-device-dialog] button[type="submit"]\')');
+    await evaluate('document.querySelector(\'[data-pair-device-dialog] button[type="submit"]\').click()');
+    await wait("!!document.querySelector('[data-pair-device-dialog] [data-pairing-deep-link]')");
+    const pairModalText = await evaluate('document.querySelector("[data-pair-device-dialog]").innerText');
+    assert.ok(pairModalText.includes('roxifile://pair?'), 'Pairing modal shows one-time deep link');
+    assert.ok(pairModalText.includes('roxifile-mesh-agent app'), 'Pairing modal shows simple setup app command');
+    assert.ok(pairModalText.includes('roxifile-mesh-agent connect'), 'Pairing modal shows one-line connect command');
+    assert.equal(
+        await evaluate('document.documentElement.scrollWidth <= window.innerWidth'),
+        true,
+        'Add device pairing modal stays contained in 390px RTL',
+    );
+    await evaluate(
+        `Array.from(document.querySelectorAll('[data-pair-device-dialog] button')).find(b => b.textContent.trim() === 'بستن').click()`,
+    );
+    await wait('!document.querySelector("[data-pair-device-dialog]")');
+    console.log('PASS: Storage Network Card Grid, Add Device slot, and in-dialog 2-step pairing link flow.');
+    const openTelegramTab = async () => {
+        await wait('!!document.querySelector(\'[data-storage-tab="telegram"]\')');
+        await evaluate('document.querySelector(\'[data-storage-tab="telegram"]\').click()');
+    };
+    await openTelegramTab();
     const quickPanel = `document.querySelector('[aria-labelledby="quick-drive-title"]')`;
     await wait('!!' + quickPanel + '?.querySelector("button")');
     await evaluate(quickPanel + '.querySelector("button").click()');
@@ -4330,6 +4383,7 @@ try {
     assert.ok(quickDetails.includes('انتقال فایل هنوز فعال نیست'));
     quickState = 'observed';
     await cdp('Page.reload');
+    await openTelegramTab();
     await wait(quickPanel + '?.innerText.includes("71623")');
     assert.equal(await evaluate(quickPanel + '.querySelector("a")'), null);
     await evaluate(quickPanel + '.querySelector("button").click()');
@@ -4373,6 +4427,7 @@ try {
     assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true);
     console.log('PASS: Telegram and Mesh copies, folder grants, upload confirmation and background status refresh.');
     await cdp('Page.reload');
+    await openTelegramTab();
     const channelPanel = `document.querySelector('[data-managed-channel-drives]')`;
     await wait('!!' + channelPanel + '?.querySelector("input")');
     await evaluate(`(() => {
@@ -4388,6 +4443,7 @@ try {
     assert.ok((await evaluate(channelPanel + '.innerText')).includes('@roxi_fixture'));
     channelChallengeState = 'observed';
     await cdp('Page.reload');
+    await openTelegramTab();
     await wait(channelPanel + '?.innerText.includes("-1007778889991")');
     await evaluate(
         `Array.from(${channelPanel}.querySelectorAll("button")).find(b => b.textContent.includes("تأیید کانال خصوصی")).click()`,
@@ -4397,6 +4453,7 @@ try {
     channelDrives[0].state = 'permission_lost';
     channelDrives[0].permission_loss_reason = 'service_missing_post_rights';
     await cdp('Page.reload');
+    await openTelegramTab();
     await wait(channelPanel + '?.innerText.includes("نقص دسترسی")');
     await evaluate(
         `Array.from(${channelPanel}.querySelectorAll("button")).find(b => b.textContent.includes("درخواست بررسی مجدد دسترسی")).click()`,
@@ -4488,6 +4545,7 @@ try {
         },
     ];
     await cdp('Page.reload');
+    await openTelegramTab();
     const inboxPanel = `document.querySelector('[data-managed-telegram-inbox]')`;
     await wait(inboxPanel + '?.innerText.includes("notes-inbox.pdf")');
     const inboxText = await evaluate(inboxPanel + '.innerText');

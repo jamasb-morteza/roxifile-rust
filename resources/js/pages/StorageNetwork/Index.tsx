@@ -2,6 +2,7 @@ import { Head, Link, router } from '@inertiajs/react';
 import { toast } from '@ui-sdk/react/toast';
 import {
     ArrowRightLeft,
+    CheckCircle2,
     Clipboard,
     Cloud,
     Copy,
@@ -11,6 +12,7 @@ import {
     KeyRound,
     Laptop,
     Monitor,
+    MoreHorizontal,
     Plus,
     Radio,
     RefreshCw,
@@ -22,7 +24,7 @@ import {
     XCircle,
     Zap,
 } from 'lucide-react';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useAccountText } from '@/components/account/AccountFields';
 import { CrossProviderTransferPanel } from '@/components/storage-network/CrossProviderTransferPanel';
 import { PairingQrCard } from '@/components/storage-network/PairingQrCard';
@@ -41,6 +43,13 @@ import {
     DialogTitle,
     DialogTrigger,
 } from '@/components/ui/dialog';
+import {
+    DropdownMenu,
+    DropdownMenuContent,
+    DropdownMenuItem,
+    DropdownMenuSeparator,
+    DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { IconBadge, type IconTone } from '@/components/ui/icon-badge';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -236,9 +245,79 @@ export default function StorageNetworkIndex({ network }: { network: StorageNetwo
         () => typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('action') === 'pair',
     );
     const [s3DialogOpen, setS3DialogOpen] = useState(false);
-    const [activeTab, setActiveTab] = useState('devices');
+    const [activeTab, setActiveTab] = useState(() => {
+        if (typeof window !== 'undefined') {
+            const tab = new URLSearchParams(window.location.search).get('tab');
+            if (tab && ['devices', 'telegram', 'transfers', 'clipboard', 's3'].includes(tab)) return tab;
+        }
+        return 'devices';
+    });
+    const [pairedBaselineIds, setPairedBaselineIds] = useState<string[] | null>(null);
+    const [connectedDeviceName, setConnectedDeviceName] = useState<string | null>(null);
     const [webrtcStates, setWebrtcStates] = useState<Record<string, WebRtcConnectionState>>({});
     const webrtcSessions = useRef<Record<string, MeshWebRtcSession>>({});
+
+    const telegramProviders = network.providers.filter((p) => {
+        const k = p.provider_kind.toLowerCase();
+        return k === 'telegram' || k === 'telegram_managed';
+    });
+    const telegramOnline = telegramProviders.some((p) => p.online);
+    const onlineDeviceCount = activeDevices.filter((d) => d.online).length;
+    const totalRootCount = activeDevices.reduce((sum, d) => sum + d.roots.length, 0);
+
+    function defaultDeviceLabel(kind: string): string {
+        const names: Record<string, [string, string]> = {
+            linux: ['Linux Device', 'دستگاه لینوکس'],
+            windows: ['Windows PC', 'رایانه ویندوز'],
+            macos: ['Mac', 'مک'],
+            android: ['Android Phone', 'گوشی اندروید'],
+            ios: ['iPhone / iPad', 'آیفون / آیپد'],
+            nas: ['NAS Server', 'سرور NAS'],
+        };
+        return names[kind] ? t(...names[kind]) : t('My Device', 'دستگاه من');
+    }
+
+    function openAddDeviceDialog() {
+        setActionError(null);
+        setIssuedPairingCode(null);
+        setConnectedDeviceName(null);
+        setPairedBaselineIds(null);
+        setPairDialogOpen(true);
+    }
+
+    function closePairDialog() {
+        setPairDialogOpen(false);
+        setIssuedPairingCode(null);
+        setConnectedDeviceName(null);
+        setPairedBaselineIds(null);
+    }
+
+    useEffect(() => {
+        if (!pairDialogOpen || !issuedPairingCode || connectedDeviceName) return;
+        const baseline = new Set(pairedBaselineIds ?? []);
+        let cancelled = false;
+        const timer = window.setInterval(() => {
+            void json<StorageNetworkOverview>('/storage-network/overview')
+                .then((next) => {
+                    if (cancelled) return;
+                    const fresh = next.devices.find((d) => !d.revoked && !baseline.has(d.id));
+                    if (fresh) {
+                        setConnectedDeviceName(fresh.name);
+                        toast.success(
+                            t(`Device "${fresh.name}" connected!`, `دستگاه «${fresh.name}» با موفقیت متصل شد!`),
+                        );
+                        router.reload({ only: ['network'] });
+                    }
+                })
+                .catch(() => {
+                    /* Background polling ignores transient errors. */
+                });
+        }, 3000);
+        return () => {
+            cancelled = true;
+            window.clearInterval(timer);
+        };
+    }, [pairDialogOpen, issuedPairingCode, connectedDeviceName, pairedBaselineIds, t]);
 
     function platformLabel(kind: string): string {
         const labels: Record<string, [string, string]> = {
@@ -314,15 +393,17 @@ export default function StorageNetworkIndex({ network }: { network: StorageNetwo
         event.preventDefault();
         setActionError(null);
         setPairingBusy(true);
+        const deviceLabel = label.trim() || defaultDeviceLabel(platform);
         try {
             const res = await mutate<{ pairing_code: string }>('/storage-network/pairings', 'POST', {
-                label,
+                label: deviceLabel,
                 platform,
             });
+            setPairedBaselineIds(network.devices.filter((d) => !d.revoked).map((d) => d.id));
+            setConnectedDeviceName(null);
             setIssuedPairingCode(res.pairing_code);
             setLabel('');
-            setPairDialogOpen(false);
-            toast.success(t('Pairing code generated.', 'کد جفت‌سازی ساخته شد.'));
+            toast.success(t('Pairing link generated.', 'لینک اتصال ساخته شد.'));
             router.reload({ only: ['network'] });
         } catch (error) {
             const msg = errorLabel(error, locale);
@@ -368,7 +449,10 @@ export default function StorageNetworkIndex({ network }: { network: StorageNetwo
                     password: reenrollPassword,
                 },
             );
+            setPairedBaselineIds(network.devices.filter((d) => !d.revoked).map((d) => d.id));
+            setConnectedDeviceName(null);
             setIssuedPairingCode(res.pairing_code);
+            setPairDialogOpen(true);
             setReenrollDevice(null);
             setRotatedToken(null);
             router.reload({ only: ['network'] });
@@ -658,14 +742,45 @@ export default function StorageNetworkIndex({ network }: { network: StorageNetwo
                     </p>
                 )}
 
-                {issuedPairingCode && (
-                    <PairingQrCard
-                        pairingCode={issuedPairingCode}
-                        copiedValue={copiedValue}
-                        onCopy={copyText}
-                        onDismiss={() => setIssuedPairingCode(null)}
-                    />
-                )}
+                <section
+                    aria-label={t('Network summary', 'خلاصه وضعیت شبکه')}
+                    className="flex flex-wrap items-center gap-2 rounded-xl border border-border/75 bg-card px-3.5 py-2.5 text-xs shadow-2xs"
+                >
+                    <Link
+                        href="/account?section=connections"
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-border/70 bg-muted/35 px-2.5 py-1 font-medium hover:bg-accent"
+                    >
+                        <Cloud className="size-3.5 text-sky-600 dark:text-sky-300" aria-hidden="true" />
+                        <span>{t('Telegram Cloud', 'فضای ابری تلگرام')}</span>
+                        <span
+                            className={
+                                'size-2 rounded-full ' + (telegramOnline ? 'bg-emerald-500' : 'bg-muted-foreground')
+                            }
+                            aria-hidden="true"
+                        />
+                    </Link>
+                    <span className="inline-flex items-center gap-1.5 rounded-lg bg-muted/40 px-2.5 py-1 text-muted-foreground">
+                        <Laptop className="size-3.5 text-teal-600 dark:text-teal-300" aria-hidden="true" />
+                        <span className="font-medium text-foreground tabular-nums">
+                            {onlineDeviceCount}/{activeDevices.length}
+                        </span>
+                        <span>{t('devices online', 'دستگاه آنلاین')}</span>
+                    </span>
+                    <span className="inline-flex items-center gap-1.5 rounded-lg bg-muted/40 px-2.5 py-1 text-muted-foreground">
+                        <FolderOpen className="size-3.5" aria-hidden="true" />
+                        <span className="font-medium text-foreground tabular-nums">{totalRootCount}</span>
+                        <span>{t('shared folders', 'پوشه اشتراکی')}</span>
+                    </span>
+                    <Button
+                        type="button"
+                        size="sm"
+                        className="ms-auto h-7 gap-1 px-2.5 text-xs"
+                        onClick={openAddDeviceDialog}
+                    >
+                        <Plus className="size-3.5" aria-hidden="true" />
+                        {t('Add device', 'افزودن دستگاه')}
+                    </Button>
+                </section>
 
                 {rotatedToken && (
                     <div role="status" className="space-y-2 rounded-lg border bg-muted/40 p-3 text-sm">
@@ -694,679 +809,669 @@ export default function StorageNetworkIndex({ network }: { network: StorageNetwo
                     </div>
                 )}
 
-                <section
-                    aria-label={t('Unified storage providers', 'ارائه‌دهندگان یکپارچه ذخیره‌سازی')}
-                    className="space-y-2"
-                >
-                    <h2 className="text-sm font-semibold">{t('Storage providers', 'ارائه‌دهندگان ذخیره‌سازی فعال')}</h2>
-                    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                        {network.providers.map((provider) => {
-                            const kind = provider.provider_kind.toLowerCase();
-                            const isTelegram = kind === 'telegram' || kind === 'telegram_managed';
-                            const isS3 = kind === 's3' || kind === 's3_compatible';
-                            const ProviderIcon = isTelegram ? Cloud : isS3 ? Database : HardDrive;
-                            const providerTone: IconTone = isTelegram ? 'sky' : isS3 ? 'orange' : 'emerald';
-                            return (
-                                <article
-                                    key={provider.id}
-                                    className="space-y-2.5 rounded-xl border border-border/75 bg-card p-3.5 shadow-xs"
-                                >
-                                    <div className="flex flex-wrap items-center justify-between gap-2">
-                                        <div className="flex min-w-0 items-center gap-2.5">
-                                            <IconBadge icon={ProviderIcon} tone={providerTone} size="sm" />
-                                            <h3 className="truncate text-sm font-medium">{provider.name}</h3>
-                                        </div>
-                                        <Badge
-                                            variant={provider.online ? 'secondary' : 'outline'}
-                                            className={
-                                                provider.online
-                                                    ? 'border-emerald-500/25 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
-                                                    : undefined
-                                            }
-                                        >
-                                            {provider.online ? t('Online', 'آنلاین') : t('Offline', 'آفلاین')}
-                                        </Badge>
-                                    </div>
-                                    <div className="flex flex-wrap gap-1.5 text-xs">
-                                        <Badge variant="outline">{platformLabel(provider.platform)}</Badge>
-                                        <Badge variant="outline">{connectionLabel(provider.connection_type)}</Badge>
-                                        {provider.supports_direct_p2p && (
-                                            <Badge variant="secondary">{t('Direct P2P', 'P2P مستقیم')}</Badge>
-                                        )}
-                                    </div>
-                                    <dl className="grid grid-cols-2 gap-2 border-t border-border/60 pt-2 text-xs">
-                                        <div>
-                                            <dt className="text-muted-foreground">{t('Free', 'فضای آزاد')}</dt>
-                                            <dd dir="ltr" className="font-medium tabular-nums">
-                                                {formatBytesText(provider.free_bytes)}
-                                            </dd>
-                                        </div>
-                                        <div>
-                                            <dt className="text-muted-foreground">{t('Capacity', 'ظرفیت کل')}</dt>
-                                            <dd dir="ltr" className="font-medium tabular-nums">
-                                                {formatBytesText(provider.total_bytes)}
-                                            </dd>
-                                        </div>
-                                    </dl>
-                                    {kind === 'telegram' && (
-                                        <div className="border-t border-border/60 pt-2 text-xs">
-                                            <Link
-                                                href="/account?tab=telegram"
-                                                className="inline-flex items-center gap-1 font-medium text-primary hover:underline"
-                                            >
-                                                {t(
-                                                    'Manage accounts & add Telegram Drive',
-                                                    'مدیریت اکانت‌ها و افزودن درایو تلگرام',
-                                                )}
-                                            </Link>
-                                        </div>
-                                    )}
-                                </article>
-                            );
-                        })}
-                    </div>
-                </section>
-
                 <Tabs value={activeTab} onValueChange={(v) => v && setActiveTab(v)} className="space-y-4">
                     <TabsList aria-label={t('Storage network sections', 'بخش‌های شبکه ذخیره‌سازی')}>
-                        <TabsTrigger value="devices">
+                        <TabsTrigger value="devices" data-storage-tab="devices">
                             <Laptop className="size-3.5" aria-hidden="true" />
-                            {t('Devices & roots', 'دستگاه‌ها و مسیرها')}
+                            {t('Devices', 'دستگاه‌ها')}
                             <Badge variant="secondary" className="ms-1 px-1.5 text-[10px]">
-                                {network.devices.length}
+                                {activeDevices.length}
                             </Badge>
                         </TabsTrigger>
-                        <TabsTrigger value="transfers">
+                        <TabsTrigger value="telegram" data-storage-tab="telegram">
+                            <Cloud className="size-3.5" aria-hidden="true" />
+                            {t('Telegram Drives', 'درایوهای تلگرام')}
+                        </TabsTrigger>
+                        <TabsTrigger value="transfers" data-storage-tab="transfers">
                             <ArrowRightLeft className="size-3.5" aria-hidden="true" />
                             {t('Transfers', 'انتقال‌ها')}
                         </TabsTrigger>
-                        <TabsTrigger value="s3">
+                        <TabsTrigger value="clipboard" data-storage-tab="clipboard">
+                            <Clipboard className="size-3.5" aria-hidden="true" />
+                            {t('Clipboard', 'کلیپ‌بورد')}
+                        </TabsTrigger>
+                        <TabsTrigger value="s3" data-storage-tab="s3">
                             <Database className="size-3.5" aria-hidden="true" />
                             S3 / MinIO
                             <Badge variant="secondary" className="ms-1 px-1.5 text-[10px]">
                                 {network.s3_connections.length}
                             </Badge>
                         </TabsTrigger>
-                        <TabsTrigger value="clipboard">
-                            <Clipboard className="size-3.5" aria-hidden="true" />
-                            {t('Clipboard', 'کلیپ‌بورد')}
-                        </TabsTrigger>
                     </TabsList>
 
-                    <TabsContent value="devices" className="space-y-5">
-                        <QuickDrivePairing />
-                        <ManagedChannelDrives />
-                        <ManagedTelegramInbox />
-                        <section aria-label={t('Mesh devices', 'دستگاه‌های متصل')} className="space-y-3">
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                                <h2 className="text-sm font-semibold">
-                                    {t('Paired devices & shared roots', 'دستگاه‌ها و مسیرهای اشتراکی')}
-                                </h2>
-                                <Dialog open={pairDialogOpen} onOpenChange={setPairDialogOpen}>
-                                    <DialogTrigger render={<Button type="button" size="sm" />}>
-                                        <Plus className="size-3.5" aria-hidden="true" />
-                                        {t('Pair new device', 'جفت‌سازی دستگاه جدید')}
-                                    </DialogTrigger>
-                                    <DialogContent className="max-w-xl">
-                                        <DialogHeader>
-                                            <DialogTitle className="flex items-center gap-2">
-                                                <IconBadge icon={Laptop} tone="teal" size="sm" />
-                                                {t('Pair a new device', 'جفت‌سازی دستگاه جدید')}
-                                            </DialogTitle>
-                                            <DialogDescription>
-                                                {t(
-                                                    'Choose a platform and name your device to generate a quick pairing code or QR.',
-                                                    'پلتفرم را انتخاب کنید و نامی برای دستگاه بنویسید تا کد و QR جفت‌سازی ساخته شود.',
-                                                )}
-                                            </DialogDescription>
-                                        </DialogHeader>
-                                        <form onSubmit={handleCreatePairing} className="space-y-3.5">
-                                            <div className="space-y-1.5">
-                                                <p className="text-xs font-medium text-muted-foreground">
-                                                    {t('Platform', 'پلتفرم')}
-                                                </p>
-                                                <ChoiceCardGroup label={t('Platform', 'پلتفرم')} columns={3}>
-                                                    {(
-                                                        [
-                                                            ['linux', Server, 'amber' as IconTone],
-                                                            ['windows', Monitor, 'sky' as IconTone],
-                                                            ['macos', Laptop, 'slate' as IconTone],
-                                                            ['android', Smartphone, 'emerald' as IconTone],
-                                                            ['ios', Smartphone, 'indigo' as IconTone],
-                                                            ['nas', HardDrive, 'violet' as IconTone],
-                                                        ] as const
-                                                    ).map(([value, PlatformIcon, tone]) => (
-                                                        <ChoiceCard
-                                                            key={value}
-                                                            selected={platform === value}
-                                                            onSelect={() => setPlatform(value)}
-                                                            title={platformLabel(value)}
-                                                            icon={PlatformIcon}
-                                                            tone={tone}
-                                                        />
-                                                    ))}
-                                                </ChoiceCardGroup>
-                                            </div>
-                                            <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
-                                                <div className="flex-1 space-y-1.5">
-                                                    <Label htmlFor="mesh-device-label" className="text-xs">
-                                                        {t('Device label', 'نام دستگاه')}
-                                                    </Label>
-                                                    <Input
-                                                        id="mesh-device-label"
-                                                        value={label}
-                                                        onChange={(e) => setLabel(e.target.value)}
-                                                        placeholder={t('Home Linux NAS', 'مثلاً لپتاپ یا سرور خانگی')}
-                                                        required
-                                                        maxLength={100}
-                                                    />
-                                                </div>
-                                                <Button type="submit" disabled={pairingBusy}>
-                                                    <Plus className="size-4" aria-hidden="true" />
-                                                    {t('Generate pairing code', 'تولید کد جفت‌سازی')}
-                                                </Button>
-                                            </div>
-                                        </form>
-                                    </DialogContent>
-                                </Dialog>
-                            </div>
-                            {network.devices.length === 0 ? (
-                                <p className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground">
-                                    {t(
-                                        'No mesh devices paired yet. Generate a pairing code above to connect a Linux, Windows, macOS, NAS, or mobile storage agent.',
-                                        'هنوز دستگاهی متصل نشده است. از بالا یک کد جفت‌سازی بسازید تا ایجنت لینوکس، ویندوز، مک، NAS یا موبایل خود را متصل کنید.',
-                                    )}
-                                </p>
+                    <Dialog
+                        open={pairDialogOpen}
+                        onOpenChange={(next) => {
+                            if (!next) closePairDialog();
+                            else setPairDialogOpen(true);
+                        }}
+                    >
+                        <DialogContent
+                            data-pair-device-dialog
+                            dir={locale === 'fa' ? 'rtl' : 'ltr'}
+                            lang={locale}
+                            className="max-h-[90dvh] overflow-y-auto sm:max-w-xl"
+                        >
+                            <DialogHeader className="text-start">
+                                <DialogTitle className="flex items-center gap-2">
+                                    <IconBadge icon={Laptop} tone="teal" size="sm" />
+                                    {issuedPairingCode
+                                        ? t('Connect your device', 'اتصال دستگاه')
+                                        : t('Add a new device', 'افزودن دستگاه جدید')}
+                                </DialogTitle>
+                                <DialogDescription>
+                                    {issuedPairingCode
+                                        ? t(
+                                              'Step 2 of 2 — paste this link inside the RoxiFile client on your device.',
+                                              'مرحله ۲ از ۲ — لینک زیر را در کلاینت RoxiFile روی دستگاه خود وارد کنید.',
+                                          )
+                                        : t(
+                                              'Step 1 of 2 — choose your device platform to generate a one-time pairing link.',
+                                              'مرحله ۱ از ۲ — نوع دستگاه را انتخاب کنید تا لینک اتصال یک‌بارمصرف ساخته شود.',
+                                          )}
+                                </DialogDescription>
+                            </DialogHeader>
+
+                            {!issuedPairingCode ? (
+                                <form onSubmit={handleCreatePairing} className="space-y-4">
+                                    <div className="space-y-1.5">
+                                        <p className="text-xs font-medium text-muted-foreground">
+                                            {t('Platform', 'نوع دستگاه')}
+                                        </p>
+                                        <ChoiceCardGroup label={t('Platform', 'نوع دستگاه')} columns={3}>
+                                            {(
+                                                [
+                                                    ['linux', Server, 'amber' as IconTone],
+                                                    ['windows', Monitor, 'sky' as IconTone],
+                                                    ['macos', Laptop, 'slate' as IconTone],
+                                                    ['android', Smartphone, 'emerald' as IconTone],
+                                                    ['ios', Smartphone, 'indigo' as IconTone],
+                                                    ['nas', HardDrive, 'violet' as IconTone],
+                                                ] as const
+                                            ).map(([value, PlatformIcon, tone]) => (
+                                                <ChoiceCard
+                                                    key={value}
+                                                    selected={platform === value}
+                                                    onSelect={() => setPlatform(value)}
+                                                    title={platformLabel(value)}
+                                                    icon={PlatformIcon}
+                                                    tone={tone}
+                                                />
+                                            ))}
+                                        </ChoiceCardGroup>
+                                    </div>
+                                    <div className="space-y-1.5">
+                                        <Label htmlFor="mesh-device-label" className="text-xs">
+                                            {t('Device name (optional)', 'نام دستگاه (اختیاری)')}
+                                        </Label>
+                                        <Input
+                                            id="mesh-device-label"
+                                            value={label}
+                                            onChange={(e) => setLabel(e.target.value)}
+                                            placeholder={defaultDeviceLabel(platform)}
+                                            maxLength={100}
+                                        />
+                                    </div>
+                                    <div className="flex justify-end gap-2">
+                                        <Button type="button" variant="ghost" size="sm" onClick={closePairDialog}>
+                                            {t('Cancel', 'انصراف')}
+                                        </Button>
+                                        <Button type="submit" size="sm" loading={pairingBusy}>
+                                            <Plus className="size-4" aria-hidden="true" />
+                                            {t('Create pairing link', 'ساخت لینک اتصال')}
+                                        </Button>
+                                    </div>
+                                </form>
                             ) : (
                                 <div className="space-y-3">
-                                    {network.devices.map((device) => (
-                                        <article
-                                            key={device.id}
-                                            className="space-y-3 rounded-xl border border-border/75 bg-card p-4 shadow-xs"
+                                    {connectedDeviceName && (
+                                        <div
+                                            role="status"
+                                            className="flex items-center gap-2 rounded-xl border border-emerald-500/35 bg-emerald-500/12 px-3.5 py-2.5 text-xs font-medium text-emerald-800 dark:text-emerald-200"
                                         >
-                                            <div className="flex flex-wrap items-start justify-between gap-2 border-b border-border/60 pb-2.5">
-                                                <div className="space-y-1">
-                                                    <div className="flex flex-wrap items-center gap-2">
-                                                        <IconBadge icon={Laptop} tone="teal" size="xs" />
-                                                        <h3 className="text-sm font-semibold">{device.name}</h3>
-                                                        <Badge variant="outline">
-                                                            {platformLabel(device.platform)}
-                                                        </Badge>
-                                                        <Badge
-                                                            variant={
-                                                                device.revoked
-                                                                    ? 'destructive'
-                                                                    : device.online
-                                                                      ? 'secondary'
-                                                                      : 'outline'
-                                                            }
-                                                            className={
-                                                                !device.revoked && device.online
-                                                                    ? 'border-emerald-500/25 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
-                                                                    : undefined
-                                                            }
+                                            <CheckCircle2 className="size-4 shrink-0" aria-hidden="true" />
+                                            <span>
+                                                {t(
+                                                    `Connected: ${connectedDeviceName}`,
+                                                    `اتصال برقرار شد: ${connectedDeviceName}`,
+                                                )}
+                                            </span>
+                                        </div>
+                                    )}
+                                    <PairingQrCard
+                                        compact
+                                        platform={platform}
+                                        pairingCode={issuedPairingCode}
+                                        copiedValue={copiedValue}
+                                        onCopy={copyText}
+                                    />
+                                    <div className="flex items-center justify-between gap-2 border-t border-border/60 pt-2.5">
+                                        <span className="text-xs text-muted-foreground">
+                                            {connectedDeviceName
+                                                ? t(
+                                                      'You can close this window now.',
+                                                      'اکنون می‌توانید این پنجره را ببندید.',
+                                                  )
+                                                : t(
+                                                      'Waiting for your device to connect…',
+                                                      'در انتظار اتصال دستگاه شما…',
+                                                  )}
+                                        </span>
+                                        <Button type="button" size="sm" variant="outline" onClick={closePairDialog}>
+                                            {t('Done', 'بستن')}
+                                        </Button>
+                                    </div>
+                                </div>
+                            )}
+                        </DialogContent>
+                    </Dialog>
+
+                    <TabsContent value="devices" className="space-y-4">
+                        <section aria-label={t('Mesh devices', 'دستگاه‌های متصل')} className="space-y-3">
+                            <div className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
+                                {network.devices.map((device) => (
+                                    <article
+                                        key={device.id}
+                                        data-mesh-device-card={device.id}
+                                        className="flex min-w-0 flex-col gap-3 rounded-xl border border-border/75 bg-card p-4 shadow-xs"
+                                    >
+                                        <div className="flex items-start justify-between gap-2">
+                                            <div className="flex min-w-0 items-center gap-2.5">
+                                                <IconBadge
+                                                    icon={
+                                                        device.platform === 'android' || device.platform === 'ios'
+                                                            ? Smartphone
+                                                            : device.platform === 'linux' || device.platform === 'nas'
+                                                              ? Server
+                                                              : device.platform === 'windows'
+                                                                ? Monitor
+                                                                : Laptop
+                                                    }
+                                                    tone={device.revoked ? 'slate' : device.online ? 'emerald' : 'teal'}
+                                                    size="sm"
+                                                />
+                                                <div className="min-w-0">
+                                                    <h3 className="truncate text-sm font-semibold">{device.name}</h3>
+                                                    <p className="text-xs text-muted-foreground">
+                                                        {platformLabel(device.platform)} ·{' '}
+                                                        {connectionLabel(device.connection_type)}
+                                                    </p>
+                                                </div>
+                                            </div>
+                                            <Badge
+                                                variant={
+                                                    device.revoked
+                                                        ? 'destructive'
+                                                        : device.online
+                                                          ? 'secondary'
+                                                          : 'outline'
+                                                }
+                                                className={
+                                                    !device.revoked && device.online
+                                                        ? 'shrink-0 border-emerald-500/25 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                                                        : 'shrink-0'
+                                                }
+                                            >
+                                                {device.revoked
+                                                    ? t('Revoked', 'لغوشده')
+                                                    : device.online
+                                                      ? t('Online', 'آنلاین')
+                                                      : t('Offline', 'آفلاین')}
+                                            </Badge>
+                                        </div>
+
+                                        {webrtcStates[device.id] && webrtcStates[device.id] !== 'idle' && (
+                                            <Badge
+                                                variant={
+                                                    webrtcStates[device.id] === 'connected'
+                                                        ? 'secondary'
+                                                        : webrtcStates[device.id] === 'failed'
+                                                          ? 'destructive'
+                                                          : 'outline'
+                                                }
+                                                className="w-fit"
+                                            >
+                                                WebRTC: {webrtcStates[device.id]}
+                                            </Badge>
+                                        )}
+
+                                        {device.roots.length === 0 ? (
+                                            <p className="rounded-lg border border-dashed px-3 py-2.5 text-xs text-muted-foreground">
+                                                {t('No shared folders yet.', 'هنوز پوشه اشتراکی تعریف نشده است.')}
+                                            </p>
+                                        ) : (
+                                            <ul className="divide-y rounded-lg border border-border/60">
+                                                {device.roots.map((root) => (
+                                                    <li key={root.id} className="space-y-1.5 p-2.5 text-xs">
+                                                        <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                                            <span className="truncate font-medium">{root.label}</span>
+                                                            <Badge
+                                                                variant={root.available ? 'secondary' : 'destructive'}
+                                                            >
+                                                                {root.available
+                                                                    ? t('Mounted', 'متصل')
+                                                                    : t('Unplugged', 'قطع')}
+                                                            </Badge>
+                                                        </div>
+                                                        <p
+                                                            dir="ltr"
+                                                            className="truncate font-mono text-[11px] text-muted-foreground"
                                                         >
-                                                            {device.revoked
-                                                                ? t('Revoked', 'لغوشده')
-                                                                : device.online
-                                                                  ? t('Online', 'آنلاین')
-                                                                  : t('Offline', 'آفلاین')}
-                                                        </Badge>
-                                                        <Badge variant="outline">
-                                                            {connectionLabel(device.connection_type)}
-                                                        </Badge>
-                                                        {webrtcStates[device.id] &&
-                                                            webrtcStates[device.id] !== 'idle' && (
-                                                                <Badge
+                                                            /{root.relative_label_path}
+                                                            {root.total_bytes
+                                                                ? ` · ${formatBytesText(root.free_bytes)}`
+                                                                : ''}
+                                                        </p>
+                                                        {!device.revoked && (
+                                                            <div className="flex flex-wrap items-center gap-1">
+                                                                {root.allow_read && (
+                                                                    <Button
+                                                                        type="button"
+                                                                        size="sm"
+                                                                        variant="outline"
+                                                                        className="h-7 px-2 text-xs"
+                                                                        onClick={() =>
+                                                                            setBrowseTarget({
+                                                                                deviceId: device.id,
+                                                                                deviceName: device.name,
+                                                                                online: device.online,
+                                                                                rootId: root.id,
+                                                                                rootLabel: root.label,
+                                                                                available: root.available,
+                                                                                allowRead: root.allow_read,
+                                                                                allowDelete: root.allow_delete,
+                                                                            })
+                                                                        }
+                                                                    >
+                                                                        <FolderOpen
+                                                                            className="size-3"
+                                                                            aria-hidden="true"
+                                                                        />
+                                                                        {t('Browse', 'مرور')}
+                                                                    </Button>
+                                                                )}
+                                                                <Button
+                                                                    type="button"
+                                                                    size="sm"
+                                                                    className="h-7 px-2 text-[11px]"
+                                                                    variant={root.allow_read ? 'secondary' : 'outline'}
+                                                                    onClick={() => toggleRootGrant(root, 'allow_read')}
+                                                                >
+                                                                    {t('Read', 'خواندن')}
+                                                                </Button>
+                                                                <Button
+                                                                    type="button"
+                                                                    size="sm"
+                                                                    className="h-7 px-2 text-[11px]"
+                                                                    variant={root.allow_write ? 'secondary' : 'outline'}
+                                                                    onClick={() => toggleRootGrant(root, 'allow_write')}
+                                                                >
+                                                                    {t('Write', 'نوشتن')}
+                                                                </Button>
+                                                                <Button
+                                                                    type="button"
+                                                                    size="sm"
+                                                                    className="h-7 px-2 text-[11px]"
                                                                     variant={
-                                                                        webrtcStates[device.id] === 'connected'
-                                                                            ? 'secondary'
-                                                                            : webrtcStates[device.id] === 'failed'
-                                                                              ? 'destructive'
-                                                                              : 'outline'
+                                                                        root.allow_delete ? 'destructive' : 'outline'
+                                                                    }
+                                                                    onClick={() =>
+                                                                        toggleRootGrant(root, 'allow_delete')
                                                                     }
                                                                 >
-                                                                    WebRTC: {webrtcStates[device.id]}
-                                                                </Badge>
-                                                            )}
-                                                    </div>
-                                                    {device.iroh_node_id && (
-                                                        <p
-                                                            dir="ltr"
-                                                            className="break-all font-mono text-xs text-muted-foreground"
-                                                        >
-                                                            Iroh Node: {device.iroh_node_id}
-                                                        </p>
-                                                    )}
-                                                    {device.lan_addrs.length > 0 && (
-                                                        <p
-                                                            dir="ltr"
-                                                            className="break-all font-mono text-xs text-muted-foreground"
-                                                        >
-                                                            LAN: {device.lan_addrs.join(' · ')}
-                                                        </p>
-                                                    )}
-                                                </div>
+                                                                    {t('Delete', 'حذف')}
+                                                                </Button>
+                                                                <Button
+                                                                    type="button"
+                                                                    size="icon"
+                                                                    variant="ghost"
+                                                                    className="ms-auto size-7"
+                                                                    onClick={() => handleDeleteRoot(root)}
+                                                                    aria-label={t(
+                                                                        'Remove shared root',
+                                                                        'حذف مسیر اشتراکی',
+                                                                    )}
+                                                                >
+                                                                    <Trash2 className="size-3.5" aria-hidden="true" />
+                                                                </Button>
+                                                            </div>
+                                                        )}
+                                                    </li>
+                                                ))}
+                                            </ul>
+                                        )}
 
-                                                {!device.revoked && (
-                                                    <div className="flex flex-wrap items-center gap-2">
-                                                        {device.online && (
+                                        {rotateDevice === device.id && !device.revoked && (
+                                            <form
+                                                onSubmit={(event) => handleRotate(event, device.id)}
+                                                className="space-y-2.5 rounded-lg border border-border bg-muted/20 p-3"
+                                            >
+                                                <p className="text-xs text-muted-foreground">
+                                                    {t(
+                                                        'Rotate the bearer token while keeping the pinned identity and shared folders.',
+                                                        'توکن دسترسی دستگاه با حفظ هویت و پوشه‌های اشتراکی چرخش می‌یابد.',
+                                                    )}
+                                                </p>
+                                                <div className="space-y-1">
+                                                    <Label htmlFor={`rotate-password-${device.id}`} className="text-xs">
+                                                        {t('Current password', 'رمز عبور فعلی')}
+                                                    </Label>
+                                                    <Input
+                                                        id={`rotate-password-${device.id}`}
+                                                        type="password"
+                                                        autoComplete="current-password"
+                                                        value={rotatePassword}
+                                                        onChange={(event) => setRotatePassword(event.target.value)}
+                                                        required
+                                                    />
+                                                </div>
+                                                <div className="flex flex-wrap gap-2">
+                                                    <Button
+                                                        type="submit"
+                                                        size="sm"
+                                                        loading={busyKey === `rotate-${device.id}`}
+                                                        disabled={!rotatePassword}
+                                                    >
+                                                        {t('Confirm rotation', 'تأیید چرخش')}
+                                                    </Button>
+                                                    <Button
+                                                        type="button"
+                                                        size="sm"
+                                                        variant="outline"
+                                                        onClick={() => {
+                                                            setRotatePassword('');
+                                                            setRotateDevice(null);
+                                                        }}
+                                                    >
+                                                        {t('Cancel', 'انصراف')}
+                                                    </Button>
+                                                </div>
+                                            </form>
+                                        )}
+
+                                        {reenrollDevice === device.id && !device.revoked && (
+                                            <form
+                                                onSubmit={(event) => handleReenroll(event, device.id)}
+                                                className="space-y-2.5 rounded-lg border border-border bg-muted/20 p-3"
+                                            >
+                                                <p className="text-xs text-muted-foreground">
+                                                    {t(
+                                                        'Retire this device and issue a fresh pairing link. Published files stay safe.',
+                                                        'دستگاه بازنشسته می‌شود و لینک اتصال جدید صادر می‌شود. فایل‌ها حفظ می‌شوند.',
+                                                    )}
+                                                </p>
+                                                <div className="space-y-1">
+                                                    <Label
+                                                        htmlFor={`reenroll-password-${device.id}`}
+                                                        className="text-xs"
+                                                    >
+                                                        {t('Current password', 'رمز عبور فعلی')}
+                                                    </Label>
+                                                    <Input
+                                                        id={`reenroll-password-${device.id}`}
+                                                        type="password"
+                                                        autoComplete="current-password"
+                                                        value={reenrollPassword}
+                                                        onChange={(event) => setReenrollPassword(event.target.value)}
+                                                        required
+                                                    />
+                                                </div>
+                                                <div className="flex flex-wrap gap-2">
+                                                    <Button
+                                                        variant="destructive"
+                                                        size="sm"
+                                                        type="submit"
+                                                        loading={busyKey === `reenroll-${device.id}`}
+                                                        disabled={!reenrollPassword}
+                                                    >
+                                                        {t('Retire & re-enroll', 'بازنشستگی و ثبت مجدد')}
+                                                    </Button>
+                                                    <Button
+                                                        type="button"
+                                                        size="sm"
+                                                        variant="outline"
+                                                        onClick={() => {
+                                                            setReenrollPassword('');
+                                                            setReenrollDevice(null);
+                                                        }}
+                                                    >
+                                                        {t('Cancel', 'انصراف')}
+                                                    </Button>
+                                                </div>
+                                            </form>
+                                        )}
+
+                                        {rootFormDevice === device.id && !device.revoked && (
+                                            <form
+                                                onSubmit={(e) => handleCreateRoot(e, device.id)}
+                                                className="space-y-2.5 rounded-lg border border-border/60 bg-muted/20 p-3"
+                                            >
+                                                <div className="grid gap-2.5">
+                                                    <div className="space-y-1">
+                                                        <Label htmlFor={`rl-${device.id}`} className="text-xs">
+                                                            {t('Folder label', 'نام پوشه')}
+                                                        </Label>
+                                                        <Input
+                                                            id={`rl-${device.id}`}
+                                                            value={rootLabel}
+                                                            onChange={(e) => setRootLabel(e.target.value)}
+                                                            placeholder="Media Vault"
+                                                            required
+                                                            maxLength={100}
+                                                        />
+                                                    </div>
+                                                    <div className="space-y-1">
+                                                        <Label htmlFor={`rk-${device.id}`} className="text-xs">
+                                                            {t('Kind', 'نوع حافظه')}
+                                                        </Label>
+                                                        <AppSelect
+                                                            id={`rk-${device.id}`}
+                                                            aria-label={t('Kind', 'نوع حافظه')}
+                                                            value={rootKind}
+                                                            onValueChange={setRootKind}
+                                                            options={[
+                                                                {
+                                                                    value: 'directory',
+                                                                    label: rootKindLabel('directory'),
+                                                                },
+                                                                {
+                                                                    value: 'external_drive',
+                                                                    label: rootKindLabel('external_drive'),
+                                                                },
+                                                                {
+                                                                    value: 'internal_drive',
+                                                                    label: rootKindLabel('internal_drive'),
+                                                                },
+                                                                {
+                                                                    value: 'removable',
+                                                                    label: rootKindLabel('removable'),
+                                                                },
+                                                                { value: 'nas', label: rootKindLabel('nas') },
+                                                                {
+                                                                    value: 'mobile_storage',
+                                                                    label: rootKindLabel('mobile_storage'),
+                                                                },
+                                                            ]}
+                                                        />
+                                                    </div>
+                                                    <div className="space-y-1">
+                                                        <Label htmlFor={`rp-${device.id}`} className="text-xs">
+                                                            {t('Confined path', 'مسیر مجاز نسبی')}
+                                                        </Label>
+                                                        <Input
+                                                            id={`rp-${device.id}`}
+                                                            dir="ltr"
+                                                            value={rootPath}
+                                                            onChange={(e) => setRootPath(e.target.value)}
+                                                            placeholder="RoxiFile"
+                                                            required
+                                                            maxLength={255}
+                                                        />
+                                                    </div>
+                                                    <div className="space-y-1">
+                                                        <Label htmlFor={`rm-${device.id}`} className="text-xs">
+                                                            {t('Mount ID (optional)', 'شناسه Mount (اختیاری)')}
+                                                        </Label>
+                                                        <Input
+                                                            id={`rm-${device.id}`}
+                                                            dir="ltr"
+                                                            value={rootMount}
+                                                            onChange={(e) => setRootMount(e.target.value)}
+                                                            placeholder="uuid:..."
+                                                            maxLength={255}
+                                                        />
+                                                    </div>
+                                                </div>
+                                                <div className="flex flex-wrap items-center gap-3 text-xs">
+                                                    <label className="flex cursor-pointer items-center gap-1.5">
+                                                        <Switch
+                                                            checked={rootRead}
+                                                            onCheckedChange={(v) => setRootRead(Boolean(v))}
+                                                            aria-label={t('Read', 'خواندن')}
+                                                        />
+                                                        {t('Read', 'خواندن')}
+                                                    </label>
+                                                    <label className="flex cursor-pointer items-center gap-1.5">
+                                                        <Switch
+                                                            checked={rootWrite}
+                                                            onCheckedChange={(v) => setRootWrite(Boolean(v))}
+                                                            aria-label={t('Write', 'نوشتن')}
+                                                        />
+                                                        {t('Write', 'نوشتن')}
+                                                    </label>
+                                                    <label className="flex cursor-pointer items-center gap-1.5">
+                                                        <Switch
+                                                            checked={rootDelete}
+                                                            onCheckedChange={(v) => setRootDelete(Boolean(v))}
+                                                            aria-label={t('Delete', 'حذف')}
+                                                        />
+                                                        {t('Delete', 'حذف')}
+                                                    </label>
+                                                </div>
+                                                <div className="flex gap-2">
+                                                    <Button
+                                                        type="submit"
+                                                        size="sm"
+                                                        loading={busyKey === `root-add-${device.id}`}
+                                                    >
+                                                        {t('Save folder', 'ثبت پوشه')}
+                                                    </Button>
+                                                    <Button
+                                                        type="button"
+                                                        size="sm"
+                                                        variant="ghost"
+                                                        onClick={() => setRootFormDevice(null)}
+                                                    >
+                                                        {t('Cancel', 'انصراف')}
+                                                    </Button>
+                                                </div>
+                                            </form>
+                                        )}
+
+                                        {!device.revoked && (
+                                            <div className="mt-auto flex flex-wrap items-center gap-2 border-t border-border/60 pt-2.5">
+                                                <Button
+                                                    type="button"
+                                                    variant="outline"
+                                                    size="sm"
+                                                    className="flex-1 text-xs"
+                                                    onClick={() =>
+                                                        setRootFormDevice((prev) =>
+                                                            prev === device.id ? null : device.id,
+                                                        )
+                                                    }
+                                                >
+                                                    <Plus className="size-3.5" aria-hidden="true" />
+                                                    {t('Add folder', 'افزودن پوشه')}
+                                                </Button>
+                                                {device.online && (
+                                                    <Button
+                                                        type="button"
+                                                        variant="outline"
+                                                        size="sm"
+                                                        className="text-xs"
+                                                        onClick={() => handleToggleWebRtc(device.id)}
+                                                    >
+                                                        <Radio className="size-3.5" aria-hidden="true" />
+                                                        {webrtcStates[device.id] === 'connected' ||
+                                                        webrtcStates[device.id] === 'signaling'
+                                                            ? t('Close P2P', 'قطع P2P')
+                                                            : t('WebRTC', 'WebRTC')}
+                                                    </Button>
+                                                )}
+                                                <DropdownMenu>
+                                                    <DropdownMenuTrigger
+                                                        render={
                                                             <Button
                                                                 type="button"
-                                                                variant="outline"
-                                                                size="sm"
-                                                                onClick={() => handleToggleWebRtc(device.id)}
-                                                            >
-                                                                <Radio className="size-3.5" aria-hidden="true" />
-                                                                {webrtcStates[device.id] === 'connected' ||
-                                                                webrtcStates[device.id] === 'signaling'
-                                                                    ? t('Close WebRTC', 'قطع WebRTC')
-                                                                    : t('WebRTC P2P', 'اتصال مستقیم WebRTC')}
-                                                            </Button>
-                                                        )}
-                                                        <Button
-                                                            type="button"
-                                                            variant="outline"
-                                                            size="sm"
-                                                            onClick={() => {
+                                                                variant="ghost"
+                                                                size="icon"
+                                                                className="size-8 shrink-0"
+                                                                aria-label={t('Security actions', 'تنظیمات امنیتی')}
+                                                            />
+                                                        }
+                                                    >
+                                                        <MoreHorizontal className="size-4" aria-hidden="true" />
+                                                    </DropdownMenuTrigger>
+                                                    <DropdownMenuContent align="end">
+                                                        <DropdownMenuItem
+                                                            onSelect={() => {
                                                                 setRotatePassword('');
                                                                 setReenrollPassword('');
                                                                 setReenrollDevice(null);
-                                                                setRotateDevice((prev) =>
-                                                                    prev === device.id ? null : device.id,
-                                                                );
+                                                                setRotateDevice(device.id);
                                                             }}
                                                         >
                                                             <KeyRound className="size-3.5" aria-hidden="true" />
                                                             {t('Rotate token', 'چرخش توکن')}
-                                                        </Button>
-                                                        <Button
-                                                            type="button"
-                                                            variant="outline"
-                                                            size="sm"
-                                                            onClick={() => {
+                                                        </DropdownMenuItem>
+                                                        <DropdownMenuItem
+                                                            onSelect={() => {
                                                                 setRotatePassword('');
                                                                 setRotateDevice(null);
                                                                 setReenrollPassword('');
-                                                                setReenrollDevice((prev) =>
-                                                                    prev === device.id ? null : device.id,
-                                                                );
+                                                                setReenrollDevice(device.id);
                                                             }}
                                                         >
+                                                            <RefreshCw className="size-3.5" aria-hidden="true" />
                                                             {t('Replace identity', 'جایگزینی هویت')}
-                                                        </Button>
-                                                        <Button
-                                                            type="button"
-                                                            variant="outline"
-                                                            size="sm"
-                                                            disabled={busyKey === `add-open-${device.id}`}
-                                                            onClick={() =>
-                                                                setRootFormDevice((prev) =>
-                                                                    prev === device.id ? null : device.id,
-                                                                )
-                                                            }
-                                                        >
-                                                            <Plus className="size-3.5" aria-hidden="true" />
-                                                            {t('Add shared root', 'افزودن مسیر اشتراکی')}
-                                                        </Button>
-                                                        <Button
-                                                            type="button"
+                                                        </DropdownMenuItem>
+                                                        <DropdownMenuSeparator />
+                                                        <DropdownMenuItem
                                                             variant="destructive"
-                                                            size="sm"
                                                             disabled={busyKey === `revoke-${device.id}`}
-                                                            onClick={() => handleRevoke(device.id)}
+                                                            onSelect={() => void handleRevoke(device.id)}
                                                         >
                                                             <ShieldAlert className="size-3.5" aria-hidden="true" />
-                                                            {t('Revoke', 'لغو فوری')}
-                                                        </Button>
-                                                    </div>
-                                                )}
+                                                            {t('Revoke device', 'لغو فوری')}
+                                                        </DropdownMenuItem>
+                                                    </DropdownMenuContent>
+                                                </DropdownMenu>
                                             </div>
+                                        )}
+                                    </article>
+                                ))}
 
-                                            {rotateDevice === device.id && !device.revoked && (
-                                                <form
-                                                    onSubmit={(event) => handleRotate(event, device.id)}
-                                                    className="space-y-3 rounded-md border border-border p-3"
-                                                >
-                                                    <p className="text-sm text-muted-foreground">
-                                                        {t(
-                                                            'Rotate the bearer token while keeping the pinned device identity and shared root grants. Any active process session and pending transfer tickets are cleared immediately.',
-                                                            'توکن دسترسی دستگاه با حفظ هویت ثبت‌شده و دسترسی مسیرهای اشتراکی چرخش می‌یابد. نشست فعال پردازش و مجوزهای انتقال در حال اجرا بلافاصله باطل می‌شوند.',
-                                                        )}
-                                                    </p>
-                                                    <div className="space-y-1">
-                                                        <Label htmlFor={`rotate-password-${device.id}`}>
-                                                            {t('Current password', 'رمز عبور فعلی')}
-                                                        </Label>
-                                                        <Input
-                                                            id={`rotate-password-${device.id}`}
-                                                            type="password"
-                                                            autoComplete="current-password"
-                                                            value={rotatePassword}
-                                                            onChange={(event) => setRotatePassword(event.target.value)}
-                                                            required
-                                                        />
-                                                    </div>
-                                                    <div className="flex flex-wrap gap-2">
-                                                        <Button
-                                                            type="submit"
-                                                            disabled={
-                                                                !rotatePassword || busyKey === `rotate-${device.id}`
-                                                            }
-                                                        >
-                                                            {t('Confirm token rotation', 'تأیید چرخش توکن')}
-                                                        </Button>
-                                                        <Button
-                                                            type="button"
-                                                            variant="outline"
-                                                            disabled={busyKey === `rotate-${device.id}`}
-                                                            onClick={() => {
-                                                                setRotatePassword('');
-                                                                setRotateDevice(null);
-                                                            }}
-                                                        >
-                                                            {t('Cancel', 'انصراف')}
-                                                        </Button>
-                                                    </div>
-                                                </form>
-                                            )}
-                                            {reenrollDevice === device.id && !device.revoked && (
-                                                <form
-                                                    onSubmit={(event) => handleReenroll(event, device.id)}
-                                                    className="space-y-3 rounded-md border border-border p-3"
-                                                >
-                                                    <p className="text-sm text-muted-foreground">
-                                                        {t(
-                                                            'Retire this device and its active tickets, then issue a new pairing code. Root grants must be configured again. Published files are not deleted.',
-                                                            'دستگاه و مجوزهای انتقال فعال بازنشسته می‌شوند و کد جفت‌سازی جدید صادر خواهد شد. دسترسی مسیرها باید دوباره تنظیم شود. فایل‌های منتشرشده حذف نمی‌شوند.',
-                                                        )}
-                                                    </p>
-                                                    <div className="space-y-1">
-                                                        <Label htmlFor={`reenroll-password-${device.id}`}>
-                                                            {t('Current password', 'رمز عبور فعلی')}
-                                                        </Label>
-                                                        <Input
-                                                            id={`reenroll-password-${device.id}`}
-                                                            type="password"
-                                                            autoComplete="current-password"
-                                                            value={reenrollPassword}
-                                                            onChange={(event) =>
-                                                                setReenrollPassword(event.target.value)
-                                                            }
-                                                            required
-                                                        />
-                                                    </div>
-                                                    <div className="flex flex-wrap gap-2">
-                                                        <Button
-                                                            variant="destructive"
-                                                            type="submit"
-                                                            disabled={
-                                                                !reenrollPassword || busyKey === `reenroll-${device.id}`
-                                                            }
-                                                        >
-                                                            {t('Retire and re-enroll', 'بازنشستگی و ثبت مجدد')}
-                                                        </Button>
-                                                        <Button
-                                                            type="button"
-                                                            variant="outline"
-                                                            disabled={busyKey === `reenroll-${device.id}`}
-                                                            onClick={() => {
-                                                                setReenrollPassword('');
-                                                                setReenrollDevice(null);
-                                                            }}
-                                                        >
-                                                            {t('Cancel', 'انصراف')}
-                                                        </Button>
-                                                    </div>
-                                                </form>
-                                            )}
-                                            {rootFormDevice === device.id && !device.revoked && (
-                                                <form
-                                                    onSubmit={(e) => handleCreateRoot(e, device.id)}
-                                                    className="space-y-3 rounded-md border border-border/60 bg-muted/20 p-3"
-                                                >
-                                                    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                                                        <div className="space-y-1">
-                                                            <Label htmlFor={`rl-${device.id}`} className="text-xs">
-                                                                {t('Root label', 'برچسب مسیر')}
-                                                            </Label>
-                                                            <Input
-                                                                id={`rl-${device.id}`}
-                                                                value={rootLabel}
-                                                                onChange={(e) => setRootLabel(e.target.value)}
-                                                                placeholder="Media Vault"
-                                                                required
-                                                                maxLength={100}
-                                                            />
-                                                        </div>
-                                                        <div className="space-y-1">
-                                                            <Label htmlFor={`rk-${device.id}`} className="text-xs">
-                                                                {t('Kind', 'نوع حافظه')}
-                                                            </Label>
-                                                            <AppSelect
-                                                                id={`rk-${device.id}`}
-                                                                aria-label={t('Kind', 'نوع حافظه')}
-                                                                value={rootKind}
-                                                                onValueChange={setRootKind}
-                                                                options={[
-                                                                    {
-                                                                        value: 'external_drive',
-                                                                        label: rootKindLabel('external_drive'),
-                                                                    },
-                                                                    {
-                                                                        value: 'internal_drive',
-                                                                        label: rootKindLabel('internal_drive'),
-                                                                    },
-                                                                    {
-                                                                        value: 'removable',
-                                                                        label: rootKindLabel('removable'),
-                                                                    },
-                                                                    { value: 'nas', label: rootKindLabel('nas') },
-                                                                    {
-                                                                        value: 'mobile_storage',
-                                                                        label: rootKindLabel('mobile_storage'),
-                                                                    },
-                                                                    {
-                                                                        value: 'directory',
-                                                                        label: rootKindLabel('directory'),
-                                                                    },
-                                                                ]}
-                                                            />
-                                                        </div>
-                                                        <div className="space-y-1">
-                                                            <Label htmlFor={`rp-${device.id}`} className="text-xs">
-                                                                {t('Confined path', 'مسیر مجاز نسبی')}
-                                                            </Label>
-                                                            <Input
-                                                                id={`rp-${device.id}`}
-                                                                dir="ltr"
-                                                                value={rootPath}
-                                                                onChange={(e) => setRootPath(e.target.value)}
-                                                                placeholder="drives/backup-1"
-                                                                required
-                                                                maxLength={255}
-                                                            />
-                                                        </div>
-                                                        <div className="space-y-1">
-                                                            <Label htmlFor={`rm-${device.id}`} className="text-xs">
-                                                                {t('Mount ID (optional)', 'شناسه Mount (اختیاری)')}
-                                                            </Label>
-                                                            <Input
-                                                                id={`rm-${device.id}`}
-                                                                dir="ltr"
-                                                                value={rootMount}
-                                                                onChange={(e) => setRootMount(e.target.value)}
-                                                                placeholder="uuid:..."
-                                                                maxLength={255}
-                                                            />
-                                                        </div>
-                                                    </div>
-                                                    <div className="flex flex-wrap items-center gap-5 text-xs">
-                                                        <label className="flex cursor-pointer items-center gap-2">
-                                                            <Switch
-                                                                checked={rootRead}
-                                                                onCheckedChange={(v) => setRootRead(Boolean(v))}
-                                                                aria-label={t('Read', 'خواندن')}
-                                                            />
-                                                            {t('Read', 'خواندن')}
-                                                        </label>
-                                                        <label className="flex cursor-pointer items-center gap-2">
-                                                            <Switch
-                                                                checked={rootWrite}
-                                                                onCheckedChange={(v) => setRootWrite(Boolean(v))}
-                                                                aria-label={t('Write', 'نوشتن')}
-                                                            />
-                                                            {t('Write', 'نوشتن')}
-                                                        </label>
-                                                        <label className="flex cursor-pointer items-center gap-2">
-                                                            <Switch
-                                                                checked={rootDelete}
-                                                                onCheckedChange={(v) => setRootDelete(Boolean(v))}
-                                                                aria-label={t('Delete', 'حذف')}
-                                                            />
-                                                            {t('Delete', 'حذف')}
-                                                        </label>
-                                                        <Button
-                                                            type="submit"
-                                                            size="sm"
-                                                            disabled={busyKey === `root-add-${device.id}`}
-                                                        >
-                                                            {t('Save shared root', 'ثبت مسیر اشتراکی')}
-                                                        </Button>
-                                                    </div>
-                                                </form>
-                                            )}
-
-                                            {device.roots.length === 0 ? (
-                                                <p className="text-xs text-muted-foreground">
-                                                    {t(
-                                                        'No shared roots configured for this device.',
-                                                        'هنوز مسیر اشتراکی برای این دستگاه تعریف نشده است.',
-                                                    )}
-                                                </p>
-                                            ) : (
-                                                <ul className="divide-y rounded-md border border-border/60">
-                                                    {device.roots.map((root) => (
-                                                        <li
-                                                            key={root.id}
-                                                            className="flex flex-wrap items-center justify-between gap-2 p-2.5 text-xs"
-                                                        >
-                                                            <div className="min-w-0 space-y-0.5">
-                                                                <div className="flex flex-wrap items-center gap-2">
-                                                                    <span className="font-medium">{root.label}</span>
-                                                                    <Badge variant="outline">
-                                                                        {rootKindLabel(root.root_kind)}
-                                                                    </Badge>
-                                                                    <Badge
-                                                                        variant={
-                                                                            root.available ? 'secondary' : 'destructive'
-                                                                        }
-                                                                    >
-                                                                        {root.available
-                                                                            ? t('Mounted', 'متصل')
-                                                                            : t('Unplugged', 'قطع‌شده')}
-                                                                    </Badge>
-                                                                </div>
-                                                                <p
-                                                                    dir="ltr"
-                                                                    className="break-all font-mono text-muted-foreground"
-                                                                >
-                                                                    /{root.relative_label_path}
-                                                                    {root.total_bytes
-                                                                        ? ` · ${formatBytesText(root.free_bytes)} / ${formatBytesText(root.total_bytes)}`
-                                                                        : ''}
-                                                                </p>
-                                                            </div>
-                                                            {!device.revoked && (
-                                                                <div className="flex flex-wrap items-center gap-1.5">
-                                                                    {root.allow_read && (
-                                                                        <Button
-                                                                            type="button"
-                                                                            size="sm"
-                                                                            variant="outline"
-                                                                            onClick={() =>
-                                                                                setBrowseTarget({
-                                                                                    deviceId: device.id,
-                                                                                    deviceName: device.name,
-                                                                                    online: device.online,
-                                                                                    rootId: root.id,
-                                                                                    rootLabel: root.label,
-                                                                                    available: root.available,
-                                                                                    allowRead: root.allow_read,
-                                                                                    allowDelete: root.allow_delete,
-                                                                                })
-                                                                            }
-                                                                        >
-                                                                            <FolderOpen
-                                                                                className="size-3.5"
-                                                                                aria-hidden="true"
-                                                                            />
-                                                                            {t('Browse', 'مرور')}
-                                                                        </Button>
-                                                                    )}
-                                                                    <Button
-                                                                        type="button"
-                                                                        size="sm"
-                                                                        variant={
-                                                                            root.allow_read ? 'secondary' : 'outline'
-                                                                        }
-                                                                        onClick={() =>
-                                                                            toggleRootGrant(root, 'allow_read')
-                                                                        }
-                                                                    >
-                                                                        {t('Read', 'خواندن')}
-                                                                    </Button>
-                                                                    <Button
-                                                                        type="button"
-                                                                        size="sm"
-                                                                        variant={
-                                                                            root.allow_write ? 'secondary' : 'outline'
-                                                                        }
-                                                                        onClick={() =>
-                                                                            toggleRootGrant(root, 'allow_write')
-                                                                        }
-                                                                    >
-                                                                        {t('Write', 'نوشتن')}
-                                                                    </Button>
-                                                                    <Button
-                                                                        type="button"
-                                                                        size="sm"
-                                                                        variant={
-                                                                            root.allow_delete
-                                                                                ? 'destructive'
-                                                                                : 'outline'
-                                                                        }
-                                                                        onClick={() =>
-                                                                            toggleRootGrant(root, 'allow_delete')
-                                                                        }
-                                                                    >
-                                                                        {t('Delete', 'حذف')}
-                                                                    </Button>
-                                                                    <Button
-                                                                        type="button"
-                                                                        size="sm"
-                                                                        variant="ghost"
-                                                                        onClick={() => handleDeleteRoot(root)}
-                                                                        aria-label={t(
-                                                                            'Remove shared root',
-                                                                            'حذف مسیر اشتراکی',
-                                                                        )}
-                                                                    >
-                                                                        <Trash2
-                                                                            className="size-3.5"
-                                                                            aria-hidden="true"
-                                                                        />
-                                                                    </Button>
-                                                                </div>
-                                                            )}
-                                                        </li>
-                                                    ))}
-                                                </ul>
-                                            )}
-                                        </article>
-                                    ))}
-                                </div>
-                            )}
+                                <button
+                                    type="button"
+                                    data-add-device-slot
+                                    onClick={openAddDeviceDialog}
+                                    className="flex min-h-44 flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-border/85 bg-muted/15 p-6 text-center transition-colors hover:border-primary/50 hover:bg-primary/5 focus-visible:outline-2 focus-visible:outline-ring"
+                                >
+                                    <span className="flex size-10 items-center justify-center rounded-full border border-primary/30 bg-primary/10 text-primary">
+                                        <Plus className="size-5" aria-hidden="true" />
+                                    </span>
+                                    <span className="text-sm font-semibold text-foreground">
+                                        {t('Add new device', 'افزودن دستگاه جدید')}
+                                    </span>
+                                    <span className="max-w-56 text-xs text-muted-foreground">
+                                        {t(
+                                            'Linux, Windows, macOS or Android — with one pairing link.',
+                                            'لینوکس، ویندوز، مک یا اندروید — با یک لینک اتصال',
+                                        )}
+                                    </span>
+                                </button>
+                            </div>
                         </section>
 
                         {browseTarget && (
@@ -1380,6 +1485,66 @@ export default function StorageNetworkIndex({ network }: { network: StorageNetwo
                                 onClose={() => setBrowseTarget(null)}
                             />
                         )}
+                    </TabsContent>
+
+                    <TabsContent value="telegram" className="space-y-4">
+                        {telegramProviders.length > 0 && (
+                            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                                {telegramProviders.map((provider) => (
+                                    <article
+                                        key={provider.id}
+                                        className="space-y-2.5 rounded-xl border border-border/75 bg-card p-3.5 shadow-xs"
+                                    >
+                                        <div className="flex flex-wrap items-center justify-between gap-2">
+                                            <div className="flex min-w-0 items-center gap-2.5">
+                                                <IconBadge icon={Cloud} tone="sky" size="sm" />
+                                                <h3 className="truncate text-sm font-medium">{provider.name}</h3>
+                                            </div>
+                                            <Badge
+                                                variant={provider.online ? 'secondary' : 'outline'}
+                                                className={
+                                                    provider.online
+                                                        ? 'border-emerald-500/25 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                                                        : undefined
+                                                }
+                                            >
+                                                {provider.online ? t('Online', 'آنلاین') : t('Offline', 'آفلاین')}
+                                            </Badge>
+                                        </div>
+                                        <dl className="grid grid-cols-2 gap-2 border-t border-border/60 pt-2 text-xs">
+                                            <div>
+                                                <dt className="text-muted-foreground">{t('Free', 'فضای آزاد')}</dt>
+                                                <dd dir="ltr" className="font-medium tabular-nums">
+                                                    {formatBytesText(provider.free_bytes)}
+                                                </dd>
+                                            </div>
+                                            <div>
+                                                <dt className="text-muted-foreground">{t('Capacity', 'ظرفیت کل')}</dt>
+                                                <dd dir="ltr" className="font-medium tabular-nums">
+                                                    {formatBytesText(provider.total_bytes)}
+                                                </dd>
+                                            </div>
+                                        </dl>
+                                        {provider.provider_kind.toLowerCase() === 'telegram' && (
+                                            <div className="border-t border-border/60 pt-2 text-xs">
+                                                <Link
+                                                    href="/account?tab=telegram"
+                                                    className="inline-flex items-center gap-1 font-medium text-primary hover:underline"
+                                                >
+                                                    {t(
+                                                        'Manage accounts & add Telegram Drive',
+                                                        'مدیریت اکانت‌ها و افزودن درایو تلگرام',
+                                                    )}
+                                                </Link>
+                                            </div>
+                                        )}
+                                    </article>
+                                ))}
+                            </div>
+                        )}
+                        <QuickDrivePairing />
+                        <ManagedChannelDrives />
+                        <ManagedTelegramInbox />
                     </TabsContent>
 
                     <TabsContent value="transfers" className="space-y-5">

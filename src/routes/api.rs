@@ -53,6 +53,10 @@ pub fn routes(route: &mut Router) {
                     route
                         .post("/v1/mesh/heartbeat", mesh_api::agent_heartbeat)
                         .middleware(LimitBody::bytes(16384));
+                    route
+                        .post("/v1/mesh/roots", mesh_api::agent_create_root)
+                        .middleware(Throttle::per_minute(15).bucket("mesh-roots"))
+                        .middleware(LimitBody::bytes(4096));
                     route.get("/v1/mesh/telegram-transfers", mesh_telegram::index);
                     route.get("/v1/mesh/identity", mesh_api::agent_identity);
                     route.get("/v1/mesh/manifest", mesh_api::agent_manifest);

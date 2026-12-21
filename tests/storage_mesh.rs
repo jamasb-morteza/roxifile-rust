@@ -2384,3 +2384,91 @@ async fn mesh_reenrollment_retires_device_without_inheriting_grants(app: Applica
     assert!(!audit.try_get::<String>("metadata")?.contains(&code));
     Ok(())
 }
+
+#[laravel::test]
+async fn agent_can_register_confined_root_without_delete_privilege(app: Application) -> laravel::Result<()> {
+    let owner = User::factory().create().await?;
+    let created = app
+        .post("/storage-network/pairings")
+        .acting_as(&owner)
+        .json(json!({ "label": "Self-Register Box", "platform": "linux" }))
+        .await;
+    created.assert_created();
+    let code = created.json()["pairing_code"].as_str().unwrap().to_owned();
+    let paired = app
+        .post("/api/v1/mesh/pair")
+        .json(json!({ "pairing_code": code }))
+        .await;
+    paired.assert_created();
+    let auth = format!("Bearer {}", paired.json()["auth_token"].as_str().unwrap());
+
+    app.post("/api/v1/mesh/roots")
+        .json(json!({
+            "label": "RoxiFile",
+            "relative_label_path": "RoxiFile",
+            "allow_read": true,
+            "allow_write": true
+        }))
+        .await
+        .assert_status(401);
+
+    let first = app
+        .post("/api/v1/mesh/roots")
+        .header("authorization", &auth)
+        .json(json!({
+            "label": "RoxiFile",
+            "root_kind": "directory",
+            "relative_label_path": "RoxiFile",
+            "allow_read": true,
+            "allow_write": true,
+            "allow_delete": true
+        }))
+        .await;
+    first.assert_created();
+    let first_id = first.json()["id"].as_str().unwrap().to_owned();
+    assert_eq!(first.json()["allow_read"], true);
+    assert_eq!(first.json()["allow_write"], true);
+    assert_eq!(first.json()["allow_delete"], false);
+
+    let second = app
+        .post("/api/v1/mesh/roots")
+        .header("authorization", &auth)
+        .json(json!({
+            "label": "RoxiFile",
+            "root_kind": "directory",
+            "relative_label_path": "RoxiFile",
+            "allow_read": true,
+            "allow_write": true
+        }))
+        .await;
+    second.assert_created();
+    assert_eq!(second.json()["id"].as_str().unwrap(), first_id);
+
+    app.post("/api/v1/mesh/roots")
+        .header("authorization", &auth)
+        .json(json!({
+            "label": "Escape",
+            "relative_label_path": "../escape",
+            "allow_read": true,
+            "allow_write": true
+        }))
+        .await
+        .assert_status(422);
+
+    let device_id: i64 = paired.json()["device"]["id"].as_str().unwrap().parse().unwrap();
+    app.delete(format!("/storage-network/devices/{device_id}"))
+        .acting_as(&owner)
+        .await
+        .assert_ok();
+    app.post("/api/v1/mesh/roots")
+        .header("authorization", &auth)
+        .json(json!({
+            "label": "AfterRevoke",
+            "relative_label_path": "AfterRevoke",
+            "allow_read": true,
+            "allow_write": true
+        }))
+        .await
+        .assert_status(401);
+    Ok(())
+}

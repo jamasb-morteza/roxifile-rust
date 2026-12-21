@@ -418,6 +418,92 @@ pub(crate) async fn create_shared_root(
     map_root(&row)
 }
 
+const MAX_AGENT_ROOTS_PER_DEVICE: i64 = 16;
+
+pub(crate) async fn agent_create_shared_root(
+    device: AuthenticatedMeshDevice,
+    dto: CreateSharedRootDto,
+) -> laravel::Result<MeshSharedRootSummary> {
+    let label = validate_label(&dto.label, "root label")?;
+    let root_kind = validate_root_kind(&dto.root_kind)?;
+    let rel_path = validate_confined_relative_path(&dto.relative_label_path)?;
+    let mount_identity = clean_opt(dto.mount_identity.as_deref(), 255);
+    if !dto.allow_read && !dto.allow_write {
+        return Err(laravel::abort_with(
+            422,
+            "At least one of read or write access must be enabled.",
+        ));
+    }
+    let allow_delete = false;
+    let owner = device.user_id;
+    let device_id = device.device_id;
+
+    let (summary, created_now) = db::transaction(async |_| {
+        let locked = db::query!(
+            "SELECT id FROM mesh_devices WHERE id = {device_id} AND user_id = {owner} AND revoked_at IS NULL FOR UPDATE"
+        )
+        .scalar::<i64>()
+        .await?;
+        if locked.is_none() {
+            return Err(laravel::abort_with(401, "Revoked or unknown mesh device."));
+        }
+
+        if let Some(existing) = db::query!(
+            "SELECT id, device_id, label, root_kind, mount_identity, relative_label_path,
+                    allow_read, allow_write, allow_delete, total_bytes, free_bytes, available
+             FROM mesh_shared_roots
+             WHERE device_id = {device_id} AND user_id = {owner} AND relative_label_path = {rel_path}
+             ORDER BY id ASC
+             LIMIT 1"
+        )
+        .select_one()
+        .await?
+        {
+            return Ok((map_root(&existing)?, false));
+        }
+
+        let count = db::query!(
+            "SELECT count(*) FROM mesh_shared_roots WHERE device_id = {device_id} AND user_id = {owner}"
+        )
+        .scalar::<i64>()
+        .await?
+        .unwrap_or(0);
+        if count >= MAX_AGENT_ROOTS_PER_DEVICE {
+            return Err(laravel::abort_with(
+                409,
+                "Maximum number of shared roots reached for this device.",
+            ));
+        }
+
+        let row = db::query!(
+            "INSERT INTO mesh_shared_roots
+             (device_id, user_id, label, root_kind, mount_identity, relative_label_path, allow_read, allow_write, allow_delete)
+             VALUES ({device_id}, {owner}, {label}, {root_kind}, {mount_identity}, {rel_path}, {dto.allow_read}, {dto.allow_write}, {allow_delete})
+             RETURNING id, device_id, label, root_kind, mount_identity, relative_label_path,
+                       allow_read, allow_write, allow_delete, total_bytes, free_bytes, available"
+        )
+        .insert_returning()
+        .await?
+        .ok_or_else(|| laravel::abort_with(500, "Failed to register shared root."))?;
+        let root_id: i64 = row.try_get("id")?;
+        identity::record_audit_event(
+            Some(owner),
+            Some(owner),
+            "mesh_root_registered_by_agent",
+            "Mesh shared root registered by agent",
+            serde_json::json!({ "device_id": device_id, "root_id": root_id }),
+        )
+        .await?;
+        Ok((map_root(&row)?, true))
+    })
+    .await?;
+
+    if created_now {
+        crate::observability::cache::invalidate_storage_capabilities(owner).await;
+    }
+    Ok(summary)
+}
+
 pub(crate) async fn update_shared_root_grants(
     user: &User,
     device_id: i64,
