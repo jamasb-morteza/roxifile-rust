@@ -52,7 +52,76 @@ export type OfflineCatalogRecord = {
     storedPath: string;
     pinnedAtUnix: number;
     verifiedAtUnix: number;
+    mimeType?: string;
+    extension?: string | null;
 };
+
+export const BROWSER_OFFLINE_PREFS_KEY = 'roxifile.offline-prefs.browser.v1';
+
+export type BrowserOfflinePreferences = {
+    preferredDriver: OfflineDriverId;
+    logoutRetention: 'keep' | 'clear';
+    deviceTrustChosen: boolean;
+};
+
+export function loadBrowserOfflinePreferences(
+    capabilities?: BrowserStorageCapabilities | null,
+    storage?: StorageLike,
+): BrowserOfflinePreferences {
+    const fallbackDriver: OfflineDriverId = capabilities?.recommendedDriver ?? 'opfs';
+    const defaults: BrowserOfflinePreferences = {
+        preferredDriver: fallbackDriver,
+        logoutRetention: 'keep',
+        deviceTrustChosen: false,
+    };
+    const target = storage ?? (typeof globalThis.localStorage !== 'undefined' ? globalThis.localStorage : undefined);
+    if (!target) return defaults;
+    try {
+        const raw = target.getItem(BROWSER_OFFLINE_PREFS_KEY);
+        if (!raw) return defaults;
+        const parsed = JSON.parse(raw) as Partial<BrowserOfflinePreferences>;
+        const preferredDriver: OfflineDriverId =
+            parsed.preferredDriver === 'opfs' ||
+            parsed.preferredDriver === 'indexeddb' ||
+            parsed.preferredDriver === 'local'
+                ? parsed.preferredDriver
+                : fallbackDriver;
+        const logoutRetention: 'keep' | 'clear' = parsed.logoutRetention === 'clear' ? 'clear' : 'keep';
+        const deviceTrustChosen = parsed.deviceTrustChosen === true;
+        return { preferredDriver, logoutRetention, deviceTrustChosen };
+    } catch {
+        return defaults;
+    }
+}
+
+export function saveBrowserOfflinePreferences(
+    prefs: Partial<BrowserOfflinePreferences>,
+    capabilities?: BrowserStorageCapabilities | null,
+    storage?: StorageLike,
+): BrowserOfflinePreferences {
+    const current = loadBrowserOfflinePreferences(capabilities, storage);
+    const next: BrowserOfflinePreferences = {
+        preferredDriver:
+            prefs.preferredDriver === 'opfs' ||
+            prefs.preferredDriver === 'indexeddb' ||
+            prefs.preferredDriver === 'local'
+                ? prefs.preferredDriver
+                : current.preferredDriver,
+        logoutRetention:
+            prefs.logoutRetention === 'clear' || prefs.logoutRetention === 'keep'
+                ? prefs.logoutRetention
+                : current.logoutRetention,
+        deviceTrustChosen:
+            typeof prefs.deviceTrustChosen === 'boolean' ? prefs.deviceTrustChosen : current.deviceTrustChosen,
+    };
+    const target = storage ?? (typeof globalThis.localStorage !== 'undefined' ? globalThis.localStorage : undefined);
+    try {
+        target?.setItem(BROWSER_OFFLINE_PREFS_KEY, JSON.stringify(next));
+    } catch {
+        // Ignore storage quota or private-mode errors.
+    }
+    return next;
+}
 
 export type OfflineStoragePreferences = {
     preferredDriver: OfflineDriverId;

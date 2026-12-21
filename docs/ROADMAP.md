@@ -14,6 +14,24 @@ Owner decision, 2026-12-20. This order supersedes earlier scheduling notes. Exis
 
 **Deferred risk.** Avoid S3-to-Telegram Move. The [import path](../src/domains/storage/actions/cross_provider.rs) can request source deletion without proving that Telegram stored the bytes. Correct and verify this path in the final stage. This scheduling decision leaves the existing operation available.
 
+## 2026-12-21 — Offline Mode product/business audit & 3-package delivery plan (ROXI-13, ROXI-20C)
+
+**Audit findings.** An inventory of `resources/js/lib/`, `public/sw.js`, `StorageSettings.tsx`, and `OfflinePins.tsx` identified a wiring gap between completed unit-tested engines and production user flows:
+- `public/sw.js` and `resources/js/lib/pwa-shell.ts` were never registered in `resources/js/app.tsx`, and `sw.js` lacked an offline HTML shell fallback (reloading offline showed the browser error page).
+- `StorageSettings.tsx` persisted `preferredDriver` and `logoutRetention` in `roxifile.offline-prefs.browser.v1`, but neither `OfflinePins.tsx` nor logout read that key (`handleLogoutOfflineStorage` was never called).
+- `offline-storage-arch.ts` (`createIndexedDbDriver`, `createLocalFilesystemDriver`, `MixedOfflineDriverRouter`, `OfflineCatalogStore`, `reconcileOfflineCatalog`, `cleanupOrphanedFiles`, `migrateVerifiedCopy`, AES-GCM `ROXIR002` manifests), `OfflineMusicStore` (`media-player-engine.ts`), and `tus-offline-recovery.ts` were exercised only in unit tests, leaving no `/offline` library manager, direct offline preview, or offline music UI.
+- `OfflinePins.tsx` required a confusing 2-step manual flow (`Prepare server download` then `Pin offline`), `window.confirm` prompts on every pin/unpin, technical jargon (`OPFS`, `Web Locks`, `MiB`), and download-only export without in-app preview.
+
+**Business model & UX direction.**
+- **Unit economics & retention:** Local offline copies eliminate repeat server/proxy/MTProto downloads for frequently opened files and favorite songs, cutting bandwidth costs and `FloodWait` pressure while turning RoxiFile into a daily habit (offline playlists/documents during commutes or outages).
+- **Natural Free vs. Pro tiering:** Free covers manual single-file / single-track offline up to a base device budget (`256 MiB`) plus installable PWA shell; Pro adds one-click batch folder/playlist sync, automatic offline mixes/favorites, larger budgets / native Local Folder storage (`showDirectoryPicker`), and encrypted local offline copies.
+- **Non-technical UX rules:** Single-click save (`ذخیره برای آفلاین` / auto-preparing server download behind the scenes), everyday `MB` wording instead of `OPFS`/`Web Locks`/`MiB`, one-time personal-vs-shared device trust ChoiceCards instead of repeated `window.confirm` popups, direct offline preview before browser export, calm slim offline banner, and advanced driver/capability badges tucked under a collapsible disclosure.
+
+**Prioritized 3-package roadmap:**
+1. **Package 1 (P1 — locally implemented & verified 2026-12-21, uncommitted on `8ac95d5`; `ROXI-13A`, `ROXI-13B.01/.02/.04–.08`, `ROXI-13C`, `ROXI-20C`):** Real PWA SW registration (waiting-state update flow emitting the user refresh toast) + zero-PII static `/offline-shell` fallback with transitive `modulepreload` chunks, unified `roxifile.offline-prefs.browser.v1` + OPFS/IndexedDB driver fallback (`activateOfflineOwnerUnified`, key-only IndexedDB listing) + `OfflineCatalogStore` sync + awaited `Clear on sign-out` on logout (`AppShell.tsx`, verify-mode `AccountForm.tsx`), single-click `503` auto-prepare `OfflinePins`, dedicated `/offline` manager with direct verified offline preview (`image`/`pdf`/`audio`/`video`/`text`) and `Check health` reconciliation, calm offline status banner & SW update toast, row offline indicator badges on `Files`, and simplified `StorageSettings`. **Local evidence:** `check-domain-layout.sh`, `cargo fmt --all -- --check`, `cargo clippy --locked --all-targets -- -D warnings`, `http::handlers::offline` (**1/1**), `tests/welcome.rs` (**4/4**), `vp check` (`234` formatted / `216` checked, 0 errors/warnings), both `tsc` checks, `npm run test:frontend` (**152/152**), `npm run build` (`2.76s`), and all three Chromium suites sequentially (`file-manager-browser.mjs` including `503` auto-prepare/badge/`/offline`/banner/health/direct preview + **92** UX combinations + **19** Persian/IRANYekan checks, `transfer-manager-browser.mjs`, and `music-browser.mjs` with **24** design combinations).
+2. **Package 2 (P1 — next, `ROXI-13B.03`, `ROXI-16G`):** Offline Music (`OfflineMusicStore` wired into `Music/Index.tsx` & `useMusicPlayer.ts`: track/playlist download with progress, Music `Offline` sidebar tab, transparent local playback when offline or cached) and Offline Gallery (`Gallery/Index.tsx` offline photo/video save and full-screen viewing).
+3. **Package 3 (P2 — later, `ROXI-13D`, `ROXI-13E`, `ROXI-13-GATE`):** Wire `tus-offline-recovery.ts` OPFS upload staging into `TransferManager` (auto-resume across page reloads), selective folder/playlist sync (`planSelectiveOfflineSync`), Local Folder (`showDirectoryPicker`) & Pro storage budgets, large-file benchmarks (`16/64/100/200 MiB`), and cross-browser/restart acceptance (`ROXI-13-GATE.01–.06`). **Release: Not ready.**
+
 ## 2026-12-20 — Telegram and Mesh transfer review
 
 **Local implementation on `d20da98`, uncommitted.** [Copy and recovery contract](TRANSFER-ENGINE.md#telegram-and-linux-mesh-copies) and [action inventory](ACTION-INVENTORY.md#telegram-and-mesh-transfer-engine--2026-12-20) cover ROXI-04A.07, ROXI-05D.09–.12, ROXI-08 and ROXI-21B.12–.14. A red regression first reproduced premature completion on Telegram account migration. The new bridge requires a verified Telegram destination or a Linux agent receipt after final readback. Both Mesh directions are copy-only. The existing direct peer path is separate.
@@ -2535,7 +2553,7 @@ Do not rewrite tested browser infrastructure solely because the UI is changing f
 
 **Task priority:** P1.
 
-**Implementation:** Candidate complete (OPFS pins + `offline-storage-arch` IndexedDB/File System Access/Mixed router, capability detection, account-scoped catalog & preferences, Settings UI) · **Validation:** Unit tests + Chromium production checks pass; Firefox/multi-browser E2E open · **Release:** Not ready
+**Implementation:** Package 1 wired (`offline-pins`, `offline-files`, `offline-storage-arch`, `StorageSettings` unified prefs + real `Clear on sign-out`, OPFS primary with automatic IndexedDB fallback, `OfflineCatalogStore`) · **Validation:** Unit tests + Chromium production checks pass; Firefox/multi-browser E2E open · **Release:** Not ready
 
 **Dependencies:** Phases 06, 10; ROXI-01D (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
@@ -2558,7 +2576,7 @@ Support:
 
 **Task priority:** P1.
 
-**Implementation:** Candidate complete for pin/export/verify/budget/selective-sync/offline-music (`offline-pins`, `offline-storage-arch`, `media-player-engine`, `planSelectiveOfflineSync`); offline service-worker shell & restart E2E remain open · **Validation:** Unit + OPFS Chromium checks pass; restart E2E open · **Release:** Not ready
+**Implementation:** Package 1 wired for Files (`offline-files`, single-click auto-prepare `OfflinePins`, dedicated `/offline` manager with direct verified preview, Files row badges); Package 2 Music/Gallery offline UI and restart E2E remain open · **Validation:** Unit + OPFS Chromium checks pass; restart E2E open · **Release:** Not ready
 
 **Dependencies:** Phases 06, 10; ROXI-01D (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
@@ -2567,7 +2585,7 @@ Support:
 **Evidence / limitations / commits:** `resources/js/lib/offline-pins.ts`, `resources/js/lib/offline-storage-arch.ts`, `resources/js/lib/media-player-engine.ts`, `resources/js/lib/tus-offline-recovery.ts`, `tests/frontend/offline-storage-arch.test.ts`, `tests/frontend/tus-offline-recovery.test.ts`, `tests/frontend/media-player-engine.test.ts`. Verified per-version pin/unpin, export SHA-256 verification, offline audio SHA-256 caching/playback resolution, budget admission, and selective sync planner; offline shell and restart gates remain open.
 
 - [x] **ROXI-13B.01** Download for offline access (bounded version-pinned attachment stream into OPFS, exact hash verification; Chromium fixture passed).
-- [ ] **ROXI-13B.02** Offline file availability (loaded-view local export implemented and disconnected Blob test passed; offline shell/catalog and restart validation pending).
+- [x] **ROXI-13B.02** Offline file availability (authenticated `/offline` manager + zero-PII static `/offline-shell` + direct verified offline preview & disconnected Blob export implemented; persistent browser-restart validation pending).
 - [x] **ROXI-13B.03** Offline media playback.
 - [x] **ROXI-13B.04** File verification (incremental SHA-256 at pin and export; identity/hash unit and Chromium corruption tests passed).
 - [x] **ROXI-13B.05** Local copy management.
@@ -2580,7 +2598,7 @@ Support:
 
 **Task priority:** P1.
 
-**Implementation:** Candidate complete (`reconcileOfflineCatalog`, `cleanupOrphanedFiles`, `migrateVerifiedCopy`, AES-GCM `ROXIR002` recovery manifests) · **Validation:** Frontend unit tests pass · **Release:** Not ready
+**Implementation:** Package 1 wired (`reconcileAndCleanOfflineStorage`, `clearAllOfflineFiles`, `clearOfflineSessionOnLogout` alongside `reconcileOfflineCatalog`, `cleanupOrphanedFiles`, `migrateVerifiedCopy`, AES-GCM `ROXIR002` recovery manifests) · **Validation:** Frontend unit tests & Chromium `/offline` checks pass · **Release:** Not ready
 
 **Dependencies:** Phases 06, 10; ROXI-01D (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
@@ -3661,7 +3679,7 @@ Implement remaining original roadmap capabilities.
 
 **Task priority:** P2.
 
-**Implementation:** Candidate complete (`public/manifest.webmanifest`, `public/sw.js` static-only cache allowlist denying private `/api/`, `/files/`, `/search`, `/sharing`, `/account` paths, `resources/js/lib/pwa-shell.ts`, `OfflineCatalogStore`) · **Validation:** Frontend unit tests pass (`test:frontend` 88/88); live installed PWA browser QA open · **Release:** Not ready
+**Implementation:** Package 1 wired (`public/manifest.webmanifest`, `public/sw.js` `roxifile-static-v2` static-only allowlist + zero-PII `/offline-shell` navigation fallback denying private `/api/`, `/files/`, `/search`, `/sharing`, `/account` paths, `installPwaLifecycle` registered in `resources/js/app.tsx`, SW update toast & slim offline banner in `AppShell.tsx`, `OfflineCatalogStore`) · **Validation:** Rust `welcome` tests + frontend unit tests + Chromium checks pass; live installed PWA browser-restart QA open · **Release:** Not ready
 
 **Dependencies:** Phases 02, 10, 15; API before desktop agent (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.

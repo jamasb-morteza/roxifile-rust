@@ -40,7 +40,17 @@ async function verifiedBytes(url: string, expected: number, signal: AbortSignal)
     return data;
 }
 
-export default function PdfPreview({ url, size, locale }: { url: string; size: string; locale: Locale }) {
+export default function PdfPreview({
+    url,
+    bytes,
+    size,
+    locale,
+}: {
+    url?: string;
+    bytes?: Uint8Array;
+    size: string;
+    locale: Locale;
+}) {
     const t = (en: string, fa: string) => (locale === 'fa' ? fa : en);
     const canvas = useRef<HTMLCanvasElement>(null);
     const [doc, setDoc] = useState<PDFDocumentProxy | null>(null);
@@ -71,7 +81,22 @@ export default function PdfPreview({ url, size, locale }: { url: string; size: s
             dispose();
         }, TIMEOUT);
         void (async () => {
-            const data = await verifiedBytes(url, Number(size), controller.signal);
+            let data: Uint8Array;
+            if (bytes) {
+                if (
+                    bytes.byteLength < 5 ||
+                    bytes.byteLength > MAX_BYTES ||
+                    new TextDecoder().decode(bytes.subarray(0, 5)) !== '%PDF-'
+                ) {
+                    throw new Error('PDF');
+                }
+                data = new Uint8Array(bytes.byteLength);
+                data.set(bytes);
+            } else if (url) {
+                data = await verifiedBytes(url, Number(size), controller.signal);
+            } else {
+                throw new Error('Source');
+            }
             if (closed) return;
             port = new Worker(workerUrl, { type: 'module' });
             worker = PDFWorker.create({ port });
@@ -104,7 +129,7 @@ export default function PdfPreview({ url, size, locale }: { url: string; size: s
             window.clearTimeout(timeout);
             dispose();
         };
-    }, [url, size]);
+    }, [url, bytes, size]);
 
     useEffect(() => {
         if (!doc || !canvas.current || failed) return;

@@ -92,6 +92,8 @@ pub fn routes(route: &mut Router) {
         .middleware(LimitBody::bytes(0));
     route.get("/", welcome::show);
     route.get("/help", crate::http::handlers::help::show);
+    route.get("/offline", crate::http::handlers::offline::show);
+    route.get("/offline-shell", crate::http::handlers::offline::shell);
     route.get("/files", files::page);
     route.get(
         "/files/duplicates",

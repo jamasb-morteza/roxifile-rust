@@ -1,3 +1,4 @@
+import { Link } from '@inertiajs/react';
 import { useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { ChoiceCard, ChoiceCardGroup } from '@/components/ui/choice-card';
@@ -26,10 +27,12 @@ import { json } from '../../lib/catalog-ui';
 import { parseStorageUsage, quotaPercent, storageSize } from '../../lib/storage-usage';
 import {
     detectBrowserStorageCapabilities,
+    loadBrowserOfflinePreferences,
+    saveBrowserOfflinePreferences,
     type BrowserStorageCapabilities,
     type OfflineDriverId,
 } from '../../lib/offline-storage-arch';
-import { OWNER_BUDGET, PIN_MAX_BYTES, supported } from '../../lib/offline-pins';
+import { OWNER_BUDGET, PIN_MAX_BYTES, isOfflineSupported } from '../../lib/offline-files';
 import {
     COLOR_THEMES,
     setColorTheme,
@@ -230,8 +233,6 @@ export function StorageUsage() {
     );
 }
 
-const BROWSER_PREFS_KEY = 'roxifile.offline-prefs.browser.v1';
-
 export function AdvancedSettings() {
     const t = useAccountText();
     const locale = useLocale();
@@ -248,30 +249,10 @@ export function AdvancedSettings() {
         let cancelled = false;
         const caps = detectBrowserStorageCapabilities();
         setCapabilities(caps);
-        setOffline(supported());
-        try {
-            const raw = localStorage.getItem(BROWSER_PREFS_KEY);
-            if (raw) {
-                const parsed = JSON.parse(raw) as {
-                    preferredDriver?: OfflineDriverId;
-                    logoutRetention?: 'keep' | 'clear';
-                };
-                if (
-                    parsed.preferredDriver === 'opfs' ||
-                    parsed.preferredDriver === 'indexeddb' ||
-                    parsed.preferredDriver === 'local'
-                ) {
-                    setPreferredDriver(parsed.preferredDriver);
-                }
-                if (parsed.logoutRetention === 'keep' || parsed.logoutRetention === 'clear') {
-                    setLogoutRetention(parsed.logoutRetention);
-                }
-            } else if (caps.recommendedDriver) {
-                setPreferredDriver(caps.recommendedDriver);
-            }
-        } catch {
-            /* localStorage unavailable */
-        }
+        setOffline(isOfflineSupported(caps));
+        const saved = loadBrowserOfflinePreferences(caps);
+        setPreferredDriver(saved.preferredDriver);
+        setLogoutRetention(saved.logoutRetention);
         setEstimate(null);
         setLoading(true);
         void (async () => {
@@ -300,14 +281,14 @@ export function AdvancedSettings() {
     function persistOfflinePreference(nextDriver: OfflineDriverId, nextRetention: 'keep' | 'clear') {
         setPreferredDriver(nextDriver);
         setLogoutRetention(nextRetention);
-        try {
-            localStorage.setItem(
-                BROWSER_PREFS_KEY,
-                JSON.stringify({ preferredDriver: nextDriver, logoutRetention: nextRetention }),
-            );
-        } catch {
-            /* localStorage unavailable */
-        }
+        saveBrowserOfflinePreferences(
+            {
+                preferredDriver: nextDriver,
+                logoutRetention: nextRetention,
+                deviceTrustChosen: true,
+            },
+            capabilities,
+        );
     }
     return (
         <div className="space-y-6">
@@ -461,34 +442,6 @@ export function AdvancedSettings() {
                 </dl>
                 {capabilities && (
                     <div className="space-y-3 rounded-xl border border-border/75 bg-muted/15 p-3.5 text-sm">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                            <span className="font-medium">
-                                {t('Storage capabilities & preferences', 'قابلیت‌ها و تنظیمات فضای آفلاین')}
-                            </span>
-                            <div className="flex flex-wrap gap-1.5">
-                                {(
-                                    [
-                                        ['OPFS', capabilities.opfs],
-                                        ['IndexedDB', capabilities.indexedDb],
-                                        [t('Local folder', 'پوشه محلی'), capabilities.fileSystemAccess],
-                                        ['WebCrypto', capabilities.webCrypto],
-                                        ['Web Locks', capabilities.webLocks],
-                                    ] as const
-                                ).map(([label, ok]) => (
-                                    <Badge
-                                        key={label}
-                                        variant={ok ? 'secondary' : 'outline'}
-                                        className={
-                                            ok
-                                                ? 'border-emerald-500/25 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
-                                                : 'opacity-65'
-                                        }
-                                    >
-                                        {label}
-                                    </Badge>
-                                ))}
-                            </div>
-                        </div>
                         <ChoiceCardGroup label={t('Sign-out retention', 'نگهداری پس از خروج')} columns={2}>
                             <ChoiceCard
                                 selected={logoutRetention === 'keep'}
@@ -513,28 +466,76 @@ export function AdvancedSettings() {
                                 tone="rose"
                             />
                         </ChoiceCardGroup>
-                        <div className="block space-y-1 text-xs">
-                            <span className="font-medium text-muted-foreground">
-                                {t('Preferred offline driver', 'درایور ترجیحی آفلاین')}
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                            <span className="text-xs text-muted-foreground">
+                                {t(
+                                    'Open all saved files, preview them offline, or free up space.',
+                                    'مشاهده همهٔ فایل‌های ذخیره‌شده، پیش‌نمایش آفلاین و آزادسازی فضا.',
+                                )}
                             </span>
-                            <AppSelect
-                                aria-label={t('Preferred offline driver', 'درایور ترجیحی آفلاین')}
-                                className="bg-background"
-                                value={preferredDriver}
-                                onValueChange={(next) =>
-                                    persistOfflinePreference(next as OfflineDriverId, logoutRetention)
-                                }
-                                options={[
-                                    { value: 'opfs', label: 'OPFS', disabled: !capabilities.opfs },
-                                    { value: 'indexeddb', label: 'IndexedDB', disabled: !capabilities.indexedDb },
-                                    {
-                                        value: 'local',
-                                        label: t('Local folder (File System Access)', 'پوشه محلی'),
-                                        disabled: !capabilities.fileSystemAccess,
-                                    },
-                                ]}
-                            />
+                            <Link
+                                href="/offline"
+                                className="inline-flex h-8 items-center rounded-md border border-input bg-background px-3 text-xs font-medium shadow-xs hover:bg-accent"
+                            >
+                                {t('Manage offline files', 'مدیریت فایل‌های آفلاین')}
+                            </Link>
                         </div>
+                        <Collapsible className="rounded-lg border border-border/65 bg-background/60 p-3 text-xs">
+                            <CollapsibleTrigger className="flex w-full cursor-pointer items-center justify-between text-start font-medium text-muted-foreground hover:text-foreground">
+                                {t('Advanced offline settings', 'تنظیمات پیشرفتهٔ آفلاین')}
+                            </CollapsibleTrigger>
+                            <CollapsibleContent className="mt-3 space-y-3">
+                                <div className="flex flex-wrap gap-1.5">
+                                    {(
+                                        [
+                                            ['OPFS', capabilities.opfs],
+                                            ['IndexedDB', capabilities.indexedDb],
+                                            [t('Local folder', 'پوشه محلی'), capabilities.fileSystemAccess],
+                                            ['WebCrypto', capabilities.webCrypto],
+                                            ['Web Locks', capabilities.webLocks],
+                                        ] as const
+                                    ).map(([label, ok]) => (
+                                        <Badge
+                                            key={label}
+                                            variant={ok ? 'secondary' : 'outline'}
+                                            className={
+                                                ok
+                                                    ? 'border-emerald-500/25 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                                                    : 'opacity-65'
+                                            }
+                                        >
+                                            {label}
+                                        </Badge>
+                                    ))}
+                                </div>
+                                <div className="block space-y-1 text-xs">
+                                    <span className="font-medium text-muted-foreground">
+                                        {t('Preferred offline driver', 'درایور ترجیحی آفلاین')}
+                                    </span>
+                                    <AppSelect
+                                        aria-label={t('Preferred offline driver', 'درایور ترجیحی آفلاین')}
+                                        className="bg-background"
+                                        value={preferredDriver}
+                                        onValueChange={(next) =>
+                                            persistOfflinePreference(next as OfflineDriverId, logoutRetention)
+                                        }
+                                        options={[
+                                            { value: 'opfs', label: 'OPFS', disabled: !capabilities.opfs },
+                                            {
+                                                value: 'indexeddb',
+                                                label: 'IndexedDB',
+                                                disabled: !capabilities.indexedDb,
+                                            },
+                                            {
+                                                value: 'local',
+                                                label: t('Local folder (File System Access)', 'پوشه محلی'),
+                                                disabled: !capabilities.fileSystemAccess,
+                                            },
+                                        ]}
+                                    />
+                                </div>
+                            </CollapsibleContent>
+                        </Collapsible>
                     </div>
                 )}
                 <p className="text-xs text-muted-foreground">

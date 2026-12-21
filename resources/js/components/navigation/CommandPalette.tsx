@@ -16,6 +16,7 @@ import {
     Folder,
     FolderPlus,
     HardDrive,
+    HardDriveDownload,
     Images,
     Languages,
     Moon,
@@ -191,6 +192,12 @@ export function CommandPalette({
             label: t('Favorites', 'علاقه‌مندی‌ها'),
             keywords: ['favorites', 'star', 'علاقه‌مندی'],
             icon: Star,
+        },
+        {
+            value: '/offline',
+            label: t('Offline files', 'فایل‌های آفلاین'),
+            keywords: ['offline', 'saved', 'local', 'pin', 'آفلاین', 'ذخیره', 'محلی'],
+            icon: HardDriveDownload,
         },
         {
             value: '/search',

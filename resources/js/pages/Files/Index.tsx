@@ -116,7 +116,8 @@ const button = buttonVariants({ variant: 'outline', size: 'sm' });
 type Collection = 'favorites' | 'recent' | 'duplicates';
 import FileVersions from '../../components/file-manager/FileVersions';
 import OfflinePins from '../../components/file-manager/OfflinePins';
-import { activateOfflineOwner, OFFLINE_OWNER_EVENT, OFFLINE_OWNER_KEY } from '../../lib/offline-pins';
+import { activateOfflineOwnerUnified, listOfflineFileIds, OFFLINE_PINS_CHANGED_EVENT } from '../../lib/offline-files';
+import { OFFLINE_OWNER_EVENT, OFFLINE_OWNER_KEY } from '../../lib/offline-pins';
 import { readDroppedFiles, type DropItem } from '../../lib/dropped-files';
 
 type Props = {
@@ -296,21 +297,35 @@ function FileManager({
 }: Props & { locale: Locale }) {
     const t = (en: string, fa: string) => (locale === 'fa' ? fa : en);
     const [offlineReady, setOfflineReady] = useState(false);
+    const [pinnedFileIds, setPinnedFileIds] = useState<Set<string>>(() => new Set());
     useEffect(() => {
         if (!offline_owner) return;
         const c = new AbortController();
+        const refreshBadges = () => {
+            void listOfflineFileIds(offline_owner).then((ids) => {
+                if (!c.signal.aborted) setPinnedFileIds(ids);
+            });
+        };
         const invalidate = () => {
             try {
-                if (localStorage.getItem(OFFLINE_OWNER_KEY) !== offline_owner) setOfflineReady(false);
+                if (localStorage.getItem(OFFLINE_OWNER_KEY) !== offline_owner) {
+                    setOfflineReady(false);
+                    setPinnedFileIds(new Set());
+                }
             } catch {
                 setOfflineReady(false);
+                setPinnedFileIds(new Set());
             }
         };
         window.addEventListener('storage', invalidate);
         window.addEventListener(OFFLINE_OWNER_EVENT, invalidate);
-        void activateOfflineOwner(offline_owner, c.signal)
+        window.addEventListener(OFFLINE_PINS_CHANGED_EVENT, refreshBadges);
+        void activateOfflineOwnerUnified(offline_owner, c.signal)
             .then((ok) => {
-                if (!c.signal.aborted) setOfflineReady(ok);
+                if (!c.signal.aborted) {
+                    setOfflineReady(ok);
+                    if (ok) refreshBadges();
+                }
             })
             .catch(() => {
                 if (!c.signal.aborted) setOfflineReady(false);
@@ -319,6 +334,7 @@ function FileManager({
             c.abort();
             window.removeEventListener('storage', invalidate);
             window.removeEventListener(OFFLINE_OWNER_EVENT, invalidate);
+            window.removeEventListener(OFFLINE_PINS_CHANGED_EVENT, refreshBadges);
         };
     }, [offline_owner]);
     const FILES_PER_PAGE_KEY = 'roxifile.files.per_page';
@@ -1220,7 +1236,16 @@ function FileManager({
                                         {entry.name}
                                     </Link>
                                 ) : (
-                                    <span className="text-[13px] font-medium">{entry.name}</span>
+                                    <span className="inline-flex min-w-0 items-center gap-1.5 text-[13px] font-medium">
+                                        <span>{entry.name}</span>
+                                        {entry.kind === 'file' && !trash && pinnedFileIds.has(entry.id) && (
+                                            <HardDriveDownload
+                                                data-offline-pinned="true"
+                                                className="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400"
+                                                aria-label={t('Available offline', 'در دسترس آفلاین')}
+                                            />
+                                        )}
+                                    </span>
                                 )}
                                 {entry.kind === 'file' && entry.original_name !== entry.name ? (
                                     <span className="block text-[11px] font-normal text-muted-foreground">
@@ -1402,6 +1427,7 @@ function FileManager({
             global_trash,
             locale,
             menu,
+            pinnedFileIds,
             selected,
             selection.length,
             trash,

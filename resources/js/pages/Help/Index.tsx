@@ -97,8 +97,10 @@ const PRODUCT_FEATURES: readonly {
         titleFa: 'فایل‌ها',
         shortEn: 'Folders, search & private storage in your Telegram.',
         shortFa: 'پوشه‌بندی، جست‌وجو و نگه‌داری خصوصی داخل تلگرام شما.',
-        exampleEn: 'Drop receipts, PDFs, or backups in one place and find any file in seconds.',
-        exampleFa: 'مدارک، فایل‌های PDF یا پشتیبان‌ها را در پوشه‌های مرتب نگه دارید و در چند ثانیه پیدا کنید.',
+        exampleEn:
+            'Drop receipts, PDFs, or backups in one place, pin important ones for offline access, and find any file in seconds.',
+        exampleFa:
+            'مدارک، فایل‌های PDF یا پشتیبان‌ها را در پوشه‌های مرتب نگه دارید، فایل‌های مهم را برای دسترسی آفلاین ذخیره کنید و در چند ثانیه پیدا کنید.',
         href: '/files',
         ctaEn: 'Open Files',
         ctaFa: 'باز کردن فایل‌ها',

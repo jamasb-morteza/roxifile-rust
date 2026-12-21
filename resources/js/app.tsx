@@ -3,8 +3,13 @@ import { createInertiaApp, router } from '@inertiajs/react';
 import AppShell from './layouts/AppShell';
 import { usesAppShell } from './layouts/workspaces';
 import { initializePreferences } from './lib/ui-preferences';
+import { installPwaLifecycle } from './lib/pwa-shell';
 
 initializePreferences();
+
+if (!import.meta.env.DEV && typeof window !== 'undefined') {
+    installPwaLifecycle();
+}
 
 void createInertiaApp({
     serverHead: true,

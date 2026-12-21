@@ -6,6 +6,7 @@ import {
     Clock,
     Folder,
     HardDrive,
+    HardDriveDownload,
     Image as ImageIcon,
     Images,
     ListMusic,
@@ -13,6 +14,7 @@ import {
     Menu,
     Music,
     Plus,
+    RefreshCw,
     Search,
     Settings,
     Share2,
@@ -24,6 +26,7 @@ import {
     UserRound,
     Users,
     Video,
+    WifiOff,
     X,
     type LucideIcon,
 } from 'lucide-react';
@@ -52,9 +55,12 @@ import { OPEN_ONBOARDING_EVENT } from '../components/onboarding/onboarding-state
 import { Avatar, AvatarFallback } from '../components/ui/avatar';
 import { IconBadge, type IconTone } from '../components/ui/icon-badge';
 import { SegmentedControl, SegmentedControlItem } from '../components/ui/segmented-control';
+import { toast } from '@ui-sdk/react/toast';
 import { Toaster } from '../components/ui/sonner';
 import { formatRouteAnnouncement } from '../lib/a11y';
 import { clearCatalogClipboard } from '../lib/catalog-clipboard';
+import { clearOfflineSessionOnLogout } from '../lib/offline-files';
+import { PWA_UPDATE_EVENT } from '../lib/pwa-shell';
 import {
     computeResizedSidebarWidth,
     DEFAULT_SIDEBAR_WIDTH,
@@ -71,7 +77,6 @@ import {
     DropdownMenuItem,
     DropdownMenuTrigger,
 } from '../components/ui/dropdown-menu';
-import { clearOfflineOwner } from '../lib/offline-pins';
 
 export type ShellLink = {
     href: string;
@@ -100,8 +105,13 @@ export default function AppShell({
         administrator?: boolean;
         profileName?: string | null;
         playbackOwner?: string | null;
+        offline_shell?: boolean;
     }>();
     const locale = useLocale();
+    const isOfflineShell = page.props.offline_shell === true;
+    const [isOnline, setIsOnline] = useState<boolean>(() =>
+        typeof navigator === 'undefined' ? true : navigator.onLine !== false,
+    );
     const nav = useRef<HTMLDialogElement>(null);
     const [drawerContainer, setDrawerContainer] = useState<HTMLDialogElement | null>(null);
     const setDrawer = useCallback((element: HTMLDialogElement | null) => {
@@ -149,6 +159,14 @@ export default function AppShell({
             tone: 'amber',
             group: 'primary',
             active: inFiles && page.props.collection === 'favorites',
+        },
+        {
+            href: '/offline',
+            label: t('Offline', 'آفلاین'),
+            icon: HardDriveDownload,
+            tone: 'emerald',
+            group: 'primary',
+            active: page.component === 'Offline/Index',
         },
         {
             href: '/search',
@@ -312,6 +330,34 @@ export default function AppShell({
     }, []);
 
     useEffect(() => {
+        if (typeof window === 'undefined') return;
+        const onOnline = () => setIsOnline(true);
+        const onOffline = () => setIsOnline(false);
+        window.addEventListener('online', onOnline);
+        window.addEventListener('offline', onOffline);
+        return () => {
+            window.removeEventListener('online', onOnline);
+            window.removeEventListener('offline', onOffline);
+        };
+    }, []);
+
+    useEffect(() => {
+        if (typeof window === 'undefined') return;
+        const onUpdate = (event: Event) => {
+            const detail = (event as CustomEvent<{ applyUpdate?: () => void }>).detail;
+            toast(locale === 'fa' ? 'نسخه جدید RoxiFile آماده است.' : 'A newer version of RoxiFile is ready.', {
+                duration: Infinity,
+                action: {
+                    label: locale === 'fa' ? 'به‌روزرسانی' : 'Refresh',
+                    onAction: () => detail?.applyUpdate?.(),
+                },
+            });
+        };
+        window.addEventListener(PWA_UPDATE_EVENT, onUpdate);
+        return () => window.removeEventListener(PWA_UPDATE_EVENT, onUpdate);
+    }, [locale]);
+
+    useEffect(() => {
         if (mobileOpen && nav.current && !nav.current.open) nav.current.showModal();
     }, [mobileOpen]);
 
@@ -421,18 +467,17 @@ export default function AppShell({
                             variant="destructive"
                             onSelect={() => {
                                 if (navigationBlocked || signingOut) return;
-                                router.post(
-                                    '/logout',
-                                    {},
-                                    {
-                                        onStart: () => {
-                                            setSigningOut(true);
-                                            clearOfflineOwner();
-                                            clearCatalogClipboard();
+                                setSigningOut(true);
+                                clearCatalogClipboard();
+                                void clearOfflineSessionOnLogout(page.props.playbackOwner ?? null).finally(() => {
+                                    router.post(
+                                        '/logout',
+                                        {},
+                                        {
+                                            onFinish: () => setSigningOut(false),
                                         },
-                                        onFinish: () => setSigningOut(false),
-                                    },
-                                );
+                                    );
+                                });
                             }}
                         >
                             <LogOut aria-hidden="true" />
@@ -440,6 +485,47 @@ export default function AppShell({
                         </DropdownMenuItem>
                     </DropdownMenuContent>
                 </DropdownMenu>
+            </div>
+        );
+    }
+
+    if (isOfflineShell) {
+        return (
+            <div
+                data-app-shell
+                data-offline-shell
+                dir={direction}
+                lang={locale}
+                className="flex h-dvh min-h-0 flex-col overflow-hidden bg-background text-foreground"
+            >
+                <header className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border/75 bg-background page-gutter">
+                    <span className="inline-flex items-center gap-2 text-sm font-semibold tracking-tight">
+                        <BrandMark className="size-5 shrink-0" />
+                        <span>RoxiFile</span>
+                    </span>
+                    <div className="flex items-center gap-2">
+                        {isOnline ? (
+                            <Button type="button" size="sm" variant="outline" onClick={() => window.location.reload()}>
+                                <RefreshCw className="size-3.5" aria-hidden="true" />
+                                {t('Back online — Reload', 'اتصال برقرار شد — بارگذاری')}
+                            </Button>
+                        ) : (
+                            <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/15 px-2.5 py-0.5 text-xs font-medium text-amber-800 dark:text-amber-200">
+                                <WifiOff className="size-3.5" aria-hidden="true" />
+                                {t('Offline mode', 'حالت آفلاین')}
+                            </span>
+                        )}
+                    </div>
+                </header>
+                <div
+                    id="shell-content"
+                    data-shell-content
+                    tabIndex={-1}
+                    className="min-h-0 flex-1 overflow-auto [scrollbar-gutter:stable]"
+                >
+                    {children}
+                </div>
+                <Toaster className="bottom-4" />
             </div>
         );
     }
@@ -663,6 +749,29 @@ export default function AppShell({
                     player={player}
                     key={page.props.playbackOwner ?? 'guest'}
                 >
+                    {!isOnline && (
+                        <div
+                            data-offline-banner
+                            role="status"
+                            className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/12 px-3 py-1.5 text-xs text-amber-950 dark:text-amber-100"
+                        >
+                            <span className="inline-flex items-center gap-1.5 font-medium">
+                                <WifiOff className="size-3.5 shrink-0" aria-hidden="true" />
+                                {t(
+                                    'You are offline — saved files remain available.',
+                                    'اینترنت قطع است — فایل‌های آفلاین شما همچنان در دسترس‌اند.',
+                                )}
+                            </span>
+                            {page.component !== 'Offline/Index' && (
+                                <Link
+                                    href="/offline"
+                                    className="font-semibold underline underline-offset-2 hover:opacity-85"
+                                >
+                                    {t('Open Offline files', 'باز کردن فایل‌های آفلاین')}
+                                </Link>
+                            )}
+                        </div>
+                    )}
                     <div
                         id="shell-content"
                         data-shell-content

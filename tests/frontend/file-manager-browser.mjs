@@ -246,25 +246,27 @@ const page = (u) => ({
             ? 'Welcome'
             : u.pathname === '/help'
               ? 'Help/Index'
-              : u.pathname === '/missing-page'
-                ? 'Error'
-                : authModes.has(u.pathname)
-                  ? 'Auth/AccountForm'
-                  : u.pathname === '/search'
-                    ? 'Search/Index'
-                    : u.pathname === '/tags/explorer'
-                      ? 'Tags/Index'
-                      : u.pathname === '/sharing'
-                        ? 'Sharing/Index'
-                        : u.pathname === '/sharing/workspaces'
-                          ? 'Workspaces/Index'
-                          : u.pathname === '/music'
-                            ? 'Music/Index'
-                            : u.pathname === '/gallery'
-                              ? 'Gallery/Index'
-                              : u.pathname === '/account'
-                                ? 'Auth/AccountSettings'
-                                : 'Files/Index',
+              : u.pathname === '/offline'
+                ? 'Offline/Index'
+                : u.pathname === '/missing-page'
+                  ? 'Error'
+                  : authModes.has(u.pathname)
+                    ? 'Auth/AccountForm'
+                    : u.pathname === '/search'
+                      ? 'Search/Index'
+                      : u.pathname === '/tags/explorer'
+                        ? 'Tags/Index'
+                        : u.pathname === '/sharing'
+                          ? 'Sharing/Index'
+                          : u.pathname === '/sharing/workspaces'
+                            ? 'Workspaces/Index'
+                            : u.pathname === '/music'
+                              ? 'Music/Index'
+                              : u.pathname === '/gallery'
+                                ? 'Gallery/Index'
+                                : u.pathname === '/account'
+                                  ? 'Auth/AccountSettings'
+                                  : 'Files/Index',
     props: {
         playbackOwner: u.pathname === '/' || authModes.has(u.pathname) ? undefined : '7',
         ...(u.pathname === '/'
@@ -673,6 +675,7 @@ const server = createServer(async (req, res) => {
                 [
                     '/',
                     '/help',
+                    '/offline',
                     '/missing-page',
                     '/files',
                     '/search',
@@ -802,7 +805,7 @@ const server = createServer(async (req, res) => {
             res.writeHead(200, {
                 'Content-Type': 'text/html',
                 'Content-Security-Policy':
-                    "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; script-src 'self';",
+                    "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; script-src 'self';",
             });
             res.end(
                 '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="csrf-token" content="fixture-token">' +
@@ -2278,6 +2281,15 @@ const server = createServer(async (req, res) => {
                 });
                 return;
             }
+            if (u.pathname === '/files/13/download-status') {
+                prepared.add('13');
+                send(res, 200, {
+                    state: 'ready',
+                    confirmed_bytes: String(previews.get('13').bytes.length),
+                    total_bytes: String(previews.get('13').bytes.length),
+                });
+                return;
+            }
             if (u.pathname.endsWith('/download-status')) {
                 send(res, 200, {
                     state: 'ready',
@@ -3497,6 +3509,51 @@ try {
     await evaluate('HTMLAnchorElement.prototype.click=window.fixtureClick;URL.createObjectURL=window.fixtureCreate');
     await button('Close', dialog);
     await wait('!document.querySelector("dialog")');
+    // Package 1 Offline UX: 503 auto-prepare -> pin -> row badge -> /offline manager -> offline banner + direct verified preview -> Check health -> remove.
+    prepared.delete('13');
+    await clickRow('file:13');
+    await button('Offline copies');
+    await wait(
+        'Array.from(document.querySelectorAll("dialog button")).some(b=>b.textContent.trim()==="Pin offline"&&!b.disabled)',
+    );
+    await button('Pin offline', dialog);
+    await wait(dialog + '?.innerText.includes("Pinned and verified.")');
+    assert.equal(prepared.has('13'), true, 'Single-click Pin offline must auto-prepare uncached 503 file');
+    await button('Close', dialog);
+    await wait('!document.querySelector("dialog")');
+    await wait(row('file:13') + '?.querySelector("[data-offline-pinned=true]") !== null');
+    await evaluate('document.querySelector("aside a[href=\\"/offline\\"]").click()');
+    await wait('location.pathname === "/offline" && !!document.querySelector("[data-offline-item=\\"13:1\\"]")');
+    await cdp('Network.emulateNetworkConditions', {
+        offline: true,
+        latency: 0,
+        downloadThroughput: 0,
+        uploadThroughput: 0,
+    });
+    await wait('navigator.onLine === false && !!document.querySelector("[data-offline-banner]")');
+    await button('Preview', 'document.querySelector("[data-offline-item=\\"13:1\\"]")');
+    await wait('document.querySelector("[data-offline-preview-dialog] img")?.naturalWidth === 1');
+    await button('Close', 'document.querySelector("[data-offline-preview-dialog]")');
+    await wait('!document.querySelector("[data-offline-preview-dialog]")');
+    await cdp('Network.emulateNetworkConditions', {
+        offline: false,
+        latency: 0,
+        downloadThroughput: -1,
+        uploadThroughput: -1,
+    });
+    await wait('navigator.onLine === true && !document.querySelector("[data-offline-banner]")');
+    await button('Check health');
+    await wait('document.body.innerText.includes("saved file(s) are healthy")');
+    // Clean up saved copy so subsequent assertions start clean.
+    await button('Remove', 'document.querySelector("[data-offline-item=\\"13:1\\"]")');
+    await wait('!document.querySelector("[data-offline-item=\\"13:1\\"]")');
+    await evaluate('document.querySelector("aside a[href=\\"/files\\"]").click()');
+    await wait(row('directory:7') + '!==null');
+    await evaluate(row('directory:7') + '.querySelector("a").click()');
+    await wait('location.search.includes("directory=7") && ' + row('file:14') + '!==null');
+    console.log(
+        'PASS: Package 1 offline manager, 503 auto-prepare, row badge, offline banner, health check and direct verified offline preview.',
+    );
     await clickRow('file:14');
     await button('Preview');
     await wait('document.querySelector("dialog audio")?.readyState>=1');

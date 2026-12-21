@@ -225,6 +225,16 @@ export const HELP_FAQS: readonly HelpFaqItem[] = [
         keywords: ['privacy', 'channel', 'share', 'safe', 'حریم', 'خصوصی', 'کانال', 'امنیت'],
     },
     {
+        id: 'offline-files',
+        questionEn: 'How do I open files when my internet is disconnected?',
+        questionFa: 'چطور وقتی اینترنت قطع است فایل‌هایم را باز کنم؟',
+        answerEn:
+            'Open Offline copies from any file menu and press Pin offline once. Saved files appear in the Offline page on the sidebar, where you can preview images, PDFs, audio, video, or text directly without internet.',
+        answerFa:
+            'از منوی هر فایل روی «نسخه‌های آفلاین» بزنید و یک‌بار «ذخیره برای آفلاین» را فشار دهید. فایل‌های ذخیره‌شده در صفحهٔ «آفلاین» سایدبار نمایش داده می‌شوند و حتی بدون اینترنت می‌توانید پیش‌نمایش آن‌ها را مستقیم باز کنید.',
+        keywords: ['offline', 'no internet', 'saved', 'preview', 'آفلاین', 'بدون اینترنت', 'ذخیره', 'پیش‌نمایش'],
+    },
+    {
         id: 'storage-limit',
         questionEn: 'Do I have to delete old Telegram messages to use RoxiFile?',
         questionFa: 'آیا برای استفاده از روکسی‌فایل لازم است پیام‌های قبلی تلگرام را پاک کنم؟',

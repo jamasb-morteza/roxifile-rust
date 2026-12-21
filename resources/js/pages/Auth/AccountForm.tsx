@@ -3,7 +3,8 @@ import { IconBadge, type IconTone } from '@/components/ui/icon-badge';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { KeyRound, LockKeyhole, MailCheck, ShieldAlert, UserPlus } from 'lucide-react';
-import { clearOfflineOwner } from '../../lib/offline-pins';
+import { clearOfflineOwner, OFFLINE_OWNER_KEY } from '../../lib/offline-pins';
+import { clearOfflineSessionOnLogout } from '../../lib/offline-files';
 import { useEffect } from 'react';
 import { AccountStatus, useAccountText } from '@/components/account/AccountFields';
 import { PasskeyLoginButton } from '@/components/account/PasskeysSection';
@@ -11,7 +12,7 @@ import SocialAuthSection, { TelegramRecoveryPanel } from '@/components/account/S
 import { useLocale } from '../../lib/ui-preferences';
 import { localizeValidationMessage } from '../../lib/localized-errors';
 import PublicHeader from '@/components/account/PublicHeader';
-import { Head, Form, Link, usePage } from '@inertiajs/react';
+import { Head, Form, Link, router, usePage } from '@inertiajs/react';
 
 type Mode = 'login' | 'register' | 'forgot' | 'reset' | 'verify' | 'expired';
 interface Props {
@@ -285,9 +286,22 @@ export default function AccountForm({
                                 {mode === 'verify' && (
                                     <>
                                         <Link href="/files">{t('My files', 'فایل‌های من')}</Link>
-                                        <Link href="/logout" method="post" as="button" onClick={clearOfflineOwner}>
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                let owner: string | null = null;
+                                                try {
+                                                    owner = localStorage.getItem(OFFLINE_OWNER_KEY);
+                                                } catch {
+                                                    owner = null;
+                                                }
+                                                void clearOfflineSessionOnLogout(owner).finally(() => {
+                                                    router.post('/logout');
+                                                });
+                                            }}
+                                        >
                                             {t('Sign out', 'خروج')}
-                                        </Link>
+                                        </button>
                                     </>
                                 )}
                             </nav>
