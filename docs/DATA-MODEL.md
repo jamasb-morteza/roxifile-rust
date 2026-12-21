@@ -1,11 +1,11 @@
-# PostgreSQL Data Model & Legacy Migration Strategy
+# PostgreSQL Data Model
 
 PostgreSQL owns all durable state across **95** files in `database/migrations/` (latest `2026_12_13_000006_create_cross_provider_transfers.rs`, applied cleanly on local dev `roxi_storage` batch 31, **95/95** ran, `0` pending):
 
 | Domain | Core Tables | Key Constraints & Indexes |
 | --- | --- | --- |
 | `identity` | `users`, `account_administrators`, `account_google_identities`, `account_telegram_identities`, `account_telegram_login_codes`, `account_totp_factors`, `account_passkeys`, `account_passkey_challenges`, `account_security_audit_logs`, `api_personal_tokens`, `webhook_subscriptions`, `webhook_deliveries` | Verified admin checks, unique lowercase emails, SHA-256 token hashes, `suspended_at` gate, TOTP/WebAuthn factors, audit index `id DESC` |
-| `catalog` | `directories`, `files`, `file_versions`, `catalog_copy_receipts`, `legacy_import_map` | Owner-scoped parent FKs, soft-delete timestamps, `metadata_revision` fencing, idempotent legacy import tracking |
+| `catalog` | `directories`, `files`, `file_versions`, `catalog_copy_receipts` | Owner-scoped parent FKs, soft-delete timestamps, `metadata_revision` fencing |
 | `storage` | `storage_objects`, `storage_object_deletion_requests`, `source_repairs`, `storage_reconciliation_history`, `storage_cutover_receipts`, `s3_storage_connections`, `s3_object_replicas`, `storage_provider_transfers`, `mesh_pairing_tokens`, `mesh_devices`, `mesh_shared_roots`, `mesh_transfers`, `mesh_signals`, `mesh_clipboard_items`, `mesh_qos_policy`, `mesh_bandwidth_leases` | `storage_objects_ordinary_transfer_fk` fencing encrypted uploads out of catalog; `storage_provider_transfers` unique `(user_id, request_id)` + status CHECK + `s3_object_replicas` SHA-256 unique `(user_id, s3_connection_id, object_key)`; Mesh LAN/QUIC protocol gates, Ed25519 key pins, process session hashes & serialized bandwidth lease grants |
 | `transfers` | `upload_transfers`, `download_cache` | Offset/part geometry CHECKs, protected envelope JSONB shape, retry/flood deadlines |
 | `telegram` & `networking` | `telegram_sessions`, `telegram_connection_invites`, `telegram_connection_grants`, `telegram_chat_documents`, `telegram_upload_bindings`, `telegram_system_messages`, `app_telegram_messaging_settings`, `telegram_proxies`, `telegram_proxy_probes`, `telegram_proxy_probe_runs` | `telegram_session_proxy_owner_fk`, `telegram_sessions_default_user_idx` (single default/user), `destination_kind`/`quota_bytes`/`max_upload_bytes` & `circuit_state`/`cooldown_until`/`circuit_probe_token` CHECKs (`2026_12_13_000008`), SHA-256 invite token uniqueness, `telegram_chat_documents` unique `(user_id, session_id, peer_kind, external_chat_id, message_id)` & `imported_file_id` FK, `telegram_upload_bindings` `destination_chat_id` + `saved_messages`/`channel`/`group`/`chat_import`/`s3_import` CHECK (`2026_12_13_000007`), `http_connect` probe & failure-layer CHECK (`2026_12_13_000005`), session lease tokens, authorized DC checks, admin system messaging transport settings |
@@ -14,8 +14,7 @@ PostgreSQL owns all durable state across **95** files in `database/migrations/` 
 | `sharing` | `sharing_links`, `sharing_file_requests`, `sharing_file_request_submissions`, `sharing_save_requests`, `sharing_encrypted_grants`, `sharing_workspaces`, `sharing_workspace_{members,invitations,items,comments,activities}` | Atomic `max_downloads`/quota CHECKs, role hierarchy, encrypted-grant nonce binding |
 | `media` | `media_chats`, `media_tracks`, `media_listening_events`, `media_playlist_folders`, `media_playlists`, `media_playlist_{tracks,snapshots,members,follows,likes}` | Unique `(user_id, track_identity)`, `roxi_search_normalize` GIN trigram index, public+encrypted prohibition |
 
-## Legacy Schema Compatibility (`ROXI-22`)
+## Encryption Wire Format
 
-- Legacy PHP PostgreSQL data is treated strictly read-only during development; `legacy:import` supports idempotent dry-run/apply imports for users and directories via `legacy_import_map` (`docs/LEGACY-IMPORT.md`), while broader entity ETL remains open (`ROXI-22B–D`).
-- `ROXIF001` binary headers, 1 MiB chunk framing, `MetadataEnvelope` v1 JSON shape, and PBKDF2-600k parameters are preserved wire-compatibly (`docs/ENCRYPTION.md`).
-- Legacy MadelineProto sessions are not imported directly; operators re-authorize fresh sessions via native Grammers commands (`ROXI-03G`).
+- `ROXIF001` binary headers, 1 MiB chunk framing, `MetadataEnvelope` v1 JSON shape, and PBKDF2-600k parameters are maintained wire-compatibly (`docs/ENCRYPTION.md`).
+- Telegram sessions are authorized natively via Grammers (`ROXI-03B` / `ROXI-03G`).

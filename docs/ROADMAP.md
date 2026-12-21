@@ -175,7 +175,6 @@ Scope: current local main, including four unpublished commits above 06a44b8. Thi
 | ROXI-12/14 | e9fbd2f, 98839a7: owner-scoped digest duplicate detection and opaque vault envelopes, UI, dedicated test sources | Full legacy mapping, restart/recovery and independent cryptographic review |
 | ROXI-19 | 54f70c1, f6f5d7c, e9fbd2f: Redis/spool/worker/mesh panels, request correlation, host load and memory | Reverb, trace export, full disk/CPU telemetry and load qualification |
 | ROXI-21B | c995b25, 756d2ca, f6d5dca, 34bed2e, b9e1dae, 6e0fb08: control plane, LAN E2EE, WebRTC, RemoteFs, HTTP Range and Android SAF responder; 3aa0986, dc0bff0, 7c4a50e: LAN transport fixes and Android UI; Dec 11 local work: opt-in real Linux QUIC path, scoped tickets, auto negotiation, TLS self-hosted relay and QAD/stale-hint discovery, physical Android native regression (10/10) | Separate-host QUIC, live relay/NAT/blocked UDP, mount lifecycle, cross-provider transfers, resumability, browser playback, physical Android UI/Windows/macOS and security acceptance |
-| ROXI-22B/D | 2de56af: legacy:import dry-run and idempotent users/folders import; legacy_import test source and LEGACY-IMPORT.md | Remaining entity mappings, production data rehearsal, counts/checksum/authorization reconciliation |
 | ROXI-26 | ff5bbc2, 31e7ebb, de33399, 35d42ac, 06a44b8: release workflow, Linux agent archive, unsigned split Android APKs and isolated CI configuration | Rebuild current HEAD, signed APK, native platform smoke and live staging rollout |
 
 Checklist reconciliation: 11 narrowly evidenced existing account/authorization requirements were closed using previously recorded local acceptance (account_security, admin_observability, file_catalog, sharing_workspaces, media_playlists, sharing_grants and UX-AUDIT). Broad release and live gates remain unchecked. Counts: 923/1340 (68.88%), previously 912/1340 (68.06%); counts include cross-cutting and documentation tasks with equal checkbox weight, not percentage of production readiness. No stable IDs removed or added. The 457-row legacy audit is not declared complete.
@@ -368,7 +367,6 @@ Priority P0 for discovery documents; remaining documents accompany their relevan
 - [x] **ROXI-DOC.23** `docs/OBSERVABILITY.md` (`4624e3c`)
 - [x] **ROXI-DOC.24** `docs/TESTING.md` (`4624e3c`)
 - [ ] **ROXI-DOC.25** `docs/BENCHMARKS.md` (initial baseline recorded in `docs/PERFORMANCE-BASELINE.md`; 200 MiB+ paired report pending `ROXI-25`)
-- [ ] **ROXI-DOC.26** `docs/MIGRATION.md` (legacy schema/wire compatibility summarized in `docs/DATA-MODEL.md`; data ETL runbook pending `ROXI-22B`)
 - [x] **ROXI-DOC.27** `docs/KNOWN-LIMITATIONS.md` (`4624e3c`)
 - [ ] **ROXI-DOC.28** `docs/adr/` (architecture decisions currently recorded inline in `ARCHITECTURE.md`, `ROADMAP.md`, and `AGENTS.md`)
 
@@ -398,7 +396,6 @@ Priority P0 for discovery documents; remaining documents accompany their relevan
 | 19 | Administrative Dashboard and Observability | Partial locally (Admin Dashboard + Mesh QoS + Redis/spool/worker + `X-Request-Id` + CPU/RAM; OTel export open) |
 | 20 | REST API, PWA and External Integrations | Local candidate complete (33/34 checked; `webhooks:dispatch` worker added in `3e4aa4a`; live remote TLS soak open) |
 | 21 | Multi-Storage, Mesh and Future Capabilities | `ROXI-21B` Storage Mesh pushed (`af33d64`, QUIC v3, TLS relay, admission/QoS leases, LAN v2, Linux/Android); `21A` S3 probe; `21C/21D` Planned |
-| 22 | Database and Application Migration Compatibility | Partial locally (`DATA-MODEL.md` & `legacy:import` users/folders dry-run CLI `2de56af`; broader entity ETL & rehearsal open) |
 | 23 | Security Review | Local internal review & docs complete (`SECURITY.md`/`THREAT-MODEL.md`; independent audit open) |
 | 24 | Comprehensive Testing | Local Rust/Node/Chromium/Mesh/fault suites passing (`TESTING.md`); sustained live Telegram QA (**Step 5**) open |
 | 25 | Performance and Stress Testing | In progress (`qa-bench-200m.sh` 200 MiB release-agent LAN loopback `4.13 MiB/s` verified; paired live MTProto 200 MiB+ benchmark open) |
@@ -3761,7 +3758,7 @@ Preserve the original future roadmap.
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** `c995b25` (Control Plane & UI), `756d2ca` (`mesh_transfers` / `mesh_signals`, `roxifile-mesh-core`, `roxifile-mesh-agent`), `f6d5dca` (`MeshWebRtcSession`, `android_ffi`, `systemd` unit, two-peer E2E test), `54f70c1` (`remote_fs.rs`), `34bed2e` (HTTP Range gateway), `f6f5d7c` (`mesh_clipboard_items`), `5c09f70` (`roxifile-mesh-android`, `clients/android-agent/`), `e9fbd2f` (S3 registry, duplicates, host telemetry), `2de56af` (`legacy:import`), `b9e1dae` (`MeshRemoteFsClient`, `RemoteRootBrowser.tsx`), `ff5bbc2` (`packaging/windows/install-service.ps1`, `.github/workflows/release-agents.yml`, `docs/RELEASE-PACKAGING.md`), `4159325` (`compileSdk = 36`, debug APK), and split R8 release APKs (`7.4M` `arm64-v8a`, `5.7M` `armeabi-v7a`) + Linux release tarball (`2.3M`) in `dist/` (gitignored). Cross-platform Windows `.exe` CI build, keystore signing, and physical Android device / emulator UI execution remain next.
+**Evidence / limitations / commits:** `c995b25` (Control Plane & UI), `756d2ca` (`mesh_transfers` / `mesh_signals`, `roxifile-mesh-core`, `roxifile-mesh-agent`), `f6d5dca` (`MeshWebRtcSession`, `android_ffi`, `systemd` unit, two-peer E2E test), `54f70c1` (`remote_fs.rs`), `34bed2e` (HTTP Range gateway), `f6f5d7c` (`mesh_clipboard_items`), `5c09f70` (`roxifile-mesh-android`, `clients/android-agent/`), `e9fbd2f` (S3 registry, duplicates, host telemetry), `b9e1dae` (`MeshRemoteFsClient`, `RemoteRootBrowser.tsx`), `ff5bbc2` (`packaging/windows/install-service.ps1`, `.github/workflows/release-agents.yml`, `docs/RELEASE-PACKAGING.md`), `4159325` (`compileSdk = 36`, debug APK), and split R8 release APKs (`7.4M` `arm64-v8a`, `5.7M` `armeabi-v7a`) + Linux release tarball (`2.3M`) in `dist/` (gitignored). Cross-platform Windows `.exe` CI build, keystore signing, and physical Android device / emulator UI execution remain next.
 
 Owner-approved feature expansion (2026-12-07): **RoxiFile Storage Mesh** — expose explicitly shared local disks, external drives and mobile storage as remote storage providers in the unified file manager. Access is on demand, without mandatory full synchronization. Devices must be reachable and their agents available; offline content is available only through verified cache or replicas.
 
@@ -3818,7 +3815,7 @@ Historical delivery order (2026-12-07), superseded by the [current delivery orde
 - **Wave 1 (P1 — Storage Mesh Core & Agents):** Shared `roxifile-mesh-core` crate, `Iroh`/QUIC two-Linux-device PoC, Linux Rust agent (`ROXI-21B.01–.10`), browser HTTP Range streaming & Telegram ↔ Mesh transfers (`ROXI-21B.12–.13`), and the low-power native Android Rust storage agent (`ROXI-21B.16`).
 - **Wave 2 (P1 — Account Security & Core UX):** Encrypted Vault UI (`ROXI-14B/14C`), TOTP 2FA & Passkeys (`ROXI-02A.13/.14`), Web Telegram browser auth (`ROXI-03B`), and Admin worker/spool panels (`ROXI-19`).
 - **Wave 3 (Release Validation Gates):** Live MTProto & two-device `Iroh`/NAT/relay soak, PHP-vs-Rust benchmarks (`ROXI-25`), staging/backup-restore drill (`ROXI-26`), and external security audit (`ROXI-23`).
-- **Wave 4 (P2/P3 — Optional & Future):** S3-compatible object storage (`ROXI-04D`), legacy DB ETL (`ROXI-22B–D`), AI organization (`ROXI-21C`), product extraction (`ROXI-21D`), optional direct client-to-Telegram zero-server-bandwidth mode (`ROXI-21B.22`), and cross-device/web E2EE clipboard sharing (`ROXI-21B.23`).
+- **Wave 4 (P2/P3 — Optional & Future):** S3-compatible object storage (`ROXI-04D`), AI organization (`ROXI-21C`), product extraction (`ROXI-21D`), optional direct client-to-Telegram zero-server-bandwidth mode (`ROXI-21B.22`), and cross-device/web E2EE clipboard sharing (`ROXI-21B.23`).
 
 Do not implement a custom networking protocol without security review.
 
@@ -3866,114 +3863,6 @@ Keep appropriate shared modules reusable by:
 - [ ] **ROXI-21D.04** Future RoxiTel services.
 
 Do not prematurely split the application into independent deployments.
-
----
-
-## Phase 22 — Database and Application Migration Compatibility
-
-**Priority:** P1.
-
-Although the old application is not production-critical, create a documented migration strategy.
-
-Do not assume every legacy table must be preserved unchanged.
-
-### ROXI-22A — Schema comparison
-
-**Task priority:** P1.
-
-**Implementation:** Documented in `docs/DATA-MODEL.md` & `docs/FEATURE-PARITY.md`; legacy PHP DB preserved strictly read-only · **Validation:** All target PostgreSQL migrations verified cleanly across test runs · **Release:** Not ready
-
-**Dependencies:** Phase 00; target schemas and compatibility tests (refine task-level prerequisites during discovery).
-**Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
-**Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
-**Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** `docs/DATA-MODEL.md`, `docs/LEGACY-SOURCE-INVENTORY.md`, `docs/FEATURE-PARITY.md`, `database/migrations/`. Live legacy-to-target data importer (`ROXI-22B`) remains optional/open.
-
-- [x] **ROXI-22A.01** Inventory original PostgreSQL schema.
-- [x] **ROXI-22A.02** Identify reusable domain data.
-- [x] **ROXI-22A.03** Identify obsolete implementation-specific tables.
-- [x] **ROXI-22A.04** Define target schema.
-- [x] **ROXI-22A.05** Define mapping rules.
-- [x] **ROXI-22A.06** Define compatibility constraints.
-
-### ROXI-22B — Data migration
-
-**Task priority:** P1.
-
-**Implementation:** Partial (Wave 4B landed `legacy_import_map` migration `2026_12_08_000003`, `legacy:import <path> [--apply]` CLI with single-transaction dry-run rollback, bcrypt hash validation, parent-ordered directory import, `docs/LEGACY-IMPORT.md` read-only `psql` export runbook, and `tests/legacy_import.rs` 1/1; files, tags, playlists, and sharing metadata remain open) · **Validation:** `tests/legacy_import.rs` (1/1), `bash scripts/check-domain-layout.sh`, and `cargo clippy --workspace --all-targets -- -D warnings` passed · **Release:** Not ready
-
-**Dependencies:** Phase 00; target schemas and compatibility tests (refine task-level prerequisites during discovery).
-**Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
-**Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
-**Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** `docs/LEGACY-IMPORT.md`, `database/migrations/2026_12_08_000003_create_legacy_import_map.rs`, `src/domains/identity/{actions,dto,console}/legacy_import.rs`, `src/domains/catalog/{actions,dto}/legacy_import.rs`, `tests/legacy_import.rs` (1/1). Verified read-only against `../roxifile` PostgreSQL (`users`, `directories`) via `default_transaction_read_only=on`; sessions, 2FA secrets, super-admin flags, and unverified file rows intentionally excluded.
-
-Provide optional import tooling for applicable data:
-
-- [x] **ROXI-22B.01** Users (`legacy:import`, bcrypt `$2y$`/`$2a$`/`$2b$` preservation, email normalization).
-- [ ] **ROXI-22B.02** Storage connection metadata.
-- [ ] **ROXI-22B.03** Files.
-- [x] **ROXI-22B.04** Folders (`legacy:import`, parent-ordered folder tree import via `legacy_import_map`).
-- [ ] **ROXI-22B.05** Tags.
-- [ ] **ROXI-22B.06** Saved searches.
-- [ ] **ROXI-22B.07** Workspaces.
-- [ ] **ROXI-22B.08** Sharing metadata.
-- [ ] **ROXI-22B.09** Playlists.
-- [ ] **ROXI-22B.10** Music metadata.
-- [ ] **ROXI-22B.11** Listening statistics.
-- [ ] **ROXI-22B.12** Preferences.
-
-### ROXI-22C — Compatibility
-
-**Task priority:** P1.
-
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
-
-**Dependencies:** Phase 00; target schemas and compatibility tests (refine task-level prerequisites during discovery).
-**Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
-**Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
-**Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
-
-Verify:
-
-- [ ] **ROXI-22C.01** Telegram file references.
-- [ ] **ROXI-22C.02** Existing storage locators.
-- [ ] **ROXI-22C.03** Encrypted file format.
-- [ ] **ROXI-22C.04** Protected metadata format.
-- [ ] **ROXI-22C.05** Browser offline catalogs.
-- [ ] **ROXI-22C.06** Sharing grant compatibility where secure.
-- [ ] **ROXI-22C.07** Account identifiers.
-
-Require reauthentication where session migration is unsupported.
-
-Do not weaken security to preserve incompatible legacy sessions or grants.
-
-### ROXI-22D — Migration testing
-
-**Task priority:** P1.
-
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
-
-**Dependencies:** Phase 00; target schemas and compatibility tests (refine task-level prerequisites during discovery).
-**Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
-**Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
-**Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
-
-Use cloned or synthetic data.
-
-Verify:
-
-- [ ] **ROXI-22D.01** Record counts.
-- [ ] **ROXI-22D.02** Referential integrity.
-- [ ] **ROXI-22D.03** Checksums.
-- [ ] **ROXI-22D.04** Ownership.
-- [ ] **ROXI-22D.05** Authorization.
-- [x] **ROXI-22D.06** Idempotency (`legacy_import_map` prevents duplicate imports on repeat `--apply`, `tests/legacy_import.rs` 1/1).
-- [x] **ROXI-22D.07** Rollback or safe recovery (default dry-run executes inside a transaction and rolls back safely, `tests/legacy_import.rs` 1/1).
-
-Never modify or delete the original application database during migration development.
 
 ---
 
