@@ -26,6 +26,8 @@ import type { Locale } from '../../lib/catalog-ui';
 import type { VisualizerMode } from '../../lib/media-player-engine';
 import { Button } from '../ui/button';
 import { AppSelect } from '../ui/select';
+import { TelegramWarningPopover } from '../telegram/TelegramWarningPopover';
+import { TELEGRAM_ATTENTION_EVENT } from '../telegram/telegram-warning-helpers';
 import Artwork from './Artwork';
 import { nextTrack, timeLabel } from './player-state';
 import type { MusicPlayer } from './useMusicPlayer';
@@ -35,11 +37,11 @@ import { WaveSeek } from './WaveSeek';
 const CROSSFADE_OPTIONS = [0, 2, 4, 6, 8] as const;
 const FFT_OPTIONS = [512, 1024, 2048] as const;
 
-function PlaybackError({ source, locale }: { source: string; locale: Locale }) {
+function PlaybackError({ source, locale, onRetry }: { source: string; locale: Locale; onRetry: () => void }) {
     const telegram = /^\/telegram\/documents\/[1-9]\d*\/stream$/.test(source);
-    const [diagnostic, setDiagnostic] = useState<{ connection: string | null; state: string | null } | undefined>(
-        telegram ? undefined : { connection: null, state: null },
-    );
+    const [diagnostic, setDiagnostic] = useState<
+        { connection: string | null; connectionId: string | null; state: string | null } | undefined
+    >(telegram ? undefined : { connection: null, connectionId: null, state: null });
 
     useEffect(() => {
         if (!telegram) return;
@@ -56,15 +58,32 @@ function PlaybackError({ source, locale }: { source: string; locale: Locale }) {
                 });
                 const raw = response.status === 409 ? response.headers.get('X-Roxi-Telegram-Sign-In') : null;
                 const id = raw && /^[1-9]\d*$/.test(raw) ? raw : null;
+                const rawConn = response.status === 409 ? response.headers.get('X-Roxi-Telegram-Connection') : null;
+                const connectionId = rawConn && /^[1-9]\d*$/.test(rawConn) ? rawConn : id;
                 const state =
                     response.status === 409
                         ? response.headers.get('X-Roxi-Telegram-State')
                         : response.status === 404
                           ? 'missing'
                           : null;
-                if (!controller.signal.aborted) setDiagnostic({ connection: id, state });
+                if (!controller.signal.aborted) {
+                    setDiagnostic({ connection: id, connectionId, state });
+                    if (
+                        id ||
+                        state === 'sign-in' ||
+                        state === 'authentication' ||
+                        state === 'migration' ||
+                        state === 'busy'
+                    ) {
+                        window.dispatchEvent(
+                            new CustomEvent(TELEGRAM_ATTENTION_EVENT, {
+                                detail: { connectionId, state: state ?? (id ? 'sign-in' : null) },
+                            }),
+                        );
+                    }
+                }
             } catch {
-                if (!controller.signal.aborted) setDiagnostic({ connection: null, state: null });
+                if (!controller.signal.aborted) setDiagnostic({ connection: null, connectionId: null, state: null });
             }
         }
         void checkConnection();
@@ -78,46 +97,64 @@ function PlaybackError({ source, locale }: { source: string; locale: Locale }) {
             </span>
         );
     }
+    const showPopover = Boolean(
+        diagnostic.connection ||
+        diagnostic.state === 'authentication' ||
+        diagnostic.state === 'sign-in' ||
+        diagnostic.state === 'migration' ||
+        diagnostic.state === 'busy',
+    );
     return (
-        <p role="alert" className="text-xs text-danger-text">
-            {diagnostic.connection ? (
-                <Link
-                    className="underline underline-offset-2"
-                    href={`/account?section=connections#telegram-connection-${diagnostic.connection}`}
-                >
-                    {locale === 'fa' ? 'برای پخش، وارد تلگرام شوید' : 'Sign in to Telegram to play'}{' '}
-                    <bdi dir="ltr">#{diagnostic.connection}</bdi>
-                </Link>
-            ) : diagnostic.state === 'missing' ? (
-                locale === 'fa' ? (
-                    'فایل تلگرام پیدا نشد. منبع موسیقی را همگام‌سازی کنید.'
+        <div className="flex flex-wrap items-center justify-between gap-2">
+            <p role="alert" className="text-xs text-danger-text">
+                {diagnostic.connection ? (
+                    <Link
+                        className="underline underline-offset-2"
+                        href={`/account?section=connections#telegram-connection-${diagnostic.connection}`}
+                    >
+                        {locale === 'fa' ? 'برای پخش، وارد تلگرام شوید' : 'Sign in to Telegram to play'}{' '}
+                        <bdi dir="ltr">#{diagnostic.connection}</bdi>
+                    </Link>
+                ) : diagnostic.state === 'missing' ? (
+                    locale === 'fa' ? (
+                        'فایل تلگرام پیدا نشد. منبع موسیقی را همگام‌سازی کنید.'
+                    ) : (
+                        'Telegram file unavailable. Sync the music source.'
+                    )
+                ) : diagnostic.state === 'busy' ? (
+                    locale === 'fa' ? (
+                        'اتصال تلگرام مشغول است. کمی بعد دوباره تلاش کنید.'
+                    ) : (
+                        'Telegram is busy. Try again shortly.'
+                    )
+                ) : diagnostic.state === 'migration' ? (
+                    locale === 'fa' ? (
+                        'تغییر مرکز دادهٔ تلگرام نیاز به بررسی مدیر دارد.'
+                    ) : (
+                        'A Telegram data center change needs administrator review.'
+                    )
+                ) : diagnostic.state === 'authentication' ? (
+                    locale === 'fa' ? (
+                        'ورود تلگرام نیاز به بررسی دارد. تنظیمات اتصال را ببینید.'
+                    ) : (
+                        'Telegram sign-in needs attention. Check connection settings.'
+                    )
+                ) : locale === 'fa' ? (
+                    'پخش ناموفق بود. دوباره تلاش کنید.'
                 ) : (
-                    'Telegram file unavailable. Sync the music source.'
-                )
-            ) : diagnostic.state === 'busy' ? (
-                locale === 'fa' ? (
-                    'اتصال تلگرام مشغول است. کمی بعد دوباره تلاش کنید.'
-                ) : (
-                    'Telegram is busy. Try again shortly.'
-                )
-            ) : diagnostic.state === 'migration' ? (
-                locale === 'fa' ? (
-                    'تغییر مرکز دادهٔ تلگرام نیاز به بررسی مدیر دارد.'
-                ) : (
-                    'A Telegram data center change needs administrator review.'
-                )
-            ) : diagnostic.state === 'authentication' ? (
-                locale === 'fa' ? (
-                    'ورود تلگرام نیاز به بررسی دارد. تنظیمات اتصال را ببینید.'
-                ) : (
-                    'Telegram sign-in needs attention. Check connection settings.'
-                )
-            ) : locale === 'fa' ? (
-                'پخش ناموفق بود. دوباره تلاش کنید.'
-            ) : (
-                'Playback failed. Try again.'
+                    'Playback failed. Try again.'
+                )}
+            </p>
+            {showPopover && (
+                <TelegramWarningPopover
+                    variant="player"
+                    locale={locale}
+                    targetConnectionId={diagnostic.connectionId}
+                    playbackState={diagnostic.state ?? (diagnostic.connection ? 'sign-in' : null)}
+                    onRetryPlayback={onRetry}
+                />
             )}
-        </p>
+        </div>
     );
 }
 
@@ -153,7 +190,11 @@ export default function MusicPlayerBar({
             (panel === 'queue' ? queueButton : settingsButton).current?.focus();
         };
         const outside = (event: PointerEvent) => {
-            if (event.target instanceof Element && event.target.closest('[data-slot="select-content"]')) return;
+            if (
+                event.target instanceof Element &&
+                event.target.closest('[data-slot="select-content"], [data-slot="popover-content"]')
+            )
+                return;
             if (event.target instanceof Node && !root.current?.contains(event.target)) setPanel(null);
         };
         document.addEventListener('keydown', keyDown);
@@ -381,7 +422,7 @@ export default function MusicPlayerBar({
             </div>
             {p.error && track && (
                 <div className="px-3 pb-1.5">
-                    <PlaybackError key={track.source} source={track.source} locale={locale} />
+                    <PlaybackError key={track.source} source={track.source} locale={locale} onRetry={p.togglePlay} />
                 </div>
             )}
             {track && p.panel && (

@@ -52,6 +52,7 @@ import { CommandPalette } from '../components/navigation/CommandPalette';
 import { SidebarStorageMeter } from '../components/navigation/SidebarStorageMeter';
 import { OnboardingGuide } from '../components/onboarding/OnboardingGuide';
 import { OPEN_ONBOARDING_EVENT } from '../components/onboarding/onboarding-state';
+import { TelegramWarningPopover } from '../components/telegram/TelegramWarningPopover';
 import { Avatar, AvatarFallback } from '../components/ui/avatar';
 import { IconBadge, type IconTone } from '../components/ui/icon-badge';
 import { SegmentedControl, SegmentedControlItem } from '../components/ui/segmented-control';
@@ -717,6 +718,7 @@ export default function AppShell({
                         </span>
                     )}
                     <div className="ms-auto flex items-center gap-2">
+                        {page.props.playbackOwner && <TelegramWarningPopover variant="header" locale={locale} />}
                         <Button
                             type="button"
                             variant="outline"

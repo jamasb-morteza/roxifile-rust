@@ -673,7 +673,10 @@ async fn reclaim_stale_session_lock(owner: i64, session_id: i64) -> laravel::Res
     }
     let changed = db::query!(
         "UPDATE telegram_sessions
-         SET owner_token=NULL, route_mode=NULL, active_proxy_ids=NULL,
+         SET state=CASE WHEN invalid_session_at IS NOT NULL THEN 'invalidated' ELSE state END,
+             encrypted_snapshot=CASE WHEN invalid_session_at IS NOT NULL THEN NULL ELSE encrypted_snapshot END,
+             verified_home_dc=CASE WHEN invalid_session_at IS NOT NULL THEN NULL ELSE verified_home_dc END,
+             owner_token=NULL, route_mode=NULL, active_proxy_ids=NULL,
              owner_guard_identity=NULL,
              acquired_at=NULL,
              last_heartbeat_at=NULL,
@@ -791,33 +794,50 @@ pub async fn reconnect_connection(actor: &User, session_id: i64) -> laravel::Res
         return Err(laravel::abort_with(422, "Invalid connection identifier."));
     }
 
+    let precheck = db::query!(
+        "SELECT state, (authentication_required_at IS NOT NULL OR invalid_session_at IS NOT NULL) AS needs_reauth
+         FROM telegram_sessions WHERE id={session_id} AND user_id={owner}"
+    )
+    .select_one()
+    .await?
+    .ok_or_else(|| laravel::abort(404))?;
+    let pre_state: String = precheck.try_get("state")?;
+    let pre_needs_reauth: bool = precheck.try_get("needs_reauth")?;
+    if pre_needs_reauth && pre_state != "invalidated" {
+        retire_shared_sender(owner, session_id).await?;
+    }
+
     db::transaction(async |_| {
         db::query!("SELECT id FROM users WHERE id={owner} FOR UPDATE")
             .scalar::<i64>()
             .await?
             .ok_or_else(|| laravel::abort(403))?;
-        let active_count =
-            db::query!("SELECT count(*) FROM telegram_sessions WHERE user_id={owner} AND state <> 'invalidated'")
-                .scalar::<i64>()
-                .await?
-                .unwrap_or(0);
-        if active_count >= MAX_CONNECTIONS_PER_USER {
-            return Err(laravel::abort_with(409, "Connection limit reached."));
-        }
         let row = db::query!(
-            "SELECT state, owner_token IS NOT NULL AS in_use
+            "SELECT state, (authentication_required_at IS NOT NULL OR invalid_session_at IS NOT NULL) AS needs_reauth,
+                    owner_token IS NOT NULL AS in_use
              FROM telegram_sessions WHERE id={session_id} AND user_id={owner} FOR UPDATE"
         )
         .select_one()
         .await?
         .ok_or_else(|| laravel::abort(404))?;
         let state: String = row.try_get("state")?;
+        let needs_reauth: bool = row.try_get("needs_reauth")?;
         let in_use: bool = row.try_get("in_use")?;
-        if state != "invalidated" {
+        if state != "invalidated" && !needs_reauth {
             return Err(laravel::abort_with(
                 409,
                 "Only disconnected Telegram connections can be reconnected.",
             ));
+        }
+        if state == "invalidated" {
+            let active_count =
+                db::query!("SELECT count(*) FROM telegram_sessions WHERE user_id={owner} AND state <> 'invalidated'")
+                    .scalar::<i64>()
+                    .await?
+                    .unwrap_or(0);
+            if active_count >= MAX_CONNECTIONS_PER_USER {
+                return Err(laravel::abort_with(409, "Connection limit reached."));
+            }
         }
         if in_use && !reclaim_stale_session_lock(owner, session_id).await? {
             return Err(laravel::abort_with(
@@ -1675,7 +1695,10 @@ pub async fn release_session_lock(actor: &User, session_id: i64) -> laravel::Res
         } else {
             db::query!(
                 "UPDATE telegram_sessions
-                 SET owner_token=NULL, owner_guard_identity=NULL, route_mode=NULL, active_proxy_ids=NULL, acquired_at=NULL, last_heartbeat_at=NULL,
+                 SET state=CASE WHEN invalid_session_at IS NOT NULL THEN 'invalidated' ELSE state END,
+                     encrypted_snapshot=CASE WHEN invalid_session_at IS NOT NULL THEN NULL ELSE encrypted_snapshot END,
+                     verified_home_dc=CASE WHEN invalid_session_at IS NOT NULL THEN NULL ELSE verified_home_dc END,
+                     owner_token=NULL, owner_guard_identity=NULL, route_mode=NULL, active_proxy_ids=NULL, acquired_at=NULL, last_heartbeat_at=NULL,
                      fence=fence+1, updated_at=clock_timestamp()
                  WHERE id={session_id} AND user_id={owner}"
             )

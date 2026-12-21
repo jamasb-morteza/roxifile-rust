@@ -172,7 +172,9 @@ async fn authorized_session_in_use(owner: i64, session_id: i64) -> laravel::Resu
             "authentication" => "Telegram authentication requires attention.",
             _ => "Authorize this Telegram connection before browsing chats, syncing media or playing tracks.",
         };
-        let error = laravel::abort_with(409, message).with_header("Cache-Control", "private, no-store");
+        let error = laravel::abort_with(409, message)
+            .with_header("Cache-Control", "private, no-store")
+            .with_header("X-Roxi-Telegram-Connection", session_id.to_string());
         return Err(match state.as_str() {
             "pending" | "invalidated" => error
                 .with_header("X-Roxi-Telegram-Sign-In", session_id.to_string())
@@ -875,6 +877,7 @@ impl DocumentRange {
             return Err(
                 laravel::abort_with(409, "Telegram connection is currently busy in another process.")
                     .with_header("Cache-Control", "private, no-store")
+                    .with_header("X-Roxi-Telegram-Connection", self.session_id.to_string())
                     .with_header("X-Roxi-Telegram-State", "busy"),
             );
         }

@@ -1113,3 +1113,87 @@ async fn card_routes_hide_inactive_stale_and_other_owners_proxies(app: Applicati
     assert_eq!(app.get(PATH).acting_as(&user).await.json()["data"][0]["mode"], "idle");
     Ok(())
 }
+
+#[laravel::test(app = isolated_tus_app)]
+async fn authorized_session_needing_reauth_can_be_reconnected_while_healthy_cannot(
+    app: Application,
+) -> laravel::Result<()> {
+    let owner = User::factory().create().await?;
+    let owner_id = i64::try_from(owner.id)?;
+
+    let created = app
+        .post("/account/telegram-connections")
+        .acting_as(&owner)
+        .json(json!({ "kind": "personal", "label": "Music Drive" }))
+        .await;
+    created.assert_created();
+    let sid_str = created.json()["id"].as_str().unwrap().to_owned();
+    let sid: i64 = sid_str.parse().unwrap();
+
+    // Mark session as authorized and healthy; reconnect must reject with 409.
+    db::query!(
+        "UPDATE telegram_sessions
+         SET state='authorized', telegram_account_id=666001, verified_home_dc=2, encrypted_snapshot='fixture'
+         WHERE id={sid} AND user_id={owner_id}"
+    )
+    .update()
+    .await?;
+    app.post(format!("/account/telegram-connections/{sid_str}/reconnect"))
+        .acting_as(&owner)
+        .await
+        .assert_status(409);
+
+    // Flag authentication_required_at; reconnect must succeed and clear the flag.
+    db::query!(
+        "UPDATE telegram_sessions
+         SET authentication_required_at=clock_timestamp()
+         WHERE id={sid} AND user_id={owner_id}"
+    )
+    .update()
+    .await?;
+    let reconnected = app
+        .post(format!("/account/telegram-connections/{sid_str}/reconnect"))
+        .acting_as(&owner)
+        .await;
+    reconnected.assert_ok();
+    assert_eq!(reconnected.json()["state"], "pending");
+    assert_eq!(reconnected.json()["authentication_required"], false);
+
+    // Pending session again rejects reconnect with 409.
+    app.post(format!("/account/telegram-connections/{sid_str}/reconnect"))
+        .acting_as(&owner)
+        .await
+        .assert_status(409);
+
+    // Mark session as authorized with invalid_session_at and a stale owner lease; GET reports invalid_session and reconnect succeeds.
+    db::query!(
+        "UPDATE telegram_sessions
+         SET state='authorized', telegram_account_id=666001, verified_home_dc=2, encrypted_snapshot='fixture',
+             owner_token=gen_random_uuid(), acquired_at=clock_timestamp() - interval '3 minutes',
+             last_heartbeat_at=clock_timestamp() - interval '3 minutes', owner_guard_identity=NULL,
+             fence=GREATEST(fence, 1),
+             invalid_session_at=clock_timestamp(), authentication_required_at=NULL
+         WHERE id={sid} AND user_id={owner_id}"
+    )
+    .update()
+    .await?;
+    let listing = app.get("/account/telegram-connections").acting_as(&owner).await;
+    listing.assert_ok();
+    let listed = listing.json()["connections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == sid_str)
+        .cloned()
+        .unwrap();
+    assert_eq!(listed["state"], "invalid_session");
+
+    let reconnected_invalid = app
+        .post(format!("/account/telegram-connections/{sid_str}/reconnect"))
+        .acting_as(&owner)
+        .await;
+    reconnected_invalid.assert_ok();
+    assert_eq!(reconnected_invalid.json()["state"], "pending");
+    assert_eq!(reconnected_invalid.json()["authentication_required"], false);
+    Ok(())
+}

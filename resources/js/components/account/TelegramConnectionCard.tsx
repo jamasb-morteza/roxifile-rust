@@ -64,7 +64,8 @@ export function TelegramConnectionCard({
     const delay = Math.ceil((connection.cooldown_remaining_ms ?? 0) / 1000);
     const flood = Math.ceil((connection.flood_remaining_ms ?? 0) / 1000);
     const disconnected = state === 'invalidated';
-    const connected = state === 'authorized';
+    const needsReauth = state === 'invalid_session' || (state === 'authorized' && connection.authentication_required);
+    const connected = state === 'authorized' && !connection.authentication_required;
     const mode = routeStatus?.mode ?? 'unknown';
     const proxies = mode === 'proxy' ? (routeStatus?.active_proxies ?? []) : [];
     const routeLabel = {
@@ -269,6 +270,18 @@ export function TelegramConnectionCard({
                             >
                                 <LogIn />
                                 {t('Sign in', 'ورود')}
+                            </Button>
+                        ) : needsReauth ? (
+                            <Button
+                                type="button"
+                                className="flex-1 text-xs"
+                                size="sm"
+                                disabled={busy}
+                                data-telegram-reconnect={id}
+                                onClick={onReconnect}
+                            >
+                                <RefreshCw />
+                                {t('Reconnect', 'اتصال مجدد')}
                             </Button>
                         ) : (
                             <Button

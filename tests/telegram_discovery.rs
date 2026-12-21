@@ -694,6 +694,7 @@ async fn telegram_stream_points_only_the_owner_to_the_pending_connection(app: Ap
         let foreign = app.request(method.clone(), &path).acting_as(&stranger).await;
         foreign.assert_not_found();
         assert!(foreign.header(hint).is_none());
+        assert!(foreign.header("x-roxi-telegram-connection").is_none());
         let blocked = app
             .request(method, &path)
             .acting_as(&owner)
@@ -703,6 +704,7 @@ async fn telegram_stream_points_only_the_owner_to_the_pending_connection(app: Ap
         blocked
             .assert_status(409)
             .assert_header(hint, &sid.to_string())
+            .assert_header("x-roxi-telegram-connection", &sid.to_string())
             .assert_header("cache-control", "private, no-store");
     }
 
@@ -751,6 +753,7 @@ async fn telegram_stream_points_only_the_owner_to_the_pending_connection(app: Ap
             .await;
         busy.assert_status(409)
             .assert_header("x-roxi-telegram-state", "busy")
+            .assert_header("x-roxi-telegram-connection", &sid.to_string())
             .assert_header("cache-control", "private, no-store");
         assert!(busy.header(hint).is_none());
         registry::release(&lease).await?;
@@ -769,6 +772,7 @@ async fn telegram_stream_points_only_the_owner_to_the_pending_connection(app: Ap
     migration.assert_status(409);
     assert!(migration.header(hint).is_none());
     migration.assert_header("x-roxi-telegram-state", "migration");
+    migration.assert_header("x-roxi-telegram-connection", &sid.to_string());
     db::query!("UPDATE telegram_sessions SET dc_migration_required_at=NULL, authentication_required_at=clock_timestamp() WHERE id={sid}")
         .update()
         .await?;
@@ -776,6 +780,7 @@ async fn telegram_stream_points_only_the_owner_to_the_pending_connection(app: Ap
     authentication.assert_status(409);
     assert!(authentication.header(hint).is_none());
     authentication.assert_header("x-roxi-telegram-state", "authentication");
+    authentication.assert_header("x-roxi-telegram-connection", &sid.to_string());
     Ok(())
 }
 

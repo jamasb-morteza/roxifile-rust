@@ -583,6 +583,7 @@ let telegramBusy = false;
 let musicAccount = '12345';
 let musicDocumentsRequests = 0;
 let musicStreamState = 'ready';
+let warningReconnectMode = false;
 let loginCodesRequested = 0;
 let musicStreamReads = 0;
 let musicStreamChecks = 0;
@@ -1917,17 +1918,35 @@ const server = createServer(async (req, res) => {
             proxyFixture.name = parsed.name;
             return send(res, 200, proxyFixture);
         }
+        if (req.method === 'POST' && u.pathname === '/account/telegram-connections/42/reconnect') {
+            musicStreamState = 'pending';
+            warningReconnectMode = true;
+            return send(res, 200, { id: '42', state: 'pending', authentication_required: false });
+        }
         if (req.method === 'POST' && u.pathname === '/account/telegram-connections/42/auth/phone') {
             loginCodesRequested++;
             return send(res, 200, { status: 'code_required', challenge_id: 'rxtg_auth_fixture' });
         }
         if (req.method === 'POST' && u.pathname === '/account/telegram-connections/42/auth/code') {
-            return send(
-                res,
-                410,
-                { message: 'Telegram sign-in was interrupted.' },
-                { 'X-Roxi-Telegram-Login': 'interrupted', 'Retry-After': '2' },
-            );
+            if (!warningReconnectMode) {
+                return send(
+                    res,
+                    410,
+                    { message: 'Telegram sign-in was interrupted.' },
+                    { 'X-Roxi-Telegram-Login': 'interrupted', 'Retry-After': '2' },
+                );
+            }
+            let raw = '';
+            for await (const chunk of req) raw += chunk;
+            const parsed = JSON.parse(raw);
+            if (parsed.code === '00000') {
+                return send(res, 200, { status: 'invalid_code', challenge_id: 'rxtg_auth_fixture' });
+            }
+            if (parsed.code === '54321') {
+                musicStreamState = 'ready';
+                return send(res, 200, { status: 'authorized', challenge_id: null, account_id: '12345' });
+            }
+            return send(res, 422, { message: 'Unexpected test code.' });
         }
         if (req.method === 'GET' && u.pathname === '/account/telegram-connections/routes') {
             return send(res, 200, {
@@ -1967,7 +1986,7 @@ const server = createServer(async (req, res) => {
                         proxy_id: assignedProxy,
                         proxy_ids: assignedProxies,
                         proxy_failure_limit: proxyFailureLimit,
-                        authentication_required: false,
+                        authentication_required: musicStreamState === 'authentication',
                         dc_migration_required: false,
                     },
                     {
@@ -2196,6 +2215,7 @@ const server = createServer(async (req, res) => {
             } else musicStreamReads++;
             if (musicStreamState === 'pending') {
                 res.setHeader('X-Roxi-Telegram-Sign-In', '42');
+                res.setHeader('X-Roxi-Telegram-Connection', '42');
                 return send(res, 409, { message: 'Authorize this Telegram connection before playing tracks.' });
             }
             if (['busy', 'migration', 'authentication'].includes(musicStreamState))
@@ -2203,7 +2223,7 @@ const server = createServer(async (req, res) => {
                     res,
                     409,
                     { message: 'Telegram is unavailable.' },
-                    { 'X-Roxi-Telegram-State': musicStreamState },
+                    { 'X-Roxi-Telegram-State': musicStreamState, 'X-Roxi-Telegram-Connection': '42' },
                 );
             res.writeHead(200, { 'Content-Type': 'audio/wav', 'Content-Length': String(wave.length) });
             return res.end(wave);
@@ -5152,10 +5172,42 @@ try {
     console.log(
         'PASS: the player distinguishes a busy Telegram sender, DC review, authentication and pending sign-in.',
     );
-    musicStreamState = 'ready';
-    await evaluate('document.querySelector("[data-playback-retry]").click()', true);
+    await wait(
+        'document.querySelector(\'[data-telegram-warning-trigger="header"]\')?.textContent.includes("2") && !!document.querySelector(\'[data-telegram-warning-trigger="player"]\')',
+    );
+    await evaluate('document.querySelector(\'[data-telegram-warning-trigger="player"]\').click()', true);
+    await wait(
+        '!!document.querySelector(\'[data-telegram-warning-popover] [data-telegram-step="session"][data-step-status="error"]\') && !!document.querySelector("[data-warning-reconnect]")',
+    );
+    assert.equal(
+        await evaluate('document.documentElement.scrollWidth <= window.innerWidth'),
+        true,
+        'Telegram warning popover stays horizontally contained in 390px RTL',
+    );
+    await evaluate('document.querySelector("[data-warning-reconnect]").click()', true);
+    await wait(
+        '!!document.querySelector(\'[data-telegram-warning-popover] [data-telegram-step="signin"][data-step-status="active"]\') && !!document.querySelector("[data-warning-phone]")',
+    );
+    await input('[data-warning-phone]', '+10000000042');
+    await evaluate('document.querySelector("[data-warning-phone]").form.requestSubmit()', true);
+    await wait('!!document.querySelector("[data-warning-code]")');
+    await input('[data-warning-code]', '00000');
+    await evaluate('document.querySelector("[data-warning-code]").form.requestSubmit()', true);
+    await wait(
+        '!!document.querySelector(\'[data-telegram-warning-popover] [role="alert"]\') && !!document.querySelector("[data-warning-code]")',
+    );
+    await input('[data-warning-code]', '54321');
+    await evaluate('document.querySelector("[data-warning-code]").form.requestSubmit()', true);
+    await wait(
+        'document.querySelectorAll(\'[data-telegram-warning-popover] [data-telegram-step][data-step-status="done"]\').length === 4 && !!document.querySelector("[data-warning-retry-playback]") && document.querySelector(\'[data-telegram-warning-trigger="header"]\')?.textContent.includes("1")',
+    );
+    await evaluate('document.querySelector("[data-warning-retry-playback]").click()', true);
+    await wait('!document.querySelector("[data-telegram-warning-popover]")');
     await wait('document.querySelector("[data-player-slot] audio").currentTime > 0.2');
     assert.equal(musicStreamChecks, 4, 'Successful playback needs no additional HEAD');
+    console.log(
+        'PASS: Telegram warning popover checks connection steps, reconnects inline, handles invalid code and resumes playback.',
+    );
     await evaluate('history.back()');
     await wait('location.pathname === "/music" && !!document.querySelector(\'[data-music-track="1002"] button\')');
     const starts = musicStreamReads;
