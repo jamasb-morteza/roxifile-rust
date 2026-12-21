@@ -174,7 +174,12 @@ export async function pin(
     p: PinIdentity,
     signal: AbortSignal,
     progress: (phase: 'download' | 'verify', bytes: number) => void,
+    budgetBytes: number = OWNER_BUDGET,
 ) {
+    const effectiveBudget =
+        typeof budgetBytes === 'number' && Number.isFinite(budgetBytes)
+            ? Math.min(4096 * MiB, Math.max(OWNER_BUDGET, Math.trunc(budgetBytes)))
+            : OWNER_BUDGET;
     return locked(owner, signal, async (dir, check) => {
         await checkServer(owner, signal);
         check();
@@ -189,7 +194,7 @@ export async function pin(
             return;
         }
         const used = all.reduce((sum, e) => sum + Math.max(e.size, e.identity.size), 0);
-        if (all.length >= MAX_ENTRIES || used + p.size > OWNER_BUDGET)
+        if (all.length >= MAX_ENTRIES || used + p.size > effectiveBudget)
             throw new Error('Offline account budget exceeded.');
         const estimate = await navigator.storage.estimate();
         if (

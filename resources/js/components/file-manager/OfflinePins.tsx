@@ -44,6 +44,7 @@ export default function OfflinePins({
     const t = (en: string, fa: string) => (locale === 'fa' ? fa : en);
     const [versions, setVersions] = useState<OfflineFileView[] | null>(null);
     const [usedBytes, setUsedBytes] = useState(0);
+    const [budgetBytes, setBudgetBytes] = useState(OWNER_BUDGET);
     const [busyAction, setBusyAction] = useState<string | null>(null);
     const [notice, setNotice] = useState('');
     const [error, setError] = useState(false);
@@ -66,6 +67,7 @@ export default function OfflinePins({
         if (!live.current || signal.aborted) return;
         setVersions(result.files.filter((item) => item.fileId === file.id));
         setUsedBytes(result.usedBytes);
+        setBudgetBytes(result.budgetBytes);
     };
 
     useEffect(() => {
@@ -110,6 +112,7 @@ export default function OfflinePins({
     }, [owner, file.id, file.current_version, file.sha256, file.size_bytes]);
 
     const currentCopy = versions?.find((v) => p && v.version === p.version && v.sha256 === p.digest);
+    const olderCopies = versions?.filter((v) => p && (v.version !== p.version || v.sha256 !== p.digest)) ?? [];
     const busy = busyAction !== null;
 
     async function run(actionKey: string, task: (signal: AbortSignal) => Promise<void>) {
@@ -239,10 +242,26 @@ export default function OfflinePins({
                             {t('Saved on this device', 'فضای آفلاین استفاده‌شده')}
                         </span>
                         <span dir="ltr" className="font-medium tabular-nums">
-                            {formatMb(usedBytes, locale)} / {formatMb(OWNER_BUDGET, locale)}
+                            {formatMb(usedBytes, locale)} / {formatMb(budgetBytes, locale)}
                         </span>
                     </div>
-                    <Progress value={Math.min(100, Math.round((usedBytes / OWNER_BUDGET) * 100))} max={100} />
+                    <Progress
+                        value={Math.min(100, Math.round((usedBytes / Math.max(1, budgetBytes)) * 100))}
+                        max={100}
+                    />
+                </div>
+            )}
+
+            {p && !currentCopy && olderCopies.length > 0 && (
+                <div
+                    role="status"
+                    data-offline-update-available="true"
+                    className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200"
+                >
+                    {t(
+                        'A newer version of this file is available. Update your offline copy to replace the older saved version.',
+                        'نسخهٔ جدیدتری از این فایل موجود است. برای جایگزینی نسخهٔ قبلی، نسخهٔ آفلاین را به‌روزرسانی کنید.',
+                    )}
                 </div>
             )}
 
@@ -286,6 +305,7 @@ export default function OfflinePins({
                         disabled={busy || versions === null || Boolean(currentCopy)}
                         onClick={() => {
                             if (!trustChosen) saveDeviceTrust(retention);
+                            const previous = olderCopies;
                             void run('pin', async (signal) => {
                                 await pinFileForOffline(owner, file, signal, (phase, bytes) =>
                                     setProgress({
@@ -299,12 +319,26 @@ export default function OfflinePins({
                                         size: p.size,
                                     }),
                                 );
-                                setNotice(t('Pinned and verified.', 'با موفقیت ذخیره و تأیید شد.'));
+                                if (previous.length > 0) {
+                                    for (const old of previous) {
+                                        await removeOfflineFile(owner, old, signal).catch(() => {});
+                                    }
+                                    setNotice(
+                                        t(
+                                            'Updated offline copy and replaced older version.',
+                                            'نسخهٔ آفلاین به‌روزرسانی شد و نسخهٔ قدیمی جایگزین گردید.',
+                                        ),
+                                    );
+                                } else {
+                                    setNotice(t('Pinned and verified.', 'با موفقیت ذخیره و تأیید شد.'));
+                                }
                             });
                         }}
                     >
                         <HardDriveDownload className="size-3.5" aria-hidden="true" />
-                        {t('Pin offline', 'ذخیره برای آفلاین')}
+                        {!currentCopy && olderCopies.length > 0
+                            ? t('Update offline copy', 'به‌روزرسانی نسخه آفلاین')
+                            : t('Pin offline', 'ذخیره برای آفلاین')}
                     </Button>
                     <Button
                         type="button"

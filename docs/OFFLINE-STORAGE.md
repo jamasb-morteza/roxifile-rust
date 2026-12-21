@@ -118,3 +118,36 @@ not release-ready offline operation.
 - `npm run build`: passed (`2.74s`).
 - Chromium suites (sequential): `file-manager-browser.mjs` passed (including Package 1 offline flow, Package 2 Offline Music save/offline `blob:` playback/`[data-playing-offline]` badge/390px RTL/remove, Package 2 Offline Gallery save/offline viewer `blob:` img/badge/390px RTL/remove, **92** UX combinations, and **19** Persian/IRANYekan checks), `transfer-manager-browser.mjs` passed, and `music-browser.mjs` passed (**24** design combinations).
 - Remaining open: Package 3 (TUS OPFS staging, selective sync, Local Folder picker, `ROXI-13E` large-file benchmarks, `ROXI-13-GATE.01–.06`), commit/deploy of Package 2, and release approval.
+
+### Preview deploy (`Roxi` — commit `0848aa1`, 2026-12-21)
+
+- Committed on `main` as `0848aa1` (`feat(offline): add Offline Music and Offline Gallery workspaces and local playback`) and pushed `c224255..0848aa1`.
+- Built release binary with `cargo build --release --locked --features grammers-client` (SHA-256 `a47312f21a20f40f8da07e82f6df84dd27c675fced6b487af4064ae6d5d004db`) and deployed binary + `public/build` + `public/sw.js` atomically to `Roxi`.
+- All 6 `supervisord` services `RUNNING` (`roxifile-*` as `ubuntu` `uid=1000`, `herdr`/`desktop-commander` untouched); HTTPS checks on `https://t-k4zdyjcy.go.altare.global`: `/api/ready` `200`, `/login` `200`, `/music` `401`/`302`, `/gallery` `401`/`302`, `/offline-shell` `200` (`"component":"Offline/Index"`, `"offline_shell":true`, `CSRF_COUNT=0`), `/sw.js` `200`, `/build/assets/app-BIXlIxdA.css` `200`.
+
+## Package 3 update — Local Folder, Budgets, Folder Sync, TUS OPFS Staging & Restart Gates (2026-12-21)
+
+- **Configurable offline storage budget (`offline-storage-arch.ts`, `offline-pins.ts`, `offline-files.ts`, `offline-music.ts`, `StorageSettings.tsx`, `Offline/Index.tsx`, `OfflinePins.tsx`):** Added `budgetBytes` (default `256 MiB`, clamped `[64 MiB, 4096 MiB]`, selectable tiers `256 MB`, `512 MB`, `1 GB`, `2 GB`) to `BrowserOfflinePreferences` and enforced it across OPFS (`pin(..., budgetBytes)`), IndexedDB, Local Folder, and Offline Music.
+- **Native Local Folder handle store & verified copy migration (`resources/js/lib/offline-local-folder.ts`, `offline-files.ts`, `StorageSettings.tsx`):** Persists `showDirectoryPicker` handles per owner in isolated IndexedDB `roxifile-offline-handles-v1`, degrades cleanly to browser storage when disconnected or permission-revoked (`prompt`/`denied`), shows per-driver usage via `summarizeDriverUsage`, and migrates saved copies between drivers via `migrateVerifiedCopy` (SHA-256 readback verification; source preserved on failure). Logout clears connected `local` copies only when permission is already `granted` (never prompts on sign-out).
+- **Selective folder offline sync & version updates (`offline-files.ts`, `Files/Index.tsx`, `OfflinePins.tsx`):** `syncFolderForOffline` wraps `planSelectiveOfflineSync`, skips unchanged cached copies, downloads new files, pins new versions and removes superseded copies only after verification, and reports oversize (`> 64 MiB`) and budget skips. Added `Save folder offline` menu action + non-blocking progress bar with Cancel on `Files/Index.tsx` (fetching `/files/verified` up to 5 pages of `per_page=100`), plus `New version available` / `Update offline copy` in `OfflinePins.tsx`.
+- **TUS OPFS upload staging & recovery (`resources/js/lib/transfer-staging.ts`, `TransferManager.tsx`):** Wired `TusStagingManager`, `TusRecoveryStore`, `MultiTabCoordinator`, and `handleLogoutOfflineStorage` on isolated OPFS root `roxifile-tus-staging-v1` (bypassing files `> 64 MiB`). User-paused uploads (`state: 'paused'`) never auto-resume on reload/restart and retain `Resume with exact file` alongside a one-click `Resume without reselecting` button. Unpaused interrupted uploads (`state: 'uploading'`) auto-hydrate and resume across `F5` reloads (`state === 'reselect'` without in-memory `File`) and full Chromium process restarts without `<input type="file">`. Completed, cancelled, terminated, expired, and orphaned stages are cleaned up automatically, and logout delegates to `clearTusStagingOnLogout`.
+
+### Local validation (2026-12-21, uncommitted on `0848aa1`)
+
+- `bash scripts/check-domain-layout.sh`, `cargo fmt --all -- --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo clippy --locked --all-targets --features grammers-client -- -D warnings`, `git diff --check`: passed.
+- `npm run check` (`vp check`): **240** formatted / **222** checked, **0** errors/warnings.
+- `npm run types:check` and `npx tsc --noEmit -p tests/frontend/music-fixture/tsconfig.json`: passed.
+- `npm run test:frontend`: **162/162 passed** (`fail 0`), including `tests/frontend/offline-package3.test.ts` and updated `offline-files.test.ts`.
+- `npm run build`: passed (`2.97s`).
+- **Large-file measurements (`ROXI-13E`):**
+  - `ROXI-13E.01` (`16 MiB` Chromium OPFS): `write=162ms`, `verify=84ms` (`offline-restart-browser.mjs`).
+  - `ROXI-13E.02` (`64 MiB` Chromium OPFS): `write=383ms`, `verify=334ms` (`offline-restart-browser.mjs`).
+  - `ROXI-13E.03` (`100 MiB` Node streaming SHA-256, 1 MiB chunk): `2619ms`, RSS delta `1.0 MiB` (`offline-package3.test.ts`).
+  - `ROXI-13E.04` (`200 MiB` Node streaming SHA-256, 1 MiB chunk): `3564ms`, RSS delta `0.0 MiB` (`offline-package3.test.ts`).
+- **Browser suites (sequential):**
+  - `node tests/frontend/offline-restart-browser.mjs`: passed (`ROXI-13B.09`, `ROXI-13E.01/.02`, `ROXI-13-GATE.01` persistent Chromium restart + offline preview, `ROXI-13-GATE.02` metadata-loss reconciliation, `ROXI-13-GATE.03` owner isolation, `ROXI-13D` unpaused OPFS TUS auto-resume across `SIGTERM` restart + cleanup, `ROXI-13-GATE.04` simulated `showDirectoryPicker` + verified migration of 2 copies, `ROXI-13-GATE.06` safe OPFS/`showDirectoryPicker` degradation).
+  - `node tests/frontend/transfer-manager-browser.mjs`: passed (paused-upload restart + `Resume with exact file` contract preserved).
+  - `node tests/frontend/file-manager-browser.mjs`: passed (incl. Package 1/2 offline E2E, **92** UX combinations, **19** Persian/IRANYekan checks).
+  - `node tests/frontend/music-browser.mjs`: passed (**24** design combinations).
+  - Real headless **Mozilla Firefox 162.0.1** WebDriver BiDi smoke check on `/account?section=advanced`: `hasUnsupportedNote=true`, `hasOpfs=true`, `hasIdb=true`, `hasPicker=false`, `supportedText=true`.
+- **Remaining open / Release: Not ready:** Package 3 is uncommitted/undeployed; physical OS native directory-picker click QA (`ROXI-13-GATE.04`), full interactive Firefox offline pin/music/restart suite, `ROXI-13E.05` (`> 200 MiB` browser quota trials), and live server/Telegram QA remain open.

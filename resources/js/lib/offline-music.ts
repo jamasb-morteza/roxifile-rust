@@ -3,6 +3,7 @@ import { OfflineMusicStore, type OfflineTrackProgress, type OfflineTrackRecord }
 import {
     OfflineActionError,
     classifyOfflineError,
+    getConfiguredOfflineBudget,
     isOfflineSupported,
     resolveEffectiveOfflineDriver,
 } from './offline-files.ts';
@@ -242,7 +243,13 @@ export async function listOfflineTrackIds(
 export async function summarizeOfflineMusic(
     owner: string,
     options?: { driver?: OfflineStorageDriver },
-): Promise<{ totalTracks: number; totalBytes: number; storageTracks: number; chatTracks: number }> {
+): Promise<{
+    totalTracks: number;
+    totalBytes: number;
+    budgetBytes: number;
+    storageTracks: number;
+    chatTracks: number;
+}> {
     const records = await listOfflineTracks(owner, options);
     let totalBytes = 0;
     let storageTracks = 0;
@@ -255,6 +262,7 @@ export async function summarizeOfflineMusic(
     return {
         totalTracks: records.length,
         totalBytes,
+        budgetBytes: getConfiguredOfflineBudget(),
         storageTracks,
         chatTracks,
     };
@@ -270,6 +278,7 @@ export async function downloadTrackForOffline(
         driver?: OfflineStorageDriver;
         pollMs?: number;
         maxPolls?: number;
+        budgetBytes?: number;
     },
 ): Promise<OfflineTrackRecord> {
     validateOwnerId(owner);
@@ -290,12 +299,13 @@ export async function downloadTrackForOffline(
         return already;
     }
 
+    const budgetBytes = options?.budgetBytes ?? getConfiguredOfflineBudget();
     const declaredSize = typeof track.size_bytes === 'number' && track.size_bytes > 0 ? track.size_bytes : 0;
     if (declaredSize > MUSIC_TRACK_MAX_BYTES) {
         throw new OfflineActionError('file_too_large', 'Track exceeds the 64 MB offline limit.');
     }
     const existingBytes = existingList.reduce((sum, r) => sum + r.sizeBytes, 0);
-    if (existingBytes + declaredSize > MUSIC_OFFLINE_BUDGET) {
+    if (existingBytes + declaredSize > budgetBytes) {
         throw new OfflineActionError('budget_exceeded', 'Offline music budget exceeded.');
     }
 
@@ -336,7 +346,7 @@ export async function downloadTrackForOffline(
         await res.body.cancel().catch(() => {});
         throw new OfflineActionError('file_too_large', 'Track exceeds the 64 MB offline limit.');
     }
-    if (contentLength !== null && existingBytes + contentLength > MUSIC_OFFLINE_BUDGET) {
+    if (contentLength !== null && existingBytes + contentLength > budgetBytes) {
         await res.body.cancel().catch(() => {});
         throw new OfflineActionError('budget_exceeded', 'Offline music budget exceeded.');
     }
@@ -357,7 +367,7 @@ export async function downloadTrackForOffline(
             if (receivedBytes > MUSIC_TRACK_MAX_BYTES) {
                 throw new OfflineActionError('file_too_large', 'Track exceeds the 64 MB offline limit.');
             }
-            if (existingBytes + receivedBytes > MUSIC_OFFLINE_BUDGET) {
+            if (existingBytes + receivedBytes > budgetBytes) {
                 throw new OfflineActionError('budget_exceeded', 'Offline music budget exceeded.');
             }
             hash.update(chunk);

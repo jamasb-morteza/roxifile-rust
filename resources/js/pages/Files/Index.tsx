@@ -3,6 +3,7 @@ import { Badge } from '@/components/ui/badge';
 import { Checkbox } from '@/components/ui/checkbox';
 import { IconBadge } from '@/components/ui/icon-badge';
 import { Input } from '@/components/ui/input';
+import { Progress } from '@/components/ui/progress';
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -116,7 +117,14 @@ const button = buttonVariants({ variant: 'outline', size: 'sm' });
 type Collection = 'favorites' | 'recent' | 'duplicates';
 import FileVersions from '../../components/file-manager/FileVersions';
 import OfflinePins from '../../components/file-manager/OfflinePins';
-import { activateOfflineOwnerUnified, listOfflineFileIds, OFFLINE_PINS_CHANGED_EVENT } from '../../lib/offline-files';
+import {
+    OFFLINE_PINS_CHANGED_EVENT,
+    activateOfflineOwnerUnified,
+    formatOfflineError,
+    listOfflineFileIds,
+    syncFolderForOffline,
+    type FolderSyncProgress,
+} from '../../lib/offline-files';
 import { OFFLINE_OWNER_EVENT, OFFLINE_OWNER_KEY } from '../../lib/offline-pins';
 import { readDroppedFiles, type DropItem } from '../../lib/dropped-files';
 
@@ -298,6 +306,13 @@ function FileManager({
     const t = (en: string, fa: string) => (locale === 'fa' ? fa : en);
     const [offlineReady, setOfflineReady] = useState(false);
     const [pinnedFileIds, setPinnedFileIds] = useState<Set<string>>(() => new Set());
+    const [folderSync, setFolderSync] = useState<{ folderName: string; progress: FolderSyncProgress } | null>(null);
+    const folderSyncAbort = useRef<AbortController | null>(null);
+    useEffect(() => {
+        return () => {
+            folderSyncAbort.current?.abort();
+        };
+    }, []);
     useEffect(() => {
         if (!offline_owner) return;
         const c = new AbortController();
@@ -1040,6 +1055,58 @@ function FileManager({
             restore: t('Restore', 'بازیابی'),
             purge: t('Delete permanently', 'حذف دائمی'),
         })[kind];
+    async function startFolderOfflineSync(folder: Folder) {
+        if (!offline_owner || folderSyncAbort.current) return;
+        const controller = new AbortController();
+        folderSyncAbort.current = controller;
+        setFolderSync({
+            folderName: folder.name,
+            progress: { completed: 0, total: 0, currentFileName: '', currentPercent: 0 },
+        });
+        try {
+            const collected: FileEntry[] = [];
+            let cursor: string | undefined;
+            for (let pageIdx = 0; pageIdx < 5; pageIdx++) {
+                const page = await json<Page<FileEntry>>(url('/files/verified', folder.id, false, cursor, false, 100), {
+                    signal: controller.signal,
+                });
+                collected.push(...page.data.filter((item) => !item.trashed));
+                if (!page.next_cursor) break;
+                cursor = page.next_cursor;
+            }
+            if (collected.length === 0) {
+                toast.info(t('This folder has no files to save offline.', 'این پوشه فایلی برای ذخیره آفلاین ندارد.'));
+                return;
+            }
+            const res = await syncFolderForOffline(offline_owner, collected, controller.signal, (progress) =>
+                setFolderSync({ folderName: folder.name, progress }),
+            );
+            const parts: string[] = [];
+            if (res.downloaded > 0) parts.push(t(`${res.downloaded} saved`, `${res.downloaded} ذخیره شد`));
+            if (res.updated > 0) parts.push(t(`${res.updated} updated`, `${res.updated} به‌روزرسانی شد`));
+            if (res.alreadyUpToDate > 0)
+                parts.push(t(`${res.alreadyUpToDate} already up to date`, `${res.alreadyUpToDate} از قبل به‌روز`));
+            if (res.skippedOversize > 0)
+                parts.push(t(`${res.skippedOversize} over 64 MB`, `${res.skippedOversize} بیش از ۶۴ مگابایت`));
+            if (res.skippedBudget > 0)
+                parts.push(t(`${res.skippedBudget} skipped (full)`, `${res.skippedBudget} رد شد (کمبود فضا)`));
+            if (res.failed > 0) parts.push(t(`${res.failed} failed`, `${res.failed} ناموفق`));
+            if (res.failed > 0) {
+                toast.error(parts.join(' · '));
+            } else {
+                toast.success(parts.join(' · ') || t('Folder synced offline.', 'پوشه برای آفلاین همگام‌سازی شد.'));
+            }
+        } catch (err) {
+            if (!controller.signal.aborted) {
+                toast.error(formatOfflineError(err, locale));
+            } else {
+                toast.info(t('Folder sync cancelled.', 'همگام‌سازی پوشه لغو شد.'));
+            }
+        } finally {
+            folderSyncAbort.current = null;
+            if (mounted.current) setFolderSync(null);
+        }
+    }
     function operationButtons(items: Entry[], contextMenu = false) {
         const single = items.length === 1 ? items[0] : null;
         const icons: Record<Action['kind'], LucideIcon> = {
@@ -1087,6 +1154,35 @@ function FileManager({
                     offlineReady &&
                     single?.kind === 'file' &&
                     render('offline', () => begin({ kind: 'offline', item: single }))}
+                {!trash &&
+                    offlineReady &&
+                    single?.kind === 'directory' &&
+                    (contextMenu ? (
+                        <button
+                            key="folder-offline"
+                            role="menuitem"
+                            data-save-folder-offline
+                            className="flex w-full items-center gap-2 rounded-md px-3 py-2 text-start text-sm hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
+                            disabled={unavailable || folderSync !== null}
+                            onClick={() => {
+                                closeMenu();
+                                void startFolderOfflineSync(single);
+                            }}
+                        >
+                            <HardDriveDownload className="size-4 shrink-0" aria-hidden="true" />
+                            {t('Save folder offline', 'ذخیره آفلاین پوشه')}
+                        </button>
+                    ) : (
+                        <DropdownMenuItem
+                            key="folder-offline"
+                            data-save-folder-offline
+                            disabled={unavailable || folderSync !== null}
+                            onSelect={() => void startFolderOfflineSync(single)}
+                        >
+                            <HardDriveDownload aria-hidden="true" />
+                            {t('Save folder offline', 'ذخیره آفلاین پوشه')}
+                        </DropdownMenuItem>
+                    ))}
                 {!trash &&
                     items.length > 1 &&
                     items.every((item) => item.kind === 'file' && item.metadata_revision !== undefined) &&
@@ -1930,6 +2026,52 @@ function FileManager({
                                 {t('Clear', 'پاک کردن')}
                             </Button>
                         </div>
+                    </div>
+                )}
+                {folderSync && (
+                    <div
+                        role="status"
+                        data-folder-sync-progress
+                        className="flex flex-col gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs sm:flex-row sm:items-center sm:justify-between"
+                    >
+                        <div className="min-w-0 flex-1 space-y-1">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="font-medium text-emerald-900 dark:text-emerald-200">
+                                    {t(
+                                        `Saving folder "${folderSync.folderName}" offline…`,
+                                        `در حال ذخیره آفلاین پوشه «${folderSync.folderName}»…`,
+                                    )}
+                                </span>
+                                <span className="tabular-nums text-emerald-800 dark:text-emerald-300">
+                                    {folderSync.progress.total > 0
+                                        ? `${folderSync.progress.completed}/${folderSync.progress.total}`
+                                        : '…'}
+                                </span>
+                            </div>
+                            {folderSync.progress.currentFileName && (
+                                <p className="truncate text-[11px] text-muted-foreground">
+                                    {folderSync.progress.currentFileName}
+                                </p>
+                            )}
+                            <Progress
+                                max={Math.max(1, folderSync.progress.total * 100)}
+                                value={
+                                    folderSync.progress.total > 0
+                                        ? folderSync.progress.completed * 100 + folderSync.progress.currentPercent
+                                        : 0
+                                }
+                                className="h-1.5"
+                            />
+                        </div>
+                        <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="h-7 shrink-0 text-xs"
+                            onClick={() => folderSyncAbort.current?.abort()}
+                        >
+                            {t('Cancel', 'لغو')}
+                        </Button>
                     </div>
                 )}
                 {notice && (

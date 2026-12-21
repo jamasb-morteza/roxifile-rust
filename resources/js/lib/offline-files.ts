@@ -23,14 +23,32 @@ import {
     createIndexedDbDriver,
     detectBrowserStorageCapabilities,
     loadBrowserOfflinePreferences,
+    migrateVerifiedCopy,
+    summarizeDriverUsage,
     validateOwnerId,
+    validateStoredPath,
     type BrowserOfflinePreferences,
     type BrowserStorageCapabilities,
+    type DriverUsageSummary,
     type OfflineCatalogRecord,
     type OfflineDriverId,
     type OfflineStorageDriver,
     type StorageLike,
 } from './offline-storage-arch.ts';
+import {
+    disconnectLocalFolder,
+    getConnectedLocalFolder,
+    getLocalOfflineDriver,
+    type ConnectedLocalFolder,
+    type LocalFolderHandleStore,
+} from './offline-local-folder.ts';
+import { clearTusStagingOnLogout } from './transfer-staging.ts';
+import {
+    planSelectiveOfflineSync,
+    type DesiredOfflineFile,
+    type LockAdapter,
+    type StageStorageAdapter,
+} from './tus-offline-recovery.ts';
 
 export const OFFLINE_PINS_CHANGED_EVENT = 'roxifile:offline-pins-changed';
 const OPFS_ROOT = 'roxifile-offline-pins-v1';
@@ -170,6 +188,10 @@ export function classifyOfflineError(err: unknown): OfflineErrorCode {
     return 'unknown';
 }
 
+export function getConfiguredOfflineBudget(storage?: StorageLike): number {
+    return loadBrowserOfflinePreferences(undefined, storage).budgetBytes;
+}
+
 export function isOfflineSupported(capabilities?: BrowserStorageCapabilities): boolean {
     if (opfsSupported()) return true;
     const caps = capabilities ?? detectBrowserStorageCapabilities();
@@ -179,17 +201,118 @@ export function isOfflineSupported(capabilities?: BrowserStorageCapabilities): b
 export function resolveEffectiveOfflineDriver(
     prefs?: BrowserOfflinePreferences,
     capabilities?: BrowserStorageCapabilities,
-): 'opfs' | 'indexeddb' | null {
+    options?: { localConnected?: boolean },
+): OfflineDriverId | null {
     const caps = capabilities ?? detectBrowserStorageCapabilities();
     const resolvedPrefs = prefs ?? loadBrowserOfflinePreferences(caps);
     const hasOpfs = opfsSupported();
     const hasIdb = caps.secureContext && caps.indexedDb && caps.webCrypto;
 
+    if (resolvedPrefs.preferredDriver === 'local' && options?.localConnected === true) return 'local';
     if (resolvedPrefs.preferredDriver === 'indexeddb' && hasIdb) return 'indexeddb';
     if (resolvedPrefs.preferredDriver === 'opfs' && hasOpfs) return 'opfs';
     if (hasOpfs) return 'opfs';
     if (hasIdb) return 'indexeddb';
     return null;
+}
+
+export function createOpfsPinDriver(): OfflineStorageDriver {
+    const openOwnerDir = async (owner: string, create: boolean) => {
+        const cleanOwner = validateOwnerId(owner);
+        const root = await navigator.storage.getDirectory();
+        const pins = await root.getDirectoryHandle(OPFS_ROOT, { create });
+        return (await pins.getDirectoryHandle(`owner-${cleanOwner}`, { create })) as FileSystemDirectoryHandle & {
+            values(): AsyncIterableIterator<FileSystemHandle>;
+        };
+    };
+    return {
+        id: 'opfs',
+        available: () => opfsSupported(),
+        async read(owner, path) {
+            const cleanPath = validateStoredPath(path);
+            if (!parsePinName(cleanPath)) throw new Error('Invalid offline pin path.');
+            const dir = await openOwnerDir(owner, false);
+            const handle = await dir.getFileHandle(cleanPath);
+            return new Uint8Array(await (await handle.getFile()).arrayBuffer());
+        },
+        async write(owner, path, bytes) {
+            const cleanPath = validateStoredPath(path);
+            if (!parsePinName(cleanPath)) throw new Error('Invalid offline pin path.');
+            const dir = await openOwnerDir(owner, true);
+            const handle = await dir.getFileHandle(cleanPath, { create: true });
+            const writable = await handle.createWritable();
+            const exact = new Uint8Array(bytes.byteLength);
+            exact.set(bytes);
+            try {
+                await writable.write(exact);
+                await writable.close();
+            } catch (err) {
+                await writable.abort().catch(() => {});
+                throw err;
+            }
+        },
+        async list(owner) {
+            try {
+                const dir = await openOwnerDir(owner, false);
+                const names: string[] = [];
+                for await (const entry of dir.values()) {
+                    if (entry.kind === 'file' && parsePinName(entry.name)) names.push(entry.name);
+                }
+                return names.sort();
+            } catch (err) {
+                if (err instanceof DOMException && err.name === 'NotFoundError') return [];
+                throw err;
+            }
+        },
+        async remove(owner, path) {
+            const cleanPath = validateStoredPath(path);
+            if (!parsePinName(cleanPath)) throw new Error('Invalid offline pin path.');
+            try {
+                const dir = await openOwnerDir(owner, false);
+                await dir.removeEntry(cleanPath);
+            } catch (err) {
+                if (!(err instanceof DOMException && err.name === 'NotFoundError')) throw err;
+            }
+        },
+        async clear(owner) {
+            const cleanOwner = validateOwnerId(owner);
+            try {
+                const root = await navigator.storage.getDirectory();
+                const pins = await root.getDirectoryHandle(OPFS_ROOT, { create: false });
+                await pins.removeEntry(`owner-${cleanOwner}`, { recursive: true });
+            } catch (err) {
+                if (!(err instanceof DOMException && err.name === 'NotFoundError')) throw err;
+            }
+        },
+    };
+}
+
+async function resolveLocalDriverOption(
+    owner: string,
+    options?: {
+        localDriver?: OfflineStorageDriver | null;
+        handleStore?: LocalFolderHandleStore;
+        storage?: StorageLike;
+    },
+): Promise<OfflineStorageDriver | null> {
+    if (options?.localDriver !== undefined) return options.localDriver;
+    return getLocalOfflineDriver(owner, { handleStore: options?.handleStore, storage: options?.storage });
+}
+
+async function listDriverEntries(owner: string, driver: OfflineStorageDriver): Promise<Map<string, number>> {
+    const map = new Map<string, number>();
+    if (!driver.available()) return map;
+    try {
+        const names = await driver.list(owner);
+        for (const name of names) {
+            const parsed = parsePinName(name);
+            if (!parsed) continue;
+            map.set(name, parsed.size);
+        }
+    } catch {
+        // Ignore transient driver read errors during listing.
+    }
+    return map;
 }
 
 function emitPinsChanged() {
@@ -377,9 +500,15 @@ export async function pinFileForOffline(
     signal: AbortSignal,
     onProgress: (phase: 'prepare' | 'download' | 'verify', bytes: number) => void,
     options?: {
-        driverOverride?: 'opfs' | 'indexeddb';
+        driverOverride?: OfflineDriverId;
         catalogStore?: OfflineCatalogStore;
         indexedDbDriver?: OfflineStorageDriver;
+        localDriver?: OfflineStorageDriver | null;
+        handleStore?: LocalFolderHandleStore;
+        storage?: StorageLike;
+        budgetBytes?: number;
+        pollMs?: number;
+        maxPolls?: number;
     },
 ): Promise<OfflineCatalogRecord> {
     assertLocalScope(owner);
@@ -390,33 +519,44 @@ export async function pinFileForOffline(
         throw new OfflineActionError('file_too_large', 'Unsupported or invalid offline file identity.');
     }
 
-    const driver = options?.driverOverride ?? resolveEffectiveOfflineDriver();
+    const localDriver = await resolveLocalDriverOption(owner, options);
+    const prefs = loadBrowserOfflinePreferences(undefined, options?.storage);
+    const budgetBytes = options?.budgetBytes ?? prefs.budgetBytes;
+    const driver =
+        options?.driverOverride ??
+        resolveEffectiveOfflineDriver(prefs, undefined, { localConnected: Boolean(localDriver) });
     if (!driver) {
         throw new OfflineActionError('unknown', 'No browser offline storage driver is available.');
     }
 
-    await ensureServerDownloadReady(p, signal, onProgress);
+    await ensureServerDownloadReady(p, signal, onProgress, {
+        pollMs: options?.pollMs,
+        maxPolls: options?.maxPolls,
+    });
 
     const storedPath = pinName(p);
-    const catalog = options?.catalogStore ?? new OfflineCatalogStore();
+    const catalog = options?.catalogStore ?? new OfflineCatalogStore(options?.storage);
 
     if (driver === 'opfs') {
         try {
-            await opfsPin(owner, p, signal, (phase, bytes) => onProgress(phase, bytes));
+            await opfsPin(owner, p, signal, (phase, bytes) => onProgress(phase, bytes), budgetBytes);
         } catch (err) {
             throw new OfflineActionError(classifyOfflineError(err), err instanceof Error ? err.message : undefined);
         }
     } else {
+        const targetDriver = driver === 'local' ? localDriver : (options?.indexedDbDriver ?? createIndexedDbDriver());
+        if (!targetDriver) {
+            throw new OfflineActionError('unknown', 'Selected local folder is not connected.');
+        }
         await checkServerOwner(owner, signal);
-        const idb = options?.indexedDbDriver ?? createIndexedDbDriver();
         const existingRecords = catalog.list(owner);
-        const already = existingRecords.find((r) => r.driver === 'indexeddb' && r.storedPath === storedPath);
+        const already = existingRecords.find((r) => r.driver === driver && r.storedPath === storedPath);
         if (!already) {
             const usedBytes = existingRecords.reduce((sum, r) => sum + r.size, 0);
-            if (existingRecords.length >= DEFAULT_MAX_ENTRIES || usedBytes + p.size > OWNER_BUDGET) {
+            if (existingRecords.length >= DEFAULT_MAX_ENTRIES || usedBytes + p.size > budgetBytes) {
                 throw new OfflineActionError('budget_exceeded', 'Offline account budget exceeded.');
             }
-            if (typeof navigator.storage?.estimate === 'function') {
+            if (driver !== 'local' && typeof navigator.storage?.estimate === 'function') {
                 const estimate = await navigator.storage.estimate();
                 if (
                     typeof estimate.quota === 'number' &&
@@ -488,7 +628,7 @@ export async function pinFileForOffline(
             if (head.status !== 200 || head.headers.get('Content-Length') !== String(p.size)) {
                 throw new OfflineActionError('server_not_ready', 'Current version changed or unavailable.');
             }
-            await idb.write(owner, storedPath, merged);
+            await targetDriver.write(owner, storedPath, merged);
         }
     }
 
@@ -517,6 +657,9 @@ export async function listOfflineFiles(
     options?: {
         catalogStore?: OfflineCatalogStore;
         indexedDbDriver?: OfflineStorageDriver;
+        localDriver?: OfflineStorageDriver | null;
+        handleStore?: LocalFolderHandleStore;
+        storage?: StorageLike;
     },
 ): Promise<{
     files: OfflineFileView[];
@@ -529,11 +672,13 @@ export async function listOfflineFiles(
         await checkServerOwner(owner, signal);
     }
 
-    const catalog = options?.catalogStore ?? new OfflineCatalogStore();
+    const catalog = options?.catalogStore ?? new OfflineCatalogStore(options?.storage);
     const idb = options?.indexedDbDriver ?? createIndexedDbDriver();
-    const [opfsEntries, idbEntries] = await Promise.all([
+    const localDriver = await resolveLocalDriverOption(owner, options);
+    const [opfsEntries, idbEntries, localEntries] = await Promise.all([
         listOpfsEntries(owner),
         idb.available() ? listIdbEntries(owner, idb) : Promise.resolve(new Map<string, number>()),
+        localDriver ? listDriverEntries(owner, localDriver) : Promise.resolve(new Map<string, number>()),
     ]);
 
     const views: OfflineFileView[] = [];
@@ -542,7 +687,7 @@ export async function listOfflineFiles(
     for (const rec of catalog.list(owner)) {
         const key = `${rec.driver}:${rec.storedPath}`;
         seen.add(key);
-        const actualMap = rec.driver === 'opfs' ? opfsEntries : rec.driver === 'indexeddb' ? idbEntries : new Map();
+        const actualMap = rec.driver === 'opfs' ? opfsEntries : rec.driver === 'indexeddb' ? idbEntries : localEntries;
         const actualSize = actualMap.get(rec.storedPath);
         const status: OfflineFileView['status'] =
             actualSize === undefined ? 'missing' : actualSize === rec.size ? 'present' : 'incomplete';
@@ -577,17 +722,30 @@ export async function listOfflineFiles(
         });
     }
 
+    for (const [name, actualSize] of localEntries.entries()) {
+        if (seen.has(`local:${name}`)) continue;
+        const parsed = parsePinName(name);
+        if (!parsed) continue;
+        const rec = recordFromPin(parsed, 'local', name);
+        views.push({
+            ...rec,
+            status: actualSize === parsed.size ? 'present' : 'incomplete',
+            actualSize,
+        });
+    }
+
     views.sort((a, b) => b.pinnedAtUnix - a.pinnedAtUnix || a.name.localeCompare(b.name));
     const usedBytes = views.reduce(
         (sum, item) => sum + (item.status === 'missing' ? 0 : Math.max(item.actualSize, item.size)),
         0,
     );
+    const prefs = loadBrowserOfflinePreferences(undefined, options?.storage);
 
     return {
         files: views,
         usedBytes,
-        budgetBytes: OWNER_BUDGET,
-        activeDriver: resolveEffectiveOfflineDriver(),
+        budgetBytes: prefs.budgetBytes,
+        activeDriver: resolveEffectiveOfflineDriver(prefs, undefined, { localConnected: Boolean(localDriver) }),
     };
 }
 
@@ -595,6 +753,7 @@ export async function listOfflineFileIds(
     owner: string,
     catalogStore?: OfflineCatalogStore,
     indexedDbDriver?: OfflineStorageDriver,
+    localDriver?: OfflineStorageDriver | null,
 ): Promise<Set<string>> {
     const ids = new Set<string>();
     try {
@@ -611,6 +770,14 @@ export async function listOfflineFileIds(
         const idb = indexedDbDriver ?? createIndexedDbDriver();
         if (idb.available()) {
             const names = await idb.list(owner);
+            for (const name of names) {
+                const parsed = parsePinName(name);
+                if (parsed) ids.add(parsed.id);
+            }
+        }
+        const local = localDriver !== undefined ? localDriver : await getLocalOfflineDriver(owner);
+        if (local) {
+            const names = await local.list(owner);
             for (const name of names) {
                 const parsed = parsePinName(name);
                 if (parsed) ids.add(parsed.id);
@@ -642,6 +809,9 @@ export async function readVerifiedOfflineFile(
     onProgress?: (bytes: number) => void,
     options?: {
         indexedDbDriver?: OfflineStorageDriver;
+        localDriver?: OfflineStorageDriver | null;
+        handleStore?: LocalFolderHandleStore;
+        storage?: StorageLike;
     },
 ): Promise<{
     bytes: Uint8Array;
@@ -665,12 +835,18 @@ export async function readVerifiedOfflineFile(
         } catch (err) {
             throw new OfflineActionError(classifyOfflineError(err), err instanceof Error ? err.message : undefined);
         }
-    } else if (record.driver === 'indexeddb') {
+    } else if (record.driver === 'indexeddb' || record.driver === 'local') {
         if (typeof navigator !== 'undefined' && navigator.onLine) {
             await checkServerOwner(owner, signal);
         }
-        const idb = options?.indexedDbDriver ?? createIndexedDbDriver();
-        bytes = await idb.read(owner, record.storedPath);
+        const driver =
+            record.driver === 'local'
+                ? await resolveLocalDriverOption(owner, options)
+                : (options?.indexedDbDriver ?? createIndexedDbDriver());
+        if (!driver) {
+            throw new OfflineActionError('unknown', 'Selected local folder is not connected.');
+        }
+        bytes = await driver.read(owner, record.storedPath);
         if (bytes.byteLength !== p.size) {
             throw new OfflineActionError('integrity_failed', 'Offline content verification failed.');
         }
@@ -713,6 +889,9 @@ export async function removeOfflineFile(
     options?: {
         catalogStore?: OfflineCatalogStore;
         indexedDbDriver?: OfflineStorageDriver;
+        localDriver?: OfflineStorageDriver | null;
+        handleStore?: LocalFolderHandleStore;
+        storage?: StorageLike;
     },
 ): Promise<void> {
     assertLocalScope(owner);
@@ -729,15 +908,20 @@ export async function removeOfflineFile(
         } catch (err) {
             throw new OfflineActionError(classifyOfflineError(err), err instanceof Error ? err.message : undefined);
         }
-    } else if (record.driver === 'indexeddb') {
+    } else if (record.driver === 'indexeddb' || record.driver === 'local') {
         if (typeof navigator !== 'undefined' && navigator.onLine) {
             await checkServerOwner(owner, signal);
         }
-        const idb = options?.indexedDbDriver ?? createIndexedDbDriver();
-        await idb.remove(owner, record.storedPath);
+        const driver =
+            record.driver === 'local'
+                ? await resolveLocalDriverOption(owner, options)
+                : (options?.indexedDbDriver ?? createIndexedDbDriver());
+        if (driver) {
+            await driver.remove(owner, record.storedPath);
+        }
     }
 
-    const catalog = options?.catalogStore ?? new OfflineCatalogStore();
+    const catalog = options?.catalogStore ?? new OfflineCatalogStore(options?.storage);
     catalog.remove(owner, record.fileId, record.version);
     emitPinsChanged();
 }
@@ -748,17 +932,22 @@ export async function reconcileAndCleanOfflineStorage(
     options?: {
         catalogStore?: OfflineCatalogStore;
         indexedDbDriver?: OfflineStorageDriver;
+        localDriver?: OfflineStorageDriver | null;
+        handleStore?: LocalFolderHandleStore;
+        storage?: StorageLike;
     },
 ): Promise<{ removedMissing: number; removedCorrupt: number; removedOrphans: number; verified: number }> {
     assertLocalScope(owner);
     if (typeof navigator !== 'undefined' && navigator.onLine) {
         await checkServerOwner(owner, signal);
     }
-    const catalog = options?.catalogStore ?? new OfflineCatalogStore();
+    const catalog = options?.catalogStore ?? new OfflineCatalogStore(options?.storage);
     const idb = options?.indexedDbDriver ?? createIndexedDbDriver();
+    const localDriver = await resolveLocalDriverOption(owner, options);
     const records = catalog.list(owner);
     const trackedOpfs = new Set(records.filter((r) => r.driver === 'opfs').map((r) => r.storedPath));
     const trackedIdb = new Set(records.filter((r) => r.driver === 'indexeddb').map((r) => r.storedPath));
+    const trackedLocal = new Set(records.filter((r) => r.driver === 'local').map((r) => r.storedPath));
 
     let removedMissing = 0;
     let removedCorrupt = 0;
@@ -766,15 +955,24 @@ export async function reconcileAndCleanOfflineStorage(
     let verified = 0;
 
     for (const rec of records) {
+        if (rec.driver === 'local' && !localDriver) {
+            // Preserve local metadata when the folder is disconnected or awaiting permission.
+            continue;
+        }
         try {
-            await readVerifiedOfflineFile(owner, rec, signal, undefined, { indexedDbDriver: idb });
+            await readVerifiedOfflineFile(owner, rec, signal, undefined, {
+                indexedDbDriver: idb,
+                localDriver,
+            });
             verified += 1;
         } catch (err) {
             const code = classifyOfflineError(err);
             if (code === 'account_changed' || code === 'cancelled') throw err;
-            await removeOfflineFile(owner, rec, signal, { catalogStore: catalog, indexedDbDriver: idb }).catch(
-                () => {},
-            );
+            await removeOfflineFile(owner, rec, signal, {
+                catalogStore: catalog,
+                indexedDbDriver: idb,
+                localDriver,
+            }).catch(() => {});
             catalog.remove(owner, rec.fileId, rec.version);
             if (code === 'integrity_failed') removedCorrupt += 1;
             else removedMissing += 1;
@@ -804,6 +1002,16 @@ export async function reconcileAndCleanOfflineStorage(
         }
     }
 
+    if (localDriver) {
+        const localNames = await localDriver.list(owner).catch(() => []);
+        for (const name of localNames) {
+            if (!trackedLocal.has(name)) {
+                await localDriver.remove(owner, name).catch(() => {});
+                removedOrphans += 1;
+            }
+        }
+    }
+
     emitPinsChanged();
     return { removedMissing, removedCorrupt, removedOrphans, verified };
 }
@@ -814,14 +1022,18 @@ export async function clearAllOfflineFiles(
     options?: {
         catalogStore?: OfflineCatalogStore;
         indexedDbDriver?: OfflineStorageDriver;
+        localDriver?: OfflineStorageDriver | null;
+        handleStore?: LocalFolderHandleStore;
+        storage?: StorageLike;
     },
 ): Promise<void> {
     assertLocalScope(owner);
     if (typeof navigator !== 'undefined' && navigator.onLine) {
         await checkServerOwner(owner, signal);
     }
-    const catalog = options?.catalogStore ?? new OfflineCatalogStore();
+    const catalog = options?.catalogStore ?? new OfflineCatalogStore(options?.storage);
     const idb = options?.indexedDbDriver ?? createIndexedDbDriver();
+    const localDriver = await resolveLocalDriverOption(owner, options);
 
     if (opfsSupported()) {
         try {
@@ -837,8 +1049,255 @@ export async function clearAllOfflineFiles(
         await idb.clear(owner);
     }
 
+    if (localDriver) {
+        await localDriver.clear(owner).catch(() => {});
+    }
+
     catalog.clear(owner);
     emitPinsChanged();
+}
+
+export async function getOfflineStorageOverview(
+    owner: string,
+    signal: AbortSignal,
+    options?: {
+        catalogStore?: OfflineCatalogStore;
+        indexedDbDriver?: OfflineStorageDriver;
+        localDriver?: OfflineStorageDriver | null;
+        handleStore?: LocalFolderHandleStore;
+        storage?: StorageLike;
+    },
+): Promise<{
+    usage: Record<OfflineDriverId, DriverUsageSummary>;
+    totalCount: number;
+    totalBytes: number;
+    budgetBytes: number;
+    connectedFolder: ConnectedLocalFolder | null;
+}> {
+    const listed = await listOfflineFiles(owner, signal, options);
+    const usage = summarizeDriverUsage(listed.files);
+    const connectedFolder = await getConnectedLocalFolder(owner, {
+        handleStore: options?.handleStore,
+        storage: options?.storage,
+    });
+    return {
+        usage,
+        totalCount: listed.files.length,
+        totalBytes: listed.usedBytes,
+        budgetBytes: listed.budgetBytes,
+        connectedFolder,
+    };
+}
+
+export async function migrateOfflineFilesDriver(
+    owner: string,
+    targetDriverId: OfflineDriverId,
+    signal: AbortSignal,
+    onProgress?: (progress: { completed: number; total: number; fileName: string }) => void,
+    options?: {
+        catalogStore?: OfflineCatalogStore;
+        opfsDriver?: OfflineStorageDriver;
+        indexedDbDriver?: OfflineStorageDriver;
+        localDriver?: OfflineStorageDriver | null;
+        handleStore?: LocalFolderHandleStore;
+        storage?: StorageLike;
+    },
+): Promise<{ migrated: number; skipped: number; failed: number }> {
+    assertLocalScope(owner);
+    if (typeof navigator !== 'undefined' && navigator.onLine) {
+        await checkServerOwner(owner, signal);
+    }
+
+    const catalog = options?.catalogStore ?? new OfflineCatalogStore(options?.storage);
+    const opfsDriver = options?.opfsDriver ?? createOpfsPinDriver();
+    const idbDriver = options?.indexedDbDriver ?? createIndexedDbDriver();
+    const localDriver = await resolveLocalDriverOption(owner, options);
+
+    const resolveDriver = (id: OfflineDriverId): OfflineStorageDriver | null => {
+        if (id === 'opfs') return opfsDriver.available() ? opfsDriver : null;
+        if (id === 'indexeddb') return idbDriver.available() ? idbDriver : null;
+        return localDriver;
+    };
+
+    const targetDriver = resolveDriver(targetDriverId);
+    if (!targetDriver) {
+        throw new OfflineActionError('unknown', `Target offline driver "${targetDriverId}" is unavailable.`);
+    }
+
+    const records = catalog.list(owner);
+    const candidates = records.filter((r) => r.driver !== targetDriverId);
+    let migrated = 0;
+    let skipped = records.length - candidates.length;
+    let failed = 0;
+
+    for (let i = 0; i < candidates.length; i++) {
+        signal.throwIfAborted();
+        const record = candidates[i];
+        onProgress?.({ completed: i, total: candidates.length, fileName: record.name });
+        const sourceDriver = resolveDriver(record.driver);
+        if (!sourceDriver) {
+            skipped += 1;
+            continue;
+        }
+        try {
+            const moved = await migrateVerifiedCopy(owner, record, sourceDriver, targetDriver);
+            catalog.upsert(owner, moved);
+            migrated += 1;
+        } catch {
+            // migrateVerifiedCopy preserves the source copy on any failure.
+            failed += 1;
+        }
+    }
+
+    onProgress?.({ completed: candidates.length, total: candidates.length, fileName: '' });
+    emitPinsChanged();
+    return { migrated, skipped, failed };
+}
+
+export type FolderSyncProgress = {
+    completed: number;
+    total: number;
+    currentFileName: string;
+    currentPercent: number;
+};
+
+export type FolderSyncResult = {
+    downloaded: number;
+    updated: number;
+    alreadyUpToDate: number;
+    skippedOversize: number;
+    skippedBudget: number;
+    failed: number;
+};
+
+export async function syncFolderForOffline(
+    owner: string,
+    remoteFiles: readonly Pick<
+        FileEntry,
+        'id' | 'name' | 'mime_type' | 'extension' | 'current_version' | 'size_bytes' | 'sha256'
+    >[],
+    signal: AbortSignal,
+    onProgress?: (progress: FolderSyncProgress) => void,
+    options?: {
+        driverOverride?: OfflineDriverId;
+        catalogStore?: OfflineCatalogStore;
+        indexedDbDriver?: OfflineStorageDriver;
+        localDriver?: OfflineStorageDriver | null;
+        handleStore?: LocalFolderHandleStore;
+        storage?: StorageLike;
+        budgetBytes?: number;
+        pollMs?: number;
+        maxPolls?: number;
+    },
+): Promise<FolderSyncResult> {
+    assertLocalScope(owner);
+    const catalog = options?.catalogStore ?? new OfflineCatalogStore(options?.storage);
+    const prefs = loadBrowserOfflinePreferences(undefined, options?.storage);
+    const localDriver = await resolveLocalDriverOption(owner, options);
+    const effectiveDriver =
+        options?.driverOverride ??
+        resolveEffectiveOfflineDriver(prefs, undefined, { localConnected: Boolean(localDriver) });
+    if (!effectiveDriver) {
+        throw new OfflineActionError('unknown', 'No browser offline storage driver is available.');
+    }
+
+    const eligible: DesiredOfflineFile[] = [];
+    const byFileId = new Map<string, (typeof remoteFiles)[number]>();
+    let skippedOversize = 0;
+    for (const file of remoteFiles) {
+        try {
+            const p = identity(file);
+            eligible.push({
+                fileId: p.id,
+                version: p.version,
+                name: file.name,
+                size: p.size,
+                sha256: p.digest,
+            });
+            byFileId.set(p.id, file);
+        } catch {
+            skippedOversize += 1;
+        }
+    }
+
+    const budgetBytes = options?.budgetBytes ?? prefs.budgetBytes;
+    const plan = planSelectiveOfflineSync(eligible, catalog.list(owner), {
+        preferredDriver: effectiveDriver,
+        budgetBytes,
+        maxEntries: DEFAULT_MAX_ENTRIES,
+        logoutRetention: prefs.logoutRetention,
+    });
+
+    const queue: Array<{ desired: DesiredOfflineFile; previous?: OfflineCatalogRecord }> = [
+        ...plan.toDownload.map((desired) => ({ desired })),
+        ...plan.toReplace.map(({ desired, previous }) => ({ desired, previous })),
+    ];
+
+    let downloaded = 0;
+    let updated = 0;
+    let failed = 0;
+
+    for (let i = 0; i < queue.length; i++) {
+        signal.throwIfAborted();
+        const entry = queue[i];
+        const file = byFileId.get(entry.desired.fileId);
+        if (!file) continue;
+        onProgress?.({
+            completed: i,
+            total: queue.length,
+            currentFileName: file.name,
+            currentPercent: 0,
+        });
+        try {
+            await pinFileForOffline(
+                owner,
+                file,
+                signal,
+                (_phase, bytes) => {
+                    const pct =
+                        entry.desired.size > 0 ? Math.min(100, Math.round((bytes * 100) / entry.desired.size)) : 0;
+                    onProgress?.({
+                        completed: i,
+                        total: queue.length,
+                        currentFileName: file.name,
+                        currentPercent: pct,
+                    });
+                },
+                {
+                    ...options,
+                    driverOverride: effectiveDriver,
+                    localDriver,
+                    budgetBytes,
+                },
+            );
+            if (entry.previous) {
+                await removeOfflineFile(owner, entry.previous, signal, {
+                    catalogStore: catalog,
+                    indexedDbDriver: options?.indexedDbDriver,
+                    localDriver,
+                    handleStore: options?.handleStore,
+                    storage: options?.storage,
+                }).catch(() => {});
+                updated += 1;
+            } else {
+                downloaded += 1;
+            }
+        } catch (err) {
+            const code = classifyOfflineError(err);
+            if (code === 'cancelled' || code === 'account_changed') throw err;
+            failed += 1;
+        }
+    }
+
+    onProgress?.({ completed: queue.length, total: queue.length, currentFileName: '', currentPercent: 100 });
+    return {
+        downloaded,
+        updated,
+        alreadyUpToDate: plan.alreadySynced.length,
+        skippedOversize,
+        skippedBudget: plan.skippedBudget.length,
+        failed,
+    };
 }
 
 export async function clearOfflineSessionOnLogout(
@@ -848,17 +1307,33 @@ export async function clearOfflineSessionOnLogout(
         catalogStore?: OfflineCatalogStore;
         indexedDbDriver?: OfflineStorageDriver;
         musicDriver?: OfflineStorageDriver;
+        localDriver?: OfflineStorageDriver | null;
+        handleStore?: LocalFolderHandleStore;
+        stageAdapter?: StageStorageAdapter;
+        lockAdapter?: LockAdapter;
+        opfsCheck?: () => boolean;
     },
 ): Promise<{ clearedCopies: boolean }> {
     const prefs = loadBrowserOfflinePreferences(undefined, options?.storage);
     // Always invalidate the local owner marker synchronously before any async cleanup.
     clearOfflineOwner();
-    if (prefs.logoutRetention !== 'clear' || !owner) {
+    if (!owner) {
         return { clearedCopies: false };
     }
     try {
         validateOwnerId(owner);
     } catch {
+        return { clearedCopies: false };
+    }
+
+    await clearTusStagingOnLogout(owner, prefs.logoutRetention, {
+        stageAdapter: options?.stageAdapter,
+        storage: options?.storage,
+        lockAdapter: options?.lockAdapter,
+        opfsCheck: options?.opfsCheck,
+    }).catch(() => {});
+
+    if (prefs.logoutRetention !== 'clear') {
         return { clearedCopies: false };
     }
 
@@ -882,6 +1357,22 @@ export async function clearOfflineSessionOnLogout(
         } catch {
             // Best-effort cleanup on sign-out.
         }
+    }
+
+    try {
+        // Never prompt on logout: only clear if permission is already granted.
+        const localDriver = await resolveLocalDriverOption(owner, options);
+        if (localDriver) {
+            await localDriver.clear(owner);
+        }
+        if (options?.handleStore || typeof globalThis.indexedDB !== 'undefined') {
+            await disconnectLocalFolder(owner, {
+                handleStore: options?.handleStore,
+                storage: options?.storage,
+            });
+        }
+    } catch {
+        // Best-effort local folder cleanup on sign-out.
     }
 
     if (options?.musicDriver) {

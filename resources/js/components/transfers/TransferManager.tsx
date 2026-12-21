@@ -43,6 +43,8 @@ import {
     uploadBytes,
     withTransferLock,
 } from '../../lib/tus-client';
+import { TransferStagingController } from '../../lib/transfer-staging';
+import type { TusRecoveryRecord } from '../../lib/tus-offline-recovery';
 import { UploadDialog } from './UploadDialog';
 
 const button = buttonVariants({
@@ -450,6 +452,10 @@ export default memo(function TransferManager({
     const [historyLoading, setHistoryLoading] = useState(false);
     const [historyError, setHistoryError] = useState('');
     const [busyAction, setBusyAction] = useState<string | null>(null);
+    const [stagedByTusUrl, setStagedByTusUrl] = useState<Record<string, TusRecoveryRecord>>({});
+    const stagingRef = useRef<TransferStagingController | null>(null);
+    if (!stagingRef.current) stagingRef.current = new TransferStagingController();
+    const hydrationAttemptedRef = useRef(new Set<string>());
     const files = useRef(new Map<string, File>());
     const running = useRef<{ key: string; controller: AbortController; done: Promise<void> } | null>(null);
     const owner = useRef<string | null>(null);
@@ -536,9 +542,102 @@ export default memo(function TransferManager({
     function change(key: string, patch: Partial<QueueItem>) {
         save(queueRef.current.map((item) => (item.key === key ? { ...item, ...patch } : item)));
     }
+    function syncStagedIndex(scope: string | null) {
+        const staging = stagingRef.current;
+        if (!scope || !staging) {
+            setStagedByTusUrl({});
+            return;
+        }
+        const map: Record<string, TusRecoveryRecord> = {};
+        for (const rec of staging.listRecoverable(scope)) {
+            if (rec.tusUrl) map[rec.tusUrl] = rec;
+        }
+        setStagedByTusUrl(map);
+    }
     function remove(key: string) {
+        const existing = queueRef.current.find((item) => item.key === key);
+        const scope = owner.current;
         files.current.delete(key);
         save(queueRef.current.filter((item) => item.key !== key));
+        if (scope && stagingRef.current) {
+            const target = existing?.path ?? key;
+            void stagingRef.current.markCompletedOrCancelled(scope, target).then(() => {
+                if (alive.current && owner.current === scope) syncStagedIndex(scope);
+            });
+        }
+    }
+    async function resumeStagedUpload(upload: Upload, record: TusRecoveryRecord) {
+        const scope = owner.current;
+        const staging = stagingRef.current;
+        if (!scope || !staging || !upload.fingerprint) return;
+        const path = '/tus/' + upload.id;
+        const existingBefore = queueRef.current.find((q) => q.path === path);
+        if (existingBefore && !(existingBefore.state === 'reselect' && !files.current.has(existingBefore.key))) return;
+        setBusyAction(`resume-staged:${upload.id}`);
+        try {
+            await staging.withRecoveryLock(scope, upload.id, async () => {
+                const hydrated = await staging.hydrateStagedFile(scope, record);
+                if (!hydrated) {
+                    await staging.markCompletedOrCancelled(scope, path);
+                    syncStagedIndex(scope);
+                    setError(
+                        t(
+                            'Saved upload copy is unavailable. Reselect the original file to resume.',
+                            'نسخه ذخیره‌شده آپلود در دسترس نیست. برای ادامه، فایل اصلی را دوباره انتخاب کنید.',
+                        ),
+                    );
+                    return;
+                }
+                const hash = await sourceFingerprint(hydrated, new AbortController().signal);
+                if (
+                    owner.current !== scope ||
+                    blobSize(hydrated).toString() !== upload.total_bytes ||
+                    hash !== upload.fingerprint
+                ) {
+                    await staging.markCompletedOrCancelled(scope, path);
+                    syncStagedIndex(scope);
+                    setError(
+                        t(
+                            'Saved upload copy did not match the server upload. Reselect the original file.',
+                            'نسخه ذخیره‌شده با آپلود سرور مطابقت ندارد. فایل اصلی را دوباره انتخاب کنید.',
+                        ),
+                    );
+                    return;
+                }
+                const currentItem = queueRef.current.find((q) => q.path === path);
+                if (currentItem) {
+                    if (currentItem.state !== 'reselect' || files.current.has(currentItem.key)) return;
+                    staging.updateRecord(scope, record.id, { state: 'uploading', tusUrl: path });
+                    files.current.set(currentItem.key, hydrated);
+                    change(currentItem.key, { state: 'queued', error: undefined });
+                    syncStagedIndex(scope);
+                    return;
+                }
+                if (queueRef.current.length >= 100) return;
+                staging.updateRecord(scope, record.id, { state: 'uploading', tusUrl: path });
+                files.current.set(record.id, hydrated);
+                save([
+                    ...queueRef.current,
+                    {
+                        key: record.id,
+                        batch: record.id,
+                        name: upload.name,
+                        size: upload.total_bytes,
+                        connection: '',
+                        directory: upload.directory,
+                        folders: [],
+                        fingerprint: upload.fingerprint,
+                        path,
+                        state: 'queued',
+                    },
+                ]);
+                syncStagedIndex(scope);
+            });
+        } catch (e) {
+            if (alive.current) setError(message(e, locale));
+        } finally {
+            if (alive.current) setBusyAction(null);
+        }
     }
     useEffect(() => {
         alive.current = true;
@@ -613,6 +712,52 @@ export default memo(function TransferManager({
                     browserNotificationsRef.current = enableNotifications;
                     setBrowserNotifications(enableNotifications);
                     setNotificationPermission(notificationsSupported ? Notification.permission : 'default');
+                    hydrationAttemptedRef.current.clear();
+                    if (stagingRef.current) {
+                        void stagingRef.current.sweepOrphans(next.owner).then(() => {
+                            if (alive.current && owner.current === next.owner) syncStagedIndex(next.owner);
+                        });
+                    }
+                    syncStagedIndex(next.owner);
+                }
+                const staging = stagingRef.current;
+                if (staging) {
+                    const recoverable = staging.listRecoverable(next.owner);
+                    for (const u of next.uploads) {
+                        const tusPath = '/tus/' + u.id;
+                        if (
+                            (u.state === 'completed' && u.verified) ||
+                            u.state === 'cancelled' ||
+                            u.terminated ||
+                            u.expired
+                        ) {
+                            if (recoverable.some((r) => r.tusUrl === tusPath)) {
+                                void staging.markCompletedOrCancelled(next.owner, tusPath).then(() => {
+                                    if (alive.current && owner.current === next.owner) syncStagedIndex(next.owner);
+                                });
+                            }
+                            continue;
+                        }
+                        const existingItem = queueRef.current.find((q) => q.path === tusPath);
+                        const needsHydration =
+                            !existingItem ||
+                            (existingItem.state === 'reselect' && !files.current.has(existingItem.key));
+                        if (
+                            navigator.onLine &&
+                            u.fingerprint &&
+                            u.ingress_bytes !== u.total_bytes &&
+                            u.state !== 'paused' &&
+                            needsHydration &&
+                            !hydrationAttemptedRef.current.has(u.id)
+                        ) {
+                            const rec = recoverable.find((r) => r.tusUrl === tusPath && r.state === 'uploading');
+                            if (rec) {
+                                hydrationAttemptedRef.current.add(u.id);
+                                void resumeStagedUpload(u, rec);
+                            }
+                        }
+                    }
+                    syncStagedIndex(next.owner);
                 }
                 const availableDrives = next.drives ?? [];
                 const nextManagedDrives =
@@ -987,6 +1132,22 @@ export default memo(function TransferManager({
                     throw new Error('Selected file does not match the original source');
                 if (owner.current !== scope) throw new Error('Account changed');
                 change(item.key, { fingerprint: hash });
+                if (stagingRef.current && !signal.aborted) {
+                    const staged = await stagingRef.current
+                        .stageUploadFile(scope, item.key, file, {
+                            tusUrl: path ?? '',
+                            sha256Prefix: hash.slice(0, 16),
+                        })
+                        .catch(() => null);
+                    if (staged && alive.current && owner.current === scope) {
+                        if (signal.aborted) {
+                            stagingRef.current.updateRecord(scope, item.key, { state: 'paused' });
+                            syncStagedIndex(scope);
+                            signal.throwIfAborted();
+                        }
+                        syncStagedIndex(scope);
+                    }
+                }
                 if (!path) {
                     if (
                         item.managedDriveId &&
@@ -1014,6 +1175,14 @@ export default memo(function TransferManager({
                     );
                     creating = false;
                     change(item.key, { path, state: 'queued', error: undefined });
+                    if (stagingRef.current) {
+                        stagingRef.current.updateRecord(scope, item.key, {
+                            tusUrl: path,
+                            sha256Prefix: hash.slice(0, 16),
+                            state: 'uploading',
+                        });
+                        syncStagedIndex(scope);
+                    }
                 }
                 setActive({ key: item.key, path, phase: 'ingress' });
                 ingressStarted = true;
@@ -1049,6 +1218,20 @@ export default memo(function TransferManager({
             });
         } catch (e) {
             if (alive.current && owner.current === scope) {
+                if (stagingRef.current) {
+                    if (signal.aborted && !creating) {
+                        stagingRef.current.updateRecord(scope, item.key, {
+                            state: 'paused',
+                            ...(path ? { tusUrl: path } : {}),
+                        });
+                    } else if (!creating && path) {
+                        stagingRef.current.updateRecord(scope, item.key, {
+                            state: 'paused',
+                            tusUrl: path,
+                        });
+                    }
+                    syncStagedIndex(scope);
+                }
                 change(item.key, {
                     path,
                     state:
@@ -1161,6 +1344,10 @@ export default memo(function TransferManager({
             if (!scope || scope !== owner.current) throw new Error('Account changed');
             const signal = new AbortController().signal;
             await withTransferLock(scope + ':' + path, signal, () => terminateUpload(path, signal));
+            if (stagingRef.current) {
+                await stagingRef.current.markCompletedOrCancelled(scope, path);
+                if (alive.current && owner.current === scope) syncStagedIndex(scope);
+            }
             if (item) remove(item.key);
         });
     }
@@ -1866,23 +2053,51 @@ export default memo(function TransferManager({
                                                                         !queue.some(
                                                                             (q) => q.path === '/tus/' + u.id,
                                                                         ) && (
-                                                                            <label className="block text-xs">
-                                                                                {t(
-                                                                                    'Resume with exact file',
-                                                                                    'ادامه با همان فایل',
+                                                                            <>
+                                                                                {stagedByTusUrl['/tus/' + u.id] && (
+                                                                                    <Button
+                                                                                        type="button"
+                                                                                        size="sm"
+                                                                                        variant="secondary"
+                                                                                        data-resume-staged-upload={u.id}
+                                                                                        loading={
+                                                                                            busyAction ===
+                                                                                            `resume-staged:${u.id}`
+                                                                                        }
+                                                                                        disabled={stale}
+                                                                                        onClick={() =>
+                                                                                            void resumeStagedUpload(
+                                                                                                u,
+                                                                                                stagedByTusUrl[
+                                                                                                    '/tus/' + u.id
+                                                                                                ],
+                                                                                            )
+                                                                                        }
+                                                                                    >
+                                                                                        {t(
+                                                                                            'Resume without reselecting',
+                                                                                            'ادامه بدون انتخاب مجدد',
+                                                                                        )}
+                                                                                    </Button>
                                                                                 )}
-                                                                                <input
-                                                                                    type="file"
-                                                                                    disabled={stale}
-                                                                                    onChange={(e) =>
-                                                                                        resumeRemote(
-                                                                                            u,
-                                                                                            e.target.files?.[0],
-                                                                                        )
-                                                                                    }
-                                                                                    className="block w-full"
-                                                                                />
-                                                                            </label>
+                                                                                <label className="block text-xs">
+                                                                                    {t(
+                                                                                        'Resume with exact file',
+                                                                                        'ادامه با همان فایل',
+                                                                                    )}
+                                                                                    <input
+                                                                                        type="file"
+                                                                                        disabled={stale}
+                                                                                        onChange={(e) =>
+                                                                                            resumeRemote(
+                                                                                                u,
+                                                                                                e.target.files?.[0],
+                                                                                            )
+                                                                                        }
+                                                                                        className="block w-full"
+                                                                                    />
+                                                                                </label>
+                                                                            </>
                                                                         )}
                                                                     <Button
                                                                         type="button"

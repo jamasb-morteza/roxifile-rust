@@ -653,7 +653,7 @@ export default function AccountSettings({
                                         <StorageUsage />
                                     </TabsContent>
                                     <TabsContent value="advanced">
-                                        <AdvancedSettings />
+                                        <AdvancedSettings ownerId={owner_id} />
                                     </TabsContent>
                                 </Tabs>
                             )}

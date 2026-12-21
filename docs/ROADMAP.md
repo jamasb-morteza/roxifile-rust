@@ -29,8 +29,8 @@ Owner decision, 2026-12-20. This order supersedes earlier scheduling notes. Exis
 
 **Prioritized 3-package roadmap:**
 1. **Package 1 (P1 — committed `c224255`, pushed & deployed to `Roxi` 2026-12-21; `ROXI-13A`, `ROXI-13B.01/.02/.04–.08`, `ROXI-13C`, `ROXI-20C`):** Real PWA SW registration (waiting-state update flow emitting the user refresh toast) + zero-PII static `/offline-shell` fallback with transitive `modulepreload` chunks, unified `roxifile.offline-prefs.browser.v1` + OPFS/IndexedDB driver fallback (`activateOfflineOwnerUnified`, key-only IndexedDB listing) + `OfflineCatalogStore` sync + awaited `Clear on sign-out` on logout (`AppShell.tsx`, verify-mode `AccountForm.tsx`), single-click `503` auto-prepare `OfflinePins`, dedicated `/offline` manager with direct verified offline preview (`image`/`pdf`/`audio`/`video`/`text`) and `Check health` reconciliation, calm offline status banner & SW update toast, row offline indicator badges on `Files`, and simplified `StorageSettings`. **Local evidence:** `check-domain-layout.sh`, `cargo fmt --all -- --check`, `cargo clippy --locked --all-targets -- -D warnings`, `http::handlers::offline` (**1/1**), `tests/welcome.rs` (**4/4**), `vp check` (`234` formatted / `216` checked, 0 errors/warnings), both `tsc` checks, `npm run test:frontend` (**152/152**), `npm run build` (`2.76s`), and all three Chromium suites sequentially. **Preview deploy (`Roxi`):** all 6 `supervisord` services `RUNNING` as `ubuntu`, `/api/ready` `200`, `/login` `200`, `/offline` `401`/`302`, `/offline-shell` `200` (with `modulepreload`, no `csrf-token`), `/sw.js` `200` (`roxifile-static-v2`), CSS `200`.
-2. **Package 2 (P1 — locally implemented & verified 2026-12-21, uncommitted on `c224255`; `ROXI-13B.03`, `ROXI-16G`):** Isolated Offline Music (`resources/js/lib/offline-music.ts` on `roxifile-offline-music-v1`, extended `OfflineMusicStore` metadata & `mergePlaylistIds`, `503` storage auto-prepare, sequential playlist downloads, `clearOfflineSessionOnLogout` music erasure, transparent `blob:` playback & `[data-playing-offline]` badge in `useMusicPlayer.ts`/`MusicPlayerBar.tsx`, `/music?view=offline` & `Save playlist offline` in `Music/Index.tsx` & `TrackCollection.tsx`) and Offline Gallery (additive `current_version` + `sha256` on `GalleryItemSummary`, `offline_owner` Inertia prop on `/music` and `/gallery`, `/gallery?view=offline`, save/remove offline badges & controls, verified `blob:` thumbnails and fullscreen viewer in `Gallery/Index.tsx`), plus `AppShell.tsx` & `CommandPalette.tsx` links. **Local evidence:** `check-domain-layout.sh`, `cargo fmt --all -- --check`, strict Clippy default & `--features grammers-client`, `media_gallery` (**2/2**), `media_library` (**3/3**), `media_playlists` (**3/3**), `vp check` (`236` formatted / `218` checked, 0 errors/warnings), both `tsc` checks, `npm run test:frontend` (**156/156**, including `offline-music.test.ts`), `npm run build` (`2.74s`), and all three Chromium suites sequentially (`file-manager-browser.mjs` including Offline Music & Offline Gallery E2E + **92** UX combinations + **19** Persian/IRANYekan checks, `transfer-manager-browser.mjs`, and `music-browser.mjs` with **24** design combinations).
-3. **Package 3 (P2 — later, `ROXI-13D`, `ROXI-13E`, `ROXI-13-GATE`):** Wire `tus-offline-recovery.ts` OPFS upload staging into `TransferManager` (auto-resume across page reloads), selective folder/playlist sync (`planSelectiveOfflineSync`), Local Folder (`showDirectoryPicker`) & Pro storage budgets, large-file benchmarks (`16/64/100/200 MiB`), and cross-browser/restart acceptance (`ROXI-13-GATE.01–.06`). **Release: Not ready.**
+2. **Package 2 (P1 — committed `0848aa1`, pushed & deployed to `Roxi` 2026-12-21; `ROXI-13B.03`, `ROXI-16G`):** Isolated Offline Music (`resources/js/lib/offline-music.ts` on `roxifile-offline-music-v1`, extended `OfflineMusicStore` metadata & `mergePlaylistIds`, `503` storage auto-prepare, sequential playlist downloads, `clearOfflineSessionOnLogout` music erasure, transparent `blob:` playback & `[data-playing-offline]` badge in `useMusicPlayer.ts`/`MusicPlayerBar.tsx`, `/music?view=offline` & `Save playlist offline` in `Music/Index.tsx` & `TrackCollection.tsx`) and Offline Gallery (additive `current_version` + `sha256` on `GalleryItemSummary`, `offline_owner` Inertia prop on `/music` and `/gallery`, `/gallery?view=offline`, save/remove offline badges & controls, verified `blob:` thumbnails and fullscreen viewer in `Gallery/Index.tsx`), plus `AppShell.tsx` & `CommandPalette.tsx` links. **Local evidence:** `check-domain-layout.sh`, `cargo fmt --all -- --check`, strict Clippy default & `--features grammers-client`, `media_gallery` (**2/2**), `media_library` (**3/3**), `media_playlists` (**3/3**), `vp check` (`236` formatted / `218` checked, 0 errors/warnings), both `tsc` checks, `npm run test:frontend` (**156/156**), `npm run build` (`2.74s`), and all three Chromium suites sequentially. **Preview deploy (`Roxi`):** rebuilt binary with `--features grammers-client` (SHA-256 `a47312f21a20f40f8da07e82f6df84dd27c675fced6b487af4064ae6d5d004db`), all 6 `supervisord` services `RUNNING` as `ubuntu`, `herdr`/`desktop-commander` untouched, `/api/ready` `200`, `/login` `200`, `/music` & `/gallery` `401`/`302`, `/offline-shell` `200` (`CSRF_COUNT=0`), `/sw.js` `200`, CSS `app-BIXlIxdA.css` `200`.
+3. **Package 3 (P1 — locally implemented & verified 2026-12-21, uncommitted on `0848aa1`; `ROXI-13A.03/.05/.06/.08`, `ROXI-13B.09`, `ROXI-13C.05/.06`, `ROXI-13D`, `ROXI-13E`, `ROXI-13-GATE`):** Configurable `budgetBytes` tiers (`256 MB`–`2 GB`) across OPFS/IndexedDB/Local Folder/Music, native Local Folder handle store (`resources/js/lib/offline-local-folder.ts`, `roxifile-offline-handles-v1`), driver usage summary & verified copy migration (`migrateOfflineFilesDriver` / `Move saved copies` in `StorageSettings.tsx`), selective folder offline sync (`syncFolderForOffline` + `Save folder offline` + cancelable progress card in `Files/Index.tsx`), version update UX (`OfflinePins.tsx`), and OPFS TUS upload staging/recovery (`resources/js/lib/transfer-staging.ts` wired into `TransferManager.tsx` with `F5` `reselect` hydration fix and paused-upload preservation). **Local evidence:** `check-domain-layout.sh`, `cargo fmt`, both strict Clippy modes, `vp check` (`240`/`222`, 0 errors/warnings), both `tsc` checks, `npm run test:frontend` (**162/162**), `npm run build` (`2.97s`), all 4 Chromium suites sequentially (`offline-restart-browser.mjs`, `transfer-manager-browser.mjs`, `file-manager-browser.mjs`, `music-browser.mjs`), and real headless **Firefox 162.0.1** WebDriver BiDi smoke check on `/account?section=advanced`. **Release: Not ready** (physical OS directory-picker click QA, full interactive Firefox offline suite, `ROXI-13E.05`, and live QA remain open).
 
 ## 2026-12-20 — Telegram and Mesh transfer review
 
@@ -2645,20 +2645,20 @@ Preserve:
 
 **Task priority:** P1.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Instrumented (`offline-package3.test.ts` streaming SHA-256 + `offline-restart-browser.mjs` Chromium OPFS write/verify) · **Validation:** 16/64 MiB Chromium OPFS & 100/200 MiB Node streaming SHA-256 passed; `> 200 MiB` browser quota trials open · **Release:** Not ready
 
 **Dependencies:** Phases 06, 10; ROXI-01D (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** Measured 2026-12-21 in `tests/frontend/offline-restart-browser.mjs` and `tests/frontend/offline-package3.test.ts`: 16 MiB Chromium OPFS (`write=162ms`, `verify=84ms`), 64 MiB Chromium OPFS (`write=383ms`, `verify=334ms`), 100 MiB Node stream SHA-256 (`2619ms`, RSS delta `1.0 MiB`), 200 MiB Node stream SHA-256 (`3564ms`, RSS delta `0.0 MiB`).
 
 Test representative files at:
 
-- [ ] **ROXI-13E.01** 16 MiB.
-- [ ] **ROXI-13E.02** 64 MiB.
-- [ ] **ROXI-13E.03** 100 MiB.
-- [ ] **ROXI-13E.04** 200 MiB.
+- [x] **ROXI-13E.01** 16 MiB.
+- [x] **ROXI-13E.02** 64 MiB.
+- [x] **ROXI-13E.03** 100 MiB.
+- [x] **ROXI-13E.04** 200 MiB.
 - [ ] **ROXI-13E.05** Larger sizes where browser quotas and test environments permit.
 
 Measure memory, processing time, storage writes, duplicate staging, and recovery behavior.
@@ -2667,14 +2667,14 @@ Preserve existing performance improvements from the original project.
 
 ### Phase acceptance gate
 
-**Validation:** Not run.
+**Validation:** Partial local validation passed (2026-12-21). Physical OS picker dialog click QA and full interactive Firefox offline suite remain open.
 
-- [ ] **ROXI-13-GATE.01** Offline files remain accessible after browser restart.
-- [ ] **ROXI-13-GATE.02** Catalog recovery works.
-- [ ] **ROXI-13-GATE.03** Cross-account isolation is enforced.
-- [ ] **ROXI-13-GATE.04** Native picker behavior is tested.
-- [ ] **ROXI-13-GATE.05** Chromium and Firefox tests pass.
-- [ ] **ROXI-13-GATE.06** Unsupported browser capabilities degrade safely.
+- [x] **ROXI-13-GATE.01** Offline files remain accessible after browser restart (`offline-restart-browser.mjs` `SIGTERM` restart + offline preview).
+- [x] **ROXI-13-GATE.02** Catalog recovery works (`offline-restart-browser.mjs` metadata loss + `Check health`).
+- [x] **ROXI-13-GATE.03** Cross-account isolation is enforced (`offline-restart-browser.mjs` owner `42` -> `99`).
+- [ ] **ROXI-13-GATE.04** Native picker behavior is tested (simulated `showDirectoryPicker` + verified 2-copy migration passed in Chromium; physical OS picker click remains manual QA).
+- [x] **ROXI-13-GATE.05** Chromium and Firefox tests pass (all 4 Chromium suites pass; real headless Firefox `162.0.1` WebDriver BiDi smoke check verified `/account?section=advanced` OPFS/IndexedDB & `fileSystemAccess === false` degradation; full interactive Firefox pin/restart suite remains recommended before release).
+- [x] **ROXI-13-GATE.06** Unsupported browser capabilities degrade safely (`offline-restart-browser.mjs` with OPFS/`showDirectoryPicker` disabled + Firefox `162.0.1`).
 
 ---
 

@@ -4,6 +4,9 @@ const MiB = 1024 * 1024;
 export const BROWSER_QUOTA_HEADROOM = 16 * MiB;
 export const DEFAULT_MAX_ENTRIES = 128;
 export const RECOVERY_MANIFEST_LIMIT = 16 * MiB;
+export const MIN_OFFLINE_BUDGET = 64 * MiB;
+export const MAX_OFFLINE_BUDGET = 4096 * MiB;
+export const OFFLINE_BUDGET_TIERS = [256 * MiB, 512 * MiB, 1024 * MiB, 2048 * MiB] as const;
 
 export type OfflineDriverId = 'opfs' | 'indexeddb' | 'local';
 
@@ -62,7 +65,13 @@ export type BrowserOfflinePreferences = {
     preferredDriver: OfflineDriverId;
     logoutRetention: 'keep' | 'clear';
     deviceTrustChosen: boolean;
+    budgetBytes: number;
 };
+
+function clampBrowserBudget(value: unknown): number {
+    if (typeof value !== 'number' || !Number.isFinite(value)) return OWNER_BUDGET;
+    return Math.min(MAX_OFFLINE_BUDGET, Math.max(MIN_OFFLINE_BUDGET, Math.trunc(value)));
+}
 
 export function loadBrowserOfflinePreferences(
     capabilities?: BrowserStorageCapabilities | null,
@@ -73,6 +82,7 @@ export function loadBrowserOfflinePreferences(
         preferredDriver: fallbackDriver,
         logoutRetention: 'keep',
         deviceTrustChosen: false,
+        budgetBytes: OWNER_BUDGET,
     };
     const target = storage ?? (typeof globalThis.localStorage !== 'undefined' ? globalThis.localStorage : undefined);
     if (!target) return defaults;
@@ -88,7 +98,8 @@ export function loadBrowserOfflinePreferences(
                 : fallbackDriver;
         const logoutRetention: 'keep' | 'clear' = parsed.logoutRetention === 'clear' ? 'clear' : 'keep';
         const deviceTrustChosen = parsed.deviceTrustChosen === true;
-        return { preferredDriver, logoutRetention, deviceTrustChosen };
+        const budgetBytes = clampBrowserBudget(parsed.budgetBytes);
+        return { preferredDriver, logoutRetention, deviceTrustChosen, budgetBytes };
     } catch {
         return defaults;
     }
@@ -113,6 +124,7 @@ export function saveBrowserOfflinePreferences(
                 : current.logoutRetention,
         deviceTrustChosen:
             typeof prefs.deviceTrustChosen === 'boolean' ? prefs.deviceTrustChosen : current.deviceTrustChosen,
+        budgetBytes: prefs.budgetBytes === undefined ? current.budgetBytes : clampBrowserBudget(prefs.budgetBytes),
     };
     const target = storage ?? (typeof globalThis.localStorage !== 'undefined' ? globalThis.localStorage : undefined);
     try {

@@ -1,5 +1,6 @@
 import { Link } from '@inertiajs/react';
-import { useEffect, useState } from 'react';
+import { toast } from '@ui-sdk/react/toast';
+import { useCallback, useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { ChoiceCard, ChoiceCardGroup } from '@/components/ui/choice-card';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
@@ -10,9 +11,11 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { useLoadingIndicator } from '@/hooks/use-loading-indicator';
 import { Badge } from '@/components/ui/badge';
 import {
+    ArrowRightLeft,
     ArrowUpDown,
     Clock,
     Database,
+    FolderOpen,
     HardDrive,
     Monitor,
     Moon,
@@ -26,13 +29,31 @@ import { useAccountText } from './AccountFields';
 import { json } from '../../lib/catalog-ui';
 import { parseStorageUsage, quotaPercent, storageSize } from '../../lib/storage-usage';
 import {
+    OFFLINE_BUDGET_TIERS,
     detectBrowserStorageCapabilities,
     loadBrowserOfflinePreferences,
     saveBrowserOfflinePreferences,
     type BrowserStorageCapabilities,
+    type DriverUsageSummary,
     type OfflineDriverId,
 } from '../../lib/offline-storage-arch';
-import { OWNER_BUDGET, PIN_MAX_BYTES, isOfflineSupported } from '../../lib/offline-files';
+import {
+    OWNER_BUDGET,
+    PIN_MAX_BYTES,
+    OFFLINE_PINS_CHANGED_EVENT,
+    activateOfflineOwnerUnified,
+    formatOfflineError,
+    getOfflineStorageOverview,
+    isOfflineSupported,
+    migrateOfflineFilesDriver,
+} from '../../lib/offline-files';
+import {
+    disconnectLocalFolder,
+    pickAndConnectLocalFolder,
+    reconnectLocalFolderPermission,
+    type ConnectedLocalFolder,
+} from '../../lib/offline-local-folder';
+import { OFFLINE_OWNER_KEY } from '../../lib/offline-pins';
 import {
     COLOR_THEMES,
     setColorTheme,
@@ -233,7 +254,7 @@ export function StorageUsage() {
     );
 }
 
-export function AdvancedSettings() {
+export function AdvancedSettings({ ownerId }: { ownerId?: string } = {}) {
     const t = useAccountText();
     const locale = useLocale();
     const theme = useTheme();
@@ -242,19 +263,64 @@ export function AdvancedSettings() {
     const [capabilities, setCapabilities] = useState<BrowserStorageCapabilities | null>(null);
     const [preferredDriver, setPreferredDriver] = useState<OfflineDriverId>('opfs');
     const [logoutRetention, setLogoutRetention] = useState<'keep' | 'clear'>('keep');
+    const [budgetBytes, setBudgetBytes] = useState<number>(OWNER_BUDGET);
+    const [connectedFolder, setConnectedFolder] = useState<ConnectedLocalFolder | null>(null);
+    const [driverUsage, setDriverUsage] = useState<Record<OfflineDriverId, DriverUsageSummary>>({
+        opfs: { count: 0, bytes: 0 },
+        indexeddb: { count: 0, bytes: 0 },
+        local: { count: 0, bytes: 0 },
+    });
+    const [folderBusy, setFolderBusy] = useState<'connect' | 'reconnect' | 'disconnect' | 'migrate' | null>(null);
     const [estimate, setEstimate] = useState<{ usage: number; quota: number } | null>(null);
     const [loading, setLoading] = useState(true);
     const [revision, setRevision] = useState(0);
+
+    const resolveOwner = useCallback((): string | null => {
+        if (ownerId) return ownerId;
+        try {
+            return localStorage.getItem(OFFLINE_OWNER_KEY);
+        } catch {
+            return null;
+        }
+    }, [ownerId]);
+
+    const refreshOverview = useCallback(
+        async (signal?: AbortSignal) => {
+            const owner = resolveOwner();
+            if (!owner) {
+                setConnectedFolder(null);
+                return;
+            }
+            const reqSignal = signal ?? new AbortController().signal;
+            try {
+                if (ownerId && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+                    await activateOfflineOwnerUnified(ownerId, reqSignal).catch(() => false);
+                }
+                const overview = await getOfflineStorageOverview(owner, reqSignal);
+                if (!reqSignal.aborted) {
+                    setDriverUsage(overview.usage);
+                    setConnectedFolder(overview.connectedFolder);
+                }
+            } catch {
+                // Keep settings usable even if offline owner marker is not yet active.
+            }
+        },
+        [ownerId, resolveOwner],
+    );
+
     useEffect(() => {
         let cancelled = false;
+        const controller = new AbortController();
         const caps = detectBrowserStorageCapabilities();
         setCapabilities(caps);
         setOffline(isOfflineSupported(caps));
         const saved = loadBrowserOfflinePreferences(caps);
         setPreferredDriver(saved.preferredDriver);
         setLogoutRetention(saved.logoutRetention);
+        setBudgetBytes(saved.budgetBytes);
         setEstimate(null);
         setLoading(true);
+        void refreshOverview(controller.signal);
         void (async () => {
             try {
                 const value = await navigator.storage?.estimate?.();
@@ -274,22 +340,132 @@ export function AdvancedSettings() {
                 if (!cancelled) setLoading(false);
             }
         })();
+        const onChanged = () => void refreshOverview();
+        window.addEventListener(OFFLINE_PINS_CHANGED_EVENT, onChanged);
         return () => {
             cancelled = true;
+            controller.abort();
+            window.removeEventListener(OFFLINE_PINS_CHANGED_EVENT, onChanged);
         };
-    }, [revision]);
-    function persistOfflinePreference(nextDriver: OfflineDriverId, nextRetention: 'keep' | 'clear') {
+    }, [revision, refreshOverview]);
+
+    function persistOfflinePreference(
+        nextDriver: OfflineDriverId,
+        nextRetention: 'keep' | 'clear',
+        nextBudget: number = budgetBytes,
+    ) {
         setPreferredDriver(nextDriver);
         setLogoutRetention(nextRetention);
+        setBudgetBytes(nextBudget);
         saveBrowserOfflinePreferences(
             {
                 preferredDriver: nextDriver,
                 logoutRetention: nextRetention,
                 deviceTrustChosen: true,
+                budgetBytes: nextBudget,
             },
             capabilities,
         );
     }
+
+    async function handleConnectLocalFolder() {
+        const owner = resolveOwner();
+        if (!owner || folderBusy) return;
+        setFolderBusy('connect');
+        try {
+            if (ownerId && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+                await activateOfflineOwnerUnified(ownerId, new AbortController().signal).catch(() => false);
+            }
+            const connected = await pickAndConnectLocalFolder(owner);
+            setConnectedFolder(connected);
+            toast.success(t(`Connected folder "${connected.name}".`, `پوشه «${connected.name}» با موفقیت متصل شد.`));
+            await refreshOverview();
+        } catch (err) {
+            if (!(err instanceof DOMException && err.name === 'AbortError')) {
+                toast.error(
+                    err instanceof Error && err.message
+                        ? err.message
+                        : t('Could not connect the selected folder.', 'اتصال به پوشه انتخاب‌شده انجام نشد.'),
+                );
+            }
+        } finally {
+            setFolderBusy(null);
+        }
+    }
+
+    async function handleReconnectLocalFolder() {
+        const owner = resolveOwner();
+        if (!owner || folderBusy) return;
+        setFolderBusy('reconnect');
+        try {
+            const connected = await reconnectLocalFolderPermission(owner);
+            setConnectedFolder(connected);
+            if (connected?.permission === 'granted') {
+                toast.success(t('Folder access restored.', 'دسترسی به پوشه دوباره فعال شد.'));
+            } else {
+                toast.error(t('Permission to the folder was not granted.', 'مجوز دسترسی به پوشه داده نشد.'));
+            }
+        } catch {
+            toast.error(t('Could not restore folder access.', 'فعال‌سازی مجدد دسترسی انجام نشد.'));
+        } finally {
+            setFolderBusy(null);
+        }
+    }
+
+    async function handleDisconnectLocalFolder() {
+        const owner = resolveOwner();
+        if (!owner || folderBusy) return;
+        setFolderBusy('disconnect');
+        try {
+            await disconnectLocalFolder(owner);
+            setConnectedFolder(null);
+            if (preferredDriver === 'local') {
+                persistOfflinePreference(capabilities?.opfs ? 'opfs' : 'indexeddb', logoutRetention);
+            }
+            toast.success(t('Computer folder disconnected.', 'اتصال پوشه کامپیوتر قطع شد.'));
+        } finally {
+            setFolderBusy(null);
+        }
+    }
+
+    async function handleMigrateCopies() {
+        const owner = resolveOwner();
+        if (!owner || folderBusy) return;
+        setFolderBusy('migrate');
+        try {
+            const res = await migrateOfflineFilesDriver(owner, preferredDriver, new AbortController().signal);
+            await refreshOverview();
+            if (res.failed > 0) {
+                toast.error(
+                    t(
+                        `Moved ${res.migrated} copy(ies); ${res.failed} failed and were kept safely in place.`,
+                        `${res.migrated} فایل منتقل شد؛ ${res.failed} مورد ناموفق بود و در جای قبلی امن باقی ماند.`,
+                    ),
+                );
+            } else {
+                toast.success(
+                    t(
+                        `Moved ${res.migrated} saved copy(ies) with integrity verification.`,
+                        `${res.migrated} نسخه آفلاین پس از بررسی سلامت منتقل شد.`,
+                    ),
+                );
+            }
+        } catch (err) {
+            toast.error(formatOfflineError(err, locale));
+        } finally {
+            setFolderBusy(null);
+        }
+    }
+
+    const localConnected = connectedFolder?.permission === 'granted';
+    const hasCopiesOnOtherDrivers = (['opfs', 'indexeddb', 'local'] as const).some(
+        (id) => id !== preferredDriver && driverUsage[id].count > 0,
+    );
+    const canMigrateToPreferred =
+        hasCopiesOnOtherDrivers &&
+        (preferredDriver !== 'local' || localConnected) &&
+        (preferredDriver !== 'opfs' || Boolean(capabilities?.opfs)) &&
+        (preferredDriver !== 'indexeddb' || Boolean(capabilities?.indexedDb));
     return (
         <div className="space-y-6">
             <section className="space-y-4">
@@ -436,12 +612,127 @@ export function AdvancedSettings() {
                             {t('Offline budget per account', 'سقف آفلاین هر حساب')}
                         </dt>
                         <dd className="mt-0.5 font-semibold">
-                            <bdi>{storageSize(BigInt(OWNER_BUDGET))}</bdi>
+                            <bdi>{storageSize(BigInt(budgetBytes))}</bdi>
                         </dd>
                     </div>
                 </dl>
                 {capabilities && (
                     <div className="space-y-3 rounded-xl border border-border/75 bg-muted/15 p-3.5 text-sm">
+                        <div className="grid gap-3 sm:grid-cols-2">
+                            <div className="space-y-1 text-xs">
+                                <span className="font-medium text-muted-foreground">
+                                    {t('Offline storage limit', 'سقف حافظهٔ آفلاین این دستگاه')}
+                                </span>
+                                <AppSelect
+                                    data-offline-budget-select
+                                    aria-label={t('Offline storage limit', 'سقف حافظهٔ آفلاین این دستگاه')}
+                                    className="bg-background"
+                                    value={String(budgetBytes)}
+                                    onValueChange={(next) => {
+                                        const parsed = Number(next);
+                                        if (Number.isFinite(parsed) && parsed > 0) {
+                                            persistOfflinePreference(preferredDriver, logoutRetention, parsed);
+                                        }
+                                    }}
+                                    options={OFFLINE_BUDGET_TIERS.map((tier) => ({
+                                        value: String(tier),
+                                        label: storageSize(BigInt(tier)),
+                                    }))}
+                                />
+                            </div>
+                            <div className="space-y-1.5 rounded-lg border border-border/65 bg-background/60 p-2.5 text-xs">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
+                                        <FolderOpen className="size-3.5 text-primary" aria-hidden="true" />
+                                        {t('Computer folder (optional)', 'پوشه روی کامپیوتر (اختیاری)')}
+                                    </span>
+                                    {connectedFolder && (
+                                        <Badge
+                                            data-local-folder-status={connectedFolder.permission}
+                                            variant={connectedFolder.permission === 'granted' ? 'secondary' : 'outline'}
+                                            className={
+                                                connectedFolder.permission === 'granted'
+                                                    ? 'border-emerald-500/25 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                                                    : 'border-amber-500/35 bg-amber-500/10 text-amber-800 dark:text-amber-200'
+                                            }
+                                        >
+                                            {connectedFolder.permission === 'granted'
+                                                ? t('Connected', 'متصل')
+                                                : t('Permission needed', 'نیازمند تأیید مجدد')}
+                                        </Badge>
+                                    )}
+                                </div>
+                                {capabilities.fileSystemAccess ? (
+                                    <div className="space-y-2">
+                                        <p className="text-[11px] text-muted-foreground">
+                                            {connectedFolder
+                                                ? t(
+                                                      `Folder: ${connectedFolder.name}`,
+                                                      `پوشه متصل: ${connectedFolder.name}`,
+                                                  )
+                                                : t(
+                                                      'Store offline copies directly in a folder on your computer.',
+                                                      'نسخه‌های آفلاین را مستقیم داخل یک پوشه روی کامپیوتر نگه دارید.',
+                                                  )}
+                                        </p>
+                                        <div className="flex flex-wrap gap-1.5">
+                                            <Button
+                                                type="button"
+                                                size="sm"
+                                                variant="outline"
+                                                className="h-7 text-xs"
+                                                data-connect-local-folder
+                                                loading={folderBusy === 'connect'}
+                                                disabled={folderBusy !== null || !resolveOwner()}
+                                                onClick={() => void handleConnectLocalFolder()}
+                                            >
+                                                {connectedFolder
+                                                    ? t('Change folder', 'تغییر پوشه')
+                                                    : t('Choose computer folder', 'انتخاب پوشه روی کامپیوتر')}
+                                            </Button>
+                                            {connectedFolder && connectedFolder.permission !== 'granted' && (
+                                                <Button
+                                                    type="button"
+                                                    size="sm"
+                                                    variant="secondary"
+                                                    className="h-7 text-xs"
+                                                    data-reconnect-local-folder
+                                                    loading={folderBusy === 'reconnect'}
+                                                    disabled={folderBusy !== null}
+                                                    onClick={() => void handleReconnectLocalFolder()}
+                                                >
+                                                    {t('Reconnect', 'اتصال مجدد')}
+                                                </Button>
+                                            )}
+                                            {connectedFolder && (
+                                                <Button
+                                                    type="button"
+                                                    size="sm"
+                                                    variant="ghost"
+                                                    className="h-7 text-xs"
+                                                    data-disconnect-local-folder
+                                                    loading={folderBusy === 'disconnect'}
+                                                    disabled={folderBusy !== null}
+                                                    onClick={() => void handleDisconnectLocalFolder()}
+                                                >
+                                                    {t('Disconnect', 'قطع اتصال')}
+                                                </Button>
+                                            )}
+                                        </div>
+                                    </div>
+                                ) : (
+                                    <p
+                                        data-local-folder-unsupported="true"
+                                        className="text-[11px] text-muted-foreground"
+                                    >
+                                        {t(
+                                            'This browser manages offline copies inside private browser storage automatically.',
+                                            'این مرورگر نسخه‌های آفلاین را به‌صورت خودکار در حافظه داخلی مرورگر نگه می‌دارد.',
+                                        )}
+                                    </p>
+                                )}
+                            </div>
+                        </div>
                         <ChoiceCardGroup label={t('Sign-out retention', 'نگهداری پس از خروج')} columns={2}>
                             <ChoiceCard
                                 selected={logoutRetention === 'keep'}
@@ -508,11 +799,32 @@ export function AdvancedSettings() {
                                         </Badge>
                                     ))}
                                 </div>
+                                <div className="grid gap-2 sm:grid-cols-3" data-offline-driver-usage>
+                                    {(
+                                        [
+                                            ['opfs', 'OPFS'],
+                                            ['indexeddb', 'IndexedDB'],
+                                            ['local', t('Local folder', 'پوشه محلی')],
+                                        ] as const
+                                    ).map(([id, label]) => (
+                                        <div
+                                            key={id}
+                                            className="rounded-md border border-border/60 bg-muted/20 px-2.5 py-1.5"
+                                        >
+                                            <div className="text-[11px] text-muted-foreground">{label}</div>
+                                            <div className="mt-0.5 font-medium tabular-nums text-foreground">
+                                                {driverUsage[id].count} ·{' '}
+                                                <bdi dir="ltr">{storageSize(BigInt(driverUsage[id].bytes))}</bdi>
+                                            </div>
+                                        </div>
+                                    ))}
+                                </div>
                                 <div className="block space-y-1 text-xs">
                                     <span className="font-medium text-muted-foreground">
                                         {t('Preferred offline driver', 'درایور ترجیحی آفلاین')}
                                     </span>
                                     <AppSelect
+                                        data-preferred-driver-select
                                         aria-label={t('Preferred offline driver', 'درایور ترجیحی آفلاین')}
                                         className="bg-background"
                                         value={preferredDriver}
@@ -529,11 +841,34 @@ export function AdvancedSettings() {
                                             {
                                                 value: 'local',
                                                 label: t('Local folder (File System Access)', 'پوشه محلی'),
-                                                disabled: !capabilities.fileSystemAccess,
+                                                disabled: !capabilities.fileSystemAccess || !localConnected,
                                             },
                                         ]}
                                     />
                                 </div>
+                                {canMigrateToPreferred && (
+                                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/60 bg-muted/15 px-2.5 py-2">
+                                        <span className="text-[11px] text-muted-foreground">
+                                            {t(
+                                                'Move existing copies to the selected storage location with SHA-256 verification.',
+                                                'انتقال ایمن فایل‌های آفلاین فعلی به محل ذخیره‌سازی انتخاب‌شده با بررسی سلامت.',
+                                            )}
+                                        </span>
+                                        <Button
+                                            type="button"
+                                            size="sm"
+                                            variant="outline"
+                                            className="h-7 text-xs"
+                                            data-migrate-offline-copies
+                                            loading={folderBusy === 'migrate'}
+                                            disabled={folderBusy !== null}
+                                            onClick={() => void handleMigrateCopies()}
+                                        >
+                                            <ArrowRightLeft className="size-3.5" aria-hidden="true" />
+                                            {t('Move saved copies', 'انتقال نسخه‌های آفلاین')}
+                                        </Button>
+                                    </div>
+                                )}
                             </CollapsibleContent>
                         </Collapsible>
                     </div>

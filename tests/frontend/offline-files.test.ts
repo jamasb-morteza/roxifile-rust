@@ -30,6 +30,7 @@ void test('browser offline preferences normalize defaults and persist device tru
         preferredDriver: 'opfs',
         logoutRetention: 'keep',
         deviceTrustChosen: false,
+        budgetBytes: 256 * 1024 * 1024,
     });
     const saved = saveBrowserOfflinePreferences(
         { preferredDriver: 'indexeddb', logoutRetention: 'clear', deviceTrustChosen: true },
@@ -40,6 +41,7 @@ void test('browser offline preferences normalize defaults and persist device tru
         preferredDriver: 'indexeddb',
         logoutRetention: 'clear',
         deviceTrustChosen: true,
+        budgetBytes: 256 * 1024 * 1024,
     });
     assert.deepEqual(loadBrowserOfflinePreferences(null, storage), saved);
 });

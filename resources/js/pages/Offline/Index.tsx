@@ -62,6 +62,7 @@ export default function OfflineIndex({
 
     const [files, setFiles] = useState<OfflineFileView[]>([]);
     const [usedBytes, setUsedBytes] = useState(0);
+    const [budgetBytes, setBudgetBytes] = useState(OWNER_BUDGET);
     const [activeDriver, setActiveDriver] = useState<OfflineDriverId | null>(null);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState('');
@@ -101,6 +102,7 @@ export default function OfflineIndex({
                 if (!reqSignal.aborted) {
                     setFiles(res.files);
                     setUsedBytes(res.usedBytes);
+                    setBudgetBytes(res.budgetBytes);
                     setActiveDriver(res.activeDriver);
                 }
             } catch (err) {
@@ -217,7 +219,7 @@ export default function OfflineIndex({
         }
     }
 
-    const usedPercent = Math.min(100, Math.round((usedBytes / OWNER_BUDGET) * 100));
+    const usedPercent = Math.min(100, Math.round((usedBytes / Math.max(1, budgetBytes)) * 100));
 
     return (
         <main dir={locale === 'fa' ? 'rtl' : 'ltr'} lang={locale} className="min-h-full">
@@ -277,7 +279,7 @@ export default function OfflineIndex({
                             {t('saved file(s)', 'فایل ذخیره‌شده')}
                         </span>
                         <span dir="ltr" className="font-semibold tabular-nums text-foreground">
-                            {formatMb(usedBytes, locale)} / {formatMb(OWNER_BUDGET, locale)}
+                            {formatMb(usedBytes, locale)} / {formatMb(budgetBytes, locale)}
                         </span>
                     </div>
                     <Progress value={usedPercent} max={100} className="h-2" />
