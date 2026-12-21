@@ -17,7 +17,7 @@
     # Disable proxy buffering and allow long-lived streams for TUS chunks,
     # ranged previews/downloads, live Telegram streams, and WebSocket traffic.
     @streaming {
-        path /tus* /files/*/download* /files/*/preview* /telegram/documents/*/stream* /api/v1/mesh/* /app*
+        path /tus* /files/*/download* /files/*/preview* /telegram/documents/*/stream* /api/v1/mesh/* /clients/*/download* /app*
     }
 
     handle @streaming {

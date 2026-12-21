@@ -3,6 +3,7 @@ import { toast } from '@ui-sdk/react/toast';
 import {
     AlertTriangle,
     CheckCircle2,
+    ChevronDown,
     CircleDot,
     Clock,
     ExternalLink,
@@ -68,6 +69,14 @@ function StepIcon({ status }: { status: StepStatus }) {
     return <Clock className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />;
 }
 
+function stepTitleClass(status: StepStatus): string {
+    if (status === 'done') return 'text-emerald-700 dark:text-emerald-400';
+    if (status === 'error') return 'text-danger-text';
+    if (status === 'warning') return 'text-amber-700 dark:text-amber-400';
+    if (status === 'active') return 'text-primary';
+    return 'text-muted-foreground';
+}
+
 export function TelegramWarningPopover({
     variant,
     locale,
@@ -86,6 +95,7 @@ export function TelegramWarningPopover({
     const [busy, setBusy] = useState(false);
     const [actionError, setActionError] = useState<string | null>(null);
     const [actionNotice, setActionNotice] = useState<string | null>(null);
+    const [showDetails, setShowDetails] = useState(false);
 
     // Inline sign-in state
     const [method, setMethod] = useState<'phone' | 'qr'>('phone');
@@ -286,6 +296,9 @@ export function TelegramWarningPopover({
             );
             return;
         }
+        if (err instanceof RequestError && err.status === 409 && challengeId !== null) {
+            resetWizard(method);
+        }
         setActionError(errorLabel(err, locale));
     }
 
@@ -452,7 +465,7 @@ export function TelegramWarningPopover({
         setActionNotice(null);
         try {
             const res = await mutate<BrowserAuthStep>(`/account/telegram-connections/${conn.id}/auth/bot`, 'POST', {
-                token: botToken.trim(),
+                bot_token: botToken.trim(),
             });
             await applyAuthStep(res, 'phone', { isBot: true });
         } catch (err) {
@@ -494,6 +507,7 @@ export function TelegramWarningPopover({
                     setCode('');
                     setPassword('');
                     setBotToken('');
+                    setShowDetails(false);
                 }
                 setOpen(next);
             }}
@@ -573,6 +587,7 @@ export function TelegramWarningPopover({
                                     resetWizard('phone');
                                     setActionError(null);
                                     setActionNotice(null);
+                                    setShowDetails(false);
                                 }}
                             >
                                 <bdi className="truncate">{conn.label || `#${conn.id}`}</bdi>
@@ -603,23 +618,6 @@ export function TelegramWarningPopover({
                                 {activeConnection.state}
                             </Badge>
                         </div>
-
-                        <ol className="space-y-2">
-                            {analysis.steps.map((s) => (
-                                <li
-                                    key={s.id}
-                                    data-telegram-step={s.id}
-                                    data-step-status={s.status}
-                                    className="flex items-start gap-2 rounded-lg border border-border/65 bg-card p-2 text-xs"
-                                >
-                                    <StepIcon status={s.status} />
-                                    <div className="min-w-0 flex-1 space-y-0.5">
-                                        <p className="font-medium text-foreground">{s.title}</p>
-                                        <p className="text-muted-foreground">{s.detail}</p>
-                                    </div>
-                                </li>
-                            ))}
-                        </ol>
 
                         {actionError && (
                             <p
@@ -902,6 +900,40 @@ export function TelegramWarningPopover({
                                 {t('Retry playback', 'تلاش دوباره برای پخش')}
                             </Button>
                         )}
+
+                        <div className="space-y-1">
+                            <button
+                                type="button"
+                                data-warning-details-toggle
+                                aria-expanded={showDetails}
+                                className="flex w-full items-center justify-between rounded-md px-1 py-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+                                onClick={() => setShowDetails((prev) => !prev)}
+                            >
+                                <span>{t('Details', 'جزئیات')}</span>
+                                <ChevronDown
+                                    className={`size-3.5 transition-transform ${showDetails ? 'rotate-180' : ''}`}
+                                    aria-hidden="true"
+                                />
+                            </button>
+                            {showDetails && (
+                                <ol data-warning-details-list className="space-y-2.5 pt-1.5">
+                                    {analysis.steps.map((s) => (
+                                        <li
+                                            key={s.id}
+                                            data-telegram-step={s.id}
+                                            data-step-status={s.status}
+                                            className="flex items-start gap-2 text-xs"
+                                        >
+                                            <StepIcon status={s.status} />
+                                            <div className="min-w-0 flex-1 space-y-0.5">
+                                                <p className={`font-medium ${stepTitleClass(s.status)}`}>{s.title}</p>
+                                                <p className="text-muted-foreground">{s.detail}</p>
+                                            </div>
+                                        </li>
+                                    ))}
+                                </ol>
+                            )}
+                        </div>
 
                         <div className="border-t pt-2">
                             <Link

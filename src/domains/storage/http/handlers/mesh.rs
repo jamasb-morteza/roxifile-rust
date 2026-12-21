@@ -168,9 +168,15 @@ fn default_true() -> bool {
     true
 }
 
-pub async fn page(user: Authenticated<User>) -> laravel::Result<Page> {
+pub async fn page(user: Authenticated<User>, request: Request) -> laravel::Result<Page> {
     let network = actions::list_storage_network(&user).await?;
-    Ok(inertia::render("StorageNetwork/Index", props! { "network" => network }))
+    let origin = super::super::super::actions::clients::resolve_public_origin(&request.origin())
+        .unwrap_or_else(|_| request.origin());
+    let clients = super::super::super::actions::clients::build_client_catalog(&origin);
+    Ok(inertia::render(
+        "StorageNetwork/Index",
+        props! { "network" => network, "clients" => clients },
+    ))
 }
 
 pub async fn overview(user: Authenticated<User>) -> laravel::Result<Response> {

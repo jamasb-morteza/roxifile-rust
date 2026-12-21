@@ -28,10 +28,8 @@ import { useEffect, useRef, useState } from 'react';
 import { useAccountText } from '@/components/account/AccountFields';
 import { CrossProviderTransferPanel } from '@/components/storage-network/CrossProviderTransferPanel';
 import { PairingQrCard } from '@/components/storage-network/PairingQrCard';
-import { QuickDrivePairing } from '@/components/storage-network/QuickDrivePairing';
-import { ManagedChannelDrives } from '@/components/storage-network/ManagedChannelDrives';
-import { ManagedTelegramInbox } from '@/components/storage-network/ManagedTelegramInbox';
 import { RemoteRootBrowser, type RemoteBrowseTarget } from '@/components/storage-network/RemoteRootBrowser';
+import { TelegramDrivesTab } from '@/components/storage-network/TelegramDrivesTab';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { ChoiceCard, ChoiceCardGroup } from '@/components/ui/choice-card';
@@ -59,6 +57,7 @@ import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { errorLabel, json, mutate } from '@/lib/catalog-ui';
 import { type MeshSignalEnvelope, MeshWebRtcSession, type WebRtcConnectionState } from '@/lib/mesh-webrtc';
+import type { ClientDownloadsCatalog } from '@/lib/pairing-link';
 import { storageSize } from '@/lib/storage-usage';
 import { useLocale } from '@/lib/ui-preferences';
 
@@ -185,7 +184,13 @@ function formatBytesText(raw: string | null): string {
     }
 }
 
-export default function StorageNetworkIndex({ network }: { network: StorageNetworkOverview }) {
+export default function StorageNetworkIndex({
+    network,
+    clients,
+}: {
+    network: StorageNetworkOverview;
+    clients?: ClientDownloadsCatalog;
+}) {
     const t = useAccountText();
     const locale = useLocale();
 
@@ -244,6 +249,7 @@ export default function StorageNetworkIndex({ network }: { network: StorageNetwo
     const [pairDialogOpen, setPairDialogOpen] = useState(
         () => typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('action') === 'pair',
     );
+    const [telegramDialogOpen, setTelegramDialogOpen] = useState(false);
     const [s3DialogOpen, setS3DialogOpen] = useState(false);
     const [activeTab, setActiveTab] = useState(() => {
         if (typeof window !== 'undefined') {
@@ -775,10 +781,18 @@ export default function StorageNetworkIndex({ network }: { network: StorageNetwo
                         type="button"
                         size="sm"
                         className="ms-auto h-7 gap-1 px-2.5 text-xs"
-                        onClick={openAddDeviceDialog}
+                        onClick={() => {
+                            if (activeTab === 'telegram') setTelegramDialogOpen(true);
+                            else if (activeTab === 's3') setS3DialogOpen(true);
+                            else openAddDeviceDialog();
+                        }}
                     >
                         <Plus className="size-3.5" aria-hidden="true" />
-                        {t('Add device', 'افزودن دستگاه')}
+                        {activeTab === 'telegram'
+                            ? t('Add Drive', 'افزودن درایو')
+                            : activeTab === 's3'
+                              ? t('Add bucket', 'افزودن باکت')
+                              : t('Add device', 'افزودن دستگاه')}
                     </Button>
                 </section>
 
@@ -821,6 +835,9 @@ export default function StorageNetworkIndex({ network }: { network: StorageNetwo
                         <TabsTrigger value="telegram" data-storage-tab="telegram">
                             <Cloud className="size-3.5" aria-hidden="true" />
                             {t('Telegram Drives', 'درایوهای تلگرام')}
+                            <Badge variant="secondary" className="ms-1 px-1.5 text-[10px]">
+                                {telegramProviders.length}
+                            </Badge>
                         </TabsTrigger>
                         <TabsTrigger value="transfers" data-storage-tab="transfers">
                             <ArrowRightLeft className="size-3.5" aria-hidden="true" />
@@ -941,6 +958,7 @@ export default function StorageNetworkIndex({ network }: { network: StorageNetwo
                                     <PairingQrCard
                                         compact
                                         platform={platform}
+                                        clients={clients}
                                         pairingCode={issuedPairingCode}
                                         copiedValue={copiedValue}
                                         onCopy={copyText}
@@ -1488,63 +1506,12 @@ export default function StorageNetworkIndex({ network }: { network: StorageNetwo
                     </TabsContent>
 
                     <TabsContent value="telegram" className="space-y-4">
-                        {telegramProviders.length > 0 && (
-                            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                                {telegramProviders.map((provider) => (
-                                    <article
-                                        key={provider.id}
-                                        className="space-y-2.5 rounded-xl border border-border/75 bg-card p-3.5 shadow-xs"
-                                    >
-                                        <div className="flex flex-wrap items-center justify-between gap-2">
-                                            <div className="flex min-w-0 items-center gap-2.5">
-                                                <IconBadge icon={Cloud} tone="sky" size="sm" />
-                                                <h3 className="truncate text-sm font-medium">{provider.name}</h3>
-                                            </div>
-                                            <Badge
-                                                variant={provider.online ? 'secondary' : 'outline'}
-                                                className={
-                                                    provider.online
-                                                        ? 'border-emerald-500/25 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
-                                                        : undefined
-                                                }
-                                            >
-                                                {provider.online ? t('Online', 'آنلاین') : t('Offline', 'آفلاین')}
-                                            </Badge>
-                                        </div>
-                                        <dl className="grid grid-cols-2 gap-2 border-t border-border/60 pt-2 text-xs">
-                                            <div>
-                                                <dt className="text-muted-foreground">{t('Free', 'فضای آزاد')}</dt>
-                                                <dd dir="ltr" className="font-medium tabular-nums">
-                                                    {formatBytesText(provider.free_bytes)}
-                                                </dd>
-                                            </div>
-                                            <div>
-                                                <dt className="text-muted-foreground">{t('Capacity', 'ظرفیت کل')}</dt>
-                                                <dd dir="ltr" className="font-medium tabular-nums">
-                                                    {formatBytesText(provider.total_bytes)}
-                                                </dd>
-                                            </div>
-                                        </dl>
-                                        {provider.provider_kind.toLowerCase() === 'telegram' && (
-                                            <div className="border-t border-border/60 pt-2 text-xs">
-                                                <Link
-                                                    href="/account?tab=telegram"
-                                                    className="inline-flex items-center gap-1 font-medium text-primary hover:underline"
-                                                >
-                                                    {t(
-                                                        'Manage accounts & add Telegram Drive',
-                                                        'مدیریت اکانت‌ها و افزودن درایو تلگرام',
-                                                    )}
-                                                </Link>
-                                            </div>
-                                        )}
-                                    </article>
-                                ))}
-                            </div>
-                        )}
-                        <QuickDrivePairing />
-                        <ManagedChannelDrives />
-                        <ManagedTelegramInbox />
+                        <TelegramDrivesTab
+                            telegramProviders={telegramProviders}
+                            addDialogOpen={telegramDialogOpen}
+                            onAddDialogOpenChange={setTelegramDialogOpen}
+                            onNetworkChanged={() => router.reload({ only: ['network'] })}
+                        />
                     </TabsContent>
 
                     <TabsContent value="transfers" className="space-y-5">

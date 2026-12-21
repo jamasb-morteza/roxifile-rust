@@ -29,3 +29,11 @@ pub struct MeshSecurity {
     #[env("ROXIFILE_TRUSTED_PROXY_IPS", default = "")]
     pub trusted_proxy_ips: String,
 }
+
+#[derive(Clone, laravel::config::Section)]
+pub struct ClientDownloads {
+    #[env("ROXIFILE_CLIENTS_DIR", default = "storage/app/clients")]
+    pub artifacts_dir: String,
+    #[env("ROXIFILE_CLIENT_RELEASE_BASE_URL", default = "")]
+    pub release_base_url: String,
+}

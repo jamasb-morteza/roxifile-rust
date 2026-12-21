@@ -661,6 +661,7 @@ let quickState = null;
 const quickCode = 'abc12345'.repeat(4);
 let channelChallengeState = null;
 let channelDrives = [];
+let telegramDrivesFixture = [];
 const channelCode = 'ROXI-CH-' + 'def98765'.repeat(4);
 const server = createServer(async (req, res) => {
     const u = new URL(req.url, 'http://127.0.0.1');
@@ -1966,6 +1967,12 @@ const server = createServer(async (req, res) => {
             if (parsed.code === '00000') {
                 return send(res, 200, { status: 'invalid_code', challenge_id: 'rxtg_auth_fixture' });
             }
+            if (parsed.code === '99999') {
+                return send(res, 409, {
+                    message:
+                        'This connection belongs to a different Telegram account. Add a new connection to link another account.',
+                });
+            }
             if (parsed.code === '54321') {
                 musicStreamState = 'ready';
                 return send(res, 200, { status: 'authorized', challenge_id: null, account_id: '12345' });
@@ -1983,6 +1990,33 @@ const server = createServer(async (req, res) => {
                     },
                     { id: '43', in_use: true, mode: 'direct', active_proxies: [] },
                 ],
+            });
+        }
+        if (req.method === 'POST' && u.pathname === '/account/telegram-connections') {
+            let raw = '';
+            for await (const chunk of req) raw += chunk;
+            const parsed = JSON.parse(raw);
+            return send(res, 201, {
+                id: '45',
+                kind: parsed.kind || 'personal',
+                label: parsed.label || 'My Telegram',
+                state: 'pending',
+                account_id: null,
+                home_dc: null,
+                in_use: false,
+                is_default: Boolean(parsed.is_default),
+                destination_kind: parsed.destination_kind || 'saved_messages',
+                destination_chat_id: parsed.destination_chat_id ?? null,
+                destination_title: parsed.destination_title ?? null,
+                quota_bytes: null,
+                used_bytes: '0',
+                max_upload_bytes: null,
+                shared_enabled: false,
+                proxy_id: parsed.proxy_ids?.[0] ?? null,
+                proxy_ids: parsed.proxy_ids ?? [],
+                proxy_failure_limit: 3,
+                authentication_required: false,
+                dc_migration_required: false,
             });
         }
         if (req.method === 'GET' && u.pathname === '/account/telegram-connections') {
@@ -2044,11 +2078,39 @@ const server = createServer(async (req, res) => {
                         proxy_id: null,
                     },
                 ],
-                drives: [],
+                drives: telegramDrivesFixture,
                 shared_with_me: [],
                 invites: [],
                 grants: [],
             });
+            return;
+        }
+        if (req.method === 'POST' && /^\/account\/telegram-connections\/(\d+)\/drives$/.test(u.pathname)) {
+            const match = u.pathname.match(/^\/account\/telegram-connections\/(\d+)\/drives$/);
+            let raw = '';
+            for await (const chunk of req) raw += chunk;
+            const parsed = JSON.parse(raw);
+            const created = {
+                id: String(701 + telegramDrivesFixture.length),
+                session_id: match[1],
+                account_kind: 'personal',
+                account_label: telegramLabel,
+                account_state: 'authorized',
+                label: parsed.label || 'Saved Messages',
+                destination_kind: parsed.destination_kind || 'saved_messages',
+                destination_chat_id: parsed.destination_chat_id ?? null,
+                destination_title: parsed.destination_title ?? null,
+                quota_bytes: null,
+                used_bytes: '0',
+                max_upload_bytes: null,
+                is_default: Boolean(parsed.is_default),
+                created_at: '2026-12-21T12:00:00Z',
+            };
+            if (created.is_default) {
+                telegramDrivesFixture = telegramDrivesFixture.map((d) => ({ ...d, is_default: false }));
+            }
+            telegramDrivesFixture.push(created);
+            send(res, 201, created);
             return;
         }
         if (req.method === 'GET' && /^\/account\/telegram-connections\/\d+\/dialogs$/.test(u.pathname)) {
@@ -4351,8 +4413,25 @@ try {
     await wait("!!document.querySelector('[data-pair-device-dialog] [data-pairing-deep-link]')");
     const pairModalText = await evaluate('document.querySelector("[data-pair-device-dialog]").innerText');
     assert.ok(pairModalText.includes('roxifile://pair?'), 'Pairing modal shows one-time deep link');
+    assert.ok(pairModalText.includes('curl -fsSL'), 'Pairing modal shows curl install command');
+    assert.ok(pairModalText.includes('/clients/linux/install.sh | sh'), 'Pairing modal shows Linux install script');
+    assert.ok(pairModalText.includes("--link 'roxifile://pair?"), 'Pairing modal quotes deep link in shell command');
     assert.ok(pairModalText.includes('roxifile-mesh-agent app'), 'Pairing modal shows simple setup app command');
     assert.ok(pairModalText.includes('roxifile-mesh-agent connect'), 'Pairing modal shows one-line connect command');
+    await evaluate('document.querySelector(\'[data-pairing-os="windows"]\').click()');
+    await wait('document.querySelector("[data-pair-device-dialog]").innerText.includes("install.ps1")');
+    assert.ok(
+        (await evaluate('document.querySelector("[data-pair-device-dialog]").innerText')).includes('irm '),
+        'Windows tab shows PowerShell irm installer',
+    );
+    await evaluate('document.querySelector(\'[data-pairing-os="android"]\').click()');
+    await wait("!!document.querySelector('[data-pair-device-dialog] [data-android-apk-download]')");
+    assert.ok(
+        (await evaluate('document.querySelector(\'[data-android-apk-download]\').getAttribute("href")')).includes(
+            '/clients/android/download',
+        ),
+        'Android tab links to APK download endpoint',
+    );
     assert.equal(
         await evaluate('document.documentElement.scrollWidth <= window.innerWidth'),
         true,
@@ -4362,12 +4441,50 @@ try {
         `Array.from(document.querySelectorAll('[data-pair-device-dialog] button')).find(b => b.textContent.trim() === 'بستن').click()`,
     );
     await wait('!document.querySelector("[data-pair-device-dialog]")');
-    console.log('PASS: Storage Network Card Grid, Add Device slot, and in-dialog 2-step pairing link flow.');
+    console.log('PASS: Storage Network Card Grid, Add Device slot, OS install scripts, and pairing link flow.');
     const openTelegramTab = async () => {
         await wait('!!document.querySelector(\'[data-storage-tab="telegram"]\')');
         await evaluate('document.querySelector(\'[data-storage-tab="telegram"]\').click()');
     };
     await openTelegramTab();
+    await wait('!!document.querySelector("[data-add-telegram-drive-slot]")');
+    await evaluate('document.querySelector("[data-add-telegram-drive-slot]").click()');
+    await wait('!!document.querySelector(\'[data-add-telegram-drive-dialog] [data-tg-drive-mode="saved"]\')');
+    await evaluate('document.querySelector(\'[data-add-telegram-drive-dialog] [data-tg-drive-mode="saved"]\').click()');
+    await wait('!!document.querySelector(\'[data-add-telegram-drive-dialog] button[type="submit"]\')');
+    await evaluate('document.querySelector(\'[data-add-telegram-drive-dialog] button[type="submit"]\').click()');
+    await wait('!!document.querySelector(\'[data-telegram-drive-card="701"]\')');
+    // Offline/pending card 43 lets the user sign in inline right on /storage-network.
+    await wait('!!document.querySelector(\'[data-telegram-drive-connect="43"]\')');
+    await evaluate('document.querySelector(\'[data-telegram-drive-connect="43"]\').click()');
+    await wait(
+        '!!document.querySelector(\'[data-telegram-inline-auth-dialog] [data-telegram-inline-auth-form="43"]\')',
+    );
+    assert.equal(await evaluate('location.pathname'), '/storage-network');
+    await cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+    await cdp('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+    await wait('!document.querySelector("[data-telegram-inline-auth-dialog]")');
+    // Creating a brand-new Telegram account stays inside the modal and advances straight to inline sign-in.
+    await evaluate('document.querySelector("[data-add-telegram-drive-slot]").click()');
+    await wait('!!document.querySelector(\'[data-add-telegram-drive-dialog] [data-tg-dialog-mode="new_account"]\')');
+    await evaluate(
+        'document.querySelector(\'[data-add-telegram-drive-dialog] [data-tg-dialog-mode="new_account"]\').click()',
+    );
+    await wait("!!document.querySelector('[data-add-telegram-drive-dialog] [data-tg-inline-create-submit]')");
+    await evaluate("document.querySelector('[data-add-telegram-drive-dialog] [data-tg-inline-create-submit]').click()");
+    await wait('!!document.querySelector(\'[data-add-telegram-drive-dialog] [data-telegram-inline-auth-form="45"]\')');
+    assert.equal(await evaluate('location.pathname'), '/storage-network');
+    assert.equal(
+        await evaluate('document.documentElement.scrollWidth <= window.innerWidth'),
+        true,
+        'Telegram Drives tab card grid and inline auth modal stay contained in 390px RTL',
+    );
+    await cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+    await cdp('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+    await wait('!document.querySelector("[data-add-telegram-drive-dialog]")');
+    console.log(
+        'PASS: Telegram Drives tab card grid, Add Telegram Drive slot, inline reconnect, and in-dialog new account sign-in.',
+    );
     const quickPanel = `document.querySelector('[aria-labelledby="quick-drive-title"]')`;
     await wait('!!' + quickPanel + '?.querySelector("button")');
     await evaluate(quickPanel + '.querySelector("button").click()');
@@ -5235,8 +5352,21 @@ try {
     );
     await evaluate('document.querySelector(\'[data-telegram-warning-trigger="player"]\').click()', true);
     await wait(
-        '!!document.querySelector(\'[data-telegram-warning-popover] [data-telegram-step="session"][data-step-status="error"]\') && !!document.querySelector("[data-warning-reconnect]")',
+        '!!document.querySelector("[data-warning-reconnect]") && document.querySelector("[data-warning-details-toggle]")?.getAttribute("aria-expanded") === "false" && document.querySelectorAll(\'[data-telegram-warning-popover] [data-telegram-step]\').length === 0',
     );
+    await evaluate('document.querySelector("[data-warning-details-toggle]").click()', true);
+    await wait(
+        '!!document.querySelector(\'[data-telegram-warning-popover] [data-telegram-step="session"][data-step-status="error"]\')',
+    );
+    assert.equal(
+        await evaluate(
+            '!document.querySelector(\'[data-telegram-warning-popover] [data-telegram-step="session"]\').classList.contains("border")',
+        ),
+        true,
+        'Telegram warning detail rows render without separate card borders',
+    );
+    await evaluate('document.querySelector("[data-warning-details-toggle]").click()', true);
+    await wait("document.querySelectorAll('[data-telegram-warning-popover] [data-telegram-step]').length === 0");
     assert.equal(
         await evaluate('document.documentElement.scrollWidth <= window.innerWidth'),
         true,
@@ -5244,7 +5374,7 @@ try {
     );
     await evaluate('document.querySelector("[data-warning-reconnect]").click()', true);
     await wait(
-        '!!document.querySelector(\'[data-telegram-warning-popover] [data-telegram-step="signin"][data-step-status="active"]\') && !!document.querySelector("[data-warning-phone]")',
+        '!!document.querySelector("[data-warning-phone]") && document.querySelectorAll(\'[data-telegram-warning-popover] [data-telegram-step]\').length === 0',
     );
     await input('[data-warning-phone]', '+10000000042');
     await evaluate('document.querySelector("[data-warning-phone]").form.requestSubmit()', true);
@@ -5254,17 +5384,28 @@ try {
     await wait(
         '!!document.querySelector(\'[data-telegram-warning-popover] [role="alert"]\') && !!document.querySelector("[data-warning-code]")',
     );
+    await input('[data-warning-code]', '99999');
+    await evaluate('document.querySelector("[data-warning-code]").form.requestSubmit()', true);
+    await wait(
+        '(() => { const msg = document.querySelector(\'[data-telegram-warning-popover] [role="alert"]\')?.innerText || ""; return msg.includes("حساب تلگرام دیگری") && !msg.includes("هیچ تغییر گروهی ناقصی") && !!document.querySelector("[data-warning-phone]"); })()',
+    );
+    await evaluate('document.querySelector("[data-warning-phone]").form.requestSubmit()', true);
+    await wait('!!document.querySelector("[data-warning-code]")');
     await input('[data-warning-code]', '54321');
     await evaluate('document.querySelector("[data-warning-code]").form.requestSubmit()', true);
     await wait(
-        'document.querySelectorAll(\'[data-telegram-warning-popover] [data-telegram-step][data-step-status="done"]\').length === 4 && !!document.querySelector("[data-warning-retry-playback]") && document.querySelector(\'[data-telegram-warning-trigger="header"]\')?.textContent.includes("1")',
+        '!!document.querySelector("[data-warning-retry-playback]") && document.querySelector(\'[data-telegram-warning-trigger="header"]\')?.textContent.includes("1")',
+    );
+    await evaluate('document.querySelector("[data-warning-details-toggle]").click()', true);
+    await wait(
+        'document.querySelectorAll(\'[data-telegram-warning-popover] [data-telegram-step][data-step-status="done"]\').length === 4',
     );
     await evaluate('document.querySelector("[data-warning-retry-playback]").click()', true);
     await wait('!document.querySelector("[data-telegram-warning-popover]")');
     await wait('document.querySelector("[data-player-slot] audio").currentTime > 0.2');
     assert.equal(musicStreamChecks, 4, 'Successful playback needs no additional HEAD');
     console.log(
-        'PASS: Telegram warning popover checks connection steps, reconnects inline, handles invalid code and resumes playback.',
+        'PASS: Telegram warning popover hides steps behind Details, reconnects inline, handles invalid code and terminal 409 account mismatch, and resumes playback.',
     );
     await evaluate('history.back()');
     await wait('location.pathname === "/music" && !!document.querySelector(\'[data-music-track="1002"] button\')');

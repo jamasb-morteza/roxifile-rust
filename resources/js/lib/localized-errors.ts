@@ -188,6 +188,47 @@ const MESSAGE_MAP_FA: ReadonlyArray<readonly [RegExp, string]> = [
         /telegram (?:authorization|qr) challenge (?:expired|ended)/i,
         'مهلت کد یا لینک ورود تلگرام به پایان رسید. لطفاً دوباره درخواست دهید.',
     ],
+    [
+        /this connection belongs to a different telegram account/i,
+        'این اتصال به حساب تلگرام دیگری تعلق دارد. برای اتصال مجدد با شمارهٔ همان حساب اصلی وارد شوید، یا برای حساب جدید یک اتصال تازه بسازید.',
+    ],
+    [
+        /only pending telegram connections can be authorized/i,
+        'این اتصال در حالت انتظار برای ورود نیست. وضعیت اتصال را تازه کنید یا دوباره دکمهٔ اتصال مجدد را بزنید.',
+    ],
+    [
+        /only disconnected telegram connections can be reconnected/i,
+        'این اتصال هم‌اکنون قطع نیست و نیازی به بازنشانی مجدد ندارد. وضعیت را تازه کنید.',
+    ],
+    [
+        /another telegram authorization is already in progress/i,
+        'یک فرایند ورود تلگرام دیگر هم‌اکنون در حال انجام است. ابتدا آن را تکمیل یا لغو کنید.',
+    ],
+    [
+        /telegram sign-in was interrupted/i,
+        'ورود به تلگرام نیمه‌کاره متوقف شد. چند لحظه صبر کنید و دوباره درخواست کد یا لینک ورود دهید.',
+    ],
+    [
+        /telegram session data is invalid; please reconnect/i,
+        'اطلاعات این نشست تلگرام نامعتبر شده است. روی اتصال مجدد بزنید و دوباره وارد شوید.',
+    ],
+    [
+        /connection limit reached/i,
+        'به سقف مجاز تعداد اتصال‌های تلگرام رسیده‌اید. برای افزودن اتصال جدید، یکی از اتصال‌های قبلی را قطع کنید.',
+    ],
+    [/connection is already disconnected/i, 'این اتصال قبلاً قطع شده است.'],
+    [
+        /active authorization challenge is (?:not a qr login|qr login, not phone code)/i,
+        'روش ورود فعال با این درخواست همخوانی ندارد. ورود را از ابتدا شروع کنید.',
+    ],
+    [
+        /unexpected telegram session restore outcome/i,
+        'پاسخ غیرمنتظره‌ای هنگام بازیابی نشست تلگرام دریافت شد. دوباره تلاش کنید.',
+    ],
+    [
+        /telegram authorization challenge expired or unknown/i,
+        'مهلت کد یا لینک ورود تلگرام به پایان رسیده است. دوباره درخواست کد یا لینک جدید دهید.',
+    ],
 ];
 
 function fieldLabelFa(rawField: string): string {

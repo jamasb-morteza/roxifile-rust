@@ -600,7 +600,7 @@ pub(crate) async fn list_storage_network(user: &User) -> laravel::Result<Storage
 
     let tg_drive_rows = db::query!(
         "SELECT d.id, d.label, d.destination_kind, d.destination_title, d.quota_bytes,
-                (s.state = 'authorized' AND s.invalid_session_at IS NULL) AS online,
+                (s.state = 'authorized' AND s.invalid_session_at IS NULL AND s.authentication_required_at IS NULL AND s.dc_migration_required_at IS NULL) AS online,
                 COALESCE((
                     SELECT SUM(t.total_bytes)::bigint
                     FROM telegram_upload_bindings b
@@ -630,7 +630,7 @@ pub(crate) async fn list_storage_network(user: &User) -> laravel::Result<Storage
 
     let mut providers = if tg_drive_rows.is_empty() {
         let tg_authorized = db::query!(
-            "SELECT EXISTS(SELECT 1 FROM telegram_sessions WHERE user_id = {owner} AND state = 'authorized' AND invalid_session_at IS NULL)"
+            "SELECT EXISTS(SELECT 1 FROM telegram_sessions WHERE user_id = {owner} AND state = 'authorized' AND invalid_session_at IS NULL AND authentication_required_at IS NULL AND dc_migration_required_at IS NULL)"
         )
         .scalar::<bool>()
         .await?

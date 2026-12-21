@@ -197,7 +197,7 @@ export function ManagedTelegramInbox() {
 
     return (
         <section
-            className="space-y-3 rounded-lg border p-4"
+            className="space-y-3 rounded-xl border border-border/75 bg-card p-4 shadow-xs"
             aria-labelledby="managed-telegram-inbox-title"
             data-managed-telegram-inbox
         >

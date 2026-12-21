@@ -287,7 +287,7 @@ export function ManagedChannelDrives() {
     return (
         <section
             data-managed-channel-drives
-            className="space-y-3 rounded-lg border p-4"
+            className="space-y-3 rounded-xl border border-border/75 bg-card p-4 shadow-xs"
             aria-labelledby="managed-channel-drives-title"
         >
             <div className="flex flex-wrap items-start justify-between gap-2">

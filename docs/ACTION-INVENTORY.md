@@ -509,3 +509,10 @@ ROXI-21B.19 secure control plane: storage/actions/mesh_control_session.rs valida
 | `telegram/actions/drives.rs` (`list_drives`, `create_drive`, `update_drive`, `delete_drive`, `ensure_session_drive_for_destination`) | Owner-scoped multi-drive CRUD (`Saved Messages`, auto-created private channel/supergroup, picked dialog, or manual chat) per connected `telegram_sessions` account with per-drive quota, max upload cap, user default switching, and audit events (`telegram/http/handlers/drives.rs`) |
 | `telegram/actions/provider.rs` (`bind_drive`) | Per-drive TUS admission enforcing drive destination (`destination_kind`, `destination_chat_id`), `max_upload_bytes`, and cumulative `quota_bytes`, storing `drive_id` in `telegram_upload_bindings` (`transfers/http/handlers/tus.rs` `Roxifile-Telegram-Drive` header) |
 | `storage/actions/mesh.rs` & `transfers/actions/status.rs` | Surfaces each active `telegram_drives` entry in `StorageNetwork` (`telegram:drive:{id}`) and human-friendly `TransferDriveOption` list in `/transfers/status` |
+
+## Self-Hosted Mesh Client Distribution — storage
+
+| Component / Action | Implementation |
+| --- | --- |
+| `storage/dto/clients.rs` & `storage/actions/clients.rs` (`sanitize_public_origin`, `sanitize_release_base_url`, `resolve_public_origin`, `resolve_client_artifact_in`, `build_client_catalog_in`, `render_posix_install_script`, `render_windows_install_script`) | Strict origin/release-URL validation, allowlisted canonical-contained binary/APK/checksum resolution under `ROXIFILE_CLIENTS_DIR` with optional HTTPS `ROXIFILE_CLIENT_RELEASE_BASE_URL` redirect fallback, and OS-aware `install.sh`/`install.ps1` generators registering the `roxifile://` URI handler |
+| `storage/http/handlers/clients.rs` (`manifest`, `install_sh`, `install_ps1`, `download`, `checksum`) | Public throttled `/clients/manifest.json`, `/clients/{platform}/install.sh`, `/clients/{platform}/install.ps1`, `/clients/{platform}/download`, and `/clients/{platform}/download.sha256` endpoints with `X-Content-Type-Options: nosniff`, plus `clients` prop passed from `storage/http/handlers/mesh.rs::page` |

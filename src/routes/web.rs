@@ -100,6 +100,42 @@ pub fn routes(route: &mut Router) {
         crate::domains::discovery::http::handlers::duplicates::index,
     );
     route.get("/storage-network", crate::domains::storage::http::handlers::mesh::page);
+    route
+        .get(
+            "/clients/manifest.json",
+            crate::domains::storage::http::handlers::clients::manifest,
+        )
+        .middleware(Throttle::per_minute(60).bucket("client-downloads"))
+        .middleware(LimitBody::bytes(0));
+    route
+        .get(
+            "/clients/{platform}/install.sh",
+            crate::domains::storage::http::handlers::clients::install_sh,
+        )
+        .middleware(Throttle::per_minute(60).bucket("client-downloads"))
+        .middleware(LimitBody::bytes(0));
+    route
+        .get(
+            "/clients/{platform}/install.ps1",
+            crate::domains::storage::http::handlers::clients::install_ps1,
+        )
+        .middleware(Throttle::per_minute(60).bucket("client-downloads"))
+        .middleware(LimitBody::bytes(0));
+    route
+        .on(
+            &[Method::GET, Method::HEAD],
+            "/clients/{platform}/download",
+            crate::domains::storage::http::handlers::clients::download,
+        )
+        .middleware(Throttle::per_minute(60).bucket("client-downloads"))
+        .middleware(LimitBody::bytes(0));
+    route
+        .get(
+            "/clients/{platform}/download.sha256",
+            crate::domains::storage::http::handlers::clients::checksum,
+        )
+        .middleware(Throttle::per_minute(60).bucket("client-downloads"))
+        .middleware(LimitBody::bytes(0));
     route.get(
         "/storage-network/overview",
         crate::domains::storage::http::handlers::mesh::overview,

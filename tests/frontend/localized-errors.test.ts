@@ -130,3 +130,30 @@ void test('Telegram and Mesh recovery messages distinguish review, capacity and 
         /منتشر نشد/,
     );
 });
+
+void test('Telegram auth and connection 409 errors map to accurate Persian guidance', () => {
+    const cases: ReadonlyArray<readonly [string, RegExp]> = [
+        [
+            'This connection belongs to a different Telegram account. Add a new connection to link another account.',
+            /حساب تلگرام دیگری/,
+        ],
+        ['Only pending Telegram connections can be authorized.', /حالت انتظار برای ورود نیست/],
+        ['Only disconnected Telegram connections can be reconnected.', /هم‌اکنون قطع نیست/],
+        [
+            'Another Telegram authorization is already in progress. Complete or cancel it first.',
+            /فرایند ورود تلگرام دیگر/,
+        ],
+        [
+            'Telegram sign-in was interrupted. Restart sign-in on this connection after the recovery wait.',
+            /نیمه‌کاره متوقف شد/,
+        ],
+        ['Connection limit reached.', /سقف مجاز تعداد اتصال‌های تلگرام/],
+        ['Telegram session data is invalid; please reconnect.', /اطلاعات این نشست تلگرام نامعتبر شده/],
+        ['Active authorization challenge is not a QR login.', /روش ورود فعال/],
+    ];
+    for (const [raw, pattern] of cases) {
+        const localized = localizeServerError(409, raw, 'fa');
+        assert.match(localized, pattern);
+        assert.doesNotMatch(localized, /هیچ تغییر گروهی ناقصی/);
+    }
+});

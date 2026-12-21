@@ -62,7 +62,11 @@ enum Commands {
     /// Pair with one `roxifile://pair?...` link, register a shared folder automatically, and start serving.
     Connect {
         /// Pairing link copied from RoxiFile Storage Network (prompted interactively if omitted).
+        #[arg(conflicts_with = "link_flag")]
         link: Option<String>,
+        /// Pairing link copied from RoxiFile Storage Network (`--link roxifile://pair?...`).
+        #[arg(long = "link", value_name = "LINK", conflicts_with = "link")]
+        link_flag: Option<String>,
         /// Local folder to share (defaults to ~/RoxiFile).
         #[arg(long)]
         folder: Option<PathBuf>,
@@ -93,6 +97,9 @@ enum Commands {
         /// Do not attempt to open the browser automatically.
         #[arg(long)]
         no_open: bool,
+        /// Optional `roxifile://pair?...` link to prefill in the setup UI.
+        #[arg(long)]
+        link: Option<String>,
     },
     /// Run the peer receiver, heartbeat and transfer worker. Telegram copies use server bandwidth.
     Serve {
@@ -227,6 +234,13 @@ impl ServeOptions {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    if let Some(uri) = std::env::args().nth(1)
+        && uri.len() >= "roxifile://".len()
+        && uri[.."roxifile://".len()].eq_ignore_ascii_case("roxifile://")
+    {
+        local_ui::run_local_app(default_user_config_path(), 47821, true, Some(uri)).await?;
+        return Ok(());
+    }
     let cli = Cli::parse();
     match cli.command {
         Commands::Pair {
@@ -271,6 +285,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         }
         Commands::Connect {
             link,
+            link_flag,
             folder,
             name,
             root_label,
@@ -279,7 +294,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             no_serve,
         } => {
             let config_path = config.unwrap_or_else(default_user_config_path);
-            let raw_link = match link {
+            let raw_link = match link.or(link_flag) {
                 Some(v) => v,
                 None => prompt_line("Paste your RoxiFile pairing link (roxifile://pair?...): ")?,
             };
@@ -316,9 +331,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             let opts = ServeOptions::default_with_config(config_path);
             run_serve(cfg, opts, None, None, None).await?;
         }
-        Commands::App { config, port, no_open } => {
+        Commands::App {
+            config,
+            port,
+            no_open,
+            link,
+        } => {
             let config_path = config.unwrap_or_else(default_user_config_path);
-            local_ui::run_local_app(config_path, port, !no_open).await?;
+            local_ui::run_local_app(config_path, port, !no_open, link).await?;
         }
         Commands::Serve {
             config,
@@ -1443,5 +1463,46 @@ mod tests {
         let (label_fa, slug_fa) = sanitize_root_metadata(Path::new("/home/user/فایل‌ها"), None);
         assert_eq!(label_fa, "فایل‌ها");
         assert_eq!(slug_fa, "shared-folder");
+    }
+
+    #[test]
+    fn parses_connect_link_flag_and_app_link_flag() {
+        let parsed = Cli::try_parse_from([
+            "roxifile-mesh-agent",
+            "connect",
+            "--link",
+            "roxifile://pair?server=https://example.test&code=rxp_demo",
+            "--no-serve",
+        ])
+        .unwrap();
+        match parsed.command {
+            Commands::Connect {
+                link,
+                link_flag,
+                no_serve,
+                ..
+            } => {
+                assert!(link.is_none());
+                assert!(link_flag.is_some());
+                assert!(no_serve);
+            }
+            _ => panic!("expected Connect command"),
+        }
+
+        let app_cmd = Cli::try_parse_from([
+            "roxifile-mesh-agent",
+            "app",
+            "--link",
+            "roxifile://pair?server=https://example.test&code=rxp_demo",
+            "--no-open",
+        ])
+        .unwrap();
+        match app_cmd.command {
+            Commands::App { link, no_open, .. } => {
+                assert!(link.is_some());
+                assert!(no_open);
+            }
+            _ => panic!("expected App command"),
+        }
     }
 }

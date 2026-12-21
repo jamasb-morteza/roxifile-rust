@@ -1,4 +1,5 @@
 pub(crate) mod audit;
+pub(crate) mod clients;
 pub(crate) mod cross_provider;
 pub(crate) mod mesh;
 pub(crate) mod mesh_index;

@@ -1,6 +1,9 @@
+import { Zap } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useAccountText } from '@/components/account/AccountFields';
+import { Badge } from '@/components/ui/badge';
 import { Button, buttonVariants } from '@/components/ui/button';
+import { IconBadge } from '@/components/ui/icon-badge';
 import { errorLabel, json, mutate } from '@/lib/catalog-ui';
 import { useLocale } from '@/lib/ui-preferences';
 
@@ -96,10 +99,36 @@ export function QuickDrivePairing() {
             ? 'https://t.me/' + draft.username + '?text=' + encodeURIComponent(draft.code)
             : null;
     return (
-        <section className="space-y-2 rounded-lg border p-4" aria-labelledby="quick-drive-title">
-            <h2 className="text-sm font-semibold" id="quick-drive-title">
-                {t('Telegram Quick Drive', 'درایو سریع تلگرام')}
-            </h2>
+        <section
+            className="space-y-3 rounded-xl border border-border/75 bg-card p-4 shadow-xs"
+            aria-labelledby="quick-drive-title"
+        >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                    <IconBadge icon={Zap} tone={paired ? 'emerald' : 'sky'} size="sm" />
+                    <h2 className="text-sm font-semibold" id="quick-drive-title">
+                        {t('Telegram Quick Drive', 'درایو سریع تلگرام')}
+                    </h2>
+                </div>
+                {status?.state && (
+                    <Badge
+                        variant={paired ? 'secondary' : status.state === 'expired' ? 'destructive' : 'outline'}
+                        className={
+                            paired
+                                ? 'border-emerald-500/25 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                                : undefined
+                        }
+                    >
+                        {paired
+                            ? t('Paired', 'متصل')
+                            : pending
+                              ? t('Pending', 'در انتظار')
+                              : status.state === 'expired'
+                                ? t('Expired', 'منقضی‌شده')
+                                : t('Ready', 'آماده')}
+                    </Badge>
+                )}
+            </div>
             <p className="text-sm text-muted-foreground">
                 {paired && status?.transfers_enabled
                     ? t(
