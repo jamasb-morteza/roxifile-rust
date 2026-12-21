@@ -132,6 +132,11 @@ export type OfflineTrackInput = {
     expectedSha256: string;
     expectedSize: number;
     mimeType: string;
+    artist?: string;
+    album?: string;
+    durationSeconds?: number;
+    sourceUrl?: string;
+    artwork?: string;
 };
 
 export type OfflineTrackRecord = {
@@ -143,6 +148,11 @@ export type OfflineTrackRecord = {
     sizeBytes: number;
     mimeType: string;
     cachedAtMs: number;
+    artist?: string;
+    album?: string;
+    durationSeconds?: number;
+    sourceUrl?: string;
+    artwork?: string;
 };
 
 export type OfflineTrackProgress = {
@@ -527,9 +537,31 @@ export class OfflineMusicStore {
             sizeBytes: receivedBytes,
             mimeType: input.mimeType,
             cachedAtMs: Date.now(),
+            ...(input.artist !== undefined ? { artist: input.artist } : {}),
+            ...(input.album !== undefined ? { album: input.album } : {}),
+            ...(input.durationSeconds !== undefined ? { durationSeconds: input.durationSeconds } : {}),
+            ...(input.sourceUrl !== undefined ? { sourceUrl: input.sourceUrl } : {}),
+            ...(input.artwork !== undefined ? { artwork: input.artwork } : {}),
         };
         await this.driver.write(this.owner, metaPath, new TextEncoder().encode(JSON.stringify(record)));
         return record;
+    }
+
+    async mergePlaylistIds(trackId: string, playlistIds: readonly string[]): Promise<OfflineTrackRecord | null> {
+        let metaBytes: Uint8Array;
+        try {
+            metaBytes = await this.driver.read(this.owner, trackMetaPath(trackId));
+        } catch {
+            return null;
+        }
+        const record = JSON.parse(new TextDecoder().decode(metaBytes)) as OfflineTrackRecord;
+        const merged = [...new Set([...(record.playlistIds ?? []), ...playlistIds])];
+        if (merged.length === (record.playlistIds?.length ?? 0)) {
+            return record;
+        }
+        const updated: OfflineTrackRecord = { ...record, playlistIds: merged };
+        await this.driver.write(this.owner, trackMetaPath(trackId), new TextEncoder().encode(JSON.stringify(updated)));
+        return updated;
     }
 
     async listCachedTracks(): Promise<OfflineTrackRecord[]> {

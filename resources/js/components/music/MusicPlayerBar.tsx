@@ -6,6 +6,7 @@ import {
     LoaderCircle,
     ChevronDown,
     ChevronUp,
+    HardDriveDownload,
     ListMusic,
     LocateFixed,
     Music2,
@@ -277,11 +278,24 @@ export default function MusicPlayerBar({
                         <div title={track?.title} className="truncate text-[13px] leading-5 font-semibold">
                             <bdi>{track?.title ?? t('Nothing playing', 'در حال حاضر پخشی نیست')}</bdi>
                         </div>
-                        <div className="truncate text-xs leading-4 text-muted-foreground">
+                        <div className="flex items-center gap-1.5 truncate text-xs leading-4 text-muted-foreground">
                             {p.loading ? (
                                 <span role="status">{t('Loading…', 'در حال بارگذاری…')}</span>
                             ) : (
-                                <bdi>{track?.artist || track?.album || t('Unknown artist', 'هنرمند نامشخص')}</bdi>
+                                <>
+                                    <bdi className="truncate">
+                                        {track?.artist || track?.album || t('Unknown artist', 'هنرمند نامشخص')}
+                                    </bdi>
+                                    {p.playingOffline && (
+                                        <span
+                                            data-playing-offline="true"
+                                            className="inline-flex shrink-0 items-center gap-0.5 rounded bg-emerald-500/15 px-1 text-[10px] font-medium text-emerald-700 dark:text-emerald-300"
+                                        >
+                                            <HardDriveDownload className="size-2.5 shrink-0" aria-hidden="true" />
+                                            {t('Offline', 'آفلاین')}
+                                        </span>
+                                    )}
+                                </>
                             )}
                         </div>
                     </div>

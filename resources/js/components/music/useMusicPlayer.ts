@@ -12,6 +12,7 @@ import {
     type MediaSessionLike,
     type VisualizerPreferences,
 } from '../../lib/media-player-engine';
+import { isOfflineMusicSupported, readVerifiedOfflineTrackBlob } from '../../lib/offline-music';
 import { watchStoragePlayback } from '../../lib/playback-feedback';
 import { nextTrack, shuffleQueue, type MusicTrack, type RepeatMode } from './player-state';
 
@@ -56,10 +57,12 @@ export function useMusicPlayer(options?: UseMusicPlayerOptions) {
     const lastSavedAtRef = useRef(0);
     const crossfadeTimerRef = useRef<number | null>(null);
     const crossfadeActiveRef = useRef(false);
+    const blobUrlRef = useRef<string | null>(null);
 
     const [track, setTrack] = useState<MusicTrack | null>(null);
     const [queue, setQueue] = useState<MusicTrack[]>([]);
     const [playing, setPlaying] = useState(false);
+    const [playingOffline, setPlayingOffline] = useState(false);
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState(false);
     const [position, setPosition] = useState(0);
@@ -164,7 +167,14 @@ export function useMusicPlayer(options?: UseMusicPlayerOptions) {
         }
     }, []);
 
-    const source = track?.source;
+    const revokeBlobUrl = useCallback(() => {
+        if (blobUrlRef.current) {
+            URL.revokeObjectURL(blobUrlRef.current);
+            blobUrlRef.current = null;
+        }
+    }, []);
+
+    const source = playingOffline ? undefined : track?.source;
     useEffect(() => {
         if (!source || !audio.current) return;
         return watchStoragePlayback(audio.current, source);
@@ -173,6 +183,7 @@ export function useMusicPlayer(options?: UseMusicPlayerOptions) {
     const reset = useCallback(() => {
         sequence.current++;
         cancelCrossfade();
+        revokeBlobUrl();
         pendingSeekRef.current = null;
         const element = audio.current;
         if (element) {
@@ -194,6 +205,7 @@ export function useMusicPlayer(options?: UseMusicPlayerOptions) {
         setQueue([]);
         original.current = [];
         setPlaying(false);
+        setPlayingOffline(false);
         setLoading(false);
         setError(false);
         setPosition(0);
@@ -201,7 +213,7 @@ export function useMusicPlayer(options?: UseMusicPlayerOptions) {
         setPanel(null);
         setRepeat('off');
         setShuffle(false);
-    }, [cancelCrossfade, ownerKey]);
+    }, [cancelCrossfade, ownerKey, revokeBlobUrl]);
 
     useEffect(() => {
         const storage = safeStorage();
@@ -288,6 +300,8 @@ export function useMusicPlayer(options?: UseMusicPlayerOptions) {
                     ...(synced.track.artwork ? { artwork: synced.track.artwork } : {}),
                     ...(synced.track.playlistId ? { playlistId: synced.track.playlistId } : {}),
                 };
+                revokeBlobUrl();
+                setPlayingOffline(false);
                 original.current = [next];
                 setQueue([next]);
                 setTrack(next);
@@ -308,6 +322,7 @@ export function useMusicPlayer(options?: UseMusicPlayerOptions) {
             window.removeEventListener('pagehide', onPageHide);
             window.removeEventListener('storage', onStorage);
             sequence.current++;
+            revokeBlobUrl();
             if (crossfadeTimerRef.current !== null) {
                 window.clearInterval(crossfadeTimerRef.current);
                 crossfadeTimerRef.current = null;
@@ -327,7 +342,26 @@ export function useMusicPlayer(options?: UseMusicPlayerOptions) {
                 graph.current = null;
             }
         };
-    }, [cancelCrossfade, ownerKey, persistSnapshot, reset]);
+    }, [cancelCrossfade, ownerKey, persistSnapshot, reset, revokeBlobUrl]);
+
+    const resolvePlaybackSrc = useCallback(
+        async (item: MusicTrack, token: number): Promise<{ src: string; offline: boolean } | null> => {
+            if (ownerKey && isOfflineMusicSupported()) {
+                const cached = await readVerifiedOfflineTrackBlob(ownerKey, item.id);
+                if (sequence.current !== token) return null;
+                if (cached) {
+                    revokeBlobUrl();
+                    const url = URL.createObjectURL(cached.blob);
+                    blobUrlRef.current = url;
+                    return { src: url, offline: true };
+                }
+            }
+            if (sequence.current !== token) return null;
+            revokeBlobUrl();
+            return { src: item.source, offline: false };
+        },
+        [ownerKey, revokeBlobUrl],
+    );
 
     const enableWaveform = useCallback(async () => {
         const element = audio.current;
@@ -418,13 +452,18 @@ export function useMusicPlayer(options?: UseMusicPlayerOptions) {
             setError(false);
             setLoading(true);
             setPlaying(false);
-            element.src = item.source;
-            element.volume = volumeRef.current;
-            element.muted = mutedRef.current;
+            setPlayingOffline(false);
             persistSnapshot({ track: item, positionSeconds: 0, isPlaying: true });
-            play(element, token);
+            void resolvePlaybackSrc(item, token).then((resolved) => {
+                if (!resolved || !audio.current || sequence.current !== token) return;
+                setPlayingOffline(resolved.offline);
+                audio.current.src = resolved.src;
+                audio.current.volume = volumeRef.current;
+                audio.current.muted = mutedRef.current;
+                play(audio.current, token);
+            });
         },
-        [cancelCrossfade, persistSnapshot, play, reportSkipIfNeeded],
+        [cancelCrossfade, persistSnapshot, play, reportSkipIfNeeded, resolvePlaybackSrc],
     );
 
     const step = useCallback(
@@ -467,8 +506,27 @@ export function useMusicPlayer(options?: UseMusicPlayerOptions) {
         setError(false);
         setLoading(true);
         persistSnapshot({ isPlaying: true });
+        if (
+            !playingOffline &&
+            ownerKey &&
+            isOfflineMusicSupported() &&
+            ((typeof navigator !== 'undefined' && navigator.onLine === false) || element.readyState === 0)
+        ) {
+            const token = ++sequence.current;
+            void resolvePlaybackSrc(current, token).then((resolved) => {
+                if (!resolved || !audio.current || sequence.current !== token) return;
+                setPlayingOffline(resolved.offline);
+                if (resolved.offline || audio.current.getAttribute('src') !== resolved.src) {
+                    audio.current.src = resolved.src;
+                }
+                audio.current.volume = volumeRef.current;
+                audio.current.muted = mutedRef.current;
+                play(audio.current, token);
+            });
+            return;
+        }
         play(element, sequence.current);
-    }, [cancelCrossfade, error, persistSnapshot, play, select]);
+    }, [cancelCrossfade, error, ownerKey, persistSnapshot, play, playingOffline, resolvePlaybackSrc, select]);
 
     const seek = useCallback(
         (value: number) => {
@@ -775,6 +833,7 @@ export function useMusicPlayer(options?: UseMusicPlayerOptions) {
         track,
         queue,
         playing,
+        playingOffline,
         loading,
         error,
         position,

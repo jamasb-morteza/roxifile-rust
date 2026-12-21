@@ -218,10 +218,22 @@ export function CommandPalette({
             icon: Music,
         },
         {
+            value: '/music?view=offline',
+            label: t('Offline music', 'موسیقی آفلاین'),
+            keywords: ['offline', 'music', 'saved', 'آفلاین', 'موسیقی', 'آهنگ'],
+            icon: HardDriveDownload,
+        },
+        {
             value: '/gallery',
             label: t('Gallery media', 'گالری تصاویر و ویدیو'),
             keywords: ['gallery', 'photos', 'گالری', 'تصویر'],
             icon: Images,
+        },
+        {
+            value: '/gallery?view=offline',
+            label: t('Offline gallery', 'گالری آفلاین'),
+            keywords: ['offline', 'gallery', 'photos', 'آفلاین', 'گالری', 'عکس'],
+            icon: HardDriveDownload,
         },
         {
             value: '/sharing',

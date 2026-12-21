@@ -2,6 +2,7 @@ import {
     AudioLines,
     Clock3,
     Ellipsis,
+    HardDriveDownload,
     Heart,
     ListPlus,
     LoaderCircle,
@@ -19,6 +20,7 @@ import {
     DropdownMenuItem,
     DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { Spinner } from '@/components/ui/spinner';
 import { cn } from '@/lib/utils';
 import type { TrackSummary } from '@/pages/Music/Index';
 import Artwork from './Artwork';
@@ -30,11 +32,15 @@ type Props = {
     grid?: boolean;
     busy: boolean;
     playlistId?: string;
+    offlineIds?: ReadonlySet<string>;
+    downloadingTrack?: { id: string; percent: number } | null;
     onPlay: (track: TrackSummary) => void;
     onFavorite?: (track: TrackSummary) => void;
     onManage?: (track: TrackSummary) => void;
     onAdd?: (track: TrackSummary) => void;
     onRemove?: (track: TrackSummary) => void;
+    onSaveOffline?: (track: TrackSummary) => void;
+    onRemoveOffline?: (track: TrackSummary) => void;
 };
 
 export function TrackCollection({
@@ -42,16 +48,20 @@ export function TrackCollection({
     grid = false,
     busy,
     playlistId,
+    offlineIds,
+    downloadingTrack,
     onPlay,
     onFavorite,
     onManage,
     onAdd,
     onRemove,
+    onSaveOffline,
+    onRemoveOffline,
 }: Props) {
     const t = useAccountText();
     const player = usePlayback();
     const columns =
-        'grid min-w-0 grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-1 px-2.5 @min-[36rem]:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)_4rem_4.75rem] @min-[36rem]:gap-x-3 @min-[36rem]:px-4';
+        'grid min-w-0 grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-1 px-2.5 @min-[36rem]:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)_4rem_7rem] @min-[36rem]:gap-x-3 @min-[36rem]:px-4';
     return (
         <div className="@container min-w-0" data-music-layout={grid ? 'grid' : 'list'}>
             <div
@@ -88,8 +98,54 @@ export function TrackCollection({
                             {track.rating}
                         </span>
                     );
+                    const isSavedOffline = offlineIds?.has(track.id) ?? false;
+                    const isDownloadingOffline = downloadingTrack?.id === track.id;
+                    const canToggleOffline = Boolean(onSaveOffline || onRemoveOffline);
+                    const hasSource = Boolean(track.file_id || track.telegram_document_id);
                     const controls = (
                         <div className={cn('flex shrink-0 items-center', grid ? 'ms-auto' : 'justify-end')}>
+                            {canToggleOffline && (isSavedOffline ? onRemoveOffline : hasSource && onSaveOffline) && (
+                                <Button
+                                    type="button"
+                                    size="icon"
+                                    variant="ghost"
+                                    disabled={busy || isDownloadingOffline}
+                                    data-track-offline-btn={track.id}
+                                    className={cn('size-8 rounded-full', !grid && 'hidden @min-[36rem]:inline-flex')}
+                                    aria-label={
+                                        isDownloadingOffline
+                                            ? t(
+                                                  `Saving ${title} (${downloadingTrack.percent}%)`,
+                                                  `در حال ذخیره ${title} (${downloadingTrack.percent}%)`,
+                                              )
+                                            : isSavedOffline
+                                              ? t(`Remove ${title} from offline`, `حذف ${title} از آفلاین`)
+                                              : t(`Save ${title} offline`, `ذخیره ${title} برای آفلاین`)
+                                    }
+                                    title={
+                                        isDownloadingOffline
+                                            ? `${downloadingTrack.percent}%`
+                                            : isSavedOffline
+                                              ? t('Saved offline — remove', 'ذخیره‌شده آفلاین — حذف')
+                                              : t('Save offline', 'ذخیره برای آفلاین')
+                                    }
+                                    onClick={() => (isSavedOffline ? onRemoveOffline?.(track) : onSaveOffline?.(track))}
+                                >
+                                    {isDownloadingOffline ? (
+                                        <Spinner className="size-3.5 text-primary" aria-hidden="true" />
+                                    ) : (
+                                        <HardDriveDownload
+                                            className={cn(
+                                                'size-4',
+                                                isSavedOffline
+                                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                                    : 'text-muted-foreground',
+                                            )}
+                                            aria-hidden="true"
+                                        />
+                                    )}
+                                </Button>
+                            )}
                             {onFavorite && (
                                 <Button
                                     type="button"
@@ -114,7 +170,7 @@ export function TrackCollection({
                                     />
                                 </Button>
                             )}
-                            {(onManage || onAdd || onRemove) && (
+                            {(onManage || onAdd || onRemove || onSaveOffline || onRemoveOffline) && (
                                 <DropdownMenu>
                                     <DropdownMenuTrigger
                                         render={
@@ -132,6 +188,27 @@ export function TrackCollection({
                                         <Ellipsis aria-hidden="true" />
                                     </DropdownMenuTrigger>
                                     <DropdownMenuContent align="end">
+                                        {isSavedOffline && onRemoveOffline ? (
+                                            <DropdownMenuItem
+                                                data-track-remove-offline={track.id}
+                                                onSelect={() => onRemoveOffline(track)}
+                                            >
+                                                <HardDriveDownload />
+                                                {t('Remove offline copy', 'حذف از آفلاین')}
+                                            </DropdownMenuItem>
+                                        ) : (
+                                            hasSource &&
+                                            onSaveOffline && (
+                                                <DropdownMenuItem
+                                                    disabled={isDownloadingOffline}
+                                                    data-track-save-offline={track.id}
+                                                    onSelect={() => onSaveOffline(track)}
+                                                >
+                                                    <HardDriveDownload />
+                                                    {t('Save offline', 'ذخیره برای آفلاین')}
+                                                </DropdownMenuItem>
+                                            )
+                                        )}
                                         {onAdd && (
                                             <DropdownMenuItem
                                                 data-music-add-to={track.id}
@@ -239,6 +316,13 @@ export function TrackCollection({
                                         <bdi className="truncate" title={title}>
                                             {title}
                                         </bdi>
+                                        {isSavedOffline && (
+                                            <HardDriveDownload
+                                                data-track-offline="true"
+                                                className="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400"
+                                                aria-label={t('Available offline', 'در دسترس آفلاین')}
+                                            />
+                                        )}
                                         {!grid && rating}
                                     </span>
                                     <span className="flex items-center gap-2 text-xs text-muted-foreground">

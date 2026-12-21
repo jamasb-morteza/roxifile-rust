@@ -10,7 +10,10 @@ import { useMusicPlayer, type MusicPlayer, type PlayEventReport } from './useMus
 
 export const FOCUS_CURRENT_TRACK_EVENT = 'roxifile:music-focus-current';
 
-type PlaybackControls = Pick<MusicPlayer, 'select' | 'togglePlay' | 'track' | 'playing' | 'loading'> & {
+type PlaybackControls = Pick<
+    MusicPlayer,
+    'select' | 'togglePlay' | 'track' | 'playing' | 'playingOffline' | 'loading'
+> & {
     requestFocusCurrent: () => void;
 };
 const Playback = createContext<PlaybackControls | null>(null);
@@ -44,15 +47,15 @@ export function MusicPlayback({
     }, []);
 
     const playback = useMusicPlayer({ ownerKey, onPlayReport: reportPlay });
-    const { select, togglePlay, track, playing, loading, position, seek, step, toggleMute } = playback;
+    const { select, togglePlay, track, playing, playingOffline, loading, position, seek, step, toggleMute } = playback;
 
     const requestFocusCurrent = useCallback(() => {
         window.dispatchEvent(new CustomEvent(FOCUS_CURRENT_TRACK_EVENT));
     }, []);
 
     const controls = useMemo(
-        () => ({ select, togglePlay, track, playing, loading, requestFocusCurrent }),
-        [select, togglePlay, track, playing, loading, requestFocusCurrent],
+        () => ({ select, togglePlay, track, playing, playingOffline, loading, requestFocusCurrent }),
+        [select, togglePlay, track, playing, playingOffline, loading, requestFocusCurrent],
     );
 
     const baseTitleRef = useRef<string>(typeof document !== 'undefined' ? document.title : 'RoxiFile');

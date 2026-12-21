@@ -8,6 +8,8 @@ pub struct GalleryItemSummary {
     pub size_bytes: String,
     pub favorite: bool,
     pub created_at_unix: String,
+    pub current_version: i32,
+    pub sha256: String,
     pub preview_url: String,
     pub download_url: String,
 }

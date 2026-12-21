@@ -1,9 +1,11 @@
 import { Head, router, usePage } from '@inertiajs/react';
 import {
     ArrowLeft,
+    HardDriveDownload,
     LayoutGrid,
     List,
     Search,
+    Trash2,
     X,
     Clock,
     ListMusic,
@@ -39,7 +41,31 @@ import { useLocale } from '@/lib/ui-preferences';
 import { TrackCollection } from '@/components/music/TrackCollection';
 import { MusicFiltersDialog, emptyMusicFilters } from '@/components/music/MusicFiltersDialog';
 import { PlaylistTracksDialog, type PlaylistTarget } from '@/components/music/PlaylistTracksDialog';
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
+import { toast } from '@ui-sdk/react/toast';
+import {
+    Dialog,
+    DialogContent,
+    DialogDescription,
+    DialogFooter,
+    DialogHeader,
+    DialogTitle,
+} from '@/components/ui/dialog';
+import { Progress } from '@/components/ui/progress';
+import { Spinner } from '@/components/ui/spinner';
+import type { OfflineTrackRecord } from '@/lib/media-player-engine';
+import {
+    MUSIC_OFFLINE_BUDGET,
+    OFFLINE_MUSIC_CHANGED_EVENT,
+    clearAllOfflineTracks,
+    downloadPlaylistForOffline,
+    downloadTrackForOffline,
+    formatOfflineMusicError,
+    isOfflineMusicSupported,
+    listOfflineTracks,
+    removeOfflineTrack,
+    type PlaylistDownloadProgress,
+} from '@/lib/offline-music';
+import { OFFLINE_OWNER_EVENT, OFFLINE_OWNER_KEY } from '@/lib/offline-pins';
 export type TrackSummary = {
     id: string;
     owner_user_id: string;
@@ -129,19 +155,71 @@ export type ListeningStatsSummary = {
     recent_events: ListeningEventSummary[];
 };
 
-type MusicView = 'library' | 'favorites' | 'recent' | 'playlists' | 'stats';
+type MusicView = 'library' | 'favorites' | 'recent' | 'offline' | 'playlists' | 'stats';
 
 function parseView(url: string): MusicView {
     const view = new URLSearchParams(url.split('?')[1]).get('view');
-    if (view === 'favorites' || view === 'recent' || view === 'playlists' || view === 'stats') return view;
+    if (view === 'favorites' || view === 'recent' || view === 'offline' || view === 'playlists' || view === 'stats') {
+        return view;
+    }
     return 'library';
+}
+
+function formatMusicMb(bytes: number, locale: 'en' | 'fa'): string {
+    const value = (bytes / 1048576).toFixed(bytes >= 10 * 1048576 ? 0 : 1);
+    return locale === 'fa' ? `${value} مگابایت` : `${value} MB`;
+}
+
+function offlineRecordToTrackSummary(rec: OfflineTrackRecord, owner: string): TrackSummary {
+    const fileMatch = rec.sourceUrl?.match(/^\/files\/(\d+)\/preview$/);
+    const tgMatch = rec.sourceUrl?.match(/^\/telegram\/documents\/(\d+)\/stream$/);
+    const coverMatch = rec.artwork?.match(/^\/files\/(\d+)\/preview$/);
+    return {
+        id: rec.trackId,
+        owner_user_id: owner,
+        source_kind: rec.sourceKind,
+        file_id: fileMatch ? fileMatch[1] : null,
+        telegram_document_id: tgMatch ? tgMatch[1] : null,
+        media_chat_id: null,
+        external_message_id: null,
+        copied_from_track_id: null,
+        track_identity: `${rec.sourceKind}:${rec.trackId}`,
+        title: rec.title,
+        artist: rec.artist ?? '',
+        album: rec.album ?? '',
+        genre: '',
+        duration_seconds: rec.durationSeconds ?? 0,
+        size_bytes: rec.sizeBytes,
+        mime_type: rec.mimeType,
+        cover_file_id: coverMatch ? coverMatch[1] : null,
+        favorite: false,
+        rating: null,
+        play_count: 0,
+        total_listened_seconds: 0,
+        completed_count: 0,
+        skip_count: 0,
+        last_played_at_unix: null,
+        tags: [],
+    };
 }
 
 export default function MusicIndex() {
     const t = useAccountText();
     const locale = useLocale();
-    const { url } = usePage();
+    const pageObj = usePage<{ playbackOwner?: string | null; offline_owner?: string | null }>();
+    const { url } = pageObj;
     const view = parseView(url);
+    const [musicOwner, setMusicOwner] = useState<string | null>(() => {
+        if (pageObj.props.playbackOwner) return pageObj.props.playbackOwner;
+        if (pageObj.props.offline_owner) return pageObj.props.offline_owner;
+        if (typeof localStorage === 'undefined') return null;
+        try {
+            return localStorage.getItem(OFFLINE_OWNER_KEY);
+        } catch {
+            return null;
+        }
+    });
+    const offlineSupported = isOfflineMusicSupported();
 
     const isLibrary = view === 'library' || view === 'favorites';
     const listParam = new URLSearchParams(url.split('?')[1]).get('playlist');
@@ -196,9 +274,67 @@ export default function MusicIndex() {
     const [plSmartFavorite, setPlSmartFavorite] = useState(true);
     const [plSmartArtist, setPlSmartArtist] = useState('');
 
+    // Offline music state
+    const [offlineTracks, setOfflineTracks] = useState<OfflineTrackRecord[]>([]);
+    const [offlineSearch, setOfflineSearch] = useState('');
+    const [clearOfflineOpen, setClearOfflineOpen] = useState(false);
+    const [downloadingTrack, setDownloadingTrack] = useState<{ id: string; percent: number } | null>(null);
+    const [playlistDownload, setPlaylistDownload] = useState<
+        (PlaylistDownloadProgress & { playlistId: string }) | null
+    >(null);
+    const downloadAbortRef = useRef<AbortController | null>(null);
+    const offlineIds = new Set(offlineTracks.map((r) => r.trackId));
+    const offlineBytes = offlineTracks.reduce((sum, r) => sum + r.sizeBytes, 0);
+
     const player = usePlayback();
     const request = useRef<AbortController | null>(null);
     const [query, setQuery] = useState('');
+
+    useEffect(() => {
+        if (pageObj.props.playbackOwner) setMusicOwner(pageObj.props.playbackOwner);
+        else if (pageObj.props.offline_owner) setMusicOwner(pageObj.props.offline_owner);
+    }, [pageObj.props.playbackOwner, pageObj.props.offline_owner]);
+
+    const refreshOfflineMusic = useCallback(async () => {
+        if (!musicOwner || !offlineSupported) {
+            setOfflineTracks([]);
+            return;
+        }
+        try {
+            const list = await listOfflineTracks(musicOwner);
+            setOfflineTracks(list);
+        } catch {
+            setOfflineTracks([]);
+        }
+    }, [musicOwner, offlineSupported]);
+
+    useEffect(() => {
+        void refreshOfflineMusic();
+        const onMusicChanged = () => void refreshOfflineMusic();
+        const onOwnerChange = () => {
+            if (pageObj.props.playbackOwner || pageObj.props.offline_owner) {
+                void refreshOfflineMusic();
+                return;
+            }
+            try {
+                setMusicOwner(localStorage.getItem(OFFLINE_OWNER_KEY));
+            } catch {
+                setMusicOwner(null);
+            }
+        };
+        window.addEventListener(OFFLINE_MUSIC_CHANGED_EVENT, onMusicChanged);
+        window.addEventListener(OFFLINE_OWNER_EVENT, onOwnerChange);
+        return () => {
+            window.removeEventListener(OFFLINE_MUSIC_CHANGED_EVENT, onMusicChanged);
+            window.removeEventListener(OFFLINE_OWNER_EVENT, onOwnerChange);
+        };
+    }, [refreshOfflineMusic, pageObj.props.playbackOwner, pageObj.props.offline_owner]);
+
+    useEffect(() => {
+        return () => {
+            downloadAbortRef.current?.abort();
+        };
+    }, []);
 
     useEffect(() => {
         const timer = window.setTimeout(() => setQuery(search.trim()), 250);
@@ -264,6 +400,10 @@ export default function MusicIndex() {
         setLoading(true);
         setError(null);
         try {
+            if (view === 'offline') {
+                await refreshOfflineMusic();
+                return;
+            }
             if (view === 'stats' || view === 'recent') {
                 const result = await json<ListeningStatsSummary>('/media/stats', { signal });
                 if (!signal.aborted) setStats(result);
@@ -294,7 +434,7 @@ export default function MusicIndex() {
         } finally {
             if (!signal.aborted) setLoading(false);
         }
-    }, [filters, locale, page, perPage, query, sort, view, playlistId]);
+    }, [filters, locale, page, perPage, query, refreshOfflineMusic, sort, view, playlistId]);
     useEffect(() => {
         void loadData();
         return () => request.current?.abort();
@@ -313,7 +453,9 @@ export default function MusicIndex() {
                 ? `/files/${item.file_id}/preview`
                 : item.telegram_document_id
                   ? `/telegram/documents/${item.telegram_document_id}/stream`
-                  : null;
+                  : offlineIds.has(item.id)
+                    ? `/media/offline/${item.id}`
+                    : null;
             if (!source) return [];
             return [
                 {
@@ -422,16 +564,95 @@ export default function MusicIndex() {
         }
     }
 
+    async function handleSaveTrackOffline(track: TrackSummary) {
+        if (!musicOwner || !offlineSupported || downloadingTrack || playlistDownload) return;
+        const controller = new AbortController();
+        downloadAbortRef.current = controller;
+        setDownloadingTrack({ id: track.id, percent: 0 });
+        try {
+            await downloadTrackForOffline(musicOwner, track, {
+                signal: controller.signal,
+                playlistId: playlistId ?? undefined,
+                onProgress: (p) => {
+                    if (!controller.signal.aborted) setDownloadingTrack({ id: track.id, percent: p.percent });
+                },
+            });
+            toast.success(t('Saved for offline playback.', 'برای پخش آفلاین ذخیره شد.'));
+        } catch (err) {
+            toast.error(formatOfflineMusicError(err, locale));
+        } finally {
+            downloadAbortRef.current = null;
+            setDownloadingTrack(null);
+        }
+    }
+
+    async function handleRemoveTrackOffline(track: TrackSummary) {
+        if (!musicOwner || !offlineSupported) return;
+        try {
+            await removeOfflineTrack(musicOwner, track.id);
+            toast.success(t('Removed from offline music.', 'از موسیقی آفلاین حذف شد.'));
+        } catch (err) {
+            toast.error(formatOfflineMusicError(err, locale));
+        }
+    }
+
+    async function handleDownloadPlaylistOffline(detail: PlaylistDetail) {
+        if (!musicOwner || !offlineSupported || downloadingTrack || playlistDownload) return;
+        const controller = new AbortController();
+        downloadAbortRef.current = controller;
+        setPlaylistDownload({
+            playlistId: detail.playlist.id,
+            completed: 0,
+            total: detail.tracks.length,
+            currentTrackTitle: detail.tracks[0]?.title ?? '',
+            currentPercent: 0,
+        });
+        try {
+            const res = await downloadPlaylistForOffline(musicOwner, detail.playlist.id, detail.tracks, {
+                signal: controller.signal,
+                onProgress: (p) => {
+                    if (!controller.signal.aborted) {
+                        setPlaylistDownload({ playlistId: detail.playlist.id, ...p });
+                    }
+                },
+            });
+            toast.success(
+                t(
+                    `Saved ${res.downloaded} track(s) offline${res.failed ? ` (${res.failed} failed)` : ''}.`,
+                    `${res.downloaded} قطعه آفلاین ذخیره شد${res.failed ? ` (${res.failed} ناموفق)` : ''}.`,
+                ),
+            );
+        } catch (err) {
+            toast.error(formatOfflineMusicError(err, locale));
+        } finally {
+            downloadAbortRef.current = null;
+            setPlaylistDownload(null);
+        }
+    }
+
+    async function handleClearAllOfflineTracks() {
+        if (!musicOwner || !offlineSupported) return;
+        try {
+            await clearAllOfflineTracks(musicOwner);
+            setClearOfflineOpen(false);
+            toast.success(t('All offline music cleared from this device.', 'همهٔ آهنگ‌های آفلاین این دستگاه پاک شدند.'));
+        } catch (err) {
+            toast.error(formatOfflineMusicError(err, locale));
+        }
+    }
+
     const heading =
         view === 'favorites'
             ? t('Favorite tracks', 'قطعات مورد علاقه')
             : view === 'recent'
               ? t('Recently played', 'پخش‌های اخیر')
-              : view === 'playlists'
-                ? t('Playlists', 'لیست‌های پخش')
-                : view === 'stats'
-                  ? t('Listening statistics', 'آمار گوش دادن')
-                  : t('Music library', 'کتابخانه موسیقی');
+              : view === 'offline'
+                ? t('Offline music', 'موسیقی آفلاین')
+                : view === 'playlists'
+                  ? t('Playlists', 'لیست‌های پخش')
+                  : view === 'stats'
+                    ? t('Listening statistics', 'آمار گوش دادن')
+                    : t('Music library', 'کتابخانه موسیقی');
 
     const editable =
         selectedPlaylist?.playlist.kind === 'manual' &&
@@ -442,6 +663,7 @@ export default function MusicIndex() {
         ['library', t('Library', 'کتابخانه')],
         ['favorites', t('Favorites', 'علاقه‌مندی‌ها')],
         ['recent', t('Recent', 'اخیر')],
+        ['offline', t('Offline', 'آفلاین')],
         ['playlists', t('Playlists', 'لیست‌های پخش')],
         ['stats', t('Stats', 'آمار')],
     ];
@@ -464,11 +686,13 @@ export default function MusicIndex() {
         (player.playing || player.loading);
     const count = isLibrary
         ? totalTracks
-        : view === 'playlists'
-          ? playlistId
-              ? selectedPlaylist?.tracks.length
-              : playlists.length
-          : null;
+        : view === 'offline'
+          ? offlineTracks.length
+          : view === 'playlists'
+            ? playlistId
+                ? selectedPlaylist?.tracks.length
+                : playlists.length
+            : null;
     return (
         <main lang={locale} dir={locale === 'fa' ? 'rtl' : 'ltr'} className="min-h-full">
             <Head title={heading} />
@@ -561,7 +785,7 @@ export default function MusicIndex() {
                 </header>
                 <nav
                     aria-label={t('Music views', 'بخش‌های موسیقی')}
-                    className="flex min-w-0 items-center justify-between rounded-lg bg-muted/70 p-0.5 sm:w-fit lg:hidden"
+                    className="flex min-w-0 items-center gap-0.5 overflow-x-auto rounded-lg bg-muted/70 p-0.5 sm:w-fit lg:hidden"
                 >
                     {tabs.map(([key, label]) => (
                         <button
@@ -762,10 +986,22 @@ export default function MusicIndex() {
                                 tracks={tracks}
                                 grid={grid}
                                 busy={busy}
+                                offlineIds={offlineIds}
+                                downloadingTrack={downloadingTrack}
                                 onPlay={(track) => startTrack(track)}
                                 onFavorite={handleToggleFavorite}
                                 onManage={setManagedTrack}
                                 onAdd={(track) => setPicker({ track })}
+                                onSaveOffline={
+                                    offlineSupported && musicOwner
+                                        ? (track) => void handleSaveTrackOffline(track)
+                                        : undefined
+                                }
+                                onRemoveOffline={
+                                    offlineSupported && musicOwner
+                                        ? (track) => void handleRemoveTrackOffline(track)
+                                        : undefined
+                                }
                             />
                         ) : loading ? (
                             <p className="p-4 text-center text-sm text-muted-foreground" role="status">
@@ -964,6 +1200,57 @@ export default function MusicIndex() {
                                                 <p className="wrap-anywhere">{selectedPlaylist.playlist.description}</p>
                                             )}
                                         </div>
+                                        {offlineSupported && musicOwner && selectedPlaylist.tracks.length > 0 && (
+                                            <div className="flex shrink-0 items-center gap-1.5">
+                                                {playlistDownload?.playlistId === playlistId ? (
+                                                    <>
+                                                        <span className="inline-flex items-center gap-1 text-xs tabular-nums text-muted-foreground">
+                                                            <Spinner
+                                                                className="size-3.5 text-primary"
+                                                                aria-hidden="true"
+                                                            />
+                                                            {playlistDownload.completed}/{playlistDownload.total}
+                                                        </span>
+                                                        <Button
+                                                            type="button"
+                                                            size="sm"
+                                                            variant="outline"
+                                                            onClick={() => downloadAbortRef.current?.abort()}
+                                                        >
+                                                            {t('Cancel', 'لغو')}
+                                                        </Button>
+                                                    </>
+                                                ) : selectedPlaylist.tracks.every((tr) => offlineIds.has(tr.id)) ? (
+                                                    <Badge
+                                                        variant="secondary"
+                                                        className="gap-1 border-emerald-500/25 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
+                                                    >
+                                                        <HardDriveDownload className="size-3" aria-hidden="true" />
+                                                        {t('Saved offline', 'آفلاین')}
+                                                    </Badge>
+                                                ) : (
+                                                    <Button
+                                                        type="button"
+                                                        size="sm"
+                                                        variant="outline"
+                                                        disabled={
+                                                            busy ||
+                                                            downloadingTrack !== null ||
+                                                            playlistDownload !== null
+                                                        }
+                                                        data-playlist-save-offline
+                                                        onClick={() =>
+                                                            void handleDownloadPlaylistOffline(selectedPlaylist)
+                                                        }
+                                                    >
+                                                        <HardDriveDownload className="size-3.5" aria-hidden="true" />
+                                                        <span className="max-sm:sr-only">
+                                                            {t('Save playlist offline', 'ذخیره آفلاین لیست')}
+                                                        </span>
+                                                    </Button>
+                                                )}
+                                            </div>
+                                        )}
                                         {firstTrack && (
                                             <Button
                                                 size="icon"
@@ -990,8 +1277,20 @@ export default function MusicIndex() {
                                             tracks={selectedPlaylist.tracks}
                                             busy={busy}
                                             playlistId={playlistId}
+                                            offlineIds={offlineIds}
+                                            downloadingTrack={downloadingTrack}
                                             onPlay={(track) => startTrack(track, selectedPlaylist.tracks, playlistId)}
                                             onRemove={editable ? removeTrack : undefined}
+                                            onSaveOffline={
+                                                offlineSupported && musicOwner
+                                                    ? (track) => void handleSaveTrackOffline(track)
+                                                    : undefined
+                                            }
+                                            onRemoveOffline={
+                                                offlineSupported && musicOwner
+                                                    ? (track) => void handleRemoveTrackOffline(track)
+                                                    : undefined
+                                            }
                                         />
                                     ) : (
                                         <p className="p-4 text-center text-sm text-muted-foreground">
@@ -1116,6 +1415,160 @@ export default function MusicIndex() {
                         )}
                     </section>
                 )}
+
+                {view === 'offline' &&
+                    (() => {
+                        const q = offlineSearch.trim().toLowerCase();
+                        const ownerKey = musicOwner ?? '0';
+                        const offlineSummaries = offlineTracks
+                            .map((rec) => offlineRecordToTrackSummary(rec, ownerKey))
+                            .filter(
+                                (tr) =>
+                                    !q ||
+                                    tr.title.toLowerCase().includes(q) ||
+                                    tr.artist.toLowerCase().includes(q) ||
+                                    tr.album.toLowerCase().includes(q),
+                            );
+                        const usedPct = Math.min(100, Math.round((offlineBytes / MUSIC_OFFLINE_BUDGET) * 100));
+                        return (
+                            <section aria-label={t('Offline music', 'موسیقی آفلاین')} className="space-y-3">
+                                <div className="space-y-2 rounded-xl border border-border/75 bg-card p-3.5 shadow-2xs">
+                                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                                        <span className="font-medium text-foreground">
+                                            {offlineTracks.length} {t('saved track(s)', 'قطعه ذخیره‌شده')}
+                                        </span>
+                                        <span dir="ltr" className="font-semibold tabular-nums text-foreground">
+                                            {formatMusicMb(offlineBytes, locale)} /{' '}
+                                            {formatMusicMb(MUSIC_OFFLINE_BUDGET, locale)}
+                                        </span>
+                                    </div>
+                                    <Progress value={usedPct} max={100} className="h-2" />
+                                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                                        <Button
+                                            type="button"
+                                            size="sm"
+                                            disabled={offlineSummaries.length === 0}
+                                            onClick={() => {
+                                                if (offlineSummaries[0])
+                                                    startTrack(offlineSummaries[0], offlineSummaries);
+                                            }}
+                                        >
+                                            <Play className="size-3.5 fill-current" aria-hidden="true" />
+                                            {t('Play all', 'پخش همه')}
+                                        </Button>
+                                        <Button
+                                            type="button"
+                                            size="sm"
+                                            variant="outline"
+                                            disabled={offlineTracks.length === 0}
+                                            onClick={() => setClearOfflineOpen(true)}
+                                        >
+                                            <Trash2 className="size-3.5" aria-hidden="true" />
+                                            {t('Clear all', 'پاک کردن همه')}
+                                        </Button>
+                                    </div>
+                                </div>
+
+                                {!offlineSupported ? (
+                                    <div className="rounded-xl border border-border/75 bg-card p-6 text-center text-sm text-muted-foreground">
+                                        {t(
+                                            'Offline music is unavailable in this browser.',
+                                            'ذخیره آفلاین موسیقی در این مرورگر پشتیبانی نمی‌شود.',
+                                        )}
+                                    </div>
+                                ) : offlineTracks.length === 0 ? (
+                                    <div className="space-y-2 rounded-xl border border-border/75 bg-card p-8 text-center text-sm text-muted-foreground">
+                                        <IconBadge
+                                            icon={HardDriveDownload}
+                                            tone="emerald"
+                                            size="lg"
+                                            className="mx-auto"
+                                        />
+                                        <p className="font-medium text-foreground">
+                                            {t(
+                                                'No tracks saved offline yet',
+                                                'هنوز هیچ آهنگی برای پخش آفلاین ذخیره نشده است',
+                                            )}
+                                        </p>
+                                        <p className="text-xs">
+                                            {t(
+                                                'Tap the save offline icon next to any track or playlist to listen without internet.',
+                                                'روی دکمهٔ ذخیره آفلاین کنار هر آهنگ یا لیست پخش بزنید تا بدون اینترنت گوش دهید.',
+                                            )}
+                                        </p>
+                                    </div>
+                                ) : (
+                                    <>
+                                        <div className="relative w-full sm:max-w-xs">
+                                            <Search
+                                                aria-hidden="true"
+                                                className="pointer-events-none absolute start-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
+                                            />
+                                            <Input
+                                                type="search"
+                                                data-offline-music-search
+                                                className="h-9 bg-card ps-8 text-xs"
+                                                aria-label={t('Search offline music', 'جست‌وجو در موسیقی آفلاین')}
+                                                placeholder={t('Search saved tracks…', 'جست‌وجو بین آهنگ‌های ذخیره‌شده…')}
+                                                value={offlineSearch}
+                                                onChange={(e) => setOfflineSearch(e.target.value)}
+                                            />
+                                        </div>
+                                        {offlineSummaries.length === 0 ? (
+                                            <p className="rounded-xl border bg-card p-6 text-center text-xs text-muted-foreground">
+                                                {t('No matching offline tracks.', 'آهنگ مطابقی پیدا نشد.')}
+                                            </p>
+                                        ) : (
+                                            <TrackCollection
+                                                tracks={offlineSummaries}
+                                                busy={busy}
+                                                offlineIds={offlineIds}
+                                                onPlay={(track) => startTrack(track, offlineSummaries)}
+                                                onRemoveOffline={(track) => void handleRemoveTrackOffline(track)}
+                                            />
+                                        )}
+                                    </>
+                                )}
+                                <Dialog open={clearOfflineOpen} onOpenChange={setClearOfflineOpen}>
+                                    <DialogContent
+                                        dir={locale === 'fa' ? 'rtl' : 'ltr'}
+                                        lang={locale}
+                                        className="sm:max-w-md"
+                                    >
+                                        <DialogHeader className="text-start">
+                                            <DialogTitle>
+                                                {t('Clear all offline music?', 'همهٔ آهنگ‌های آفلاین پاک شوند؟')}
+                                            </DialogTitle>
+                                            <DialogDescription>
+                                                {t(
+                                                    'This removes only the local copies saved on this device. Your original tracks stay completely safe.',
+                                                    'این کار فقط نسخه‌های ذخیره‌شده روی همین دستگاه را پاک می‌کند. آهنگ‌های اصلی شما کاملاً امن می‌مانند.',
+                                                )}
+                                            </DialogDescription>
+                                        </DialogHeader>
+                                        <DialogFooter className="flex-row justify-end gap-2">
+                                            <Button
+                                                type="button"
+                                                variant="outline"
+                                                size="sm"
+                                                onClick={() => setClearOfflineOpen(false)}
+                                            >
+                                                {t('Cancel', 'انصراف')}
+                                            </Button>
+                                            <Button
+                                                type="button"
+                                                variant="destructive"
+                                                size="sm"
+                                                onClick={() => void handleClearAllOfflineTracks()}
+                                            >
+                                                {t('Clear offline music', 'پاک کردن نسخه‌های محلی')}
+                                            </Button>
+                                        </DialogFooter>
+                                    </DialogContent>
+                                </Dialog>
+                            </section>
+                        );
+                    })()}
 
                 {view === 'stats' && (
                     <section aria-label={t('Listening statistics', 'آمار گوش دادن')} className="space-y-4">

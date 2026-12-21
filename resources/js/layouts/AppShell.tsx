@@ -251,6 +251,13 @@ export default function AppShell({
             active: page.component === 'Music/Index' && musicView === 'recent',
         },
         {
+            href: '/music?view=offline',
+            label: t('Offline', 'آفلاین'),
+            icon: HardDriveDownload,
+            tone: 'emerald',
+            active: page.component === 'Music/Index' && musicView === 'offline',
+        },
+        {
             href: '/music?view=playlists',
             label: t('Playlists', 'لیست‌های پخش'),
             icon: ListMusic,
@@ -268,13 +275,14 @@ export default function AppShell({
     const galleryParams = new URLSearchParams(page.url.split('?')[1]);
     const galleryKind = galleryParams.get('kind');
     const galleryFav = galleryParams.get('favorite') === '1';
+    const galleryView = galleryParams.get('view');
     const galleryLinks: ShellLink[] = [
         {
             href: '/gallery',
             label: t('All media', 'همه رسانه‌ها'),
             icon: Images,
             tone: 'emerald',
-            active: page.component === 'Gallery/Index' && !galleryKind && !galleryFav,
+            active: page.component === 'Gallery/Index' && !galleryKind && !galleryFav && galleryView !== 'offline',
         },
         {
             href: '/gallery?kind=image',
@@ -296,6 +304,13 @@ export default function AppShell({
             icon: Star,
             tone: 'amber',
             active: page.component === 'Gallery/Index' && galleryFav,
+        },
+        {
+            href: '/gallery?view=offline',
+            label: t('Offline', 'آفلاین'),
+            icon: HardDriveDownload,
+            tone: 'emerald',
+            active: page.component === 'Gallery/Index' && galleryView === 'offline',
         },
     ];
     const defaultLinks = workspace.id === 'music' ? musicLinks : workspace.id === 'gallery' ? galleryLinks : fileLinks;

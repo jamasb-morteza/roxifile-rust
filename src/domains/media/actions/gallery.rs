@@ -18,6 +18,8 @@ fn map_item(row: &laravel::db::Row) -> laravel::Result<GalleryItemSummary> {
         size_bytes: row.try_get::<i64>("size_bytes")?.to_string(),
         favorite: row.try_get("favorite")?,
         created_at_unix: row.try_get("created_at_unix")?,
+        current_version: row.try_get("current_version")?,
+        sha256: row.try_get("sha256")?,
     })
 }
 
@@ -81,6 +83,7 @@ pub async fn list_gallery_items(user: &User, query: GalleryListQuery) -> laravel
             WHERE d.user_id = {owner} AND d.deleted_at IS NULL AND v.depth < 64
          )
          SELECT f.id, f.name, o.mime_type, o.size_bytes, f.favorite,
+                f.current_version, encode(o.sha256, 'hex') AS sha256,
                 floor(extract(epoch from f.created_at))::bigint::text AS created_at_unix
          FROM files f
          JOIN storage_objects o ON o.id = f.object_id AND o.user_id = f.user_id

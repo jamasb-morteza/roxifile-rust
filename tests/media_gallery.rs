@@ -82,7 +82,8 @@ async fn gallery_page_requires_auth_and_renders_inertia(app: Application) -> lar
         .await
         .assert_ok()
         .assert_inertia()
-        .component("Gallery/Index");
+        .component("Gallery/Index")
+        .equals("offline_owner", user.id.to_string());
 
     Ok(())
 }
@@ -111,6 +112,8 @@ async fn gallery_index_enforces_owner_isolation_media_filter_and_excludes_trashe
     let all = app.get("/media/gallery").acting_as(&owner).await;
     all.assert_ok();
     assert_eq!(all.json()["total"].as_i64(), Some(2));
+    assert_eq!(all.json()["data"][0]["current_version"].as_i64(), Some(1));
+    assert_eq!(all.json()["data"][0]["sha256"].as_str(), Some("55".repeat(32).as_str()));
     let ids: Vec<String> = all.json()["data"]
         .as_array()
         .unwrap()

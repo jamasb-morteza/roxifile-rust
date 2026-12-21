@@ -541,6 +541,8 @@ let galleryItems = [
         size_bytes: String(png.length),
         favorite: false,
         created_at_unix: '1765110000',
+        current_version: 1,
+        sha256: createHash('sha256').update(png).digest('hex'),
         preview_url: '/files/13/preview',
         download_url: '/files/13/download',
     },
@@ -551,6 +553,8 @@ let galleryItems = [
         size_bytes: String(videoFixture.stdout.length),
         favorite: true,
         created_at_unix: '1765110100',
+        current_version: 1,
+        sha256: createHash('sha256').update(videoFixture.stdout).digest('hex'),
         preview_url: '/files/16/preview',
         download_url: '/files/16/download',
     },
@@ -4883,6 +4887,48 @@ try {
     console.log(
         'PASS: production Music player (resume, cross-tab pause, crossfade, mute/focus shortcuts, MediaSession title/favicon, visualizer modes/FFT, rating/tags, filters, recent & stats) and 390px RTL containment.',
     );
+    // Package 2 Offline Music E2E: save track offline -> /music?view=offline -> emulate offline -> play local blob -> 390px RTL containment -> remove.
+    await cdp('Page.navigate', { url: base + '/music' });
+    await wait('location.pathname === "/music" && !!document.querySelector("[data-music-actions=\\"1001\\"]")');
+    await evaluate('document.querySelector("[data-music-actions=\\"1001\\"]").click()');
+    await wait('!!document.querySelector("[data-track-save-offline=\\"1001\\"]")');
+    await evaluate('document.querySelector("[data-track-save-offline=\\"1001\\"]").click()');
+    await wait('!!document.querySelector("[data-music-track=\\"1001\\"] [data-track-offline=\\"true\\"]")');
+    await evaluate(
+        'Array.from(document.querySelectorAll("main nav button")).find(b => b.textContent.includes("آفلاین")).click()',
+    );
+    await wait('location.search.includes("view=offline") && !!document.querySelector("[data-music-track=\\"1001\\"]")');
+    await cdp('Network.emulateNetworkConditions', {
+        offline: true,
+        latency: 0,
+        downloadThroughput: 0,
+        uploadThroughput: 0,
+    });
+    await wait('navigator.onLine === false');
+    await evaluate(
+        'const a = document.querySelector("[data-player-slot] audio"); if (a) a.muted = true; document.querySelector("[data-music-track=\\"1001\\"] button").click();',
+        true,
+    );
+    await wait('!!document.querySelector("[data-playing-offline=\\"true\\"]")');
+    await wait('(document.querySelector("[data-player-slot] audio")?.currentTime ?? 0) > 0.05');
+    assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true);
+    await evaluate(`document.querySelector('[data-player-slot] button[aria-label="تنظیمات پخش"]').click()`);
+    await wait('!!document.querySelector("[data-visualizer-mode]")');
+    await evaluate(
+        `Array.from(document.querySelectorAll('[data-player-slot] button')).find(b => b.textContent.includes('توقف و بستن')).click()`,
+    );
+    await cdp('Network.emulateNetworkConditions', {
+        offline: false,
+        latency: 0,
+        downloadThroughput: -1,
+        uploadThroughput: -1,
+    });
+    await wait('navigator.onLine === true');
+    await evaluate('document.querySelector("[data-music-actions=\\"1001\\"]").click()');
+    await wait('!!document.querySelector("[data-track-remove-offline=\\"1001\\"]")');
+    await evaluate('document.querySelector("[data-track-remove-offline=\\"1001\\"]").click()');
+    await wait('!document.querySelector("[data-music-track=\\"1001\\"]")');
+    console.log('PASS: Package 2 Offline Music (save, offline playback badge/audio, 390px RTL, remove).');
     await cdp('Page.navigate', { url: base + '/gallery' });
     await wait('location.pathname === "/gallery" && !!document.body && document.body.innerText.includes("Pixel.png")');
     assert.equal(await evaluate('document.querySelectorAll("[data-gallery-item]").length'), 2);
@@ -4896,6 +4942,37 @@ try {
     assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true);
     assert.deepEqual(runtimeErrors, []);
     console.log('PASS: production Gallery workspace (grid, viewer, close) and 390px RTL containment.');
+    // Package 2 Offline Gallery E2E: save Pixel.png offline -> /gallery?view=offline -> emulate offline -> viewer blob img -> remove.
+    await evaluate('document.querySelector("[data-gallery-offline-btn=\\"13\\"]").click()');
+    await wait('!!document.querySelector("[data-gallery-item=\\"13\\"] [data-gallery-offline=\\"true\\"]")');
+    await evaluate(
+        'Array.from(document.querySelectorAll("main nav button")).find(b => b.textContent.includes("آفلاین")).click()',
+    );
+    await wait('location.search.includes("view=offline") && !!document.querySelector("[data-gallery-item=\\"13\\"]")');
+    await cdp('Network.emulateNetworkConditions', {
+        offline: true,
+        latency: 0,
+        downloadThroughput: 0,
+        uploadThroughput: 0,
+    });
+    await wait('navigator.onLine === false');
+    await evaluate('document.querySelector("[data-gallery-item=\\"13\\"] button").click()');
+    await wait(
+        '!!document.querySelector("[data-gallery-viewer-offline-badge=\\"true\\"]") && document.querySelector("[role=dialog] img")?.src.startsWith("blob:") && document.querySelector("[role=dialog] img")?.naturalWidth === 1',
+    );
+    await evaluate(`document.querySelector('[role="dialog"] button[aria-label="بستن نمایشگر"]').click()`);
+    await wait('!document.querySelector("[role=dialog]")');
+    assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true);
+    await cdp('Network.emulateNetworkConditions', {
+        offline: false,
+        latency: 0,
+        downloadThroughput: -1,
+        uploadThroughput: -1,
+    });
+    await wait('navigator.onLine === true');
+    await evaluate('document.querySelector("[data-gallery-offline-btn=\\"13\\"]").click()');
+    await wait('!document.querySelector("[data-gallery-item=\\"13\\"]")');
+    console.log('PASS: Package 2 Offline Gallery (save, offline viewer blob/badge, 390px RTL, remove).');
     const savedFiles = files.slice();
     files.length = 0;
     for (let i = 0; i < 150; i++) {

@@ -847,6 +847,7 @@ export async function clearOfflineSessionOnLogout(
         storage?: StorageLike;
         catalogStore?: OfflineCatalogStore;
         indexedDbDriver?: OfflineStorageDriver;
+        musicDriver?: OfflineStorageDriver;
     },
 ): Promise<{ clearedCopies: boolean }> {
     const prefs = loadBrowserOfflinePreferences(undefined, options?.storage);
@@ -880,6 +881,32 @@ export async function clearOfflineSessionOnLogout(
             await idb.clear(owner);
         } catch {
             // Best-effort cleanup on sign-out.
+        }
+    }
+
+    if (options?.musicDriver) {
+        try {
+            await options.musicDriver.clear(owner);
+        } catch {
+            // Best-effort cleanup on sign-out.
+        }
+    } else {
+        if (opfsSupported()) {
+            try {
+                const root = await navigator.storage.getDirectory();
+                const musicRoot = await root.getDirectoryHandle('roxifile-offline-music-v1', { create: false });
+                await musicRoot.removeEntry(`owner-${owner}`, { recursive: true });
+            } catch {
+                // Best-effort cleanup on sign-out.
+            }
+        }
+        const musicIdb = createIndexedDbDriver('roxifile-offline-music-v1');
+        if (musicIdb.available()) {
+            try {
+                await musicIdb.clear(owner);
+            } catch {
+                // Best-effort cleanup on sign-out.
+            }
         }
     }
 
