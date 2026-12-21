@@ -318,12 +318,10 @@ export default function AccountSettings({
                                             </Badge>
                                         ) : (
                                             <Link
-                                                href="/verify-email"
+                                                href="/verify-account"
                                                 className={buttonVariants({ variant: 'outline', size: 'sm' })}
                                             >
-                                                {telegram_bot_username
-                                                    ? t('Verify via Telegram', 'تأیید با تلگرام')
-                                                    : t('Verify email', 'تأیید ایمیل')}
+                                                {t('Verify account', 'تأیید حساب')}
                                             </Link>
                                         )}
                                     </div>

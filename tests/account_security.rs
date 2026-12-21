@@ -25,7 +25,7 @@ async fn registration_cannot_assign_admin_and_can_log_out(app: Application) -> l
             "password":PASSWORD,"password_confirmation":PASSWORD,"is_admin":true
         }))
         .await;
-    response.assert_redirect_to("/verify-email").assert_authenticated();
+    response.assert_redirect_to("/verify-account").assert_authenticated();
     let user = User::query()
         .filter(User::email.eq("synthetic@example.test"))
         .first_or_fail()
@@ -188,7 +188,7 @@ async fn signed_verification_is_bound_to_the_recipient(app: Application) -> lara
     let mail = mail::fake();
     let user = User::factory().unverified().create().await?;
     let other = User::factory().unverified().create().await?;
-    app.post("/verify-email").acting_as(&user).await.assert_redirect();
+    app.post("/verify-account").acting_as(&user).await.assert_redirect();
     let emails = mail.queued::<VerificationEmail>();
     let link = &emails[0].mailable().url;
     app.get(link).acting_as(&other).await.assert_status(403);

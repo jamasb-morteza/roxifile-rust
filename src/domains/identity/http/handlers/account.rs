@@ -82,24 +82,25 @@ pub fn routes(route: &mut Router) {
     });
     route.middleware(Authenticate).group(|route| {
         route.post("/logout", logout);
-        route.get("/verify-email", verification_page);
+        route.get("/verify-account", verification_page);
         route
-            .post("/verify-email", resend)
+            .post("/verify-account", resend)
             .middleware(Throttle::per_minute(6).bucket("account-resend"));
         route
             .post(
-                "/verify-email/telegram/link",
+                "/verify-account/telegram/link",
                 super::telegram::refresh_verification_link,
             )
             .middleware(Throttle::per_minute(6).bucket("telegram-verify-link"))
             .middleware(LimitBody::bytes(256));
         route
-            .post("/verify-email/telegram/verify", super::telegram::verify_bot_code)
+            .post("/verify-account/telegram/verify", super::telegram::verify_bot_code)
             .middleware(Throttle::per_minute(10).bucket("telegram-verify-code"))
             .middleware(LimitBody::bytes(512));
         route
-            .get("/verify-email/{id}/{hash}", verify)
+            .get("/verify-account/{id}/{hash}", verify)
             .middleware(Throttle::per_minute(6).bucket("account-verify"));
+        route.get("/verify-email", async || Redirect::to("/verify-account"));
         route.get("/account", account_page);
         route.get("/admin", super::administrators::dashboard);
         route.get("/admin/users", super::administrators::index);
@@ -339,7 +340,7 @@ pub async fn register(
         },
     )
     .await?;
-    Ok(Redirect::to("/verify-email"))
+    Ok(Redirect::to("/verify-account"))
 }
 
 pub async fn logout(auth: Auth<User>, inertia: Inertia) -> laravel::Result<Redirect> {

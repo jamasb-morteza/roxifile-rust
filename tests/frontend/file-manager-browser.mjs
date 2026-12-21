@@ -238,7 +238,7 @@ const authModes = new Map([
     ['/forgot-password', 'forgot'],
     ['/reset-password/fixture-token', 'reset'],
     ['/reset-password/expired', 'expired'],
-    ['/verify-email', 'verify'],
+    ['/verify-account', 'verify'],
 ]);
 const page = (u) => ({
     component:
@@ -277,11 +277,11 @@ const page = (u) => ({
                 ? {
                       mode: authModes.get(u.pathname),
                       google: ['/login', '/register'].includes(u.pathname),
-                      email: ['/verify-email', '/reset-password/fixture-token'].includes(u.pathname)
+                      email: ['/verify-account', '/reset-password/fixture-token'].includes(u.pathname)
                           ? 'fixture@example.test'
                           : undefined,
                       token: u.pathname === '/reset-password/fixture-token' ? 'fixture-token' : undefined,
-                      ...(u.pathname === '/verify-email' && u.searchParams.get('tg_verify') === '1'
+                      ...(u.pathname === '/verify-account' && u.searchParams.get('tg_verify') === '1'
                           ? {
                                 email_verification_enabled: false,
                                 telegram_verification: {
@@ -2151,7 +2151,7 @@ const server = createServer(async (req, res) => {
             });
             return;
         }
-        if (req.method === 'POST' && u.pathname === '/verify-email/telegram/verify') {
+        if (req.method === 'POST' && u.pathname === '/verify-account/telegram/verify') {
             let raw = '';
             for await (const chunk of req) raw += chunk;
             const body = raw ? JSON.parse(raw) : {};
@@ -4308,7 +4308,7 @@ try {
         ['/register', 'ایجاد حساب', ['name', 'email', 'password', 'password_confirmation']],
         ['/forgot-password', 'بازیابی حساب', ['email']],
         ['/reset-password/fixture-token', 'بازنشانی رمز عبور', ['email', 'token', 'password', 'password_confirmation']],
-        ['/verify-email', 'تأیید ایمیل', []],
+        ['/verify-account', 'تأیید حساب', []],
         ['/reset-password/expired', 'پیوند بازنشانی منقضی شده', null],
     ]) {
         await cdp('Page.navigate', { url: base + path });
@@ -4337,14 +4337,21 @@ try {
     console.log(
         'PASS: all six auth modes, Persian RTL, recovery and verification form contracts, expired-link fallback.',
     );
-    await cdp('Page.navigate', { url: base + '/verify-email?tg_verify=1' });
-    await wait('document.querySelector("h1")?.textContent === "تأیید حساب با تلگرام"');
+    await cdp('Page.navigate', { url: base + '/verify-account?tg_verify=1' });
+    await wait('document.querySelector("h1")?.textContent === "تأیید حساب"');
     assert.equal(
         await evaluate(
             'getComputedStyle(document.querySelector("main")).direction === "rtl" && document.documentElement.scrollWidth <= innerWidth',
         ),
         true,
         'Telegram bot verification page stays horizontally contained in RTL',
+    );
+    assert.equal(
+        await evaluate(
+            'document.querySelector("[data-verify-method=\\"telegram\\"]")?.getAttribute("aria-pressed") === "true" && !document.querySelector("[data-verify-method=\\"telegram\\"]").disabled && !!document.querySelector("[data-verify-method=\\"email\\"]")?.disabled && document.querySelector("[data-verify-method=\\"email\\"]").innerText.includes("غیرفعال")',
+        ),
+        true,
+        'Verification method switcher selects Telegram and shows Email as disabled',
     );
     assert.equal(
         await evaluate(
@@ -4356,7 +4363,9 @@ try {
     await input('[data-telegram-verify-form] input[name="code"]', '۱۲۳۴۵۶');
     await evaluate('document.querySelector("[data-telegram-verify-form] button[type=submit]").click()');
     await wait('location.pathname === "/files"');
-    console.log('PASS: Telegram bot verification page, deep link, refresh button, Persian digits submit, RTL mobile.');
+    console.log(
+        'PASS: Telegram bot verification page, method switcher, deep link, refresh button, Persian digits submit, RTL mobile.',
+    );
     await cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
     await cdp('Page.navigate', { url: base + '/admin' });
     await wait('location.pathname === "/admin" && !!document.querySelector("main table")');

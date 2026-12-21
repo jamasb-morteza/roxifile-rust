@@ -180,7 +180,7 @@ export async function runProductionUXAudit({ cdp, evaluate, wait, base, temp, sl
         ['/register', 'register', '!!document.querySelector("#auth-name")'],
         ['/forgot-password', 'forgot', '!!document.querySelector("#auth-email")'],
         ['/reset-password/fixture-token', 'reset', '!!document.querySelector("#auth-password_confirmation")'],
-        ['/verify-email', 'verify', '!!document.querySelector("main form")'],
+        ['/verify-account', 'verify', '!!document.querySelector("main form")'],
         ['/reset-password/expired', 'expired', '!!document.querySelector("main a")'],
         ['/files', 'files', '!!document.querySelector("[data-shell-content] table")'],
         ['/search', 'search', '!!document.querySelector("main input[type=search]")'],

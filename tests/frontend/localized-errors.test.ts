@@ -172,4 +172,5 @@ void test('Telegram bot verification errors map to accurate Persian guidance', (
         localizeServerError(409, 'Another Telegram account is already linked to this user.', 'fa'),
         /حساب تلگرام دیگر متصل شده/,
     );
+    assert.match(localizeServerError(503, 'Email verification is disabled.', 'fa'), /تأیید ایمیل فعلاً غیرفعال است/);
 });

@@ -615,8 +615,18 @@ async fn telegram_bot_verification_flow_enforces_secret_persists_attempts_and_li
         .await;
     login1.assert_redirect_to("/files").assert_authenticated_as(&user1);
 
-    let first_page = app.get("/verify-email").with_cookies_from(&login1).await;
+    app.get("/verify-email")
+        .with_cookies_from(&login1)
+        .await
+        .assert_redirect_to("/verify-account");
+
+    let first_page = app.get("/verify-account").with_cookies_from(&login1).await;
     first_page.assert_ok();
+    first_page.assert_inertia().equals("email_verification_enabled", false);
+    app.post("/verify-account")
+        .with_cookies_from(&login1)
+        .await
+        .assert_status(503);
     let link1 = first_page
         .assert_inertia()
         .prop("telegram_verification.deep_link")
@@ -627,7 +637,7 @@ async fn telegram_bot_verification_flow_enforces_secret_persists_attempts_and_li
     let nonce1 = extract_verify_nonce(&link1);
 
     // Reloading reuses the same active challenge within the session.
-    let second_page = app.get("/verify-email").with_cookies_from(&login1).await;
+    let second_page = app.get("/verify-account").with_cookies_from(&login1).await;
     second_page.assert_ok();
     assert_eq!(
         second_page
@@ -692,7 +702,7 @@ async fn telegram_bot_verification_flow_enforces_secret_persists_attempts_and_li
 
     // Wrong code -> 422 AND persists attempts increment.
     let wrong_code = if code == "000000" { "111111" } else { "000000" };
-    app.post("/verify-email/telegram/verify")
+    app.post("/verify-account/telegram/verify")
         .with_cookies_from(&login1)
         .json(json!({ "code": wrong_code }))
         .await
@@ -705,7 +715,7 @@ async fn telegram_bot_verification_flow_enforces_secret_persists_attempts_and_li
     assert_eq!(attempts, Some(1));
 
     // Correct code entered with Persian digits verifies & links account 1-to-1.
-    app.post("/verify-email/telegram/verify")
+    app.post("/verify-account/telegram/verify")
         .with_cookies_from(&login1)
         .json(json!({ "code": to_persian_digits(&code) }))
         .await
@@ -724,7 +734,7 @@ async fn telegram_bot_verification_flow_enforces_secret_persists_attempts_and_li
         .form([("email", user2.email.as_str()), ("password", "password")])
         .await;
     login2.assert_redirect_to("/files").assert_authenticated_as(&user2);
-    let user2_page = app.get("/verify-email").with_cookies_from(&login2).await;
+    let user2_page = app.get("/verify-account").with_cookies_from(&login2).await;
     user2_page.assert_ok();
     let link2 = user2_page
         .assert_inertia()
@@ -757,7 +767,7 @@ async fn telegram_bot_verification_flow_enforces_secret_persists_attempts_and_li
     .flatten();
     assert!(user2_code_hash.is_none());
 
-    app.post("/verify-email/telegram/verify")
+    app.post("/verify-account/telegram/verify")
         .with_cookies_from(&login2)
         .json(json!({ "code": code }))
         .await
@@ -765,9 +775,12 @@ async fn telegram_bot_verification_flow_enforces_secret_persists_attempts_and_li
     assert!(User::find_or_fail(user2.id).await?.email_verified_at.is_none());
 
     // Refreshing user2's link invalidates the old nonce.
-    let refreshed = app.post("/verify-email/telegram/link").with_cookies_from(&login2).await;
+    let refreshed = app
+        .post("/verify-account/telegram/link")
+        .with_cookies_from(&login2)
+        .await;
     refreshed.assert_redirect();
-    let user2_new_page = app.get("/verify-email").with_cookies_from(&login2).await;
+    let user2_new_page = app.get("/verify-account").with_cookies_from(&login2).await;
     let new_link2 = user2_new_page
         .assert_inertia()
         .prop("telegram_verification.deep_link")

@@ -83,7 +83,7 @@ pub(crate) async fn reset_password(passwords: Passwords<User>, dto: ResetPasswor
 }
 
 pub(crate) fn email_verification_available() -> bool {
-    secure_mail_available()
+    !telegram_bot_verification_configured() && secure_mail_available()
 }
 
 pub(crate) fn telegram_bot_verification_configured() -> bool {
@@ -603,8 +603,13 @@ pub(crate) async fn send_email_verification(
     verification: EmailVerification<User>,
     actor: &User,
 ) -> laravel::Result<()> {
-    if !secure_mail_available() {
-        return Err(laravel::abort_with(503, "Email delivery is not configured."));
+    if !email_verification_available() {
+        let message = if telegram_bot_verification_configured() {
+            "Email verification is disabled."
+        } else {
+            "Email delivery is not configured."
+        };
+        return Err(laravel::abort_with(503, message));
     }
     verification.send_link(actor).await?;
     Ok(())

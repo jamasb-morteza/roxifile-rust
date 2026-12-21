@@ -8,8 +8,10 @@ import {
     ExternalLink,
     KeyRound,
     LockKeyhole,
+    Mail,
     MailCheck,
     RefreshCw,
+    Send,
     ShieldAlert,
     UserPlus,
 } from 'lucide-react';
@@ -48,7 +50,7 @@ const titles: Record<Mode, [string, string]> = {
     register: ['Create account', 'ایجاد حساب'],
     forgot: ['Recover account', 'بازیابی حساب'],
     reset: ['Reset password', 'بازنشانی رمز عبور'],
-    verify: ['Verify email', 'تأیید ایمیل'],
+    verify: ['Verify account', 'تأیید حساب'],
     expired: ['Reset link expired', 'پیوند بازنشانی منقضی شده'],
 };
 const paths: Record<Mode, string> = {
@@ -56,7 +58,7 @@ const paths: Record<Mode, string> = {
     register: '/register',
     forgot: '/forgot-password',
     reset: '/reset-password',
-    verify: '/verify-email',
+    verify: '/verify-account',
     expired: '/forgot-password',
 };
 const modeIcons: Record<Mode, [typeof KeyRound, IconTone, [string, string]]> = {
@@ -67,7 +69,10 @@ const modeIcons: Record<Mode, [typeof KeyRound, IconTone, [string, string]]> = {
     verify: [
         MailCheck,
         'sky',
-        ['Verify your email to unlock Telegram & sharing.', 'ایمیل خود را تأیید کنید تا اتصال تلگرام فعال شود.'],
+        [
+            'Verify your account to unlock Telegram & sharing.',
+            'حساب خود را تأیید کنید تا اتصال تلگرام و اشتراک‌گذاری فعال شود.',
+        ],
     ],
     expired: [ShieldAlert, 'rose', ['This recovery link is no longer active.', 'این پیوند بازیابی دیگر معتبر نیست.']],
 };
@@ -89,17 +94,40 @@ export default function AccountForm({
     const direction = locale === 'fa' ? 'rtl' : 'ltr';
     const [linkCopied, setLinkCopied] = useState(false);
     const [refreshingLink, setRefreshingLink] = useState(false);
-    const isTelegramVerify = mode === 'verify' && Boolean(telegram_verification);
-    const heading = isTelegramVerify ? t('Verify with Telegram', 'تأیید حساب با تلگرام') : t(...titles[mode]);
-    const subtitle = isTelegramVerify
-        ? t(
-              'Start the Telegram bot using the link below and enter the 6-digit code.',
-              'بات تلگرام را با لینک زیر استارت کنید و کد ۶ رقمی دریافتی را وارد کنید.',
-          )
-        : t(...modeIcons[mode][2]);
+    const hasTelegramVerify = Boolean(telegram_verification);
+    const [verifyMethod, setVerifyMethod] = useState<'telegram' | 'email'>(() =>
+        hasTelegramVerify ? 'telegram' : 'email',
+    );
+    const activeVerifyMethod =
+        verifyMethod === 'telegram' && hasTelegramVerify
+            ? 'telegram'
+            : verifyMethod === 'email' && email_verification_enabled
+              ? 'email'
+              : hasTelegramVerify
+                ? 'telegram'
+                : email_verification_enabled
+                  ? 'email'
+                  : null;
+    const isVerify = mode === 'verify';
+    const heading = t(...titles[mode]);
+    const subtitle =
+        isVerify && hasTelegramVerify && !email_verification_enabled
+            ? t(
+                  'Start the Telegram bot below to get your 6-digit code. Email verification is currently disabled.',
+                  'بات تلگرام را با لینک زیر استارت کنید و کد ۶ رقمی را وارد کنید. تأیید ایمیل فعلاً غیرفعال است.',
+              )
+            : t(...modeIcons[mode][2]);
     useEffect(() => {
         if (mode !== 'verify') clearOfflineOwner();
     }, [mode]);
+    useEffect(() => {
+        if (mode !== 'verify') return;
+        if (verifyMethod === 'telegram' && !hasTelegramVerify && email_verification_enabled) {
+            setVerifyMethod('email');
+        } else if (verifyMethod === 'email' && !email_verification_enabled && hasTelegramVerify) {
+            setVerifyMethod('telegram');
+        }
+    }, [mode, verifyMethod, hasTelegramVerify, email_verification_enabled]);
     async function copyVerificationLink() {
         if (!telegram_verification) return;
         try {
@@ -149,125 +177,213 @@ export default function AccountForm({
                                 {t('Sign in', 'ورود')}
                             </Link>
                         </>
-                    ) : isTelegramVerify && telegram_verification ? (
+                    ) : isVerify ? (
                         <>
-                            <div className="space-y-3 rounded-xl border border-border/75 bg-muted/20 p-3.5">
-                                <a
-                                    href={telegram_verification.deep_link}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    data-telegram-verify-link
-                                    className={buttonVariants({ className: 'h-11 w-full gap-2' })}
+                            <div
+                                role="group"
+                                aria-label={t('Verification method', 'روش تأیید حساب')}
+                                className="grid grid-cols-2 gap-2"
+                            >
+                                <button
+                                    type="button"
+                                    data-verify-method="telegram"
+                                    disabled={!hasTelegramVerify}
+                                    aria-pressed={activeVerifyMethod === 'telegram'}
+                                    onClick={() => setVerifyMethod('telegram')}
+                                    className={
+                                        'flex flex-col items-center justify-center gap-1 rounded-xl border px-3 py-2.5 text-xs font-medium transition-colors ' +
+                                        (activeVerifyMethod === 'telegram'
+                                            ? 'border-primary bg-primary/10 text-foreground ring-1 ring-primary/25'
+                                            : hasTelegramVerify
+                                              ? 'border-border/80 bg-background text-foreground hover:bg-muted/60'
+                                              : 'cursor-not-allowed border-border/70 bg-muted/50 text-muted-foreground')
+                                    }
                                 >
-                                    <ExternalLink className="size-4 shrink-0" aria-hidden="true" />
-                                    <span className="truncate">
-                                        {t(
-                                            `Open Telegram bot (@${telegram_verification.bot_username}) & get code`,
-                                            `باز کردن بات تلگرام (@${telegram_verification.bot_username}) و دریافت کد`,
-                                        )}
+                                    <span className="flex items-center gap-1.5">
+                                        <Send className="size-3.5 shrink-0" aria-hidden="true" />
+                                        {t('Telegram', 'تلگرام')}
                                     </span>
-                                </a>
-                                <div className="flex flex-wrap items-center gap-2">
-                                    <Button
-                                        type="button"
-                                        variant="outline"
-                                        size="sm"
-                                        className="flex-1 gap-1.5"
-                                        onClick={() => void copyVerificationLink()}
-                                    >
-                                        {linkCopied ? (
-                                            <Check className="size-3.5 text-emerald-600" aria-hidden="true" />
-                                        ) : (
-                                            <Copy className="size-3.5" aria-hidden="true" />
-                                        )}
-                                        {linkCopied ? t('Copied', 'کپی شد') : t('Copy link', 'کپی لینک')}
-                                    </Button>
-                                    <Button
-                                        type="button"
-                                        variant="outline"
-                                        size="sm"
-                                        data-telegram-verify-refresh
-                                        loading={refreshingLink}
-                                        className="flex-1 gap-1.5"
-                                        onClick={() => {
-                                            router.post(
-                                                '/verify-email/telegram/link',
-                                                {},
-                                                {
-                                                    preserveScroll: true,
-                                                    onStart: () => setRefreshingLink(true),
-                                                    onFinish: () => setRefreshingLink(false),
-                                                },
-                                            );
-                                        }}
-                                    >
-                                        <RefreshCw className="size-3.5" aria-hidden="true" />
-                                        {t('New link', 'لینک جدید')}
-                                    </Button>
-                                </div>
-                                {telegram_verification.code_sent && (
-                                    <p
-                                        role="status"
-                                        className="rounded-lg border border-emerald-500/25 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-800 dark:text-emerald-200"
-                                    >
-                                        {t(
-                                            'Code sent in Telegram. Enter it below.',
-                                            'کد تأیید در تلگرام ارسال شد. آن را در کادر زیر وارد کنید.',
-                                        )}
-                                    </p>
-                                )}
-                            </div>
-                            <Form action="/verify-email/telegram/verify" method="post" data-telegram-verify-form>
-                                {({ errors, processing }) => (
-                                    <div className="space-y-4">
-                                        <div className="space-y-2">
-                                            <Label htmlFor="auth-telegram-code">
-                                                {t('6-digit Telegram code', 'کد ۶ رقمی تلگرام')}
-                                            </Label>
-                                            <Input
-                                                dir="ltr"
-                                                className="h-11 text-center tracking-widest tabular-nums"
-                                                id="auth-telegram-code"
-                                                name="code"
-                                                inputMode="numeric"
-                                                autoComplete="one-time-code"
-                                                placeholder="123456"
-                                                maxLength={12}
-                                                required
-                                                aria-invalid={!!errors.code || undefined}
-                                                aria-describedby={errors.code ? 'auth-error-code' : undefined}
-                                            />
-                                        </div>
-                                        {Object.entries(errors).map(([key, message]) => (
-                                            <p
-                                                key={key}
-                                                id={'auth-error-' + key}
-                                                role="alert"
-                                                className="text-sm text-danger-text"
-                                            >
-                                                {localizeValidationMessage(message, locale)}
-                                            </p>
-                                        ))}
-                                        <Button type="submit" loading={processing} className="h-11 w-full">
-                                            {t('Verify account', 'تأیید حساب')}
-                                        </Button>
-                                    </div>
-                                )}
-                            </Form>
-                            {email_verification_enabled === true && (
-                                <Form action="/verify-email" method="post">
-                                    {({ processing }) => (
-                                        <Button
-                                            type="submit"
-                                            variant="ghost"
-                                            size="sm"
-                                            loading={processing}
-                                            className="w-full text-xs text-muted-foreground"
-                                        >
-                                            {t('Or send verification email', 'یا ارسال پیوند به ایمیل')}
-                                        </Button>
+                                    {!hasTelegramVerify && (
+                                        <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
+                                            {t('Disabled', 'غیرفعال')}
+                                        </span>
                                     )}
-                                </Form>
+                                </button>
+                                <button
+                                    type="button"
+                                    data-verify-method="email"
+                                    disabled={!email_verification_enabled}
+                                    aria-pressed={activeVerifyMethod === 'email'}
+                                    onClick={() => setVerifyMethod('email')}
+                                    className={
+                                        'flex flex-col items-center justify-center gap-1 rounded-xl border px-3 py-2.5 text-xs font-medium transition-colors ' +
+                                        (activeVerifyMethod === 'email'
+                                            ? 'border-primary bg-primary/10 text-foreground ring-1 ring-primary/25'
+                                            : email_verification_enabled
+                                              ? 'border-border/80 bg-background text-foreground hover:bg-muted/60'
+                                              : 'cursor-not-allowed border-border/70 bg-muted/50 text-muted-foreground')
+                                    }
+                                >
+                                    <span className="flex items-center gap-1.5">
+                                        <Mail className="size-3.5 shrink-0" aria-hidden="true" />
+                                        {t('Email', 'ایمیل')}
+                                    </span>
+                                    {!email_verification_enabled && (
+                                        <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
+                                            {t('Disabled', 'غیرفعال')}
+                                        </span>
+                                    )}
+                                </button>
+                            </div>
+                            {activeVerifyMethod === 'telegram' && telegram_verification ? (
+                                <>
+                                    <div className="space-y-3 rounded-xl border border-border/75 bg-muted/20 p-3.5">
+                                        <a
+                                            href={telegram_verification.deep_link}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            data-telegram-verify-link
+                                            className={buttonVariants({ className: 'h-11 w-full gap-2' })}
+                                        >
+                                            <ExternalLink className="size-4 shrink-0" aria-hidden="true" />
+                                            <span className="truncate">
+                                                {t(
+                                                    `Open Telegram bot (@${telegram_verification.bot_username}) & get code`,
+                                                    `باز کردن بات تلگرام (@${telegram_verification.bot_username}) و دریافت کد`,
+                                                )}
+                                            </span>
+                                        </a>
+                                        <div className="flex flex-wrap items-center gap-2">
+                                            <Button
+                                                type="button"
+                                                variant="outline"
+                                                size="sm"
+                                                className="flex-1 gap-1.5"
+                                                onClick={() => void copyVerificationLink()}
+                                            >
+                                                {linkCopied ? (
+                                                    <Check className="size-3.5 text-emerald-600" aria-hidden="true" />
+                                                ) : (
+                                                    <Copy className="size-3.5" aria-hidden="true" />
+                                                )}
+                                                {linkCopied ? t('Copied', 'کپی شد') : t('Copy link', 'کپی لینک')}
+                                            </Button>
+                                            <Button
+                                                type="button"
+                                                variant="outline"
+                                                size="sm"
+                                                data-telegram-verify-refresh
+                                                loading={refreshingLink}
+                                                className="flex-1 gap-1.5"
+                                                onClick={() => {
+                                                    router.post(
+                                                        '/verify-account/telegram/link',
+                                                        {},
+                                                        {
+                                                            preserveScroll: true,
+                                                            onStart: () => setRefreshingLink(true),
+                                                            onFinish: () => setRefreshingLink(false),
+                                                        },
+                                                    );
+                                                }}
+                                            >
+                                                <RefreshCw className="size-3.5" aria-hidden="true" />
+                                                {t('New link', 'لینک جدید')}
+                                            </Button>
+                                        </div>
+                                        {telegram_verification.code_sent && (
+                                            <p
+                                                role="status"
+                                                className="rounded-lg border border-emerald-500/25 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-800 dark:text-emerald-200"
+                                            >
+                                                {t(
+                                                    'Code sent in Telegram. Enter it below.',
+                                                    'کد تأیید در تلگرام ارسال شد. آن را در کادر زیر وارد کنید.',
+                                                )}
+                                            </p>
+                                        )}
+                                    </div>
+                                    <Form
+                                        action="/verify-account/telegram/verify"
+                                        method="post"
+                                        data-telegram-verify-form
+                                    >
+                                        {({ errors, processing }) => (
+                                            <div className="space-y-4">
+                                                <div className="space-y-2">
+                                                    <Label htmlFor="auth-telegram-code">
+                                                        {t('6-digit Telegram code', 'کد ۶ رقمی تلگرام')}
+                                                    </Label>
+                                                    <Input
+                                                        dir="ltr"
+                                                        className="h-11 text-center tracking-widest tabular-nums"
+                                                        id="auth-telegram-code"
+                                                        name="code"
+                                                        inputMode="numeric"
+                                                        autoComplete="one-time-code"
+                                                        placeholder="123456"
+                                                        maxLength={12}
+                                                        required
+                                                        aria-invalid={!!errors.code || undefined}
+                                                        aria-describedby={errors.code ? 'auth-error-code' : undefined}
+                                                    />
+                                                </div>
+                                                {Object.entries(errors).map(([key, message]) => (
+                                                    <p
+                                                        key={key}
+                                                        id={'auth-error-' + key}
+                                                        role="alert"
+                                                        className="text-sm text-danger-text"
+                                                    >
+                                                        {localizeValidationMessage(message, locale)}
+                                                    </p>
+                                                ))}
+                                                <Button type="submit" loading={processing} className="h-11 w-full">
+                                                    {t('Verify account', 'تأیید حساب')}
+                                                </Button>
+                                            </div>
+                                        )}
+                                    </Form>
+                                </>
+                            ) : activeVerifyMethod === 'email' && email_verification_enabled ? (
+                                <>
+                                    <p className="text-sm text-muted-foreground">
+                                        {t(
+                                            'Check your inbox for your verification link:',
+                                            'برای دریافت پیوند تأیید، صندوق ورودی ایمیل خود را بررسی کنید:',
+                                        )}{' '}
+                                        <bdi>{email}</bdi>
+                                    </p>
+                                    <Form action="/verify-account" method="post">
+                                        {({ errors, processing }) => (
+                                            <div className="space-y-4">
+                                                {Object.entries(errors).map(([key, message]) => (
+                                                    <p
+                                                        key={key}
+                                                        id={'auth-error-' + key}
+                                                        role="alert"
+                                                        className="text-sm text-danger-text"
+                                                    >
+                                                        {localizeValidationMessage(message, locale)}
+                                                    </p>
+                                                ))}
+                                                <Button type="submit" loading={processing} className="h-11 w-full">
+                                                    {t('Resend verification link', 'ارسال مجدد پیوند تأیید')}
+                                                </Button>
+                                            </div>
+                                        )}
+                                    </Form>
+                                </>
+                            ) : (
+                                <p
+                                    role="status"
+                                    className="rounded-xl border border-border/75 bg-muted/30 p-3.5 text-center text-sm text-muted-foreground"
+                                >
+                                    {t(
+                                        'Verification is currently unavailable.',
+                                        'در حال حاضر هیچ روش تأیید فعالی پیکربندی نشده است.',
+                                    )}
+                                </p>
                             )}
                             <nav className="flex flex-wrap justify-center gap-2 text-sm text-muted-foreground [&_a]:font-medium [&_a]:text-foreground [&_a]:underline [&_a]:underline-offset-4 [&_button]:underline">
                                 <Link href="/files">{t('My files', 'فایل‌های من')}</Link>
@@ -291,15 +407,6 @@ export default function AccountForm({
                         </>
                     ) : (
                         <>
-                            {mode === 'verify' && (
-                                <p className="text-sm text-muted-foreground">
-                                    {t(
-                                        'Check your inbox for your verification link:',
-                                        'برای دریافت پیوند تأیید، صندوق ورودی ایمیل خود را بررسی کنید:',
-                                    )}{' '}
-                                    <bdi>{email}</bdi>
-                                </p>
-                            )}
                             <Form
                                 key={mode}
                                 action={paths[mode]}
@@ -323,24 +430,22 @@ export default function AccountForm({
                                                 />
                                             </div>
                                         )}
-                                        {mode !== 'verify' && (
-                                            <div className="space-y-2">
-                                                <Label htmlFor="auth-email">{t('Email', 'ایمیل')}</Label>
-                                                <Input
-                                                    dir="ltr"
-                                                    className="h-11"
-                                                    id="auth-email"
-                                                    aria-invalid={!!errors.email || undefined}
-                                                    aria-describedby={errors.email ? 'auth-error-email' : undefined}
-                                                    name="email"
-                                                    type="email"
-                                                    autoComplete="username"
-                                                    required
-                                                    defaultValue={email}
-                                                    readOnly={mode === 'reset'}
-                                                />
-                                            </div>
-                                        )}
+                                        <div className="space-y-2">
+                                            <Label htmlFor="auth-email">{t('Email', 'ایمیل')}</Label>
+                                            <Input
+                                                dir="ltr"
+                                                className="h-11"
+                                                id="auth-email"
+                                                aria-invalid={!!errors.email || undefined}
+                                                aria-describedby={errors.email ? 'auth-error-email' : undefined}
+                                                name="email"
+                                                type="email"
+                                                autoComplete="username"
+                                                required
+                                                defaultValue={email}
+                                                readOnly={mode === 'reset'}
+                                            />
+                                        </div>
                                         {mode === 'reset' && <input type="hidden" name="token" value={token ?? ''} />}
                                         {['login', 'register', 'reset'].includes(mode) && (
                                             <div className="space-y-2">
@@ -435,9 +540,7 @@ export default function AccountForm({
                                             </p>
                                         ))}
                                         <Button type="submit" loading={processing} className="h-11 w-full">
-                                            {mode === 'verify'
-                                                ? t('Resend verification link', 'ارسال مجدد پیوند تأیید')
-                                                : t(...titles[mode])}
+                                            {t(...titles[mode])}
                                         </Button>
                                     </div>
                                 )}
@@ -454,34 +557,11 @@ export default function AccountForm({
                             {mode === 'login' && <PasskeyLoginButton email={email} />}
                             {mode === 'forgot' && telegram_code_enabled && <TelegramRecoveryPanel />}
                             <nav className="flex flex-wrap justify-center gap-2 text-sm text-muted-foreground [&_a]:font-medium [&_a]:text-foreground [&_a]:underline [&_a]:underline-offset-4 [&_button]:underline">
-                                {mode !== 'login' && mode !== 'verify' && (
-                                    <Link href="/login">{t('Sign in', 'ورود')}</Link>
-                                )}
+                                {mode !== 'login' && <Link href="/login">{t('Sign in', 'ورود')}</Link>}
                                 {mode === 'login' && (
                                     <>
                                         <span>{t('New to RoxiFile?', 'حساب ندارید؟')}</span>
                                         <Link href="/register">{t('Create account', 'ایجاد حساب')}</Link>
-                                    </>
-                                )}
-                                {mode === 'verify' && (
-                                    <>
-                                        <Link href="/files">{t('My files', 'فایل‌های من')}</Link>
-                                        <button
-                                            type="button"
-                                            onClick={() => {
-                                                let owner: string | null = null;
-                                                try {
-                                                    owner = localStorage.getItem(OFFLINE_OWNER_KEY);
-                                                } catch {
-                                                    owner = null;
-                                                }
-                                                void clearOfflineSessionOnLogout(owner).finally(() => {
-                                                    router.post('/logout');
-                                                });
-                                            }}
-                                        >
-                                            {t('Sign out', 'خروج')}
-                                        </button>
                                     </>
                                 )}
                             </nav>

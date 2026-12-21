@@ -242,6 +242,7 @@ const MESSAGE_MAP_FA: ReadonlyArray<readonly [RegExp, string]> = [
         /another telegram account is already linked to this user/i,
         'حساب RoxiFile شما قبلاً به یک حساب تلگرام دیگر متصل شده است.',
     ],
+    [/email verification is disabled/i, 'تأیید ایمیل فعلاً غیرفعال است. لطفاً از طریق بات تلگرام حساب خود را تأیید کنید.'],
 ];
 
 function fieldLabelFa(rawField: string): string {
