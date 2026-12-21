@@ -28,6 +28,7 @@ import {
     MAX_AUTO_LOAD_DIALOGS,
     mergeUniqueDialogs,
     parseTrackCount,
+    resolveSyncSessionId,
     shouldAutoLoadMoreDialogs,
     syncTelegramChat,
     type SyncStage,
@@ -267,7 +268,7 @@ export function TelegramSyncPanel({
     const [syncProgress, setSyncProgress] = useState<SyncProgress | null>(null);
     const [elapsed, setElapsed] = useState(0);
     const syncAbortRef = useRef<AbortController | null>(null);
-    const [retryTargets, setRetryTargets] = useState<SyncTarget[]>([]);
+    const [retryRequest, setRetryRequest] = useState<{ targets: SyncTarget[]; preferSelected?: boolean } | null>(null);
 
     useEffect(() => {
         if (!syncingBatch && !loadingDialogs) return;
@@ -280,11 +281,27 @@ export function TelegramSyncPanel({
     const [notice, setNotice] = useState<string | null>(null);
     const [error, setError] = useState<string | null>(null);
 
-    const selectedAccount = authorizedConnections.find((conn) => conn.id === selectedConnectionId)?.account_id;
+    const connectionsById = useMemo(
+        () => new Map(authorizedConnections.map((conn) => [conn.id, conn])),
+        [authorizedConnections],
+    );
+    const authorizedConnectionIds = useMemo(() => new Set(connectionsById.keys()), [connectionsById]);
+    const selectedConnection = connectionsById.get(selectedConnectionId) ?? null;
+    const selectedAccount = selectedConnection?.account_id;
+    const selectedConnectionLabel = selectedConnection
+        ? selectedConnection.label || `Telegram #${selectedConnection.id}`
+        : null;
     const syncedChatsByExternalId = useMemo(() => {
         const map = new Map<string, MediaChatItem>();
         for (const chat of chats) {
             if (chat.session_id === selectedConnectionId) map.set(chat.external_chat_id, chat);
+        }
+        return map;
+    }, [chats, selectedConnectionId]);
+    const otherAccountChatsByExternalId = useMemo(() => {
+        const map = new Map<string, MediaChatItem>();
+        for (const chat of chats) {
+            if (chat.session_id !== selectedConnectionId) map.set(chat.external_chat_id, chat);
         }
         return map;
     }, [chats, selectedConnectionId]);
@@ -413,7 +430,7 @@ export function TelegramSyncPanel({
             setLoadingDialogs(true);
             setBackgroundLoading(background);
             if (!background) {
-                setRetryTargets([]);
+                setRetryRequest(null);
                 setError(null);
                 if (!append) {
                     setNotice(null);
@@ -521,7 +538,7 @@ export function TelegramSyncPanel({
             syncAbortRef.current = null;
             setSyncProgress(null);
             setSyncingBatch(false);
-            setRetryTargets([]);
+            setRetryRequest(null);
             cancelPendingDialogsFetch();
             autoLoadedConnectionRef.current = null;
             lastAutoSearchRef.current = null;
@@ -724,7 +741,7 @@ export function TelegramSyncPanel({
             : t(`Sync ${syncLimitEn} (${count})`, `همگام‌سازی ${syncLimitFa} (${count})`);
     }
 
-    async function syncSources(targets: SyncTarget[]) {
+    async function syncSources(targets: SyncTarget[], options?: { preferSelected?: boolean }) {
         if (!targets.length || syncAbortRef.current || syncLimit === undefined || playlistInvalid) return;
         const limit = syncLimit;
         cancelPendingDialogsFetch();
@@ -732,9 +749,10 @@ export function TelegramSyncPanel({
         syncAbortRef.current = controller;
         setSyncingBatch(true);
         setError(null);
-        setRetryTargets([]);
+        setRetryRequest(null);
         setNotice(null);
         let insertedTotal = 0;
+        let relinkedTotal = 0;
         let playlistAddedTotal = 0;
         let createdPlaylist = false;
         let savedAnyPage = false;
@@ -770,7 +788,7 @@ export function TelegramSyncPanel({
                 } catch (err) {
                     if (syncAbortRef.current !== controller) return;
                     setError(connectionError(err, locale));
-                    setRetryTargets(targets);
+                    setRetryRequest({ targets, preferSelected: options?.preferSelected });
                     return;
                 }
             }
@@ -796,16 +814,22 @@ export function TelegramSyncPanel({
                 progress({ stage: 'preparing' });
                 try {
                     const source = 'id' in item ? item : syncedChatsByExternalId.get(item.external_chat_id);
-                    const sessionId = source?.session_id ?? selectedConnectionId;
-                    if (!authorizedConnections.some((conn) => conn.id === sessionId)) {
+                    const resolved = resolveSyncSessionId({
+                        sourceSessionId: source?.session_id,
+                        selectedConnectionId,
+                        authorizedConnectionIds,
+                        preferSelected: options?.preferSelected || !('id' in item),
+                    });
+                    if (!resolved.sessionId) {
                         failed.push(
                             t(
-                                `${item.title} needs its original connection.`,
-                                `اتصال اصلی «${item.title}» در دسترس نیست.`,
+                                `${item.title} has no authorized Telegram connection available.`,
+                                `هیچ اتصال تلگرام مجاز و فعالی برای «${item.title}» در دسترس نیست.`,
                             ),
                         );
                         continue;
                     }
+                    const sessionId = resolved.sessionId;
                     const chat =
                         source ??
                         (await mutate<MediaChatItem>(
@@ -830,6 +854,7 @@ export function TelegramSyncPanel({
                         return sync();
                     });
                     insertedTotal += result.inserted;
+                    relinkedTotal += result.relinked ?? 0;
                     playlistAddedTotal += result.playlist_added ?? 0;
                     succeeded++;
                     finished.add(dialogKey(item));
@@ -883,21 +908,23 @@ export function TelegramSyncPanel({
             }
             if (succeeded || savedAnyPage || createdPlaylist) void onSynced();
             if (succeeded) {
+                const relinkedEn = relinkedTotal > 0 ? ` · ${relinkedTotal} updated for current connection` : '';
+                const relinkedFa = relinkedTotal > 0 ? ` · ${relinkedTotal} قطعه به اتصال فعلی منتقل شد` : '';
                 setNotice(
                     resolvedPlaylistId
                         ? t(
-                              `Synced ${succeeded} source(s) · ${insertedTotal} new tracks · ${playlistAddedTotal} added to "${resolvedPlaylistName ?? 'playlist'}"`,
-                              `${succeeded} منبع همگام‌سازی شد · ${insertedTotal} قطعه جدید · ${playlistAddedTotal} مورد به «${resolvedPlaylistName ?? 'لیست پخش'}» اضافه شد`,
+                              `Synced ${succeeded} source(s) · ${insertedTotal} new tracks${relinkedEn} · ${playlistAddedTotal} added to "${resolvedPlaylistName ?? 'playlist'}"`,
+                              `${succeeded} منبع همگام‌سازی شد · ${insertedTotal} قطعه جدید${relinkedFa} · ${playlistAddedTotal} مورد به «${resolvedPlaylistName ?? 'لیست پخش'}» اضافه شد`,
                           )
                         : t(
-                              `Synced ${succeeded} source(s) · ${insertedTotal} new tracks`,
-                              `${succeeded} منبع همگام‌سازی شد · ${insertedTotal} قطعه جدید`,
+                              `Synced ${succeeded} source(s) · ${insertedTotal} new tracks${relinkedEn}`,
+                              `${succeeded} منبع همگام‌سازی شد · ${insertedTotal} قطعه جدید${relinkedFa}`,
                           ),
                 );
             }
             if (failed.length) {
                 setError(failed.join(' · '));
-                setRetryTargets(pending);
+                setRetryRequest({ targets: pending, preferSelected: options?.preferSelected });
             }
             void loadOverview();
         } finally {
@@ -911,7 +938,7 @@ export function TelegramSyncPanel({
 
     async function handleImportToFiles(doc: IndexedDocumentItem) {
         if (syncingBatch || importingDocId) return;
-        setRetryTargets([]);
+        setRetryRequest(null);
         setImportingDocId(doc.id);
         setError(null);
         setNotice(null);
@@ -984,7 +1011,7 @@ export function TelegramSyncPanel({
                                 autoLoadedConnectionRef.current = null;
                                 lastAutoSearchRef.current = null;
                                 setSelectedConnectionId(nextId);
-                                setRetryTargets([]);
+                                setRetryRequest(null);
                                 setDialogs([]);
                                 setSelectedByKey(new Map());
                                 setDialogsHasMore(false);
@@ -1133,14 +1160,18 @@ export function TelegramSyncPanel({
                     className="mx-3 mt-2 flex max-h-[24dvh] shrink-0 items-start gap-2 overflow-y-auto rounded-xl border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-danger-text sm:mx-5"
                 >
                     <p className="min-w-0 flex-1 break-words leading-5">{error}</p>
-                    {retryTargets.length > 0 && (
+                    {retryRequest && retryRequest.targets.length > 0 && (
                         <Button
                             type="button"
                             size="sm"
                             variant="outline"
                             loading={syncingBatch}
                             disabled={syncLimit === undefined || playlistInvalid}
-                            onClick={() => void syncSources(retryTargets)}
+                            onClick={() =>
+                                void syncSources(retryRequest.targets, {
+                                    preferSelected: retryRequest.preferSelected,
+                                })
+                            }
                         >
                             {t('Retry', 'تلاش دوباره')}
                         </Button>
@@ -1553,6 +1584,9 @@ export function TelegramSyncPanel({
                                             const checked = selectedByKey.has(key);
                                             const visual = dialogVisual(dialog.peer_kind, t);
                                             const existing = syncedChatsByExternalId.get(dialog.external_chat_id);
+                                            const otherAccountChat = existing
+                                                ? undefined
+                                                : otherAccountChatsByExternalId.get(dialog.external_chat_id);
                                             return (
                                                 <label
                                                     key={key}
@@ -1592,6 +1626,17 @@ export function TelegramSyncPanel({
                                                             {t(
                                                                 `Synced · ${existing.synced_track_count}`,
                                                                 `متصل · ${existing.synced_track_count} قطعه`,
+                                                            )}
+                                                        </Badge>
+                                                    )}
+                                                    {!existing && otherAccountChat && (
+                                                        <Badge
+                                                            variant="secondary"
+                                                            className="shrink-0 border-amber-500/30 bg-amber-500/12 text-[11px] text-amber-800 dark:text-amber-300"
+                                                        >
+                                                            {t(
+                                                                `Other connection · ${otherAccountChat.synced_track_count}`,
+                                                                `روی اتصال دیگر · ${otherAccountChat.synced_track_count} قطعه`,
                                                             )}
                                                         </Badge>
                                                     )}
@@ -1745,6 +1790,16 @@ export function TelegramSyncPanel({
                                             {chats.map((chat) => {
                                                 const visual = dialogVisual(chat.peer_kind, t);
                                                 const checked = selectedSavedIds.has(chat.id);
+                                                const originalConn = chat.session_id
+                                                    ? (connectionsById.get(chat.session_id) ?? null)
+                                                    : null;
+                                                const originalUnavailable = Boolean(chat.session_id && !originalConn);
+                                                const canSwitchToSelected = Boolean(
+                                                    authorizedConnections.length > 1 &&
+                                                    originalConn &&
+                                                    chat.session_id !== selectedConnectionId &&
+                                                    selectedConnectionLabel,
+                                                );
                                                 return (
                                                     <div
                                                         key={chat.id}
@@ -1780,7 +1835,28 @@ export function TelegramSyncPanel({
                                                                         `${chat.synced_track_count} tracks`,
                                                                         `${chat.synced_track_count} قطعه`,
                                                                     )}
+                                                                    {authorizedConnections.length > 1 &&
+                                                                        originalConn && (
+                                                                            <>
+                                                                                {' · '}
+                                                                                <bdi>
+                                                                                    {originalConn.label ||
+                                                                                        `Telegram #${originalConn.id}`}
+                                                                                </bdi>
+                                                                            </>
+                                                                        )}
                                                                 </div>
+                                                                {originalUnavailable && selectedConnectionLabel && (
+                                                                    <p
+                                                                        data-source-switch-notice={chat.id}
+                                                                        className="text-amber-700 dark:text-amber-300"
+                                                                    >
+                                                                        {t(
+                                                                            `Original connection unavailable · will sync with "${selectedConnectionLabel}"`,
+                                                                            `اتصال قبلی در دسترس نیست · انتقال به «${selectedConnectionLabel}»`,
+                                                                        )}
+                                                                    </p>
+                                                                )}
                                                                 <p className="text-muted-foreground">
                                                                     {chat.last_synced_at_unix
                                                                         ? new Date(
@@ -1804,40 +1880,87 @@ export function TelegramSyncPanel({
                                                                 )}
                                                             </div>
                                                         </label>
-                                                        <Button
-                                                            type="button"
-                                                            size="sm"
-                                                            variant="outline"
-                                                            disabled={
-                                                                syncingBatch ||
-                                                                syncLimit === undefined ||
-                                                                playlistInvalid ||
-                                                                authorizedConnections.length === 0
-                                                            }
-                                                            onClick={() => void syncSources([chat])}
-                                                        >
-                                                            <RefreshCw className="size-3.5" aria-hidden="true" />
-                                                            {allHistory && chat.history_in_progress
-                                                                ? hasPlaylist
-                                                                    ? t('Resume to playlist', 'ادامه در لیست پخش')
-                                                                    : t('Resume all', 'ادامهٔ همگام‌سازی')
-                                                                : hasPlaylist
-                                                                  ? allHistory
-                                                                      ? t(
-                                                                            'Sync all to playlist',
-                                                                            'همگام‌سازی همه در لیست پخش',
-                                                                        )
-                                                                      : t(
-                                                                            `Sync ${syncLimitEn} to playlist`,
-                                                                            `همگام‌سازی ${syncLimitFa} در لیست پخش`,
-                                                                        )
-                                                                  : allHistory
-                                                                    ? t('Sync all', 'همگام‌سازی همه')
-                                                                    : t(
-                                                                          `Sync ${syncLimitEn}`,
-                                                                          `همگام‌سازی ${syncLimitFa}`,
-                                                                      )}
-                                                        </Button>
+                                                        <div className="flex flex-wrap items-center gap-1.5">
+                                                            {canSwitchToSelected && selectedConnectionLabel && (
+                                                                <Button
+                                                                    type="button"
+                                                                    size="sm"
+                                                                    variant="ghost"
+                                                                    data-switch-sync-source={chat.id}
+                                                                    disabled={
+                                                                        syncingBatch ||
+                                                                        syncLimit === undefined ||
+                                                                        playlistInvalid
+                                                                    }
+                                                                    onClick={() =>
+                                                                        void syncSources([chat], {
+                                                                            preferSelected: true,
+                                                                        })
+                                                                    }
+                                                                >
+                                                                    {t(
+                                                                        `Use ${selectedConnectionLabel}`,
+                                                                        `انتقال به «${selectedConnectionLabel}»`,
+                                                                    )}
+                                                                </Button>
+                                                            )}
+                                                            <Button
+                                                                type="button"
+                                                                size="sm"
+                                                                variant="outline"
+                                                                data-switch-sync-source={
+                                                                    originalUnavailable && selectedConnectionLabel
+                                                                        ? chat.id
+                                                                        : undefined
+                                                                }
+                                                                disabled={
+                                                                    syncingBatch ||
+                                                                    syncLimit === undefined ||
+                                                                    playlistInvalid ||
+                                                                    authorizedConnections.length === 0
+                                                                }
+                                                                onClick={() => void syncSources([chat])}
+                                                            >
+                                                                <RefreshCw className="size-3.5" aria-hidden="true" />
+                                                                {originalUnavailable && selectedConnectionLabel
+                                                                    ? hasPlaylist
+                                                                        ? allHistory
+                                                                            ? t(
+                                                                                  'Switch & sync to playlist',
+                                                                                  'انتقال و همگام‌سازی در لیست پخش',
+                                                                              )
+                                                                            : t(
+                                                                                  `Switch & sync ${syncLimitEn} to playlist`,
+                                                                                  `انتقال و همگام‌سازی ${syncLimitFa} در لیست پخش`,
+                                                                              )
+                                                                        : allHistory
+                                                                          ? t('Switch & sync', 'انتقال و همگام‌سازی')
+                                                                          : t(
+                                                                                `Switch & sync ${syncLimitEn}`,
+                                                                                `انتقال و همگام‌سازی ${syncLimitFa}`,
+                                                                            )
+                                                                    : allHistory && chat.history_in_progress
+                                                                      ? hasPlaylist
+                                                                          ? t('Resume to playlist', 'ادامه در لیست پخش')
+                                                                          : t('Resume all', 'ادامهٔ همگام‌سازی')
+                                                                      : hasPlaylist
+                                                                        ? allHistory
+                                                                            ? t(
+                                                                                  'Sync all to playlist',
+                                                                                  'همگام‌سازی همه در لیست پخش',
+                                                                              )
+                                                                            : t(
+                                                                                  `Sync ${syncLimitEn} to playlist`,
+                                                                                  `همگام‌سازی ${syncLimitFa} در لیست پخش`,
+                                                                              )
+                                                                        : allHistory
+                                                                          ? t('Sync all', 'همگام‌سازی همه')
+                                                                          : t(
+                                                                                `Sync ${syncLimitEn}`,
+                                                                                `همگام‌سازی ${syncLimitFa}`,
+                                                                            )}
+                                                            </Button>
+                                                        </div>
                                                     </div>
                                                 );
                                             })}

@@ -219,22 +219,25 @@ async fn persist_chat_tracks(
         .ok_or_else(|| laravel::abort_with(404, "Media chat unavailable."))?;
 
         let external_chat_id: String = chat_row.try_get("external_chat_id")?;
+        let stored_session: Option<i64> = chat_row.try_get("session_id")?;
         let current = History::from_row(&chat_row)?;
-        let next = if let Some(checkpoint) = checkpoint {
-            if chat_row.try_get::<Option<i64>>("session_id")? != Some(checkpoint.session_id)
-                || current != checkpoint.expected
-            {
-                return Err(laravel::abort_with(409, "Telegram sync progress changed. Refresh the source and try again."));
+        let (next_session_id, next) = if let Some(checkpoint) = checkpoint {
+            if stored_session != checkpoint.expected_session || current != checkpoint.expected {
+                return Err(laravel::abort_with(
+                    409,
+                    "Telegram sync progress changed. Refresh the source and try again.",
+                ));
             }
-            checkpoint.next
+            (Some(checkpoint.session_id), checkpoint.next)
         } else {
-            current
+            (stored_session, current)
         };
-        let History {through, before, peak} = next;
+        let History { through, before, peak } = next;
         let current_cursor: i64 = chat_row.try_get("last_synced_message_id")?;
 
         let mut next_cursor = current_cursor;
         let mut inserted = 0_i64;
+        let mut relinked = 0_i64;
         let mut duplicates_skipped = 0_i64;
         let mut skipped_before_cursor = 0_i64;
         let mut page_identities: Vec<String> = Vec::new();
@@ -270,32 +273,47 @@ async fn persist_chat_tracks(
             let duration = item.duration_seconds;
             let size = item.size_bytes;
 
-            let res = db::query!(
-                "INSERT INTO media_tracks (
-                    user_id, source_kind, media_chat_id, external_message_id, telegram_document_id, track_identity,
-                    title, artist, album, genre, duration_seconds, size_bytes, mime_type
+            let outcome = db::query!(
+                "WITH existing AS (
+                    SELECT id FROM media_tracks WHERE user_id = {owner} AND track_identity = {track_identity}
+                 ),
+                 upserted AS (
+                    INSERT INTO media_tracks (
+                        user_id, source_kind, media_chat_id, external_message_id, telegram_document_id, track_identity,
+                        title, artist, album, genre, duration_seconds, size_bytes, mime_type
+                    )
+                    VALUES (
+                        {owner}, 'chat', {chat_id}, {msg_id}, {tg_doc_id}, {track_identity},
+                        {title}, {artist}, {album}, {genre}, {duration}, {size}, {mime_type}
+                    )
+                    ON CONFLICT (user_id, track_identity) DO UPDATE
+                      SET telegram_document_id = EXCLUDED.telegram_document_id,
+                          updated_at = clock_timestamp()
+                    WHERE EXCLUDED.telegram_document_id IS NOT NULL
+                      AND media_tracks.source_kind = 'chat'
+                      AND media_tracks.media_chat_id = EXCLUDED.media_chat_id
+                      AND media_tracks.telegram_document_id IS DISTINCT FROM EXCLUDED.telegram_document_id
+                    RETURNING id
                  )
-                 VALUES (
-                    {owner}, 'chat', {chat_id}, {msg_id}, {tg_doc_id}, {track_identity},
-                    {title}, {artist}, {album}, {genre}, {duration}, {size}, {mime_type}
-                 )
-                 ON CONFLICT (user_id, track_identity) DO UPDATE
-                   SET telegram_document_id = COALESCE(EXCLUDED.telegram_document_id, media_tracks.telegram_document_id),
-                       updated_at = clock_timestamp()
-                 WHERE media_tracks.telegram_document_id IS NULL AND EXCLUDED.telegram_document_id IS NOT NULL"
+                 SELECT EXISTS(SELECT 1 FROM upserted) AS changed, EXISTS(SELECT 1 FROM existing) AS existed"
             )
-            .insert()
+            .select_one()
             .await?;
-            if res.rows_affected() == 0 {
-                duplicates_skipped += 1;
-            } else {
-                inserted += 1;
+            let (changed, existed) = match outcome {
+                Some(row) => (row.try_get::<bool>("changed")?, row.try_get::<bool>("existed")?),
+                None => (false, false),
+            };
+            match (changed, existed) {
+                (true, false) => inserted += 1,
+                (true, true) => relinked += 1,
+                (false, _) => duplicates_skipped += 1,
             }
         }
 
         let updated_chat = db::query!(
             "UPDATE media_chats
-             SET last_synced_message_id = GREATEST(last_synced_message_id, {next_cursor}),
+             SET session_id = {next_session_id},
+                 last_synced_message_id = GREATEST(last_synced_message_id, {next_cursor}),
                  history_through_id = {through}, history_before_id = {before}, history_peak_id = {peak},
                  synced_track_count = (SELECT count(*)::bigint FROM media_tracks WHERE user_id = {owner} AND media_chat_id = {chat_id}),
                  last_synced_at = clock_timestamp(),
@@ -343,6 +361,7 @@ async fn persist_chat_tracks(
         Ok(SyncChatTracksResult {
             chat: map_chat(&updated_chat)?,
             inserted,
+            relinked,
             duplicates_skipped,
             skipped_before_cursor,
             playlist_added,
@@ -447,10 +466,12 @@ pub async fn sync_chat_live_with_backend<B: TelegramDiscoveryBackend>(
 struct SyncSource {
     owner: i64,
     chat_id: i64,
+    expected_session: Option<i64>,
     session_id: i64,
     peer_kind: String,
     external_chat_id: String,
     username: Option<String>,
+    expected_history: History,
     history: History,
 }
 
@@ -481,28 +502,18 @@ async fn load_sync_source(
         .or(stored_session)
         .ok_or_else(|| laravel::abort_with(422, "Select an authorized Telegram connection to sync this chat."))?;
     discovery::ensure_authorized_session(owner, session_id).await?;
-    if stored_session != Some(session_id) {
-        let updated = db::query!(
-            "UPDATE media_chats SET session_id = {session_id}, history_through_id = NULL,
-             history_before_id = NULL, history_peak_id = NULL, updated_at = clock_timestamp()
-             WHERE id = {chat_id} AND user_id = {owner} AND session_id IS NOT DISTINCT FROM {stored_session}::bigint"
-        )
-        .update()
-        .await?;
-        if updated != 1 {
-            return Err(laravel::abort(409));
-        }
-        invalidate_media_chats(owner).await;
-    }
+    let row_history = History::from_row(&row)?;
     Ok(SyncSource {
         owner,
         chat_id,
+        expected_session: stored_session,
         session_id,
         peer_kind: row.try_get("peer_kind")?,
         external_chat_id: row.try_get("external_chat_id")?,
         username: row.try_get("username")?,
+        expected_history: row_history,
         history: if stored_session == Some(session_id) {
-            History::from_row(&row)?
+            row_history
         } else {
             History::default()
         },
@@ -519,6 +530,7 @@ struct History {
 }
 
 struct HistoryCheckpoint {
+    expected_session: Option<i64>,
     session_id: i64,
     expected: History,
     next: History,
@@ -594,8 +606,8 @@ impl SyncSource {
         // Grammers fetches at most 100 results per RPC. Reserve one for has_more.
         const PAGE_SIZE: usize = 99;
         let mut catch_up = window.before.is_some();
-        let (mut pages, mut scanned, mut inserted, mut duplicates, mut skipped, mut playlist_added) =
-            (0, 0, 0, 0, 0, 0);
+        let (mut pages, mut scanned, mut inserted, mut relinked, mut duplicates, mut skipped, mut playlist_added) =
+            (0, 0, 0, 0, 0, 0, 0);
         loop {
             if progress.is_some_and(SyncReporter::is_closed) {
                 return Err(laravel::abort(499));
@@ -630,10 +642,13 @@ impl SyncSource {
                     progress,
                 )
                 .await?;
+            self.expected_session = Some(self.session_id);
+            self.expected_history = saved;
             self.history = saved;
             window = next;
             pages += 1;
             inserted += result.inserted;
+            relinked += result.relinked;
             duplicates += result.duplicates_skipped;
             skipped += result.skipped_before_cursor;
             playlist_added += result.playlist_added;
@@ -653,6 +668,7 @@ impl SyncSource {
                     continue;
                 }
                 result.inserted = inserted;
+                result.relinked = relinked;
                 result.duplicates_skipped = duplicates;
                 result.skipped_before_cursor = skipped;
                 result.playlist_added = playlist_added;
@@ -762,8 +778,9 @@ impl SyncSource {
                 tracks,
             },
             Some(HistoryCheckpoint {
+                expected_session: self.expected_session,
                 session_id: self.session_id,
-                expected: self.history,
+                expected: self.expected_history,
                 next,
             }),
             &skipped_message_ids,

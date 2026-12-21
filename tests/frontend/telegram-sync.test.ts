@@ -5,6 +5,7 @@ import {
     mergeUniqueDialogs,
     parseTrackCount,
     readSyncStream,
+    resolveSyncSessionId,
     shouldAutoLoadMoreDialogs,
     syncTelegramChat,
 } from '../../resources/js/components/music/telegram-sync.ts';
@@ -151,4 +152,74 @@ void test('mergeUniqueDialogs appends only unseen dialogs and preserves order', 
     const b = { peer_kind: 'channel', external_chat_id: '2', title: 'Beta' };
     const c = { peer_kind: 'chat', external_chat_id: '1', title: 'Alpha Group' };
     assert.deepEqual(mergeUniqueDialogs([a, b], [b, c]), [a, b, c]);
+});
+
+void test('resolveSyncSessionId keeps healthy connections, falls back when unavailable, and switches on demand', () => {
+    const authorized = new Set(['42', '77']);
+
+    assert.deepEqual(
+        resolveSyncSessionId({
+            sourceSessionId: '42',
+            selectedConnectionId: '77',
+            authorizedConnectionIds: authorized,
+        }),
+        { sessionId: '42', switched: false },
+    );
+
+    assert.deepEqual(
+        resolveSyncSessionId({
+            sourceSessionId: '99',
+            selectedConnectionId: '42',
+            authorizedConnectionIds: authorized,
+        }),
+        { sessionId: '42', switched: true },
+    );
+
+    assert.deepEqual(
+        resolveSyncSessionId({
+            sourceSessionId: null,
+            selectedConnectionId: '42',
+            authorizedConnectionIds: authorized,
+        }),
+        { sessionId: '42', switched: false },
+    );
+
+    assert.deepEqual(
+        resolveSyncSessionId({
+            sourceSessionId: '42',
+            selectedConnectionId: '77',
+            authorizedConnectionIds: authorized,
+            preferSelected: true,
+        }),
+        { sessionId: '77', switched: true },
+    );
+
+    assert.deepEqual(
+        resolveSyncSessionId({
+            sourceSessionId: '77',
+            selectedConnectionId: '77',
+            authorizedConnectionIds: authorized,
+            preferSelected: true,
+        }),
+        { sessionId: '77', switched: false },
+    );
+
+    assert.deepEqual(
+        resolveSyncSessionId({
+            sourceSessionId: '99',
+            selectedConnectionId: '88',
+            authorizedConnectionIds: authorized,
+        }),
+        { sessionId: null, switched: false },
+    );
+
+    assert.deepEqual(
+        resolveSyncSessionId({
+            sourceSessionId: '42',
+            selectedConnectionId: '88',
+            authorizedConnectionIds: authorized,
+            preferSelected: true,
+        }),
+        { sessionId: null, switched: false },
+    );
 });

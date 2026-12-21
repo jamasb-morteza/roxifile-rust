@@ -72,6 +72,8 @@ pub(crate) type SyncReporter = tokio::sync::mpsc::Sender<SyncStage>;
 pub struct SyncChatTracksResult {
     pub chat: MediaChatSummary,
     pub inserted: i64,
+    #[serde(default)]
+    pub relinked: i64,
     pub duplicates_skipped: i64,
     pub skipped_before_cursor: i64,
     #[serde(default)]

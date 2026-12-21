@@ -2236,10 +2236,14 @@ const server = createServer(async (req, res) => {
                     tags: [],
                 });
             }
+            const target = mediaChats.find((c) => c.id === id);
+            const switched = Boolean(target && payload.session_id && target.session_id !== String(payload.session_id));
+            const relinked = switched ? target.synced_track_count : 0;
             mediaChats = mediaChats.map((c) =>
                 c.id === id
                     ? {
                           ...c,
+                          session_id: payload.session_id ? String(payload.session_id) : c.session_id,
                           last_synced_message_id: 50,
                           synced_track_count: c.synced_track_count + 2,
                           last_synced_at_unix: '1765110000',
@@ -2259,6 +2263,7 @@ const server = createServer(async (req, res) => {
                     result: {
                         chat,
                         inserted: 2,
+                        relinked,
                         duplicates_skipped: 0,
                         skipped_before_cursor: 0,
                         playlist_added: playlistAdded,
@@ -5176,6 +5181,51 @@ try {
     );
     await wait('document.querySelector("dialog[open]").innerText.includes("Synth Radio")');
     assert.equal(telegramDialogRequests.length, afterSync + 1, 'Rebound Telegram account cannot reuse old dialogs');
+    await evaluate(
+        `Array.from(document.querySelectorAll('dialog[open] footer button')).find(b => b.textContent.trim() === 'بستن').click()`,
+    );
+    await wait('!document.querySelector("dialog[open]")');
+    // Switching a saved source whose original connection is unavailable uses the current authorized connection.
+    const choicesChatId = String(mediaChatNextId++);
+    mediaChats = [
+        ...mediaChats,
+        {
+            id: choicesChatId,
+            session_id: '99',
+            peer_kind: 'channel',
+            external_chat_id: '-100999111',
+            title: 'Choices',
+            username: 'choices_music',
+            last_synced_message_id: 50,
+            synced_track_count: 5,
+            history_in_progress: false,
+            last_synced_at_unix: '1765110000',
+        },
+    ];
+    await evaluate(
+        `Array.from(document.querySelectorAll('main button')).find(b => b.textContent.includes('همگام‌سازی تلگرام')).click()`,
+    );
+    await wait(
+        `document.querySelector('dialog[open] [data-source-switch-notice="${choicesChatId}"]')?.innerText.includes('اتصال قبلی در دسترس نیست')`,
+    );
+    assert.equal(
+        await evaluate(
+            `document.querySelector('dialog[open]').scrollWidth <= document.querySelector('dialog[open]').clientWidth`,
+        ),
+        true,
+        'Source switch notice and button stay contained in 390px RTL',
+    );
+    await evaluate(`document.querySelector('dialog[open] [data-switch-sync-source="${choicesChatId}"]').click()`);
+    await wait(`document.querySelector('dialog[open]').innerText.includes('5 قطعه به اتصال فعلی منتقل شد')`);
+    assert.equal(syncRequests.at(-1).session_id, 42, 'Switch sync sends the current authorized connection ID');
+    assert.equal(
+        await evaluate(
+            `!document.querySelector('dialog[open]').innerText.includes('اتصال اصلی «Choices» در دسترس نیست')`,
+        ),
+        true,
+        'Old dead-end original-connection error is gone',
+    );
+    await wait(`!document.querySelector('dialog[open] [data-source-switch-notice="${choicesChatId}"]')`);
     await evaluate(
         `Array.from(document.querySelectorAll('dialog[open] footer button')).find(b => b.textContent.trim() === 'بستن').click()`,
     );

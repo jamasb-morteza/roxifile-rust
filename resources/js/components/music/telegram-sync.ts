@@ -51,8 +51,40 @@ export function parseTrackCount(value: string): number | undefined {
     return count > 0 && count <= 2147483647 ? count : undefined;
 }
 
+export function resolveSyncSessionId(params: {
+    sourceSessionId: string | null | undefined;
+    selectedConnectionId: string;
+    authorizedConnectionIds: ReadonlySet<string>;
+    preferSelected?: boolean;
+}): { sessionId: string | null; switched: boolean } {
+    const selectedOk = Boolean(
+        params.selectedConnectionId && params.authorizedConnectionIds.has(params.selectedConnectionId),
+    );
+    const sourceOk = Boolean(params.sourceSessionId && params.authorizedConnectionIds.has(params.sourceSessionId));
+    if (params.preferSelected) {
+        if (selectedOk) {
+            return {
+                sessionId: params.selectedConnectionId,
+                switched: Boolean(params.sourceSessionId && params.sourceSessionId !== params.selectedConnectionId),
+            };
+        }
+        return { sessionId: null, switched: false };
+    }
+    if (sourceOk) {
+        return { sessionId: params.sourceSessionId!, switched: false };
+    }
+    if (selectedOk) {
+        return {
+            sessionId: params.selectedConnectionId,
+            switched: Boolean(params.sourceSessionId),
+        };
+    }
+    return { sessionId: null, switched: false };
+}
+
 type SyncResult = {
     inserted: number;
+    relinked?: number;
     duplicates_skipped: number;
     skipped_before_cursor: number;
     playlist_added?: number;

@@ -19,10 +19,19 @@ use std::sync::{
 };
 
 async fn create_authorized_session(user_id: i64, account_id: i64, home_dc: i32) -> laravel::Result<i64> {
+    create_authorized_session_with_default(user_id, account_id, home_dc, true).await
+}
+
+async fn create_authorized_session_with_default(
+    user_id: i64,
+    account_id: i64,
+    home_dc: i32,
+    is_default: bool,
+) -> laravel::Result<i64> {
     let label = format!("Session {account_id}");
     let session_id = db::query!(
         "INSERT INTO telegram_sessions (user_id, kind, state, label, is_default, destination_kind, telegram_account_id, verified_home_dc, encrypted_snapshot)
-         VALUES ({user_id}, 'personal', 'authorized', {label}, true, 'saved_messages', {account_id}, {home_dc}, 'fixture')
+         VALUES ({user_id}, 'personal', 'authorized', {label}, {is_default}, 'saved_messages', {account_id}, {home_dc}, 'fixture')
          RETURNING id"
     )
     .scalar::<i64>()
@@ -1357,6 +1366,172 @@ async fn telegram_music_sync_to_playlist_authorization_and_multi_channel_idempot
     assert_eq!(ten_titles.len(), 10);
     assert_eq!(ten_titles[0], "C1 140");
     assert_eq!(ten_titles[9], "C1 131");
+
+    Ok(())
+}
+
+#[laravel::test(app = tus_app::isolated_tus_app)]
+async fn telegram_music_sync_switches_connection_relinks_tracks_and_preserves_state_on_inaccessible_account(
+    app: Application,
+) -> laravel::Result<()> {
+    let owner = User::factory().create().await?;
+    let stranger = User::factory().create().await?;
+    let owner_id = i64::try_from(owner.id)?;
+    let sid_a = create_authorized_session_with_default(owner_id, 940_001, 4, true).await?;
+    let sid_b = create_authorized_session_with_default(owner_id, 940_002, 4, false).await?;
+    let sid_c = create_authorized_session_with_default(owner_id, 940_003, 4, false).await?;
+    let stranger_sid = create_authorized_session_with_default(i64::try_from(stranger.id)?, 940_099, 4, true).await?;
+
+    let chat_ext = "-100999777";
+    let chat = media_library::upsert_chat(
+        &owner,
+        UpsertMediaChatInput {
+            session_id: Some(sid_a),
+            peer_kind: "channel".into(),
+            external_chat_id: chat_ext.into(),
+            title: "Choices".into(),
+            username: None,
+        },
+    )
+    .await?;
+    let chat_id: i64 = chat.id.parse()?;
+
+    let backend_a = MockTelegramBackend {
+        messages: Arc::new(std::sync::Mutex::new(vec![
+            sample_audio_msg(101, chat_ext, 70101, "First Choice", b"ref_a1"),
+            sample_audio_msg(102, chat_ext, 70102, "Second Choice", b"ref_a2"),
+        ])),
+        ..Default::default()
+    };
+
+    let sync_a =
+        media_library::sync_chat_live_with_backend(&owner, chat_id, Some(sid_a), false, None, None, &backend_a).await?;
+    assert_eq!(sync_a.inserted, 2);
+    assert_eq!(sync_a.relinked, 0);
+    assert!(sync_a.chat.history_complete);
+
+    let tracks_a = app.get("/media/tracks").acting_as(&owner).await;
+    tracks_a.assert_ok();
+    let track_101 = tracks_a.json()["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["external_message_id"].as_i64() == Some(101))
+        .unwrap()
+        .clone();
+    let track_101_id = track_101["id"].as_str().unwrap().to_owned();
+    let old_doc_id = track_101["telegram_document_id"].as_str().unwrap().to_owned();
+
+    app.patch(format!("/media/tracks/{track_101_id}/preferences"))
+        .acting_as(&owner)
+        .json(json!({ "favorite": true }))
+        .await
+        .assert_ok();
+
+    let pl_res = app
+        .post("/media/playlists")
+        .acting_as(&owner)
+        .json(json!({ "name": "Choices Picks", "kind": "manual" }))
+        .await;
+    pl_res.assert_created();
+    let pl_id = pl_res.json()["id"].as_str().unwrap().to_owned();
+    app.post(format!("/media/playlists/{pl_id}/tracks"))
+        .acting_as(&owner)
+        .json(json!({ "op": "add", "track_ids": [track_101_id] }))
+        .await
+        .assert_ok();
+
+    // Syncing with an authorized connection that cannot read the channel fails without mutating media_chats.
+    let backend_c = MockTelegramBackend {
+        fail_chat_ids: vec![chat_ext.into()],
+        ..Default::default()
+    };
+    let inaccessible =
+        media_library::sync_chat_live_with_backend(&owner, chat_id, Some(sid_c), false, None, None, &backend_c)
+            .await
+            .unwrap_err();
+    assert_eq!(inaccessible.status().as_u16(), 404);
+    let unchanged_chat = media_library::list_chats(&owner).await?.remove(0);
+    assert_eq!(unchanged_chat.session_id.as_deref(), Some(sid_a.to_string().as_str()));
+    assert!(unchanged_chat.history_complete);
+
+    // Passing a stranger's authorized session ID as override fails with 404.
+    let foreign_override =
+        media_library::sync_chat_live_with_backend(&owner, chat_id, Some(stranger_sid), false, None, None, &backend_c)
+            .await
+            .unwrap_err();
+    assert_eq!(foreign_override.status().as_u16(), 404);
+
+    // Disconnecting sid_a makes streaming the old document locator fail with 409.
+    db::query!(
+        "UPDATE telegram_sessions
+         SET state='invalidated', encrypted_snapshot=NULL, verified_home_dc=NULL, is_default=FALSE, owner_token=NULL
+         WHERE id={sid_a}"
+    )
+    .update()
+    .await?;
+    app.get(format!("/telegram/documents/{old_doc_id}/stream"))
+        .acting_as(&owner)
+        .header("accept", "application/json")
+        .await
+        .assert_status(409);
+
+    // Syncing with sid_b switches the chat atomically, relinks existing tracks, and inserts new tracks.
+    let payload_b = vec![42_u8; 1024];
+    let backend_b = MockTelegramBackend {
+        messages: Arc::new(std::sync::Mutex::new(vec![
+            sample_audio_msg(101, chat_ext, 70101, "First Choice", b"ref_b1"),
+            sample_audio_msg(102, chat_ext, 70102, "Second Choice", b"ref_b2"),
+            sample_audio_msg(103, chat_ext, 70103, "Third Choice", b"ref_b3"),
+        ])),
+        payload: Arc::new(payload_b.clone()),
+        ..Default::default()
+    };
+    let sync_b =
+        media_library::sync_chat_live_with_backend(&owner, chat_id, Some(sid_b), false, None, None, &backend_b).await?;
+    assert_eq!(sync_b.inserted, 1);
+    assert_eq!(sync_b.relinked, 2);
+    assert_eq!(sync_b.chat.session_id.as_deref(), Some(sid_b.to_string().as_str()));
+    assert_eq!(sync_b.chat.synced_track_count, 3);
+    assert!(sync_b.chat.history_complete);
+
+    let tracks_b = app.get("/media/tracks").acting_as(&owner).await;
+    tracks_b.assert_ok();
+    let list_b = tracks_b.json()["data"].as_array().unwrap().clone();
+    assert_eq!(list_b.len(), 3);
+    for track in &list_b {
+        let doc_id: i64 = track["telegram_document_id"].as_str().unwrap().parse()?;
+        let doc_session = db::query!("SELECT session_id FROM telegram_chat_documents WHERE id = {doc_id}")
+            .scalar::<i64>()
+            .await?;
+        assert_eq!(doc_session, Some(sid_b));
+    }
+
+    let updated_101 = list_b
+        .iter()
+        .find(|t| t["id"].as_str() == Some(track_101_id.as_str()))
+        .unwrap();
+    assert_eq!(updated_101["favorite"].as_bool(), Some(true));
+    let new_doc_id: i64 = updated_101["telegram_document_id"].as_str().unwrap().parse()?;
+    assert_ne!(new_doc_id.to_string(), old_doc_id);
+
+    let pl_detail = app.get(format!("/media/playlists/{pl_id}")).acting_as(&owner).await;
+    pl_detail.assert_ok();
+    assert_eq!(pl_detail.json()["tracks"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        pl_detail.json()["tracks"][0]["id"].as_str(),
+        Some(track_101_id.as_str())
+    );
+
+    let stream = stream_document_range_with_backend(&owner, new_doc_id, Some("bytes=0-127"), false, &backend_b).await?;
+    assert_eq!(stream.status_code, 206);
+    assert_eq!(stream.bytes, payload_b[..128].to_vec());
+
+    // Re-syncing on sid_b is idempotent.
+    let resync_b =
+        media_library::sync_chat_live_with_backend(&owner, chat_id, Some(sid_b), false, None, None, &backend_b).await?;
+    assert_eq!(resync_b.inserted, 0);
+    assert_eq!(resync_b.relinked, 0);
 
     Ok(())
 }
