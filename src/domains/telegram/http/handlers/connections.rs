@@ -76,6 +76,18 @@ pub struct CreateConnectionInput {
     max_upload_bytes: Option<serde_json::Value>,
     #[serde(default)]
     is_default: bool,
+    #[serde(default)]
+    proxy_ids: Option<Vec<String>>,
+    #[serde(default = "default_proxy_failure_limit")]
+    proxy_failure_limit: u8,
+}
+
+fn default_proxy_failure_limit() -> u8 {
+    crate::domains::networking::proxy_registry::DEFAULT_PROXY_ATTEMPTS
+}
+
+fn parse_proxy_ids(ids: Option<Vec<String>>) -> laravel::Result<Option<Vec<i64>>> {
+    ids.map(|ids| ids.iter().map(|raw| parse_id(raw)).collect()).transpose()
 }
 
 fn default_kind() -> String {
@@ -101,6 +113,8 @@ pub struct UpdateConnectionInput {
     max_upload_bytes: Sometimes<Option<serde_json::Value>>,
     is_default: Option<bool>,
     shared_enabled: Option<bool>,
+    proxy_ids: Option<Vec<String>>,
+    proxy_failure_limit: Option<u8>,
 }
 
 #[laravel::input]
@@ -219,6 +233,8 @@ pub async fn store(actor: Authenticated<User>, Valid(form): Valid<CreateConnecti
             quota_bytes: parse_opt_i64(form.quota_bytes)?,
             max_upload_bytes: parse_opt_i64(form.max_upload_bytes)?,
             is_default: form.is_default,
+            proxy_ids: parse_proxy_ids(form.proxy_ids)?,
+            proxy_failure_limit: form.proxy_failure_limit,
         },
     )
     .await?;
@@ -242,6 +258,8 @@ pub async fn update(
             max_upload_bytes: parse_patch_i64(form.max_upload_bytes)?,
             is_default: form.is_default,
             shared_enabled: form.shared_enabled,
+            proxy_ids: parse_proxy_ids(form.proxy_ids)?,
+            proxy_failure_limit: form.proxy_failure_limit,
         },
     )
     .await?;

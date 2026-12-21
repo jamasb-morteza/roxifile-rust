@@ -101,4 +101,32 @@ void test('localizeServerError and errorLabel handle HTTP statuses and safe serv
         localizeServerError(409, 'Authorize this Telegram connection before browsing its chats and channels.', 'fa'),
         'ابتدا این اتصال تلگرام را در تنظیمات حساب تأیید و فعال کنید.',
     );
+    assert.match(localizeServerError(409, 'Telegram sign-in needs a data center change.', 'fa'), /همین اتصال/);
+});
+
+void test('Telegram proxy configuration errors explain how to recover in Persian', () => {
+    assert.match(
+        localizeServerError(422, 'No enabled proxy is available for this Telegram connection.', 'fa'),
+        /پروکسی فعال/,
+    );
+    assert.match(localizeServerError(422, 'Invalid Telegram proxy selection.', 'fa'), /تعداد تلاش/);
+    assert.match(
+        localizeServerError(409, 'A selected proxy is unavailable or the Telegram connection changed.', 'fa'),
+        /پروکسی/,
+    );
+});
+
+void test('Telegram and Mesh recovery messages distinguish review, capacity and changed content', () => {
+    assert.match(
+        localizeServerError(null, 'Telegram needs review before this copy can finish.', 'fa'),
+        /دوباره نفرستید/,
+    );
+    assert.match(
+        localizeServerError(null, 'Device copies paused while the Mesh fleet limit is active.', 'fa'),
+        /پهنای باند/,
+    );
+    assert.match(
+        localizeServerError(null, 'Source verification failed. Nothing was published to Telegram.', 'fa'),
+        /منتشر نشد/,
+    );
 });

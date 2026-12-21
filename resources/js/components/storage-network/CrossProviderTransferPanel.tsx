@@ -1,13 +1,15 @@
 import { ArrowRightLeft, CheckCircle2, RefreshCw, ShieldCheck, XCircle } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useAccountText } from '@/components/account/AccountFields';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { errorLabel, type FileEntry, json, mutate, type Page } from '@/lib/catalog-ui';
+import { localizeServerError } from '@/lib/localized-errors';
 import { storageSize } from '@/lib/storage-usage';
 import { useLocale } from '@/lib/ui-preferences';
+import { operationForRoute, waitingMessage, type TransferRoute } from './cross-provider-transfer-state';
 
 export type ProviderCapabilities = {
     provider_kind: string;
@@ -37,6 +39,8 @@ export type TelegramTargetSummary = {
 };
 
 export type MeshRootOption = {
+    allow_read: boolean;
+    allow_write: boolean;
     id: string;
     label: string;
 };
@@ -44,7 +48,8 @@ export type MeshRootOption = {
 export type MeshDeviceOption = {
     id: string;
     name: string;
-    revoked_at_unix: string | null;
+    revoked: boolean;
+    platform: string;
     roots: MeshRootOption[];
 };
 
@@ -94,13 +99,6 @@ export type S3ReplicaSummary = {
     verified_at_unix: string;
 };
 
-type TransferRouteMode =
-    | 'telegram_to_s3'
-    | 's3_to_telegram'
-    | 'telegram_to_mesh'
-    | 'mesh_to_telegram'
-    | 'telegram_migrate';
-
 type Props = {
     s3Count: number;
     deviceCount: number;
@@ -117,8 +115,9 @@ export function CrossProviderTransferPanel({ s3Count, deviceCount }: Props) {
     const [loading, setLoading] = useState(false);
     const [busyKey, setBusyKey] = useState<string | null>(null);
     const [errorText, setErrorText] = useState<string | null>(null);
+    const [refreshError, setRefreshError] = useState<string | null>(null);
 
-    const [routeMode, setRouteMode] = useState<TransferRouteMode>('telegram_to_s3');
+    const [routeMode, setRouteMode] = useState<TransferRoute>('telegram_to_mesh');
     const [operation, setOperation] = useState<'copy' | 'move' | 'migrate'>('copy');
     const [sourceFileId, setSourceFileId] = useState('');
     const [sourceS3Id, setSourceS3Id] = useState('');
@@ -130,61 +129,121 @@ export function CrossProviderTransferPanel({ s3Count, deviceCount }: Props) {
     const [meshDeviceId, setMeshDeviceId] = useState('');
     const [meshRootId, setMeshRootId] = useState('');
 
-    const refreshData = useCallback(async () => {
-        setLoading(true);
-        try {
-            const [capsRes, transfersRes, filesRes] = await Promise.all([
-                json<ProviderCapabilitiesOverview>('/storage-network/capabilities').catch(() => null),
-                json<{ data: CrossProviderTransferSummary[]; replicas: S3ReplicaSummary[] }>(
-                    '/storage-network/cross-transfers',
-                ).catch(() => null),
-                json<Page<FileEntry>>('/files/verified').catch(() => null),
-            ]);
-            if (capsRes) {
-                setOverview(capsRes);
-                if (capsRes.s3_connections.length > 0) {
-                    setDestS3Id((cur) => cur || capsRes.s3_connections[0].id);
-                    setSourceS3Id((cur) => cur || capsRes.s3_connections[0].id);
+    const refreshGeneration = useRef(0);
+    const pendingRequest = useRef<{ signature: string; id: string } | null>(null);
+    const refreshData = useCallback(
+        async (statusOnly = false) => {
+            const generation = ++refreshGeneration.current;
+            setLoading(true);
+            try {
+                const [capsRes, transfersRes, filesRes] = await Promise.all([
+                    statusOnly
+                        ? null
+                        : json<ProviderCapabilitiesOverview>('/storage-network/capabilities').catch(() => null),
+                    json<{ data: CrossProviderTransferSummary[]; replicas: S3ReplicaSummary[] }>(
+                        '/storage-network/cross-transfers',
+                    ).catch(() => null),
+                    statusOnly ? null : json<Page<FileEntry>>('/files/verified').catch(() => null),
+                ]);
+                if (generation !== refreshGeneration.current) return;
+                if (!transfersRes || (!statusOnly && (!capsRes || !filesRes))) {
+                    setRefreshError(
+                        locale === 'fa'
+                            ? 'وضعیت انتقال‌ها به‌روز نشد. اتصال را بررسی کنید و دوباره تلاش کنید.'
+                            : 'Could not refresh transfer status. Check your connection and try again.',
+                    );
+                } else setRefreshError(null);
+                if (capsRes) {
+                    setOverview(capsRes);
+                    if (capsRes.s3_connections.length > 0) {
+                        setDestS3Id((cur) => cur || capsRes.s3_connections[0].id);
+                        setSourceS3Id((cur) => cur || capsRes.s3_connections[0].id);
+                    }
+                    if (capsRes.telegram_connections.length > 0) {
+                        setDestTelegramId((cur) => cur || capsRes.telegram_connections[0].id);
+                    }
+                    const firstActiveDevice = capsRes.mesh_devices.find((d) => !d.revoked && d.roots.length > 0);
+                    if (firstActiveDevice) {
+                        setMeshDeviceId((cur) => cur || firstActiveDevice.id);
+                        setMeshRootId((cur) => cur || firstActiveDevice.roots[0]?.id || '');
+                    }
                 }
-                if (capsRes.telegram_connections.length > 0) {
-                    setDestTelegramId((cur) => cur || capsRes.telegram_connections[0].id);
+                if (transfersRes) {
+                    setTransfers(transfersRes.data);
+                    setReplicas(transfersRes.replicas);
                 }
-                const firstActiveDevice = capsRes.mesh_devices.find((d) => !d.revoked_at_unix && d.roots.length > 0);
-                if (firstActiveDevice) {
-                    setMeshDeviceId((cur) => cur || firstActiveDevice.id);
-                    setMeshRootId((cur) => cur || firstActiveDevice.roots[0]?.id || '');
+                if (filesRes) {
+                    setFiles(filesRes.data);
+                    if (filesRes.data.length > 0) {
+                        setSourceFileId((cur) => cur || filesRes.data[0].id);
+                    }
                 }
+            } finally {
+                if (generation === refreshGeneration.current) setLoading(false);
             }
-            if (transfersRes) {
-                setTransfers(transfersRes.data);
-                setReplicas(transfersRes.replicas);
-            }
-            if (filesRes) {
-                setFiles(filesRes.data);
-                if (filesRes.data.length > 0) {
-                    setSourceFileId((cur) => cur || filesRes.data[0].id);
-                }
-            }
-        } finally {
-            setLoading(false);
-        }
-    }, []);
+        },
+        [locale],
+    );
 
     useEffect(() => {
         void refreshData();
     }, [refreshData, s3Count, deviceCount]);
 
-    const activeDevices = (overview?.mesh_devices ?? []).filter((d) => !d.revoked_at_unix);
-    const selectedDevice = activeDevices.find((d) => d.id === meshDeviceId) ?? activeDevices[0] ?? null;
+    const active = transfers.some((item) => ['pending', 'in_progress', 'verified'].includes(item.status));
+    useEffect(() => {
+        if (!active || loading) return;
+        const poll = () => {
+            if (!document.hidden) void refreshData(true);
+        };
+        const interval = window.setInterval(poll, 3000);
+        document.addEventListener('visibilitychange', poll);
+        return () => {
+            window.clearInterval(interval);
+            document.removeEventListener('visibilitychange', poll);
+        };
+    }, [active, loading, refreshData]);
 
-    function handleRouteChange(next: TransferRouteMode) {
+    const activeDevices = (overview?.mesh_devices ?? []).filter((d) => !d.revoked && d.platform === 'linux');
+    const selectedDevice = activeDevices.find((d) => d.id === meshDeviceId) ?? activeDevices[0] ?? null;
+    const roots = (selectedDevice?.roots ?? []).filter((root) =>
+        routeMode === 'mesh_to_telegram' ? root.allow_read : root.allow_write,
+    );
+    const selectedRoot = roots.find((r) => r.id === meshRootId) ?? roots[0];
+    const meshRoute = routeMode === 'mesh_to_telegram' || routeMode === 'telegram_to_mesh';
+    const transferStatus = (item: CrossProviderTransferSummary) => {
+        if (item.status === 'pending') {
+            return t('Queued', 'در صف');
+        }
+        if (item.status === 'in_progress' && item.destination_kind === 'mesh') {
+            return t('Waiting for Mesh agent', 'در انتظار عامل Mesh');
+        }
+        if (waitingMessage(item) === 'mesh_source') {
+            return t('Reading from Mesh', 'در حال خواندن از Mesh');
+        }
+        if (item.status === 'in_progress' && item.destination_kind === 'telegram') {
+            return t('Uploading to Telegram', 'در حال بارگذاری در تلگرام');
+        }
+        if (item.status === 'verified') {
+            return t('Verified', 'تأیید شد');
+        }
+        if (item.status === 'completed') {
+            return t('Completed', 'تکمیل شد');
+        }
+        if (item.status === 'failed') {
+            return t('Failed', 'ناموفق');
+        }
+        if (item.status === 'cancelled') {
+            return t('Cancelled', 'لغو شد');
+        }
+        return item.status;
+    };
+
+    function handleRouteChange(next: TransferRoute) {
         setRouteMode(next);
         setErrorText(null);
-        if (next === 'telegram_migrate') {
-            setOperation('migrate');
-        } else if (operation === 'migrate') {
-            setOperation('copy');
-        }
+        setSourceObjectKey('');
+        setDestObjectKey('');
+        setOperation((current) => operationForRoute(next, current));
     }
 
     async function handleCreateTransfer(event: React.FormEvent) {
@@ -195,14 +254,14 @@ export function CrossProviderTransferPanel({ s3Count, deviceCount }: Props) {
             const requestId =
                 typeof crypto !== 'undefined' && 'randomUUID' in crypto
                     ? crypto.randomUUID()
-                    : `${Date.now().toString(16).padStart(8, '0')}-0000-4000-8000-${Math.random()
+                    : `${Date.now().toString(16).slice(-8).padStart(8, '0')}-0000-4000-8000-${Math.random()
                           .toString(16)
                           .slice(2, 14)
                           .padEnd(12, '0')}`;
 
             const payload: Record<string, unknown> = {
                 request_id: requestId,
-                operation: routeMode === 'telegram_migrate' ? 'migrate' : operation,
+                operation: operationForRoute(routeMode, operation),
             };
 
             if (routeMode === 'telegram_to_s3') {
@@ -223,13 +282,13 @@ export function CrossProviderTransferPanel({ s3Count, deviceCount }: Props) {
                 payload.destination_kind = 'mesh';
                 payload.source_file_id = Number(sourceFileId) || undefined;
                 payload.destination_device_id = Number(selectedDevice?.id ?? meshDeviceId) || undefined;
-                payload.destination_root_id = Number(meshRootId || selectedDevice?.roots[0]?.id) || undefined;
+                payload.destination_root_id = Number(selectedRoot?.id) || undefined;
                 if (destObjectKey.trim()) payload.destination_object_key = destObjectKey.trim();
             } else if (routeMode === 'mesh_to_telegram') {
                 payload.source_kind = 'mesh';
                 payload.destination_kind = 'telegram';
                 payload.source_device_id = Number(selectedDevice?.id ?? meshDeviceId) || undefined;
-                payload.source_root_id = Number(meshRootId || selectedDevice?.roots[0]?.id) || undefined;
+                payload.source_root_id = Number(selectedRoot?.id) || undefined;
                 payload.source_object_key = sourceObjectKey.trim();
                 payload.destination_connection_id = Number(destTelegramId) || undefined;
             } else {
@@ -239,7 +298,14 @@ export function CrossProviderTransferPanel({ s3Count, deviceCount }: Props) {
                 payload.destination_connection_id = Number(destTelegramId) || undefined;
             }
 
+            // Retrying an ambiguous response must resume the same copy.
+            if (meshRoute || routeMode === 'telegram_migrate') {
+                const signature = JSON.stringify({ ...payload, request_id: undefined });
+                if (pendingRequest.current?.signature === signature) payload.request_id = pendingRequest.current.id;
+                else pendingRequest.current = { signature, id: requestId };
+            }
             await mutate('/storage-network/cross-transfers', 'POST', payload);
+            pendingRequest.current = null;
             await refreshData();
         } catch (error) {
             setErrorText(errorLabel(error, locale));
@@ -292,8 +358,8 @@ export function CrossProviderTransferPanel({ s3Count, deviceCount }: Props) {
                     </div>
                     <p className="text-xs text-muted-foreground">
                         {t(
-                            'SHA-256 verified copy/move between Telegram MTProto, S3 buckets, and RoxiFile Storage Mesh.',
-                            'کپی و انتقال تاییدشده با SHA-256 بین تلگرام MTProto، باکت‌های S3 و شبکه RoxiFile Mesh.',
+                            'Copy files between Telegram accounts and connected Mesh devices.',
+                            'کپی فایل بین حساب‌های تلگرام و دستگاه‌های متصل به Mesh.',
                         )}
                     </p>
                 </div>
@@ -347,7 +413,7 @@ export function CrossProviderTransferPanel({ s3Count, deviceCount }: Props) {
                         <select
                             id="cross-route-select"
                             value={routeMode}
-                            onChange={(e) => handleRouteChange(e.target.value as TransferRouteMode)}
+                            onChange={(e) => handleRouteChange(e.target.value as TransferRoute)}
                             className="flex h-9 w-full rounded-md border border-input bg-background px-2.5 text-xs"
                         >
                             <option value="telegram_to_s3">{t('Telegram -> S3 Bucket', 'تلگرام به باکت S3')}</option>
@@ -376,9 +442,11 @@ export function CrossProviderTransferPanel({ s3Count, deviceCount }: Props) {
                                 className="flex h-9 w-full rounded-md border border-input bg-background px-2.5 text-xs"
                             >
                                 <option value="copy">{t('Copy (verified)', 'کپی تاییدشده')}</option>
-                                <option value="move">
-                                    {t('Move (trash source)', 'انتقال (حذف مبدا پس از تایید)')}
-                                </option>
+                                {routeMode !== 'telegram_to_mesh' && routeMode !== 'mesh_to_telegram' && (
+                                    <option value="move">
+                                        {t('Move (trash source)', 'انتقال (حذف مبدا پس از تایید)')}
+                                    </option>
+                                )}
                             </select>
                         </div>
                     )}
@@ -543,11 +611,11 @@ export function CrossProviderTransferPanel({ s3Count, deviceCount }: Props) {
                                 </Label>
                                 <select
                                     id="cross-mesh-root"
-                                    value={meshRootId}
+                                    value={selectedRoot?.id ?? ''}
                                     onChange={(e) => setMeshRootId(e.target.value)}
                                     className="flex h-9 w-full rounded-md border border-input bg-background px-2.5 text-xs"
                                 >
-                                    {(selectedDevice?.roots ?? []).map((root) => (
+                                    {roots.map((root) => (
                                         <option key={root.id} value={root.id}>
                                             {root.label}
                                         </option>
@@ -567,6 +635,7 @@ export function CrossProviderTransferPanel({ s3Count, deviceCount }: Props) {
                                             ? setSourceObjectKey(e.target.value)
                                             : setDestObjectKey(e.target.value)
                                     }
+                                    required={routeMode === 'mesh_to_telegram'}
                                     placeholder="exports/file.bin"
                                 />
                             </div>
@@ -574,12 +643,38 @@ export function CrossProviderTransferPanel({ s3Count, deviceCount }: Props) {
                     )}
                 </div>
 
+                {(routeMode === 'telegram_to_mesh' || routeMode === 'mesh_to_telegram') && (
+                    <p className="text-xs text-muted-foreground">
+                        {!selectedRoot
+                            ? t(
+                                  'Select a Linux device with a shared folder that allows this operation.',
+                                  'یک دستگاه لینوکسی با پوشهٔ مشترک و دسترسی مناسب انتخاب کنید.',
+                              )
+                            : t(
+                                  'The Linux Mesh agent copies through the server when the folder is online. The source is kept.',
+                                  'عامل لینوکس Mesh پس از اتصال پوشه، فایل را از طریق سرور کپی می‌کند. فایل مبدأ باقی می‌ماند.',
+                              )}
+                    </p>
+                )}
                 {errorText && <p className="text-xs text-destructive">{errorText}</p>}
+                {refreshError && (
+                    <p role="status" className="text-xs text-destructive">
+                        {refreshError}
+                    </p>
+                )}
 
                 <div className="flex justify-end">
-                    <Button type="submit" size="sm" disabled={busyKey === 'create'}>
+                    <Button
+                        type="submit"
+                        size="sm"
+                        disabled={
+                            busyKey === 'create' ||
+                            (meshRoute &&
+                                (!selectedRoot || (routeMode === 'mesh_to_telegram' ? !destTelegramId : !sourceFileId)))
+                        }
+                    >
                         <ShieldCheck className="size-3.5" aria-hidden="true" />
-                        {t('Start verified transfer', 'شروع انتقال تاییدشده')}
+                        {t('Start transfer', 'شروع انتقال')}
                     </Button>
                 </div>
             </form>
@@ -605,7 +700,7 @@ export function CrossProviderTransferPanel({ s3Count, deviceCount }: Props) {
                                                   : 'outline'
                                         }
                                     >
-                                        {item.status}
+                                        {transferStatus(item)}
                                     </Badge>
                                     {item.verified && (
                                         <Badge
@@ -623,10 +718,34 @@ export function CrossProviderTransferPanel({ s3Count, deviceCount }: Props) {
                                     {storageSize(BigInt(item.bytes_transferred || '0'))} /{' '}
                                     {storageSize(BigInt(item.bytes_total || '0'))}
                                 </p>
-                                {item.error_message && <p className="text-destructive">{item.error_message}</p>}
+                                {!item.error_message && waitingMessage(item) && (
+                                    <p className="text-muted-foreground">
+                                        {waitingMessage(item) === 'mesh_destination'
+                                            ? t(
+                                                  'Waiting for the Mesh agent to transfer and confirm the file.',
+                                                  'در انتظار انتقال و تأیید فایل توسط عامل Mesh.',
+                                              )
+                                            : waitingMessage(item) === 'mesh_source'
+                                              ? t(
+                                                    'Waiting for the Mesh agent to read and send the file.',
+                                                    'در انتظار خواندن و ارسال فایل توسط عامل Mesh.',
+                                                )
+                                              : waitingMessage(item) === 'telegram_destination'
+                                                ? t(
+                                                      'Waiting for Telegram upload and destination confirmation.',
+                                                      'در انتظار بارگذاری تلگرام و تأیید مقصد.',
+                                                  )
+                                                : t('Transfer is in progress.', 'انتقال در حال انجام است.')}
+                                    </p>
+                                )}
+                                {item.error_message && (
+                                    <p className="text-destructive">
+                                        {localizeServerError(null, item.error_message, locale)}
+                                    </p>
+                                )}
                             </div>
                             <div className="flex items-center gap-1.5">
-                                {item.status === 'pending' && item.source_kind === 'telegram' && (
+                                {item.status === 'pending' && (
                                     <Button
                                         type="button"
                                         size="sm"

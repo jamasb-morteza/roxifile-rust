@@ -11,6 +11,7 @@ name = "roxifile-mesh-agent"
 path = "src/main.rs"
 
 [dependencies]
+base64 = "=0.22.1"
 clap = { version = "4", features = ["derive", "env"] }
 roxifile-mesh-core = { path = "../roxifile-mesh-core" }
 serde = { version = "1", features = ["derive"] }

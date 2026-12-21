@@ -2,7 +2,8 @@ import { Sha256 } from './offlineSha256.ts';
 import { type OfflineStorageDriver, validateOwnerId } from './offline-storage-arch.ts';
 import { type RepeatMode } from '../components/music/player-state.ts';
 
-export type VisualizerMode = 'wave' | 'bars' | 'mirror' | 'off';
+export const visualizerModes = ['wave', 'pulse', 'bars', 'mirror', 'dots', 'off'] as const;
+export type VisualizerMode = (typeof visualizerModes)[number];
 
 export type VisualizerPreferences = {
     mode: VisualizerMode;
@@ -24,6 +25,17 @@ export interface KeyValueStorage {
     removeItem(key: string): void;
 }
 
+export type ResumableTrackSnapshot = {
+    id: string;
+    title: string;
+    artist: string;
+    album?: string;
+    duration?: number | null;
+    source: string;
+    artwork?: string;
+    playlistId?: string | null;
+};
+
 export type PlaybackResumeSnapshot = {
     ownerKey: string;
     trackId: string;
@@ -33,7 +45,46 @@ export type PlaybackResumeSnapshot = {
     shuffle: boolean;
     crossfadeSeconds: number;
     updatedAtMs: number;
+    track?: ResumableTrackSnapshot;
+    tabId?: string;
+    isPlaying?: boolean;
 };
+
+const SAFE_MEDIA_SOURCE_RE = /^\/(?:files\/\d+\/preview|telegram\/documents\/\d+\/stream)$/;
+
+function parseResumableTrack(raw: unknown): ResumableTrackSnapshot | undefined {
+    if (!raw || typeof raw !== 'object') return undefined;
+    const item = raw as Record<string, unknown>;
+    if (
+        typeof item.id !== 'string' ||
+        !item.id.trim() ||
+        typeof item.title !== 'string' ||
+        !item.title.trim() ||
+        typeof item.artist !== 'string' ||
+        typeof item.source !== 'string' ||
+        !SAFE_MEDIA_SOURCE_RE.test(item.source)
+    ) {
+        return undefined;
+    }
+    const artwork =
+        typeof item.artwork === 'string' && SAFE_MEDIA_SOURCE_RE.test(item.artwork) ? item.artwork : undefined;
+    const duration =
+        typeof item.duration === 'number' && Number.isFinite(item.duration) && item.duration >= 0
+            ? item.duration
+            : null;
+    const playlistId =
+        typeof item.playlistId === 'string' && /^\d+$/.test(item.playlistId) ? item.playlistId : undefined;
+    return {
+        id: item.id,
+        title: item.title,
+        artist: item.artist,
+        album: typeof item.album === 'string' ? item.album : '',
+        duration,
+        source: item.source,
+        ...(artwork ? { artwork } : {}),
+        ...(playlistId ? { playlistId } : {}),
+    };
+}
 
 export type PlayerKeyboardAction = 'toggle' | 'seek-back' | 'seek-forward' | 'prev' | 'next' | 'mute' | 'focus-current';
 
@@ -154,6 +205,12 @@ export function loadPlaybackResume(storage: KeyValueStorage, ownerKey: string): 
             typeof parsed.crossfadeSeconds === 'number' && Number.isFinite(parsed.crossfadeSeconds)
                 ? Math.max(0, Math.min(12, parsed.crossfadeSeconds))
                 : 0;
+        const track = parseResumableTrack(parsed.track);
+        const tabId =
+            typeof parsed.tabId === 'string' && parsed.tabId.trim() && parsed.tabId.length <= 64
+                ? parsed.tabId
+                : undefined;
+        const isPlaying = typeof parsed.isPlaying === 'boolean' ? parsed.isPlaying : undefined;
         return {
             ownerKey,
             trackId: parsed.trackId,
@@ -163,6 +220,9 @@ export function loadPlaybackResume(storage: KeyValueStorage, ownerKey: string): 
             shuffle: Boolean(parsed.shuffle),
             crossfadeSeconds,
             updatedAtMs: typeof parsed.updatedAtMs === 'number' ? parsed.updatedAtMs : 0,
+            ...(track ? { track } : {}),
+            ...(tabId ? { tabId } : {}),
+            ...(isPlaying !== undefined ? { isPlaying } : {}),
         };
     } catch {
         return null;
@@ -312,9 +372,7 @@ export function loadVisualizerPreferences(storage: KeyValueStorage, ownerKey: st
     try {
         const parsed = JSON.parse(raw) as Partial<VisualizerPreferences>;
         const mode: VisualizerMode =
-            parsed.mode === 'wave' || parsed.mode === 'bars' || parsed.mode === 'mirror' || parsed.mode === 'off'
-                ? parsed.mode
-                : DEFAULT_VISUALIZER_PREFERENCES.mode;
+            parsed.mode && visualizerModes.includes(parsed.mode) ? parsed.mode : DEFAULT_VISUALIZER_PREFERENCES.mode;
         const fftSize: 512 | 1024 | 2048 =
             parsed.fftSize === 512 || parsed.fftSize === 1024 || parsed.fftSize === 2048
                 ? parsed.fftSize
@@ -345,29 +403,37 @@ export function saveVisualizerPreferences(
     storage.setItem(visualizerStorageKey(ownerKey), JSON.stringify(prefs));
 }
 
+// Reuse the caller's samples during live rendering. Values are normalized to [0, 1],
+// with 0.5 as the centre of the signed waveform.
 export function sampleVisualizerFrame(
     mode: VisualizerMode,
     timeDomain: Uint8Array,
     frequency: Uint8Array,
     targetPoints: number,
+    samples: number[] = [],
 ): number[] {
-    if (mode === 'off' || targetPoints <= 0) return [];
-    const points = Math.max(1, Math.min(256, Math.floor(targetPoints)));
-    const source = mode === 'wave' ? timeDomain : frequency;
-    if (source.length === 0) {
-        return Array.from({ length: points }, () => (mode === 'wave' ? 0.5 : 0));
-    }
-
-    return Array.from({ length: points }, (_, i) => {
-        const start = Math.floor((i * source.length) / points);
-        const end = Math.max(start + 1, Math.floor(((i + 1) * source.length) / points));
+    const points =
+        mode === 'off' || !Number.isFinite(targetPoints) ? 0 : Math.max(0, Math.min(256, Math.floor(targetPoints)));
+    samples.length = points;
+    for (let i = 0; i < points; i++) {
+        if (mode === 'bars' || mode === 'mirror') {
+            // Logarithmic bins give bass and midrange space in a short strip.
+            const at = mode === 'mirror' ? Math.abs(((i + 0.5) * 2) / points - 1) : i / points;
+            const bin = Math.floor(Math.pow(frequency.length, at) - 1);
+            samples[i] = (frequency[bin] ?? 0) / 255;
+            continue;
+        }
+        const start = Math.floor((i * timeDomain.length) / points);
+        const end = Math.max(start + 1, Math.floor(((i + 1) * timeDomain.length) / points));
         let sum = 0;
         for (let j = start; j < end; j++) {
-            sum += source[j] ?? 0;
+            const amplitude = ((timeDomain[j] ?? 128) - 128) / 128;
+            sum += mode === 'wave' ? amplitude : amplitude * amplitude;
         }
-        const avg = sum / ((end - start) * 255);
-        return clamp01(avg);
-    });
+        const mean = sum / (end - start);
+        samples[i] = mode === 'wave' ? (1 + Math.tanh(3.4 * mean)) / 2 : Math.min(1, Math.sqrt(mean) * 1.85);
+    }
+    return samples;
 }
 
 function normalizeSha256Hex(raw: string): string {

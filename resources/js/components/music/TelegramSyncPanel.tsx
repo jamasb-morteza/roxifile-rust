@@ -23,8 +23,17 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { errorLabel, json, mutate, RequestError } from '@/lib/catalog-ui';
 import { storageSize } from '@/lib/storage-usage';
 import { useLocale } from '@/lib/ui-preferences';
+import {
+    MAX_AUTO_LOAD_DIALOGS,
+    mergeUniqueDialogs,
+    parseTrackCount,
+    shouldAutoLoadMoreDialogs,
+    syncTelegramChat,
+    type SyncStage,
+} from './telegram-sync';
 
 type MusicConnection = { id: string; label: string; account_id: string; is_default: boolean };
+type SyncPlaylistOption = { id: string; name: string; kind: string; track_count: number };
 
 const dialogFreshnessMs = 5 * 60_000;
 const handlePattern = /^(?:@|(?:https?:\/\/)?(?:t|telegram)\.me\/)([a-z0-9_]{3,32})\/?$/i;
@@ -57,6 +66,7 @@ type MediaChatItem = {
     username: string | null;
     last_synced_message_id: number;
     synced_track_count: number;
+    history_in_progress: boolean;
     last_synced_at_unix: string | null;
 };
 
@@ -93,12 +103,53 @@ type IndexedDocumentItem = {
     imported_file_id: string | null;
 };
 
-type SyncLiveResult = {
-    chat: MediaChatItem;
-    inserted: number;
-    duplicates_skipped: number;
-    skipped_before_cursor: number;
+type SyncTarget = DiscoveredDialogItem | MediaChatItem;
+type SyncProgress = {
+    completed: number;
+    total: number;
+    title: string;
+    phase: SyncStage | { stage: 'retrying' };
+    saved?: Extract<SyncStage, { stage: 'page_saved' }>;
 };
+
+function stageLabel(phase: SyncProgress['phase'], t: (en: string, fa: string) => string) {
+    switch (phase.stage) {
+        case 'preparing':
+            return t('Preparing source…', 'در حال آماده‌سازی منبع…');
+        case 'connecting':
+            return t('Connecting to Telegram…', 'در حال اتصال به تلگرام…');
+        case 'retrying':
+            return t('Connection busy. Retrying…', 'اتصال مشغول است. تلاش دوباره…');
+        case 'fetching':
+            return t('Reading audio messages…', 'در حال دریافت پیام‌های صوتی…');
+        case 'indexing':
+            return t(`Indexing ${phase.scanned} messages…`, `در حال بررسی ${phase.scanned} پیام…`);
+        case 'page_saved':
+            return t('Page saved', 'ذخیره شد');
+        case 'saving':
+            return t(`Saving ${phase.tracks} tracks…`, `در حال ذخیرهٔ ${phase.tracks} قطعه…`);
+    }
+}
+
+function elapsedLabel(seconds: number) {
+    return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+}
+
+function connectionError(err: unknown, locale: Parameters<typeof errorLabel>[1]) {
+    if (err instanceof DOMException && err.name === 'TimeoutError') {
+        return errorLabel(
+            new RequestError(504, 'The server did not respond in time. Check the connection before retrying.'),
+            locale,
+        );
+    }
+    if (err instanceof TypeError) {
+        return errorLabel(
+            new RequestError(503, 'Connection to the server was lost. Check your network and try again.'),
+            locale,
+        );
+    }
+    return errorLabel(err, locale);
+}
 
 type KindFilter = 'all' | 'channel' | 'chat' | 'direct';
 type ModalTab = 'browse' | 'sources';
@@ -143,15 +194,20 @@ export function TelegramSyncPanel({
     open,
     onClose,
     onSynced,
+    defaultPlaylistId = null,
 }: {
     open: boolean;
     onClose: () => void;
     onSynced: () => Promise<void> | void;
+    defaultPlaylistId?: string | null;
 }) {
     const t = useAccountText();
     const locale = useLocale();
     const dialogRef = useRef<HTMLDialogElement>(null);
+    const defaultPlaylistIdRef = useRef(defaultPlaylistId);
+    defaultPlaylistIdRef.current = defaultPlaylistId;
     const autoLoadedConnectionRef = useRef<string | null>(null);
+    const overviewAbortRef = useRef<AbortController | null>(null);
     const dialogsAbortRef = useRef<AbortController | null>(null);
     const dialogsOffsetRef = useRef(0);
     const dialogsRequestIdRef = useRef(0);
@@ -162,6 +218,7 @@ export function TelegramSyncPanel({
         items: DiscoveredDialogItem[];
         hasMore: boolean;
         offset: number;
+        paused?: boolean;
     } | null>(null);
     const inFlightQueryRef = useRef<string | null>(null);
     const lastAutoSearchRef = useRef<string | null>(null);
@@ -175,18 +232,44 @@ export function TelegramSyncPanel({
     const [overviewLoaded, setOverviewLoaded] = useState(false);
     const [selectedConnectionId, setSelectedConnectionId] = useState('');
     const [chats, setChats] = useState<MediaChatItem[]>([]);
+    const [playlists, setPlaylists] = useState<SyncPlaylistOption[]>([]);
+    const [playlistTarget, setPlaylistTarget] = useState('');
+    const [newPlaylistName, setNewPlaylistName] = useState('');
+    const [selectedSavedIds, setSelectedSavedIds] = useState<Set<string>>(() => new Set());
     const [documents, setDocuments] = useState<IndexedDocumentItem[] | null>(null);
 
     const [dialogs, setDialogs] = useState<DiscoveredDialogItem[]>([]);
     const [dialogsHasMore, setDialogsHasMore] = useState(false);
     const [loadingDialogs, setLoadingDialogs] = useState(false);
+    const [backgroundLoading, setBackgroundLoading] = useState(false);
+    const [autoLoadPaused, setAutoLoadPaused] = useState(false);
     const [searchQuery, setSearchQuery] = useState('');
     const [serverQuery, setServerQuery] = useState('');
     const [kindFilter, setKindFilter] = useState<KindFilter>('all');
     const [selectedByKey, setSelectedByKey] = useState<Map<string, DiscoveredDialogItem>>(() => new Map());
 
+    const [allHistory, setAllHistory] = useState(true);
+    const [countInput, setCountInput] = useState('50');
+    const syncLimit = allHistory ? null : parseTrackCount(countInput);
+    const hasPlaylist = playlistTarget !== '';
+    const playlistInvalid = playlistTarget === '__new__' && !newPlaylistName.trim();
+    const selectedSavedChats = useMemo(
+        () => chats.filter((chat) => selectedSavedIds.has(chat.id)),
+        [chats, selectedSavedIds],
+    );
     const [syncingBatch, setSyncingBatch] = useState(false);
-    const [syncProgress, setSyncProgress] = useState<{ current: number; total: number; title: string } | null>(null);
+    const [syncProgress, setSyncProgress] = useState<SyncProgress | null>(null);
+    const [elapsed, setElapsed] = useState(0);
+    const syncAbortRef = useRef<AbortController | null>(null);
+    const [retryTargets, setRetryTargets] = useState<SyncTarget[]>([]);
+
+    useEffect(() => {
+        if (!syncingBatch && !loadingDialogs) return;
+        const started = Date.now();
+        setElapsed(0);
+        const timer = window.setInterval(() => setElapsed(Math.floor((Date.now() - started) / 1000)), 1000);
+        return () => window.clearInterval(timer);
+    }, [syncingBatch, loadingDialogs]);
     const [importingDocId, setImportingDocId] = useState<string | null>(null);
     const [notice, setNotice] = useState<string | null>(null);
     const [error, setError] = useState<string | null>(null);
@@ -222,14 +305,24 @@ export function TelegramSyncPanel({
 
     const loadOverview = useCallback(
         async (signal?: AbortSignal) => {
+            overviewAbortRef.current?.abort();
+            const controller = new AbortController();
+            overviewAbortRef.current = controller;
             try {
-                const [connections, sources] = await Promise.all([
-                    json<{ data: MusicConnection[] }>('/media/telegram-connections', { signal }),
-                    json<{ data: MediaChatItem[] }>('/media/chats', { signal }),
+                const requestSignal = AbortSignal.any([
+                    controller.signal,
+                    AbortSignal.timeout(15_000),
+                    ...(signal ? [signal] : []),
                 ]);
-                if (signal?.aborted) return;
+                const [connections, sources, playlistRes] = await Promise.all([
+                    json<{ data: MusicConnection[] }>('/media/telegram-connections', { signal: requestSignal }),
+                    json<{ data: MediaChatItem[] }>('/media/chats', { signal: requestSignal }),
+                    json<{ data: SyncPlaylistOption[] }>('/media/playlists?kind=manual', { signal: requestSignal }),
+                ]);
+                if (controller.signal.aborted || signal?.aborted) return;
                 const list = connections.data;
                 const preferred = list.find((conn) => conn.is_default) ?? list[0];
+                const manualPlaylists = playlistRes.data.filter((pl) => pl.kind === 'manual');
                 const cached = baseDialogsRef.current;
                 if (
                     cached &&
@@ -245,11 +338,20 @@ export function TelegramSyncPanel({
                     list.some((conn) => conn.id === prev) ? prev : (preferred?.id ?? ''),
                 );
                 setChats(sources.data);
+                setSelectedSavedIds((prev) => new Set([...prev].filter((id) => sources.data.some((c) => c.id === id))));
+                setPlaylists(manualPlaylists);
+                setPlaylistTarget((prev) => {
+                    if (prev === '__new__') return prev;
+                    if (prev && manualPlaylists.some((pl) => pl.id === prev)) return prev;
+                    const initial = defaultPlaylistIdRef.current;
+                    if (signal && initial && manualPlaylists.some((pl) => pl.id === initial)) return initial;
+                    return '';
+                });
                 if (signal) setActiveTab(sources.data.length ? 'sources' : 'browse');
                 setOverviewError(null);
                 setOverviewLoaded(true);
             } catch (err) {
-                if (!signal?.aborted) setOverviewError(errorLabel(err, locale));
+                if (!controller.signal.aborted && !signal?.aborted) setOverviewError(connectionError(err, locale));
             }
         },
         [locale],
@@ -275,6 +377,7 @@ export function TelegramSyncPanel({
         dialogsAbortRef.current = null;
         inFlightQueryRef.current = null;
         setLoadingDialogs(false);
+        setBackgroundLoading(false);
         setWaiting(false);
     }, []);
 
@@ -284,24 +387,31 @@ export function TelegramSyncPanel({
             append,
             queryText,
             exact,
+            background = false,
         }: {
             connectionId: string;
             append: boolean;
             queryText: string;
             exact?: boolean;
+            background?: boolean;
         }) => {
             if (!connectionId || !selectedAccount) return;
             const requestId = ++dialogsRequestIdRef.current;
             dialogsAbortRef.current?.abort();
             const controller = new AbortController();
             dialogsAbortRef.current = controller;
+            const requestSignal = AbortSignal.any([controller.signal, AbortSignal.timeout(75_000)]);
             const trimmedQuery = queryText.trim();
             inFlightQueryRef.current = trimmedQuery;
 
             setLoadingDialogs(true);
-            setError(null);
-            if (!append) {
-                setNotice(null);
+            setBackgroundLoading(background);
+            if (!background) {
+                setRetryTargets([]);
+                setError(null);
+                if (!append) {
+                    setNotice(null);
+                }
             }
 
             try {
@@ -317,10 +427,10 @@ export function TelegramSyncPanel({
                 const read = () =>
                     json<DiscoveredDialogPage>(
                         `/account/telegram-connections/${connectionId}/dialogs?${params.toString()}`,
-                        { signal: controller.signal },
+                        { signal: requestSignal },
                     );
                 const res = await read().catch(async (err) => {
-                    if (!connectionBusy(err) || controller.signal.aborted) throw err;
+                    if (!connectionBusy(err) || controller.signal.aborted || background) throw err;
                     setWaiting(true);
                     await new Promise((resolve) => window.setTimeout(resolve, 1200));
                     if (controller.signal.aborted) throw err;
@@ -333,13 +443,7 @@ export function TelegramSyncPanel({
                 if (trimmedQuery === '') {
                     const nextBase =
                         append && baseDialogsRef.current?.connectionId === connectionId
-                            ? (() => {
-                                  const seen = new Set(baseDialogsRef.current.items.map(dialogKey));
-                                  return [
-                                      ...baseDialogsRef.current.items,
-                                      ...res.data.filter((item) => !seen.has(dialogKey(item))),
-                                  ];
-                              })()
+                            ? mergeUniqueDialogs(baseDialogsRef.current.items, res.data)
                             : res.data;
                     baseDialogsRef.current = {
                         connectionId,
@@ -348,14 +452,11 @@ export function TelegramSyncPanel({
                         items: nextBase,
                         hasMore: nextHasMore,
                         offset: resolvedOffset,
+                        paused: false,
                     };
                     setDialogs(nextBase);
                 } else {
-                    setDialogs((prev) => {
-                        if (!append) return res.data;
-                        const seen = new Set(prev.map(dialogKey));
-                        return [...prev, ...res.data.filter((item) => !seen.has(dialogKey(item)))];
-                    });
+                    setDialogs((prev) => (append ? mergeUniqueDialogs(prev, res.data) : res.data));
                 }
                 setServerQuery(trimmedQuery);
                 setDialogsHasMore(nextHasMore);
@@ -374,12 +475,19 @@ export function TelegramSyncPanel({
                 }
             } catch (err) {
                 if (controller.signal.aborted || dialogsRequestIdRef.current !== requestId) return;
-                setError(errorLabel(err, locale));
+                if (background) {
+                    setAutoLoadPaused(true);
+                    if (baseDialogsRef.current?.connectionId === connectionId) baseDialogsRef.current.paused = true;
+                    if (!connectionBusy(err)) setError(connectionError(err, locale));
+                } else {
+                    setError(connectionError(err, locale));
+                }
             } finally {
                 if (dialogsRequestIdRef.current === requestId) {
                     inFlightQueryRef.current = null;
                     dialogsAbortRef.current = null;
                     setLoadingDialogs(false);
+                    setBackgroundLoading(false);
                     setWaiting(false);
                 }
             }
@@ -394,19 +502,38 @@ export function TelegramSyncPanel({
         if (el && !el.open) el.showModal();
         const controller = new AbortController();
         setOverviewError(null);
+        setAllHistory(true);
+        setCountInput('50');
+        setPlaylistTarget(defaultPlaylistIdRef.current ?? '');
+        setNewPlaylistName('');
+        setSelectedSavedIds(new Set());
         void loadOverview(controller.signal);
         return () => {
             controller.abort();
+            overviewAbortRef.current?.abort();
+            syncAbortRef.current?.abort();
+            syncAbortRef.current = null;
+            setSyncProgress(null);
+            setSyncingBatch(false);
+            setRetryTargets([]);
             cancelPendingDialogsFetch();
             autoLoadedConnectionRef.current = null;
             lastAutoSearchRef.current = null;
             setOverviewLoaded(false);
             setConnections([]);
+            setAllHistory(true);
+            setCountInput('50');
+            setPlaylists([]);
+            setPlaylistTarget('');
+            setNewPlaylistName('');
+            setSelectedSavedIds(new Set());
             setDocumentsOpen(false);
             setDocuments(null);
             setDialogs([]);
             setSelectedByKey(new Map());
             setDialogsHasMore(false);
+            setAutoLoadPaused(false);
+            setBackgroundLoading(false);
             setSearchQuery('');
             setServerQuery('');
             setKindFilter('all');
@@ -423,6 +550,7 @@ export function TelegramSyncPanel({
             return false;
         setDialogs(cached.items);
         setDialogsHasMore(cached.hasMore);
+        setAutoLoadPaused(Boolean(cached.paused));
         dialogsOffsetRef.current = cached.offset;
         setServerQuery('');
         return true;
@@ -445,6 +573,47 @@ export function TelegramSyncPanel({
     ]);
 
     useEffect(() => {
+        if (
+            !shouldAutoLoadMoreDialogs({
+                open,
+                overviewLoaded,
+                activeTab,
+                hasAccount: Boolean(selectedAccount),
+                syncingBatch,
+                loadingDialogs,
+                autoLoadPaused,
+                serverQuery,
+                hasMore: dialogsHasMore,
+                loadedCount: dialogs.length,
+            })
+        ) {
+            return;
+        }
+        const timer = window.setTimeout(() => {
+            void fetchDialogs({
+                connectionId: selectedConnectionId,
+                append: true,
+                queryText: '',
+                background: true,
+            });
+        }, 350);
+        return () => window.clearTimeout(timer);
+    }, [
+        open,
+        overviewLoaded,
+        activeTab,
+        selectedAccount,
+        selectedConnectionId,
+        syncingBatch,
+        loadingDialogs,
+        autoLoadPaused,
+        serverQuery,
+        dialogsHasMore,
+        dialogs.length,
+        fetchDialogs,
+    ]);
+
+    useEffect(() => {
         const trimmed = searchQuery.trim();
         if (
             !open ||
@@ -452,7 +621,7 @@ export function TelegramSyncPanel({
             activeTab !== 'browse' ||
             !selectedAccount ||
             syncingBatch ||
-            loadingDialogs ||
+            (loadingDialogs && !backgroundLoading) ||
             trimmed === serverQuery ||
             !handlePattern.test(trimmed) ||
             dialogs.some((item) => matchesDialog(item, trimmed))
@@ -473,6 +642,7 @@ export function TelegramSyncPanel({
         selectedConnectionId,
         syncingBatch,
         loadingDialogs,
+        backgroundLoading,
         searchQuery,
         serverQuery,
         dialogs,
@@ -520,22 +690,107 @@ export function TelegramSyncPanel({
         setSelectedByKey(new Map());
     }
 
-    async function syncSources(targets: (DiscoveredDialogItem | MediaChatItem)[]) {
-        if (!targets.length || syncingBatch) return;
+    function toggleSavedSelection(chatId: string) {
+        setSelectedSavedIds((prev) => {
+            const next = new Set(prev);
+            if (next.has(chatId)) next.delete(chatId);
+            else next.add(chatId);
+            return next;
+        });
+    }
+
+    const syncLimitFa = syncLimit ? syncLimit.toLocaleString('fa-IR') : '—';
+    const syncLimitEn = syncLimit ?? '—';
+
+    function batchSyncLabel(count: number, includeAdd: boolean): string {
+        if (hasPlaylist) {
+            return allHistory
+                ? t(`Sync all to playlist (${count})`, `همگام‌سازی همه در لیست پخش (${count})`)
+                : t(`Sync ${syncLimitEn} to playlist (${count})`, `همگام‌سازی ${syncLimitFa} در لیست پخش (${count})`);
+        }
+        if (includeAdd) {
+            return allHistory
+                ? t(`Add & sync all (${count})`, `افزودن و همگام‌سازی همه (${count})`)
+                : t(`Add & sync ${syncLimitEn} (${count})`, `افزودن و همگام‌سازی ${syncLimitFa} (${count})`);
+        }
+        return allHistory
+            ? t(`Sync all (${count})`, `همگام‌سازی همه (${count})`)
+            : t(`Sync ${syncLimitEn} (${count})`, `همگام‌سازی ${syncLimitFa} (${count})`);
+    }
+
+    async function syncSources(targets: SyncTarget[]) {
+        if (!targets.length || syncAbortRef.current || syncLimit === undefined || playlistInvalid) return;
+        const limit = syncLimit;
         cancelPendingDialogsFetch();
+        const controller = new AbortController();
+        syncAbortRef.current = controller;
         setSyncingBatch(true);
         setError(null);
+        setRetryTargets([]);
         setNotice(null);
         let insertedTotal = 0;
+        let playlistAddedTotal = 0;
+        let createdPlaylist = false;
+        let savedAnyPage = false;
         let succeeded = 0;
         const failed: string[] = [];
+        const pending: SyncTarget[] = [];
         const finished = new Set<string>();
+        const finishedSavedIds = new Set<string>();
         try {
-            for (const [index, item] of targets.entries()) {
-                setSyncProgress({ current: index + 1, total: targets.length, title: item.title });
+            let resolvedPlaylistId = playlistTarget && playlistTarget !== '__new__' ? playlistTarget : null;
+            let resolvedPlaylistName = resolvedPlaylistId
+                ? (playlists.find((pl) => pl.id === resolvedPlaylistId)?.name ?? null)
+                : null;
+
+            if (playlistTarget === '__new__') {
                 try {
-                    const saved = 'id' in item ? item : syncedChatsByExternalId.get(item.external_chat_id);
-                    const sessionId = saved?.session_id ?? selectedConnectionId;
+                    const created = await mutate<SyncPlaylistOption>(
+                        '/media/playlists',
+                        'POST',
+                        {
+                            name: newPlaylistName.trim(),
+                            kind: 'manual',
+                            visibility: 'private',
+                        },
+                        controller.signal,
+                    );
+                    resolvedPlaylistId = created.id;
+                    resolvedPlaylistName = created.name;
+                    createdPlaylist = true;
+                    setPlaylists((prev) => [created, ...prev.filter((pl) => pl.id !== created.id)]);
+                    setPlaylistTarget(created.id);
+                    setNewPlaylistName('');
+                } catch (err) {
+                    if (syncAbortRef.current !== controller) return;
+                    setError(connectionError(err, locale));
+                    setRetryTargets(targets);
+                    return;
+                }
+            }
+
+            for (const [index, item] of targets.entries()) {
+                const idle = new AbortController();
+                const signal = AbortSignal.any([controller.signal, idle.signal]);
+                let idleTimer: number | undefined;
+                let saved: SyncProgress['saved'];
+                const progress = (phase: SyncProgress['phase']) => {
+                    if (signal.aborted) return;
+                    window.clearTimeout(idleTimer);
+                    idleTimer = window.setTimeout(
+                        () => idle.abort(new DOMException('Sync timed out', 'TimeoutError')),
+                        90_000,
+                    );
+                    if (phase.stage === 'page_saved') {
+                        saved = phase;
+                        savedAnyPage = true;
+                    }
+                    setSyncProgress({ completed: succeeded, total: targets.length, title: item.title, phase, saved });
+                };
+                progress({ stage: 'preparing' });
+                try {
+                    const source = 'id' in item ? item : syncedChatsByExternalId.get(item.external_chat_id);
+                    const sessionId = source?.session_id ?? selectedConnectionId;
                     if (!authorizedConnections.some((conn) => conn.id === sessionId)) {
                         failed.push(
                             t(
@@ -546,64 +801,111 @@ export function TelegramSyncPanel({
                         continue;
                     }
                     const chat =
-                        saved ??
-                        (await mutate<MediaChatItem>('/media/chats', 'POST', {
-                            session_id: Number(sessionId),
-                            peer_kind: mapChatKindForMedia(item.peer_kind),
-                            external_chat_id: item.external_chat_id,
-                            title: item.title,
-                            username: item.username ?? undefined,
-                        }));
+                        source ??
+                        (await mutate<MediaChatItem>(
+                            '/media/chats',
+                            'POST',
+                            {
+                                session_id: Number(sessionId),
+                                peer_kind: mapChatKindForMedia(item.peer_kind),
+                                external_chat_id: item.external_chat_id,
+                                title: item.title,
+                                username: item.username ?? undefined,
+                            },
+                            signal,
+                        ));
                     const sync = () =>
-                        mutate<SyncLiveResult>(`/media/chats/${chat.id}/sync-live`, 'POST', {
-                            session_id: Number(sessionId),
-                            limit: 50,
-                        });
+                        syncTelegramChat(chat.id, sessionId, limit, signal, progress, resolvedPlaylistId);
                     const result = await sync().catch(async (err) => {
-                        if (!connectionBusy(err)) throw err;
-                        setWaiting(true);
+                        if (!connectionBusy(err) || signal.aborted || saved) throw err;
+                        progress({ stage: 'retrying' });
                         await new Promise((resolve) => window.setTimeout(resolve, 1200));
+                        signal.throwIfAborted();
                         return sync();
                     });
                     insertedTotal += result.inserted;
+                    playlistAddedTotal += result.playlist_added ?? 0;
                     succeeded++;
                     finished.add(dialogKey(item));
+                    if ('id' in item) finishedSavedIds.add(item.id);
                 } catch (err) {
-                    failed.push(`${item.title} — ${errorLabel(err, locale)}`);
-                    if (err instanceof RequestError && err.status === 429) {
-                        if (index + 1 < targets.length)
+                    if (syncAbortRef.current !== controller) return;
+                    if (saved && limit === null) {
+                        failed.push(
+                            t(
+                                `${item.title} · ${saved.total_tracks} tracks saved. Run All tracks again to resume.`,
+                                `${item.title} · ${saved.total_tracks} آهنگ در کتابخانه است. برای ادامه، «همهٔ آهنگ‌ها» را دوباره اجرا کنید.`,
+                            ),
+                        );
+                    }
+                    if (controller.signal.aborted) {
+                        failed.push(
+                            t(
+                                'Stopped waiting. Saved tracks are kept. The current page may still finish.',
+                                'انتظار متوقف شد. آهنگ‌های ذخیره‌شده باقی می‌مانند. ممکن است ذخیرهٔ صفحهٔ فعلی هنوز ادامه داشته باشد.',
+                            ),
+                        );
+                        break;
+                    }
+                    failed.push(`${item.title} — ${connectionError(signal.aborted ? signal.reason : err, locale)}`);
+                    pending.push(item);
+                    if (
+                        !(err instanceof RequestError) ||
+                        [429, 502, 503, 504].includes(err.status) ||
+                        connectionBusy(err)
+                    ) {
+                        const remaining = targets.slice(index + 1);
+                        if (remaining.length) {
+                            pending.push(...remaining);
                             failed.push(
                                 t(
-                                    'Rate limit reached. Remaining sources were skipped.',
-                                    'به محدودیت درخواست رسیدیم. منابع باقی‌مانده همگام نشدند.',
+                                    `${remaining.length} sources were not started.`,
+                                    `${remaining.length} منبع دیگر شروع نشد.`,
                                 ),
                             );
+                        }
                         break;
                     }
                 } finally {
-                    setWaiting(false);
+                    window.clearTimeout(idleTimer);
                 }
             }
+            if (syncAbortRef.current !== controller) return;
             setSelectedByKey((prev) => new Map([...prev].filter(([key]) => !finished.has(key))));
-            await loadOverview();
+            if (finishedSavedIds.size > 0) {
+                setSelectedSavedIds((prev) => new Set([...prev].filter((id) => !finishedSavedIds.has(id))));
+            }
+            if (succeeded || savedAnyPage || createdPlaylist) void onSynced();
             if (succeeded) {
-                await onSynced();
                 setNotice(
-                    t(
-                        `Synced ${succeeded} source(s) · ${insertedTotal} new tracks`,
-                        `${succeeded} منبع همگام‌سازی شد · ${insertedTotal} قطعه جدید`,
-                    ),
+                    resolvedPlaylistId
+                        ? t(
+                              `Synced ${succeeded} source(s) · ${insertedTotal} new tracks · ${playlistAddedTotal} added to "${resolvedPlaylistName ?? 'playlist'}"`,
+                              `${succeeded} منبع همگام‌سازی شد · ${insertedTotal} قطعه جدید · ${playlistAddedTotal} مورد به «${resolvedPlaylistName ?? 'لیست پخش'}» اضافه شد`,
+                          )
+                        : t(
+                              `Synced ${succeeded} source(s) · ${insertedTotal} new tracks`,
+                              `${succeeded} منبع همگام‌سازی شد · ${insertedTotal} قطعه جدید`,
+                          ),
                 );
             }
-            if (failed.length) setError(failed.join(' · '));
+            if (failed.length) {
+                setError(failed.join(' · '));
+                setRetryTargets(pending);
+            }
+            void loadOverview();
         } finally {
-            setSyncProgress(null);
-            setSyncingBatch(false);
+            if (syncAbortRef.current === controller) {
+                syncAbortRef.current = null;
+                setSyncProgress(null);
+                setSyncingBatch(false);
+            }
         }
     }
 
     async function handleImportToFiles(doc: IndexedDocumentItem) {
         if (syncingBatch || importingDocId) return;
+        setRetryTargets([]);
         setImportingDocId(doc.id);
         setError(null);
         setNotice(null);
@@ -675,9 +977,12 @@ export function TelegramSyncPanel({
                                 autoLoadedConnectionRef.current = null;
                                 lastAutoSearchRef.current = null;
                                 setSelectedConnectionId(nextId);
+                                setRetryTargets([]);
                                 setDialogs([]);
                                 setSelectedByKey(new Map());
                                 setDialogsHasMore(false);
+                                setAutoLoadPaused(false);
+                                setBackgroundLoading(false);
                                 setServerQuery('');
                                 setSearchQuery('');
                                 setError(null);
@@ -704,6 +1009,146 @@ export function TelegramSyncPanel({
                 </div>
             </header>
 
+            {overviewLoaded && authorizedConnections.length > 0 && (
+                <fieldset
+                    disabled={syncingBatch}
+                    className="min-w-0 shrink-0 space-y-2 border-b bg-muted/20 px-3 py-2.5 sm:px-5"
+                >
+                    <legend className="sr-only">{t('Tracks per source', 'تعداد آهنگ از هر منبع')}</legend>
+                    <div className="flex flex-wrap items-center gap-2">
+                        <div className="inline-flex gap-0.5 rounded-lg border bg-background p-0.5">
+                            <Button
+                                type="button"
+                                size="sm"
+                                className="h-7 px-2.5 text-xs"
+                                variant={allHistory ? 'default' : 'ghost'}
+                                aria-pressed={allHistory}
+                                data-sync-scope="all"
+                                onClick={() => setAllHistory(true)}
+                            >
+                                {t('All tracks', 'همهٔ آهنگ‌ها')}
+                            </Button>
+                            <Button
+                                type="button"
+                                size="sm"
+                                className="h-7 px-2.5 text-xs"
+                                variant={!allHistory ? 'default' : 'ghost'}
+                                aria-pressed={!allHistory}
+                                data-sync-scope="limit"
+                                onClick={() => setAllHistory(false)}
+                            >
+                                {t('Latest tracks', 'تعداد دلخواه')}
+                            </Button>
+                        </div>
+                        {!allHistory && (
+                            <Input
+                                type="text"
+                                inputMode="numeric"
+                                autoComplete="off"
+                                dir="ltr"
+                                className="h-8 w-24 bg-background px-2 text-center tabular-nums"
+                                aria-label={t('Latest tracks per channel or chat', 'تعداد آهنگ آخر هر کانال یا چت')}
+                                aria-invalid={syncLimit === undefined}
+                                aria-describedby="music-sync-range"
+                                value={countInput}
+                                onChange={(event) => setCountInput(event.target.value)}
+                            />
+                        )}
+                    </div>
+                    <p
+                        id="music-sync-range"
+                        className={
+                            syncLimit === undefined ? 'text-xs text-danger-text' : 'text-xs text-muted-foreground'
+                        }
+                    >
+                        {syncLimit === undefined
+                            ? t(
+                                  'Enter a whole number from 1 to 2,147,483,647.',
+                                  'یک عدد صحیح از ۱ تا ۲٬۱۴۷٬۴۸۳٬۶۴۷ وارد کنید.',
+                              )
+                            : syncLimit === null
+                              ? t(
+                                    'Sync back to the first available track in each channel or chat. Run again to resume after an interruption.',
+                                    'همهٔ آهنگ‌های در دسترس تا ابتدای هر کانال یا چت. بعد از قطعی، با اجرای دوباره از آخرین بخش ذخیره‌شده ادامه دهید.',
+                                )
+                              : t(
+                                    `The latest ${syncLimit} tracks from each channel or chat.`,
+                                    `آخرین ${syncLimit.toLocaleString('fa-IR')} آهنگ از هر کانال یا چت.`,
+                                )}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                        <label
+                            htmlFor="music-sync-playlist"
+                            className="shrink-0 text-xs font-medium text-muted-foreground"
+                        >
+                            {t('Sync to playlist', 'همگام‌سازی در لیست پخش')}
+                        </label>
+                        <select
+                            id="music-sync-playlist"
+                            data-sync-playlist-select
+                            aria-label={t('Sync to playlist', 'همگام‌سازی در لیست پخش')}
+                            className="h-8 min-w-0 max-w-full flex-1 rounded-lg border border-input bg-background px-2 text-xs font-medium"
+                            value={playlistTarget}
+                            onChange={(event) => setPlaylistTarget(event.target.value)}
+                        >
+                            <option value="">{t('Library only (no playlist)', 'فقط کتابخانه (بدون لیست پخش)')}</option>
+                            <option value="__new__">{t('+ Create new playlist…', '+ ساخت لیست پخش جدید…')}</option>
+                            {playlists.map((pl) => (
+                                <option key={pl.id} value={pl.id}>
+                                    {pl.name} ({pl.track_count})
+                                </option>
+                            ))}
+                        </select>
+                        {playlistTarget === '__new__' && (
+                            <Input
+                                type="text"
+                                data-sync-new-playlist-name
+                                maxLength={120}
+                                value={newPlaylistName}
+                                onChange={(event) => setNewPlaylistName(event.target.value)}
+                                placeholder={t('New playlist name…', 'نام لیست پخش جدید…')}
+                                aria-label={t('New playlist name', 'نام لیست پخش جدید')}
+                                aria-invalid={playlistInvalid}
+                                className="h-8 w-full min-w-0 bg-background text-xs sm:w-48"
+                            />
+                        )}
+                    </div>
+                    {playlistInvalid && (
+                        <p className="text-xs text-danger-text">
+                            {t('Enter a name for the new playlist.', 'نام لیست پخش جدید را وارد کنید.')}
+                        </p>
+                    )}
+                </fieldset>
+            )}
+            {error && (
+                <div
+                    role="alert"
+                    className="mx-3 mt-2 flex max-h-[24dvh] shrink-0 items-start gap-2 overflow-y-auto rounded-xl border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-danger-text sm:mx-5"
+                >
+                    <p className="min-w-0 flex-1 break-words leading-5">{error}</p>
+                    {retryTargets.length > 0 && (
+                        <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={syncingBatch || syncLimit === undefined || playlistInvalid}
+                            onClick={() => void syncSources(retryTargets)}
+                        >
+                            {t('Retry', 'تلاش دوباره')}
+                        </Button>
+                    )}
+                    <Button
+                        type="button"
+                        size="icon"
+                        variant="ghost"
+                        className="size-6 shrink-0"
+                        aria-label={t('Dismiss error', 'بستن پیام خطا')}
+                        onClick={() => setError(null)}
+                    >
+                        <X className="size-3.5" aria-hidden="true" />
+                    </Button>
+                </div>
+            )}
             <div className="min-h-0 min-w-0 flex-1 overflow-y-auto px-3 py-3 sm:px-5">
                 {overviewError ? (
                     <div role="alert" className="space-y-2 text-sm text-danger-text">
@@ -810,6 +1255,7 @@ export function TelegramSyncPanel({
                                     aria-label={t('Refresh Telegram dialogs', 'به‌روزرسانی فهرست تلگرام')}
                                     onClick={() => {
                                         lastAutoSearchRef.current = null;
+                                        setAutoLoadPaused(false);
                                         void fetchDialogs({
                                             connectionId: selectedConnectionId,
                                             append: false,
@@ -839,12 +1285,15 @@ export function TelegramSyncPanel({
                                 {notice}
                             </p>
                         )}
-                        {error && (
-                            <p
-                                role="alert"
-                                className="rounded-xl border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-danger-text"
-                            >
-                                {error}
+                        {loadingDialogs && !backgroundLoading && !waiting && elapsed >= 3 && (
+                            <p className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                                {t('Waiting for Telegram to return the list…', 'در انتظار دریافت فهرست از تلگرام…')}
+                                <span dir="ltr" className="tabular-nums">
+                                    {elapsedLabel(elapsed)}
+                                </span>
+                                <Button type="button" variant="outline" size="sm" onClick={cancelPendingDialogsFetch}>
+                                    {t('Stop waiting', 'توقف انتظار')}
+                                </Button>
                             </p>
                         )}
 
@@ -996,10 +1445,15 @@ export function TelegramSyncPanel({
                                     <div className="space-y-3 rounded-xl border border-dashed border-border/80 bg-muted/15 p-4 text-center text-xs wrap-anywhere text-muted-foreground">
                                         <p>
                                             {searchQuery.trim()
-                                                ? t(
-                                                      `No loaded items matched "${searchQuery.trim()}".`,
-                                                      `موردی در فهرست فعلی با «${searchQuery.trim()}» پیدا نشد.`,
-                                                  )
+                                                ? dialogsHasMore && !autoLoadPaused && !serverQuery
+                                                    ? t(
+                                                          `No match in the first ${dialogs.length} chats yet — still loading more automatically…`,
+                                                          `در ${dialogs.length} مورد دریافت‌شده پیدا نشد — بارگذاری بقیه کانال‌ها به‌صورت خودکار ادامه دارد…`,
+                                                      )
+                                                    : t(
+                                                          `No loaded items matched "${searchQuery.trim()}".`,
+                                                          `موردی در فهرست فعلی با «${searchQuery.trim()}» پیدا نشد.`,
+                                                      )
                                                 : t('No dialogs loaded yet.', 'هنوز گفت‌وگویی نمایش داده نشده است.')}
                                         </p>
                                         {searchQuery.trim() && serverQuery !== searchQuery.trim() && (
@@ -1021,19 +1475,54 @@ export function TelegramSyncPanel({
                                                 {t('Search all Telegram dialogs', 'جست‌وجو در کل تلگرام')}
                                             </Button>
                                         )}
-                                        {dialogsHasMore && (
+                                        {dialogsHasMore &&
+                                        !serverQuery &&
+                                        (backgroundLoading ||
+                                            (!autoLoadPaused && dialogs.length < MAX_AUTO_LOAD_DIALOGS)) ? (
+                                            <div className="flex flex-wrap items-center justify-center gap-2 rounded-lg border border-border/70 bg-background/80 px-3 py-1.5 text-xs text-muted-foreground">
+                                                <RefreshCw
+                                                    className="size-3.5 animate-spin text-primary"
+                                                    aria-hidden="true"
+                                                />
+                                                <span>
+                                                    {t(
+                                                        `Loading remaining channels automatically… (${dialogs.length} loaded)`,
+                                                        `در حال بارگذاری خودکار بقیه کانال‌ها… (${dialogs.length} مورد)`,
+                                                    )}
+                                                </span>
+                                                <Button
+                                                    type="button"
+                                                    size="sm"
+                                                    variant="ghost"
+                                                    data-sync-pause-autoload
+                                                    className="h-6 px-2 text-xs"
+                                                    onClick={() => {
+                                                        setAutoLoadPaused(true);
+                                                        if (
+                                                            baseDialogsRef.current?.connectionId ===
+                                                            selectedConnectionId
+                                                        )
+                                                            baseDialogsRef.current.paused = true;
+                                                        if (backgroundLoading) cancelPendingDialogsFetch();
+                                                    }}
+                                                >
+                                                    {t('Pause', 'توقف')}
+                                                </Button>
+                                            </div>
+                                        ) : dialogsHasMore ? (
                                             <Button
                                                 type="button"
                                                 size="sm"
                                                 variant="outline"
                                                 disabled={loadingDialogs || syncingBatch}
-                                                onClick={() =>
+                                                onClick={() => {
+                                                    setAutoLoadPaused(false);
                                                     void fetchDialogs({
                                                         connectionId: selectedConnectionId,
                                                         append: true,
                                                         queryText: serverQuery,
-                                                    })
-                                                }
+                                                    });
+                                                }}
                                             >
                                                 {loadingDialogs ? (
                                                     <>
@@ -1047,7 +1536,7 @@ export function TelegramSyncPanel({
                                                     t('Load more dialogs', 'بارگذاری بیشتر')
                                                 )}
                                             </Button>
-                                        )}
+                                        ) : null}
                                     </div>
                                 ) : (
                                     <div className="space-y-1.5">
@@ -1122,20 +1611,55 @@ export function TelegramSyncPanel({
                                                 </Button>
                                             </div>
                                         )}
-                                        {dialogsHasMore && (
+                                        {dialogsHasMore &&
+                                        !serverQuery &&
+                                        (backgroundLoading ||
+                                            (!autoLoadPaused && dialogs.length < MAX_AUTO_LOAD_DIALOGS)) ? (
+                                            <div className="flex flex-wrap items-center justify-center gap-2 rounded-lg border border-border/70 bg-muted/20 px-3 py-1.5 text-xs text-muted-foreground">
+                                                <RefreshCw
+                                                    className="size-3.5 animate-spin text-primary"
+                                                    aria-hidden="true"
+                                                />
+                                                <span>
+                                                    {t(
+                                                        `Loading remaining channels automatically… (${dialogs.length} loaded)`,
+                                                        `در حال بارگذاری خودکار بقیه کانال‌ها… (${dialogs.length} مورد)`,
+                                                    )}
+                                                </span>
+                                                <Button
+                                                    type="button"
+                                                    size="sm"
+                                                    variant="ghost"
+                                                    data-sync-pause-autoload
+                                                    className="h-6 px-2 text-xs"
+                                                    onClick={() => {
+                                                        setAutoLoadPaused(true);
+                                                        if (
+                                                            baseDialogsRef.current?.connectionId ===
+                                                            selectedConnectionId
+                                                        )
+                                                            baseDialogsRef.current.paused = true;
+                                                        if (backgroundLoading) cancelPendingDialogsFetch();
+                                                    }}
+                                                >
+                                                    {t('Pause', 'توقف')}
+                                                </Button>
+                                            </div>
+                                        ) : dialogsHasMore ? (
                                             <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
                                                 <Button
                                                     type="button"
                                                     size="sm"
                                                     variant="outline"
                                                     disabled={loadingDialogs || syncingBatch}
-                                                    onClick={() =>
+                                                    onClick={() => {
+                                                        setAutoLoadPaused(false);
                                                         void fetchDialogs({
                                                             connectionId: selectedConnectionId,
                                                             append: true,
                                                             queryText: serverQuery,
-                                                        })
-                                                    }
+                                                        });
+                                                    }}
                                                 >
                                                     {loadingDialogs ? (
                                                         <>
@@ -1156,7 +1680,7 @@ export function TelegramSyncPanel({
                                                     )}
                                                 </Button>
                                             </div>
-                                        )}
+                                        ) : null}
                                     </div>
                                 )}
                             </>
@@ -1171,36 +1695,68 @@ export function TelegramSyncPanel({
                                     </div>
                                 ) : (
                                     <>
-                                        <div className="flex items-center justify-between gap-2">
+                                        <div className="flex flex-wrap items-center justify-between gap-2">
                                             <p className="text-xs text-muted-foreground">
-                                                {t(
-                                                    'Check the 50 latest audio messages per source.',
-                                                    'در هر منبع، ۵۰ پیام صوتی آخر بررسی می‌شود.',
-                                                )}
+                                                {t(`${chats.length} saved sources`, `${chats.length} منبع ذخیره‌شده`)}
+                                                {selectedSavedChats.length > 0
+                                                    ? ` · ${t(`${selectedSavedChats.length} selected`, `${selectedSavedChats.length} انتخاب‌شده`)}`
+                                                    : ''}
                                             </p>
                                             <Button
                                                 type="button"
                                                 size="sm"
                                                 variant="outline"
-                                                disabled={syncingBatch || authorizedConnections.length === 0}
+                                                disabled={
+                                                    syncingBatch ||
+                                                    syncLimit === undefined ||
+                                                    playlistInvalid ||
+                                                    authorizedConnections.length === 0
+                                                }
                                                 onClick={() => void syncSources(chats)}
                                             >
                                                 <RefreshCw
                                                     className={`size-3.5 ${syncingBatch ? 'animate-spin' : ''}`}
                                                     aria-hidden="true"
                                                 />
-                                                {t('Sync all', 'همگام‌سازی همه')}
+                                                {hasPlaylist
+                                                    ? allHistory
+                                                        ? t('Sync all to playlist', 'همگام‌سازی همه در لیست پخش')
+                                                        : t(
+                                                              `Sync all (${syncLimitEn}) to playlist`,
+                                                              `همگام‌سازی همه (${syncLimitFa}) در لیست پخش`,
+                                                          )
+                                                    : allHistory
+                                                      ? t('Sync all (all tracks)', 'همگام‌سازی همه (همهٔ آهنگ‌ها)')
+                                                      : t(
+                                                            `Sync all (${syncLimitEn} each)`,
+                                                            `همگام‌سازی همه (${syncLimitFa} تا)`,
+                                                        )}
                                             </Button>
                                         </div>
                                         <div className="divide-y rounded-xl border border-border/75 bg-background/60">
                                             {chats.map((chat) => {
                                                 const visual = dialogVisual(chat.peer_kind, t);
+                                                const checked = selectedSavedIds.has(chat.id);
                                                 return (
                                                     <div
                                                         key={chat.id}
-                                                        className="flex flex-wrap items-center justify-between gap-2.5 px-3 py-2.5 text-xs"
+                                                        className={
+                                                            'flex flex-wrap items-center justify-between gap-2.5 px-3 py-2.5 text-xs ' +
+                                                            (checked ? 'bg-primary/[0.06] dark:bg-primary/[0.12]' : '')
+                                                        }
                                                     >
-                                                        <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                                                        <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 select-none">
+                                                            <input
+                                                                type="checkbox"
+                                                                checked={checked}
+                                                                disabled={syncingBatch}
+                                                                onChange={() => toggleSavedSelection(chat.id)}
+                                                                aria-label={t(
+                                                                    `Select ${chat.title}`,
+                                                                    `انتخاب ${chat.title}`,
+                                                                )}
+                                                                className="size-4 shrink-0 rounded border-input accent-primary focus-visible:outline-2 focus-visible:outline-ring"
+                                                            />
                                                             <IconBadge
                                                                 icon={visual.icon}
                                                                 tone={visual.tone}
@@ -1230,19 +1786,49 @@ export function TelegramSyncPanel({
                                                                           )
                                                                         : t('Not synced yet', 'هنوز همگام نشده')}
                                                                 </p>
+                                                                {chat.history_in_progress && !allHistory && (
+                                                                    <p className="text-muted-foreground">
+                                                                        {t(
+                                                                            'Paused. Choose All tracks to resume.',
+                                                                            'برای ادامهٔ همگام‌سازی نیمه‌تمام، «همهٔ آهنگ‌ها» را انتخاب کنید.',
+                                                                        )}
+                                                                    </p>
+                                                                )}
                                                             </div>
-                                                        </div>
+                                                        </label>
                                                         <Button
                                                             type="button"
                                                             size="sm"
                                                             variant="outline"
                                                             disabled={
-                                                                syncingBatch || authorizedConnections.length === 0
+                                                                syncingBatch ||
+                                                                syncLimit === undefined ||
+                                                                playlistInvalid ||
+                                                                authorizedConnections.length === 0
                                                             }
                                                             onClick={() => void syncSources([chat])}
                                                         >
                                                             <RefreshCw className="size-3.5" aria-hidden="true" />
-                                                            {t('Sync now', 'همگام‌سازی')}
+                                                            {allHistory && chat.history_in_progress
+                                                                ? hasPlaylist
+                                                                    ? t('Resume to playlist', 'ادامه در لیست پخش')
+                                                                    : t('Resume all', 'ادامهٔ همگام‌سازی')
+                                                                : hasPlaylist
+                                                                  ? allHistory
+                                                                      ? t(
+                                                                            'Sync all to playlist',
+                                                                            'همگام‌سازی همه در لیست پخش',
+                                                                        )
+                                                                      : t(
+                                                                            `Sync ${syncLimitEn} to playlist`,
+                                                                            `همگام‌سازی ${syncLimitFa} در لیست پخش`,
+                                                                        )
+                                                                  : allHistory
+                                                                    ? t('Sync all', 'همگام‌سازی همه')
+                                                                    : t(
+                                                                          `Sync ${syncLimitEn}`,
+                                                                          `همگام‌سازی ${syncLimitFa}`,
+                                                                      )}
                                                         </Button>
                                                     </div>
                                                 );
@@ -1311,23 +1897,58 @@ export function TelegramSyncPanel({
 
             <footer className="shrink-0 border-t bg-card px-3 py-2.5 sm:px-5">
                 {syncProgress ? (
-                    <div className="space-y-1.5" role="status">
-                        <div className="flex items-center justify-between gap-2 text-xs font-medium">
-                            <span className="truncate">
+                    <div className="space-y-2">
+                        <div className="flex items-center gap-2">
+                            <RefreshCw
+                                aria-hidden="true"
+                                className="size-4 shrink-0 motion-safe:animate-spin text-primary"
+                            />
+                            <div className="min-w-0 flex-1 space-y-1 text-xs" role="status">
+                                <p dir="auto" className="truncate font-medium">
+                                    {syncProgress.title}
+                                </p>
+                                <p className="text-muted-foreground">{stageLabel(syncProgress.phase, t)}</p>
+                                {syncProgress.saved && (
+                                    <p className="tabular-nums">
+                                        {t(
+                                            `${syncProgress.saved.scanned}${syncLimit ? ` of ${syncLimit}` : ''} checked · ${syncProgress.saved.inserted} new · ${syncProgress.saved.total_tracks} in library`,
+                                            `${syncProgress.saved.scanned}${syncLimit ? ` از ${syncLimit}` : ''} بررسی شد · ${syncProgress.saved.inserted} جدید · ${syncProgress.saved.total_tracks} در کتابخانه`,
+                                        )}
+                                    </p>
+                                )}
+                            </div>
+                            <span dir="ltr" className="text-xs tabular-nums text-muted-foreground">
+                                {elapsedLabel(elapsed)}
+                            </span>
+                            <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                onClick={() => syncAbortRef.current?.abort()}
+                            >
+                                {t('Stop waiting', 'توقف انتظار')}
+                            </Button>
+                        </div>
+                        <div className="flex items-center gap-3">
+                            <div
+                                role="progressbar"
+                                aria-label={t('Sources synced', 'منابع همگام‌شده')}
+                                aria-valuemin={0}
+                                aria-valuenow={syncProgress.completed}
+                                aria-valuemax={syncProgress.total}
+                                className="h-1.5 flex-1 overflow-hidden rounded-full bg-muted"
+                            >
+                                <div
+                                    className="h-full bg-primary transition-[width] duration-200"
+                                    style={{ width: `${(syncProgress.completed / syncProgress.total) * 100}%` }}
+                                />
+                            </div>
+                            <span className="text-xs tabular-nums text-muted-foreground">
                                 {t(
-                                    `Syncing ${syncProgress.current} of ${syncProgress.total}: ${syncProgress.title}…`,
-                                    `در حال همگام‌سازی ${syncProgress.current} از ${syncProgress.total}: ${syncProgress.title}…`,
+                                    `${syncProgress.completed} of ${syncProgress.total} synced`,
+                                    `${syncProgress.completed} از ${syncProgress.total} منبع همگام شد`,
                                 )}
                             </span>
-                            <span dir="ltr" className="tabular-nums text-muted-foreground">
-                                {Math.round((syncProgress.current / syncProgress.total) * 100)}%
-                            </span>
-                        </div>
-                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
-                            <div
-                                className="h-full bg-primary transition-[width] duration-200"
-                                style={{ width: `${(syncProgress.current / syncProgress.total) * 100}%` }}
-                            />
                         </div>
                     </div>
                 ) : (
@@ -1336,14 +1957,19 @@ export function TelegramSyncPanel({
                             {authorizedConnections.length > 0 && activeTab === 'browse'
                                 ? selectedDialogs.length > 0
                                     ? t(
-                                          `Ready to add and sync ${selectedDialogs.length} selected source(s).`,
-                                          `${selectedDialogs.length} منبع برای افزودن و همگام‌سازی انتخاب شده است.`,
+                                          `Ready to sync ${selectedDialogs.length} selected source(s).`,
+                                          `${selectedDialogs.length} منبع برای همگام‌سازی انتخاب شده است.`,
                                       )
                                     : t(
                                           'Check one or more channels or groups above.',
                                           'یک یا چند کانال یا گروه را از فهرست بالا تیک بزنید.',
                                       )
-                                : null}
+                                : authorizedConnections.length > 0 && selectedSavedChats.length > 0
+                                  ? t(
+                                        `${selectedSavedChats.length} saved source(s) selected.`,
+                                        `${selectedSavedChats.length} منبع ذخیره‌شده انتخاب شده است.`,
+                                    )
+                                  : null}
                         </span>
                         <div className="flex flex-1 flex-wrap items-center justify-end gap-2">
                             <Button type="button" size="sm" variant="outline" onClick={onClose}>
@@ -1353,16 +1979,32 @@ export function TelegramSyncPanel({
                                 <Button
                                     type="button"
                                     size="sm"
-                                    disabled={selectedDialogs.length === 0 || syncingBatch || !selectedConnectionId}
+                                    disabled={
+                                        selectedDialogs.length === 0 ||
+                                        syncingBatch ||
+                                        syncLimit === undefined ||
+                                        playlistInvalid ||
+                                        !selectedConnectionId
+                                    }
                                     onClick={() => void syncSources(selectedDialogs)}
                                 >
                                     <Radio className="size-3.5" aria-hidden="true" />
-                                    {t(
-                                        `Add & sync (${selectedDialogs.length})`,
-                                        `افزودن و همگام‌سازی (${selectedDialogs.length})`,
-                                    )}
+                                    {batchSyncLabel(selectedDialogs.length, true)}
                                 </Button>
                             )}
+                            {authorizedConnections.length > 0 &&
+                                activeTab === 'sources' &&
+                                selectedSavedChats.length > 0 && (
+                                    <Button
+                                        type="button"
+                                        size="sm"
+                                        disabled={syncingBatch || syncLimit === undefined || playlistInvalid}
+                                        onClick={() => void syncSources(selectedSavedChats)}
+                                    >
+                                        <Radio className="size-3.5" aria-hidden="true" />
+                                        {batchSyncLabel(selectedSavedChats.length, false)}
+                                    </Button>
+                                )}
                         </div>
                     </div>
                 )}

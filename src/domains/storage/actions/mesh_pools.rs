@@ -55,11 +55,9 @@ async fn load_pool_members_evaluated(
                 ts.quota_bytes AS tg_quota, ts.max_upload_bytes AS tg_max_up,
                 (SELECT COALESCE(SUM(t.total_bytes), 0)::bigint
                  FROM telegram_upload_bindings b
-                 JOIN upload_transfers t ON t.id = b.transfer_id AND t.user_id = b.user_id
+                 JOIN personal_storage_quota_charges t ON t.transfer_id = b.transfer_id AND t.user_id = b.user_id
                  WHERE b.session_id = m.telegram_session_id
-                   AND b.user_id = m.user_id
-                   AND t.tus_terminated_at IS NULL
-                   AND t.state IN ('queued','uploading','finalizing','completed')) AS tg_used,
+                   AND b.user_id = m.user_id) AS tg_used,
                 -- S3 fields
                 sc.label AS s3_label, sc.enabled AS s3_enabled, sc.last_probe_ok AS s3_probe_ok, sc.quota_bytes AS s3_quota,
                 (SELECT COALESCE(SUM(r.size_bytes), 0)::bigint

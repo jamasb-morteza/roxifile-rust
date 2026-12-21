@@ -1,9 +1,10 @@
 use crate::domains::networking::{
-    actions::web_proxies,
+    actions::{proxy_registry::DEFAULT_PROXY_ATTEMPTS, web_proxies},
     dto::proxies::{CreateProxyDto, UpdateProxyDto},
 };
 use crate::models::User;
 use laravel::prelude::*;
+use laravel::validation::Sometimes;
 
 fn parse_id(raw: &str) -> laravel::Result<i64> {
     raw.parse::<i64>()
@@ -53,7 +54,9 @@ pub struct RunProbePayload {
 #[laravel::input]
 #[validate(authenticated)]
 pub struct AssignProxyPayload {
-    proxy_id: Option<i64>,
+    proxy_id: Sometimes<Option<serde_json::Value>>,
+    proxy_ids: Option<Vec<String>>,
+    proxy_failure_limit: Option<u8>,
 }
 
 pub async fn index(user: Authenticated<User>) -> laravel::Result<Response> {
@@ -125,6 +128,30 @@ pub async fn assign_connection_proxy(
     Params(id): Params<String>,
     Valid(input): Valid<AssignProxyPayload>,
 ) -> laravel::Result<Response> {
-    let assigned = web_proxies::assign_proxy_to_session(&user, parse_id(&id)?, input.proxy_id).await?;
-    json_response(serde_json::json!({ "proxy_id": assigned }), StatusCode::OK)
+    let ids = match input.proxy_ids {
+        Some(ids) => {
+            if !matches!(input.proxy_id, Sometimes::Missing) {
+                return Err(laravel::abort_with(422, "Choose proxy_ids or legacy proxy_id."));
+            }
+            ids.into_iter()
+                .map(|id| parse_id(&id))
+                .collect::<laravel::Result<Vec<_>>>()?
+        }
+        None => match input.proxy_id {
+            Sometimes::Present(None) | Sometimes::Present(Some(serde_json::Value::Null)) => Vec::new(),
+            Sometimes::Present(Some(value)) => vec![
+                value
+                    .as_i64()
+                    .filter(|id| *id > 0)
+                    .ok_or_else(|| laravel::abort_with(422, "Invalid proxy identifier."))?,
+            ],
+            Sometimes::Missing => return Err(laravel::abort_with(422, "Proxy assignment is required.")),
+        },
+    };
+    let failure_limit = input.proxy_failure_limit.unwrap_or(DEFAULT_PROXY_ATTEMPTS);
+    let assigned = web_proxies::assign_proxies_to_session(&user, parse_id(&id)?, ids, failure_limit).await?;
+    json_response(
+        serde_json::json!({ "proxy_id": assigned.first(), "proxy_ids": assigned, "proxy_failure_limit": failure_limit }),
+        StatusCode::OK,
+    )
 }

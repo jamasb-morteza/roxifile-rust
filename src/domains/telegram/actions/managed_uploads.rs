@@ -37,7 +37,7 @@ pub async fn reserve(actor: &User, transfer: UploadId, drive: i64) -> laravel::R
         let service: i64 = target.try_get("service_session_id")?;
         db::query!(
             "SELECT r.id FROM telegram_sessions s JOIN telegram_proxies r
-            ON r.id=s.proxy_id AND r.user_id=s.user_id AND r.enabled WHERE s.id={service} FOR SHARE OF r"
+            ON r.id=(SELECT e.proxy_id FROM telegram_session_enabled_proxies e WHERE e.session_id=s.id AND e.user_id=s.user_id ORDER BY e.position LIMIT 1) AND r.user_id=s.user_id AND r.enabled WHERE s.id={service} FOR SHARE OF r"
         )
         .select_one()
         .await?
@@ -248,8 +248,8 @@ pub(crate) async fn available_drives(owner: i64) -> laravel::Result<Vec<ManagedD
         JOIN users u ON u.id=adm.user_id
         JOIN users beneficiary ON beneficiary.id=d.user_id
         JOIN telegram_sessions s ON s.id=a.session_id AND s.user_id=a.owner_user_id AND s.telegram_account_id=a.telegram_account_id
-        JOIN telegram_proxies r ON r.id=s.proxy_id AND r.user_id=s.user_id AND r.enabled
-        WHERE d.user_id={owner} AND d.state='active' AND p.state='paired' AND a.state='pairing'
+        WHERE EXISTS(SELECT 1 FROM telegram_session_enabled_proxies e WHERE e.session_id=s.id AND e.user_id=s.user_id)
+        AND d.user_id={owner} AND d.state='active' AND p.state='paired' AND a.state='pairing'
         AND (d.destination_kind='direct_user' OR (a.allow_channel_drives AND d.permission_lost_at IS NULL AND d.rights_verified_at IS NOT NULL))
         AND u.email_verified_at IS NOT NULL AND u.suspended_at IS NULL
         AND beneficiary.email_verified_at IS NOT NULL AND beneficiary.suspended_at IS NULL

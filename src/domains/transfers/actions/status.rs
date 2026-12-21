@@ -81,13 +81,21 @@ pub(crate) async fn get_transfer_status(user: &User) -> laravel::Result<Transfer
             WHERE b.transfer_id=upload_transfers.id AND b.user_id=upload_transfers.user_id AND s.flood_until IS NOT NULL) AS flood_remaining_ms,
         retry_class,target_directory_id,
         CASE WHEN state='paused' AND manual_retry_fence=fence AND retry_class IN ('network','proxy','temporary_provider','rate_limited')
-            AND ingress_bytes=total_bytes AND total_bytes>0 AND ingress_integrity='verified' AND spool_key IS NOT NULL AND provider_upload_id IS NOT NULL
+            AND (ingress_bytes=total_bytes OR (ingress_bytes>0 AND ingress_bytes<total_bytes
+                AND ingress_bytes%part_size=0 AND tus_expires_at>statement_timestamp()
+                AND EXISTS(SELECT 1 FROM storage_provider_transfers c
+                    WHERE c.telegram_upload_id=upload_transfers.id AND c.user_id=upload_transfers.user_id
+                    AND c.status='in_progress' AND c.destination_kind='telegram'
+                    AND (c.source_kind,c.operation) IN (('mesh','copy'),('telegram','migrate'))
+                    AND c.bytes_total=upload_transfers.total_bytes
+                    AND c.bytes_transferred=upload_transfers.ingress_bytes)))
+            AND total_bytes>0 AND ingress_integrity='verified' AND spool_key IS NOT NULL AND provider_upload_id IS NOT NULL
             AND spool_state='retained' AND publication_key IS NULL AND lease_owner IS NULL AND ingress_lease_owner IS NULL
             AND tus_terminated_at IS NULL AND (retry_at IS NULL OR retry_at<=statement_timestamp())
             AND NOT EXISTS(SELECT 1 FROM upload_transfer_parts p WHERE p.transfer_id=upload_transfers.id AND p.generation=upload_transfers.generation AND p.acknowledged_at IS NULL AND p.retry_evidence IS NULL)
             AND EXISTS(SELECT 1 FROM telegram_transfer_routes b JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.service_owner_id AND b.available AND s.telegram_account_id=b.account_id AND s.verified_home_dc=b.dc_id
-                JOIN telegram_proxies r ON r.id=s.proxy_id AND r.user_id=s.user_id AND r.enabled
-                WHERE b.transfer_id=upload_transfers.id AND b.user_id=upload_transfers.user_id AND s.state='authorized' AND s.kind IN ('personal','bot') AND (s.kind='personal' OR b.destination IN ('channel','group')) AND s.owner_token IS NULL
+                WHERE EXISTS(SELECT 1 FROM telegram_session_enabled_proxies e WHERE e.session_id=s.id AND e.user_id=s.user_id)
+                AND b.transfer_id=upload_transfers.id AND b.user_id=upload_transfers.user_id AND s.state='authorized' AND s.kind IN ('personal','bot') AND (s.kind='personal' OR b.destination IN ('channel','group')) AND s.owner_token IS NULL
                 AND s.invalid_session_at IS NULL AND s.authentication_required_at IS NULL AND s.dc_migration_required_at IS NULL
                 AND (s.flood_until IS NULL OR s.flood_until<=statement_timestamp()))
             THEN fence::text END AS manual_retry_token,

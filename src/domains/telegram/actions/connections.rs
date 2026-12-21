@@ -7,14 +7,16 @@ use crate::domains::{
             registry::{self, ConnectionKind},
         },
         dto::connections::{
-            BrowserAuthStep, CreateInviteDto, CreateTelegramConnectionDto, CreateTelegramDestinationDto,
-            CreateTelegramDestinationResult, CreatedTelegramDestination, CreatedTelegramInvite,
-            SharedTelegramConnectionItem, TelegramConnectionGrantItem, TelegramConnectionInviteItem,
-            TelegramConnectionItem, TelegramConnectionsPayload, UpdateTelegramConnectionDto,
+            BrowserAuthStep, ConnectionRoute, CreateInviteDto, CreateTelegramConnectionDto,
+            CreateTelegramDestinationDto, CreateTelegramDestinationResult, CreatedTelegramDestination,
+            CreatedTelegramInvite, SharedTelegramConnectionItem, TelegramConnectionGrantItem,
+            TelegramConnectionInviteItem, TelegramConnectionItem, TelegramConnectionsPayload,
+            UpdateTelegramConnectionDto,
         },
         services::{
             browser_auth,
             discovery::{LiveDestinationCreator, TelegramDestinationCreator},
+            rpc::DcMigrationRequired,
         },
     },
 };
@@ -141,6 +143,13 @@ fn map_connection_row(row: &laravel::db::Row) -> laravel::Result<TelegramConnect
         max_upload_bytes: row.try_get::<Option<i64>>("max_upload_bytes")?.map(|b| b.to_string()),
         shared_enabled: row.try_get("shared_enabled")?,
         proxy_id: row.try_get::<Option<i64>>("proxy_id")?.map(|id| id.to_string()),
+        proxy_ids: row
+            .try_get::<String>("proxy_ids")?
+            .split(',')
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
+            .collect(),
+        proxy_failure_limit: row.try_get::<i16>("proxy_failure_limit")?.clamp(1, 10) as u8,
         authentication_required: row.try_get("authentication_required")?,
         dc_migration_required: row.try_get("dc_migration_required")?,
         circuit_state: row.try_get("circuit_state")?,
@@ -157,7 +166,9 @@ async fn load_connection_item(owner: i64, session_id: i64) -> laravel::Result<Te
             CASE WHEN s.invalid_session_at IS NOT NULL AND s.state <> 'invalidated' THEN 'invalid_session' ELSE s.state END AS state,
             s.telegram_account_id, s.verified_home_dc, (s.owner_token IS NOT NULL) AS in_use,
             s.is_default, s.destination_kind, s.destination_chat_id, s.destination_title,
-            s.quota_bytes, s.max_upload_bytes, s.shared_enabled, s.proxy_id,
+            s.quota_bytes, s.max_upload_bytes, s.shared_enabled, s.proxy_id, s.proxy_failure_limit,
+            COALESCE((SELECT string_agg(x.proxy_id::text, ',' ORDER BY x.position)
+                FROM telegram_session_proxy_routes x WHERE x.session_id=s.id AND x.user_id=s.user_id), '') AS proxy_ids,
             (s.authentication_required_at IS NOT NULL) AS authentication_required,
             (s.dc_migration_required_at IS NOT NULL) AS dc_migration_required,
             s.circuit_state,
@@ -172,11 +183,9 @@ async fn load_connection_item(owner: i64, session_id: i64) -> laravel::Result<Te
             COALESCE((
                 SELECT SUM(t.total_bytes)::bigint
                 FROM telegram_upload_bindings b
-                JOIN upload_transfers t ON t.id = b.transfer_id AND t.user_id = b.user_id
+                JOIN personal_storage_quota_charges t ON t.transfer_id = b.transfer_id AND t.user_id = b.user_id
                 WHERE b.session_id = s.id
                   AND b.user_id = s.user_id
-                  AND t.tus_terminated_at IS NULL
-                  AND t.state IN ('queued','uploading','finalizing','completed')
             ), 0)::bigint AS used_bytes
          FROM telegram_sessions s
          WHERE s.id = {session_id} AND s.user_id = {owner}"
@@ -199,6 +208,39 @@ pub(crate) async fn require_verified_owner(actor: &User) -> laravel::Result<i64>
     Ok(owner)
 }
 
+/// Reading the cards must never acquire a sender, decrypt a profile or probe a proxy.
+pub async fn connection_routes(actor: &User) -> laravel::Result<Vec<ConnectionRoute>> {
+    let owner = identity::owner(actor)?;
+    let rows = db::query!(
+        "SELECT s.id, s.owner_token IS NOT NULL AS in_use,
+             CASE WHEN s.owner_token IS NULL OR s.state = 'invalidated' OR s.invalid_session_at IS NOT NULL THEN 'idle'
+                  WHEN s.last_heartbeat_at > statement_timestamp() - interval '30 seconds' THEN COALESCE(s.route_mode, 'unknown')
+                  ELSE 'unknown' END AS mode,
+             COALESCE((SELECT json_agg(json_build_object('id',p.id::text,'name',p.name) ORDER BY p.id)::text
+                       FROM telegram_proxies p WHERE p.user_id=s.user_id AND p.id=ANY(s.active_proxy_ids)), '[]') AS proxies
+         FROM telegram_sessions s WHERE s.user_id={owner} ORDER BY s.id"
+    ).select().await?;
+    rows.into_iter()
+        .map(|row| {
+            let mut mode: String = row.try_get("mode")?;
+            let active_proxies: Vec<_> = if mode == "proxy" {
+                serde_json::from_str(&row.try_get::<String>("proxies")?)?
+            } else {
+                Vec::new()
+            };
+            if mode == "proxy" && active_proxies.is_empty() {
+                mode = "unknown".to_string();
+            }
+            Ok(ConnectionRoute {
+                id: row.try_get::<i64>("id")?.to_string(),
+                in_use: row.try_get("in_use")?,
+                mode,
+                active_proxies,
+            })
+        })
+        .collect()
+}
+
 pub async fn list_connections(actor: &User) -> laravel::Result<TelegramConnectionsPayload> {
     let owner = identity::owner(actor)?;
     let is_admin = identity::is_administrator(actor).await?;
@@ -208,7 +250,9 @@ pub async fn list_connections(actor: &User) -> laravel::Result<TelegramConnectio
             CASE WHEN s.invalid_session_at IS NOT NULL AND s.state <> 'invalidated' THEN 'invalid_session' ELSE s.state END AS state,
             s.telegram_account_id, s.verified_home_dc, (s.owner_token IS NOT NULL) AS in_use,
             s.is_default, s.destination_kind, s.destination_chat_id, s.destination_title,
-            s.quota_bytes, s.max_upload_bytes, s.shared_enabled, s.proxy_id,
+            s.quota_bytes, s.max_upload_bytes, s.shared_enabled, s.proxy_id, s.proxy_failure_limit,
+            COALESCE((SELECT string_agg(x.proxy_id::text, ',' ORDER BY x.position)
+                FROM telegram_session_proxy_routes x WHERE x.session_id=s.id AND x.user_id=s.user_id), '') AS proxy_ids,
             (s.authentication_required_at IS NOT NULL) AS authentication_required,
             (s.dc_migration_required_at IS NOT NULL) AS dc_migration_required,
             s.circuit_state,
@@ -223,11 +267,9 @@ pub async fn list_connections(actor: &User) -> laravel::Result<TelegramConnectio
             COALESCE((
                 SELECT SUM(t.total_bytes)::bigint
                 FROM telegram_upload_bindings b
-                JOIN upload_transfers t ON t.id = b.transfer_id AND t.user_id = b.user_id
+                JOIN personal_storage_quota_charges t ON t.transfer_id = b.transfer_id AND t.user_id = b.user_id
                 WHERE b.session_id = s.id
                   AND b.user_id = s.user_id
-                  AND t.tus_terminated_at IS NULL
-                  AND t.state IN ('queued','uploading','finalizing','completed')
             ), 0)::bigint AS used_bytes
          FROM telegram_sessions s
          WHERE s.user_id = {owner}
@@ -341,6 +383,9 @@ pub async fn list_connections(actor: &User) -> laravel::Result<TelegramConnectio
 
     Ok(TelegramConnectionsPayload {
         live_auth_enabled: browser_auth::is_live_engine_enabled(),
+        direct_login_allowed: laravel::config()
+            .section::<crate::config::TelegramSystemMessaging>()
+            .allow_direct,
         is_admin,
         connections,
         drives,
@@ -395,6 +440,9 @@ pub async fn create_connection(
             return Err(laravel::abort_with(409, "Connection limit reached."));
         }
         let id = registry::create(owner, kind).await?;
+        if let Some(proxies) = &dto.proxy_ids {
+            proxy_registry::assign_many(owner, id, proxies, dto.proxy_failure_limit).await?;
+        }
         if dto.is_default {
             db::query!("UPDATE telegram_sessions SET is_default=FALSE WHERE user_id={owner} AND is_default")
                 .update()
@@ -437,7 +485,7 @@ pub async fn create_connection(
         )
         .await?;
 
-        if laravel::config().app.env.is_local() {
+        if dto.proxy_ids.is_none() && laravel::config().app.env.is_local() {
             let app_config = laravel::config();
             let config = app_config.section::<crate::config::TelegramLogin>();
             let route = ProxyRoute::parse(&config.proxy_url)?;
@@ -479,7 +527,7 @@ pub async fn update_connection(
     db::transaction(async |_| {
         let row = db::query!(
                 "SELECT kind, state, label, is_default, destination_kind, destination_chat_id, destination_title,
-                    quota_bytes, max_upload_bytes, shared_enabled,
+                    quota_bytes, max_upload_bytes, shared_enabled, proxy_failure_limit,
                     EXISTS(SELECT 1 FROM managed_telegram_accounts m WHERE m.session_id=telegram_sessions.id) AS managed
              FROM telegram_sessions
              WHERE id={session_id} AND user_id={owner}
@@ -572,6 +620,13 @@ pub async fn update_connection(
             }
         }
 
+        if let Some(proxies) = &dto.proxy_ids {
+            let limit = dto.proxy_failure_limit.unwrap_or(u8::try_from(row.try_get::<i16>("proxy_failure_limit")?)?);
+            proxy_registry::assign_many(owner, session_id, proxies, limit).await?;
+        } else if dto.proxy_failure_limit.is_some() {
+            return Err(laravel::abort_with(422, "Include the proxy list when changing the attempt limit."));
+        }
+
         let next_default = dto.is_default.unwrap_or(row.try_get("is_default")?);
         if next_default {
             db::query!(
@@ -618,7 +673,7 @@ async fn reclaim_stale_session_lock(owner: i64, session_id: i64) -> laravel::Res
     }
     let changed = db::query!(
         "UPDATE telegram_sessions
-         SET owner_token=NULL,
+         SET owner_token=NULL, route_mode=NULL, active_proxy_ids=NULL,
              owner_guard_identity=NULL,
              acquired_at=NULL,
              last_heartbeat_at=NULL,
@@ -691,7 +746,7 @@ pub async fn disconnect_connection(actor: &User, session_id: i64, password: &Pas
         db::query!(
             "UPDATE telegram_sessions
              SET state='invalidated', encrypted_snapshot=NULL, verified_home_dc=NULL,
-                 is_default=FALSE, shared_enabled=FALSE, owner_token=NULL,
+                 is_default=FALSE, shared_enabled=FALSE, owner_token=NULL, route_mode=NULL, active_proxy_ids=NULL,
                  owner_guard_identity=NULL, acquired_at=NULL, last_heartbeat_at=NULL,
                  fence=fence+1, updated_at=clock_timestamp()
              WHERE id={session_id} AND user_id={owner}"
@@ -778,7 +833,7 @@ pub async fn reconnect_connection(actor: &User, session_id: i64) -> laravel::Res
                  dc_migration_required_at=NULL, migration_target_dc=NULL,
                  circuit_state='closed', circuit_failure_count=0,
                  cooldown_until=NULL, cooldown_reason=NULL, circuit_probe_token=NULL,
-                 flood_until=NULL, owner_token=NULL, owner_guard_identity=NULL,
+                 flood_until=NULL, owner_token=NULL, owner_guard_identity=NULL, route_mode=NULL, active_proxy_ids=NULL,
                  acquired_at=NULL, last_heartbeat_at=NULL,
                  fence=fence+1, updated_at=clock_timestamp()
              WHERE id={session_id} AND user_id={owner}"
@@ -1049,6 +1104,27 @@ pub async fn delete_connection(actor: &User, session_id: i64) -> laravel::Result
     Ok(())
 }
 
+// Losing the in-memory challenge alone is not proof that its process stopped.
+// The original kernel lock must be free and still match this pending lease.
+#[cfg(feature = "grammers-client")]
+async fn interrupted_login_wait(owner: i64, session_id: i64) -> Option<i32> {
+    let spool = laravel::config().section::<crate::config::SpoolStorage>().open().ok()?;
+    spool.retirement_root_matches().await.ok()?;
+    let guard = spool.lock_session(owner, session_id, false).ok()?;
+    let identity = guard.identity.as_str();
+    db::query!(
+        "SELECT LEAST(90,GREATEST(1,CEIL(EXTRACT(EPOCH FROM
+            (last_heartbeat_at + interval '90 seconds' - clock_timestamp())))))::integer
+         FROM telegram_sessions WHERE user_id={owner} AND id={session_id}
+           AND state='pending' AND owner_token IS NOT NULL AND owner_guard_identity={identity}
+           AND last_heartbeat_at > clock_timestamp() - interval '90 seconds'"
+    )
+    .scalar::<i32>()
+    .await
+    .ok()
+    .flatten()
+}
+
 async fn require_pending_auth_session(
     owner: i64,
     session_id: i64,
@@ -1084,6 +1160,16 @@ async fn require_pending_auth_session(
     let held_by_current_challenge =
         active_challenge_id.is_some_and(|cid| browser_auth::has_active_challenge(owner, session_id, cid));
     if in_use && !held_by_current_challenge && !reclaim_stale_session_lock(owner, session_id).await? {
+        #[cfg(feature = "grammers-client")]
+        if let Some(seconds) = interrupted_login_wait(owner, session_id).await {
+            return Err(laravel::abort_with(
+                if active_challenge_id.is_some() { 410 } else { 409 },
+                "Telegram sign-in was interrupted. Restart sign-in on this connection after the recovery wait.",
+            )
+            .with_header("Retry-After", seconds.to_string())
+            .with_header("X-Roxi-Telegram-Login", "interrupted")
+            .with_header("Cache-Control", "private, no-store"));
+        }
         return Err(laravel::abort_with(
             409,
             "Telegram connection is currently busy in another process.",
@@ -1108,6 +1194,17 @@ async fn record_auth_outcome(owner: i64, session_id: i64, step: &BrowserAuthStep
 }
 
 fn map_auth_error(err: laravel::Error) -> laravel::Error {
+    if err.downcast_ref::<DcMigrationRequired>().is_some()
+        || matches!(
+            err.downcast_ref::<registry::SessionError>(),
+            Some(registry::SessionError::DcMigration)
+        )
+    {
+        return laravel::abort_with(
+            409,
+            "Telegram sign-in needs a data center change. Retry sign-in on this connection. If it happens again, contact the administrator.",
+        );
+    }
     if let Some(session_err) = err.downcast_ref::<registry::SessionError>() {
         match session_err {
             registry::SessionError::Identity => {
@@ -1578,7 +1675,7 @@ pub async fn release_session_lock(actor: &User, session_id: i64) -> laravel::Res
         } else {
             db::query!(
                 "UPDATE telegram_sessions
-                 SET owner_token=NULL, owner_guard_identity=NULL, acquired_at=NULL, last_heartbeat_at=NULL,
+                 SET owner_token=NULL, owner_guard_identity=NULL, route_mode=NULL, active_proxy_ids=NULL, acquired_at=NULL, last_heartbeat_at=NULL,
                      fence=fence+1, updated_at=clock_timestamp()
                  WHERE id={session_id} AND user_id={owner}"
             )
@@ -1606,8 +1703,69 @@ mod tests {
     use super::*;
     use laravel::testing::prelude::*;
 
+    #[test]
+    fn login_redirect_errors_explain_recovery_without_exposing_internal_state() {
+        for error in [
+            DcMigrationRequired { target: Some(4) }.into(),
+            DcMigrationRequired { target: None }.into(),
+            registry::SessionError::DcMigration.into(),
+        ] {
+            let mapped = map_auth_error(error);
+            assert_eq!(mapped.status().as_u16(), 409);
+            assert!(mapped.to_string().contains("Retry sign-in on this connection"));
+            assert!(!mapped.to_string().contains("Some("));
+        }
+    }
+
     fn test_app() -> laravel::Application {
-        crate::testing::configure().create()
+        // An in-use fixture must never query the development Telegram supervisor.
+        use std::os::unix::fs::PermissionsExt;
+        let spool = tempfile::tempdir().expect("isolated connection test spool");
+        std::fs::set_permissions(spool.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        crate::testing::configure()
+            .with_env("ROXIFILE_SPOOL_PATH", spool.path().to_str().unwrap())
+            .with_config(move |config, _| {
+                config.set(spool);
+            })
+            .create()
+    }
+
+    #[cfg(feature = "grammers-client")]
+    #[laravel::test(app = test_app)]
+    async fn interrupted_sign_in_preserves_the_connection_until_guarded_recovery(
+        app: Application,
+    ) -> laravel::Result<()> {
+        use crate::domains::telegram::session::PostgresSession;
+        let user = User::factory().create().await?;
+        let owner = i64::try_from(user.id)?;
+        let id = registry::create(owner, ConnectionKind::Personal).await?;
+        let spool = laravel::config().section::<crate::config::SpoolStorage>().open()?;
+        let held = PostgresSession::open_guarded(owner, id, &spool).await?;
+        let path = format!("/account/telegram-connections/{id}/auth/code");
+        let payload = json!({"challenge_id":"rxtg_auth_abandoned", "code":"12345"});
+        let busy = app.post(&path).acting_as(&user).json(payload.clone()).await;
+        busy.assert_status(409);
+        assert!(busy.header("x-roxi-telegram-login").is_none());
+        let before = registry::info(owner, id).await?;
+        drop(held);
+        let lost = app.post(&path).acting_as(&user).json(payload.clone()).await;
+        lost.assert_status(410)
+            .assert_header("x-roxi-telegram-login", "interrupted");
+        assert!((1..=90).contains(&lost.header("retry-after").unwrap().parse::<u32>()?));
+        assert_eq!(registry::info(owner, id).await?, before);
+        db::query!(
+            "UPDATE telegram_sessions SET last_heartbeat_at=clock_timestamp()-interval '91 seconds' WHERE id={id}"
+        )
+        .update()
+        .await?;
+        app.post(&path).acting_as(&user).json(payload).await.assert_status(410);
+        let recovered = registry::info(owner, id).await?;
+        assert!(!recovered.owned);
+        assert_eq!(recovered.state, registry::SessionState::Pending);
+        assert_eq!(recovered.fence, before.fence + 1);
+        require_pending_auth_session(owner, id, "personal", None).await?;
+        PostgresSession::open_guarded(owner, id, &spool).await?.close().await?;
+        Ok(())
     }
 
     #[laravel::test(app = test_app)]
@@ -1627,6 +1785,8 @@ mod tests {
                 quota_bytes: None,
                 max_upload_bytes: None,
                 is_default: true,
+                proxy_ids: None,
+                proxy_failure_limit: 3,
             },
         )
         .await?;
@@ -1742,6 +1902,8 @@ mod tests {
                 quota_bytes: None,
                 max_upload_bytes: None,
                 is_default: true,
+                proxy_ids: None,
+                proxy_failure_limit: 3,
             },
         )
         .await?;
@@ -1758,6 +1920,8 @@ mod tests {
                 quota_bytes: None,
                 max_upload_bytes: None,
                 is_default: false,
+                proxy_ids: None,
+                proxy_failure_limit: 3,
             },
         )
         .await?;
@@ -1915,6 +2079,8 @@ mod tests {
                 quota_bytes: None,
                 max_upload_bytes: None,
                 is_default: true,
+                proxy_ids: None,
+                proxy_failure_limit: 3,
             },
         )
         .await?;
@@ -1938,6 +2104,8 @@ mod tests {
                 quota_bytes: None,
                 max_upload_bytes: None,
                 is_default: true,
+                proxy_ids: None,
+                proxy_failure_limit: 3,
             },
         )
         .await?;

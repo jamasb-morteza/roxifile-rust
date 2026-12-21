@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { bufferedSegments } from '../../resources/js/components/music/player-state.ts';
 import {
     buildPlaybackFaviconDataUrl,
     clearPlaybackResume,
@@ -69,6 +70,53 @@ void test('playback resume isolates accounts, persists state, and parses cross-t
 
     clearPlaybackResume(storage, 'user:101');
     assert.equal(loadPlaybackResume(storage, 'user:101'), null);
+
+    savePlaybackResume(storage, {
+        ownerKey: 'user:101',
+        trackId: '42',
+        positionSeconds: 18,
+        volume: 0.6,
+        repeat: 'off',
+        shuffle: false,
+        crossfadeSeconds: 2,
+        updatedAtMs: 1700000001000,
+        tabId: 'tab-a',
+        isPlaying: true,
+        track: {
+            id: '42',
+            title: 'Safe Track',
+            artist: 'Artist',
+            album: 'Album',
+            duration: 120,
+            source: '/telegram/documents/8801/stream',
+            artwork: '/files/14/preview',
+            playlistId: '1101',
+        },
+    });
+    const withSafeTrack = loadPlaybackResume(storage, 'user:101');
+    assert.equal(withSafeTrack?.track?.source, '/telegram/documents/8801/stream');
+    assert.equal(withSafeTrack?.track?.artwork, '/files/14/preview');
+    assert.equal(withSafeTrack?.track?.playlistId, '1101');
+    assert.equal(withSafeTrack?.tabId, 'tab-a');
+    assert.equal(withSafeTrack?.isPlaying, true);
+
+    const parsedCrossTab = parsePlaybackSyncEvent(
+        'roxifile.media-resume.v1:user:101',
+        JSON.stringify({
+            ...withSafeTrack,
+            tabId: 'tab-b',
+            isPlaying: false,
+            track: {
+                ...withSafeTrack?.track,
+                source: 'javascript:alert(1)',
+                artwork: 'https://evil.example/cover.png',
+            },
+        }),
+        'user:101',
+    );
+    assert.equal(parsedCrossTab?.tabId, 'tab-b');
+    assert.equal(parsedCrossTab?.isPlaying, false);
+    assert.equal(parsedCrossTab?.track, undefined);
 });
 
 void test('crossfade gains preserve equal power and keyboard shortcuts ignore editable elements', () => {
@@ -124,7 +172,37 @@ void test('media session, dynamic document title, and playback favicon update de
     assert.notEqual(buildPlaybackFaviconDataUrl(true), buildPlaybackFaviconDataUrl(false));
 });
 
-void test('visualizer preferences and wave/bars/mirror/off sampling stay bounded', () => {
+void test('seek buffer preserves gaps, clips to media length and ignores unavailable duration', () => {
+    const spans = [
+        [-1, 20],
+        [40, 45],
+        [80, 103],
+        [105, 110],
+    ];
+    const ranges = {
+        length: spans.length,
+        start: (index: number) => spans[index][0],
+        end: (index: number) => spans[index][1],
+    };
+    assert.deepEqual(bufferedSegments(ranges, 100), [
+        { start: 0, end: 0.2 },
+        { start: 0.4, end: 0.45 },
+        { start: 0.8, end: 1 },
+    ]);
+    for (const duration of [0, -1, Infinity, NaN]) assert.deepEqual(bufferedSegments(ranges, duration), []);
+    assert.deepEqual(bufferedSegments({ ...ranges, length: 0 }, 100), []);
+});
+
+void test('each waveform style and off persist only for the selected playback owner', () => {
+    const storage = memoryKeyValueStorage();
+    for (const mode of ['wave', 'bars', 'pulse', 'mirror', 'dots', 'off'] as const) {
+        saveVisualizerPreferences(storage, 'user:1', { ...loadVisualizerPreferences(storage, 'user:1'), mode });
+        assert.equal(loadVisualizerPreferences(storage, 'user:1').mode, mode);
+        assert.equal(loadVisualizerPreferences(storage, 'user:2').mode, 'wave');
+    }
+});
+
+void test('visualizer uses the audio signal for ribbons and pulse levels and mirrors the spectrum', () => {
     const storage = memoryKeyValueStorage();
     assert.equal(loadVisualizerPreferences(storage, 'user:1').mode, 'wave');
 
@@ -146,6 +224,16 @@ void test('visualizer preferences and wave/bars/mirror/off sampling stay bounded
     assert.equal(bars.length, 4);
     assert.ok(bars.every((v) => v >= 0 && v <= 1));
     assert.ok(bars[0] > bars[3]);
+    const wave = sampleVisualizerFrame('wave', td, freq, 4);
+    assert.equal(wave[0], 0.5);
+    assert.ok(wave[1] > 0.9 && wave[2] < 0.1);
+    const mirror = sampleVisualizerFrame('mirror', td, freq, 12);
+    assert.deepEqual(mirror, mirror.slice().reverse());
+    const pulse = sampleVisualizerFrame('pulse', td, freq, 4);
+    assert.deepEqual(pulse, [0, 1, 1, 0]);
+    assert.deepEqual(sampleVisualizerFrame('dots', td, freq, 4), pulse);
+    assert.equal(sampleVisualizerFrame('pulse', td, freq, 0, pulse), pulse);
+    assert.equal(pulse.length, 0);
 });
 
 void test('OfflineMusicStore caches storage/chat tracks with progress, verifies SHA-256, resolves offline playlists, and detects corruption', async () => {

@@ -367,10 +367,12 @@ pub(crate) async fn deliver_claimed(owner: i64, session: i64, message: i64, dire
         return Ok(());
     }
     let login = laravel::config().section::<crate::config::TelegramLogin>().clone();
-    let proxy = match crate::domains::networking::proxy_registry::assigned(owner, session).await {
-        Ok(assigned) => Some(assigned.route.into_url()),
-        Err(_) if !direct && !login.proxy_url.trim().is_empty() => Some(login.proxy_url),
-        Err(_) if direct => None,
+    let proxy = match crate::domains::networking::proxy_registry::optional_assigned(owner, session).await? {
+        Some(assigned) => Some(assigned.route),
+        None if !direct && !login.proxy_url.trim().is_empty() => {
+            Some(crate::domains::networking::proxy::ProxyRoute::parse(&login.proxy_url)?)
+        }
+        None if direct => None,
         _ => return Err(laravel::abort(422)),
     };
     let route = Route {

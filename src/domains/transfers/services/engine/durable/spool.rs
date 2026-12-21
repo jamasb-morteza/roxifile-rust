@@ -1341,6 +1341,7 @@ impl Spool {
 /// Bounded retained-source download snapshot. This is not a remote provider
 /// download: cleaned spools deliberately return unavailable.
 pub struct VerifiedSource {
+    first_part: usize,
     file: Arc<File>,
     guard: Arc<File>,
     parts: Vec<(u64, usize, [u8; 32])>,
@@ -1371,6 +1372,18 @@ impl Spool {
         object: i64,
         class: crate::domains::transfers::qos::ReadClass,
     ) -> laravel::Result<VerifiedSource> {
+        self.verified_source_window(user, object, class, None).await
+    }
+
+    /// Repeated range requests need only the receipts intersecting the read.
+    /// Each touched part is still read and hashed in full before returning any bytes.
+    pub(crate) async fn verified_source_window(
+        &self,
+        user: i64,
+        object: i64,
+        class: crate::domains::transfers::qos::ReadClass,
+        window: Option<std::ops::Range<u64>>,
+    ) -> laravel::Result<VerifiedSource> {
         let permit = Arc::new(crate::domains::transfers::qos::admit_read(user, class).ok_or(SpoolError::Busy)?);
         let identity = self.root_identity.as_str();
         let row=db::query!("SELECT t.spool_key::text AS key,t.total_bytes,t.ingress_bytes,t.confirmed_bytes,t.generation,t.part_size,t.part_count,t.window_width
@@ -1394,7 +1407,26 @@ impl Spool {
         }
         let generation = p.generation.get() as i64;
         let part_size = row.try_get::<i64>("part_size")? as u64;
-        let parts = verified_parts(object, generation, &plan).await?;
+        let (first_part, parts) = if let Some(window) = window {
+            if window.start >= window.end || window.end > p.total.get() {
+                return Err(SpoolError::Chunk.into());
+            }
+            let first = (window.start / part_size) as i64;
+            let last = ((window.end - 1) / part_size) as i64;
+            let rows = db::query!(
+                "SELECT part_index,start_byte,end_byte,digest FROM upload_transfer_parts
+                WHERE transfer_id={object} AND generation={generation} AND acknowledged_at IS NOT NULL
+                AND part_index BETWEEN {first} AND {last} ORDER BY part_index LIMIT 4001"
+            )
+            .select()
+            .await?;
+            (
+                first as usize,
+                validate_receipts(&plan, rows, first as usize, (last - first + 1) as usize)?,
+            )
+        } else {
+            (0, verified_parts(object, generation, &plan).await?)
+        };
         let root = self.root.clone();
         let io_guard = guard.clone();
         let io_permit = permit.clone();
@@ -1414,6 +1446,7 @@ impl Spool {
             db::query!("UPDATE download_cache SET last_access_at=clock_timestamp() WHERE object_id={object} AND user_id={user} AND state='ready'").update().await?;
         }
         Ok(VerifiedSource {
+            first_part,
             file: Arc::new(file),
             guard,
             parts,
@@ -1432,6 +1465,7 @@ impl VerifiedSource {
             return Err(SpoolError::Chunk.into());
         }
         let index = usize::try_from(start / self.part_size).map_err(|_| SpoolError::Chunk)?;
+        let index = index.checked_sub(self.first_part).ok_or(SpoolError::Chunk)?;
         let (offset, len, digest) = *self.parts.get(index).ok_or(DurableError::CorruptCheckpoint)?;
         let file = self.file.clone();
         let guard = self.guard.clone();
@@ -1456,11 +1490,21 @@ impl VerifiedSource {
 
 async fn verified_parts(object: i64, generation: i64, plan: &PartPlan) -> laravel::Result<Vec<(u64, usize, [u8; 32])>> {
     let rows=db::query!("SELECT part_index,start_byte,end_byte,digest FROM upload_transfer_parts WHERE transfer_id={object} AND generation={generation} AND acknowledged_at IS NOT NULL ORDER BY part_index LIMIT 4001").select().await?;
-    if rows.len() != plan.part_count() as usize {
+    validate_receipts(plan, rows, 0, plan.part_count() as usize)
+}
+
+fn validate_receipts(
+    plan: &PartPlan,
+    rows: Vec<db::Row>,
+    first: usize,
+    count: usize,
+) -> laravel::Result<Vec<(u64, usize, [u8; 32])>> {
+    if rows.len() != count {
         return Err(DurableError::CorruptCheckpoint.into());
     }
     let mut parts = Vec::with_capacity(rows.len());
-    for (index, r) in rows.into_iter().enumerate() {
+    for (i, r) in rows.into_iter().enumerate() {
+        let index = first + i;
         let range = plan.part(PartIndex::new(index as u32))?;
         if r.try_get::<i64>("part_index")? != index as i64
             || r.try_get::<i64>("start_byte")? != range.start().to_db()

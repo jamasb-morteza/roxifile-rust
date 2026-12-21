@@ -1,5 +1,34 @@
 # Testing Strategy & Verification Commands
 
+## Telegram and Mesh recovery
+
+Use an isolated testing database for application feature tests. The crash script creates a separate Unix-socket PostgreSQL cluster under the project’s `target` directory for each case. It requires local PostgreSQL tools and a non-root user. Run these commands serially, with no simultaneous rebuild of the simulator executable. The round trip builds the Linux agent and exercises HTTP, PostgreSQL and local files with a simulated Telegram endpoint.
+
+```bash
+export APP_ENV=testing
+bash scripts/qa-crash-local.sh --telegram-mesh
+bash scripts/qa-crash-local.sh --transfer-stress
+cargo test --offline --locked --features grammers-client --test mesh_telegram_permissions --test telegram_feasibility_stress -- --test-threads=1
+cargo test --offline --locked --features grammers-client --test cross_provider_transfers -- --skip s3 --test-threads=1
+cargo test --offline --locked --features grammers-client --test telegram_simulator -- local_large_50_mib --exact --nocapture
+python3 scripts/qa-mesh-quic-local.py --lan-scoped --payload-mib 200 --rate-mib 512
+python3 scripts/qa-mesh-quic-local.py --lan-scoped --deny-publication
+python3 scripts/qa-mesh-quic-local.py --lan-scoped --receipt-recovery
+python3 scripts/qa-mesh-quic-local.py --relay-mode forced --interrupt --root-reconnect --payload-mib 16
+python3 scripts/qa-mesh-quic-local.py --receipt-recovery
+python3 scripts/qa-mesh-quic-local.py --relay-mode forced --cancel
+python3 scripts/qa-mesh-quic-local.py --playback-qos
+python3 scripts/qa-mesh-quic-local.py --qos-reload
+```
+
+With `redis-server` installed, run the six playback, outage and queue recovery checks on private Unix sockets.
+
+```bash
+APP_ENV=testing cargo test --offline --locked --features grammers-client -j 2 --test storage_mesh --test telegram_simulator --test tus_http -- --ignored --test-threads=1 redis_failure_ redis_restart_during_ playback_feedback_ mesh_heartbeat_propagates_owner_playback_pressure_and_expiry
+```
+
+The Python fixture runs two agents on loopback with a metadata-only test server. It uses the debug binaries built by `--telegram-mesh`. The separate [round-trip test](TRANSFER-ENGINE.md#load-and-recovery-checks-on-2026-12-20) uses the full application server for Telegram copies.
+
 ## Architecture & Static Analysis
 
 ```bash

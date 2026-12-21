@@ -349,6 +349,17 @@ try {
             audio +
             ';window.__transfer=document.querySelector("[data-transfer-slot] aside"); true;',
     );
+    await wait(
+        '!!' +
+            player +
+            '.querySelector("[data-wave-seek] canvas") && !!' +
+            player +
+            '.querySelector("[data-buffered-range]")',
+    );
+    assert.equal(
+        await evaluate(player + '.offsetHeight<=56 && !!' + player + '.querySelector("[data-player-crossfade]")'),
+        true,
+    );
     await click('Pause', player);
     await wait(audio + '.paused');
     await evaluate(
@@ -357,6 +368,38 @@ try {
             '.querySelector("input[aria-label=Seek]");Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(e,"12");e.dispatchEvent(new Event("input",{bubbles:true}));})()',
     );
     await wait('Math.abs(' + audio + '.currentTime-12)<0.2');
+    // Model a seek across two disjoint cached regions on the real, paused 30s player.
+    await evaluate(`(() => {
+        const element = ${audio};
+        Object.defineProperty(element, 'buffered', { configurable: true, value: {
+            length: 2, start: i => [0, 15][i], end: i => [6, 21][i],
+        } });
+        element.dispatchEvent(new Event("progress"));
+    })()`);
+    await wait(`${player}.querySelector('[data-buffered-label]')?.textContent==='40%'`);
+    assert.deepEqual(
+        await evaluate(
+            `Array.from(${player}.querySelectorAll('[data-buffered-range]'),r=>[parseFloat(r.style.left),Math.round(parseFloat(r.style.width))])`,
+        ),
+        [
+            [0, 20],
+            [50, 20],
+        ],
+    );
+    assert.ok(
+        await evaluate(
+            `${player}.querySelector('[aria-label=Seek]').getAttribute("aria-valuetext").includes("40% buffered")`,
+        ),
+    );
+    await evaluate(`(() => {
+        const element = ${audio};
+        delete element.buffered;
+        element.dispatchEvent(new Event("progress"));
+        const seek = ${player}.querySelector('[aria-label=Seek]');
+        seek.focus();
+        seek.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true,cancelable:true}));
+    })()`);
+    await wait('Math.abs(' + audio + '.currentTime-17)<0.2');
     await click('Play', player);
     await wait('!' + audio + '.paused && ' + audio + '.currentTime>12');
     await click('Queue', player);
@@ -372,19 +415,25 @@ try {
     assert.equal(await evaluate(button('Shuffle', player) + '.getAttribute("aria-pressed")'), 'true');
     await click('Repeat: Off', player);
     await wait('Boolean(' + button('Repeat: All', player) + ')');
-    await click('Wave visualizer', player);
-    await wait('!!' + player + '.querySelector("canvas")');
+    await click('Advanced waveform settings', player);
+    await wait('!!' + player + '.querySelector("[data-wave-seek] canvas")');
     await wait(
         '(()=>{const c=' +
             player +
-            '.querySelector("canvas");const d=c.getContext("2d").getImageData(0,0,c.width,c.height).data;let y=new Set();for(let i=3;i<d.length;i+=4)if(d[i])y.add(Math.floor(i/4/c.width));return y.size>10;})()',
+            '.querySelector("[data-wave-seek] canvas");const d=c.getContext("2d").getImageData(0,0,c.width,c.height).data;let y=new Set();for(let i=3;i<d.length;i+=4)if(d[i])y.add(Math.floor(i/4/c.width));return y.size>10;})()',
     );
+    for (const mode of ['pulse', 'dots', 'bars', 'mirror', 'off', 'wave']) {
+        await evaluate(`${player}.querySelector('[data-visualizer-mode="${mode}"]').click()`);
+        await wait(`${player}.querySelector('[data-visualizer-mode="${mode}"]').getAttribute("aria-pressed")==="true"`);
+        assert.equal(await evaluate('!!' + player + '.querySelector("[data-wave-seek] canvas")'), mode !== 'off');
+        assert.equal(await evaluate('!!' + player + '.querySelector("[data-wave-seek] [data-buffered-range]")'), true);
+    }
     await screenshot('music-waveform-desktop');
     await cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
     await sleep(100);
-    const still = await evaluate(player + '.querySelector("canvas").toDataURL()');
+    const still = await evaluate(player + '.querySelector("[data-wave-seek] canvas").toDataURL()');
     await sleep(200);
-    assert.equal(await evaluate(player + '.querySelector("canvas").toDataURL()'), still);
+    assert.equal(await evaluate(player + '.querySelector("[data-wave-seek] canvas").toDataURL()'), still);
     await cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
     await click('Close panel', player);
     await evaluate('document.querySelector(`aside a[href="/files"]`).click()');

@@ -2,6 +2,15 @@ import { LoaderCircle, Plus, RefreshCw, Save, ShieldCheck } from 'lucide-react';
 import { useCallback, useEffect, useId, useState } from 'react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import {
+    Dialog,
+    DialogClose,
+    DialogContent,
+    DialogDescription,
+    DialogFooter,
+    DialogHeader,
+    DialogTitle,
+} from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { errorLabel, json, mutate, RequestError } from '@/lib/catalog-ui';
@@ -48,6 +57,8 @@ export function ManagedTelegramAccountsPanel({ locale, connections }: { locale: 
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [notice, setNotice] = useState<string | null>(null);
+    const [registerOpen, setRegisterOpen] = useState(false);
+    const [editingId, setEditingId] = useState<string | null>(null);
 
     const load = useCallback(async () => {
         setLoading(true);
@@ -102,8 +113,9 @@ export function ManagedTelegramAccountsPanel({ locale, connections }: { locale: 
                 },
             });
             setSessionId('');
-            setNotice(t('Registered in paused mode.', 'اکانت در وضعیت متوقف ثبت شد.'));
+            setNotice(t('Registered in paused mode.', 'حساب در وضعیت متوقف ثبت شد.'));
             await load();
+            setRegisterOpen(false);
         } catch (err) {
             setError(errorLabel(err, locale));
         } finally {
@@ -124,6 +136,7 @@ export function ManagedTelegramAccountsPanel({ locale, connections }: { locale: 
             });
             setNotice(t('Settings saved.', 'تنظیمات ذخیره شد.'));
             await load();
+            setEditingId(null);
         } catch (err) {
             setError(errorLabel(err, locale));
         } finally {
@@ -140,25 +153,41 @@ export function ManagedTelegramAccountsPanel({ locale, connections }: { locale: 
     );
 
     return (
-        <section className="space-y-3 rounded-xl border p-3.5" aria-labelledby="managed-telegram-title">
-            <div className="flex flex-wrap items-start justify-between gap-3">
-                <div>
-                    <h3 id="managed-telegram-title" className="font-semibold">
+        <section className="space-y-4" aria-labelledby="managed-telegram-title" data-managed-telegram>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="min-w-0">
+                    <h3 id="managed-telegram-title" className="text-sm font-semibold">
                         {t('Managed Telegram storage', 'فضای تلگرام مدیریت‌شده')}
                     </h3>
                     <p className="mt-1 max-w-2xl text-xs leading-relaxed text-muted-foreground">
                         {t(
-                            'Use a dedicated authorized account. Pairing only accepts connection requests. User storage remains paused until access controls are complete.',
-                            'از یک اکانت اختصاصی و احرازشده استفاده کنید. حالت اتصال فقط درخواست‌ها را می‌پذیرد. ذخیره‌سازی کاربران تا تکمیل کنترل دسترسی متوقف می‌ماند.',
+                            'Pair a dedicated account to accept connection requests. Storage stays paused until access controls are complete.',
+                            'برای پذیرش درخواست‌های اتصال از حساب اختصاصی استفاده کنید. ذخیره‌سازی تا تکمیل کنترل دسترسی متوقف می‌ماند.',
                         )}
                     </p>
                 </div>
-                <Button type="button" variant="outline" size="sm" onClick={() => void load()} disabled={loading}>
-                    <RefreshCw className={'size-3.5' + (loading ? ' animate-spin' : '')} aria-hidden="true" />
-                    {t('Refresh', 'به‌روزرسانی')}
-                </Button>
+                <div className="flex flex-wrap items-center gap-2">
+                    <Button type="button" variant="outline" size="sm" onClick={() => void load()} disabled={loading}>
+                        <RefreshCw className={'size-3.5' + (loading ? ' animate-spin' : '')} aria-hidden="true" />
+                        {t('Refresh', 'به‌روزرسانی')}
+                    </Button>
+                    {eligible.length > 0 && (
+                        <Button
+                            type="button"
+                            size="sm"
+                            onClick={() => {
+                                setError(null);
+                                setSessionId('');
+                                setRegisterOpen(true);
+                            }}
+                        >
+                            <Plus className="size-3.5" />
+                            {t('Register account', 'ثبت حساب')}
+                        </Button>
+                    )}
+                </div>
             </div>
-            {error && (
+            {!editingId && !registerOpen && error && (
                 <p role="alert" className="text-sm text-destructive">
                     {error}
                 </p>
@@ -168,180 +197,301 @@ export function ManagedTelegramAccountsPanel({ locale, connections }: { locale: 
                     {notice}
                 </p>
             )}
-            {eligible.length > 0 && (
-                <div className="flex flex-wrap items-end gap-2">
-                    <div className="min-w-56 flex-1 space-y-1">
-                        <Label htmlFor="managed-telegram-session">
-                            {t('Authorized personal account', 'اکانت شخصی احرازشده')}
-                        </Label>
-                        <select
-                            id="managed-telegram-session"
-                            value={sessionId}
-                            onChange={(event) => setSessionId(event.target.value)}
-                            className="h-9 w-full rounded-md border bg-background px-3 text-sm"
-                        >
-                            <option value="">{t('Select an account', 'انتخاب اکانت')}</option>
-                            {eligible.map((item) => (
-                                <option key={item.id} value={item.id}>
-                                    {item.label} · #{item.id}
-                                </option>
-                            ))}
-                        </select>
-                    </div>
-                    <Button
-                        type="button"
-                        size="sm"
-                        onClick={() => void register()}
-                        disabled={!sessionId || busy !== null}
+            {registerOpen && eligible.length > 0 && (
+                <Dialog
+                    open={registerOpen}
+                    onOpenChange={(open) => {
+                        if (!busy) {
+                            setRegisterOpen(open);
+                            setError(null);
+                        }
+                    }}
+                >
+                    <DialogContent
+                        className="max-h-[90dvh] grid-cols-[minmax(0,1fr)] overflow-y-auto p-4 sm:p-6 sm:max-w-lg"
+                        data-managed-register-modal
                     >
-                        {busy === 'register' ? (
-                            <LoaderCircle className="size-3.5 animate-spin" />
-                        ) : (
-                            <Plus className="size-3.5" />
+                        <DialogHeader className="pe-5 text-start">
+                            <DialogTitle>{t('Register managed account', 'ثبت حساب مدیریت‌شده')}</DialogTitle>
+                            <DialogDescription>
+                                {t(
+                                    'Choose a dedicated authorized personal Telegram account.',
+                                    'یک حساب شخصی اختصاصی و احرازشدهٔ تلگرام انتخاب کنید.',
+                                )}
+                            </DialogDescription>
+                        </DialogHeader>
+                        {error && (
+                            <p role="alert" className="text-sm text-danger-text">
+                                {error}
+                            </p>
                         )}
-                        {t('Register paused account', 'ثبت اکانت متوقف')}
-                    </Button>
-                </div>
+                        <div className="space-y-1">
+                            <div className="min-w-56 flex-1 space-y-1">
+                                <Label htmlFor="managed-telegram-session">
+                                    {t('Authorized personal account', 'حساب شخصی احرازشده')}
+                                </Label>
+                                <select
+                                    id="managed-telegram-session"
+                                    value={sessionId}
+                                    onChange={(event) => setSessionId(event.target.value)}
+                                    className="h-9 w-full rounded-md border bg-background px-3 text-sm"
+                                >
+                                    <option value="">{t('Select an account', 'انتخاب حساب')}</option>
+                                    {eligible.map((item) => (
+                                        <option key={item.id} value={item.id}>
+                                            {item.label} · #{item.id}
+                                        </option>
+                                    ))}
+                                </select>
+                            </div>
+                        </div>
+                        <DialogFooter>
+                            <DialogClose render={<Button type="button" variant="outline" />}>
+                                {t('Cancel', 'انصراف')}
+                            </DialogClose>
+                            <Button
+                                type="button"
+                                onClick={() => void register()}
+                                disabled={!sessionId || busy !== null}
+                            >
+                                {busy === 'register' ? (
+                                    <LoaderCircle className="size-3.5 animate-spin" />
+                                ) : (
+                                    <Plus className="size-3.5" />
+                                )}
+                                {t('Register paused account', 'ثبت حساب متوقف')}
+                            </Button>
+                        </DialogFooter>
+                    </DialogContent>
+                </Dialog>
             )}
             {loading && (
                 <p role="status" className="text-sm text-muted-foreground">
-                    {t('Loading accounts…', 'در حال دریافت اکانت‌ها…')}
+                    {t('Loading accounts…', 'در حال دریافت حساب‌ها…')}
                 </p>
             )}
             {!loading && accounts.length === 0 && (
                 <p className="rounded-lg border border-dashed p-3 text-sm text-muted-foreground">
                     {t(
                         'No managed accounts. Connect a dedicated personal account first.',
-                        'اکانتی ثبت نشده است. ابتدا یک اکانت شخصی اختصاصی را متصل کنید.',
+                        'حسابی ثبت نشده است. ابتدا یک حساب شخصی اختصاصی را متصل کنید.',
                     )}
                 </p>
             )}
-            <ul className="space-y-2">
+            <ul
+                className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,15rem),1fr))] gap-3"
+                data-managed-account-cards
+            >
                 {accounts.map((account) => {
                     const draft = drafts[account.id] ?? draftOf(account);
+                    const editing = editingId === account.id;
                     return (
-                        <li key={account.id} className="space-y-3 rounded-lg border bg-muted/20 p-3">
-                            <div className="flex flex-wrap items-center gap-2">
-                                <span className="font-medium">{account.label || 'Account #' + account.session_id}</span>
-                                <Badge variant={account.healthy ? 'secondary' : 'outline'}>
-                                    {account.healthy ? t('Healthy', 'سالم') : t('Needs attention', 'نیازمند بررسی')}
-                                </Badge>
-                                <Badge variant="outline">{account.state}</Badge>
-                                <span className="text-xs text-muted-foreground">
-                                    @{account.username || '—'} · Telegram ID {account.telegram_account_id}
-                                </span>
-                            </div>
-                            {draft.state === 'pairing' && !account.username_verified && (
-                                <p role="status" className="text-xs text-amber-700 dark:text-amber-300">
-                                    {t(
-                                        'Waiting for the worker to verify this username.',
-                                        'در انتظار تأیید نام کاربری توسط Worker.',
-                                    )}
-                                </p>
-                            )}
-                            <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
-                                <FormField
-                                    label={t('Display name', 'نام نمایشی')}
-                                    value={draft.label}
-                                    onChange={(value) => patchDraft(account.id, { label: value })}
-                                    onBlur={() => void validateField(account.id, 'label')}
-                                />
-                                <FormField
-                                    label={t('Username (without @)', 'نام کاربری بدون @')}
-                                    value={draft.username}
-                                    onChange={(value) => patchDraft(account.id, { username: value.replace(/^@/, '') })}
-                                    onBlur={() => void validateField(account.id, 'username')}
-                                />
-                                <NumberField
-                                    label={t('Quota (MiB)', 'سهمیه (MiB)')}
-                                    value={draft.quota_mib}
-                                    max={1048576}
-                                    onChange={(value) => patchDraft(account.id, { quota_mib: value })}
-                                />
-                                <NumberField
-                                    label={t('Max file (MiB)', 'حداکثر فایل (MiB)')}
-                                    value={draft.max_file_mib}
-                                    max={draft.quota_mib}
-                                    onChange={(value) => patchDraft(account.id, { max_file_mib: value })}
-                                />
-                                <NumberField
-                                    label={t('Max users', 'حداکثر کاربران')}
-                                    value={draft.max_users}
-                                    max={100000}
-                                    onChange={(value) => patchDraft(account.id, { max_users: value })}
-                                />
-                            </div>
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                                <div className="flex flex-wrap items-center gap-4">
-                                    <label className="flex items-center gap-2 text-sm">
-                                        <input
-                                            type="checkbox"
-                                            checked={draft.state === 'pairing'}
-                                            onChange={(event) =>
-                                                patchDraft(account.id, {
-                                                    state: event.target.checked ? 'pairing' : 'paused',
-                                                })
-                                            }
-                                        />
-                                        {t('Accept pairing requests', 'پذیرش درخواست اتصال')}
-                                    </label>
-                                    <label className="flex items-center gap-2 text-sm">
-                                        <input
-                                            data-allow-channel-drives
-                                            type="checkbox"
-                                            checked={draft.allow_channel_drives}
-                                            onChange={(event) =>
-                                                patchDraft(account.id, {
-                                                    allow_channel_drives: event.target.checked,
-                                                })
-                                            }
-                                        />
-                                        {t('Allow Private Channel Drives', 'اجازه درایو کانال خصوصی')}
-                                    </label>
-                                    <label className="flex items-center gap-2 text-sm">
-                                        <input
-                                            data-allow-inbox
-                                            type="checkbox"
-                                            checked={draft.allow_inbox}
-                                            onChange={(event) =>
-                                                patchDraft(account.id, {
-                                                    allow_inbox: event.target.checked,
-                                                })
-                                            }
-                                        />
-                                        {t('Allow Telegram Inbox', 'اجازه صندوق ورودی تلگرام')}
-                                    </label>
+                        <li
+                            key={account.id}
+                            className="min-w-0 space-y-3 rounded-xl border border-border/75 bg-card p-3.5"
+                            data-managed-account-card={account.id}
+                        >
+                            <div className="flex min-w-0 items-start justify-between gap-2">
+                                <div className="min-w-0 space-y-1.5">
+                                    <h4 className="truncate text-sm font-semibold">
+                                        {account.label || t('Account #', 'حساب شماره ') + account.session_id}
+                                    </h4>
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                        <Badge variant={account.healthy ? 'secondary' : 'outline'}>
+                                            {account.healthy
+                                                ? t('Healthy', 'سالم')
+                                                : t('Needs attention', 'نیازمند بررسی')}
+                                        </Badge>
+                                        <Badge variant="outline">
+                                            {account.state === 'pairing'
+                                                ? t('Pairing', 'در حال اتصال')
+                                                : t('Paused', 'متوقف')}
+                                        </Badge>
+                                    </div>
+                                    <p dir="auto" className="truncate text-xs text-muted-foreground">
+                                        <bdi>@{account.username || '—'}</bdi> · {t('Telegram ID', 'شناسه تلگرام')}{' '}
+                                        <bdi dir="ltr">{account.telegram_account_id}</bdi>
+                                    </p>
                                 </div>
                                 <Button
                                     type="button"
                                     size="sm"
-                                    onClick={() => void save(account.id)}
-                                    disabled={
-                                        busy !== null ||
-                                        !draft.label.trim() ||
-                                        !draft.username.trim() ||
-                                        draft.max_file_mib < 1 ||
-                                        draft.max_file_mib > draft.quota_mib ||
-                                        draft.quota_mib > 1048576 ||
-                                        draft.max_users < 1 ||
-                                        draft.max_users > 100000
-                                    }
+                                    variant="outline"
+                                    data-managed-edit={account.id}
+                                    onClick={() => {
+                                        setError(null);
+                                        patchDraft(account.id, draftOf(account));
+                                        setEditingId(account.id);
+                                    }}
                                 >
-                                    {busy === account.id ? (
-                                        <LoaderCircle className="size-3.5 animate-spin" />
-                                    ) : (
-                                        <Save className="size-3.5" />
-                                    )}
-                                    {t('Save', 'ذخیره')}
+                                    {t('Edit', 'ویرایش')}
                                 </Button>
                             </div>
-                            <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                                <ShieldCheck className="size-3.5" aria-hidden="true" />
-                                {t(
-                                    'Pairing does not activate storage or grant access to files.',
-                                    'اتصال، فضای ذخیره‌سازی را فعال نمی‌کند و به فایل‌ها دسترسی نمی‌دهد.',
-                                )}
-                            </p>
+                            {account.state === 'pairing' && !account.username_verified && (
+                                <p role="status" className="text-xs text-amber-700 dark:text-amber-300">
+                                    {t('Username verification is pending.', 'در انتظار تأیید نام کاربری.')}
+                                </p>
+                            )}
+                            <div className="flex flex-wrap gap-1.5 text-xs text-muted-foreground">
+                                <span>
+                                    {t('Quota', 'سهمیه')}: <bdi dir="ltr">{account.quota_mib} MiB</bdi>
+                                </span>
+                                <span aria-hidden="true">·</span>
+                                <span>
+                                    {t('Max file', 'حداکثر فایل')}: <bdi dir="ltr">{account.max_file_mib} MiB</bdi>
+                                </span>
+                            </div>
+                            {editing && (
+                                <Dialog
+                                    open
+                                    onOpenChange={(open) => {
+                                        if (!open && busy !== account.id) {
+                                            setEditingId(null);
+                                            setError(null);
+                                        }
+                                    }}
+                                >
+                                    <DialogContent
+                                        className="max-h-[90dvh] grid-cols-[minmax(0,1fr)] overflow-y-auto p-4 sm:p-6 sm:max-w-2xl"
+                                        data-managed-edit-modal={account.id}
+                                    >
+                                        <DialogHeader className="pe-5 text-start">
+                                            <DialogTitle>
+                                                {t('Managed account settings', 'تنظیمات حساب مدیریت‌شده')}
+                                            </DialogTitle>
+                                            <DialogDescription>
+                                                {t(
+                                                    'Update limits and access controls.',
+                                                    'محدودیت‌ها و دسترسی‌ها را تنظیم کنید.',
+                                                )}
+                                            </DialogDescription>
+                                        </DialogHeader>
+                                        {error && (
+                                            <p role="alert" className="text-sm text-danger-text">
+                                                {error}
+                                            </p>
+                                        )}
+                                        <div className="grid gap-3 sm:grid-cols-2">
+                                            <FormField
+                                                label={t('Display name', 'نام نمایشی')}
+                                                value={draft.label}
+                                                onChange={(value) => patchDraft(account.id, { label: value })}
+                                                onBlur={() => void validateField(account.id, 'label')}
+                                            />
+                                            <FormField
+                                                label={t('Username (without @)', 'نام کاربری بدون @')}
+                                                value={draft.username}
+                                                onChange={(value) =>
+                                                    patchDraft(account.id, { username: value.replace(/^@/, '') })
+                                                }
+                                                onBlur={() => void validateField(account.id, 'username')}
+                                            />
+                                            <NumberField
+                                                label={t('Quota (MiB)', 'سهمیه (MiB)')}
+                                                value={draft.quota_mib}
+                                                max={1048576}
+                                                onChange={(value) => patchDraft(account.id, { quota_mib: value })}
+                                            />
+                                            <NumberField
+                                                label={t('Max file (MiB)', 'حداکثر فایل (MiB)')}
+                                                value={draft.max_file_mib}
+                                                max={draft.quota_mib}
+                                                onChange={(value) => patchDraft(account.id, { max_file_mib: value })}
+                                            />
+                                            <NumberField
+                                                label={t('Max users', 'حداکثر کاربران')}
+                                                value={draft.max_users}
+                                                max={100000}
+                                                onChange={(value) => patchDraft(account.id, { max_users: value })}
+                                            />
+                                        </div>
+                                        <div className="space-y-2">
+                                            <div className="grid gap-2 sm:grid-cols-2">
+                                                <label className="flex items-center gap-2 text-sm">
+                                                    <input
+                                                        type="checkbox"
+                                                        checked={draft.state === 'pairing'}
+                                                        onChange={(event) =>
+                                                            patchDraft(account.id, {
+                                                                state: event.target.checked ? 'pairing' : 'paused',
+                                                            })
+                                                        }
+                                                    />
+                                                    {t('Accept pairing requests', 'پذیرش درخواست اتصال')}
+                                                </label>
+                                                <label className="flex items-center gap-2 text-sm">
+                                                    <input
+                                                        data-allow-channel-drives
+                                                        type="checkbox"
+                                                        checked={draft.allow_channel_drives}
+                                                        onChange={(event) =>
+                                                            patchDraft(account.id, {
+                                                                allow_channel_drives: event.target.checked,
+                                                            })
+                                                        }
+                                                    />
+                                                    {t('Allow Private Channel Drives', 'اجازه درایو کانال خصوصی')}
+                                                </label>
+                                                <label className="flex items-center gap-2 text-sm">
+                                                    <input
+                                                        data-allow-inbox
+                                                        type="checkbox"
+                                                        checked={draft.allow_inbox}
+                                                        onChange={(event) =>
+                                                            patchDraft(account.id, {
+                                                                allow_inbox: event.target.checked,
+                                                            })
+                                                        }
+                                                    />
+                                                    {t('Allow Telegram Inbox', 'اجازه صندوق ورودی تلگرام')}
+                                                </label>
+                                            </div>
+                                            <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                                                <ShieldCheck className="size-3.5" aria-hidden="true" />
+                                                {t(
+                                                    'Pairing does not activate storage or grant access to files.',
+                                                    'اتصال، فضای ذخیره‌سازی را فعال نمی‌کند و به فایل‌ها دسترسی نمی‌دهد.',
+                                                )}
+                                            </p>
+                                        </div>
+                                        <DialogFooter>
+                                            <DialogClose
+                                                render={
+                                                    <Button
+                                                        type="button"
+                                                        variant="outline"
+                                                        disabled={busy === account.id}
+                                                    />
+                                                }
+                                            >
+                                                {t('Cancel', 'انصراف')}
+                                            </DialogClose>
+                                            <Button
+                                                type="button"
+                                                size="sm"
+                                                onClick={() => void save(account.id)}
+                                                disabled={
+                                                    busy !== null ||
+                                                    !draft.label.trim() ||
+                                                    !draft.username.trim() ||
+                                                    draft.max_file_mib < 1 ||
+                                                    draft.max_file_mib > draft.quota_mib ||
+                                                    draft.quota_mib > 1048576 ||
+                                                    draft.max_users < 1 ||
+                                                    draft.max_users > 100000
+                                                }
+                                            >
+                                                {busy === account.id ? (
+                                                    <LoaderCircle className="size-3.5 animate-spin" />
+                                                ) : (
+                                                    <Save className="size-3.5" />
+                                                )}
+                                                {t('Save', 'ذخیره')}
+                                            </Button>
+                                        </DialogFooter>
+                                    </DialogContent>
+                                </Dialog>
+                            )}
                         </li>
                     );
                 })}

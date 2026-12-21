@@ -518,7 +518,7 @@ pub(crate) async fn list_storage_network(user: &User) -> laravel::Result<Storage
                 COALESCE((
                     SELECT SUM(t.total_bytes)::bigint
                     FROM telegram_upload_bindings b
-                    JOIN upload_transfers t ON t.id = b.transfer_id AND t.user_id = b.user_id
+                    JOIN personal_storage_quota_charges t ON t.transfer_id = b.transfer_id AND t.user_id = b.user_id
                     WHERE b.user_id = d.user_id
                       AND b.session_id = d.session_id
                       AND (
@@ -529,8 +529,6 @@ pub(crate) async fn list_storage_network(user: &User) -> laravel::Result<Storage
                               AND b.destination_chat_id IS NOT DISTINCT FROM d.destination_chat_id
                           )
                       )
-                      AND t.tus_terminated_at IS NULL
-                      AND t.state IN ('queued','uploading','finalizing','completed')
                 ), 0)::bigint AS used_bytes
          FROM telegram_drives d
          JOIN telegram_sessions s ON s.id = d.session_id AND s.user_id = d.user_id
@@ -641,14 +639,13 @@ pub(crate) async fn list_storage_network(user: &User) -> laravel::Result<Storage
                  AND adm.user_id IS NOT NULL AND adm_user.email_verified_at IS NOT NULL AND adm_user.suspended_at IS NULL
                  AND s.kind = 'personal' AND NOT s.shared_enabled AND s.state = 'authorized' AND s.verified_home_dc IS NOT NULL
                  AND s.invalid_session_at IS NULL AND s.dc_migration_required_at IS NULL AND s.authentication_required_at IS NULL
-                 AND r.id IS NOT NULL) AS online
+                 AND EXISTS(SELECT 1 FROM telegram_session_enabled_proxies e WHERE e.session_id=s.id AND e.user_id=s.user_id)) AS online
          FROM managed_telegram_drives d
          JOIN managed_telegram_accounts a ON a.id = d.managed_account_id AND a.session_id = d.service_session_id
          JOIN managed_telegram_pairings p ON p.id = d.pairing_id
          JOIN telegram_sessions s ON s.id = a.session_id AND s.user_id = a.owner_user_id AND s.telegram_account_id = a.telegram_account_id
          LEFT JOIN account_administrators adm ON adm.user_id = a.owner_user_id
          LEFT JOIN users adm_user ON adm_user.id = adm.user_id
-         LEFT JOIN telegram_proxies r ON r.id = s.proxy_id AND r.user_id = s.user_id AND r.enabled
          WHERE d.user_id = {owner}
            AND d.state IN ('active', 'permission_lost')
          ORDER BY (d.destination_kind = 'direct_user') DESC, d.id ASC

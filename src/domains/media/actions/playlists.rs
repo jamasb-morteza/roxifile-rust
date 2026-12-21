@@ -512,6 +512,155 @@ pub async fn show_playlist(user: Option<&User>, playlist_id: i64) -> laravel::Re
     })
 }
 
+fn check_playlist_add_permission(kind: &str, collaborative: bool, role: &str) -> laravel::Result<()> {
+    if kind == "smart" {
+        return Err(laravel::abort_with(422, "Cannot manually edit smart playlist tracks."));
+    }
+    let allowed = role == "owner" || role == "editor" || (role == "contributor" && collaborative);
+    if !allowed {
+        return Err(laravel::abort_with(
+            403,
+            "Not permitted to add tracks to this playlist.",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) async fn ensure_can_add_tracks(actor: i64, playlist_id: i64) -> laravel::Result<()> {
+    if playlist_id <= 0 {
+        return Err(laravel::abort_with(422, "Invalid playlist identifier."));
+    }
+    let prow = db::query!(
+        "SELECT p.kind, p.collaborative, m.role
+         FROM media_playlists p
+         JOIN media_playlist_members m ON m.playlist_id = p.id AND m.user_id = {actor}
+         WHERE p.id = {playlist_id}"
+    )
+    .select_one()
+    .await?
+    .ok_or_else(|| laravel::abort_with(404, "Playlist unavailable."))?;
+
+    check_playlist_add_permission(
+        &prow.try_get::<String>("kind")?,
+        prow.try_get::<bool>("collaborative")?,
+        &prow.try_get::<String>("role")?,
+    )
+}
+
+pub(crate) async fn append_tracks_locked(actor: i64, playlist_id: i64, track_ids: &[i64]) -> laravel::Result<i64> {
+    if playlist_id <= 0 {
+        return Err(laravel::abort_with(422, "Invalid playlist identifier."));
+    }
+    let prow = db::query!(
+        "SELECT p.kind, p.collaborative, m.role
+         FROM media_playlists p
+         JOIN media_playlist_members m ON m.playlist_id = p.id AND m.user_id = {actor}
+         WHERE p.id = {playlist_id}
+         FOR UPDATE OF p"
+    )
+    .select_one()
+    .await?
+    .ok_or_else(|| laravel::abort_with(404, "Playlist unavailable."))?;
+
+    check_playlist_add_permission(
+        &prow.try_get::<String>("kind")?,
+        prow.try_get::<bool>("collaborative")?,
+        &prow.try_get::<String>("role")?,
+    )?;
+
+    let mut unique_ids = Vec::with_capacity(track_ids.len());
+    for &tid in track_ids {
+        if tid > 0 && !unique_ids.contains(&tid) {
+            unique_ids.push(tid);
+        }
+    }
+    if unique_ids.is_empty() {
+        return Ok(0);
+    }
+
+    let tracks_json = serde_json::to_string(&unique_ids)?;
+    let res = db::query!(
+        "WITH ordered AS (
+            SELECT value::bigint AS track_id, ordinality
+            FROM jsonb_array_elements_text(CAST({tracks_json} AS jsonb)) WITH ORDINALITY
+        ),
+        candidates AS (
+            SELECT o.track_id,
+                   row_number() OVER (ORDER BY o.ordinality ASC) - 1 AS offset_pos
+            FROM ordered o
+            JOIN media_tracks t ON t.id = o.track_id AND t.user_id = {actor}
+            WHERE NOT EXISTS (
+                SELECT 1 FROM media_playlist_tracks existing
+                WHERE existing.playlist_id = {playlist_id} AND existing.track_id = o.track_id
+            )
+        ),
+        base AS (
+            SELECT COALESCE(max(position) + 1, 0)::integer AS start_pos
+            FROM media_playlist_tracks
+            WHERE playlist_id = {playlist_id}
+        )
+        INSERT INTO media_playlist_tracks (playlist_id, track_id, position, added_by_user_id, copy_authorized)
+        SELECT {playlist_id}, c.track_id, (b.start_pos + c.offset_pos)::integer, {actor}, false
+        FROM candidates c
+        CROSS JOIN base b
+        ON CONFLICT (playlist_id, track_id) DO NOTHING"
+    )
+    .insert()
+    .await?;
+
+    Ok(i64::try_from(res.rows_affected()).unwrap_or(0))
+}
+
+pub(crate) async fn append_chat_tracks_locked(actor: i64, playlist_id: i64, chat_id: i64) -> laravel::Result<i64> {
+    if playlist_id <= 0 {
+        return Err(laravel::abort_with(422, "Invalid playlist identifier."));
+    }
+    let prow = db::query!(
+        "SELECT p.kind, p.collaborative, m.role
+         FROM media_playlists p
+         JOIN media_playlist_members m ON m.playlist_id = p.id AND m.user_id = {actor}
+         WHERE p.id = {playlist_id}
+         FOR UPDATE OF p"
+    )
+    .select_one()
+    .await?
+    .ok_or_else(|| laravel::abort_with(404, "Playlist unavailable."))?;
+
+    check_playlist_add_permission(
+        &prow.try_get::<String>("kind")?,
+        prow.try_get::<bool>("collaborative")?,
+        &prow.try_get::<String>("role")?,
+    )?;
+
+    let res = db::query!(
+        "WITH candidates AS (
+            SELECT t.id AS track_id,
+                   row_number() OVER (ORDER BY t.external_message_id DESC NULLS LAST, t.id DESC) - 1 AS offset_pos
+            FROM media_tracks t
+            WHERE t.user_id = {actor}
+              AND t.media_chat_id = {chat_id}
+              AND NOT EXISTS (
+                  SELECT 1 FROM media_playlist_tracks existing
+                  WHERE existing.playlist_id = {playlist_id} AND existing.track_id = t.id
+              )
+        ),
+        base AS (
+            SELECT COALESCE(max(position) + 1, 0)::integer AS start_pos
+            FROM media_playlist_tracks
+            WHERE playlist_id = {playlist_id}
+        )
+        INSERT INTO media_playlist_tracks (playlist_id, track_id, position, added_by_user_id, copy_authorized)
+        SELECT {playlist_id}, c.track_id, (b.start_pos + c.offset_pos)::integer, {actor}, false
+        FROM candidates c
+        CROSS JOIN base b
+        ON CONFLICT (playlist_id, track_id) DO NOTHING"
+    )
+    .insert()
+    .await?;
+
+    Ok(i64::try_from(res.rows_affected()).unwrap_or(0))
+}
+
 pub async fn mutate_playlist_tracks(
     user: &User,
     playlist_id: i64,

@@ -4,6 +4,7 @@ use super::{
     proxy::{HttpConnectOutcome, ProxyRoute, ProxyScheme, http_connect_tunnel},
     proxy_registry::RouteSnapshot,
 };
+use crate::domains::networking::services::proxy_tunnel::{negotiate, tunnel};
 use laravel::db;
 pub use runs::{Availability, RunEvidence, availability, history as run_history, recover_expired};
 use std::{
@@ -79,48 +80,36 @@ fn skipped(layer: &'static str) -> Sample {
     }
 }
 
-async fn negotiate(stream: &mut TcpStream, url: &url::Url) -> std::io::Result<bool> {
-    let username = url.username().as_bytes();
-    let password = url.password().unwrap_or("").as_bytes();
-    let method = if username.is_empty() { 0 } else { 2 };
-    stream.write_all(&[5, 1, method]).await?;
-    let mut reply = [0; 2];
-    stream.read_exact(&mut reply).await?;
-    if reply != [5, method] {
-        return Ok(false);
+/// Operator check using Grammers' bootstrap address for the verified home DC.
+/// Never reads the session checkpoint or changes scheduled DC2 health samples.
+#[cfg(feature = "grammers-client")]
+pub(crate) async fn check_session_route(user: i64, session: i64) -> laravel::Result<i32> {
+    let missing = || laravel::abort_with(422, "No verified Telegram data center for this connection.");
+    let dc = db::query!(
+        "SELECT verified_home_dc FROM telegram_sessions WHERE user_id={user} AND id={session}
+         AND state='authorized' AND invalid_session_at IS NULL AND verified_home_dc IS NOT NULL"
+    )
+    .scalar::<i32>()
+    .await?
+    .ok_or_else(missing)?;
+    let target = grammers_session::SessionData::default()
+        .dc_options
+        .get(&dc)
+        .ok_or_else(missing)?
+        .ipv4;
+    let assigned = super::proxy_registry::assigned(user, session).await?;
+    let (mut stream, _) = assigned
+        .route
+        .open_tunnel(&target.ip().to_string(), target.port())
+        .await
+        .ok_or_else(|| laravel::abort_with(502, "Could not connect to Telegram through the assigned proxy route."))?;
+    if !matches!(timeout(LIMIT, mtproto(&mut stream)).await, Ok(Ok(true))) {
+        return Err(laravel::abort_with(
+            504,
+            "The proxy tunnel opened but Telegram did not return a valid response.",
+        ));
     }
-    if method == 2 {
-        let mut request = vec![1, username.len() as u8];
-        request.extend_from_slice(username);
-        request.push(password.len() as u8);
-        request.extend_from_slice(password);
-        stream.write_all(&request).await?;
-        stream.read_exact(&mut reply).await?;
-        if reply != [1, 0] {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-async fn tunnel(stream: &mut TcpStream) -> std::io::Result<bool> {
-    let mut request = vec![5, 1, 0, 1];
-    request.extend_from_slice(&DC2);
-    request.extend_from_slice(&443u16.to_be_bytes());
-    stream.write_all(&request).await?;
-    let mut reply = [0; 4];
-    stream.read_exact(&mut reply).await?;
-    if reply[..3] != [5, 0, 0] {
-        return Ok(false);
-    }
-    let length = match reply[3] {
-        1 => 4,
-        4 => 16,
-        3 => usize::from(stream.read_u8().await?),
-        _ => return Ok(false),
-    };
-    let mut rest = vec![0; length + 2];
-    stream.read_exact(&mut rest).await?;
-    Ok(true)
+    Ok(dc)
 }
 
 /// Unauthenticated, bounded req_pq_multi / resPQ reachability check.
@@ -242,9 +231,9 @@ pub async fn measure(route: &ProxyRoute) -> Vec<Sample> {
         }
     };
 
+    let target_ip = std::net::Ipv4Addr::from(DC2).to_string();
     if route.scheme() == ProxyScheme::HttpConnect {
         let now = Instant::now();
-        let target_ip = format!("{}.{}.{}.{}", DC2[0], DC2[1], DC2[2], DC2[3]);
         let outcome = match timeout(LIMIT, http_connect_tunnel(&mut stream, &url, &target_ip, 443)).await {
             Ok(Ok(HttpConnectOutcome::Connected)) => "ok",
             Ok(Ok(HttpConnectOutcome::AuthRejected)) => "auth_rejected",
@@ -271,7 +260,7 @@ pub async fn measure(route: &ProxyRoute) -> Vec<Sample> {
             return result;
         }
         let now = Instant::now();
-        let outcome = match timeout(LIMIT, tunnel(&mut stream)).await {
+        let outcome = match timeout(LIMIT, tunnel(&mut stream, &target_ip, 443)).await {
             Ok(Ok(true)) => "ok",
             Ok(_) => "failed",
             Err(_) => "timeout",

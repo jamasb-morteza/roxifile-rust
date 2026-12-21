@@ -168,10 +168,35 @@ pub async fn ensure_authenticated(user: i64, session: i64) -> laravel::Result<()
 }
 
 pub(crate) async fn ensure_ready(user: i64, session: i64) -> laravel::Result<()> {
-    ensure_valid_session(user, session).await?;
-    ensure_authenticated(user, session).await?;
-    ensure_dc_route(user, session).await?;
-    super::flood::ensure_ready(user, session).await
+    let row = laravel::db::query!(
+        "SELECT invalid_session_at IS NOT NULL AS invalid,
+                authentication_required_at IS NOT NULL AS requires_auth,
+                dc_migration_required_at IS NOT NULL AS migrating, migration_target_dc,
+                GREATEST(0,COALESCE(CEIL(EXTRACT(EPOCH FROM (flood_until-clock_timestamp())))::bigint,0)) AS remaining
+         FROM telegram_sessions WHERE id={session} AND user_id={user}"
+    )
+    .select_one()
+    .await?
+    .ok_or(super::provider::ProviderError::Unavailable)?;
+    if row.try_get::<bool>("invalid")? {
+        return Err(InvalidSession.into());
+    }
+    if row.try_get::<bool>("requires_auth")? {
+        return Err(AuthenticationRequired.into());
+    }
+    if row.try_get::<bool>("migrating")? {
+        return Err(DcMigrationRequired {
+            target: row.try_get("migration_target_dc")?,
+        }
+        .into());
+    }
+    let remaining: i64 = row.try_get("remaining")?;
+    if remaining > 0 {
+        return Err(
+            super::publication::RemoteReadError::RateLimited(u32::try_from(remaining).unwrap_or(u32::MAX)).into(),
+        );
+    }
+    Ok(())
 }
 
 /// Session-wide provider restriction may have been lost during DB failure.

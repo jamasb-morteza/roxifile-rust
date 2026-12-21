@@ -9,6 +9,8 @@ pub mod qos;
 pub mod remote_fs;
 #[cfg(target_os = "linux")]
 pub mod storage_lifecycle;
+#[cfg(target_os = "linux")]
+pub mod telegram_files;
 mod transfer_recovery;
 
 use thiserror::Error;

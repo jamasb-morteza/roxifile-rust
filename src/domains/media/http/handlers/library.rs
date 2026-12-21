@@ -62,6 +62,7 @@ pub struct DiscoveredTrackPayload {
 #[validate(authenticated)]
 pub struct SyncChatTracksPayload {
     full_resync: Option<bool>,
+    playlist_id: Option<i64>,
     #[validate(required)]
     tracks: Vec<DiscoveredTrackPayload>,
 }
@@ -69,9 +70,12 @@ pub struct SyncChatTracksPayload {
 #[laravel::input]
 #[validate(authenticated)]
 pub struct SyncChatLivePayload {
+    progress: Option<bool>,
+    all_history: Option<bool>,
     session_id: Option<i64>,
     full_resync: Option<bool>,
     limit: Option<i64>,
+    playlist_id: Option<i64>,
 }
 
 #[laravel::input]
@@ -180,6 +184,7 @@ pub async fn sync_chat_tracks(
         parse_id(&id)?,
         SyncChatTracksInput {
             full_resync: input.full_resync.unwrap_or(false),
+            playlist_id: input.playlist_id,
             tracks,
         },
     )
@@ -192,18 +197,45 @@ pub async fn sync_chat_live(
     Params(id): Params<String>,
     Valid(input): Valid<SyncChatLivePayload>,
 ) -> laravel::Result<Response> {
-    let limit = input
-        .limit
-        .map(|v| usize::try_from(v).map_err(|_| laravel::abort_with(422, "Invalid sync limit.")))
-        .transpose()?;
-    let res = actions::sync_chat_live(
-        &user,
-        parse_id(&id)?,
-        input.session_id,
-        input.full_resync.unwrap_or(false),
-        limit,
-    )
-    .await?;
+    let limit = match (input.all_history.unwrap_or(false), input.limit) {
+        (true, None) => None,
+        (false, None) => Some(50),
+        (false, Some(count)) if (1..=i64::from(i32::MAX)).contains(&count) => Some(count as usize),
+        _ => return Err(laravel::abort_with(422, "Invalid sync limit.")),
+    };
+    let chat_id = parse_id(&id)?;
+    let full = input.full_resync.unwrap_or(false);
+    let playlist_id = input.playlist_id;
+    if input.progress == Some(true) {
+        use laravel::http::Streamed;
+        use serde_json::json;
+
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        let job = laravel::task::spawn(async move {
+            actions::sync_chat_live_reporting(&user, chat_id, input.session_id, full, limit, playlist_id, Some(&tx))
+                .await
+        });
+        return Ok(Response::new(Streamed::channel(move |sender| async move {
+            sender.send("{\"stage\":\"preparing\"}\n").await?;
+            while let Some(stage) = rx.recv().await {
+                sender.send(format!("{}\n", serde_json::to_string(&stage)?)).await?;
+            }
+            let outcome = match job.await? {
+                Ok(result) => json!({"stage": "complete", "result":result}),
+                Err(error) => json!({
+                    "stage": "error",
+                    "status": error.status().as_u16(),
+                    "message": crate::domains::telegram::discovery_service::public_error(&error),
+                }),
+            };
+            sender.send(format!("{outcome}\n")).await?;
+            Ok(())
+        }))
+        .with_header("Content-Type", "application/x-ndjson")
+        .with_header("Cache-Control", "private, no-store, no-transform")
+        .with_header("X-Accel-Buffering", "no"));
+    }
+    let res = actions::sync_chat_live(&user, chat_id, input.session_id, full, limit, playlist_id).await?;
     json(res, StatusCode::OK)
 }
 

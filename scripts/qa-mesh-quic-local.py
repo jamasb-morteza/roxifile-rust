@@ -107,6 +107,7 @@ def main():
     complete = threading.Event()
     active = False
     control_bytes = 0
+    control_started = time.monotonic()
     relay_url = None
     relay_args = []
     expected_offline = False
@@ -161,6 +162,7 @@ def main():
         def reply(self, body, status=200):
             nonlocal control_bytes
             encoded = json.dumps(body).encode()
+            assert len(encoded) <= 4096, "Control responses must contain metadata only"
             control_bytes += len(encoded)
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
@@ -241,6 +243,9 @@ def main():
                         qos_policy.update(revision=2, upload_mib=1, download_mib=1)
                 snapshots[device_id] = body
                 self.reply({"device": device_summary(device_id)})
+            elif self.path == "/api/v1/mesh/telegram-transfers" and self.command == "GET":
+                assert length == 0
+                self.reply({"data": []})
             elif self.path == "/api/v1/mesh/transfers/pending":
                 jobs = []
                 if cancelled:
@@ -718,7 +723,12 @@ const timer=setInterval(async ()=>{
                     if renewed_expiry is not None:
                         assert published["binding"]["expires_at"] == renewed_expiry
                     assert not (journals[0].parent / "payload").exists()
-                    assert control_bytes < (262144 if args.browser_playback_qos else 131072), control_bytes
+                    # Long benchmarks include repeated heartbeats, manifests and ticket polls.
+                    # Keep the per-message caps and bound aggregate traffic by time, never file size.
+                    budget = 262144 if args.browser_playback_qos else 131072
+                    if args.payload_mib:
+                        budget = max(budget, int((time.monotonic() - control_started) * 4096))
+                    assert control_bytes < budget, (control_bytes, budget)
                     assert not errors, errors
                 except BaseException:
                     log.flush()

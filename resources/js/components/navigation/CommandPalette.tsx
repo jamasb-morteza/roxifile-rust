@@ -25,6 +25,7 @@ import {
     Share2,
     ShieldCheck,
     Smartphone,
+    Sparkles,
     Star,
     Sun,
     Tag,
@@ -34,6 +35,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import CatalogIcon from '@/components/file-manager/CatalogIcon';
+import { OPEN_ONBOARDING_EVENT } from '@/components/onboarding/onboarding-state';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { json, type Page } from '@/lib/catalog-ui';
 import { setLocale, setTheme, useLocale, useTheme } from '@/lib/ui-preferences';
@@ -117,6 +119,10 @@ export function CommandPalette({
 
     function runAction(value: string) {
         onOpenChange(false);
+        if (value === 'action:onboarding') {
+            window.dispatchEvent(new Event(OPEN_ONBOARDING_EVENT));
+            return;
+        }
         if (value === 'action:upload') {
             if (typeof window !== 'undefined' && window.location.pathname === '/files') {
                 window.dispatchEvent(new CustomEvent('roxifile:quick-upload'));
@@ -306,6 +312,17 @@ export function CommandPalette({
                             <CommandGroupLabel className="px-2 py-1 text-[11px] font-medium text-muted-foreground">
                                 {t('Quick actions', 'عملیات سریع')}
                             </CommandGroupLabel>
+                            <CommandItem
+                                value="action:onboarding"
+                                label={t('Quick start guide', 'راهنمای شروع سریع')}
+                                keywords={['onboarding', 'guide', 'start', 'tutorial', 'راهنما', 'شروع']}
+                                className={itemClass}
+                            >
+                                <CommandItemIcon className="flex size-5 items-center justify-center text-sky-600 dark:text-sky-400">
+                                    <Sparkles className="size-4" aria-hidden="true" />
+                                </CommandItemIcon>
+                                <CommandItemText className="flex-1 truncate" />
+                            </CommandItem>
                             <CommandItem
                                 value="action:upload"
                                 label={t('Upload files', 'آپلود فایل')}

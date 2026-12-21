@@ -4,12 +4,27 @@ use serde::Serialize;
 #[derive(Debug, Clone, Serialize)]
 pub struct TelegramConnectionsPayload {
     pub live_auth_enabled: bool,
+    pub direct_login_allowed: bool,
     pub is_admin: bool,
     pub connections: Vec<TelegramConnectionItem>,
     pub drives: Vec<TelegramDriveItem>,
     pub shared_with_me: Vec<SharedTelegramConnectionItem>,
     pub invites: Vec<TelegramConnectionInviteItem>,
     pub grants: Vec<TelegramConnectionGrantItem>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ConnectionRoute {
+    pub id: String,
+    pub in_use: bool,
+    pub mode: String,
+    pub active_proxies: Vec<ActiveProxy>,
+}
+
+#[derive(Debug, Serialize, serde::Deserialize)]
+pub struct ActiveProxy {
+    pub id: String,
+    pub name: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -30,6 +45,8 @@ pub struct TelegramConnectionItem {
     pub max_upload_bytes: Option<String>,
     pub shared_enabled: bool,
     pub proxy_id: Option<String>,
+    pub proxy_ids: Vec<String>,
+    pub proxy_failure_limit: u8,
     pub authentication_required: bool,
     pub dc_migration_required: bool,
     pub circuit_state: String,
@@ -102,6 +119,8 @@ pub struct CreateTelegramConnectionDto {
     pub quota_bytes: Option<i64>,
     pub max_upload_bytes: Option<i64>,
     pub is_default: bool,
+    pub proxy_ids: Option<Vec<i64>>,
+    pub proxy_failure_limit: u8,
 }
 
 #[derive(Debug, Clone)]
@@ -114,6 +133,8 @@ pub struct UpdateTelegramConnectionDto {
     pub max_upload_bytes: Option<Option<i64>>,
     pub is_default: Option<bool>,
     pub shared_enabled: Option<bool>,
+    pub proxy_ids: Option<Vec<i64>>,
+    pub proxy_failure_limit: Option<u8>,
 }
 
 #[derive(Debug, Clone)]

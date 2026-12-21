@@ -17,11 +17,21 @@ pub async fn candidates(after: i64) -> laravel::Result<Vec<SessionCandidate>> {
 }
 
 pub(crate) async fn candidates_with_owned(after: i64, shared: &[i64]) -> laravel::Result<Vec<SessionCandidate>> {
+    let allow_direct = laravel::config()
+        .section::<crate::config::TelegramSystemMessaging>()
+        .allow_direct;
     let shared_json = serde_json::to_string(shared)?;
     let rows = db::query!("SELECT s.id,s.user_id,s.verified_home_dc
         FROM telegram_sessions s
-        JOIN telegram_proxies p ON p.id=s.proxy_id AND p.user_id=s.user_id AND p.enabled
-        WHERE s.id>{after} AND s.state='authorized' AND s.kind IN ('personal','bot')
+        WHERE (
+            EXISTS(SELECT 1 FROM telegram_session_enabled_proxies e WHERE e.session_id=s.id AND e.user_id=s.user_id)
+            OR (
+                {allow_direct}
+                AND s.proxy_id IS NULL
+                AND NOT EXISTS(SELECT 1 FROM telegram_session_proxy_fallbacks f WHERE f.session_id=s.id AND f.user_id=s.user_id)
+            )
+        )
+        AND s.id>{after} AND s.state='authorized' AND s.kind IN ('personal','bot')
         AND (s.owner_token IS NULL OR s.id IN (SELECT value::bigint FROM jsonb_array_elements_text(CAST({shared_json} AS jsonb))))
         AND s.verified_home_dc IS NOT NULL
         AND s.invalid_session_at IS NULL AND s.authentication_required_at IS NULL AND s.dc_migration_required_at IS NULL AND (s.flood_until IS NULL OR s.flood_until<=clock_timestamp())
@@ -72,10 +82,20 @@ pub(crate) async fn is_ready_with_owner(
     } = candidate;
     // Discovery is only a snapshot. Recheck ownership, route and all
     // session-wide gates before spending a connection slot.
+    let allow_direct = laravel::config()
+        .section::<crate::config::TelegramSystemMessaging>()
+        .allow_direct;
     if db::query!(
         "SELECT EXISTS(SELECT 1 FROM telegram_sessions s
-        JOIN telegram_proxies p ON p.id=s.proxy_id AND p.user_id=s.user_id AND p.enabled
-        WHERE s.id={session_id} AND s.user_id={user_id} AND s.verified_home_dc={dc_id}
+        WHERE (
+            EXISTS(SELECT 1 FROM telegram_session_enabled_proxies e WHERE e.session_id=s.id AND e.user_id=s.user_id)
+            OR (
+                {allow_direct}
+                AND s.proxy_id IS NULL
+                AND NOT EXISTS(SELECT 1 FROM telegram_session_proxy_fallbacks f WHERE f.session_id=s.id AND f.user_id=s.user_id)
+            )
+        )
+        AND s.id={session_id} AND s.user_id={user_id} AND s.verified_home_dc={dc_id}
         AND s.state='authorized' AND s.kind IN ('personal','bot')
         AND (s.kind='personal' OR (s.destination_kind IN ('channel','group') AND s.destination_chat_id IS NOT NULL))
         AND (s.owner_token IS NULL OR {shared})

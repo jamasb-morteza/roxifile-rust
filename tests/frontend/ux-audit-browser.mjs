@@ -193,7 +193,7 @@ export async function runProductionUXAudit({ cdp, evaluate, wait, base, temp, sl
         ['/admin/users', 'admin', '!!document.querySelector("main section")'],
     ]) {
         await cdp('Page.navigate', { url: base + path });
-        await wait('location.pathname===' + JSON.stringify(path) + '&&(' + ready + ')');
+        await wait('location.pathname===' + JSON.stringify(path) + '&&!!document.body&&(' + ready + ')');
         for (const mode of modes) {
             checks.push(await inspectUX({ cdp, evaluate, wait, sleep }, name, mode));
             const position = await evaluate(`(() => {
@@ -241,7 +241,8 @@ export async function runProductionUXAudit({ cdp, evaluate, wait, base, temp, sl
     for (const [english, persian] of [
         ['Profile', 'پروفایل'],
         ['Security & sessions', 'امنیت و نشست‌ها'],
-        ['Telegram & proxies', 'تلگرام و پروکسی'],
+        ['Telegram connections', 'اتصالات تلگرام'],
+        ['Proxies', 'پروکسی‌ها'],
         ['Encryption & vault', 'رمزنگاری و گاوصندوق'],
         ['Storage & appearance', 'فضا و ظاهر'],
     ]) {

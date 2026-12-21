@@ -28,7 +28,6 @@ pub(crate) struct ForwardRun<'a> {
     pub(crate) direct: bool,
     pub(crate) assigned_proxy: bool,
     pub(crate) active_route: Option<crate::domains::networking::proxy::ProxyRoute>,
-    pub(crate) proxy: Option<String>,
     pub(crate) control: Option<&'a crate::domains::networking::proxy::ProxyFile>,
     pub(crate) width: std::num::NonZeroU32,
     pub(crate) adaptive: bool,
@@ -66,7 +65,6 @@ pub(crate) async fn run_forward_session(
         direct,
         assigned_proxy,
         mut active_route,
-        proxy,
         control,
         width,
         adaptive,
@@ -86,11 +84,21 @@ pub(crate) async fn run_forward_session(
     crate::domains::telegram::flood::ensure_ready(user_id, session_id).await?;
     let mut runtime = if slice.is_some() {
         Sender::Supervised(
-            SharedSession::acquire(user_id, session_id, Route { api_id, proxy, direct }, Work::Transfer).await?,
+            SharedSession::acquire(
+                user_id,
+                session_id,
+                Route {
+                    api_id,
+                    proxy: active_route.clone(),
+                    direct,
+                },
+                Work::Transfer,
+            )
+            .await?,
         )
     } else {
         Sender::Operator(Box::new(
-            Runtime::start(user_id, session_id, api_id, proxy, direct).await?,
+            Runtime::start_with_route(user_id, session_id, api_id, active_route.clone(), direct).await?,
         ))
     };
     let result = async {
@@ -125,6 +133,11 @@ pub(crate) async fn run_forward_session(
             crate::domains::telegram::flood::ensure_ready(user_id, session_id).await?;
             let desired = if assigned_proxy {
                 Some(proxy_registry::assigned(user_id, session_id).await?.route)
+            } else if direct && slice.is_some() {
+                match proxy_registry::optional_assigned(user_id, session_id).await {
+                    Ok(None) => None,
+                    Ok(Some(_)) | Err(_) => break,
+                }
             } else {
                 control.map(ProxyFile::read).transpose()?
             };
@@ -373,7 +386,14 @@ pub(crate) async fn supervise_transfers(
     let mut cooldown = HashMap::new();
     let mut cursor = 0;
     let mut discovery_due = Instant::now();
-    log("Transfer supervisor ready; assigned SOCKS5 routes only.");
+    let allow_direct = laravel::config()
+        .section::<crate::config::TelegramSystemMessaging>()
+        .allow_direct;
+    log(if allow_direct {
+        "Transfer supervisor ready; assigned routes and direct connections enabled."
+    } else {
+        "Transfer supervisor ready; assigned SOCKS5 routes only."
+    });
 
     let result = pool.scope(async {
         while !shutdown.is_requested() {
@@ -399,21 +419,23 @@ pub(crate) async fn supervise_transfers(
                         {
                             continue;
                         }
-                        let route = match proxy_registry::assigned(candidate.user_id, candidate.session_id).await {
-                            Ok(snapshot) => snapshot.route,
-                            Err(_) => {
-                                let _ = circuit::record_failure(
-                                    candidate.user_id,
-                                    candidate.session_id,
-                                    CircuitFailureReason::ProxyUnavailable,
-                                    None,
-                                )
-                                .await;
-                                cooldown.insert(cursor, Instant::now() + Duration::from_secs(30));
-                                tracing::warn!(session_id = cursor, "Assigned route unavailable");
-                                continue;
-                            }
-                        };
+                        let (active_route, direct, assigned_proxy) =
+                            match proxy_registry::optional_assigned(candidate.user_id, candidate.session_id).await {
+                                Ok(Some(snapshot)) => (Some(snapshot.route), false, true),
+                                Ok(None) if allow_direct => (None, true, false),
+                                Ok(None) | Err(_) => {
+                                    let _ = circuit::record_failure(
+                                        candidate.user_id,
+                                        candidate.session_id,
+                                        CircuitFailureReason::ProxyUnavailable,
+                                        None,
+                                    )
+                                    .await;
+                                    cooldown.insert(cursor, Instant::now() + Duration::from_secs(30));
+                                    tracing::warn!(session_id = cursor, "Assigned route unavailable");
+                                    continue;
+                                }
+                            };
                         let probe_token = match circuit::try_admit(candidate.user_id, candidate.session_id).await? {
                             CircuitAdmission::Allowed { probe_token } => probe_token,
                             CircuitAdmission::Deferred { remaining_ms, .. } => {
@@ -439,10 +461,9 @@ pub(crate) async fn supervise_transfers(
                                         user_id,
                                         session_id,
                                         api_id,
-                                        direct: false,
-                                        assigned_proxy: true,
-                                        proxy: Some(route.as_str().to_owned()),
-                                        active_route: Some(route),
+                                        direct,
+                                        assigned_proxy,
+                                        active_route,
                                         control: None,
                                         width,
                                         adaptive,

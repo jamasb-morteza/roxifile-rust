@@ -192,7 +192,7 @@ pub(crate) async fn acquire_guarded(
 }
 
 async fn acquire_inner(user_id: i64, id: i64, guard_identity: Option<&str>) -> laravel::Result<SessionLease> {
-    let row=db::query!("UPDATE telegram_sessions SET owner_token=gen_random_uuid(),owner_guard_identity={guard_identity},fence=fence+1,acquired_at=clock_timestamp(),last_heartbeat_at=clock_timestamp(),updated_at=clock_timestamp() WHERE id={id} AND user_id={user_id} AND state IN ('pending','authorized') AND invalid_session_at IS NULL AND owner_token IS NULL RETURNING owner_token::text AS token,fence,kind,state,telegram_account_id").update_returning().await?.ok_or(SessionError::Unavailable)?;
+    let row=db::query!("UPDATE telegram_sessions SET route_mode='idle',active_proxy_ids=NULL,owner_token=gen_random_uuid(),owner_guard_identity={guard_identity},fence=fence+1,acquired_at=clock_timestamp(),last_heartbeat_at=clock_timestamp(),updated_at=clock_timestamp() WHERE id={id} AND user_id={user_id} AND state IN ('pending','authorized') AND invalid_session_at IS NULL AND owner_token IS NULL RETURNING owner_token::text AS token,fence,kind,state,telegram_account_id").update_returning().await?.ok_or(SessionError::Unavailable)?;
     Ok(SessionLease {
         id,
         user_id,
@@ -223,7 +223,7 @@ pub async fn recover_stale_local(
     let identity = guard.identity.as_str();
     db::transaction(async |_| {
         let row = db::query!(
-            "UPDATE telegram_sessions SET state=CASE WHEN invalid_session_at IS NOT NULL THEN 'invalidated' ELSE state END,encrypted_snapshot=CASE WHEN invalid_session_at IS NOT NULL THEN NULL ELSE encrypted_snapshot END,verified_home_dc=CASE WHEN invalid_session_at IS NOT NULL THEN NULL ELSE verified_home_dc END,owner_token=NULL,owner_guard_identity=NULL,
+            "UPDATE telegram_sessions SET state=CASE WHEN invalid_session_at IS NOT NULL THEN 'invalidated' ELSE state END,encrypted_snapshot=CASE WHEN invalid_session_at IS NOT NULL THEN NULL ELSE encrypted_snapshot END,verified_home_dc=CASE WHEN invalid_session_at IS NOT NULL THEN NULL ELSE verified_home_dc END,route_mode=NULL,active_proxy_ids=NULL,owner_token=NULL,owner_guard_identity=NULL,
             acquired_at=NULL,last_heartbeat_at=NULL,fence=fence+1,updated_at=clock_timestamp()
             WHERE id={id} AND user_id={user} AND fence={expected_fence}
             AND owner_token IS NOT NULL AND owner_guard_identity={identity}
@@ -248,10 +248,20 @@ pub async fn recover_stale_local(
 /// A heartbeat is renewable only by the still-current, non-stale owner.
 /// A stale reservation cannot be silently revived or stolen.
 pub async fn heartbeat(lease: &SessionLease) -> laravel::Result<()> {
+    heartbeat_with_routes(lease, None, &[]).await
+}
+
+pub(crate) async fn heartbeat_with_routes(
+    lease: &SessionLease,
+    mode: Option<&str>,
+    proxy_ids: &[i64],
+) -> laravel::Result<()> {
+    let ids = proxy_ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
     let (id, user, fence, token) = (lease.id, lease.user_id, lease.fence, lease.token.as_str());
     check(
         db::query!(
-            "UPDATE telegram_sessions SET last_heartbeat_at=clock_timestamp()
+            "UPDATE telegram_sessions SET last_heartbeat_at=clock_timestamp(),
+            route_mode={mode},active_proxy_ids=string_to_array({ids}, ',')::bigint[]
         WHERE id={id} AND user_id={user} AND fence={fence} AND owner_token::text={token}
         AND last_heartbeat_at>clock_timestamp()-interval '90 seconds'
         AND state IN ('pending','authorized')"
@@ -262,19 +272,31 @@ pub async fn heartbeat(lease: &SessionLease) -> laravel::Result<()> {
 }
 
 #[cfg_attr(not(feature = "grammers-client"), allow(dead_code))]
-pub(crate) async fn check_current(lease: &SessionLease) -> laravel::Result<()> {
+pub(crate) async fn check_current(lease: &SessionLease) -> laravel::Result<Option<super::rpc::DcMigrationRequired>> {
     let (id, user, fence, token) = (lease.id, lease.user_id, lease.fence, lease.token.as_str());
-    let current = db::query!(
-        "SELECT EXISTS(SELECT 1 FROM telegram_sessions WHERE id={id} AND user_id={user}
-        AND fence={fence} AND owner_token::text={token} AND last_heartbeat_at>clock_timestamp()-interval '90 seconds'
-        AND state IN ('pending','authorized') AND invalid_session_at IS NULL)"
+    let row = db::query!(
+        "SELECT invalid_session_at IS NOT NULL AS invalid,
+            COALESCE(fence={fence} AND owner_token::text={token}
+                AND last_heartbeat_at>clock_timestamp()-interval '90 seconds'
+                AND state IN ('pending','authorized'),FALSE) AS current_owner,
+            dc_migration_required_at IS NOT NULL AS migrating, migration_target_dc
+         FROM telegram_sessions WHERE id={id} AND user_id={user}"
     )
-    .scalar::<bool>()
-    .await?;
-    if current != Some(true) {
+    .select_one()
+    .await?
+    .ok_or(SessionError::Unavailable)?;
+    if row.try_get::<bool>("invalid")? {
+        return Err(super::rpc::InvalidSession.into());
+    }
+    if !row.try_get::<bool>("current_owner")? {
         return Err(SessionError::Unavailable.into());
     }
-    Ok(())
+    if row.try_get::<bool>("migrating")? {
+        return Ok(Some(super::rpc::DcMigrationRequired {
+            target: row.try_get("migration_target_dc")?,
+        }));
+    }
+    Ok(None)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -288,11 +310,8 @@ struct Envelope<T> {
 const MAX_CIPHERTEXT: usize = 8 * 1024 * 1024;
 
 #[cfg_attr(not(feature = "grammers-client"), allow(dead_code))]
-pub(crate) async fn save<T: Serialize>(lease: &SessionLease, payload: T) -> laravel::Result<()> {
-    let id = lease.id;
-    let user = lease.user_id;
-    let fence = lease.fence;
-    let token = lease.token.as_str();
+fn encrypted_snapshot<T: Serialize>(lease: &SessionLease, payload: T) -> laravel::Result<String> {
+    let (id, user) = (lease.id, lease.user_id);
     let encrypted = crypt::encrypt(Envelope {
         version: 1,
         session_id: id,
@@ -303,6 +322,47 @@ pub(crate) async fn save<T: Serialize>(lease: &SessionLease, payload: T) -> lara
     if encrypted.len() > MAX_CIPHERTEXT {
         return Err(SessionError::Capacity.into());
     }
+    Ok(encrypted)
+}
+
+#[cfg(feature = "grammers-client")]
+pub(crate) async fn save_login_dc<T: Serialize>(
+    lease: &SessionLease,
+    payload: T,
+    home_dc: i32,
+    resume_redirect: bool,
+) -> laravel::Result<bool> {
+    if lease.state != SessionState::Pending || !(1..=5).contains(&home_dc) {
+        return Err(SessionError::Unavailable.into());
+    }
+    let (id, user, fence, token) = (lease.id, lease.user_id, lease.fence, lease.token.as_str());
+    let encrypted = encrypted_snapshot(lease, payload)?;
+    // A lease acquired before authorization can outlive the pending state. Recheck it
+    // in the same write that checkpoints the route and consumes an explicit retry.
+    let changed = db::query!(
+        "UPDATE telegram_sessions SET encrypted_snapshot={encrypted}, updated_at=clock_timestamp(),
+            dc_migration_required_at=NULL, migration_target_dc=NULL
+         WHERE id={id} AND user_id={user} AND fence={fence} AND owner_token::text={token}
+           AND last_heartbeat_at>clock_timestamp()-interval '90 seconds'
+           AND state='pending' AND verified_home_dc IS NULL AND invalid_session_at IS NULL
+           AND ((NOT {resume_redirect} AND dc_migration_required_at IS NULL)
+             OR ({resume_redirect} AND kind='personal' AND telegram_account_id IS NOT NULL
+                 AND encrypted_snapshot IS NOT NULL AND dc_migration_required_at IS NOT NULL
+                 AND migration_target_dc={home_dc} AND authentication_required_at IS NULL
+                 AND (flood_until IS NULL OR flood_until<=clock_timestamp())))"
+    )
+    .update()
+    .await?;
+    Ok(changed == 1)
+}
+
+#[cfg_attr(not(feature = "grammers-client"), allow(dead_code))]
+pub(crate) async fn save<T: Serialize>(lease: &SessionLease, payload: T) -> laravel::Result<()> {
+    let id = lease.id;
+    let user = lease.user_id;
+    let fence = lease.fence;
+    let token = lease.token.as_str();
+    let encrypted = encrypted_snapshot(lease, payload)?;
     let changed=db::query!("UPDATE telegram_sessions SET encrypted_snapshot={encrypted},updated_at=clock_timestamp() WHERE id={id} AND user_id={user} AND fence={fence} AND owner_token::text={token} AND last_heartbeat_at>clock_timestamp()-interval '90 seconds' AND state IN ('pending','authorized') AND invalid_session_at IS NULL").update().await?;
     check(changed)
 }
@@ -413,7 +473,7 @@ pub async fn release(lease: &SessionLease) -> laravel::Result<()> {
     let user = lease.user_id;
     let fence = lease.fence;
     let token = lease.token.as_str();
-    let changed=db::query!("UPDATE telegram_sessions SET state=CASE WHEN invalid_session_at IS NOT NULL THEN 'invalidated' ELSE state END,encrypted_snapshot=CASE WHEN invalid_session_at IS NOT NULL THEN NULL ELSE encrypted_snapshot END,verified_home_dc=CASE WHEN invalid_session_at IS NOT NULL THEN NULL ELSE verified_home_dc END,owner_token=NULL,owner_guard_identity=NULL,acquired_at=NULL,last_heartbeat_at=NULL,fence=fence+1,updated_at=clock_timestamp() WHERE id={id} AND user_id={user} AND fence={fence} AND owner_token::text={token}").update().await?;
+    let changed=db::query!("UPDATE telegram_sessions SET state=CASE WHEN invalid_session_at IS NOT NULL THEN 'invalidated' ELSE state END,encrypted_snapshot=CASE WHEN invalid_session_at IS NOT NULL THEN NULL ELSE encrypted_snapshot END,verified_home_dc=CASE WHEN invalid_session_at IS NOT NULL THEN NULL ELSE verified_home_dc END,route_mode=NULL,active_proxy_ids=NULL,owner_token=NULL,owner_guard_identity=NULL,acquired_at=NULL,last_heartbeat_at=NULL,fence=fence+1,updated_at=clock_timestamp() WHERE id={id} AND user_id={user} AND fence={fence} AND owner_token::text={token}").update().await?;
     check(changed)
 }
 
@@ -423,7 +483,7 @@ pub async fn invalidate(lease: &SessionLease) -> laravel::Result<()> {
     let user = lease.user_id;
     let fence = lease.fence;
     let token = lease.token.as_str();
-    let changed=db::query!("UPDATE telegram_sessions SET state='invalidated',verified_home_dc=NULL,encrypted_snapshot=NULL,owner_token=NULL,owner_guard_identity=NULL,acquired_at=NULL,last_heartbeat_at=NULL,fence=fence+1,updated_at=clock_timestamp() WHERE id={id} AND user_id={user} AND fence={fence} AND owner_token::text={token}").update().await?;
+    let changed=db::query!("UPDATE telegram_sessions SET state='invalidated',verified_home_dc=NULL,encrypted_snapshot=NULL,route_mode=NULL,active_proxy_ids=NULL,owner_token=NULL,owner_guard_identity=NULL,acquired_at=NULL,last_heartbeat_at=NULL,fence=fence+1,updated_at=clock_timestamp() WHERE id={id} AND user_id={user} AND fence={fence} AND owner_token::text={token}").update().await?;
     check(changed)
 }
 

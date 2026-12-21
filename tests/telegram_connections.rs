@@ -190,6 +190,17 @@ async fn telegram_provider_enforces_connection_max_upload_and_quota_bytes(app: A
         .await
         .assert_created();
 
+    // A paused upload still owns its full reservation.
+    db::query!(
+        "UPDATE upload_transfers SET state='paused'
+        WHERE user_id={owner_id} AND id IN (SELECT transfer_id FROM telegram_upload_bindings WHERE session_id={sid})"
+    )
+    .update()
+    .await?;
+    let overview = app.get("/account/telegram-connections").acting_as(&owner).await;
+    overview.assert_ok();
+    assert_eq!(overview.json()["connections"][0]["used_bytes"], "2048");
+
     // Second upload of 2048 bytes pushes total (4096) past quota_bytes (3072) -> ProviderError::Unavailable (404).
     app.post("/tus")
         .acting_as(&owner)
@@ -211,7 +222,7 @@ async fn telegram_provider_enforces_connection_max_upload_and_quota_bytes(app: A
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = isolated_tus_app)]
 async fn telegram_invites_shared_grants_auth_guards_and_disconnect_work(app: Application) -> laravel::Result<()> {
     let admin = User::factory().create().await?;
     let admin_id = i64::try_from(admin.id)?;
@@ -698,7 +709,7 @@ async fn telegram_auto_create_destination_enforces_ownership_kind_state_and_vali
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = isolated_tus_app)]
 async fn stale_session_lock_is_reclaimed_while_active_lock_still_rejects(app: Application) -> laravel::Result<()> {
     let owner = User::factory().create().await?;
     let owner_id = i64::try_from(owner.id)?;
@@ -760,7 +771,7 @@ async fn stale_session_lock_is_reclaimed_while_active_lock_still_rejects(app: Ap
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = isolated_tus_app)]
 async fn release_session_lock_clears_active_lock_and_audits(app: Application) -> laravel::Result<()> {
     let owner = User::factory().create().await?;
     let other = User::factory().create().await?;
@@ -1056,5 +1067,49 @@ async fn tus_upload_with_telegram_drive_binds_drive_destination_and_limits(app: 
     );
     assert_eq!(binding.try_get::<Option<i64>>("drive_id")?, Some(drive_id));
 
+    Ok(())
+}
+
+#[laravel::test]
+async fn card_routes_hide_inactive_stale_and_other_owners_proxies(app: Application) -> laravel::Result<()> {
+    use app::domains::{
+        networking::{proxy::ProxyRoute, proxy_registry},
+        telegram::registry::{self, ConnectionKind},
+    };
+    const PATH: &str = "/account/telegram-connections/routes";
+    app.get(PATH).await.assert_status(401);
+    let user = User::factory().create().await?;
+    let stranger = User::factory().create().await?;
+    let owner = i64::try_from(user.id)?;
+    let id = registry::create(owner, ConnectionKind::Personal).await?;
+    let route = ProxyRoute::parse("socks5://user:secret@127.0.0.1:2080")?;
+    let primary = proxy_registry::create(owner, "First", &route).await?;
+    let fallback = proxy_registry::create(owner, "Backup", &route).await?;
+    let foreign = proxy_registry::create(i64::try_from(stranger.id)?, "Foreign", &route).await?;
+    proxy_registry::assign_many(owner, id, &[primary, fallback], 3).await?;
+    let res = app.get(PATH).acting_as(&user).await;
+    res.assert_ok().assert_header("cache-control", "private, no-store");
+    assert_eq!(
+        res.json(),
+        json!({"data":[{"id":id.to_string(),"in_use":false,"mode":"idle","active_proxies":[]}]})
+    );
+    let lease = registry::acquire(owner, id).await?;
+    assert_eq!(app.get(PATH).acting_as(&user).await.json()["data"][0]["mode"], "idle");
+    db::query!("UPDATE telegram_sessions SET route_mode='proxy', active_proxy_ids=ARRAY[{fallback}::bigint,{foreign}::bigint] WHERE id={id}").update().await?;
+    let res = app.get(PATH).acting_as(&user).await;
+    assert_eq!(
+        res.json(),
+        json!({"data":[{"id":id.to_string(),"in_use":true,"mode":"proxy",
+        "active_proxies":[{"id":fallback.to_string(),"name":"Backup"}]}]})
+    );
+    assert_eq!(app.get(PATH).acting_as(&stranger).await.json(), json!({"data":[]}));
+    db::query!("UPDATE telegram_sessions SET last_heartbeat_at=clock_timestamp()-interval '31 seconds' WHERE id={id}")
+        .update()
+        .await?;
+    let res = app.get(PATH).acting_as(&user).await;
+    assert_eq!(res.json()["data"][0]["mode"], "unknown");
+    assert_eq!(res.json()["data"][0]["active_proxies"], json!([]));
+    registry::release(&lease).await?;
+    assert_eq!(app.get(PATH).acting_as(&user).await.json()["data"][0]["mode"], "idle");
     Ok(())
 }

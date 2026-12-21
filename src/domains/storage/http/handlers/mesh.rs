@@ -9,14 +9,14 @@ use laravel::prelude::*;
 use laravel::validation::ValidRequest;
 use serde::Serialize;
 
-fn json_response(value: impl Serialize, status: StatusCode) -> laravel::Result<Response> {
+pub(super) fn json_response(value: impl Serialize, status: StatusCode) -> laravel::Result<Response> {
     Ok(Response::new(serde_json::to_string(&value)?)
         .with_status(status)
         .with_header("Content-Type", "application/json")
         .with_header("Cache-Control", "private, no-store"))
 }
 
-fn parse_id(raw: &str) -> laravel::Result<i64> {
+pub(super) fn parse_id(raw: &str) -> laravel::Result<i64> {
     let id = raw
         .parse::<i64>()
         .map_err(|_| laravel::abort_with(422, "Invalid identifier."))?;

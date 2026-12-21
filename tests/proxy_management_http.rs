@@ -141,10 +141,10 @@ async fn proxy_http_crud_secret_redaction_isolation_and_connection_assignment(ap
     let upd_res = app
         .patch(format!("/account/proxies/{s5_id}"))
         .acting_as(&owner)
-        .json(json!({ "name": "Renamed Socks5" }))
+        .json(json!({ "name": "پروکسی آزمایشی ۲" }))
         .await;
     upd_res.assert_ok();
-    assert_eq!(upd_res.json()["name"], "Renamed Socks5");
+    assert_eq!(upd_res.json()["name"], "پروکسی آزمایشی ۲");
     assert_eq!(upd_res.json()["revision"], 2);
 
     // Create a Telegram connection and assign the HTTP CONNECT proxy to it.
@@ -156,6 +156,33 @@ async fn proxy_http_crud_secret_redaction_isolation_and_connection_assignment(ap
     conn_res.assert_created();
     let conn_id = conn_res.json()["id"].as_str().unwrap().to_owned();
 
+    let created_with_routes = app
+        .post("/account/telegram-connections")
+        .acting_as(&owner)
+        .json(json!({ "kind": "personal", "label": "Multi route", "proxy_ids": [s5_id, hc_id], "proxy_failure_limit": 4 }))
+        .await;
+    created_with_routes.assert_created();
+    assert_eq!(created_with_routes.json()["proxy_ids"], json!([s5_id, hc_id]));
+    assert_eq!(created_with_routes.json()["proxy_failure_limit"], 4);
+    app.post("/account/telegram-connections")
+        .acting_as(&owner)
+        .json(json!({ "kind": "personal", "proxy_ids": [s5_id], "proxy_failure_limit": 0 }))
+        .await
+        .assert_status(422);
+    app.post("/account/telegram-connections")
+        .acting_as(&stranger)
+        .json(json!({ "kind": "personal", "proxy_ids": [s5_id] }))
+        .await
+        .assert_status(404);
+    let other_id = created_with_routes.json()["id"].as_str().unwrap().to_owned();
+    app.patch(format!("/account/telegram-connections/{other_id}"))
+        .acting_as(&owner)
+        .json(json!({"label":"No routes", "proxy_ids":[], "proxy_failure_limit": 7}))
+        .await
+        .assert_ok()
+        .assert_json_path("proxy_ids", json!([]))
+        .assert_json_path("proxy_failure_limit", 7);
+
     let assign_res = app
         .patch(format!("/account/telegram-connections/{conn_id}/proxy"))
         .acting_as(&owner)
@@ -164,9 +191,79 @@ async fn proxy_http_crud_secret_redaction_isolation_and_connection_assignment(ap
     assign_res.assert_ok();
     assert_eq!(assign_res.json()["proxy_id"], hc_id);
 
-    // Connection list reflects assigned proxy_id.
+    let ordered = app
+        .patch(format!("/account/telegram-connections/{conn_id}/proxy"))
+        .acting_as(&owner)
+        .json(json!({ "proxy_ids": [s5_id, hc_id], "proxy_failure_limit": 2 }))
+        .await;
+    ordered.assert_ok();
+    assert_eq!(ordered.json()["proxy_ids"], json!([s5_id, hc_id]));
+    assert_eq!(ordered.json()["proxy_failure_limit"], 2);
+
+    app.patch(format!("/account/telegram-connections/{conn_id}/proxy"))
+        .acting_as(&stranger)
+        .json(json!({ "proxy_ids": [s5_id] }))
+        .await
+        .assert_status(404);
+    app.patch(format!("/account/telegram-connections/{conn_id}/proxy"))
+        .acting_as(&owner)
+        .json(json!({ "proxy_ids": [s5_id, s5_id] }))
+        .await
+        .assert_status(422);
+    app.patch(format!("/account/telegram-connections/{conn_id}/proxy"))
+        .acting_as(&owner)
+        .json(json!({ "proxy_ids": [s5_id], "proxy_failure_limit": 0 }))
+        .await
+        .assert_status(422);
+
+    // The card submits route preferences and label together. A bad list rolls back both.
+    let path = format!("/account/telegram-connections/{conn_id}");
+    app.patch(path.as_str())
+        .acting_as(&owner)
+        .json(json!({"label":"Via proxies", "proxy_ids":[hc_id,s5_id],"proxy_failure_limit":5}))
+        .await
+        .assert_ok()
+        .assert_json_path("proxy_ids", json!([hc_id, s5_id]))
+        .assert_json_path("proxy_failure_limit", 5);
+    app.patch(path.as_str())
+        .acting_as(&owner)
+        .json(json!({"label":"Do not save", "proxy_ids":[hc_id,hc_id],"proxy_failure_limit":1}))
+        .await
+        .assert_status(422);
+    app.patch(path.as_str())
+        .acting_as(&owner)
+        .json(json!({"label":"Via proxies"}))
+        .await
+        .assert_ok()
+        .assert_json_path("proxy_ids", json!([hc_id, s5_id]));
+    for body in [
+        json!({}),
+        json!({"proxy_ids":null}),
+        json!({"proxy_ids":["0"]}),
+        json!({"proxy_ids":[s5_id], "proxy_id":null}),
+        json!({"proxy_ids":[s5_id], "proxy_failure_limit":11}),
+    ] {
+        app.patch(format!("{path}/proxy"))
+            .acting_as(&owner)
+            .json(body)
+            .await
+            .assert_status(422);
+    }
     let conns_json = app.get("/account/telegram-connections").acting_as(&owner).await.json();
-    assert_eq!(conns_json["connections"][0]["proxy_id"], hc_id);
+    let assigned = conns_json["connections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == conn_id)
+        .unwrap();
+    assert_eq!(assigned["proxy_id"], hc_id);
+    assert_eq!(assigned["proxy_ids"], json!([hc_id, s5_id]));
+    assert_eq!(assigned["proxy_failure_limit"], 5);
+    assert_eq!(assigned["label"], "Via proxies");
+    app.delete(format!("/account/proxies/{s5_id}"))
+        .acting_as(&owner)
+        .await
+        .assert_status(409);
 
     // Deleting an assigned proxy is refused (409) until unassigned.
     app.delete(format!("/account/proxies/{hc_id}"))
@@ -180,6 +277,15 @@ async fn proxy_http_crud_secret_redaction_isolation_and_connection_assignment(ap
         .await
         .assert_ok()
         .assert_json_path("proxy_id", Value::Null);
+
+    let unassigned = app.get("/account/telegram-connections").acting_as(&owner).await.json();
+    assert!(
+        unassigned["connections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item["proxy_ids"] == json!([]))
+    );
 
     app.delete(format!("/account/proxies/{hc_id}"))
         .acting_as(&owner)

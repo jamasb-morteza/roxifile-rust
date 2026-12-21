@@ -99,18 +99,21 @@ export class RequestError extends Error {
     readonly status: number;
     readonly serverMessage: string | null;
     readonly validationErrors: Record<string, string> | null;
+    readonly headers: Headers | null;
     constructor(
         status: number,
         serverMessage: string | null = null,
         validationErrors: Record<string, string> | null = null,
+        headers: Headers | null = null,
     ) {
         super(serverMessage || 'HTTP ' + status);
         this.status = status;
         this.serverMessage = serverMessage;
         this.validationErrors = validationErrors;
+        this.headers = headers;
     }
 }
-export async function json<T>(path: string, init?: RequestInit): Promise<T> {
+async function checkedResponse(path: string, init?: RequestInit): Promise<Response> {
     const headers = new Headers(init?.headers);
     if (!headers.has('Accept')) headers.set('Accept', 'application/json');
     const response = await fetch(path, {
@@ -136,15 +139,37 @@ export async function json<T>(path: string, init?: RequestInit): Promise<T> {
                 // Ignore malformed JSON error bodies.
             }
         }
-        throw new RequestError(effectiveStatus, serverMessage, validationErrors);
+        throw new RequestError(effectiveStatus, serverMessage, validationErrors, response.headers);
     }
+    return response;
+}
+
+async function parseJson<T>(response: Response): Promise<T> {
     if (response.status === 204) return undefined as T;
     return (await response.json()) as T;
 }
-export async function mutate<T>(path: string, method: 'POST' | 'PATCH' | 'DELETE', body?: unknown): Promise<T> {
+export async function json<T>(path: string, init?: RequestInit): Promise<T> {
+    return parseJson<T>(await checkedResponse(path, init));
+}
+type MutationMethod = 'POST' | 'PATCH' | 'DELETE';
+export async function mutate<T>(
+    path: string,
+    method: MutationMethod,
+    body?: unknown,
+    signal?: AbortSignal,
+): Promise<T> {
+    return parseJson<T>(await mutationResponse(path, method, body, signal));
+}
+export async function mutationResponse(
+    path: string,
+    method: MutationMethod,
+    body?: unknown,
+    signal?: AbortSignal,
+): Promise<Response> {
     const token = document.querySelector<HTMLMetaElement>('meta[name="csrf-token"]')?.content;
     if (!token) throw new RequestError(419);
-    return json<T>(path, {
+    return checkedResponse(path, {
+        signal,
         method,
         headers: {
             'X-CSRF-TOKEN': token,

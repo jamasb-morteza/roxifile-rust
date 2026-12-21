@@ -31,6 +31,8 @@ async fn create_authorized_session(user_id: i64, account_id: i64, home_dc: i32) 
     Ok(session_id)
 }
 
+type PageRequests = Arc<std::sync::Mutex<Vec<(Option<i32>, usize)>>>;
+
 #[derive(Clone, Default)]
 struct MockTelegramBackend {
     dialogs: Vec<DiscoveredDialog>,
@@ -41,6 +43,9 @@ struct MockTelegramBackend {
     override_refresh_doc_id: Option<i64>,
     always_expire: bool,
     fail_chat_ids: Vec<String>,
+    requests: PageRequests,
+    fail_before: Option<i32>,
+    repeat_page: bool,
     refresh_calls: Arc<AtomicUsize>,
     read_calls: Arc<AtomicUsize>,
 }
@@ -102,16 +107,21 @@ impl TelegramDiscoveryBackend for MockTelegramBackend {
         if self.fail_chat_ids.iter().any(|blocked| blocked == external_chat_id) {
             return Err(DiscoveryError::NotFound);
         }
+        self.requests.lock().unwrap().push((offset_id, limit));
+        if offset_id.is_some() && self.fail_before == offset_id {
+            return Err(DiscoveryError::FloodWait(20));
+        }
         let guard = self.messages.lock().unwrap();
-        let filtered: Vec<_> = guard
+        let mut filtered: Vec<_> = guard
             .iter()
-            .filter(|m| offset_id.is_none_or(|oid| m.message_id < oid))
+            .filter(|m| self.repeat_page || offset_id.is_none_or(|oid| m.message_id < oid))
             .filter(|m| media_filter.is_none_or(|kind| m.document.as_ref().is_some_and(|doc| doc.media_kind == kind)))
-            .take(limit)
             .cloned()
             .collect();
-        let next_offset_id = filtered.last().map(|m| m.message_id);
-        let has_more = guard.len() > filtered.len();
+        filtered.sort_by_key(|m| std::cmp::Reverse(m.message_id));
+        let has_more = filtered.len() > limit;
+        filtered.truncate(limit);
+        let next_offset_id = filtered.last().map(|m| m.message_id).filter(|_| has_more);
         Ok(ScannedMessagesPage {
             chat_title: format!("Chat {external_chat_id}"),
             messages: filtered,
@@ -354,7 +364,10 @@ async fn telegram_zero_reupload_catalog_import_and_idempotency(app: Application)
     Ok(())
 }
 
-#[laravel::test]
+#[path = "support/tus_app.rs"]
+mod tus_app;
+
+#[laravel::test(app = tus_app::isolated_tus_app)]
 async fn telegram_live_music_sync_incremental_cursor_and_document_link(app: Application) -> laravel::Result<()> {
     let owner = User::factory().create().await?;
     let stranger = User::factory().create().await?;
@@ -383,7 +396,8 @@ async fn telegram_live_music_sync_incremental_cursor_and_document_link(app: Appl
         ..Default::default()
     };
 
-    let sync1 = media_library::sync_chat_live_with_backend(&owner, chat_id, None, false, Some(25), &backend).await?;
+    let sync1 =
+        media_library::sync_chat_live_with_backend(&owner, chat_id, None, false, Some(25), None, &backend).await?;
     assert_eq!(sync1.inserted, 2);
     assert_eq!(sync1.chat.last_synced_message_id, 102);
 
@@ -403,7 +417,8 @@ async fn telegram_live_music_sync_incremental_cursor_and_document_link(app: Appl
         .lock()
         .unwrap()
         .push(sample_audio_msg(103, "-100999888", 50103, "Dawn Mist", b"ref3"));
-    let sync2 = media_library::sync_chat_live_with_backend(&owner, chat_id, None, false, Some(25), &backend).await?;
+    let sync2 =
+        media_library::sync_chat_live_with_backend(&owner, chat_id, None, false, Some(25), None, &backend).await?;
     assert_eq!(sync2.inserted, 1);
     assert_eq!(sync2.skipped_before_cursor, 2);
     assert_eq!(sync2.chat.last_synced_message_id, 103);
@@ -416,6 +431,18 @@ async fn telegram_live_music_sync_incremental_cursor_and_document_link(app: Appl
         "incremental sync must not re-index tracks behind its cursor"
     );
 
+    for payload in [
+        json!({"limit": 0}),
+        json!({"limit": -2}),
+        json!({"limit": 2147483648_i64}),
+        json!({"all_history": true, "limit": 50}),
+    ] {
+        app.post(format!("/media/chats/{chat_id}/sync-live"))
+            .acting_as(&owner)
+            .json(payload)
+            .await
+            .assert_status(422);
+    }
     // Foreign actor cannot invoke live sync HTTP endpoint on owner's chat.
     app.post(format!("/media/chats/{chat_id}/sync-live"))
         .acting_as(&stranger)
@@ -423,6 +450,332 @@ async fn telegram_live_music_sync_incremental_cursor_and_document_link(app: Appl
         .await
         .assert_status(404);
 
+    let stream = app
+        .post(format!("/media/chats/{chat_id}/sync-live"))
+        .acting_as(&stranger)
+        .json(json!({ "all_history": true, "progress": true }))
+        .await;
+    stream.assert_ok().assert_header("content-type", "application/x-ndjson");
+    let frames = stream
+        .text()
+        .lines()
+        .map(serde_json::from_str::<serde_json::Value>)
+        .collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(
+        frames,
+        vec![
+            json!({"stage": "preparing"}),
+            json!({"stage": "error", "status":404, "message":"Telegram resource unavailable."}),
+        ]
+    );
+
+    Ok(())
+}
+
+fn archive_track(id: i32) -> RawDiscoveredMessage {
+    sample_audio_msg(id, "-100999888", 80000 + i64::from(id), &format!("Song {id}"), b"ref")
+}
+
+async fn music_archive() -> laravel::Result<(User, i64, MockTelegramBackend)> {
+    let owner = User::factory().create().await?;
+    let sid = create_authorized_session(i64::try_from(owner.id)?, 910_017, 4).await?;
+    let chat = media_library::upsert_chat(
+        &owner,
+        UpsertMediaChatInput {
+            session_id: Some(sid),
+            peer_kind: "channel".into(),
+            external_chat_id: "-100999888".into(),
+            title: "Archive".into(),
+            username: None,
+        },
+    )
+    .await?;
+    let backend = MockTelegramBackend {
+        messages: Arc::new(std::sync::Mutex::new((1..=263).map(archive_track).collect())),
+        ..Default::default()
+    };
+    Ok((owner, chat.id.parse()?, backend))
+}
+
+#[laravel::test]
+async fn telegram_music_latest_count_then_whole_history_preserves_gaps(_app: Application) -> laravel::Result<()> {
+    let (owner, chat, backend) = music_archive().await?;
+    // A single bad provider tag must not strand the rest of the archive.
+    {
+        let mut messages = backend.messages.lock().unwrap();
+        let doc = messages[0].document.as_mut().unwrap();
+        doc.title = "
+"
+        .into();
+        doc.artist = "Long artist".repeat(40);
+        doc.mime_type = String::new();
+    }
+    let sync = |limit| media_library::sync_chat_live_with_backend(&owner, chat, None, false, limit, None, &backend);
+    let first = sync(Some(50)).await?;
+    assert_eq!(first.inserted, 50);
+    assert!(!first.chat.history_complete);
+    let larger = sync(Some(165)).await?;
+    assert_eq!(larger.inserted, 115);
+    assert_eq!(larger.chat.synced_track_count, 165);
+    assert_eq!(
+        *backend.requests.lock().unwrap(),
+        [(None, 50), (None, 99), (Some(165), 66)]
+    );
+    let full = sync(None).await?;
+    assert_eq!(full.inserted, 98);
+    assert_eq!(full.chat.synced_track_count, 263);
+    assert!(full.chat.history_complete);
+    assert_eq!(sync(None).await?.inserted, 0);
+
+    // A capped refresh must leave the gap between the head and the completed archive open.
+    backend.messages.lock().unwrap().extend((264..=420).map(archive_track));
+    assert_eq!(sync(Some(50)).await?.inserted, 50);
+    let caught_up = sync(None).await?;
+    assert_eq!(caught_up.inserted, 107);
+    assert_eq!(caught_up.chat.synced_track_count, 420);
+    assert_eq!(caught_up.chat.last_synced_message_id, 420);
+    Ok(())
+}
+
+#[laravel::test]
+async fn telegram_music_resume_after_failure_keeps_checkpoint_and_rechecks_head(
+    _app: Application,
+) -> laravel::Result<()> {
+    let (owner, chat, mut backend) = music_archive().await?;
+    backend.fail_before = Some(165);
+    let error = media_library::sync_chat_live_with_backend(&owner, chat, None, false, None, None, &backend)
+        .await
+        .unwrap_err();
+    assert_eq!(error.status().as_u16(), 429);
+    let saved = media_library::list_chats(&owner).await?.remove(0);
+    assert_eq!(saved.synced_track_count, 99);
+    assert!(saved.history_in_progress);
+    backend.fail_before = None;
+    backend.repeat_page = true;
+    let error = media_library::sync_chat_live_with_backend(&owner, chat, None, false, None, None, &backend)
+        .await
+        .unwrap_err();
+    assert_eq!(error.status().as_u16(), 503);
+    backend.repeat_page = false;
+    backend.messages.lock().unwrap().push(archive_track(264));
+    let latest =
+        media_library::sync_chat_live_with_backend(&owner, chat, None, false, Some(10), None, &backend).await?;
+    assert!(latest.chat.history_in_progress);
+    assert_eq!(latest.inserted, 1);
+    backend.messages.lock().unwrap().push(archive_track(265));
+    backend.requests.lock().unwrap().clear();
+    let resumed = media_library::sync_chat_live_with_backend(&owner, chat, None, false, None, None, &backend).await?;
+    assert_eq!(
+        *backend.requests.lock().unwrap(),
+        [(Some(165), 99), (Some(66), 99), (None, 99)]
+    );
+    assert_eq!(resumed.inserted, 165);
+    assert_eq!(resumed.chat.synced_track_count, 265);
+    assert!(resumed.chat.history_complete);
+    assert!(!resumed.chat.history_in_progress);
+    Ok(())
+}
+
+async fn playback_fixture(owner: &User, sid: i64) -> laravel::Result<(MockTelegramBackend, String)> {
+    let chat = "-100222333444";
+    let backend = MockTelegramBackend {
+        messages: Arc::new(std::sync::Mutex::new(vec![sample_audio_msg(
+            42,
+            chat,
+            88001,
+            "Midnight Drive",
+            b"valid_ref",
+        )])),
+        payload: Arc::new(vec![7; 1024]),
+        ..Default::default()
+    };
+    let page = list_session_messages_with_backend(
+        owner,
+        sid,
+        ListMessagesQuery {
+            peer_kind: "channel".into(),
+            external_chat_id: chat.into(),
+            limit: Some(10),
+            offset_id: None,
+            filter: None,
+        },
+        &backend,
+    )
+    .await?;
+    Ok((backend, page.data[0].indexed_document_id.clone().unwrap()))
+}
+
+#[cfg(feature = "grammers-client")]
+#[laravel::test(app = tus_app::isolated_tus_app)]
+async fn playback_retries_a_fast_busy_reply_once_before_sending_audio(app: Application) -> laravel::Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::UnixListener;
+
+    let owner = User::factory().create().await?;
+    let sid = create_authorized_session(i64::try_from(owner.id)?, 910_027, 4).await?;
+    let (_, document) = playback_fixture(&owner, sid).await?;
+    let path = format!("/telegram/documents/{document}/stream");
+    let spool = laravel::config().section::<app::config::SpoolStorage>().path.clone();
+    let listener = UnixListener::bind(std::path::Path::new(&spool).join(".telegram-runtime.sock"))?;
+    let supervisor = async {
+        let busy = "Telegram connection is currently busy in another process.";
+        let restricted = "Telegram session is not authorized.";
+        let metadata = serde_json::to_string(&app::domains::telegram::dto::discovery::StreamRangeOutput {
+            status_code: 206,
+            filename: "track.mp3".into(),
+            mime_type: "audio/mpeg".into(),
+            total_size: 1024,
+            start: 0,
+            end_inclusive: 2,
+            bytes: vec![],
+            refreshed_reference: false,
+        })?;
+        for (status, message) in [
+            (409, busy),
+            (200, metadata.as_str()),
+            (409, busy),
+            (409, busy),
+            (409, restricted),
+        ] {
+            let (mut socket, _) = listener.accept().await?;
+            socket.write_all(&[1; 32]).await?;
+            let length = socket.read_u32().await? as usize;
+            assert!(length <= 64 * 1024);
+            socket.read_exact(&mut vec![0; length]).await?;
+            socket.write_u16(status).await?;
+            socket.write_u32(message.len() as u32).await?;
+            socket.write_all(message.as_bytes()).await?;
+            if status == 200 {
+                socket.write_u32(3).await?;
+                socket.write_all(b"abc").await?;
+            }
+        }
+        Ok::<_, laravel::Error>(())
+    };
+    let requests = async {
+        let play = || app.get(&path).acting_as(&owner).header("range", "bytes=0-2");
+        play()
+            .await
+            .assert_status(206)
+            .assert_header("content-range", "bytes 0-2/1024");
+        play()
+            .await
+            .assert_status(409)
+            .assert_header("x-roxi-telegram-state", "busy");
+        let denied = play().await;
+        denied.assert_status(409);
+        assert!(denied.header("x-roxi-telegram-state").is_none());
+    };
+    let (served, ()) = tokio::time::timeout(std::time::Duration::from_secs(6), async {
+        tokio::join!(supervisor, requests)
+    })
+    .await?;
+    served
+}
+
+#[laravel::test(app = tus_app::isolated_tus_app)]
+async fn telegram_stream_points_only_the_owner_to_the_pending_connection(app: Application) -> laravel::Result<()> {
+    use laravel::http::Method;
+
+    let owner = User::factory().create().await?;
+    let stranger = User::factory().create().await?;
+    let sid = create_authorized_session(i64::try_from(owner.id)?, 910_006, 4).await?;
+    let (backend, document) = playback_fixture(&owner, sid).await?;
+    let path = format!("/telegram/documents/{document}/stream");
+    let hint = "x-roxi-telegram-sign-in";
+
+    // Reconnect clears the login but retains both the account binding and the indexed document.
+    db::query!(
+        "UPDATE telegram_sessions SET state='pending', encrypted_snapshot=NULL, verified_home_dc=NULL WHERE id={sid}"
+    )
+    .update()
+    .await?;
+    for method in [Method::GET, Method::HEAD] {
+        let foreign = app.request(method.clone(), &path).acting_as(&stranger).await;
+        foreign.assert_not_found();
+        assert!(foreign.header(hint).is_none());
+        let blocked = app
+            .request(method, &path)
+            .acting_as(&owner)
+            .header("accept", "application/json")
+            .header("range", "bytes=0-")
+            .await;
+        blocked
+            .assert_status(409)
+            .assert_header(hint, &sid.to_string())
+            .assert_header("cache-control", "private, no-store");
+    }
+
+    // A pending reconnect may have a redirect from an older login attempt.
+    // Only explicit sign-in is allowed to consume it, never playback.
+    db::query!("UPDATE telegram_sessions SET encrypted_snapshot='fixture', dc_migration_required_at=clock_timestamp(), migration_target_dc=4 WHERE id={sid}")
+        .update()
+        .await?;
+    for method in [Method::GET, Method::HEAD] {
+        app.request(method, &path)
+            .acting_as(&owner)
+            .header("x-roxi-playback-check", "1")
+            .await
+            .assert_status(409)
+            .assert_header("x-roxi-telegram-state", "sign-in")
+            .assert_header(hint, &sid.to_string());
+    }
+    let redirected = db::query!("SELECT migration_target_dc FROM telegram_sessions WHERE id={sid} AND dc_migration_required_at IS NOT NULL AND state='pending'")
+        .scalar::<i32>()
+        .await?;
+    assert_eq!(redirected, Some(4));
+    db::query!("UPDATE telegram_sessions SET migration_target_dc=NULL WHERE id={sid}")
+        .update()
+        .await?;
+    let unknown = app.request(Method::HEAD, &path).acting_as(&owner).await;
+    unknown
+        .assert_status(409)
+        .assert_header("x-roxi-telegram-state", "migration");
+    assert!(unknown.header(hint).is_none());
+
+    db::query!("UPDATE telegram_sessions SET state='authorized', dc_migration_required_at=NULL, verified_home_dc=4 WHERE id={sid}")
+        .update()
+        .await?;
+    let ready = app.request(Method::HEAD, &path).acting_as(&owner).await;
+    ready.assert_ok();
+    assert!(ready.header(hint).is_none());
+    #[cfg(feature = "grammers-client")]
+    {
+        use app::domains::telegram::registry;
+        let lease = registry::acquire(i64::try_from(owner.id)?, sid).await?;
+        app.request(Method::HEAD, &path).acting_as(&owner).await.assert_ok();
+        let busy = app
+            .request(Method::HEAD, &path)
+            .acting_as(&owner)
+            .header("x-roxi-playback-check", "1")
+            .await;
+        busy.assert_status(409)
+            .assert_header("x-roxi-telegram-state", "busy")
+            .assert_header("cache-control", "private, no-store");
+        assert!(busy.header(hint).is_none());
+        registry::release(&lease).await?;
+        app.request(Method::HEAD, &path).acting_as(&owner).await.assert_ok();
+    }
+
+    let stream =
+        stream_document_range_with_backend(&owner, document.parse()?, Some("bytes=0-511"), false, &backend).await?;
+    assert_eq!(stream.status_code, 206);
+    assert_eq!(stream.bytes, vec![7; 512]);
+
+    db::query!("UPDATE telegram_sessions SET dc_migration_required_at=clock_timestamp() WHERE id={sid}")
+        .update()
+        .await?;
+    let migration = app.request(Method::HEAD, &path).acting_as(&owner).await;
+    migration.assert_status(409);
+    assert!(migration.header(hint).is_none());
+    migration.assert_header("x-roxi-telegram-state", "migration");
+    db::query!("UPDATE telegram_sessions SET dc_migration_required_at=NULL, authentication_required_at=clock_timestamp() WHERE id={sid}")
+        .update()
+        .await?;
+    let authentication = app.request(Method::HEAD, &path).acting_as(&owner).await;
+    authentication.assert_status(409);
+    assert!(authentication.header(hint).is_none());
+    authentication.assert_header("x-roxi-telegram-state", "authentication");
     Ok(())
 }
 
@@ -714,7 +1067,7 @@ async fn telegram_discovery_dialog_search_and_pagination(app: Application) -> la
     .await?;
     let chat_id = chat.id.parse::<i64>().unwrap();
     let sync_fallback =
-        media_library::sync_chat_live_with_backend(&owner, chat_id, Some(sid), false, Some(25), &backend).await?;
+        media_library::sync_chat_live_with_backend(&owner, chat_id, Some(sid), false, Some(25), None, &backend).await?;
     assert_eq!(sync_fallback.inserted, 1);
 
     // Unsupported peer kind returns validation error cleanly even when `q` is provided.
@@ -777,5 +1130,228 @@ async fn music_discovery_connections_exclude_other_users_unavailable_and_service
     db::query!("INSERT INTO managed_telegram_accounts (session_id,owner_user_id,telegram_account_id,state,username,quota_mib,max_file_mib,max_users)
         VALUES ({sid},{user_id},920001,'pairing','fixture_music',1024,100,10)").insert().await?;
     assert_eq!(app.get(path).acting_as(&owner).await.json()["data"], json!([]));
+    Ok(())
+}
+
+#[laravel::test(app = tus_app::isolated_tus_app)]
+async fn telegram_music_sync_to_playlist_authorization_and_multi_channel_idempotency(
+    app: Application,
+) -> laravel::Result<()> {
+    let owner = User::factory().create().await?;
+    let stranger = User::factory().create().await?;
+    let viewer = User::factory().create().await?;
+    let sid = create_authorized_session(i64::try_from(owner.id)?, 930_001, 4).await?;
+
+    let chat1 = media_library::upsert_chat(
+        &owner,
+        UpsertMediaChatInput {
+            session_id: Some(sid),
+            peer_kind: "channel".into(),
+            external_chat_id: "-100930001".into(),
+            title: "Choices One".into(),
+            username: None,
+        },
+    )
+    .await?;
+    let chat1_id: i64 = chat1.id.parse()?;
+
+    let chat2 = media_library::upsert_chat(
+        &owner,
+        UpsertMediaChatInput {
+            session_id: Some(sid),
+            peer_kind: "channel".into(),
+            external_chat_id: "-100930002".into(),
+            title: "Choices Two".into(),
+            username: None,
+        },
+    )
+    .await?;
+    let chat2_id: i64 = chat2.id.parse()?;
+
+    let backend1 = MockTelegramBackend {
+        messages: Arc::new(std::sync::Mutex::new(
+            (1..=140)
+                .map(|id| sample_audio_msg(id, "-100930001", 930_000 + i64::from(id), &format!("C1 {id}"), b"ref"))
+                .collect(),
+        )),
+        ..Default::default()
+    };
+    let backend2 = MockTelegramBackend {
+        messages: Arc::new(std::sync::Mutex::new(
+            (1..=15)
+                .map(|id| sample_audio_msg(id, "-100930002", 940_000 + i64::from(id), &format!("C2 {id}"), b"ref"))
+                .collect(),
+        )),
+        ..Default::default()
+    };
+
+    let manual = app
+        .post("/media/playlists")
+        .acting_as(&owner)
+        .json(json!({ "name": "Choices All", "kind": "manual" }))
+        .await;
+    manual.assert_created();
+    let pl_id: i64 = manual.json()["id"].as_str().unwrap().parse()?;
+
+    let smart = app
+        .post("/media/playlists")
+        .acting_as(&owner)
+        .json(json!({ "name": "Smart Favs", "kind": "smart", "smart_rules": { "favorite": true } }))
+        .await;
+    smart.assert_created();
+    let smart_id: i64 = smart.json()["id"].as_str().unwrap().parse()?;
+
+    let stranger_pl = app
+        .post("/media/playlists")
+        .acting_as(&stranger)
+        .json(json!({ "name": "Stranger Mix", "kind": "manual" }))
+        .await;
+    stranger_pl.assert_created();
+    let stranger_pl_id: i64 = stranger_pl.json()["id"].as_str().unwrap().parse()?;
+
+    let shared_viewer_pl = app
+        .post("/media/playlists")
+        .acting_as(&owner)
+        .json(json!({ "name": "Viewer Only", "kind": "manual", "collaborative": true }))
+        .await;
+    shared_viewer_pl.assert_created();
+    let shared_viewer_pl_id: i64 = shared_viewer_pl.json()["id"].as_str().unwrap().parse()?;
+    app.post(format!("/media/playlists/{shared_viewer_pl_id}/members"))
+        .acting_as(&owner)
+        .json(json!({ "email": viewer.email, "role": "viewer" }))
+        .await
+        .assert_ok();
+    let viewer_sid = create_authorized_session(i64::try_from(viewer.id)?, 930_002, 4).await?;
+    let viewer_chat = media_library::upsert_chat(
+        &viewer,
+        UpsertMediaChatInput {
+            session_id: Some(viewer_sid),
+            peer_kind: "channel".into(),
+            external_chat_id: "-100930099".into(),
+            title: "Viewer Chan".into(),
+            username: None,
+        },
+    )
+    .await?;
+    let viewer_chat_id: i64 = viewer_chat.id.parse()?;
+
+    // HTTP validation & authorization on JSON sync-live, NDJSON progress sync-live, and POST /sync.
+    for (actor, cid, pid, expected) in [
+        (&owner, chat1_id, 0, 422),
+        (&owner, chat1_id, smart_id, 422),
+        (&owner, chat1_id, stranger_pl_id, 404),
+        (&viewer, viewer_chat_id, shared_viewer_pl_id, 403),
+    ] {
+        app.post(format!("/media/chats/{cid}/sync-live"))
+            .acting_as(actor)
+            .json(json!({ "all_history": true, "playlist_id": pid }))
+            .await
+            .assert_status(expected);
+        app.post(format!("/media/chats/{cid}/sync"))
+            .acting_as(actor)
+            .json(json!({
+                "playlist_id": pid,
+                "tracks": [{ "external_message_id": 1, "title": "Track 1" }]
+            }))
+            .await
+            .assert_status(expected);
+        let ndjson = app
+            .post(format!("/media/chats/{cid}/sync-live"))
+            .acting_as(actor)
+            .json(json!({ "all_history": true, "progress": true, "playlist_id": pid }))
+            .await;
+        ndjson.assert_ok().assert_header("content-type", "application/x-ndjson");
+        let last: serde_json::Value = serde_json::from_str(ndjson.text().lines().last().unwrap())?;
+        assert_eq!(last["stage"], "error");
+        assert_eq!(last["status"], expected);
+    }
+
+    // Seed 50 tracks without playlist first, then sync full history into `pl_id`.
+    let initial =
+        media_library::sync_chat_live_with_backend(&owner, chat1_id, None, false, Some(50), None, &backend1).await?;
+    assert_eq!(initial.inserted, 50);
+    assert_eq!(initial.playlist_added, 0);
+
+    let full_to_pl =
+        media_library::sync_chat_live_with_backend(&owner, chat1_id, None, false, None, Some(pl_id), &backend1).await?;
+    assert_eq!(full_to_pl.inserted, 90);
+    assert_eq!(full_to_pl.playlist_added, 140);
+    assert!(full_to_pl.chat.history_complete);
+
+    // Re-syncing the same channel into the same playlist is idempotent.
+    let resync =
+        media_library::sync_chat_live_with_backend(&owner, chat1_id, None, false, None, Some(pl_id), &backend1).await?;
+    assert_eq!(resync.inserted, 0);
+    assert_eq!(resync.playlist_added, 0);
+
+    // Syncing an already-completed channel with all_history into a fresh playlist attaches ALL 140 tracks.
+    let fresh_all = app
+        .post("/media/playlists")
+        .acting_as(&owner)
+        .json(json!({ "name": "Fresh All", "kind": "manual" }))
+        .await;
+    fresh_all.assert_created();
+    let fresh_all_id: i64 = fresh_all.json()["id"].as_str().unwrap().parse()?;
+    let attach_all =
+        media_library::sync_chat_live_with_backend(&owner, chat1_id, None, false, None, Some(fresh_all_id), &backend1)
+            .await?;
+    assert_eq!(attach_all.inserted, 0);
+    assert_eq!(attach_all.playlist_added, 140);
+
+    // Syncing an already-completed channel with bounded limit attaches ONLY the latest 10 tracks.
+    let fresh_ten = app
+        .post("/media/playlists")
+        .acting_as(&owner)
+        .json(json!({ "name": "Fresh Ten", "kind": "manual" }))
+        .await;
+    fresh_ten.assert_created();
+    let fresh_ten_id: i64 = fresh_ten.json()["id"].as_str().unwrap().parse()?;
+    let attach_ten = media_library::sync_chat_live_with_backend(
+        &owner,
+        chat1_id,
+        None,
+        false,
+        Some(10),
+        Some(fresh_ten_id),
+        &backend1,
+    )
+    .await?;
+    assert_eq!(attach_ten.inserted, 0);
+    assert_eq!(attach_ten.playlist_added, 10);
+
+    // Syncing a second channel into `pl_id` appends all 15 tracks with contiguous positions 0..154.
+    let second_to_pl =
+        media_library::sync_chat_live_with_backend(&owner, chat2_id, None, false, None, Some(pl_id), &backend2).await?;
+    assert_eq!(second_to_pl.inserted, 15);
+    assert_eq!(second_to_pl.playlist_added, 15);
+
+    let detail = app.get(format!("/media/playlists/{pl_id}")).acting_as(&owner).await;
+    detail.assert_ok();
+    assert_eq!(detail.json()["tracks"].as_array().unwrap().len(), 155);
+    let positions: Vec<i32> =
+        db::query!("SELECT position FROM media_playlist_tracks WHERE playlist_id = {pl_id} ORDER BY position ASC")
+            .select()
+            .await?
+            .into_iter()
+            .map(|r| r.try_get::<i32>("position"))
+            .collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(positions, (0..155).collect::<Vec<i32>>());
+
+    let ten_detail = app
+        .get(format!("/media/playlists/{fresh_ten_id}"))
+        .acting_as(&owner)
+        .await;
+    ten_detail.assert_ok();
+    let ten_body = ten_detail.json();
+    let ten_titles: Vec<&str> = ten_body["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(ten_titles.len(), 10);
+    assert_eq!(ten_titles[0], "C1 140");
+    assert_eq!(ten_titles[9], "C1 131");
+
     Ok(())
 }

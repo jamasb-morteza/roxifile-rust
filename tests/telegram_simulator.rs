@@ -5,6 +5,9 @@ mod file_manager_e2e;
 mod proxy_crash;
 #[path = "support/telegram_simulator.rs"]
 mod simulator;
+#[cfg(target_os = "linux")]
+#[path = "support/telegram_mesh_restart.rs"]
+mod telegram_mesh_restart;
 
 use app::{
     domains::{
@@ -2292,6 +2295,7 @@ async fn http_request(
     body: &[u8],
 ) -> std::io::Result<HttpResponse> {
     let client = reqwest::Client::builder()
+        .no_proxy()
         .pool_max_idle_per_host(0)
         .redirect(reqwest::redirect::Policy::none())
         .build()
@@ -2380,7 +2384,9 @@ impl Drop for HttpServerChild {
 fn crash_cluster_root() -> std::path::PathBuf {
     let path =
         std::path::PathBuf::from(std::env::var_os("ROXI_CRASH_CLUSTER_ROOT").expect("run scripts/qa-crash-local.sh"));
-    assert_eq!(path.parent(), Some(std::path::Path::new("/tmp")));
+    let target = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
+    assert!(path.parent() == Some(target.as_path()) || path.parent() == Some(std::path::Path::new("/tmp")));
+    assert_eq!(std::fs::canonicalize(&path).unwrap(), path);
     assert!(
         path.file_name()
             .unwrap()
@@ -12864,6 +12870,110 @@ async fn global_trash_verified_files_mixed_restore_and_purge_are_owner_scoped(ap
     Ok(())
 }
 
+async fn assert_foreign_download_and_upload_routes_hidden(
+    app: &Application,
+    bob: &User,
+    fa: i64,
+    fb: i64,
+    dbb: i64,
+    da: i64,
+) -> laravel::Result<()> {
+    use serde_json::json;
+    let item = |id: i64| json!({"kind":"file","id":id.to_string()});
+    // Matching content and a guessed share-looking query cannot broaden scope.
+    for suffix in [
+        "properties",
+        "versions",
+        "download?version=1",
+        "preview",
+        "preview-text",
+        "download-status",
+    ] {
+        let path = format!("/files/{fa}/{suffix}");
+        app.get(&path).acting_as(bob).await.assert_not_found();
+    }
+    app.request(laravel::http::Method::HEAD, format!("/files/{fa}/download"))
+        .acting_as(bob)
+        .await
+        .assert_not_found();
+    app.post(format!("/files/{fa}/download-status"))
+        .acting_as(bob)
+        .await
+        .assert_not_found();
+    for action in ["pause", "resume", "cancel", "evict"] {
+        app.patch(format!("/files/{fa}/download-status"))
+            .acting_as(bob)
+            .json(json!({"action":action}))
+            .await
+            .assert_not_found();
+    }
+    app.get(format!("/directories/{da}/breadcrumbs"))
+        .acting_as(bob)
+        .await
+        .assert_not_found();
+    app.get(format!("/files/verified?directory={da}"))
+        .acting_as(bob)
+        .await
+        .assert_not_found();
+    app.get(format!("/directories?directory={da}"))
+        .acting_as(bob)
+        .await
+        .assert_not_found();
+    app.get("/files/verified?collection=duplicates")
+        .acting_as(bob)
+        .await
+        .assert_ok()
+        .assert_json_count_at("data", 0);
+    for action in ["copy", "move"] {
+        app.post("/files/bulk")
+            .acting_as(bob)
+            .json(json!({"action":action,"items":[item(fb),item(fa)],"parent_id":dbb.to_string()}))
+            .await
+            .assert_not_found();
+        app.post("/files/bulk")
+            .acting_as(bob)
+            .json(json!({"action":action,"items":[item(fb)],"parent_id":da.to_string()}))
+            .await
+            .assert_not_found();
+        app.post("/files/bulk")
+            .acting_as(bob)
+            .json(
+                json!({"action":action,"items":[{"kind":"directory","id":dbb.to_string()}],"parent_id":da.to_string()}),
+            )
+            .await
+            .assert_not_found();
+    }
+    app.post(format!("/files/{fa}/copy"))
+        .acting_as(bob)
+        .json(json!({"parent_id":dbb.to_string()}))
+        .await
+        .assert_not_found();
+    app.post(format!("/files/{fb}/copy"))
+        .acting_as(bob)
+        .json(json!({"parent_id":da.to_string()}))
+        .await
+        .assert_not_found();
+    app.patch(format!("/files/{fb}"))
+        .acting_as(bob)
+        .json(json!({"action":"move","parent_id":da.to_string()}))
+        .await
+        .assert_not_found();
+    app.post(format!("/files/{fb}/versions"))
+        .acting_as(bob)
+        .json(json!({"expected_version":1,"source_file_id":fa.to_string(),"source_version":1}))
+        .await
+        .assert_not_found();
+    app.patch("/files/bulk-metadata").acting_as(bob).json(json!({"items":[{"id":fb.to_string(),"revision":"0"},{"id":fa.to_string(),"revision":"0"}],"key":"project","action":"set","value":"forged"})).await.assert_not_found();
+    for action in ["trash", "restore"] {
+        app.post("/files/bulk")
+            .acting_as(bob)
+            .json(json!({"action":action,"items":[item(fb),item(fa)]}))
+            .await
+            .assert_not_found();
+    }
+    Ok(())
+}
+
 /// Until explicit grants exist, knowing another owner's IDs or identical
 /// content digest must not confer catalog, storage or destination authority.
 #[laravel::test(app = isolated_tus_app)]
@@ -12980,97 +13090,7 @@ async fn sharing_boundary_never_combines_foreign_sources_or_destinations(app: Ap
     let reserved_a = spool.audit_budget(alice_id).await?.owner_reserved_bytes;
     let reserved_b = spool.audit_budget(bob_id).await?.owner_reserved_bytes;
     let item = |id: i64| json!({"kind":"file","id":id.to_string()});
-    // Matching content and a guessed share-looking query cannot broaden scope.
-    for suffix in [
-        "properties",
-        "versions",
-        "download?version=1",
-        "preview",
-        "preview-text",
-        "download-status",
-    ] {
-        let path = format!("/files/{fa}/{suffix}");
-        app.get(&path).acting_as(&bob).await.assert_not_found();
-    }
-    app.request(laravel::http::Method::HEAD, format!("/files/{fa}/download"))
-        .acting_as(&bob)
-        .await
-        .assert_not_found();
-    app.post(format!("/files/{fa}/download-status"))
-        .acting_as(&bob)
-        .await
-        .assert_not_found();
-    for action in ["pause", "resume", "cancel", "evict"] {
-        app.patch(format!("/files/{fa}/download-status"))
-            .acting_as(&bob)
-            .json(json!({"action":action}))
-            .await
-            .assert_not_found();
-    }
-    app.get(format!("/directories/{da}/breadcrumbs"))
-        .acting_as(&bob)
-        .await
-        .assert_not_found();
-    app.get(format!("/files/verified?directory={da}"))
-        .acting_as(&bob)
-        .await
-        .assert_not_found();
-    app.get(format!("/directories?directory={da}"))
-        .acting_as(&bob)
-        .await
-        .assert_not_found();
-    app.get("/files/verified?collection=duplicates")
-        .acting_as(&bob)
-        .await
-        .assert_ok()
-        .assert_json_count_at("data", 0);
-    for action in ["copy", "move"] {
-        app.post("/files/bulk")
-            .acting_as(&bob)
-            .json(json!({"action":action,"items":[item(fb),item(fa)],"parent_id":dbb.to_string()}))
-            .await
-            .assert_not_found();
-        app.post("/files/bulk")
-            .acting_as(&bob)
-            .json(json!({"action":action,"items":[item(fb)],"parent_id":da.to_string()}))
-            .await
-            .assert_not_found();
-        app.post("/files/bulk")
-            .acting_as(&bob)
-            .json(
-                json!({"action":action,"items":[{"kind":"directory","id":dbb.to_string()}],"parent_id":da.to_string()}),
-            )
-            .await
-            .assert_not_found();
-    }
-    app.post(format!("/files/{fa}/copy"))
-        .acting_as(&bob)
-        .json(json!({"parent_id":dbb.to_string()}))
-        .await
-        .assert_not_found();
-    app.post(format!("/files/{fb}/copy"))
-        .acting_as(&bob)
-        .json(json!({"parent_id":da.to_string()}))
-        .await
-        .assert_not_found();
-    app.patch(format!("/files/{fb}"))
-        .acting_as(&bob)
-        .json(json!({"action":"move","parent_id":da.to_string()}))
-        .await
-        .assert_not_found();
-    app.post(format!("/files/{fb}/versions"))
-        .acting_as(&bob)
-        .json(json!({"expected_version":1,"source_file_id":fa.to_string(),"source_version":1}))
-        .await
-        .assert_not_found();
-    app.patch("/files/bulk-metadata").acting_as(&bob).json(json!({"items":[{"id":fb.to_string(),"revision":"0"},{"id":fa.to_string(),"revision":"0"}],"key":"project","action":"set","value":"forged"})).await.assert_not_found();
-    for action in ["trash", "restore"] {
-        app.post("/files/bulk")
-            .acting_as(&bob)
-            .json(json!({"action":action,"items":[item(fb),item(fa)]}))
-            .await
-            .assert_not_found();
-    }
+    assert_foreign_download_and_upload_routes_hidden(&app, &bob, fa, fb, dbb, da).await?;
     let request = "c5dfd923-798b-45d0-9991-c9e8e7c00101";
     let copy = copy_workflow::copy_once(&alice, request, fa, Some(da), Some("Alice alias")).await?;
     assert!(

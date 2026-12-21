@@ -2101,26 +2101,31 @@ function FileManager({
                                                     )}
                                                     {!error && !trash && !collection && !directory && (
                                                         <div className="mt-2 grid w-full gap-2 rounded-xl border border-border/70 bg-muted/25 p-3 text-start text-xs sm:grid-cols-2">
-                                                            <Link
-                                                                href="/account?section=connections"
-                                                                className="interactive-card flex items-start gap-2 rounded-lg border border-border/60 bg-card/85 p-2.5 hover:border-primary/40"
+                                                            <button
+                                                                type="button"
+                                                                onClick={() =>
+                                                                    window.dispatchEvent(
+                                                                        new Event('roxifile:open-onboarding'),
+                                                                    )
+                                                                }
+                                                                className="interactive-card flex items-start gap-2 rounded-lg border border-border/60 bg-card/85 p-2.5 text-start hover:border-primary/40"
                                                             >
                                                                 <IconBadge icon={Cloud} tone="sky" size="xs" />
                                                                 <div className="min-w-0">
                                                                     <p className="font-medium text-foreground">
                                                                         {t(
-                                                                            '1. Connect cloud storage',
-                                                                            '۱. اتصال فضای ذخیره',
+                                                                            '1. Quick start (Telegram & first Drive)',
+                                                                            '۱. راهنمای شروع سریع (تلگرام و اولین درایو)',
                                                                         )}
                                                                     </p>
                                                                     <p className="text-[11px] text-muted-foreground">
                                                                         {t(
-                                                                            'Link Telegram or S3 in settings',
-                                                                            'تلگرام یا S3 را در تنظیمات متصل کنید',
+                                                                            'Guided setup for Telegram, Drive, upload & music',
+                                                                            'راه‌اندازی سادهٔ تلگرام، درایو، آپلود و موسیقی',
                                                                         )}
                                                                     </p>
                                                                 </div>
-                                                            </Link>
+                                                            </button>
                                                             <Link
                                                                 href="/storage-network"
                                                                 className="interactive-card flex items-start gap-2 rounded-lg border border-border/60 bg-card/85 p-2.5 hover:border-primary/40"

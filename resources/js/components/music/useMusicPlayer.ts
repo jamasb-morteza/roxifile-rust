@@ -1,24 +1,168 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+    clearPlaybackResume,
+    computeCrossfadeGains,
+    DEFAULT_VISUALIZER_PREFERENCES,
+    loadPlaybackResume,
+    loadVisualizerPreferences,
+    savePlaybackResume,
+    saveVisualizerPreferences,
+    syncMediaSession,
+    parsePlaybackSyncEvent,
+    type MediaSessionLike,
+    type VisualizerPreferences,
+} from '../../lib/media-player-engine';
 import { watchStoragePlayback } from '../../lib/playback-feedback';
 import { nextTrack, shuffleQueue, type MusicTrack, type RepeatMode } from './player-state';
 
-export function useMusicPlayer() {
+export type PlayEventReport = {
+    track: MusicTrack;
+    listenedSeconds: number;
+    completed: boolean;
+    skipped: boolean;
+};
+
+export type UseMusicPlayerOptions = {
+    ownerKey?: string | null;
+    onPlayReport?: (report: PlayEventReport) => void;
+};
+
+const OWNER_EVENT = 'roxifile:offline-owner-change';
+
+function safeStorage(): Storage | null {
+    try {
+        return typeof window !== 'undefined' ? window.localStorage : null;
+    } catch {
+        return null;
+    }
+}
+
+export function useMusicPlayer(options?: UseMusicPlayerOptions) {
+    const ownerKey = options?.ownerKey ?? null;
+    const onPlayReportRef = useRef(options?.onPlayReport);
+    onPlayReportRef.current = options?.onPlayReport;
+
     const audio = useRef<HTMLAudioElement>(null);
+    const crossfadeAudio = useRef<HTMLAudioElement>(null);
     const graph = useRef<{ context: AudioContext; analyser: AnalyserNode } | null>(null);
     const sequence = useRef(0);
+    const tabId = useRef(
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+            ? crypto.randomUUID()
+            : `tab-${Math.random().toString(36).slice(2)}`,
+    );
+    const original = useRef<MusicTrack[]>([]);
+    const pendingSeekRef = useRef<number | null>(null);
+    const lastSavedAtRef = useRef(0);
+    const crossfadeTimerRef = useRef<number | null>(null);
+    const crossfadeActiveRef = useRef(false);
+
     const [track, setTrack] = useState<MusicTrack | null>(null);
     const [queue, setQueue] = useState<MusicTrack[]>([]);
-    const original = useRef<MusicTrack[]>([]);
     const [playing, setPlaying] = useState(false);
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState(false);
     const [position, setPosition] = useState(0);
     const [duration, setDuration] = useState<number | null>(null);
     const [volume, setVolume] = useState(0.7);
+    const [muted, setMuted] = useState(false);
     const [repeat, setRepeat] = useState<RepeatMode>('off');
     const [shuffle, setShuffle] = useState(false);
+    const [crossfadeSeconds, setCrossfadeSecondsState] = useState(0);
     const [panel, setPanel] = useState<'queue' | 'player' | null>(null);
     const [analyser, setAnalyser] = useState<AnalyserNode | null>(null);
+    const [visualizerPrefs, setVisualizerPrefs] = useState<VisualizerPreferences>(() => {
+        const storage = safeStorage();
+        return ownerKey && storage ? loadVisualizerPreferences(storage, ownerKey) : DEFAULT_VISUALIZER_PREFERENCES;
+    });
+
+    const trackRef = useRef<MusicTrack | null>(null);
+    const queueRef = useRef<MusicTrack[]>([]);
+    const playingRef = useRef(false);
+    const positionRef = useRef(0);
+    const durationRef = useRef<number | null>(null);
+    const volumeRef = useRef(0.7);
+    const mutedRef = useRef(false);
+    const repeatRef = useRef<RepeatMode>('off');
+    const shuffleRef = useRef(false);
+    const crossfadeRef = useRef(0);
+
+    trackRef.current = track;
+    queueRef.current = queue;
+    playingRef.current = playing;
+    positionRef.current = position;
+    durationRef.current = duration;
+    volumeRef.current = volume;
+    mutedRef.current = muted;
+    repeatRef.current = repeat;
+    shuffleRef.current = shuffle;
+    crossfadeRef.current = crossfadeSeconds;
+
+    const effectiveVolume = useCallback(() => (mutedRef.current ? 0 : volumeRef.current), []);
+
+    const persistSnapshot = useCallback(
+        (overrides?: {
+            track?: MusicTrack | null;
+            positionSeconds?: number;
+            volume?: number;
+            repeat?: RepeatMode;
+            shuffle?: boolean;
+            crossfadeSeconds?: number;
+            isPlaying?: boolean;
+        }) => {
+            if (!ownerKey) return;
+            const storage = safeStorage();
+            const current = overrides?.track !== undefined ? overrides.track : trackRef.current;
+            if (!storage || !current) return;
+            try {
+                savePlaybackResume(storage, {
+                    ownerKey,
+                    trackId: current.id,
+                    positionSeconds: overrides?.positionSeconds ?? positionRef.current,
+                    volume: overrides?.volume ?? volumeRef.current,
+                    repeat: overrides?.repeat ?? repeatRef.current,
+                    shuffle: overrides?.shuffle ?? shuffleRef.current,
+                    crossfadeSeconds: overrides?.crossfadeSeconds ?? crossfadeRef.current,
+                    updatedAtMs: Date.now(),
+                    tabId: tabId.current,
+                    isPlaying: overrides?.isPlaying ?? playingRef.current,
+                    track: {
+                        id: current.id,
+                        title: current.title,
+                        artist: current.artist,
+                        album: current.album,
+                        duration: current.duration,
+                        source: current.source,
+                        ...(current.artwork ? { artwork: current.artwork } : {}),
+                        ...(current.playlistId ? { playlistId: current.playlistId } : {}),
+                    },
+                });
+                lastSavedAtRef.current = Date.now();
+            } catch {
+                // Ignore storage quota or private-mode errors.
+            }
+        },
+        [ownerKey],
+    );
+
+    const cancelCrossfade = useCallback(() => {
+        if (crossfadeTimerRef.current !== null) {
+            window.clearInterval(crossfadeTimerRef.current);
+            crossfadeTimerRef.current = null;
+        }
+        crossfadeActiveRef.current = false;
+        const secondary = crossfadeAudio.current;
+        if (secondary) {
+            secondary.pause();
+            secondary.removeAttribute('src');
+            secondary.load();
+            secondary.volume = 0;
+        }
+        if (audio.current) {
+            audio.current.volume = volumeRef.current;
+            audio.current.muted = mutedRef.current;
+        }
+    }, []);
 
     const source = track?.source;
     useEffect(() => {
@@ -28,11 +172,23 @@ export function useMusicPlayer() {
 
     const reset = useCallback(() => {
         sequence.current++;
+        cancelCrossfade();
+        pendingSeekRef.current = null;
         const element = audio.current;
         if (element) {
             element.pause();
             element.removeAttribute('src');
             element.load();
+        }
+        if (ownerKey) {
+            const storage = safeStorage();
+            if (storage) {
+                try {
+                    clearPlaybackResume(storage, ownerKey);
+                } catch {
+                    // Ignore storage errors on clear.
+                }
+            }
         }
         setTrack(null);
         setQueue([]);
@@ -45,177 +201,577 @@ export function useMusicPlayer() {
         setPanel(null);
         setRepeat('off');
         setShuffle(false);
-    }, []);
+    }, [cancelCrossfade, ownerKey]);
+
+    useEffect(() => {
+        const storage = safeStorage();
+        if (!ownerKey || !storage) return;
+        setVisualizerPrefs(loadVisualizerPreferences(storage, ownerKey));
+        const snapshot = loadPlaybackResume(storage, ownerKey);
+        if (!snapshot) return;
+        setVolume(snapshot.volume);
+        volumeRef.current = snapshot.volume;
+        setRepeat(snapshot.repeat);
+        repeatRef.current = snapshot.repeat;
+        setShuffle(snapshot.shuffle);
+        shuffleRef.current = snapshot.shuffle;
+        setCrossfadeSecondsState(snapshot.crossfadeSeconds);
+        crossfadeRef.current = snapshot.crossfadeSeconds;
+        if (audio.current) audio.current.volume = snapshot.volume;
+        if (snapshot.track) {
+            const restored: MusicTrack = {
+                id: snapshot.track.id,
+                title: snapshot.track.title,
+                artist: snapshot.track.artist,
+                album: snapshot.track.album ?? '',
+                duration: snapshot.track.duration ?? null,
+                source: snapshot.track.source,
+                ...(snapshot.track.artwork ? { artwork: snapshot.track.artwork } : {}),
+                ...(snapshot.track.playlistId ? { playlistId: snapshot.track.playlistId } : {}),
+            };
+            original.current = [restored];
+            setQueue([restored]);
+            setTrack(restored);
+            setPosition(snapshot.positionSeconds);
+            positionRef.current = snapshot.positionSeconds;
+            pendingSeekRef.current = snapshot.positionSeconds;
+            if (audio.current) {
+                audio.current.src = restored.source;
+                audio.current.volume = snapshot.volume;
+            }
+        }
+    }, [ownerKey]);
+
     useEffect(() => {
         const element = audio.current;
-        const clear = () => reset();
-        const scopeChanged = (event: StorageEvent) => {
+        const secondary = crossfadeAudio.current;
+        const onOwnerClear = () => reset();
+        const onPageHide = () => {
+            persistSnapshot({ isPlaying: false });
+            cancelCrossfade();
+            element?.pause();
+        };
+        const onStorage = (event: StorageEvent) => {
             if (
                 event.key === null ||
                 event.key === 'roxifile.offline-owner.v1' ||
                 event.key === 'roxifile.offline-epoch.v1'
-            )
+            ) {
                 reset();
+                return;
+            }
+            if (!ownerKey) return;
+            const synced = parsePlaybackSyncEvent(event.key, event.newValue, ownerKey);
+            if (!synced || !synced.tabId || synced.tabId === tabId.current) return;
+            setVolume(synced.volume);
+            volumeRef.current = synced.volume;
+            setRepeat(synced.repeat);
+            repeatRef.current = synced.repeat;
+            setShuffle(synced.shuffle);
+            shuffleRef.current = synced.shuffle;
+            setCrossfadeSecondsState(synced.crossfadeSeconds);
+            crossfadeRef.current = synced.crossfadeSeconds;
+            if (audio.current) audio.current.volume = synced.volume;
+            if (synced.isPlaying) {
+                cancelCrossfade();
+                audio.current?.pause();
+                setPlaying(false);
+                setLoading(false);
+            } else if (audio.current?.paused !== false && synced.track && synced.track.id !== trackRef.current?.id) {
+                const next: MusicTrack = {
+                    id: synced.track.id,
+                    title: synced.track.title,
+                    artist: synced.track.artist,
+                    album: synced.track.album ?? '',
+                    duration: synced.track.duration ?? null,
+                    source: synced.track.source,
+                    ...(synced.track.artwork ? { artwork: synced.track.artwork } : {}),
+                    ...(synced.track.playlistId ? { playlistId: synced.track.playlistId } : {}),
+                };
+                original.current = [next];
+                setQueue([next]);
+                setTrack(next);
+                setPosition(synced.positionSeconds);
+                positionRef.current = synced.positionSeconds;
+                pendingSeekRef.current = synced.positionSeconds;
+                if (audio.current) {
+                    audio.current.src = next.source;
+                    audio.current.volume = synced.volume;
+                }
+            }
         };
-        window.addEventListener('roxifile:offline-owner-change', clear);
-        window.addEventListener('pagehide', clear);
-        window.addEventListener('storage', scopeChanged);
+        window.addEventListener(OWNER_EVENT, onOwnerClear);
+        window.addEventListener('pagehide', onPageHide);
+        window.addEventListener('storage', onStorage);
         return () => {
-            window.removeEventListener('roxifile:offline-owner-change', clear);
-            window.removeEventListener('pagehide', clear);
-            window.removeEventListener('storage', scopeChanged);
+            window.removeEventListener(OWNER_EVENT, onOwnerClear);
+            window.removeEventListener('pagehide', onPageHide);
+            window.removeEventListener('storage', onStorage);
             sequence.current++;
+            if (crossfadeTimerRef.current !== null) {
+                window.clearInterval(crossfadeTimerRef.current);
+                crossfadeTimerRef.current = null;
+            }
             if (element) {
                 element.pause();
                 element.removeAttribute('src');
                 element.load();
+            }
+            if (secondary) {
+                secondary.pause();
+                secondary.removeAttribute('src');
+                secondary.load();
             }
             if (graph.current) {
                 void graph.current.context.close().catch(() => {});
                 graph.current = null;
             }
         };
-    }, [reset]);
-    const play = useCallback((element: HTMLAudioElement, token: number) => {
-        if (graph.current?.context.state === 'suspended') void graph.current.context.resume().catch(() => {});
-        void element.play().catch((err) => {
-            if (err instanceof DOMException && err.name === 'AbortError') return;
-            if (sequence.current === token) {
-                setPlaying(false);
-                setLoading(false);
-                setError(true);
+    }, [cancelCrossfade, ownerKey, persistSnapshot, reset]);
+
+    const enableWaveform = useCallback(async () => {
+        const element = audio.current;
+        if (!element || typeof AudioContext === 'undefined') return false;
+        let pending: AudioContext | undefined;
+        try {
+            if (!graph.current) {
+                // Leave native playback intact if the browser cannot activate Web Audio.
+                pending = new AudioContext();
+                await pending.resume();
+                if (element !== audio.current || graph.current) {
+                    void pending.close();
+                    return Boolean(graph.current);
+                }
+                const node = pending.createAnalyser();
+                node.fftSize = visualizerPrefs.fftSize;
+                node.smoothingTimeConstant = visualizerPrefs.smoothing;
+                node.connect(pending.destination);
+                pending.createMediaElementSource(element).connect(node);
+                graph.current = { context: pending, analyser: node };
+                setAnalyser(node);
+                if (crossfadeAudio.current) pending.createMediaElementSource(crossfadeAudio.current).connect(node);
+            } else {
+                await graph.current.context.resume();
             }
-        });
+            return true;
+        } catch {
+            if (pending && pending !== graph.current?.context) void pending.close().catch(() => {});
+            return false;
+        }
+    }, [visualizerPrefs.fftSize, visualizerPrefs.smoothing]);
+
+    const play = useCallback(
+        (element: HTMLAudioElement, token: number) => {
+            if (graph.current?.context.state === 'suspended' || (!graph.current && visualizerPrefs.mode !== 'off')) {
+                void enableWaveform();
+            }
+            void element.play().catch((err) => {
+                if (err instanceof DOMException && err.name === 'AbortError') return;
+                if (sequence.current === token) {
+                    setPlaying(false);
+                    setLoading(false);
+                    setError(true);
+                }
+            });
+        },
+        [enableWaveform, visualizerPrefs.mode],
+    );
+
+    const reportSkipIfNeeded = useCallback((incomingId: string) => {
+        const current = trackRef.current;
+        const pos = positionRef.current;
+        const dur = durationRef.current;
+        if (current && current.id !== incomingId && pos >= 3 && dur !== null && dur > 0 && pos < dur * 0.85) {
+            onPlayReportRef.current?.({
+                track: current,
+                listenedSeconds: Math.max(1, Math.round(pos)),
+                completed: false,
+                skipped: true,
+            });
+        }
     }, []);
+
     const select = useCallback(
-        (item: MusicTrack, items?: readonly MusicTrack[]) => {
+        (item: MusicTrack, items?: readonly MusicTrack[], options?: { skipReport?: boolean }) => {
             const element = audio.current;
             if (!element) return;
+            cancelCrossfade();
+            if (!options?.skipReport) reportSkipIfNeeded(item.id);
+            pendingSeekRef.current = null;
             if (items) {
                 const unique = [...new Map(items.map((t) => [t.id, t])).values()];
                 const base = unique.some((t) => t.id === item.id) ? unique : [item, ...unique];
                 original.current = base;
                 const byId = new Map(base.map((t) => [t.id, t]));
-                const order = shuffle ? shuffleQueue([...byId.keys()], item.id).map((id) => byId.get(id)!) : base;
+                const order = shuffleRef.current
+                    ? shuffleQueue([...byId.keys()], item.id).map((id) => byId.get(id)!)
+                    : base;
                 setQueue(order);
             }
             const token = ++sequence.current;
             element.pause();
             setTrack(item);
             setPosition(0);
+            positionRef.current = 0;
             setDuration(null);
+            durationRef.current = null;
             setError(false);
             setLoading(true);
             setPlaying(false);
             element.src = item.source;
-            element.volume = volume;
+            element.volume = volumeRef.current;
+            element.muted = mutedRef.current;
+            persistSnapshot({ track: item, positionSeconds: 0, isPlaying: true });
             play(element, token);
         },
-        [play, shuffle, volume],
+        [cancelCrossfade, persistSnapshot, play, reportSkipIfNeeded],
     );
-    function step(direction: 1 | -1, ended = false) {
-        if (!track) return;
-        const id = nextTrack(
-            queue.map((t) => t.id),
-            track.id,
-            direction,
-            repeat,
-            ended,
-        );
-        const item = queue.find((t) => t.id === id);
-        if (item) select(item);
-        else {
-            setPlaying(false);
-            setLoading(false);
-        }
-    }
+
+    const step = useCallback(
+        (direction: 1 | -1, ended = false) => {
+            const current = trackRef.current;
+            if (!current) return;
+            const id = nextTrack(
+                queueRef.current.map((t) => t.id),
+                current.id,
+                direction,
+                repeatRef.current,
+                ended,
+            );
+            const item = queueRef.current.find((t) => t.id === id);
+            if (item) select(item, undefined, { skipReport: ended });
+            else {
+                cancelCrossfade();
+                setPlaying(false);
+                setLoading(false);
+                persistSnapshot({ isPlaying: false });
+            }
+        },
+        [cancelCrossfade, persistSnapshot, select],
+    );
+
     const togglePlay = useCallback(() => {
         const element = audio.current;
-        if (!element || !track) return;
+        const current = trackRef.current;
+        if (!element || !current) return;
         if (error || element.error) {
-            select(track);
+            select(current, undefined, { skipReport: true });
             return;
         }
         if (!element.paused) {
+            cancelCrossfade();
             element.pause();
+            persistSnapshot({ isPlaying: false });
             return;
         }
         setError(false);
         setLoading(true);
+        persistSnapshot({ isPlaying: true });
         play(element, sequence.current);
-    }, [track, error, select, play]);
-    function seek(value: number) {
-        const element = audio.current;
-        if (!element || !Number.isFinite(element.duration) || !Number.isFinite(value)) return;
-        element.currentTime = Math.max(0, Math.min(element.duration, value));
-        setPosition(element.currentTime);
-    }
-    function changeVolume(value: number) {
-        if (!Number.isFinite(value)) return;
-        const next = Math.max(0, Math.min(1, value));
-        if (audio.current) audio.current.volume = next;
-        setVolume(next);
-    }
-    function toggleShuffle() {
-        if (!track) return;
-        if (shuffle) setQueue(original.current);
+    }, [cancelCrossfade, error, persistSnapshot, play, select]);
+
+    const seek = useCallback(
+        (value: number) => {
+            const element = audio.current;
+            if (!element || !Number.isFinite(element.duration) || !Number.isFinite(value)) return;
+            cancelCrossfade();
+            const target = Math.max(0, Math.min(element.duration, value));
+            element.currentTime = target;
+            setPosition(target);
+            positionRef.current = target;
+            persistSnapshot({ positionSeconds: target });
+        },
+        [cancelCrossfade, persistSnapshot],
+    );
+
+    const changeVolume = useCallback(
+        (value: number) => {
+            if (!Number.isFinite(value)) return;
+            const next = Math.max(0, Math.min(1, value));
+            if (audio.current && !crossfadeActiveRef.current) audio.current.volume = next;
+            setVolume(next);
+            volumeRef.current = next;
+            if (next > 0 && mutedRef.current) {
+                setMuted(false);
+                mutedRef.current = false;
+                if (audio.current) audio.current.muted = false;
+                if (crossfadeAudio.current) crossfadeAudio.current.muted = false;
+            }
+            persistSnapshot({ volume: next });
+        },
+        [persistSnapshot],
+    );
+
+    const toggleMute = useCallback(() => {
+        const next = !mutedRef.current;
+        setMuted(next);
+        mutedRef.current = next;
+        if (audio.current) audio.current.muted = next;
+        if (crossfadeAudio.current) crossfadeAudio.current.muted = next;
+    }, []);
+
+    const toggleShuffle = useCallback(() => {
+        const current = trackRef.current;
+        if (!current) return;
+        const next = !shuffleRef.current;
+        if (!next) setQueue(original.current);
         else {
             const byId = new Map(original.current.map((t) => [t.id, t]));
-            setQueue(shuffleQueue([...byId.keys()], track.id).map((id) => byId.get(id)!));
+            setQueue(shuffleQueue([...byId.keys()], current.id).map((id) => byId.get(id)!));
         }
-        setShuffle(!shuffle);
-    }
-    async function enableWaveform() {
-        const element = audio.current;
-        if (!element || typeof AudioContext === 'undefined') return false;
-        try {
-            if (!graph.current) {
-                const context = new AudioContext();
-                const node = context.createMediaElementSource(element);
-                const analyser = context.createAnalyser();
-                analyser.fftSize = 1024;
-                node.connect(analyser);
-                analyser.connect(context.destination);
-                graph.current = { context, analyser };
-            }
-            await graph.current.context.resume();
-            setAnalyser(graph.current.analyser);
-            return true;
-        } catch {
-            return false;
+        setShuffle(next);
+        shuffleRef.current = next;
+        persistSnapshot({ shuffle: next });
+    }, [persistSnapshot]);
+
+    const cycleRepeat = useCallback(() => {
+        const next: RepeatMode = repeatRef.current === 'off' ? 'all' : repeatRef.current === 'all' ? 'one' : 'off';
+        setRepeat(next);
+        repeatRef.current = next;
+        persistSnapshot({ repeat: next });
+    }, [persistSnapshot]);
+
+    const setCrossfadeSeconds = useCallback(
+        (seconds: number) => {
+            const next = Math.max(0, Math.min(12, Math.round(seconds)));
+            if (next === 0) cancelCrossfade();
+            setCrossfadeSecondsState(next);
+            crossfadeRef.current = next;
+            persistSnapshot({ crossfadeSeconds: next });
+        },
+        [cancelCrossfade, persistSnapshot],
+    );
+
+    const updateVisualizerPrefs = useCallback(
+        (patch: Partial<VisualizerPreferences>) => {
+            setVisualizerPrefs((prev) => {
+                const next: VisualizerPreferences = {
+                    mode: patch.mode ?? prev.mode,
+                    fftSize: patch.fftSize ?? prev.fftSize,
+                    smoothing:
+                        patch.smoothing !== undefined && Number.isFinite(patch.smoothing)
+                            ? Math.max(0.1, Math.min(0.95, patch.smoothing))
+                            : prev.smoothing,
+                    reducedMotionFallback: patch.reducedMotionFallback ?? prev.reducedMotionFallback,
+                };
+                if (graph.current) {
+                    graph.current.analyser.fftSize = next.fftSize;
+                    graph.current.analyser.smoothingTimeConstant = next.smoothing;
+                }
+                if (ownerKey) {
+                    const storage = safeStorage();
+                    if (storage) {
+                        try {
+                            saveVisualizerPreferences(storage, ownerKey, next);
+                        } catch {
+                            // Ignore storage errors.
+                        }
+                    }
+                }
+                return next;
+            });
+        },
+        [ownerKey],
+    );
+
+    const maybeStartCrossfade = useCallback(() => {
+        const cf = crossfadeRef.current;
+        const current = trackRef.current;
+        const primary = audio.current;
+        const secondary = crossfadeAudio.current;
+        const dur = durationRef.current;
+        if (
+            cf <= 0 ||
+            !current ||
+            !primary ||
+            !secondary ||
+            !playingRef.current ||
+            repeatRef.current === 'one' ||
+            crossfadeActiveRef.current ||
+            dur === null ||
+            dur <= cf + 1
+        ) {
+            return;
         }
-    }
+        const remaining = dur - primary.currentTime;
+        if (remaining > cf || remaining <= 0.1) return;
+
+        const nextId = nextTrack(
+            queueRef.current.map((t) => t.id),
+            current.id,
+            1,
+            repeatRef.current,
+            true,
+        );
+        const incoming = queueRef.current.find((t) => t.id === nextId);
+        if (!incoming || incoming.id === current.id) return;
+
+        crossfadeActiveRef.current = true;
+        secondary.src = incoming.source;
+        secondary.volume = 0;
+        secondary.muted = mutedRef.current;
+        const startedAt = Date.now();
+
+        void secondary
+            .play()
+            .then(() => {
+                if (!crossfadeActiveRef.current) return;
+                crossfadeTimerRef.current = window.setInterval(() => {
+                    if (!crossfadeActiveRef.current || !audio.current || !crossfadeAudio.current) {
+                        cancelCrossfade();
+                        return;
+                    }
+                    const elapsed = (Date.now() - startedAt) / 1000;
+                    const gains = computeCrossfadeGains(elapsed, cf);
+                    const base = effectiveVolume();
+                    audio.current.volume = base * gains.outgoing;
+                    crossfadeAudio.current.volume = base * gains.incoming;
+                    if (elapsed >= cf) {
+                        const resumePos = crossfadeAudio.current.currentTime;
+                        const completedTrack = trackRef.current;
+                        const completedDuration = durationRef.current;
+                        if (completedTrack) {
+                            onPlayReportRef.current?.({
+                                track: completedTrack,
+                                listenedSeconds: Math.max(
+                                    1,
+                                    Math.round(completedDuration || completedTrack.duration || 1),
+                                ),
+                                completed: true,
+                                skipped: false,
+                            });
+                        }
+                        cancelCrossfade();
+                        const token = ++sequence.current;
+                        pendingSeekRef.current = resumePos;
+                        setTrack(incoming);
+                        setPosition(resumePos);
+                        positionRef.current = resumePos;
+                        setDuration(null);
+                        durationRef.current = null;
+                        setError(false);
+                        setLoading(true);
+                        audio.current.src = incoming.source;
+                        audio.current.volume = volumeRef.current;
+                        audio.current.muted = mutedRef.current;
+                        persistSnapshot({ track: incoming, positionSeconds: resumePos, isPlaying: true });
+                        play(audio.current, token);
+                    }
+                }, 50);
+            })
+            .catch(() => {
+                cancelCrossfade();
+            });
+    }, [cancelCrossfade, effectiveVolume, persistSnapshot, play]);
+
+    useEffect(() => {
+        const session = (
+            typeof navigator !== 'undefined'
+                ? (navigator as Navigator & { mediaSession?: MediaSessionLike }).mediaSession
+                : undefined
+        ) as MediaSessionLike | undefined;
+        syncMediaSession(
+            session,
+            track
+                ? {
+                      title: track.title,
+                      artist: track.artist,
+                      album: track.album,
+                      artworkUrl: track.artwork,
+                  }
+                : null,
+            playing,
+            {
+                onPlay: () => {
+                    if (audio.current?.paused) togglePlay();
+                },
+                onPause: () => {
+                    if (audio.current && !audio.current.paused) togglePlay();
+                },
+                onPrevious: () => step(-1),
+                onNext: () => step(1),
+                onSeekTo: (seconds) => seek(seconds),
+            },
+        );
+    }, [track, playing, togglePlay, step, seek]);
+
+    useEffect(() => {
+        return () => {
+            const session = (
+                typeof navigator !== 'undefined'
+                    ? (navigator as Navigator & { mediaSession?: MediaSessionLike }).mediaSession
+                    : undefined
+            ) as MediaSessionLike | undefined;
+            syncMediaSession(session, null, false);
+        };
+    }, []);
+
     // Read authoritative media events rather than estimating playback time.
     const events = {
         onPlaying: () => {
             setPlaying(true);
             setLoading(false);
             setError(false);
+            persistSnapshot({ isPlaying: true });
         },
         onPause: () => {
             if (!audio.current?.paused) return;
             setPlaying(false);
             setLoading(false);
+            persistSnapshot({ isPlaying: false });
         },
         onWaiting: () => {
             if (audio.current && !audio.current.paused) setLoading(true);
         },
         onLoadedMetadata: () => {
-            const d = audio.current?.duration;
-            setDuration(d !== undefined && Number.isFinite(d) ? d : null);
+            const element = audio.current;
+            const d = element?.duration;
+            const valid = d !== undefined && Number.isFinite(d) ? d : null;
+            setDuration(valid);
+            durationRef.current = valid;
+            if (element && valid !== null && pendingSeekRef.current !== null) {
+                const target = Math.max(0, Math.min(valid, pendingSeekRef.current));
+                pendingSeekRef.current = null;
+                element.currentTime = target;
+                setPosition(target);
+                positionRef.current = target;
+            }
         },
-        onTimeUpdate: () => setPosition(audio.current?.currentTime ?? 0),
-        onEnded: () => step(1, true),
+        onTimeUpdate: () => {
+            const currentPos = audio.current?.currentTime ?? 0;
+            setPosition(currentPos);
+            positionRef.current = currentPos;
+            if (Date.now() - lastSavedAtRef.current >= 2000) {
+                persistSnapshot({ positionSeconds: currentPos });
+            }
+            maybeStartCrossfade();
+        },
+        onEnded: () => {
+            if (crossfadeActiveRef.current) return;
+            const current = trackRef.current;
+            if (current) {
+                onPlayReportRef.current?.({
+                    track: current,
+                    listenedSeconds: Math.max(1, Math.round(durationRef.current || current.duration || 1)),
+                    completed: true,
+                    skipped: false,
+                });
+            }
+            step(1, true);
+        },
         onError: () => {
             if (audio.current?.getAttribute('src')) {
+                cancelCrossfade();
                 setPlaying(false);
                 setLoading(false);
                 setError(true);
             }
         },
     };
+
     return {
         audio,
+        crossfadeAudio,
         track,
         queue,
         playing,
@@ -224,20 +780,26 @@ export function useMusicPlayer() {
         position,
         duration,
         volume,
+        muted,
         repeat,
         shuffle,
+        crossfadeSeconds,
         panel,
         analyser,
+        visualizerPrefs,
         events,
         select,
         togglePlay,
         seek,
         step,
         changeVolume,
+        toggleMute,
         toggleShuffle,
+        setCrossfadeSeconds,
+        updateVisualizerPrefs,
         setPanel,
         enableWaveform,
-        cycleRepeat: () => setRepeat((v) => (v === 'off' ? 'all' : v === 'all' ? 'one' : 'off')),
+        cycleRepeat,
         reset,
     };
 }

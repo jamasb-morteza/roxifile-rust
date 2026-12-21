@@ -777,8 +777,8 @@ async fn s3_multipart_streaming_over_5mib_and_cross_transfer_worker_execution_wo
         .acting_as(&owner)
         .await;
     mig_exec.assert_ok();
-    assert_eq!(mig_exec.json()["status"].as_str(), Some("completed"));
-    assert_eq!(mig_exec.json()["verified"].as_bool(), Some(true));
+    assert_eq!(mig_exec.json()["status"].as_str(), Some("in_progress"));
+    assert_eq!(mig_exec.json()["verified"].as_bool(), Some(false));
     assert_eq!(
         mig_exec.json()["bytes_transferred"].as_str(),
         Some(large_len.to_string().as_str())
@@ -792,8 +792,9 @@ async fn s3_multipart_streaming_over_5mib_and_cross_transfer_worker_execution_wo
     .scalar()
     .await?;
     assert_eq!(bound_count, Some(1));
+    Box::pin(publish_child(&app, owner_id, mig_id.parse()?, &large_payload)).await?;
 
-    // Stage and execute Telegram -> Mesh verification step, then verify cancellation on 'verified' row.
+    // A source read alone cannot prove that the device published the file.
     let pairing = app
         .post("/storage-network/pairings")
         .acting_as(&owner)
@@ -849,8 +850,8 @@ async fn s3_multipart_streaming_over_5mib_and_cross_transfer_worker_execution_wo
         .acting_as(&owner)
         .await;
     mesh_exec.assert_ok();
-    assert_eq!(mesh_exec.json()["status"].as_str(), Some("verified"));
-    assert_eq!(mesh_exec.json()["verified"].as_bool(), Some(true));
+    assert_eq!(mesh_exec.json()["status"].as_str(), Some("in_progress"));
+    assert_eq!(mesh_exec.json()["verified"].as_bool(), Some(false));
 
     let mesh_cancel = app
         .post(format!("/storage-network/cross-transfers/{mesh_exec_id}/cancel"))
@@ -859,7 +860,7 @@ async fn s3_multipart_streaming_over_5mib_and_cross_transfer_worker_execution_wo
     mesh_cancel.assert_ok();
     assert_eq!(mesh_cancel.json()["status"].as_str(), Some("cancelled"));
 
-    // Mesh -> Telegram deferred execution returns 409 and keeps status pending.
+    // Mesh uploads wait for an authenticated agent without a 409 loop.
     let m2t_stage = app
         .post("/storage-network/cross-transfers")
         .acting_as(&owner)
@@ -879,7 +880,269 @@ async fn s3_multipart_streaming_over_5mib_and_cross_transfer_worker_execution_wo
     app.post(format!("/storage-network/cross-transfers/{m2t_id}/execute"))
         .acting_as(&owner)
         .await
-        .assert_status(409);
+        .assert_ok();
 
+    Ok(())
+}
+
+async fn publish_child(app: &Application, owner: i64, parent: i64, expected: &[u8]) -> laravel::Result<()> {
+    let child=db::query!("SELECT telegram_upload_id FROM storage_provider_transfers WHERE user_id={owner} AND id={parent} AND NOT verified AND status='in_progress'").scalar::<i64>().await?.unwrap();
+    let binding = provider::read(owner, durable::UploadId::from_db(child)?)
+        .await?
+        .unwrap();
+    let sim = Simulator::start(binding, Duration::from_millis(1), Fault::None).await?;
+    let spool = app.config().section::<SpoolStorage>().open()?;
+    for _ in 0..100 {
+        if pipeline::tick(
+            &spool,
+            &sim,
+            owner,
+            binding.transfer,
+            "tg-cross-test",
+            NonZeroU32::new(2).unwrap(),
+        )
+        .await?
+        .outcome
+            == TickOutcome::ReadyToPublish
+        {
+            break;
+        }
+    }
+    publication::publish_and_verify(&spool, &sim, binding).await?;
+    let dest = db::query!(
+        "SELECT f.object_id FROM storage_provider_transfers t
+        JOIN files f ON f.user_id=t.user_id AND f.id=t.destination_file_id
+        WHERE t.id={parent} AND t.user_id={owner} AND t.status='completed' AND t.verified
+            AND t.source_sha256=t.destination_sha256 AND t.telegram_upload_id=f.object_id"
+    )
+    .scalar::<i64>()
+    .await?
+    .unwrap();
+    assert_eq!(child, dest);
+    let source = spool.verified_source(owner, dest).await?;
+    let mut received = vec![];
+    while (received.len() as u64) < source.size {
+        received.extend(source.read_next(received.len() as u64, source.size).await?);
+    }
+    assert!(expected == received);
+    Ok(())
+}
+
+#[laravel::test(app = isolated_tus_app)]
+async fn telegram_mesh_both_directions_require_real_bytes_and_independent_receipts(
+    app: Application,
+) -> laravel::Result<()> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use sha2::{Digest, Sha256};
+    let user = User::factory().create().await?;
+    let owner = i64::try_from(user.id)?;
+    let session = registry::create(owner, ConnectionKind::Personal).await?;
+    db::query!("UPDATE telegram_sessions SET state='authorized', telegram_account_id=790001,verified_home_dc=2,encrypted_snapshot='simulated-test-only' WHERE id={session}").update().await?;
+    let bytes: Vec<u8> = (0_usize..512 * 1024 + 139).map(|i| (i % 241) as u8).collect();
+    let digest = Sha256::digest(&bytes)
+        .iter()
+        .map(|n| format!("{n:02x}"))
+        .collect::<String>();
+    let file = Box::pin(stage_verified_telegram_file(
+        &app,
+        &user,
+        session,
+        "dGVzdC5iaW4=",
+        &bytes,
+    ))
+    .await?;
+    let pairing = app
+        .post("/storage-network/pairings")
+        .acting_as(&user)
+        .json(json!({"label":"Transfers","platform":"linux"}))
+        .await;
+    let device=app.post("/api/v1/mesh/pair").json(json!({"pairing_code":pairing.json()["pairing_code"],"device_name":"Transfers","agent_version":"test","iroh_node_id":"transfer-fixture"})).await;
+    device.assert_created();
+    let dev: i64 = device.json()["device"]["id"].as_str().unwrap().parse()?;
+    let token = format!("Bearer {}", device.json()["auth_token"].as_str().unwrap());
+    let root = app
+        .post(format!("/storage-network/devices/{dev}/roots"))
+        .acting_as(&user)
+        .json(json!({
+            "label":"Folder","root_kind":"directory","relative_label_path":"exports","mount_identity":"test-mount",
+            "allow_write":true,"allow_read":true,"allow_delete":false
+        }))
+        .await;
+    root.assert_created();
+    let root: i64 = root.json()["data"]["id"].as_str().unwrap().parse()?;
+    db::query!("UPDATE mesh_shared_roots SET available=true WHERE id={root}")
+        .update()
+        .await?;
+    let collection = "/api/v1/mesh/telegram-transfers";
+    let path = "/storage-network/cross-transfers";
+    let key = "a9dd4ddd-62a3-487f-b1e0-d30599c63988";
+    let staged = app
+        .post(path)
+        .acting_as(&user)
+        .json(json!({"operation":"copy","request_id":key,
+        "source_kind":"telegram","source_file_id":file,"destination_kind":"mesh","destination_device_id":dev,
+        "destination_root_id":root,"destination_object_key":"folder/test.bin"}))
+        .await;
+    staged.assert_status(202);
+    let id: i64 = staged.json()["id"].as_str().unwrap().parse()?;
+    let url = format!("{collection}/{id}");
+    let jobs = app.get(collection).header("authorization", &token).await;
+    jobs.assert_ok();
+    assert_eq!(jobs.json()["data"][0]["id"], id);
+    let action = |act: &str, offset: usize, hash: &str| json!({"action":act,"offset":offset,"request_id":key,"root_identity":"test-mount","size_bytes":bytes.len(),"sha256":hash});
+    app.post(&url)
+        .header("authorization", &token)
+        .json(action("receipt", 0, &digest))
+        .await
+        .assert_status(409);
+    app.post(&url)
+        .header("authorization", &token)
+        .json(action("read", 16, &digest))
+        .await
+        .assert_status(409);
+    let object = db::query!("SELECT object_id FROM files WHERE id={file} AND user_id={owner}")
+        .scalar::<i64>()
+        .await?
+        .unwrap();
+    let spool = app.config().section::<SpoolStorage>().open()?;
+    let competing_read = spool.verified_source(owner, object).await?;
+    app.post(&url)
+        .header("authorization", &token)
+        .json(action("read", 0, &digest))
+        .await
+        .assert_status(429);
+    drop(competing_read);
+    let pending = app.get(collection).header("authorization", &token).await;
+    assert_eq!(pending.json()["data"][0]["offset"], 0);
+    let mut received = vec![];
+    for offset in [0, 0, 512 * 1024] {
+        let response = app
+            .post(&url)
+            .header("authorization", &token)
+            .json(action("read", offset, &digest))
+            .await;
+        response.assert_ok();
+        let chunk = STANDARD.decode(response.json()["data"].as_str().unwrap())?;
+        assert_eq!(response.json()["offset"], offset + chunk.len());
+        received.truncate(offset);
+        received.extend(chunk);
+    }
+    assert!(received == bytes);
+    app.post(&url)
+        .header("authorization", &token)
+        .json(action("receipt", 0, &digest))
+        .await
+        .assert_status(409);
+    app.post(&url)
+        .header("authorization", &token)
+        .json(action("publish", 0, &digest))
+        .await
+        .assert_ok();
+    app.post(format!("{path}/{id}/cancel"))
+        .acting_as(&user)
+        .await
+        .assert_status(409);
+    app.post(&url)
+        .header("authorization", &token)
+        .json(action("receipt", 0, &"0".repeat(64)))
+        .await
+        .assert_status(409);
+    for _ in 0..2 {
+        app.post(&url)
+            .header("authorization", &token)
+            .json(action("receipt", 0, &digest))
+            .await
+            .assert_ok();
+    }
+    let actual = app.get(path).acting_as(&user).await;
+    assert_eq!(actual.json()["data"][0]["status"], "completed");
+    assert_eq!(actual.json()["data"][0]["destination_sha256"], digest);
+
+    let key = "686b6bf8-8c51-4469-9bc7-6507813b9f34";
+    let inbound = json!({"operation":"copy","request_id":key,"source_kind":"mesh","source_device_id":dev,
+        "source_root_id":root,"source_object_key":"folder/test.bin","destination_kind":"telegram","destination_connection_id":session});
+    let staged = app.post(path).acting_as(&user).json(inbound.clone()).await;
+    staged.assert_status(202);
+    let id: i64 = staged.json()["id"].as_str().unwrap().parse()?;
+    let url = format!("{collection}/{id}");
+    let write = |offset: usize, hash: &str| {
+        json!({"action":"write","request_id":key,"root_identity":"test-mount","offset":offset,
+        "size_bytes":bytes.len(),"sha256":hash,"data":STANDARD.encode(&bytes[offset..bytes.len().min(offset+512*1024)])})
+    };
+    let first = app
+        .post(&url)
+        .header("authorization", &token)
+        .json(write(0, &digest))
+        .await;
+    first.assert_ok();
+    let next = first.json()["offset"].as_u64().unwrap() as usize;
+    assert_eq!(next, 512 * 1024);
+    let again = app.post(path).acting_as(&user).json(inbound).await;
+    again.assert_status(202);
+    assert_eq!(again.json()["id"], id.to_string());
+    app.post(&url)
+        .header("authorization", &token)
+        .json(write(0, &digest))
+        .await
+        .assert_status(409);
+    app.post(&url)
+        .header("authorization", &token)
+        .json(write(next, &"1".repeat(64)))
+        .await
+        .assert_status(409);
+    let jobs = app.get(collection).header("authorization", &token).await;
+    assert_eq!(jobs.json()["data"][0]["offset"], next);
+    let last = app
+        .post(&url)
+        .header("authorization", &token)
+        .json(write(next, &digest))
+        .await;
+    last.assert_ok();
+    assert_eq!(last.json()["offset"], bytes.len());
+    let jobs = app.get(collection).header("authorization", &token).await;
+    assert_eq!(jobs.json()["data"], json!([]));
+    Box::pin(publish_child(&app, owner, id, &bytes)).await?;
+    Ok(())
+}
+
+#[laravel::test(app = isolated_tus_app)]
+async fn overlapping_telegram_copy_workers_reuse_one_upload_without_spurious_failures(
+    app: Application,
+) -> laravel::Result<()> {
+    use app::domains::storage::actions::cross_provider::process_pending_cross_transfers;
+    let user = User::factory().create().await?;
+    let owner = i64::try_from(user.id)?;
+    let source = registry::create(owner, ConnectionKind::Personal).await?;
+    let dest = registry::create(owner, ConnectionKind::Personal).await?;
+    db::query!("UPDATE telegram_sessions SET state='authorized',telegram_account_id=790001+id,verified_home_dc=2,encrypted_snapshot='simulated-test-only' WHERE id IN ({source},{dest})").update().await?;
+    let bytes: Vec<u8> = (0..4 * simulator::PART + 137).map(|i| (i % 251) as u8).collect();
+    let file = Box::pin(stage_verified_telegram_file(
+        &app,
+        &user,
+        source,
+        "c291cmNlLmJpbg==",
+        &bytes,
+    ))
+    .await?;
+    let parent=app.post("/storage-network/cross-transfers").acting_as(&user).json(json!({
+        "request_id":"29e84696-1067-462a-84f4-3ca47a96860b","operation":"migrate",
+        "source_kind":"telegram","source_file_id":file,"destination_kind":"telegram","destination_connection_id":dest
+    })).await;
+    parent.assert_status(202);
+    let id: i64 = parent.json()["id"].as_str().unwrap().parse()?;
+    let config = app.config().section::<SpoolStorage>();
+    let (one, two) = tokio::join!(
+        Box::pin(process_pending_cross_transfers(config, 1)),
+        Box::pin(process_pending_cross_transfers(config, 1))
+    );
+    let (one, two) = (one?, two?);
+    assert_eq!(one.failed + two.failed, 0);
+    assert_eq!(
+        db::query!("SELECT count(*) FROM telegram_upload_bindings WHERE user_id={owner} AND session_id={dest}")
+            .scalar::<i64>()
+            .await?,
+        Some(1)
+    );
+    Box::pin(publish_child(&app, owner, id, &bytes)).await?;
     Ok(())
 }

@@ -97,7 +97,7 @@ fn receipt_name(receipt: &PublicationReceipt) -> MeshResult<String> {
     ))
 }
 
-fn root_fd(root: &ConfinedRoot) -> MeshResult<File> {
+pub(crate) fn root_fd(root: &ConfinedRoot) -> MeshResult<File> {
     root.ensure_available()?;
     let fd = File::from(
         rfs::open(

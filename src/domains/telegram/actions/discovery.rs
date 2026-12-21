@@ -144,21 +144,45 @@ pub async fn list_discovery_connections(user: &User) -> laravel::Result<Vec<Disc
 }
 
 pub(crate) async fn ensure_authorized_session(owner: i64, session_id: i64) -> laravel::Result<()> {
+    authorized_session_in_use(owner, session_id).await.map(|_| ())
+}
+
+async fn authorized_session_in_use(owner: i64, session_id: i64) -> laravel::Result<bool> {
     if session_id <= 0 {
         return Err(laravel::abort_with(422, "Invalid Telegram connection identifier."));
     }
-    let state = db::query!("SELECT CASE WHEN invalid_session_at IS NOT NULL OR authentication_required_at IS NOT NULL OR dc_migration_required_at IS NOT NULL
-        THEN 'unavailable' ELSE state END FROM telegram_sessions WHERE id = {session_id} AND user_id = {owner} AND NOT EXISTS (SELECT 1 FROM managed_telegram_accounts m WHERE m.session_id={session_id})")
-        .scalar::<String>()
-        .await?
-        .ok_or_else(|| laravel::abort(404))?;
+    let row = db::query!(
+        "SELECT owner_token IS NOT NULL AS in_use,
+        CASE WHEN invalid_session_at IS NOT NULL OR authentication_required_at IS NOT NULL THEN 'authentication'
+        WHEN state='pending' AND kind='personal' AND telegram_account_id IS NOT NULL
+            AND verified_home_dc IS NULL AND encrypted_snapshot IS NOT NULL
+            AND dc_migration_required_at IS NOT NULL AND migration_target_dc BETWEEN 1 AND 5
+            AND (flood_until IS NULL OR flood_until<=clock_timestamp()) THEN 'pending'
+        WHEN dc_migration_required_at IS NOT NULL THEN 'migration'
+        ELSE state END AS state FROM telegram_sessions WHERE id = {session_id} AND user_id = {owner}
+        AND NOT EXISTS (SELECT 1 FROM managed_telegram_accounts m WHERE m.session_id={session_id})"
+    )
+    .select_one()
+    .await?
+    .ok_or_else(|| laravel::abort(404))?;
+    let state: String = row.try_get("state")?;
     if state != "authorized" {
-        return Err(laravel::abort_with(
-            409,
-            "Authorize this Telegram connection before browsing chats or syncing media.",
-        ));
+        let message = match state.as_str() {
+            "migration" => "Telegram data center change requires review.",
+            "authentication" => "Telegram authentication requires attention.",
+            _ => "Authorize this Telegram connection before browsing chats, syncing media or playing tracks.",
+        };
+        let error = laravel::abort_with(409, message).with_header("Cache-Control", "private, no-store");
+        return Err(match state.as_str() {
+            "pending" | "invalidated" => error
+                .with_header("X-Roxi-Telegram-Sign-In", session_id.to_string())
+                .with_header("X-Roxi-Telegram-State", "sign-in"),
+            "authentication" => error.with_header("X-Roxi-Telegram-State", "authentication"),
+            "migration" => error.with_header("X-Roxi-Telegram-State", "migration"),
+            _ => error,
+        });
     }
-    Ok(())
+    row.try_get("in_use")
 }
 
 async fn ensure_owned_session_exists(owner: i64, session_id: i64) -> laravel::Result<()> {
@@ -833,6 +857,30 @@ impl DocumentRange {
         })
     }
 
+    /// Only an explicit failed-playback diagnostic checks the supervisor.
+    /// Ordinary HEAD requests remain metadata-only even while a lease is held.
+    #[cfg(feature = "grammers-client")]
+    pub(crate) async fn check_playback(&self) -> laravel::Result<()> {
+        let in_use = authorized_session_in_use(self.owner, self.session_id).await?;
+        if in_use
+            && matches!(
+                tokio::time::timeout(
+                    std::time::Duration::from_millis(400),
+                    super::super::services::session_manager::is_shared(self.owner, self.session_id)
+                )
+                .await,
+                Ok(Ok(false))
+            )
+        {
+            return Err(
+                laravel::abort_with(409, "Telegram connection is currently busy in another process.")
+                    .with_header("Cache-Control", "private, no-store")
+                    .with_header("X-Roxi-Telegram-State", "busy"),
+            );
+        }
+        Ok(())
+    }
+
     pub fn has_bytes(&self) -> bool {
         self.cursor < self.end
     }
@@ -925,12 +973,11 @@ pub async fn stream_document_range(
     output.bytes = first;
     // One range window at most. A suspended browser must not pin the Telegram lease.
     let (tx, rx) = tokio::sync::mpsc::channel((MAX_PARTIAL_WINDOW / STREAM_CHUNK as u64) as usize);
+    #[cfg(feature = "grammers-client")]
+    let backend = backend.for_stream(tx.clone());
     laravel::task::spawn(async move {
         while reader.has_bytes() && !tx.is_closed() {
-            let result = tokio::select! {
-                _ = tx.closed() => break,
-                result = reader.read_next(&backend) => result,
-            };
+            let result = reader.read_next(&backend).await;
             let failed = result.is_err();
             if !matches!(
                 tokio::time::timeout(std::time::Duration::from_secs(10), tx.send(result)).await,

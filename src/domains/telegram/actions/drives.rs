@@ -57,7 +57,7 @@ pub(crate) async fn load_drive_item(owner: i64, drive_id: i64) -> laravel::Resul
             COALESCE((
                 SELECT SUM(t.total_bytes)::bigint
                 FROM telegram_upload_bindings b
-                JOIN upload_transfers t ON t.id = b.transfer_id AND t.user_id = b.user_id
+                JOIN personal_storage_quota_charges t ON t.transfer_id = b.transfer_id AND t.user_id = b.user_id
                 WHERE b.user_id = d.user_id
                   AND b.session_id = d.session_id
                   AND (
@@ -68,8 +68,6 @@ pub(crate) async fn load_drive_item(owner: i64, drive_id: i64) -> laravel::Resul
                           AND b.destination_chat_id IS NOT DISTINCT FROM d.destination_chat_id
                       )
                   )
-                  AND t.tus_terminated_at IS NULL
-                  AND t.state IN ('queued','uploading','finalizing','completed')
             ), 0)::bigint AS used_bytes
          FROM telegram_drives d
          JOIN telegram_sessions s ON s.id = d.session_id AND s.user_id = d.user_id
@@ -91,7 +89,7 @@ pub(crate) async fn list_owner_drives(owner: i64) -> laravel::Result<Vec<Telegra
             COALESCE((
                 SELECT SUM(t.total_bytes)::bigint
                 FROM telegram_upload_bindings b
-                JOIN upload_transfers t ON t.id = b.transfer_id AND t.user_id = b.user_id
+                JOIN personal_storage_quota_charges t ON t.transfer_id = b.transfer_id AND t.user_id = b.user_id
                 WHERE b.user_id = d.user_id
                   AND b.session_id = d.session_id
                   AND (
@@ -102,8 +100,6 @@ pub(crate) async fn list_owner_drives(owner: i64) -> laravel::Result<Vec<Telegra
                           AND b.destination_chat_id IS NOT DISTINCT FROM d.destination_chat_id
                       )
                   )
-                  AND t.tus_terminated_at IS NULL
-                  AND t.state IN ('queued','uploading','finalizing','completed')
             ), 0)::bigint AS used_bytes
          FROM telegram_drives d
          JOIN telegram_sessions s ON s.id = d.session_id AND s.user_id = d.user_id
@@ -459,7 +455,7 @@ pub async fn delete_drive(actor: &User, drive_id: i64) -> laravel::Result<()> {
                 WHERE b.drive_id = {drive_id}
                   AND b.user_id = {owner}
                   AND t.tus_terminated_at IS NULL
-                  AND t.state IN ('queued','uploading','finalizing')
+                  AND t.state NOT IN ('cancelled','failed','completed','cancellation_requested')
             )"
         )
         .scalar::<bool>()

@@ -40,6 +40,7 @@ pub struct PostgresSession {
     has_checkpoint: bool,
     writes: Mutex<()>,
     uncertain: AtomicBool,
+    dc_write_started: AtomicBool,
 }
 
 impl PostgresSession {
@@ -102,7 +103,12 @@ impl PostgresSession {
             has_checkpoint,
             writes: Mutex::new(()),
             uncertain: AtomicBool::new(false),
+            dc_write_started: AtomicBool::new(false),
         })
+    }
+
+    pub(super) fn dc_write_started(&self) -> bool {
+        self.dc_write_started.load(Ordering::Acquire)
     }
 
     pub(super) fn lease(&self) -> &SessionLease {
@@ -127,21 +133,39 @@ impl PostgresSession {
     }
 
     async fn mutate(&self, apply: impl FnOnce(&mut Snapshot) + Send) -> Result<(), SessionError> {
-        self.mutate_if_changed(move |snapshot| {
+        self.mutate_if_changed(false, move |snapshot| {
             apply(snapshot);
             true
         })
         .await
     }
 
-    async fn mutate_if_changed(&self, apply: impl FnOnce(&mut Snapshot) -> bool + Send) -> Result<(), SessionError> {
+    pub(super) async fn resume_login_dc(&self, target: i32) -> Result<(), SessionError> {
+        self.mutate_if_changed(true, move |snapshot| {
+            snapshot.home_dc = target;
+            true
+        })
+        .await
+    }
+
+    async fn mutate_if_changed(
+        &self,
+        resume_redirect: bool,
+        apply: impl FnOnce(&mut Snapshot) -> bool + Send,
+    ) -> Result<(), SessionError> {
         let _guard = self.writes.lock().await;
         let mut next = self.read()?.clone();
         let previous_dc = next.home_dc;
         if !apply(&mut next) {
             return Ok(());
         }
-        if next.home_dc != previous_dc && self.lease.account_id().is_some() {
+        let route_change = next.home_dc != previous_dc;
+        // Reconnection keeps the account ID to reject a different identity at sign-in.
+        // Only an authorized session has a verified home DC.
+        if route_change
+            && (self.lease.state() != SessionState::Pending
+                || (self.lease.account_id().is_some() && self.lease.kind() != registry::ConnectionKind::Personal))
+        {
             let target = Some(next.home_dc).filter(|dc| (1..=5).contains(dc));
             self.context
                 .clone()
@@ -157,16 +181,39 @@ impl PostgresSession {
         if next.dcs.len() > 64 || next.peers.len() > 16384 || next.updates.channels.len() > 16384 {
             return Err(SessionError::Capacity);
         }
-        if next.home_dc <= 0 || !next.dcs.iter().any(|d| d.id == next.home_dc) {
+        if (route_change && !(1..=5).contains(&next.home_dc))
+            || next.home_dc <= 0
+            || !next.dcs.iter().any(|d| d.id == next.home_dc)
+        {
             return Err(SessionError::Corrupt);
         }
         // Cancellation or an ambiguous DB write must not permit reuse of stale auth keys.
         self.uncertain.store(true, Ordering::Release);
-        self.context
-            .clone()
-            .scope(registry::save(&self.lease, &next))
-            .await
-            .map_err(|_| SessionError::Unavailable)?;
+        if route_change || resume_redirect {
+            let saved = self
+                .context
+                .clone()
+                .scope(registry::save_login_dc(
+                    &self.lease,
+                    &next,
+                    next.home_dc,
+                    resume_redirect,
+                ))
+                .await
+                .map_err(|_| SessionError::Unavailable)?;
+            if !saved {
+                // A rejected conditional write did not touch the checkpoint. The owner
+                // can still shut down cleanly without accepting the proposed route.
+                self.uncertain.store(false, Ordering::Release);
+                return Err(SessionError::Unavailable);
+            }
+        } else {
+            self.context
+                .clone()
+                .scope(registry::save(&self.lease, &next))
+                .await
+                .map_err(|_| SessionError::Unavailable)?;
+        }
         *self.data.write().map_err(|_| SessionError::Corrupt)? = next;
         self.uncertain.store(false, Ordering::Release);
         Ok(())
@@ -185,6 +232,7 @@ impl Session for PostgresSession {
         Box::pin(async move { self.mutate(move |s| s.home_dc = id).await })
     }
     fn set_dc_option(&self, option: &DcOption) -> BoxFuture<'_, Result<(), Self::Error>> {
+        self.dc_write_started.store(true, Ordering::Release);
         let option = option.clone();
         Box::pin(async move {
             self.mutate(move |s| {
@@ -222,7 +270,7 @@ impl Session for PostgresSession {
             if peers.is_empty() {
                 return Ok(());
             }
-            self.mutate_if_changed(move |s| {
+            self.mutate_if_changed(false, move |s| {
                 let mut by_id: std::collections::HashMap<_, _> = s
                     .peers
                     .iter()

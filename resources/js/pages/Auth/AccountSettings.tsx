@@ -1,12 +1,12 @@
 import { DeviceKeysSection } from '@/components/account/DeviceKeysSection';
 import { VaultSection } from '@/components/account/VaultSection';
 import { PasskeysSection } from '@/components/account/PasskeysSection';
-import { ProxyManagerSection } from '@/components/account/ProxyManagerSection';
 import { TelegramLoginWidget, TelegramOtpLinkForm } from '@/components/account/SocialAuthSection';
 import { StorageUsage, AdvancedSettings } from '@/components/account/StorageSettings';
 import { TelegramConnectionsSection } from '@/components/account/TelegramConnectionsSection';
+import { ProxyManagerSection } from '@/components/account/ProxyManagerSection';
 import { TwoFactorSection } from '@/components/account/TwoFactorSection';
-import { SlidersHorizontal, Database, Fingerprint } from 'lucide-react';
+import { SlidersHorizontal, Database, Fingerprint, Waypoints } from 'lucide-react';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
 import { Button, buttonVariants } from '@/components/ui/button';
@@ -56,7 +56,7 @@ interface Props {
     telegram_code_enabled?: boolean;
     owner_id?: string;
 }
-type Section = 'profile' | 'security' | 'connections' | 'encryption' | 'storage';
+type Section = 'profile' | 'security' | 'connections' | 'proxies' | 'encryption' | 'storage';
 type SecurityTab = 'password' | 'two_factor' | 'confirmation' | 'sessions';
 type EncryptionTab = 'device_keys' | 'vault';
 type StorageTab = 'usage' | 'advanced';
@@ -67,7 +67,8 @@ function resolveInitialNavigation(url: string): {
     encryptionTab: EncryptionTab;
     storageTab: StorageTab;
 } {
-    const raw = new URLSearchParams(url.split('?')[1]).get('section') ?? 'profile';
+    const query = new URLSearchParams(url.split('#')[0].split('?')[1]);
+    const raw = query.get('section') ?? (query.get('tab') === 'telegram' ? 'connections' : 'profile');
     switch (raw) {
         case 'password':
             return { section: 'security', securityTab: 'password', encryptionTab: 'device_keys', storageTab: 'usage' };
@@ -115,6 +116,8 @@ function resolveInitialNavigation(url: string): {
                 encryptionTab: 'device_keys',
                 storageTab: 'usage',
             };
+        case 'proxies':
+            return { section: 'proxies', securityTab: 'password', encryptionTab: 'device_keys', storageTab: 'usage' };
         default:
             return { section: 'profile', securityTab: 'password', encryptionTab: 'device_keys', storageTab: 'usage' };
     }
@@ -169,12 +172,22 @@ export default function AccountSettings({
         },
         {
             id: 'connections',
-            title: t('Telegram & proxies', 'تلگرام و پروکسی'),
+            title: t('Telegram connections', 'اتصالات تلگرام'),
             icon: HardDrive,
             tone: 'emerald' as IconTone,
             description: t(
-                'Connect Telegram accounts, manage storage channels and network proxies.',
-                'اتصال حساب‌های تلگرام، کانال‌های ذخیره و مدیریت پروکسی‌ها.',
+                'Connect Telegram accounts and manage their routes.',
+                'اتصال حساب‌های تلگرام و مدیریت مسیرهای آن‌ها.',
+            ),
+        },
+        {
+            id: 'proxies',
+            title: t('Proxies', 'پروکسی‌ها'),
+            icon: Waypoints,
+            tone: 'indigo' as IconTone,
+            description: t(
+                'Create, test and maintain reusable proxy profiles.',
+                'ساخت، آزمایش و مدیریت پروفایل‌های قابل استفادهٔ پروکسی.',
             ),
         },
         {
@@ -209,7 +222,7 @@ export default function AccountSettings({
                 <header className="workspace-heading">
                     <div className="min-w-0 space-y-0.5">
                         <h1 className="page-title">{t('Account settings', 'تنظیمات حساب')}</h1>
-                        <p className="text-xs text-muted-foreground">
+                        <p className="hidden text-xs text-muted-foreground md:block">
                             {t(
                                 'Account security, appearance and connected storage',
                                 'امنیت حساب، ظاهر برنامه و فضای متصل',
@@ -221,11 +234,25 @@ export default function AccountSettings({
                 <div className="grid min-w-0 gap-4 md:grid-cols-[12.5rem_minmax(0,1fr)]">
                     <nav
                         aria-label={t('Account sections', 'بخش‌های حساب')}
-                        className="flex flex-wrap gap-1 self-start rounded-xl border border-border/75 bg-card/70 p-1.5 shadow-2xs md:flex-col"
+                        className="min-w-0 self-start rounded-xl border border-border/75 bg-card/70 shadow-2xs md:flex md:flex-col md:gap-1 md:p-1.5"
                     >
+                        <select
+                            aria-label={t('Account section', 'بخش تنظیمات حساب')}
+                            className="h-10 w-full rounded-xl bg-card px-3 text-sm font-medium focus-visible:ring-2 focus-visible:ring-ring md:hidden"
+                            value={section}
+                            disabled={pending}
+                            onChange={(event) => setSection(event.target.value as Section)}
+                        >
+                            {sections.map(({ id, title }) => (
+                                <option key={id} value={id}>
+                                    {title}
+                                </option>
+                            ))}
+                        </select>
                         {sections.map(({ id, title, icon: Icon, tone }) => (
                             <Button
                                 key={id}
+                                data-account-section={id}
                                 type="button"
                                 variant={id === section ? 'secondary' : 'ghost'}
                                 size="sm"
@@ -233,7 +260,7 @@ export default function AccountSettings({
                                 disabled={pending}
                                 onClick={() => setSection(id)}
                                 className={
-                                    'h-9 justify-start gap-2 whitespace-normal rounded-lg px-2 text-start text-[13px] ' +
+                                    'hidden h-9 justify-start gap-2 whitespace-normal rounded-lg md:inline-flex px-2 text-start text-[13px] ' +
                                     (id === section
                                         ? 'bg-primary/10 font-semibold text-foreground ring-1 ring-primary/25 hover:bg-primary/15 dark:bg-primary/18'
                                         : '')
@@ -244,8 +271,20 @@ export default function AccountSettings({
                             </Button>
                         ))}
                     </nav>
-                    <section className="min-w-0 space-y-4 rounded-xl border border-border/75 bg-card p-4 shadow-xs sm:p-5">
-                        <header className="flex items-start gap-3 border-b border-border/60 pb-3.5">
+                    <section
+                        className={
+                            section === 'connections'
+                                ? 'min-w-0'
+                                : 'min-w-0 space-y-4 rounded-xl border border-border/75 bg-card p-4 shadow-xs sm:p-5'
+                        }
+                    >
+                        <header
+                            className={
+                                section === 'connections'
+                                    ? 'sr-only'
+                                    : 'flex items-start gap-3 border-b border-border/60 pb-3.5'
+                            }
+                        >
                             <IconBadge icon={selected.icon} tone={selected.tone} size="md" className="mt-0.5" />
                             <div className="min-w-0 space-y-0.5">
                                 <h2 className="text-base font-semibold">{selected.title}</h2>
@@ -618,15 +657,13 @@ export default function AccountSettings({
                                 </Tabs>
                             )}
                             {section === 'connections' && (
-                                <div className="space-y-6">
-                                    <TelegramConnectionsSection
-                                        verified={verified}
-                                        ownerId={owner_id}
-                                        initialConnections={telegram_connections}
-                                    />
-                                    <ProxyManagerSection />
-                                </div>
+                                <TelegramConnectionsSection
+                                    verified={verified}
+                                    ownerId={owner_id}
+                                    initialConnections={telegram_connections}
+                                />
                             )}
+                            {section === 'proxies' && <ProxyManagerSection />}
                         </div>
                     </section>
                 </div>

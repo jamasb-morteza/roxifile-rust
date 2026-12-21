@@ -223,9 +223,7 @@ pub async fn multi_provider_quotas(user: &User) -> laravel::Result<MultiProvider
                 COALESCE(SUM(t.total_bytes), 0)::bigint AS used_bytes
          FROM telegram_sessions s
          LEFT JOIN telegram_upload_bindings b ON b.session_id = s.id AND b.user_id = s.user_id
-         LEFT JOIN upload_transfers t ON t.id = b.transfer_id AND t.user_id = b.user_id
-           AND t.tus_terminated_at IS NULL
-           AND t.state IN ('queued','uploading','finalizing','completed')
+         LEFT JOIN personal_storage_quota_charges t ON t.transfer_id = b.transfer_id AND t.user_id = b.user_id
          WHERE s.user_id = {owner} AND s.invalid_session_at IS NULL
          GROUP BY s.id, s.label, s.kind, s.quota_bytes, s.max_upload_bytes
          ORDER BY s.is_default DESC, s.id DESC

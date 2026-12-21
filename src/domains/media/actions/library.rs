@@ -1,10 +1,11 @@
 //! Media chats, Telegram music discovery sync, unified library, track tags, and listening statistics.
+use crate::domains::media::actions::playlists;
 use crate::domains::media::dto::library::{
     DiscoveredMessageTrack, ListeningEventSummary, ListeningStatsSummary, MediaChatSummary, RecordPlaybackInput,
-    RegisterStorageTrackInput, SyncChatTracksInput, SyncChatTracksResult, TrackListQuery, TrackListResponse,
-    TrackSummary, UpdateTrackPreferenceInput, UpsertMediaChatInput, normalize_pagination, validate_fingerprint,
-    validate_mime_type, validate_peer_kind, validate_rating, validate_sort, validate_tag_ids, validate_text_optional,
-    validate_text_required,
+    RegisterStorageTrackInput, SyncChatTracksInput, SyncChatTracksResult, SyncReporter, SyncStage, TrackListQuery,
+    TrackListResponse, TrackSummary, UpdateTrackPreferenceInput, UpsertMediaChatInput, normalize_pagination,
+    validate_fingerprint, validate_mime_type, validate_peer_kind, validate_rating, validate_sort, validate_tag_ids,
+    validate_text_optional, validate_text_required,
 };
 use crate::domains::{
     catalog, identity,
@@ -29,6 +30,9 @@ fn map_chat(row: &laravel::db::Row) -> laravel::Result<MediaChatSummary> {
         title: row.try_get("title")?,
         username: row.try_get("username")?,
         last_synced_message_id: row.try_get("last_synced_message_id")?,
+        history_complete: row.try_get::<Option<i32>>("history_through_id")?.is_some()
+            && row.try_get::<Option<i32>>("history_before_id")?.is_none(),
+        history_in_progress: row.try_get::<Option<i32>>("history_before_id")?.is_some(),
         synced_track_count: row.try_get("synced_track_count")?,
         last_synced_at_unix: row.try_get("last_synced_at_unix")?,
     })
@@ -97,7 +101,7 @@ pub async fn list_chats(user: &User) -> laravel::Result<Vec<MediaChatSummary>> {
     let owner = identity::owner(user)?;
     get_or_load(&media_chats_key(owner), media_ttl(), || async move {
         let rows = db::query!(
-            "SELECT id, session_id, peer_kind, external_chat_id, title, username, last_synced_message_id, synced_track_count,
+            "SELECT id, session_id, peer_kind, external_chat_id, title, username, last_synced_message_id, synced_track_count, history_through_id, history_before_id,
                 extract(epoch from last_synced_at)::bigint::text AS last_synced_at_unix
              FROM media_chats
              WHERE user_id = {owner}
@@ -140,10 +144,13 @@ pub async fn upsert_chat(user: &User, input: UpsertMediaChatInput) -> laravel::R
              VALUES ({owner}, {session_id}, {peer_kind}, {external_chat_id}, {title}, {username})
              ON CONFLICT (user_id, peer_kind, external_chat_id) DO UPDATE
                SET title = EXCLUDED.title,
+                   history_before_id = CASE WHEN EXCLUDED.session_id IS NOT NULL AND EXCLUDED.session_id IS DISTINCT FROM media_chats.session_id THEN NULL ELSE media_chats.history_before_id END,
+                   history_peak_id = CASE WHEN EXCLUDED.session_id IS NOT NULL AND EXCLUDED.session_id IS DISTINCT FROM media_chats.session_id THEN NULL ELSE media_chats.history_peak_id END,
+                   history_through_id = CASE WHEN EXCLUDED.session_id IS NOT NULL AND EXCLUDED.session_id IS DISTINCT FROM media_chats.session_id THEN NULL ELSE media_chats.history_through_id END,
                    session_id = COALESCE(EXCLUDED.session_id, media_chats.session_id),
                    username = COALESCE(EXCLUDED.username, media_chats.username),
                    updated_at = clock_timestamp()
-             RETURNING id, session_id, peer_kind, external_chat_id, title, username, last_synced_message_id, synced_track_count,
+             RETURNING id, session_id, peer_kind, external_chat_id, title, username, last_synced_message_id, synced_track_count, history_through_id, history_before_id,
                  extract(epoch from last_synced_at)::bigint::text AS last_synced_at_unix"
         )
         .insert_returning()
@@ -162,12 +169,26 @@ pub async fn sync_chat_tracks(
     chat_id: i64,
     input: SyncChatTracksInput,
 ) -> laravel::Result<SyncChatTracksResult> {
+    persist_chat_tracks(user, chat_id, input, None, &[], false).await
+}
+
+async fn persist_chat_tracks(
+    user: &User,
+    chat_id: i64,
+    input: SyncChatTracksInput,
+    checkpoint: Option<HistoryCheckpoint>,
+    skipped_message_ids: &[i64],
+    attach_all_chat_tracks: bool,
+) -> laravel::Result<SyncChatTracksResult> {
     let owner = identity::owner(user)?;
     if chat_id <= 0 {
         return Err(laravel::abort_with(422, "Invalid media chat identifier."));
     }
     if input.tracks.len() > 500 {
         return Err(laravel::abort_with(422, "Sync batch exceeds 500 messages."));
+    }
+    if let Some(pid) = input.playlist_id {
+        playlists::ensure_can_add_tracks(owner, pid).await?;
     }
 
     for item in &input.tracks {
@@ -188,7 +209,7 @@ pub async fn sync_chat_tracks(
     let result = db::transaction(async |_| {
         catalog::lock_owner(owner).await?;
         let chat_row = db::query!(
-            "SELECT id, peer_kind, external_chat_id, last_synced_message_id
+            "SELECT id, session_id, peer_kind, external_chat_id, last_synced_message_id, history_through_id, history_before_id, history_peak_id
              FROM media_chats
              WHERE id = {chat_id} AND user_id = {owner}
              FOR UPDATE"
@@ -198,16 +219,33 @@ pub async fn sync_chat_tracks(
         .ok_or_else(|| laravel::abort_with(404, "Media chat unavailable."))?;
 
         let external_chat_id: String = chat_row.try_get("external_chat_id")?;
+        let current = History::from_row(&chat_row)?;
+        let next = if let Some(checkpoint) = checkpoint {
+            if chat_row.try_get::<Option<i64>>("session_id")? != Some(checkpoint.session_id)
+                || current != checkpoint.expected
+            {
+                return Err(laravel::abort_with(409, "Telegram sync progress changed. Refresh the source and try again."));
+            }
+            checkpoint.next
+        } else {
+            current
+        };
+        let History {through, before, peak} = next;
         let current_cursor: i64 = chat_row.try_get("last_synced_message_id")?;
 
         let mut next_cursor = current_cursor;
         let mut inserted = 0_i64;
         let mut duplicates_skipped = 0_i64;
         let mut skipped_before_cursor = 0_i64;
+        let mut page_identities: Vec<String> = Vec::new();
+        let mut skipped_msg_ids: Vec<i64> = Vec::new();
 
         for item in &input.tracks {
             if !input.full_resync && item.external_message_id <= current_cursor {
                 skipped_before_cursor += 1;
+                if input.playlist_id.is_some() {
+                    skipped_msg_ids.push(item.external_message_id);
+                }
                 continue;
             }
             if item.external_message_id > next_cursor {
@@ -224,6 +262,9 @@ pub async fn sync_chat_tracks(
                 Some(hex) => format!("fingerprint:{hex}"),
                 None => format!("chat:{external_chat_id}:{}", item.external_message_id),
             };
+            if input.playlist_id.is_some() {
+                page_identities.push(track_identity.clone());
+            }
             let msg_id = item.external_message_id;
             let tg_doc_id = item.telegram_document_id;
             let duration = item.duration_seconds;
@@ -255,22 +296,56 @@ pub async fn sync_chat_tracks(
         let updated_chat = db::query!(
             "UPDATE media_chats
              SET last_synced_message_id = GREATEST(last_synced_message_id, {next_cursor}),
+                 history_through_id = {through}, history_before_id = {before}, history_peak_id = {peak},
                  synced_track_count = (SELECT count(*)::bigint FROM media_tracks WHERE user_id = {owner} AND media_chat_id = {chat_id}),
                  last_synced_at = clock_timestamp(),
                  updated_at = clock_timestamp()
              WHERE id = {chat_id} AND user_id = {owner}
-             RETURNING id, session_id, peer_kind, external_chat_id, title, username, last_synced_message_id, synced_track_count,
+             RETURNING id, session_id, peer_kind, external_chat_id, title, username, last_synced_message_id, synced_track_count, history_through_id, history_before_id,
                  extract(epoch from last_synced_at)::bigint::text AS last_synced_at_unix"
         )
         .select_one()
         .await?
         .ok_or_else(|| laravel::abort_with(404, "Media chat unavailable."))?;
 
+        let playlist_added = if let Some(pid) = input.playlist_id {
+            if attach_all_chat_tracks {
+                playlists::append_chat_tracks_locked(owner, pid, chat_id).await?
+            } else {
+                let mut all_skipped = skipped_message_ids.to_vec();
+                all_skipped.extend(skipped_msg_ids);
+                let identities_json = serde_json::to_string(&page_identities)?;
+                let skipped_json = serde_json::to_string(&all_skipped)?;
+                let id_rows = db::query!(
+                    "SELECT id FROM media_tracks
+                     WHERE user_id = {owner}
+                       AND (
+                           track_identity IN (SELECT value FROM jsonb_array_elements_text(CAST({identities_json} AS jsonb)))
+                           OR (
+                               media_chat_id = {chat_id}
+                               AND external_message_id IN (SELECT value::bigint FROM jsonb_array_elements_text(CAST({skipped_json} AS jsonb)))
+                           )
+                       )
+                     ORDER BY external_message_id DESC NULLS LAST, id DESC"
+                )
+                .select()
+                .await?;
+                let resolved_ids: Vec<i64> = id_rows
+                    .iter()
+                    .map(|r| r.try_get::<i64>("id"))
+                    .collect::<laravel::Result<_>>()?;
+                playlists::append_tracks_locked(owner, pid, &resolved_ids).await?
+            }
+        } else {
+            0
+        };
+
         Ok(SyncChatTracksResult {
             chat: map_chat(&updated_chat)?,
             inserted,
             duplicates_skipped,
             skipped_before_cursor,
+            playlist_added,
         })
     })
     .await?;
@@ -284,25 +359,60 @@ pub async fn sync_chat_live(
     session_id_override: Option<i64>,
     full_resync: bool,
     limit: Option<usize>,
+    playlist_id: Option<i64>,
 ) -> laravel::Result<SyncChatTracksResult> {
+    sync_chat_live_reporting(
+        user,
+        chat_id,
+        session_id_override,
+        full_resync,
+        limit,
+        playlist_id,
+        None,
+    )
+    .await
+}
+
+fn report(progress: Option<&SyncReporter>, stage: SyncStage) {
+    if let Some(sender) = progress {
+        let _ = sender.try_send(stage);
+    }
+}
+
+pub(crate) async fn sync_chat_live_reporting(
+    user: &User,
+    chat_id: i64,
+    session_id_override: Option<i64>,
+    full_resync: bool,
+    limit: Option<usize>,
+    playlist_id: Option<i64>,
+    progress: Option<&SyncReporter>,
+) -> laravel::Result<SyncChatTracksResult> {
+    let owner = identity::owner(user)?;
+    if let Some(pid) = playlist_id {
+        playlists::ensure_can_add_tracks(owner, pid).await?;
+    }
     #[cfg(feature = "grammers-client")]
     {
         use crate::domains::telegram::services::session_broker::{self, Command};
-        if let Some(result) = session_broker::request(
-            identity::owner(user)?,
+        if let Some(result) = session_broker::request_reporting(
+            owner,
             Command::Sync {
                 chat: chat_id,
                 session: session_id_override,
                 full: full_resync,
                 limit,
+                playlist_id,
             },
+            progress,
         )
         .await?
         {
             return Ok(result);
         }
     }
-    let source = load_sync_source(user, chat_id, session_id_override).await?;
+    let source = load_sync_source(user, chat_id, session_id_override, playlist_id).await?;
+    report(progress, SyncStage::Connecting);
     #[cfg(feature = "grammers-client")]
     let backend = LiveDiscoveryBackend::connect_for(
         source.owner,
@@ -312,9 +422,11 @@ pub async fn sync_chat_live(
     .await?;
     #[cfg(not(feature = "grammers-client"))]
     let backend = LiveDiscoveryBackend::connect(source.owner, source.session_id).await?;
-    let scanned = source.fetch_audio(limit, &backend).await;
+    let result = source
+        .sync_history(user, full_resync, limit, playlist_id, &backend, progress)
+        .await;
     backend.shutdown().await?;
-    source.store_audio(user, full_resync, scanned?).await
+    result
 }
 
 pub async fn sync_chat_live_with_backend<B: TelegramDiscoveryBackend>(
@@ -323,11 +435,13 @@ pub async fn sync_chat_live_with_backend<B: TelegramDiscoveryBackend>(
     session_id_override: Option<i64>,
     full_resync: bool,
     limit: Option<usize>,
+    playlist_id: Option<i64>,
     backend: &B,
 ) -> laravel::Result<SyncChatTracksResult> {
-    let source = load_sync_source(user, chat_id, session_id_override).await?;
-    let scanned = source.fetch_audio(limit, backend).await?;
-    source.store_audio(user, full_resync, scanned).await
+    let source = load_sync_source(user, chat_id, session_id_override, playlist_id).await?;
+    source
+        .sync_history(user, full_resync, limit, playlist_id, backend, None)
+        .await
 }
 
 struct SyncSource {
@@ -337,16 +451,24 @@ struct SyncSource {
     peer_kind: String,
     external_chat_id: String,
     username: Option<String>,
-    cursor: i64,
+    history: History,
 }
 
-async fn load_sync_source(user: &User, chat_id: i64, session_id_override: Option<i64>) -> laravel::Result<SyncSource> {
+async fn load_sync_source(
+    user: &User,
+    chat_id: i64,
+    session_id_override: Option<i64>,
+    playlist_id: Option<i64>,
+) -> laravel::Result<SyncSource> {
     let owner = identity::owner(user)?;
     if chat_id <= 0 {
         return Err(laravel::abort_with(422, "Invalid media chat identifier."));
     }
+    if let Some(pid) = playlist_id {
+        playlists::ensure_can_add_tracks(owner, pid).await?;
+    }
     let row = db::query!(
-        "SELECT session_id, peer_kind, external_chat_id, username, last_synced_message_id
+        "SELECT session_id, peer_kind, external_chat_id, username, history_through_id, history_before_id, history_peak_id
          FROM media_chats
          WHERE id = {chat_id} AND user_id = {owner}"
     )
@@ -360,12 +482,16 @@ async fn load_sync_source(user: &User, chat_id: i64, session_id_override: Option
         .ok_or_else(|| laravel::abort_with(422, "Select an authorized Telegram connection to sync this chat."))?;
     discovery::ensure_authorized_session(owner, session_id).await?;
     if stored_session != Some(session_id) {
-        db::query!(
-            "UPDATE media_chats SET session_id = {session_id}, updated_at = clock_timestamp()
-             WHERE id = {chat_id} AND user_id = {owner}"
+        let updated = db::query!(
+            "UPDATE media_chats SET session_id = {session_id}, history_through_id = NULL,
+             history_before_id = NULL, history_peak_id = NULL, updated_at = clock_timestamp()
+             WHERE id = {chat_id} AND user_id = {owner} AND session_id IS NOT DISTINCT FROM {stored_session}::bigint"
         )
         .update()
         .await?;
+        if updated != 1 {
+            return Err(laravel::abort(409));
+        }
         invalidate_media_chats(owner).await;
     }
     Ok(SyncSource {
@@ -375,19 +501,174 @@ async fn load_sync_source(user: &User, chat_id: i64, session_id_override: Option
         peer_kind: row.try_get("peer_kind")?,
         external_chat_id: row.try_get("external_chat_id")?,
         username: row.try_get("username")?,
-        cursor: row.try_get("last_synced_message_id")?,
+        history: if stored_session == Some(session_id) {
+            History::from_row(&row)?
+        } else {
+            History::default()
+        },
     })
 }
 
+// `through` covers a finished scan. While paging backwards, keep its old value
+// until the saved window reaches it. Incoming posts cannot hide older pages.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct History {
+    through: Option<i32>,
+    before: Option<i32>,
+    peak: Option<i32>,
+}
+
+struct HistoryCheckpoint {
+    session_id: i64,
+    expected: History,
+    next: History,
+}
+
+impl History {
+    fn from_row(row: &laravel::db::Row) -> laravel::Result<Self> {
+        Ok(Self {
+            through: row.try_get("history_through_id")?,
+            before: row.try_get("history_before_id")?,
+            peak: row.try_get("history_peak_id")?,
+        })
+    }
+
+    fn advance(self, page: &ScannedMessagesPage) -> laravel::Result<Self> {
+        let invalid = || laravel::abort_with(503, "Telegram history did not advance. Retry sync.");
+        let boundary = self.through.unwrap_or(0);
+        let mut peak = self.peak.unwrap_or(boundary);
+        let mut oldest = i32::MAX;
+        for message in &page.messages {
+            if message.message_id <= 0 || self.before.is_some_and(|id| message.message_id >= id) {
+                return Err(invalid());
+            }
+            peak = peak.max(message.message_id);
+            oldest = oldest.min(message.message_id);
+        }
+        if !page.has_more || oldest <= boundary {
+            return Ok(Self {
+                through: Some(peak),
+                ..Self::default()
+            });
+        }
+        if page.messages.is_empty() || page.next_offset_id != Some(oldest) {
+            return Err(invalid());
+        }
+        Ok(Self {
+            through: self.through,
+            before: Some(oldest),
+            peak: Some(peak),
+        })
+    }
+}
+
+fn track_metadata(raw: &str) -> Option<String> {
+    let clean: String = raw.trim().chars().filter(|c| !c.is_control()).take(255).collect();
+    (!clean.is_empty()).then_some(clean)
+}
+
 impl SyncSource {
+    async fn sync_history<B: TelegramDiscoveryBackend>(
+        mut self,
+        user: &User,
+        full_resync: bool,
+        limit: Option<usize>,
+        playlist_id: Option<i64>,
+        backend: &B,
+        progress: Option<&SyncReporter>,
+    ) -> laravel::Result<SyncChatTracksResult> {
+        if limit.is_some_and(|count| count == 0 || count > i32::MAX as usize) {
+            return Err(laravel::abort_with(422, "Invalid sync limit."));
+        }
+        let mut window = if full_resync {
+            History::default()
+        } else if limit.is_some() {
+            // A bounded request always counts from the newest song, even mid-backfill.
+            History {
+                through: self.history.through,
+                ..History::default()
+            }
+        } else {
+            self.history
+        };
+        // Grammers fetches at most 100 results per RPC. Reserve one for has_more.
+        const PAGE_SIZE: usize = 99;
+        let mut catch_up = window.before.is_some();
+        let (mut pages, mut scanned, mut inserted, mut duplicates, mut skipped, mut playlist_added) =
+            (0, 0, 0, 0, 0, 0);
+        loop {
+            if progress.is_some_and(SyncReporter::is_closed) {
+                return Err(laravel::abort(499));
+            }
+            discovery::ensure_authorized_session(self.owner, self.session_id).await?;
+            report(progress, SyncStage::Fetching);
+            let page_size = limit.map_or(PAGE_SIZE, |n| (n - scanned).min(PAGE_SIZE));
+            let page = self.fetch_audio(page_size, window.before, backend).await?;
+            if page.messages.len() > page_size {
+                return Err(laravel::abort_with(
+                    503,
+                    "Telegram history did not advance. Retry sync.",
+                ));
+            }
+            let next = window.advance(&page)?;
+            scanned += page.messages.len();
+            // A partial latest-N slice proves nothing about the older gap.
+            let saved = if limit.is_some() && next.before.is_some() {
+                self.history
+            } else {
+                next
+            };
+            let final_all_history_page = limit.is_none() && next.before.is_none() && !catch_up;
+            let mut result = self
+                .store_audio(
+                    user,
+                    window.through.unwrap_or(0),
+                    saved,
+                    page,
+                    playlist_id,
+                    final_all_history_page,
+                    progress,
+                )
+                .await?;
+            self.history = saved;
+            window = next;
+            pages += 1;
+            inserted += result.inserted;
+            duplicates += result.duplicates_skipped;
+            skipped += result.skipped_before_cursor;
+            playlist_added += result.playlist_added;
+            report(
+                progress,
+                SyncStage::PageSaved {
+                    pages,
+                    scanned,
+                    inserted,
+                    total_tracks: result.chat.synced_track_count,
+                },
+            );
+            if window.before.is_none() || limit == Some(scanned) {
+                if catch_up {
+                    // A resumed scan may have been paused for days. Recheck the head once.
+                    catch_up = false;
+                    continue;
+                }
+                result.inserted = inserted;
+                result.duplicates_skipped = duplicates;
+                result.skipped_before_cursor = skipped;
+                result.playlist_added = playlist_added;
+                return Ok(result);
+            }
+        }
+    }
+
     async fn fetch_audio<B: TelegramDiscoveryBackend>(
         &self,
-        limit: Option<usize>,
+        limit: usize,
+        before: Option<i32>,
         backend: &B,
     ) -> laravel::Result<ScannedMessagesPage> {
-        let limit = limit.unwrap_or(50).clamp(1, 100);
         let result = backend
-            .list_messages(&self.peer_kind, &self.external_chat_id, limit, None, Some("audio"))
+            .list_messages(&self.peer_kind, &self.external_chat_id, limit, before, Some("audio"))
             .await;
         if matches!(result, Err(DiscoveryError::NotFound))
             && !self.external_chat_id.starts_with('@')
@@ -398,26 +679,41 @@ impl SyncSource {
                 .filter(|s| !s.is_empty())
         {
             return backend
-                .list_messages(&self.peer_kind, &format!("@{name}"), limit, None, Some("audio"))
+                .list_messages(&self.peer_kind, &format!("@{name}"), limit, before, Some("audio"))
                 .await
                 .map_err(DiscoveryError::into_laravel_error);
         }
         result.map_err(DiscoveryError::into_laravel_error)
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn store_audio(
-        self,
+        &self,
         user: &User,
-        full_resync: bool,
+        through: i32,
+        next: History,
         mut scanned: ScannedMessagesPage,
+        playlist_id: Option<i64>,
+        attach_all_chat_tracks: bool,
+        progress: Option<&SyncReporter>,
     ) -> laravel::Result<SyncChatTracksResult> {
         discovery::ensure_authorized_session(self.owner, self.session_id).await?;
+        report(
+            progress,
+            SyncStage::Indexing {
+                scanned: scanned.messages.len(),
+            },
+        );
         let mut skipped = 0;
-        if !full_resync {
+        let mut skipped_message_ids = Vec::new();
+        if through > 0 {
             scanned.messages.retain(|msg| {
-                let past = i64::from(msg.message_id) <= self.cursor;
+                let past = msg.message_id <= through;
                 if past && msg.document.is_some() {
                     skipped += 1;
+                    if playlist_id.is_some() {
+                        skipped_message_ids.push(i64::from(msg.message_id));
+                    }
                 }
                 !past
             });
@@ -425,12 +721,12 @@ impl SyncSource {
         let page = discovery::index_message_page(
             self.owner,
             self.session_id,
-            self.peer_kind,
-            self.external_chat_id,
+            self.peer_kind.clone(),
+            self.external_chat_id.clone(),
             scanned,
         )
         .await?;
-        let tracks = page
+        let tracks: Vec<_> = page
             .data
             .into_iter()
             .filter_map(|msg| {
@@ -444,17 +740,36 @@ impl SyncSource {
                 external_message_id: i64::from(msg_id),
                 telegram_document_id: doc_row_id,
                 fingerprint: None,
-                title: doc.title,
-                artist: (!doc.artist.is_empty()).then_some(doc.artist),
-                album: (!doc.album.is_empty()).then_some(doc.album),
+                title: track_metadata(&doc.title)
+                    .or_else(|| track_metadata(&doc.filename))
+                    .unwrap_or_else(|| format!("Telegram {msg_id}")),
+                artist: track_metadata(&doc.artist),
+                album: track_metadata(&doc.album),
                 genre: None,
                 duration_seconds: doc.duration_seconds,
                 size_bytes: doc.size_bytes,
-                mime_type: Some(doc.mime_type),
+                mime_type: validate_mime_type(Some(&doc.mime_type)).ok(),
             })
             .collect();
 
-        let mut result = sync_chat_tracks(user, self.chat_id, SyncChatTracksInput { full_resync, tracks }).await?;
+        report(progress, SyncStage::Saving { tracks: tracks.len() });
+        let mut result = persist_chat_tracks(
+            user,
+            self.chat_id,
+            SyncChatTracksInput {
+                full_resync: true,
+                playlist_id,
+                tracks,
+            },
+            Some(HistoryCheckpoint {
+                session_id: self.session_id,
+                expected: self.history,
+                next,
+            }),
+            &skipped_message_ids,
+            attach_all_chat_tracks,
+        )
+        .await?;
         result.skipped_before_cursor += skipped;
         Ok(result)
     }

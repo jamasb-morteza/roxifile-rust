@@ -1,5 +1,25 @@
 # Handler / DTO / Action inventory
 
+## Telegram and Mesh transfer engine · 2026-12-20
+
+| Entry point | Domain action | Authorization and effects |
+| --- | --- | --- |
+| Cross-provider create, execute, cancel and scheduler | `storage/actions/cross_provider`, `telegram_handoff::{copy_account,append,cancel_upload,reconcile}` | Owner-scoped source visibility, immutable object and account identifiers, serialized request reuse and one durable TUS child. Cancellation stops before publication. |
+| `GET /api/v1/mesh/telegram-transfers` and `POST /api/v1/mesh/telegram-transfers/{id}` | `storage/http/handlers/mesh_telegram` → `storage/actions/mesh_telegram::{pending,exchange}` | Authenticated device and session, current root identity and grants. Bounded `DeviceChunk`, `DeviceTransfer` and `DeviceAck` cover data, authorization and receipt replay. |
+| Chunk admission | `storage/http/middleware/mesh_chunks::admit_mesh_chunk` → `mesh::authenticate_mesh_device` | The HTTPS chunk route isolates the client, failed authentication and device counters from API polling. The action rechecks the session, device and root grants under lock. |
+| Transfer status and explicit retry | `transfers/actions/{status,retry}` → `durable/spool/manual_retry` | A verified, part-aligned prefix of an active Mesh copy or Telegram migration can resume with the current fence. The retry preserves confirmed parts and rejects unreadable, expired or ambiguous state. |
+| Upload intent and verified catalog transaction | `transfers/services/engine/durable/finalization` → `storage/actions/telegram_handoff::{validate_publication,verified}` | Verify the original digest before publishing. Complete the parent only with the matching Telegram destination and verified catalog file. |
+| Connection and Drive quotas | `telegram/actions/provider::bind_with_mode` and existing storage usage queries | Serialize new reservations with the owning quota row. Read the same personal transfer charges for admission, connection cards and storage summaries. |
+
+## Telegram connection activity and recovery · 2026-12-20
+
+| Entry point | Domain action | Authorization and effects |
+| --- | --- | --- |
+| `telegram/http/handlers/connection_routes::index` | `connections::connection_routes` → `ConnectionRoute` | Owner-scoped read of lease presence, recent route mode and active profile names. Private response with no caching, secrets or network probes. |
+| Runtime heartbeat | `registry::heartbeat_with_routes`, `registry::check_current` | Publish tunnel observations under the current token and fence. Check ownership, revocation and DC restrictions together. |
+| Browser login actions | `connections::require_pending_auth_session`, `interrupted_login_wait` | Owner, pending state, kind and challenge checks. Signal recovery only after checking the original guard identity. Keep the fence and the heartbeat delay for recovery. |
+| `telegram/http/handlers/discovery::stream_document` | `discovery::DocumentRange::check_playback`, `stream_document_range` | Distinguish pending sign-in, authentication restrictions, migration and exclusive use. The explicit diagnostic HEAD checks the local supervisor. A fast busy GET may retry once before sending bytes. |
+
 ## ROXI-MTG.03–.10 · 2026-12-19
 
 | Entry point | Domain action | Authorization and effects |
@@ -232,8 +252,9 @@ Source: `src/domains/media/actions/library.rs`, `src/domains/media/dto/library.r
 | `receive_for_owner`, `deliver_claimed` | Managed inbox and identity messaging recheck service eligibility and use distinct permits on the same verified sender. Message delivery reloads the claimed row by ID |
 | `list_discovery_connections` | `telegram/actions/discovery.rs` lists eligible personal sessions for the current owner without loading settings, drives or quota details |
 | `list_session_dialogs` | `telegram/actions/discovery.rs` retains paginated search and adds an explicit single-username lookup for the Music picker |
-| `sync_chat_live` | `media/actions/library.rs` reads one audio page, releases the sync permit and skips old messages before indexing and the locked library update |
-| `stream_document_range` | `telegram/actions/discovery.rs` authorizes metadata and range requests and streams aligned chunks with bounded buffering and reference recovery |
+| `sync_chat_live` and `sync_chat_live_reporting` | `media/actions/library.rs` reads all accessible music results (default in UI) or the newest N results per source in pages of at most 99 plus one lookahead result, with optional `playlist_id` attachment via `media/actions/playlists.rs` (`ensure_can_add_tracks`, `append_tracks_locked`, `append_chat_tracks_locked`). It shares one session, indexes documents idempotently and commits track changes, source checkpoint and gap-free playlist positions under the owner lock. The supervisor forwards optional `playlist_id` and page counts to the authenticated response. |
+| `telegram:route-check` | `networking/actions/proxy_probe.rs::check_session_route` checks the owner's assigned proxy against the verified home DC bootstrap address without opening the Telegram session. |
+| `stream_document_range` | `telegram/actions/discovery.rs` authorizes metadata and range requests and streams aligned chunks with bounded buffering and reference recovery. For a pending or disconnected personal connection, an owner-only HTTP 409 hint lets the player link to the existing sign-in card. |
 | `list_chats` | Implemented in `media/actions/library.rs`; owner-scoped Telegram chat/channel music sources |
 | `upsert_chat` | Implemented in `media/actions/library.rs`; owner-locked chat/channel upsert with external cursor |
 | `sync_chat_tracks` | Implemented in `media/actions/library.rs`; incremental message cursor, fingerprint/track identity deduplication |
@@ -267,6 +288,7 @@ Source: `src/domains/media/actions/playlists.rs`, `src/domains/media/dto/playlis
 | `toggle_like` | Implemented in `media/actions/playlists.rs`; idempotent playlist like toggle for accessible playlists |
 | `copy_contributor_track` | Implemented in `media/actions/playlists.rs`; copies contributor-authorized tracks as `source_kind = 'copied'` without exposing foreign storage bindings |
 | `record_playlist_playback` | Implemented in `media/actions/playlists.rs`; validates manual/smart membership and guest-playback policy, credits track owner's shared playback stats |
+| `ensure_can_add_tracks`, `append_tracks_locked`, `append_chat_tracks_locked` | Internal helpers in `media/actions/playlists.rs` authorizing and inserting gap-free `media_playlist_tracks` rows during Telegram sync-to-playlist; playlist update/delete actions are not yet implemented |
 
 ## TUS & Protected Uploads — transfers — ROXI-REF-06
 
@@ -344,7 +366,8 @@ Baseline source: `src/console/telegram.rs; src/support/telegram/{runtime,registr
 | `create_telegram_session` | Existing registry::create/create_protected relocated; operator mode selection retained |
 | `get_telegram_session_status` | Existing registry::info relocated; owner-scoped status |
 | `recover_telegram_session` | Existing registry::recover_stale_local relocated; original process lock and fence required |
-| `request_telegram_login_code` | Existing Runtime::request_code relocated; secret prompts remain CLI |
+| `request_telegram_login_code` | `Runtime::request_code` handles the pending phone challenge with the assigned route and existing identity check. |
+| `registry::save_login_dc` | `telegram/actions/registry.rs` conditionally saves the encrypted pending route under the current lease. `Runtime::prepare_pending_login` permits explicit recovery of the recorded personal login redirect. Authorized sessions and automatic restoration cannot consume that redirect. |
 | `submit_telegram_login_code` | Existing Runtime::submit_code relocated; challenge and attempt bounds retained |
 | `submit_telegram_password` | Existing Runtime::submit_password relocated; challenge bounds retained |
 | `authenticate_telegram_bot` | Existing Runtime::sign_in_bot relocated; identity proof retained |
@@ -363,7 +386,9 @@ Baseline source: `src/console/proxy.rs; src/support/telegram/proxy_{registry,pro
 | `update_proxy` | Relocated networking::proxy_registry::update |
 | `configure_proxy` | Relocated networking::proxy_registry::configure |
 | `delete_proxy` | Relocated networking::proxy_registry::delete |
-| `assign_proxy_to_session` | Relocated networking::proxy_registry::assign; atomic session assignment retained |
+| `web_proxies::assign_proxies_to_session` | The dedicated routing endpoint accepts ordered IDs or the legacy single assignment. Telegram connection create and edit use the same owner-checked write in their own transactions. |
+| `proxy_registry::assign_many`, `assign` | Lock the session and enabled profiles in stable order, then atomically replace primary, backups and per-connection attempt limit. The CLI retains single-profile replacement. |
+| `proxy_registry::optional_assigned`, `assigned` | Resolve enabled profiles from one PostgreSQL snapshot. Only an explicitly unassigned route returns `None`. The sender and connection diagnostics use `ProxyRoute::open_tunnel` before dispatch. |
 | `list_proxies` | Relocated networking::proxy_registry::list; redacted status |
 | `run_proxy_probe` | Relocated networking::proxy_probe::run |
 | `run_extended_proxy_probe` | Relocated networking::proxy_probe::run_extended |
@@ -460,7 +485,7 @@ ROXI-21B.19 secure control plane: storage/actions/mesh_control_session.rs valida
 | `src/observability/cache.rs` (`catalog_epoch`, `bump_catalog_epoch`, `catalog_*_key`, `storage_quota_key`) | Epoch + DB-fingerprint versioned fail-open cache keys preventing stale reads across both domain mutations and direct SQL updates |
 | `catalog/dto/listing.rs` & `catalog/actions/{listing,properties,entries,bulk,purge,versions,copy_workflow}.rs` | `Page<T>` (`total`, `page`, `per_page`), validated `per_page` (`1..=200`) / `page` (`1..=100_000`) / `before+page` conflict guard, cached `list_files` / `list_directories` / `breadcrumbs` / `properties`, and post-commit `bump_catalog_epoch` |
 | `storage/actions/quota.rs` (`usage`) | Cached 3-CTE quota aggregate keyed by `catalog_epoch` + table state digest |
-| `resources/js/pages/{Files,Music}/Index.tsx` & `resources/js/components/ui/PaginationBar.tsx` | `@tanstack/react-table` v9 `useTable`, `@tanstack/react-virtual` `useVirtualizer` (`>= 100` rows), persistent `25/50/100/200` page-size selector, and accessible go-to-page navigation |
+| `resources/js/pages/Files/Index.tsx`, `resources/js/pages/Music/Index.tsx` & `resources/js/components/ui/PaginationBar.tsx` | `Files/Index.tsx` uses `@tanstack/react-table` v9 `useTable`, `@tanstack/react-virtual` `useVirtualizer` (`>= 100` rows), persistent `25/50/100/200` page-size selector, and `PaginationBar`; `Music/Index.tsx` uses `PaginationBar` for server-side `25/50/100/200` pagination and go-to-page navigation (without TanStack Table/Virtual) |
 
 ## Multi-Storage Policies, Health, Reconciliation & Backup Recovery — storage (Slice K / ROXI-21A)
 

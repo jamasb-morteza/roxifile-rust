@@ -249,6 +249,10 @@ pub async fn refresh_reference(user: Authenticated<User>, Params(id): Params<Str
     json_response(result, StatusCode::OK)
 }
 
+fn stream_is_busy(error: &laravel::Error) -> bool {
+    error.status().as_u16() == 409 && error.to_string().contains("currently busy in another process")
+}
+
 pub async fn stream_document(
     user: Authenticated<User>,
     Params(id): Params<String>,
@@ -260,7 +264,36 @@ pub async fn stream_document(
     } else {
         request.header("range")
     };
-    let (output, remaining) = discovery::stream_document_range(&user, parse_id(&id)?, header, head_only).await?;
+    let document = parse_id(&id)?;
+    let started = tokio::time::Instant::now();
+    let mut result = if head_only {
+        let range = discovery::DocumentRange::prepare(&user, document, header, true).await?;
+        #[cfg(feature = "grammers-client")]
+        if request.header("x-roxi-playback-check") == Some("1") && range.output.status_code != 416 {
+            range.check_playback().await?;
+        }
+        Ok((range.output, None))
+    } else {
+        discovery::stream_document_range(&user, document, header, false).await
+    };
+    // The session manager already backs off on persistent worker contention.
+    // Only retry a fast admission conflict, before any bytes reach the browser.
+    if !head_only
+        && started.elapsed() < std::time::Duration::from_millis(750)
+        && result.as_ref().is_err_and(stream_is_busy)
+    {
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        result = discovery::stream_document_range(&user, document, header, false).await;
+    }
+    let (output, remaining) = result.map_err(|error| {
+        if !head_only && stream_is_busy(&error) {
+            error
+                .with_header("X-Roxi-Telegram-State", "busy")
+                .with_header("Cache-Control", "private, no-store")
+        } else {
+            error
+        }
+    })?;
 
     if output.status_code == 416 {
         let resp = Response::new("")

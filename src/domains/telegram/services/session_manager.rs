@@ -1,6 +1,7 @@
 //! One verified Grammers sender per (owner, connection), shared by independent work classes.
 use super::{
     discovery::DiscoveryError,
+    proxy::ProxyRoute,
     registry::{self, SessionError},
     runtime::Runtime,
 };
@@ -19,7 +20,7 @@ const IDLE: Duration = Duration::from_secs(20);
 #[derive(Clone, PartialEq)]
 pub(crate) struct Route {
     pub(crate) api_id: i32,
-    pub(crate) proxy: Option<String>,
+    pub(crate) proxy: Option<ProxyRoute>,
     pub(crate) direct: bool,
 }
 
@@ -229,7 +230,9 @@ impl SharedSession {
     pub(crate) async fn acquire(user: i64, id: i64, route: Route, work: Work) -> laravel::Result<Self> {
         let slot = current_slot((user, id))?;
         let permit = slot.permit(work).await?;
-        let mut state = slot.connection.lock().await;
+        let mut state = tokio::time::timeout(Duration::from_secs(32), slot.connection.lock())
+            .await
+            .map_err(|_| laravel::abort_with(503, "Telegram operation queue timed out."))?;
         let info = registry::info(user, id).await?;
         if info.state != registry::SessionState::Authorized || info.account_id.is_none() {
             return Err(SessionError::Identity.into());
@@ -249,7 +252,7 @@ impl SharedSession {
                 .await?;
         }
         if state.is_none() {
-            let owner = SessionOwner::connect(user, id, route.clone()).await?;
+            let owner = SessionOwner::connect(user, id, route.clone(), Duration::from_secs(20)).await?;
             if owner.runtime.as_ref().and_then(Runtime::verified_account) != info.account_id {
                 owner.shutdown().await?;
                 return Err(SessionError::Identity.into());
@@ -335,7 +338,7 @@ fn spawn_runtime_shutdown(
     };
     ShutdownTask::Spawned(handle.spawn(context.scope(async move {
         let _gate = gate_guard;
-        let result = runtime.shutdown().await;
+        let result = runtime.shutdown_shared().await;
         if let Err(err) = &result {
             tracing::warn!(
                 error = %err,
@@ -371,7 +374,7 @@ impl Drop for SessionOwner {
 }
 
 impl SessionOwner {
-    async fn connect(owner: i64, session_id: i64, route: Route) -> laravel::Result<Self> {
+    async fn connect(owner: i64, session_id: i64, route: Route, deadline: Duration) -> laravel::Result<Self> {
         let gate_guard = tokio::time::timeout(
             std::time::Duration::from_secs(40),
             session_discovery_gate(session_id).lock_owned(),
@@ -385,7 +388,7 @@ impl SessionOwner {
             .runtime
             .as_mut()
             .ok_or(SessionError::Unavailable)?
-            .restore()
+            .restore_shared(deadline)
             .await;
         match restore_result {
             Ok(super::runtime::AuthOutcome::Authorized(_)) => Ok(backend),
@@ -394,7 +397,11 @@ impl SessionOwner {
                 Err(DiscoveryError::Unauthorized.into_laravel_error())
             }
             Err(err) => {
-                let _ = backend.shutdown().await;
+                let failed_to_open = backend.runtime.as_ref().is_some_and(Runtime::failed_to_open_tunnel);
+                backend.shutdown().await?;
+                if matches!(err.downcast_ref::<SessionError>(), Some(SessionError::Remote)) && failed_to_open {
+                    return Err(DiscoveryError::ProxyUnavailable.into_laravel_error());
+                }
                 Err(err)
             }
         }
@@ -429,6 +436,14 @@ impl SessionOwner {
                 Err(err) => {
                     let is_session_busy = matches!(err.downcast_ref::<SessionError>(), Some(SessionError::Unavailable));
                     let is_spool_busy = matches!(err.downcast_ref::<SpoolError>(), Some(SpoolError::Busy));
+                    if is_spool_busy
+                        && registry::info(owner, session_id).await?.ownership_health == registry::OwnershipHealth::Stale
+                    {
+                        return Err(laravel::abort_with(
+                            503,
+                            "Telegram worker stopped responding. Restart the Telegram supervisor.",
+                        ));
+                    }
                     if attempt == 0
                         && is_session_busy
                         && try_recover_stale_local_lock(owner, session_id).await.unwrap_or(false)
@@ -470,7 +485,7 @@ impl SessionOwner {
                 ShutdownTask::Spawned(join) => join
                     .await
                     .map_err(|_| laravel::abort_with(500, "Telegram discovery session shutdown task failed."))?,
-                ShutdownTask::Inline(runtime, _gate_guard) => (*runtime).shutdown().await,
+                ShutdownTask::Inline(runtime, _gate_guard) => (*runtime).shutdown_shared().await,
             }
         } else {
             Ok(())
@@ -560,7 +575,7 @@ mod tests {
     #[ignore = "web client subprocess for shared sender test"]
     async fn web_sync_client() -> laravel::Result<()> {
         use crate::domains::{
-            media::dto::library::SyncChatTracksResult,
+            media::dto::library::{SyncChatTracksResult, SyncStage},
             telegram::services::session_broker::{self, Command},
         };
         let owner = std::env::var("ROXI_TEST_BROKER_USER")?.parse()?;
@@ -574,17 +589,33 @@ mod tests {
             .with_env("ROXIFILE_SPOOL_MIN_FREE_BYTES", "0")
             .create();
         app.scope(async || {
-            let result = session_broker::request::<SyncChatTracksResult>(
+            let (progress, mut stages) = tokio::sync::mpsc::channel(8);
+            let result = session_broker::request_reporting::<SyncChatTracksResult>(
                 owner,
                 Command::Sync {
                     chat,
                     session: None,
                     full: false,
                     limit: None,
+                    playlist_id: None,
                 },
+                Some(&progress),
             )
             .await?
             .expect("worker unavailable");
+            assert_eq!(stages.try_recv()?, SyncStage::Connecting);
+            assert_eq!(stages.try_recv()?, SyncStage::Fetching);
+            assert_eq!(stages.try_recv()?, SyncStage::Indexing { scanned: 1 });
+            assert_eq!(stages.try_recv()?, SyncStage::Saving { tracks: 1 });
+            assert_eq!(
+                stages.try_recv()?,
+                SyncStage::PageSaved {
+                    pages: 1,
+                    scanned: 1,
+                    inserted: 1,
+                    total_tracks: 1
+                }
+            );
             assert_eq!(result.inserted, 1);
             assert_eq!(result.chat.last_synced_message_id, 37);
             println!("WEB_SYNC_FINISHED");
@@ -699,6 +730,213 @@ mod tests {
         Ok(())
     }
 
+    fn direct_permitted_app() -> laravel::Application {
+        crate::testing::configure()
+            .with_env("APP_KEY", FIXTURE_KEY)
+            .with_env("TELEGRAM_APP_ID", "1")
+            .with_env("TELEGRAM_API_HASH", "test-only")
+            .with_env("TELEGRAM_ADMIN_ALLOW_DIRECT", "true")
+            .create()
+    }
+
+    #[laravel::test(app = direct_permitted_app)]
+    async fn direct_permission_never_overrides_a_configured_proxy_list() -> laravel::Result<()> {
+        use crate::domains::networking::proxy_registry;
+        let owner = i64::try_from(User::factory().create().await?.id)?;
+        let id = registry::create(owner, ConnectionKind::Personal).await?;
+        assert!(Route::for_account(owner, id).await?.direct);
+        let first = proxy_registry::create(owner, "Primary", &ProxyRoute::parse("socks5://127.0.0.1:1")?).await?;
+        let second = proxy_registry::create(owner, "Backup", &ProxyRoute::parse("http://127.0.0.1:2")?).await?;
+        proxy_registry::assign_many(owner, id, &[first, second], 3).await?;
+        let route = Route::for_account(owner, id).await?;
+        assert!(!route.direct);
+        proxy_registry::assign_many(owner, id, &[first, second], 2).await?;
+        assert!(route != Route::for_account(owner, id).await?);
+        proxy_registry::configure(owner, first, false, false).await?;
+        let backup = Route::for_account(owner, id).await?;
+        assert!(!backup.direct);
+        assert_eq!(backup.proxy.unwrap().as_str(), "http://127.0.0.1:2");
+        proxy_registry::configure(owner, second, false, false).await?;
+        assert!(Route::for_account(owner, id).await.is_err());
+        proxy_registry::configure(owner, second, true, false).await?;
+        db::query!("UPDATE telegram_proxies SET encrypted_route='corrupt' WHERE id={second}")
+            .update()
+            .await?;
+        assert!(Route::for_account(owner, id).await.is_err());
+        proxy_registry::assign(owner, id, None).await?;
+        assert!(Route::for_account(owner, id).await?.direct);
+        Ok(())
+    }
+
+    #[laravel::test(app = discovery_test_app)]
+    async fn login_tries_the_persisted_routes_in_order_before_sending_any_telegram_request() -> laravel::Result<()> {
+        use crate::domains::networking::proxy_registry;
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
+        };
+        let owner = i64::try_from(User::factory().create().await?.id)?;
+        let id = registry::create(owner, ConnectionKind::Personal).await?;
+        let first = TcpListener::bind("127.0.0.1:0").await?;
+        let second = TcpListener::bind("127.0.0.1:0").await?;
+        let mut proxies = Vec::new();
+        for (name, listener) in [("Primary", &first), ("Backup", &second)] {
+            let route = ProxyRoute::parse(&format!("socks5://{}", listener.local_addr()?))?;
+            proxies.push(proxy_registry::create(owner, name, &route).await?);
+        }
+        proxy_registry::assign_many(owner, id, &proxies, 2).await?;
+        let route = Route::for_account(owner, id).await?;
+        let mut runtime = Runtime::start_for_browser_auth(owner, id, route.api_id, route.proxy, route.direct).await?;
+        let reject = async {
+            for listener in [&first, &second] {
+                for _ in 0..2 {
+                    let (mut socket, _) = listener.accept().await?;
+                    let mut hello = [0u8; 3];
+                    socket.read_exact(&mut hello).await?;
+                    assert_eq!(hello, [5, 1, 0]);
+                    socket.write_all(&[5, 255]).await?;
+                }
+            }
+            Ok::<(), std::io::Error>(())
+        };
+        let (server, login) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(
+                reject,
+                runtime.request_code("+10000000000", "0123456789abcdef0123456789abcdef")
+            )
+        })
+        .await?;
+        server?;
+        let err = login.unwrap_err();
+        assert!(matches!(
+            err.downcast_ref::<SessionError>(),
+            Some(SessionError::ProxyBeforeDispatch)
+        ));
+        runtime.shutdown().await?;
+        let info = registry::info(owner, id).await?;
+        assert_eq!(info.state, registry::SessionState::Pending);
+        assert!(!info.owned);
+        Ok(())
+    }
+
+    #[laravel::test(app = discovery_test_app)]
+    async fn login_reports_the_live_backup_only_until_its_tunnel_closes() -> laravel::Result<()> {
+        use crate::domains::{networking::proxy_registry, telegram::actions::connections::connection_routes};
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
+        };
+
+        let user = User::factory().create().await?;
+        let owner = i64::try_from(user.id)?;
+        let id = registry::create(owner, ConnectionKind::Personal).await?;
+        let first = TcpListener::bind("127.0.0.1:0").await?;
+        let second = TcpListener::bind("127.0.0.1:0").await?;
+        let mut proxies = Vec::new();
+        for (name, listener) in [("Primary", &first), ("Backup", &second)] {
+            let route = ProxyRoute::parse(&format!("socks5://{}", listener.local_addr()?))?;
+            proxies.push(proxy_registry::create(owner, name, &route).await?);
+        }
+        proxy_registry::assign_many(owner, id, &proxies, 1).await?;
+        let route = Route::for_account(owner, id).await?;
+        let mut runtime = Runtime::start_for_browser_auth(owner, id, route.api_id, route.proxy, false).await?;
+        let observe = async {
+            let (mut rejected, _) = first.accept().await?;
+            rejected.read_exact(&mut [0; 3]).await?;
+            rejected.write_all(&[5, 255]).await?;
+            let (mut accepted, _) = second.accept().await?;
+            accepted.read_exact(&mut [0; 3]).await?;
+            accepted.write_all(&[5, 0]).await?;
+            accepted.read_exact(&mut [0; 10]).await?;
+            accepted.write_all(&[5, 0, 0, 1, 127, 0, 0, 1, 0, 0]).await?;
+            // This loopback fixture stops at the first byte, before a Telegram login can be sent.
+            accepted.read_exact(&mut [0; 1]).await?;
+            loop {
+                let status = connection_routes(&user).await?.remove(0);
+                if status.mode == "proxy" {
+                    assert!(status.in_use);
+                    assert_eq!(status.active_proxies.len(), 1);
+                    assert_eq!(status.active_proxies[0].id, proxies[1].to_string());
+                    assert_eq!(status.active_proxies[0].name, "Backup");
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            drop(accepted);
+            loop {
+                let status = connection_routes(&user).await?.remove(0);
+                if status.mode == "idle" {
+                    assert!(status.in_use);
+                    assert!(status.active_proxies.is_empty());
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            Ok::<(), laravel::Error>(())
+        };
+        let (observed, login) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(
+                observe,
+                runtime.request_code("+10000000000", "0123456789abcdef0123456789abcdef")
+            )
+        })
+        .await?;
+        observed?;
+        assert!(login.is_err());
+        assert!(!runtime.failed_to_open_tunnel());
+        runtime.shutdown().await?;
+        assert!(!connection_routes(&user).await?[0].in_use);
+        Ok(())
+    }
+
+    #[laravel::test(app = discovery_test_app)]
+    async fn silent_proxy_during_shared_restore_closes_the_socket_and_releases_the_lease() -> laravel::Result<()> {
+        use tokio::io::AsyncReadExt;
+        let owner = i64::try_from(User::factory().create().await?.id)?;
+        let id = registry::create(owner, ConnectionKind::Personal).await?;
+        let initial = PostgresSession::open(owner, id).await?;
+        initial.set_home_dc_id(2).await?;
+        registry::authorize(initial.lease(), 987654321, false, 2).await?;
+        initial.close().await?;
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+        let route = Route {
+            api_id: 1,
+            proxy: Some(ProxyRoute::parse(&format!("socks5://{}", listener.local_addr()?))?),
+            direct: false,
+        };
+        let server = tokio::spawn(async move {
+            let (mut first, _) = listener.accept().await?;
+            let mut hello = [0u8; 3];
+            first.read_exact(&mut hello).await?;
+            assert_eq!(hello, [5, 1, 0]);
+            // No reply. A timed out restore must actually close the first socket.
+            assert_eq!(first.read(&mut hello).await?, 0);
+            assert!(
+                tokio::time::timeout(Duration::from_millis(120), listener.accept())
+                    .await
+                    .is_err(),
+                "no second diagnostic connection after a timed-out restore"
+            );
+            Ok::<_, std::io::Error>(())
+        });
+        let error = tokio::time::timeout(
+            Duration::from_secs(4),
+            SessionOwner::connect(owner, id, route, Duration::from_millis(300)),
+        )
+        .await?
+        .err()
+        .expect("silent proxy");
+        tokio::time::timeout(Duration::from_secs(1), server).await???;
+        let error = super::super::discovery::map_discovery_connect_error(error);
+        assert_eq!(error.status().as_u16(), 502);
+        assert!(super::super::discovery::public_error(&error).contains("assigned proxy"));
+        assert!(!registry::info(owner, id).await?.owned);
+        let spool = laravel::config().section::<crate::config::SpoolStorage>().open()?;
+        PostgresSession::open_guarded(owner, id, &spool).await?.close().await?;
+        Ok(())
+    }
+
     #[laravel::test(app = discovery_test_app)]
     async fn shared_sender_multiplexes_web_and_worker_without_releasing_its_fence(
         app: laravel::Application,
@@ -805,7 +1043,7 @@ mod tests {
             409
         );
         let other = Route {
-            proxy: Some("socks5://127.0.0.1:2".into()),
+            proxy: Some(ProxyRoute::parse("socks5://127.0.0.1:2")?),
             ..route.clone()
         };
         assert!(
@@ -831,6 +1069,13 @@ mod tests {
         .scalar::<i64>()
         .await?
         .unwrap();
+        let head =
+            crate::domains::telegram::actions::discovery::DocumentRange::prepare(&actor, document, None, true).await?;
+        head.check_playback().await?;
+        assert_eq!(
+            head.output.status_code, 200,
+            "a shared sender is not an exclusive busy lease"
+        );
         let (_, stream) = session_broker::stream(owner, document, Some("bytes=0-"))
             .await?
             .unwrap();
@@ -873,7 +1118,7 @@ mod tests {
 
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
         let route = format!("socks5://{}", listener.local_addr()?);
-        let runtime = Runtime::start_for_browser_auth(owner, id, 1, Some(route), false).await?;
+        let runtime = Runtime::start_for_browser_auth(owner, id, 1, Some(ProxyRoute::parse(&route)?), false).await?;
         let gate_guard = session_discovery_gate(id).lock_owned().await;
         let backend = SessionOwner {
             runtime: Some(runtime),
@@ -907,7 +1152,7 @@ mod tests {
 
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
         let route = format!("socks5://{}", listener.local_addr()?);
-        let runtime = Runtime::start_for_browser_auth(owner, id, 1, Some(route), false).await?;
+        let runtime = Runtime::start_for_browser_auth(owner, id, 1, Some(ProxyRoute::parse(&route)?), false).await?;
         let gate_guard = session_discovery_gate(id).lock_owned().await;
         let backend = SessionOwner {
             runtime: Some(runtime),
@@ -1025,6 +1270,21 @@ mod tests {
         )
         .update()
         .await?;
+        let still_held = spool.lock_session(owner, id, false)?;
+        let gate = session_discovery_gate(id).lock_owned().await;
+        let route = Route {
+            api_id: 1,
+            proxy: Some(ProxyRoute::parse("socks5://127.0.0.1:1")?),
+            direct: false,
+        };
+        let error = SessionOwner::start_guarded(owner, id, gate, route)
+            .await
+            .err()
+            .expect("stale process");
+        assert_eq!(error.status().as_u16(), 503);
+        assert!(super::super::discovery::public_error(&error).contains("worker stopped responding"));
+        assert!(registry::info(owner, id).await?.owned);
+        drop(still_held);
         assert!(try_recover_stale_local_lock(owner, id).await?);
         assert!(!registry::info(owner, id).await?.owned);
 

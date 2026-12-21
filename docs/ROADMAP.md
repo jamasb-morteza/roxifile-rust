@@ -2,9 +2,89 @@
 
 > Planning baseline: 2026-12-03. Target: full behavioral parity with the original RoxiFile plus an idiomatic Laravel Rust architecture. No implementation or release validation is implied by this document.
 
+## Current delivery order
+
+Owner decision, 2026-12-20. This order supersedes earlier scheduling notes. Existing task IDs, evidence and release checks stay in place.
+
+1. **Telegram and Mesh together.** Focus on personal and managed Telegram accounts, session recovery, proxy fallback and media streaming (`ROXI-03`, `ROXI-MTG`, `ROXI-09A`), alongside Mesh pairing, device access, reconnects and resumable transfers (`ROXI-21B`). Include the shared transfer engine, permissions, UI and performance work these paths need.
+2. **All remaining non-S3 features.** Complete the rest of the planned product across Files, Music, Gallery, sharing, workspaces, Vault, offline access, integrations and administration. Continue security, recovery and performance checks throughout.
+3. **S3 last.** Only after all other planned features are complete, resume S3-compatible storage, including R2 and MinIO, S3-specific transfers, replicas, recovery and live endpoint validation (`ROXI-04D.03–.04` and the S3 portions of `ROXI-04A` and `ROXI-21A`). No S3 endpoint or credentials are needed for Telegram or Mesh acceptance.
+
+**First joint acceptance scenario** (`ROXI-05D.12`, `ROXI-08`, `ROXI-21B.12–.14`). Exercise Telegram to Mesh and Mesh to Telegram with an interrupted transfer and a restart. Require a destination receipt and matching file size and SHA-256 on independent readback before reporting completion. Preserve the source on failure. Also verify Telegram account-to-account transfers and device-to-device transfers independently.
+
+**Deferred risk.** Avoid S3-to-Telegram Move. The [import path](../src/domains/storage/actions/cross_provider.rs) can request source deletion without proving that Telegram stored the bytes. Correct and verify this path in the final stage. This scheduling decision leaves the existing operation available.
+
+## 2026-12-20 — Telegram and Mesh transfer review
+
+**Local implementation on `d20da98`, uncommitted.** [Copy and recovery contract](TRANSFER-ENGINE.md#telegram-and-linux-mesh-copies) and [action inventory](ACTION-INVENTORY.md#telegram-and-mesh-transfer-engine--2026-12-20) cover ROXI-04A.07, ROXI-05D.09–.12, ROXI-08 and ROXI-21B.12–.14. A red regression first reproduced premature completion on Telegram account migration. The new bridge requires a verified Telegram destination or a Linux agent receipt after final readback. Both Mesh directions are copy-only. The existing direct peer path is separate.
+
+- [x] Exercise multi-part delivery, interruption and replay locally. Cover changed content, early and lost receipts, restricted paths, revoked permissions, duplicate requests and cancellation boundaries.
+- [x] Reproduce and fix chunk throttling and recovery after the retry budget runs out. [Local stress and restart evidence](TRANSFER-ENGINE.md#load-and-recovery-checks-on-2026-12-20) covers the Linux agent and application together, 13 crash and capacity scenarios, concurrent playback, 200 MiB over LAN and a 16 MiB relay restart. Telegram was simulated. These changes remain uncommitted on `d20da98`.
+- [ ] Verify dedicated live Telegram accounts, a physical Linux device, worker and host restart, concurrent bandwidth limits and cancellation cleanup together. The new migration ran only in isolated tests. Historical requests without reliable destination evidence need inspection before retry.
+
+**Validation on 2026-12-20.** The first full application run with `grammers-client` and isolated PostgreSQL had 632 passes, 39 ignored tests and two failures. The paused connection quota test exposed a zero charge for a 2,048-byte reservation. The crash fixture lost its own executable to an overlapping rebuild. The final scoped run passed 100 tests across nine targets with two ignored, including the corrected quota case. A separate simulator run passed the crash and cross-owner boundary tests without a concurrent rebuild. These reruns overlap the full run. The full suite was not repeated after the final edits.
+
+The Mesh packages passed 37 tests. The frontend passed 134 tests, formatting and lint checks, type checking, build and the Chromium suite including 92 layout combinations and 19 Persian reviews. Strict Clippy passed for the application with `grammers-client` and the Linux agent and core. Rust formatting and the domain layout check passed. [Test targets and remaining gaps](TRANSFER-ENGINE.md#local-validation-on-2026-12-20).
+
+## 2026-12-20 — Active proxy, sign-in recovery and Music playback (ROXI-03B, ROXI-03D, ROXI-03E, ROXI-05F.08, ROXI-09A, ROXI-UX-04)
+
+**Implementation.** Local changes on `d20da98` show [active proxy names](PROXY-MANAGEMENT.md#active-proxy-on-a-connection-card) on the account cards. The bridge tracks the lifetime of successful tunnels and the sender includes their profile IDs in its fenced heartbeat. The visible tab reads all cards with one owner-scoped query. The bridge reuses parsed routes, bounds concurrent handshakes and avoids a second diagnostic dial after a failed negotiation. The database checks before a media read take two queries instead of seven. Cancelling a read no longer interrupts those checks.
+
+**Recovery.** [Interrupted login](TELEGRAM-SESSIONS.md#interrupted-browser-sign-in) preserves the saved connection and reports the safe retry wait after a web process disappears. [Music playback](TELEGRAM-SESSIONS.md#playback-after-reconnect) now distinguishes pending login, exclusive use, provider authentication restrictions, DC review and missing documents. A pending personal reconnect with a retained identity and eligible DC redirect links to the original dialog. Only explicit sign-in can resume the redirect.
+
+**Local validation.** Migration `2026_12_20_090000_add_route_activity_to_telegram_sessions_table` ran as the only pending migration on the Rust development database in batch 41. Isolated PostgreSQL and private socket tests cover owner scoping, stale observations, login lock recovery, DC redirects, a single retry after fast contention and cancellation of a shared stream. The shared sender test passed 13 consecutive runs. The library and selected integrations passed with Grammers (271 passed, four ignored) and default features (186 passed, one ignored). Six selected proxy simulator tests passed with two ignored. Strict Grammers all-target Clippy, Rust formatting, domain layout and diff checks passed.
+
+The frontend passed type checking, formatting, lint, 130 tests and a production build. The Chromium fixture exercised active and idle routes, Persian mobile layout, interrupted login without code resend and the player error states, including 92 UX combinations and 19 Persian menu and panel checks.
+
+**Open checks.** A lost process still requires a fresh login challenge. Verify authentication, DC changes, a real proxy switch and playback on a dedicated QA account. First-byte latency and throughput on a live network have not been measured. No commit or deployment.
+
+## 2026-12-20 — Session review and ordered proxy fallback (ROXI-03D, ROXI-03E, ROXI-09A, ROXI-UX-04)
+
+**Implementation.** Local changes on `d20da98` add a [session failure and recovery review](TELEGRAM-SESSIONS.md#session-and-transport-review), an independent [Proxies section](PRODUCT-UX.md#independent-proxies-and-telegram-routes-2026-12-20) and [ordered fallback](PROXY-MANAGEMENT.md#saved-profiles-and-telegram-fallback). Creating or editing an account saves the primary, backups and attempt limit in one owner-checked transaction. Each enabled profile gets up to three connection attempts by default. The configured range is 1–10. The bridge switches only while opening a tunnel. A disabled primary no longer excludes an enabled backup from scheduled work. A configured route that fails to resolve cannot silently fall back to direct networking.
+
+**Local validation.** Migration `2026_12_20_080000_add_telegram_proxy_fallbacks` ran as the sole pending migration on the local Rust development database in batch 40. PostgreSQL suites exercised account and proxy ownership, atomic edits, order, explicit removal, legacy assignment and disabled profiles. Loopback fixtures covered a stalled proxy, three SOCKS5 refusals followed by a working HTTP CONNECT tunnel, all routes unavailable, a delayed healthy handshake, failure after the first payload, the actual Grammers login transport and an explicitly direct-enabled configuration with unavailable or corrupt proxies. The Grammers library and eleven selected integration suites passed 263 tests with four ignored fixtures or opt-in cases. With default features, the library and eight selected integration suites passed 181 tests with one ignored. Strict all-target Clippy with Grammers, Rust formatting and domain layout checks passed. Six proxy simulator tests passed separately with two ignored. TypeScript, formatting, lint, build, 130 frontend tests and the production Chromium fixture passed, including 92 UX combinations and 19 Persian menu and panel checks. The fixture used synthetic accounts and proxy profiles.
+
+**Release checks open.** Test a dedicated Telegram account through real SOCKS5 and HTTP CONNECT routes, including password and QR challenges, media-DC playback, high-latency routes and a transfer during a policy change. Desktop and mobile tests cover layout and interactions. No real authentication or remote probe was attempted. No deployment or commit.
+
+## 2026-12-20 — Music player and Telegram sign-in (ROXI-UX-09, ROXI-16B–E, ROXI-03B and ROXI-05F.08)
+
+**Implementation on `d20da98`.** [Music](PRODUCT-UX.md#music-player-and-library-2026-12-20) combines the live waveform, seek input and separate buffered ranges in a single control. Five styles plus Off share the existing audio graph. Library rows and cards use one track component. Filters, playlist creation and adding tracks open on demand. Playback and the transfer slot remain mounted through navigation.
+
+**Sign-in.** [Pending personal connections](TELEGRAM-SESSIONS.md#playback-after-reconnect) keep their Telegram account ID across reconnect. A valid login redirect can select the home DC before authorization. Explicit sign-in also recovers a previously blocked redirect to the recorded DC. Verified routes, transfer bindings and identity checks remain in force. The new regression failed at the DC change before the fix. Three connection tests now use private spool directories to avoid contacting a development supervisor.
+
+**Local validation.** Serial Rust library tests passed in default and `grammers-client` builds (101 and 160 passed, with one and three subprocess fixtures ignored). In both builds `media_library`, `media_playlists`, `telegram_connections`, `telegram_discovery` and `telegram_sessions` passed (28 and 32 tests). Rust formatting, strict all-target Clippy with Grammers, domain layout, frontend typecheck, lint, build and 129 frontend tests passed. The production Chromium suite passed 88 UX combinations and 19 Persian menu and panel checks. Playback checks included a simulated 409, navigation to the sign-in dialog and retry. The isolated Chromium suite passed 24 design combinations. The Music fixture covered the five styles, reduced motion, seeking by keyboard and two separate loaded ranges totaling 40%. The player measured 49 px at 1280 px and 77 px at 320 and 390 px in the Persian library fixture.
+
+**Release checks open.** Live phone, QR and two-step login, actual Telegram playback after sign-in, lower-power hardware and release approval remain open. No live login, account reset, deployment or migration was performed for this change.
+
+## 2026-12-19 — Telegram and proxy settings (ROXI-UX-04, ROXI-03B, ROXI-03C, ROXI-03E and ROXI-MTG)
+
+**Implementation on `d20da98`.** [Telegram and proxy settings](PRODUCT-UX.md#telegram-and-proxy-settings-2026-12-19) separates account cards, proxy routes and administrator controls. Existing connection, drive, sharing and policy operations open in dialogs. Proxy renames omit the route URL to preserve stored credentials. The player opens the matching pending account for sign-in.
+
+**Local validation.** The production frontend build, TypeScript, lint and formatting, domain layout and all 127 frontend tests passed. The Chromium fixture in `tests/frontend/file-manager-browser.mjs` exercised card layout, edit cancellation and save, password prompt, sharing, drive setup, proxy diagnostics, scheduled tests, explicit route changes and administrator policy validation. At 320 px in Persian the first card fits above the transfer bar. The final browser run passed all 88 layout and accessibility combinations and 19 Persian menu and panel checks, including the wider application regressions.
+
+**Release status.** Browser responses are synthetic. Live Telegram authentication, network proxy behavior and release approval remain open.
+
+## 2026-12-19 — Music history scope (ROXI-16A.03–.05, .07–.09 and ROXI-REF)
+
+**Implementation based on `d20da98`.** The [Music sync panel](PRODUCT-UX.md#music-sync-and-playback-update-2026-12-19) defaults to **All tracks** (every accessible song per channel or chat) with explicit scope/playlist button labels, while **Latest tracks** accepts N (50 by default). Both tabs support **Sync to playlist** (`playlist_id`, including inline manual playlist creation and multi-select saved sources), and **Add audio file** is now a modal dialog (`AddAudioFileModal.tsx`). [History pagination](TELEGRAM-SESSIONS.md#music-sync-progress-and-connection-failures) uses the Telegram music filter, commits at most 99 results per page with one lookahead result, preserves older gaps across bounded refreshes and reports cumulative progress. A stopped all-history request can resume from PostgreSQL. The next run also picks up songs posted while paused. The newest legacy message ID alone cannot close a history gap.
+
+**Local database.** Applied `2026_12_19_000001_managed_telegram_inbox_and_cursors` and `2026_12_19_160253_add_music_history_to_media_chats_table` to `roxi_storage` in batch 39. The runner reported 111 applied and zero pending. A read-only schema check confirmed all three history columns, the track index, Inbox receipts and update cursors. Inbox remains opt-in.
+
+**Local validation (2026-12-19 follow-up).** `check-domain-layout.sh`, `cargo fmt --all -- --check`, and strict all-target Clippy (`-D warnings`) passed for both default and `grammers-client` builds. Default integration tests passed: `media_library` (`3/3`), `media_playlists` (`3/3`), and `telegram_discovery` (`9/9`); `grammers-client` passed `telegram_discovery` (`9/9`, isolated supervisor socket) and `session_broker` unit tests (`4/4`, including `playlist_id` serde default/round-trip). The new `telegram_music_sync_to_playlist_authorization_and_multi_channel_idempotency` test verified `422`/`404`/`403` enforcement across JSON `sync-live`, NDJSON `progress: true`, and `POST /sync`, full-history attachment of pre-existing + new tracks (`140`), idempotent resync (`0`), completed-channel full attachment (`140`) vs. bounded latest-`10` attachment, and multi-channel contiguous positions (`0..154`). Frontend passed `vp check` (207 formatted / 189 checked, 0 warnings), `tsc --noEmit`, `127/127` unit tests, production Vite build, and full Chromium E2E (`All tracks` default including modal reopen reset, `Latest tracks` `165`, proxy/retry/stall/resume, inline `Roadtrip Mix` playlist creation + multi-select saved sources, modalized `Add audio file`, `88` UX combinations, and `19` Persian menu/panel reviews at 390 px RTL). Debug binary rebuilt with `--features grammers-client`. Prior `2026-12-19` intermittent `shared_sender_multiplexes_web_and_worker_without_releasing_its_fence` failure remains open.
+
+**Release checks still open.** Validate completeness, provider limits, long-running sync during playback and recovery on a dedicated Telegram account. The local tests use synthetic music and no personal-account login.
+
+## 2026-12-19 — Music sync and scheduler follow-up
+
+**Implementation on `d20da98` (ROXI-MTG.02, ROXI-03D.06–.07, ROXI-16A.01–.04 and ROXI-REF).** Debug scheduler commands set an 8 MiB worker stack at startup when there is no operator override. Shared sender startup bounds the identity RPCs and can stop an unresponsive initial handshake before the first DC write. Established senders retain the normal join and fencing requirements. The owner-scoped [route check and sync progress protocol](TELEGRAM-SESSIONS.md#music-sync-progress-and-connection-failures) distinguish proxy, Telegram, busy and stale-worker failures. Music counts confirmed sources and lets the user stop waiting or retry the remaining batch.
+
+**Local validation.** Reproduced a scheduler stack overflow with cold PostgreSQL connections on a disposable 110-migration database with a ten-connection pool. Ten consecutive debug runs after the fix completed eight tasks each. The Grammers library and six integration suites passed 193 tests with three ignored fixtures. A loopback proxy fixture stalled during the handshake, verified socket closure, rejected the diagnostic connection and allowed the same guarded lease to be reopened. A separate web process received all four worker stages during a blocked audio refill. The shared-sender test hit a session ownership check in two earlier runs. It passed twelve standalone repetitions and three subsequent library runs. The initial intermittent failure remains unexplained. The frontend passed 124 tests, type checking, lint and production build. Chromium verified Persian batch progress, proxy alerts, retry and stopping a stalled response at 390 px. The standard launcher dry run and domain layout check passed.
+
+**Release checks still open.** A successful unauthenticated home-DC probe confirms point-in-time network reachability. Authenticated sync and simultaneous playback on a dedicated Telegram QA account, full launcher soak, Compose and restart coverage remain open. Stopping the browser wait does not roll back submitted work.
+
 ## 2026-12-18 — Laravel Rust 0.4 and managed Telegram (ROXI-MTG)
 
-Checklist snapshot including ROXI-MTG: 1099/1369 checked, 270 open. Counts include historical and retired items and do not measure release readiness.
+Checklist snapshot including ROXI-MTG (updated 2026-12-19 after `ROXI-16` Wave 2 completion): 1063/1355 checked, 292 open. Counts include historical and retired items and do not measure release readiness.
 
 Current working tree above `efbe5cb`. Historical snapshots below retain their original version numbers. [System design](MANAGED-TELEGRAM.md) · [Framework decisions](LARAVEL-CAPABILITIES.md). Implementation, local verification and production approval are tracked separately.
 
@@ -41,9 +121,9 @@ Earlier upgrade evidence on 2026-12-18. Laravel Rust 0.4.0, unchanged dependency
 - **Mesh checkpoint (`af33d64`):** Authenticated LAN v2 (TLS 1.3 RFC 7250 raw Ed25519 keys for Linux & Android), HTTPS-only Secure Control Plane, signed exclusive process sessions, password-confirmed `rotate_device` & `reenroll_device` UI/tests (`storage_mesh` 9/9, `admin_observability` 3/3, Mesh feature crates 36/36). External OTLP collector ingest, live multi-host HA Reverb/Redis failover benchmarks, manual NVDA/VoiceOver assistive-tech walkthrough & external WCAG certification, physical WAN/Android UI, live external S3/MTProto/multi-host failover soak, and independent security audit remain open (**Release: Not ready**).
 - **Equal-weight Roadmap checklist:** `1089 / 1346` (`80.91%`, `257` open) — recalculated dynamically from this document outside fenced code blocks.
 
-### Active Next Execution Order — Full Telegram Capabilities Focus
+### Historical Telegram implementation sequence
 
-The next implementation sequence prioritizes end-to-end Telegram usability on top of the existing `telegram::Runtime`, encrypted PostgreSQL session store, and multipart transfer engine, mapping strictly to existing stable IDs:
+These milestones record earlier Telegram work. See the [current delivery order](#current-delivery-order) for upcoming work.
 
 1. **Step 1 (Committed & pushed `5cd3f2c`; migrated batch 28; live MTProto QA open) — Browser Telegram Auth Wizard & Connection/Destination Management (`ROXI-03B.01–.07`, `.09`, `ROXI-03C.01–.06`, `ROXI-04C.08` partial):** Added `2026_12_13_000003_extend_telegram_connections.rs`, `src/domains/telegram/{dto,actions,http/handlers}/connections.rs`, `src/domains/telegram/services/browser_auth.rs`, 14 `/account/telegram-connections*` endpoints, multi-account defaults, `Personal`/`Bot`/`Shared`/`Invite` connection types & grants, per-connection `quota_bytes`/`max_upload_bytes` TUS admission enforcement, selectable destination fields, and `TelegramConnectionsSection.tsx`. (QR auth `03B.08` and live MTProto OTP/2FA/bot QA remain open.)
 2. **Step 2 (Committed & pushed `5613adb`; migrated batch 29; live MTProto QA open) — Real Dialog/History Discovery, Live Music Sync & Streaming File-Ref Recovery (`ROXI-03F.01–.14`, `ROXI-16A`, `ROXI-16I.08`):** Added `2026_12_13_000004_add_telegram_discovery_and_imports.rs` (`telegram_chat_documents`, `media_chats` + `media_tracks` + `telegram_upload_bindings` extensions), `src/domains/telegram/{dto,services,actions,http/handlers}/discovery.rs`, `Runtime` Grammers dialog/history/message-refresh/`GetFile` helpers (`runtime.rs`), idempotent zero-reupload catalog import (`POST /telegram/documents/{id}/import`), `POST /media/chats/{id}/sync-live`, `/telegram/documents/{id}/stream` HTTP Range endpoint with automatic `FILE_REFERENCE_EXPIRED` DB persistence recovery (`read_chunk_with_reference_recovery`), and `TelegramSyncPanel.tsx` inside `Music/Index.tsx`.
@@ -175,7 +255,7 @@ Evidence: full default and grammers-client suites PID 984121 exit 0: 401 and 442
 
 See [PRODUCT-UX.md](PRODUCT-UX.md). One shared Shadcn rust-react / UI SDK visual system for Files, Music and Gallery. Scope is product interaction redesign, not merely component replacement. Foundation and existing features are P0 within the refactor; new media/sharing features retain their product-phase dependencies and priority. Do not renumber ROXI-REF or Phase 16/17 IDs.
 
-### Execution order — UI-first, then backend refactor
+### UX and refactor sequence (2026-12-06)
 
 1. Finish the UX audit and shared visual baseline (ROXI-UX-01/02/03). The shell and starter-kit installation already have recorded local validation.
 2. Redesign the existing user-facing screens and interactions on their current backend contracts: account/settings, file manager, search, transfers, storage and advanced settings (ROXI-UX-04–08). Keep changes frontend-focused; only narrowly necessary backend compatibility/security fixes are allowed, with evidence. Do not start new structural domain moves as prerequisites for styling.
@@ -191,7 +271,7 @@ See [PRODUCT-UX.md](PRODUCT-UX.md). One shared Shadcn rust-react / UI SDK visual
 - [x] **ROXI-UX-06** Discovery and search UI on existing contracts.
 - [x] **ROXI-UX-07** Compact transfer manager UI; preserve transfer-engine behavior.
 - [x] **ROXI-UX-08** Storage and advanced settings UI; expose only supported controls.
-- [x] **ROXI-UX-09** Music library and persistent minimal player — local design baseline only; Phase 16 production integration remains open.
+- [x] **ROXI-UX-09** Music library and persistent compact player. Phase 16 production components are wired and locally tested. Live playback validation remains open.
 - [x] **ROXI-UX-10** Gallery photo/video timeline, albums, viewer and contextual metadata — production `/gallery` and `/media/gallery` index integrated; durable albums and capture metadata extraction remain future enhancements.
 - [x] **ROXI-UX-11** Sharing and workspaces — local design baseline only; Phase 15 production grant, workspace, request and authorization integration remains open.
 - [ ] **ROXI-UX-12** Product UX acceptance reopened after review. Local browser regression evidence remains valid for the scenarios exercised. Current acceptance criteria and outstanding validation are recorded in UX-AUDIT.md.
@@ -800,7 +880,7 @@ Implement:
 
 - [x] **ROXI-03E.01** SOCKS5 proxies (`proxy.rs`, `proxy_registry.rs`, `web_proxies.rs`, `ProxyManagerSection.tsx`; `proxy_management_http` & `proxy_registry` pass).
 - [x] **ROXI-03E.02** Proxy authentication (`SOCKS5` user/pass RFC 1929 + `HTTP CONNECT` Basic auth + secret redaction verified in `proxy_management_http` 3/3).
-- [x] **ROXI-03E.03** Connection-specific proxy selection (`PATCH /account/telegram-connections/{id}/proxy` + `ProxyManagerSection.tsx` selector verified).
+- [x] **ROXI-03E.03** Per-connection ordered proxy selection and attempt limit in `TelegramProxyRouteEditor.tsx`. Create, edit and the route-specific PATCH share a single assignment action.
 - [x] **ROXI-03E.04** Proxy health monitoring (`POST /account/proxies/{id}/probe` + `GET /diagnostics` + scheduled/manual runs verified).
 - [x] **ROXI-03E.05** Direct connection only when explicitly permitted (`allow_direct` fail-closed guards in `runtime.rs`/`browser_auth.rs` & no silent fallback in `proxy.rs`/`http_connect_bridge.rs`).
 - [x] **ROXI-03E.06** Data center routing (`rpc::ensure_dc_route`, `dc_id` fixed per `Runtime` dispatch; live multi-DC network QA open).
@@ -1021,7 +1101,7 @@ Keep Telegram-specific message identifiers, file references, DC information, and
 
 ### ROXI-04D — Local and S3 storage
 
-**Task priority:** P2 (re-prioritized 2026-12-07: RoxiFile Storage Mesh and the low-power native Android Rust agent take P1 priority ahead of S3-compatible object storage).
+**Task priority:** Local storage remains available to active work. S3-compatible storage is the [final stage](#current-delivery-order) after all other features.
 
 **Implementation:** Partial (Wave 3B landed `s3_storage_connections` migration `2026_12_08_000001`, pure-Rust AWS SigV4 `src/domains/storage/services/s3.rs` client, CRUD + probe actions/handlers `/storage-network/s3`, `/storage-network` UI section, and enabled-bucket projection into `StorageNetworkOverview.providers`; end-to-end file chunk upload/download routing against live S3/MinIO remains open) · **Validation:** `cargo test --lib s3` (2/2), `tests/s3_storage.rs` (1/1), `cargo clippy --workspace --all-targets -- -D warnings`, `tsc --noEmit`, `vp check` & `vp build` passed · **Release:** Not ready
 
@@ -1199,7 +1279,7 @@ Use durable workflows for suitable logical operations, such as:
 - [x] **ROXI-05D.09** Destination verification (existing durable PostgreSQL lifecycle; no second workflow ledger; local candidate).
 - [x] **ROXI-05D.10** Recovery orchestration (existing durable PostgreSQL lifecycle; no second workflow ledger; local candidate).
 - [x] **ROXI-05D.11** File copying (idempotent same-owner logical copy; native database workflow replay tested).
-- [x] **ROXI-05D.12** Storage migration (verified same-owner Telegram-account cutover + `2026_12_13` Step 4/Slice B `storage_provider_transfers`, streaming S3 multipart up to 2 GiB, `execute_cross_transfer` & `storage:process-cross-transfers` worker streaming `Telegram Account A -> B` TUS spool/binding migration and `Telegram -> Mesh` SHA-256 verification tested in `tests/cross_provider_transfers.rs` 2/2; deployed end-to-end live multi-account/Mesh soak remains open).
+- [x] **ROXI-05D.12** Storage migration. The 2026-12-20 [local transfer review](TRANSFER-ENGINE.md#telegram-and-linux-mesh-copies) supersedes the prior source-only Mesh and Telegram staging evidence. Live multi-account and device recovery remain open.
 - [x] **ROXI-05D.13** Cleanup (existing durable PostgreSQL lifecycle; no second workflow ledger; local candidate).
 
 Do not create a separate queue job or durable workflow step for every small Telegram part unless benchmarks justify it.
@@ -1953,9 +2033,9 @@ Implement:
 
 - [x] **ROXI-09A.01** Proxy CRUD.
 - [x] **ROXI-09A.02** Proxy authentication.
-- [x] **ROXI-09A.03** Proxy assignment.
+- [x] **ROXI-09A.03** Assign up to ten enabled profiles in priority order from a Telegram card.
 - [x] **ROXI-09A.04** Proxy status.
-- [x] **ROXI-09A.05** Connection-specific routing.
+- [x] **ROXI-09A.05** Connection-specific attempts and pre-dispatch fallback, verified with loopback SOCKS5 and HTTP CONNECT fixtures.
 - [x] **ROXI-09A.06** Probe history.
 - [x] **ROXI-09A.07** Probe scheduling.
 - [x] **ROXI-09A.08** Administrative diagnostics (trusted CLI + authenticated browser `ProxyManagerSection.tsx` & `/account/proxies/{id}/diagnostics`).
@@ -2896,19 +2976,19 @@ Design modules so they can later be extracted into RoxiMedia without requiring t
 
 **Task priority:** P1.
 
-**Implementation:** Candidate complete for chat/channel discovery schema, incremental cursor sync, deduplication, and track pagination (`media_chats`, `media_tracks`); live MTProto chat-history crawler integration pending live Telegram credentials · **Validation:** PostgreSQL integration tests pass (`tests/media_library.rs` 2/2); live MTProto sync not run · **Release:** Not ready
+**Implementation:** Candidate complete for chat/channel discovery schema, paginated dialog/handle discovery, `All tracks` (default) / latest-N music history sync, resumable PostgreSQL checkpoints, `playlist_id` multi-channel sync, deduplication, and track pagination (`media_chats`, `media_tracks`, `TelegramSyncPanel.tsx`); dedicated-account live MTProto soak and album-cover extraction remain open · **Validation:** PostgreSQL integration tests pass (`tests/media_library.rs` 3/3, `tests/telegram_discovery.rs` 9/9 default & `--features grammers-client`, `session_broker` 4/4); Chromium synthetic sync suite passes; live MTProto soak not run · **Release:** Not ready
 
 **Dependencies:** Phases 03, 07, 10, 13; Phase 15 for collaboration (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** `database/migrations/2026_12_07_000005_create_media_library.rs`, `2026_12_13_000004_add_telegram_discovery_and_imports.rs` (applied on local `roxi_storage`, batch 29), `src/domains/media/{dto,actions,http/handlers}/library.rs`, `src/domains/telegram/{dto,services,actions,http/handlers}/discovery.rs`, `resources/js/components/music/TelegramSyncPanel.tsx`, `tests/media_library.rs` (3/3), `tests/telegram_discovery.rs` (4/4 default & `--features grammers-client`). Verified live chat sync cursor (`sync_chat_live_with_backend` + `POST /media/chats/{id}/sync-live`) and `telegram_document_id` direct streaming link; live MTProto session soaking remains open.
+**Evidence / limitations / commits:** `database/migrations/2026_12_07_000005_create_media_library.rs`, `2026_12_13_000004_add_telegram_discovery_and_imports.rs` (applied on local `roxi_storage`, batch 29), `2026_12_19_160253_add_music_history_to_media_chats_table.rs` (batch 39), `src/domains/media/{dto,actions,http/handlers}/library.rs`, `src/domains/telegram/{dto,services,actions,http/handlers}/discovery.rs`, `resources/js/components/music/{TelegramSyncPanel.tsx,telegram-sync.ts}`, `tests/media_library.rs` (3/3), `tests/telegram_discovery.rs` (9/9 default & `--features grammers-client`), `session_broker` (4/4). Verified live chat sync cursor (`sync_chat_live_with_backend` + `POST /media/chats/{id}/sync-live`), resumable all-history checkpoints, `playlist_id` sync, and `telegram_document_id` direct streaming link; dedicated-account live MTProto soaking remains open.
 
 **2026-12-19 local follow-up based on `c3158af` (ROXI-16A.01–.04, .07, ROXI-REF).** The Music picker reads eligible personal connections and saved sources. It reuses recent dialogs within the mounted page, fetches 80 rows initially and resolves explicit handles separately. Incremental sync skips known messages before indexing. Unchanged peer batches avoid encrypted checkpoint writes. The shared supervisor described in ROXI-03D now accepts interactive work during transfers. The earlier handoff mechanism remains for independent local owners. See [Telegram session coordination](TELEGRAM-SESSIONS.md#interactive-music-and-supervised-transfers) and [action inventory](ACTION-INVENTORY.md#media-library--listening-statistics--media--roxi-16a--16b--16h).
 
 **Validation.** The eight local integration suites with `grammers-client` passed 80 tests across Telegram connections, sessions, discovery, provider, spool, library, playlists and range handling. Another 50 Telegram unit tests and 13 spool disk tests passed. The standalone subprocess fixture was skipped. The default feature set passed 10 focused integration tests. Both strict Clippy profiles and the domain layout check passed. `file-manager-browser.mjs` exercised the compiled app using a synthetic API, including a busy response, multi-selection and an account change. Opening the same picker twice used one dialog request instead of two. Saved sources needed zero dialog requests on open. The tests do not establish real MTProto latency or throughput.
 
-**Release checks still open.** Measure cold and warm channel discovery, seek latency and busy responses with a dedicated QA account and simultaneous transfers. The interactive sync still reads the newest 50 audio messages per source by default. Older history and gaps beyond that page need durable pagination. Broad search and loading subsequent dialog pages can still rescan earlier results.
+**Release checks still open.** Measure cold and warm channel discovery, seek latency and busy responses with a dedicated QA account and simultaneous transfers. Check the latest-N and all-history modes with real Telegram search results, including a gap larger than 100 tracks and a reconnect during a long archive scan. Broad search and loading subsequent dialog pages can still rescan earlier results.
 
 - [x] **ROXI-16A.01** Chat discovery.
 - [x] **ROXI-16A.02** Channel discovery.
@@ -2924,13 +3004,13 @@ Design modules so they can later be extracted into RoxiMedia without requiring t
 
 **Task priority:** P1.
 
-**Implementation:** Candidate complete (`media_tracks`, storage & chat sources, favorites, 1–5 ratings, `discovery_tags`, normalized GIN trigram search/sort/filter, listening history, protected-upload exclusion) · **Validation:** PostgreSQL integration tests pass (`tests/media_library.rs` 2/2) · **Release:** Not ready
+**Implementation:** **10/10 local candidate (`10/10` backend APIs + production UI wired).** Backend supports `media_tracks`, storage & chat sources, favorites, 1–5 ratings, `discovery_tags`, normalized GIN trigram search/sort/multi-facet filters, listening history, and protected-upload exclusion (no `BPM` column). Production `Music/Index.tsx` wires library listing, storage track registration (`AddAudioFileModal.tsx`), chat tracks (`TelegramSyncPanel.tsx`), favorites, search, sorting, server pagination, 1–5 star ratings and tags (`TrackManageModal.tsx` with `PATCH /media/tracks/{id}/preferences`, `POST`/`DELETE /media/tracks/{id}/tags`, and `/tags/explorer` link), collapsible multi-facet Filters (`source_kind`, `min_rating`, `artist`, `album`, `genre`, `tag`), `?view=recent` listening history (`AppShell.tsx` sidebar link + Music tab), and `<Artwork>` thumbnails · **Validation:** PostgreSQL integration tests pass (`tests/media_library.rs` 3/3) + `npm run test:frontend` (`127/127`) + Chromium `test:browser` (rating/tag modal, `min_rating=5` filter, `?view=recent`, 390px RTL containment) · **Release:** Not ready (live Telegram soak & hardware audio QA open)
 
 **Dependencies:** Phases 03, 07, 10, 13; Phase 15 for collaboration (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** `database/migrations/2026_12_07_000005_create_media_library.rs`, `src/domains/media/{dto,actions,http/handlers}/library.rs`, `src/domains/media/http/handlers/pages.rs`, `src/routes/web.rs`, `resources/js/pages/Music/Index.tsx`, `resources/js/layouts/{AppShell.tsx,workspaces.ts}`, `tests/media_library.rs`. Verified `cargo test --locked --offline --test media_library` (3/3), `media_playlists` (3/3), `discovery_tags` (4/4), `file_catalog` (14/14), `protected_metadata_discovery` (1/1).
+**Evidence / limitations / commits:** `database/migrations/2026_12_07_000005_create_media_library.rs`, `src/domains/media/{dto,actions,http/handlers}/library.rs`, `src/domains/media/http/handlers/pages.rs`, `src/routes/web.rs`, `resources/js/pages/Music/Index.tsx`, `resources/js/components/music/{AddAudioFileModal.tsx,TrackManageModal.tsx}`, `resources/js/layouts/{AppShell.tsx,workspaces.ts}`, `tests/media_library.rs`, `tests/frontend/file-manager-browser.mjs`. Verified `cargo test --locked --offline --test media_library` (3/3), `media_playlists` (3/3), `discovery_tags` (4/4), `file_catalog` (14/14), `protected_metadata_discovery` (1/1).
 
 2026-12-07 — ROXI-16 / ROXI-UX-09 production Music workspace completion: added `GET /music` Inertia handler (`src/domains/media/http/handlers/pages.rs`, registered in `src/routes/web.rs`), registered the `music` workspace in `resources/js/layouts/workspaces.ts` and Music navigation links in `resources/js/layouts/AppShell.tsx`. Implemented `resources/js/pages/Music/Index.tsx` wired to real `/media/tracks`, `/media/tracks/from-file`, `/media/tracks/{id}/preferences`, `/media/tracks/{id}/plays`, `/media/playlists`, `/media/playlists/{id}`, `/media/playlists/{id}/tracks`, `/media/stats`, and `/files/verified` APIs (zero sample tracks), with `<audio>` playback streaming `/files/{file_id}/preview`. Verified `bash scripts/check-domain-layout.sh`, `cargo clippy --all-targets -- -D warnings` (default + `grammers-client`), `cargo test --test media_library --test media_playlists` (6/6), `npm run types:check`, `npm run check`, `npm run test:frontend` (89/89), `npm run build`, and `npm run test:browser` (Music workspace switcher, favorites toggle, playlists, 390px RTL containment, 92 production UX combinations, and 17 Persian menu/panel reviews). Live MTProto chat history pagination (`ROXI-16A`) and hardware audio soak remain open.
 
@@ -2938,70 +3018,70 @@ Design modules so they can later be extracted into RoxiMedia without requiring t
 - [x] **ROXI-16B.02** Storage-backed tracks.
 - [x] **ROXI-16B.03** Chat-backed tracks.
 - [x] **ROXI-16B.04** Favorites.
-- [x] **ROXI-16B.05** Ratings.
-- [x] **ROXI-16B.06** Tags.
+- [x] **ROXI-16B.05** Ratings (`TrackManageModal.tsx` 1–5 star rating & clear wired to `PATCH /media/tracks/{id}/preferences`; verified in Chromium `test:browser`).
+- [x] **ROXI-16B.06** Tags (`TrackManageModal.tsx` toggleable track tags wired to `POST`/`DELETE /media/tracks/{id}/tags` with `/tags/explorer` link; verified in Chromium `test:browser`).
 - [x] **ROXI-16B.07** Search.
 - [x] **ROXI-16B.08** Sorting.
-- [x] **ROXI-16B.09** Filtering.
-- [x] **ROXI-16B.10** Listening history.
+- [x] **ROXI-16B.09** Filtering (collapsible multi-facet Filters panel in `Music/Index.tsx` wired to `source_kind`, `min_rating`, `artist`, `album`, `genre`, and `tag`; verified in Chromium `test:browser`).
+- [x] **ROXI-16B.10** Listening history (`?view=recent` tab in `Music/Index.tsx` and `AppShell.tsx` sidebar link wired to `/media/stats` `recent_events`; verified in Chromium `test:browser`).
 
 ### ROXI-16C — Music player
 
 **Task priority:** P1.
 
-**Implementation:** Candidate complete (`useMusicPlayer.ts`, `MusicPlayerBar.tsx`, `player-state.ts`, `media-player-engine.ts`: transport, repeat/shuffle/queue, volume, equal-power crossfade, owner-scoped resume & cross-tab sync, keyboard controls, MediaSession integration, dynamic title & SVG playback favicon) · **Validation:** Frontend unit tests pass (`test:frontend` 86/86) & `vp check`/`vp build` clean; browser E2E/visual gate open · **Release:** Not ready
+**Implementation:** **18/18 wired in production.** `AppShell.tsx` → `MusicPlayback.tsx` → `useMusicPlayer.ts` + `MusicPlayerBar.tsx` wire persistent play/pause/seek/previous/next/repeat/shuffle/queue/volume/mute/active track highlighting, dual-deck equal-power crossfade (`0/2/4/6/8s`), owner-scoped `localStorage` playback resume (`pagehide` save/pause, clear on reset/owner change), cross-tab `StorageEvent` pause/sync, scoped keyboard shortcuts (`Space`, arrows, `Shift+arrows`, `j`, `k`, `m`, `f`), `navigator.mediaSession` sync, `Focus current track` (`f` key + player/page button), dynamic page title (`MutationObserver` keeping playback prefix across Inertia `<Head>` updates), and SVG playback-aware favicon (updating existing `<link rel="icon">` entries or adding a temporary `data-playback-favicon` link) · **Validation:** `vp check` (208 formatted / 190 checked, 0 warnings), `tsc --noEmit` + `music-fixture` typecheck, `npm run test:frontend` (`127/127`, including `media-player-engine.test.ts` & `music-player-state.test.ts`), `vp build`, Chromium `test:browser` (88 UX combinations, 19 Persian menu/panel reviews, dynamic title, SVG favicon, resume snapshot, cross-tab pause, crossfade, `m` mute, `f`/button focus-current, 390px RTL), and `music-browser.mjs` (24 design UX combinations) passed; live Telegram playback under load & hardware audio QA remain open · **Release:** Not ready
 
 **Dependencies:** Phases 03, 07, 10, 13; Phase 15 for collaboration (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** `resources/js/components/music/{MusicPlayerBar.tsx,MusicLibrary.tsx,useMusicPlayer.ts,player-state.ts}`, `resources/js/lib/media-player-engine.ts`, `tests/frontend/music-player.test.ts`, `tests/frontend/media-player-engine.test.ts`. Live multi-tab audio browser E2E & release review remain open.
+**Evidence / limitations / commits:** `resources/js/components/music/{MusicPlayback.tsx,MusicPlayerBar.tsx,useMusicPlayer.ts,player-state.ts}`, `resources/js/lib/media-player-engine.ts`, `resources/js/layouts/AppShell.tsx`, `resources/js/pages/Music/Index.tsx`, `tests/frontend/{music-player-state.test.ts,media-player-engine.test.ts,file-manager-browser.mjs,music-browser.mjs}`. Live Telegram playback under load & hardware audio QA remain open.
 
 **2026-12-19 local follow-up based on `c3158af` (ROXI-16C.01–.05, .15).** The production shell now owns one player per signed-in user. The library supplies playable rows from the current page or playlist. Telegram HEAD and unsatisfiable ranges use authorized local metadata. GET sends the first aligned chunk before the rest of a multi-chunk range. Local Chromium checks covered retry after a failed stream, pause and resume without reopening the stream, preserved audio across Inertia navigation and mobile player containment. The browser used generated audio. The frontend suite passed 121 tests, type checking, formatting, lint and the production asset build. Chromium covered 88 production UX combinations, 19 Persian interface reviews and 24 isolated design combinations. Real Telegram playback under load and hardware audio QA remain open.
 
 - [x] **ROXI-16C.01** Play.
 - [x] **ROXI-16C.02** Pause.
-- [x] **ROXI-16C.03** Seek.
+- [x] **ROXI-16C.03** Seek with live audio visualization, buffered time ranges, pointer preview and keyboard navigation in `WaveSeek.tsx`.
 - [x] **ROXI-16C.04** Previous.
 - [x] **ROXI-16C.05** Next.
 - [x] **ROXI-16C.06** Repeat.
 - [x] **ROXI-16C.07** Shuffle.
 - [x] **ROXI-16C.08** Queue.
 - [x] **ROXI-16C.09** Volume.
-- [x] **ROXI-16C.10** Crossfade.
-- [x] **ROXI-16C.11** Playback resume.
-- [x] **ROXI-16C.12** Current track synchronization.
-- [x] **ROXI-16C.13** Keyboard controls.
-- [x] **ROXI-16C.14** Media session integration where available.
+- [x] **ROXI-16C.10** Crossfade (dual `<audio>` decks with `data-crossfade-deck` and equal-power `0/2/4/6/8s` selector wired in `useMusicPlayer.ts` / `MusicPlayerBar.tsx`; verified in Chromium `test:browser`).
+- [x] **ROXI-16C.11** Playback resume (owner-scoped `localStorage` snapshot validated in `loadPlaybackResume`, saved/paused on `pagehide`, cleared on reset/owner change; verified in unit tests & Chromium `test:browser`).
+- [x] **ROXI-16C.12** Current track synchronization (`StorageEvent` cross-tab pause/sync wired in `useMusicPlayer.ts` with validated `tabId`/`isPlaying`; verified in unit tests & Chromium `test:browser`).
+- [x] **ROXI-16C.13** Keyboard controls (scoped `Space`, arrows, `Shift+arrows`, `j`, `k`, `m`, `f` listeners in `MusicPlayback.tsx`, ignoring dialogs/editable controls/buttons/links and non-`/music` routes; verified in Chromium `test:browser`).
+- [x] **ROXI-16C.14** Media session integration where available (`navigator.mediaSession` metadata and action handlers wired in `useMusicPlayer.ts`).
 - [x] **ROXI-16C.15** Active track highlighting.
-- [x] **ROXI-16C.16** Focus current track.
-- [x] **ROXI-16C.17** Dynamic page title.
-- [x] **ROXI-16C.18** Playback-aware favicon.
+- [x] **ROXI-16C.16** Focus current track (`FOCUS_CURRENT_TRACK_EVENT` wired across `MusicPlayback.tsx`, `MusicPlayerBar.tsx`, and `Music/Index.tsx` via `data-focus-current-track` and `f` shortcut; verified in Chromium `test:browser`).
+- [x] **ROXI-16C.17** Dynamic page title (`formatPlaybackDocumentTitle` wired in `MusicPlayback.tsx` with `document.head` `MutationObserver` surviving Inertia `<Head>` updates; verified in Chromium `test:browser`).
+- [x] **ROXI-16C.18** Playback-aware favicon (`buildPlaybackFaviconDataUrl` wired in `MusicPlayback.tsx`, updating/restoring existing `<link rel="icon">` entries or adding a temporary `data-playback-favicon` link; verified in Chromium `test:browser`).
 
 ### ROXI-16D — Visualizer
 
 **Task priority:** P1.
 
-**Implementation:** Candidate complete (Web Audio `AnalyserNode`, configurable `wave`/`bars`/`mirror`/`off` modes, reduced-motion guard, owner-scoped saved preferences) · **Validation:** Frontend unit tests pass & `vp check`/`vp build` clean · **Release:** Not ready
+**Implementation:** **6/6 wired in production.** `useMusicPlayer.ts` + `MusicPlayerBar.tsx` + `Waveform.tsx` wire Web Audio `AnalyserNode`, `wave`/`pulse`/`bars`/`mirror`/`dots`/`off` mode switcher (`data-visualizer-mode`), FFT size (`512/1024/2048`, `data-visualizer-fft`) and smoothing controls under Advanced waveform settings, `rAF` + reduced-motion rendering, and persisted `localStorage` visualizer preferences (`loadVisualizerPreferences`/`saveVisualizerPreferences`) · **Validation:** Frontend unit tests (`127/127`), `vp check`/`vp build`, Chromium `test:browser` (`bars`/FFT persistence) and `music-browser.mjs` passed; mobile low-power GPU & live Canvas/AudioContext profiling remain open · **Release:** Not ready
 
 **Dependencies:** Phases 03, 07, 10, 13; Phase 15 for collaboration (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** `resources/js/components/music/Waveform.tsx`, `resources/js/components/music/useMusicPlayer.ts`, `resources/js/lib/media-player-engine.ts`, `tests/frontend/media-player-engine.test.ts`. Live Canvas/AudioContext browser profiling remains open.
+**Evidence / limitations / commits:** `resources/js/components/music/{Waveform.tsx,MusicPlayerBar.tsx,useMusicPlayer.ts}`, `resources/js/lib/media-player-engine.ts`, `tests/frontend/{media-player-engine.test.ts,file-manager-browser.mjs}`. Mobile low-power GPU & live Canvas/AudioContext browser profiling remain open.
 
 - [x] **ROXI-16D.01** Web Audio API.
 - [x] **ROXI-16D.02** Wave visualizer.
-- [x] **ROXI-16D.03** Existing alternative modes.
-- [x] **ROXI-16D.04** Configurable visualizer.
+- [x] **ROXI-16D.03** Existing alternative modes (`wave`/`pulse`/`bars`/`mirror`/`dots`/`off` selector `data-visualizer-mode` wired in `MusicPlayerBar.tsx`, covered by the Chromium fixtures).
+- [x] **ROXI-16D.04** Configurable visualizer (FFT `512/1024/2048` `data-visualizer-fft` and smoothing slider wired in `MusicPlayerBar.tsx`, covered by the Chromium fixtures).
 - [x] **ROXI-16D.05** Efficient rendering.
-- [x] **ROXI-16D.06** Saved preferences.
+- [x] **ROXI-16D.06** Saved preferences (`loadVisualizerPreferences`/`saveVisualizerPreferences` wired in `useMusicPlayer.ts` and persisted across reload; verified in Chromium `test:browser`).
 
 ### ROXI-16E — Playlists
 
 **Task priority:** P1.
 
-**Implementation:** Candidate complete (manual & smart playlists, folders, search, track ordering, bulk mutations, immutable snapshots, cover file ownership, playlist tags via `discovery_tags`) · **Validation:** PostgreSQL integration tests pass (`tests/media_playlists.rs` 3/3); release/live UI QA open · **Release:** Not ready
+**Implementation:** **2/9 end-to-end (`9/9` backend APIs complete).** All 9 backend APIs are implemented and tested (`tests/media_playlists.rs` 3/3, plus `playlist_id` Telegram channel sync in `tests/telegram_discovery.rs`). Production `Music/Index.tsx` wires manual playlist creation, card navigation, multi-track addition and single-track removal, Telegram channel sync-to-playlist (`TelegramSyncPanel.tsx`), and basic smart playlist creation (`favorite` + `artist`); folders, playlist search, track reorder, multi-track bulk editor, snapshots, playlist artwork, playlist tags, and playlist rename/delete (update/delete endpoints are also not yet implemented in `playlists.rs`) remain open · **Validation:** PostgreSQL integration tests pass (`tests/media_playlists.rs` 3/3, `tests/telegram_discovery.rs` 9/9) · **Release:** Not ready
 
 **Dependencies:** Phases 03, 07, 10, 13; Phase 15 for collaboration (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
@@ -3011,19 +3091,19 @@ Design modules so they can later be extracted into RoxiMedia without requiring t
 
 - [x] **ROXI-16E.01** Manual playlists.
 - [x] **ROXI-16E.02** Smart playlists.
-- [x] **ROXI-16E.03** Playlist folders.
-- [x] **ROXI-16E.04** Playlist search.
-- [x] **ROXI-16E.05** Track ordering.
-- [x] **ROXI-16E.06** Bulk operations.
-- [x] **ROXI-16E.07** Saved snapshots.
-- [x] **ROXI-16E.08** Playlist artwork.
-- [x] **ROXI-16E.09** Playlist tags.
+- [ ] **ROXI-16E.03** Playlist folders (backend `/media/playlist-folders` complete; production UI pending in `Music/Index.tsx`).
+- [ ] **ROXI-16E.04** Playlist search (backend `/media/playlists?q=&folder_id=&kind=&tag=` complete; production UI pending in `Music/Index.tsx`).
+- [ ] **ROXI-16E.05** Track ordering (backend `op: "reorder"` complete; production UI pending in `Music/Index.tsx`).
+- [ ] **ROXI-16E.06** Bulk operations (backend multi-ID `track_ids` and Telegram sync-to-playlist complete; multi-track addition available in `PlaylistTracksDialog.tsx`, bulk removal and editing still open).
+- [ ] **ROXI-16E.07** Saved snapshots (backend `/media/playlists/{id}/snapshots` complete; production UI pending in `Music/Index.tsx`).
+- [ ] **ROXI-16E.08** Playlist artwork (backend `cover_file_id` ownership check complete; cards and details render existing covers, artwork selection still open).
+- [ ] **ROXI-16E.09** Playlist tags (backend `/media/playlists/{id}/tags` complete; production UI pending in `Music/Index.tsx`).
 
 ### ROXI-16F — Collaboration
 
 **Task priority:** P1.
 
-**Implementation:** Candidate complete (shared & collaborative playlists, `viewer`/`contributor`/`editor`/`owner` role hierarchy, contributor-only delete bounds, follow/like toggles, public discovery, opt-in guest playback, contributor-authorized independent track copying, verified-device fail-closed encrypted playlists) · **Validation:** PostgreSQL integration tests pass (`tests/media_playlists.rs` 3/3) · **Release:** Not ready
+**Implementation:** **Backend APIs complete & tested (`tests/media_playlists.rs` 3/3); production Music UI wiring pending (`0/9`).** Backend supports shared & collaborative playlists, `viewer`/`contributor`/`editor`/`owner` role hierarchy, contributor-only delete bounds, follow/like toggles, public discovery, opt-in guest playback, contributor-authorized independent track copying, and verified-device fail-closed encrypted playlists. Production `Music/Index.tsx` hardcodes `visibility: 'private'` and exposes none of these controls · **Validation:** PostgreSQL integration tests pass (`tests/media_playlists.rs` 3/3) · **Release:** Not ready
 
 **Dependencies:** Phases 03, 07, 10, 13; Phase 15 for collaboration (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
@@ -3031,21 +3111,21 @@ Design modules so they can later be extracted into RoxiMedia without requiring t
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
 **Evidence / limitations / commits:** `database/migrations/2026_12_07_000006_create_media_playlists.rs`, `src/domains/media/{dto,actions,http/handlers}/playlists.rs`, `tests/media_playlists.rs`. Verified `cargo test --locked --offline --test media_playlists` (3/3). Live multi-user browser QA & release gate remain open.
 
-- [x] **ROXI-16F.01** Shared playlists.
-- [x] **ROXI-16F.02** Collaborative playlists.
-- [x] **ROXI-16F.03** Member roles.
-- [x] **ROXI-16F.04** Contributor permissions.
-- [x] **ROXI-16F.05** Follow.
-- [x] **ROXI-16F.06** Like.
-- [x] **ROXI-16F.07** Public discovery.
-- [x] **ROXI-16F.08** Opt-in guest playback.
-- [x] **ROXI-16F.09** Contributor-authorized track copying.
+- [ ] **ROXI-16F.01** Shared playlists (backend complete & tested; production UI pending in `Music/Index.tsx`).
+- [ ] **ROXI-16F.02** Collaborative playlists (backend complete & tested; production UI pending in `Music/Index.tsx`).
+- [ ] **ROXI-16F.03** Member roles (backend complete & tested; production UI pending in `Music/Index.tsx`).
+- [ ] **ROXI-16F.04** Contributor permissions (backend complete & tested; production UI pending in `Music/Index.tsx`).
+- [ ] **ROXI-16F.05** Follow (backend `/media/playlists/{id}/follow` complete; production UI pending in `Music/Index.tsx`).
+- [ ] **ROXI-16F.06** Like (backend `/media/playlists/{id}/like` complete; production UI pending in `Music/Index.tsx`).
+- [ ] **ROXI-16F.07** Public discovery (backend `/media/playlists/discover` complete; production UI pending in `Music/Index.tsx`).
+- [ ] **ROXI-16F.08** Opt-in guest playback (backend complete & tested; production UI pending in `Music/Index.tsx`).
+- [ ] **ROXI-16F.09** Contributor-authorized track copying (backend `/media/playlists/{id}/tracks/{track_id}/copy` complete; production UI pending in `Music/Index.tsx`).
 
 ### ROXI-16G — Offline music
 
 **Task priority:** P1.
 
-**Implementation:** Candidate complete (`OfflineMusicStore` reusing `OfflineStorageDriver` + incremental `Sha256`: per-track progress, cached storage/chat tracks, offline playlist resolution, eviction & storage usage summary, corruption rejection) · **Validation:** Frontend unit tests pass (`tests/frontend/media-player-engine.test.ts` within `test:frontend` 86/86) · **Release:** Not ready
+**Implementation:** **Standalone `OfflineMusicStore` class in `resources/js/lib/media-player-engine.ts` + mock-driver unit test only; production UI and `useMusicPlayer.ts` playback wiring pending (`0/6`).** Reuses `OfflineStorageDriver` + incremental `Sha256` with strict owner isolation, but is not imported by any production component · **Validation:** Frontend unit test passes (`tests/frontend/media-player-engine.test.ts` within `test:frontend` `127/127`) · **Release:** Not ready
 
 **Dependencies:** Phases 03, 07, 10, 13; Phase 15 for collaboration (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
@@ -3053,43 +3133,47 @@ Design modules so they can later be extracted into RoxiMedia without requiring t
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
 **Evidence / limitations / commits:** `resources/js/lib/media-player-engine.ts`, `resources/js/lib/offline-storage-arch.ts`, `tests/frontend/media-player-engine.test.ts`. Browser restart E2E & OPFS music playback QA remain open.
 
-- [x] **ROXI-16G.01** Offline track download.
-- [x] **ROXI-16G.02** Per-track progress.
-- [x] **ROXI-16G.03** Offline playlist playback.
-- [x] **ROXI-16G.04** Cached chat music.
-- [x] **ROXI-16G.05** Storage management.
-- [x] **ROXI-16G.06** Exact file verification.
+- [ ] **ROXI-16G.01** Offline track download (standalone `OfflineMusicStore` + mock-driver unit test only; production UI and player wiring pending).
+- [ ] **ROXI-16G.02** Per-track progress (standalone `OfflineMusicStore` + mock-driver unit test only; production UI pending).
+- [ ] **ROXI-16G.03** Offline playlist playback (standalone `OfflineMusicStore` + mock-driver unit test only; production UI and `useMusicPlayer.ts` wiring pending).
+- [ ] **ROXI-16G.04** Cached chat music (standalone `OfflineMusicStore` + mock-driver unit test only; production UI pending).
+- [ ] **ROXI-16G.05** Storage management (standalone `OfflineMusicStore` + mock-driver unit test only; production UI pending).
+- [ ] **ROXI-16G.06** Exact file verification (standalone `OfflineMusicStore` + mock-driver unit test only; production UI pending).
 
 ### ROXI-16H — Listening statistics
 
 **Task priority:** P1.
 
-**Implementation:** Candidate complete (owner play counts, listened duration, unique tracks, completion/skip analytics, dashboard summary & shared playlist playback attribution) · **Validation:** PostgreSQL integration tests pass (`tests/media_library.rs` 2/2, `tests/media_playlists.rs` 3/3) · **Release:** Not ready
+**Implementation:** **6/6 locally wired.** Backend records plays/duration/completed/skipped/shared events and returns summary + `top_tracks` (top 10) + `recent_events` (last 20) (no period filters or artist/genre/tag rollups). Production `MusicPlayback.tsx` sends playlist-attributed (`/media/playlists/{pid}/tracks/{tid}/plays` vs `/media/tracks/{tid}/plays`), skip (`pos >= 3s && pos < 85%`), and completion reports, and `Music/Index.tsx` `?view=stats` renders 6 KPIs (`total_plays`, `unique_tracks_played`, `total_listened_seconds`, `completion_rate_pct`, `completed_plays`/`skipped_plays`, `shared_plays`), `top_tracks`, and `recent_events` · **Validation:** PostgreSQL integration tests pass (`tests/media_library.rs` 3/3, `tests/media_playlists.rs` 3/3) + Chromium `test:browser` (`?view=stats`, `?view=recent`, play/playlist-play reporting) · **Release:** Not ready (period filters, artist/genre/tag rollups, and live Telegram/hardware soak open)
 
 **Dependencies:** Phases 03, 07, 10, 13; Phase 15 for collaboration (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** `database/migrations/2026_12_07_000005_create_media_library.rs`, `database/migrations/2026_12_07_000006_create_media_playlists.rs`, `src/domains/media/{dto,actions,http/handlers}/{library.rs,playlists.rs}`, `tests/media_library.rs`, `tests/media_playlists.rs`. Verified shared playlist playback attribution and owner stats aggregation.
+**Evidence / limitations / commits:** `database/migrations/2026_12_07_000005_create_media_library.rs`, `database/migrations/2026_12_07_000006_create_media_playlists.rs`, `src/domains/media/{dto,actions,http/handlers}/{library.rs,playlists.rs}`, `resources/js/components/music/MusicPlayback.tsx`, `resources/js/pages/Music/Index.tsx`, `tests/media_library.rs`, `tests/media_playlists.rs`, `tests/frontend/file-manager-browser.mjs`. Verified shared playlist playback attribution and owner stats aggregation.
 
 - [x] **ROXI-16H.01** Play counts.
 - [x] **ROXI-16H.02** Actual listening duration.
 - [x] **ROXI-16H.03** Unique tracks.
-- [x] **ROXI-16H.04** Dashboard statistics.
-- [x] **ROXI-16H.05** Shared playback statistics.
-- [x] **ROXI-16H.06** Future completion and skip analytics.
+- [x] **ROXI-16H.04** Dashboard statistics (`Music/Index.tsx` `?view=stats` renders 6 KPIs, `top_tracks`, and `recent_events`; no period filters or artist/genre/tag rollups; verified in Chromium `test:browser`).
+- [x] **ROXI-16H.05** Shared playback statistics (`MusicPlayback.tsx` calls `POST /media/playlists/{id}/tracks/{track_id}/plays` when playing from a playlist and `?view=stats` displays `shared_plays`; verified in Chromium `test:browser`).
+- [x] **ROXI-16H.06** Future completion and skip analytics (`useMusicPlayer.ts`/`MusicPlayback.tsx` report completion and skip events `pos >= 3s && pos < 85%`, and `?view=stats` displays `completed_plays`/`skipped_plays`; verified in Chromium `test:browser`).
 
 ### ROXI-16I — Media streaming
 
 **Task priority:** P1.
 
-**Implementation:** Candidate complete for verified HTTP Range streaming (`HEAD`, `206 Partial Content`, `416`, seek/suffix ranges, bounded buffers, backpressure, cancellation, concurrent playback) and `/telegram/documents/{id}/stream` Range recovery with automatic PostgreSQL `file_reference` refresh (`ROXI-16I.08`); live MTProto large-stream soak remains open · **Validation:** PostgreSQL integration tests pass (`tests/media_streaming_range.rs` 1/1, `tests/telegram_discovery.rs` 4/4 default & `--features grammers-client`, `tests/telegram_simulator.rs` QoS/range tests); live Telegram MTProto streaming open · **Release:** Not ready
+**Implementation:** Candidate complete for verified HTTP Range streaming (`HEAD`, `206 Partial Content`, `416`, seek/suffix ranges, bounded buffers, backpressure, cancellation, concurrent playback) and `/telegram/documents/{id}/stream` Range recovery with automatic PostgreSQL `file_reference` refresh (`ROXI-16I.08`); live MTProto large-stream soak and client-side encrypted playback remain open · **Validation:** PostgreSQL integration tests pass (`tests/media_streaming_range.rs` 1/1, `tests/telegram_discovery.rs` 10/10 default & `--features grammers-client`, `session_broker` 4/4, `tests/telegram_simulator.rs` QoS/range tests); live Telegram MTProto streaming open · **Release:** Not ready
 
 **Dependencies:** Phases 03, 07, 10, 13; Phase 15 for collaboration (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
 **Evidence / limitations / commits:** `src/domains/transfers/http/handlers/download.rs`, `src/domains/transfers/actions/download.rs`, `src/domains/telegram/{services,actions,http/handlers}/discovery.rs`, `tests/media_streaming_range.rs`, `tests/telegram_discovery.rs`, `tests/telegram_simulator.rs`. Verified `HEAD` (`Accept-Ranges`), `206` byte/mid-seek/suffix ranges, `416`, `401`/`404` access checks, concurrent playback reads, and automatic `FILE_REFERENCE_EXPIRED` -> `get_messages_by_id` refresh -> PostgreSQL persistence -> retry cycle. Live MTProto audio-stream soak remains open.
+
+**2026-12-19 local follow-up on `d20da98` (ROXI-16C, ROXI-16I and ROXI-REF).** [Playback after reconnect](TELEGRAM-SESSIONS.md#playback-after-reconnect) keeps the indexed document bound to the same account. The player checks local authorization only after a failed Telegram stream and links to the existing connection when sign-in is needed. The pending-session regression in `tests/telegram_discovery.rs` covers GET and HEAD, owner isolation, a separate migration conflict and a simulated 206 read after authorization. Five focused PostgreSQL suites passed with Grammers (30 tests) and with default features (26 tests, run serially after concurrent test schema setup exhausted PostgreSQL shared memory).
+
+**Local UI verification.** The production asset build, typecheck, lint, 127 frontend tests, domain layout, formatting and scoped Grammers Clippy passed. Chromium verified the sign-in link, focus on the pending card, retry during a busy response and successful synthetic audio without a second media download for diagnosis. The browser suite passed 88 UX combinations and 19 Persian menu and panel checks. Live Telegram login, playback and release verification remain open.
 
 Implement:
 
@@ -3100,7 +3184,7 @@ Implement:
 - [x] **ROXI-16I.05** Backpressure.
 - [x] **ROXI-16I.06** Cancellation.
 - [x] **ROXI-16I.07** Concurrent playback.
-- [x] **ROXI-16I.08** Telegram file reference recovery (`read_chunk_with_reference_recovery` + `/telegram/documents/{id}/stream` Range recovery & DB persistence verified in `telegram_discovery` 4/4 default & `grammers-client`; live MTProto soak open).
+- [x] **ROXI-16I.08** Telegram file reference recovery (`read_chunk_with_reference_recovery` + `/telegram/documents/{id}/stream` Range recovery & DB persistence verified in `telegram_discovery` 10/10 default & `grammers-client`; live MTProto soak open).
 
 Encrypted media must be decrypted only within authorized client-side boundaries.
 
@@ -3623,13 +3707,13 @@ Do not build the complete desktop agent before its API and security foundations 
 
 ## Phase 21 — Multi-Storage, Mesh and Future Capabilities
 
-**Priority:** P2/P3.
+**Priority:** Mesh is active alongside Telegram. See the [current delivery order](#current-delivery-order) for shared storage and S3 scheduling.
 
 Preserve the original future roadmap.
 
 ### ROXI-21A — Multi-storage
 
-**Task priority:** P2/P3.
+**Task priority:** Telegram and Mesh interoperability is active. Defer S3-specific work to the final stage.
 
 **Implementation:** Implemented (`database/migrations/2026_12_14_000001_add_multi_storage_policies.rs`, `src/domains/storage/{dto,actions,http/handlers}/multi_provider.rs`, `src/domains/storage/{dto,actions,http/handlers}/s3.rs`, `src/domains/storage/actions/cross_provider.rs`, `src/domains/storage/services/providers.rs`) · **Validation:** `bash scripts/check-domain-layout.sh`, `cargo fmt --all --check`, strict Clippy across default/`grammers-client`/`opentelemetry`, `multi_provider_storage` (**2/2**), `cross_provider_transfers` (**2/2**), `s3_storage` (**1/1**), and `storage_mesh` (**9/9** + **1 ignored** Redis socket check) passed locally · **Release:** Not ready
 
@@ -3651,7 +3735,7 @@ Preserve the original future roadmap.
 
 ### ROXI-21B — RoxiFile Mesh
 
-**Task priority:** P1 (elevated 2026-12-07 ahead of S3-compatible storage `ROXI-04D`: Telegram is treated as one storage provider alongside paired Linux, Windows, macOS, NAS, and low-power Android devices).
+**Task priority:** Active alongside Telegram under the [current delivery order](#current-delivery-order).
 
 **Implementation:** Partial (Control Plane `mesh_pairing_tokens` / `mesh_devices` / `mesh_shared_roots` landed in `c995b25`; Zero-Server-Bandwidth `mesh_transfers` + `mesh_signals` + `lan_addrs` + `roxifile-mesh-core` + `roxifile-mesh-agent` landed in `756d2ca`; Wave 1B–3A added browser WebRTC `MeshWebRtcSession`, `crates/roxifile-mesh-android` C-ABI `cdylib`, full Gradle/Kotlin Android app `clients/android-agent/` with SAF/WorkManager/Battery/Wi-Fi/ForegroundService & `roxifile://pair?...` deep link, hardened `systemd` unit, clipboard sharing & HTTP Range gateway; Wave 4C added `MeshRemoteFsClient` & `RemoteRootBrowser.tsx`; Wave 5 added Windows logon-task packaging `packaging/windows/install-service.ps1`, `.github/workflows/release-agents.yml`, `docs/RELEASE-PACKAGING.md`, Linux release agent tarball `dist/roxifile-mesh-agent-linux-x86_64.tar.gz` (`2.3M`), and R8 split-ABI Android release APKs under `<10 MB` (`7.4M` `arm64-v8a`, `5.7M` `armeabi-v7a`); opt-in Iroh 1.7.0 direct QUIC probe and actual Linux agent file transport now verified locally (scoped tickets, stable device keys and auto route selection); self-hosted TLS Iroh relay, QAD and relay-assisted direct discovery verified locally; durable scoped Linux QUIC checkpoints, ACK recovery, root identity pinning, expiry cleanup and reconnect verified locally; separate-host qualification, actual WAN/NAT/restricted-network acceptance, relay operational rollout, physical disk/host recovery, Windows CI runner, release keystore signing, and emulator/device APK UI test remain open; agent DataChannel responder already landed in `6e0fb08`) · **Validation:** Linux release binary (`6.4M`) & tarball (`2.3M`, SHA-256 ok), Android `cargo ndk` (`arm64-v8a` `5.5M`, `armeabi-v7a` `3.7M`), debug universal APK (`16M`) & split R8 release APKs (`7.4M` `arm64-v8a`, `5.7M` `armeabi-v7a`, SHA-256 ok), `roxifile-mesh-android` (1/1), `roxifile-mesh-core` unit (6/6) & E2E (1/1), `roxifile-mesh-agent` (1/1), `bash scripts/check-domain-layout.sh`, `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `tsc --noEmit`, `vp check` (166 formatted, 149 checked), `tests/frontend/*.test.ts` (95/95) & Vite build passed · **Release:** Not ready
 
@@ -3682,7 +3766,7 @@ Existing foundation checklist:
 - [ ] **ROXI-21B.09** Linux Rust agent first (agent source, unprivileged systemd unit and verified historical x86_64 archive available). 2026-12-11: persisted root pin (configured/canonical path, Linux device/inode), live availability and statvfs capacity reporting; replacement directory rejected across actual agent restart; original root restored. Physical removable/NAS lifecycle, filesystem UUID/remount behavior and live release acceptance remain open.
 - [ ] **ROXI-21B.10** Remote-device storage provider with paginated list/stat, ranged read, resumable write, rename/move/delete, health, capacity, and explicit capability discovery (`crates/roxifile-mesh-core/src/remote_fs.rs` RPC, `MeshRemoteFsClient` + `RemoteRootBrowser.tsx`, and live agent DataChannel responder `webrtc_responder.rs` landed; catalog write/rename UI remains open).
 - [x] **ROXI-21B.11** Storage Network UI: device tiles, storage capacity, shared roots, separate read/write/delete grants, connection type (LAN/direct/relay), stale metadata and actionable offline errors; responsive RTL (`c995b25` `/storage-network` UI & AppShell navigation landed; live offline/stale transfer warnings polish with agent integration).
-- [ ] **ROXI-21B.12** Device-to-device and cross-provider transfers (including Telegram): avoid central data relay where possible, durable checkpoints, integrity verification, cancellation, retry, QoS, bandwidth limits and dual-progress reporting. 2026-12-11: Linux QUIC v2 journal and 1 MiB durable checkpoints, scope-bound source digest/prefix verification, atomic no-replace publication and durable receipt; two real agent SIGKILL/restart fixture resumed 1,048,576 of 4,194,325 bytes via TLS relay. Expiry plus 24-hour grace cleanup validates ownership/lock/binding and never unlinks final files. Follow-up: bounded separate 20-ticket incoming/outgoing snapshots, in-progress-first/FIFO ordering, local round-robin single outgoing attempt per cycle, active QUIC ticket refresh/cancellation, configurable payload pacing (8 MiB/s per direction default), receiving filesystem reserve (64 MiB default), terminal ticket expiry and idempotent owner cancellation implemented. Real local forced-relay cancellation stopped after 1,048,576-byte checkpoint in 0.375 s without publication; subsequent recovery fixture and API priority/expiry/cancellation tests passed. Follow-up: rolling 30-minute scoped source lease, renewal within 5 minutes, 24-hour hard lifetime, expiry-independent journal identity, QUIC v3 protocol capability and destination-authorized PostgreSQL publication fence implemented. Cancellation and publication authorization are mutually exclusive row updates; destination reports durable receipt before encrypted ACK, matching completion replay accepted. Local API, renewed-checkpoint recovery and final publication denial tested. Follow-up: PostgreSQL serialized admission and durable transfer-row reservation for scoped QUIC, global 16/account 4/device direction 1/unordered peer 1, exact source size, fresh capacity and 64 MiB free-space floor; device + Linux st_dev volume grouping, immutable root identity, conservative terminal holds, shared-root deletion guard. Isolated API 3/3 including concurrent last global slot, account and device/peer admission, alias-root capacity and cancellation drain passed. Mesh 22/22 and local direct/relay restart recovery passed. 2026-12-13 (Telegram Track Step 4): added `storage_provider_transfers` & `s3_object_replicas`, verified `Telegram ↔ S3` bridge + staged `Telegram ↔ Mesh` / cross-account transfers + cancel lifecycle + `CrossProviderTransferPanel.tsx` (`cross_provider_transfers` 1/1 in both builds). Background workers for staged Mesh/cross-account transfers, unresolved publication with missing/changed destination or revoked destination credentials, operator resolution, same physical volume across registered device IDs, actual filesystem quotas/reservations, user priorities, dual-progress and sustained large-file qualification remain open.
+- [ ] **ROXI-21B.12** Device-to-device and cross-provider transfers (including Telegram): avoid central data relay where possible, durable checkpoints, integrity verification, cancellation, retry, QoS, bandwidth limits and dual-progress reporting. 2026-12-11: Linux QUIC v2 journal and 1 MiB durable checkpoints, scope-bound source digest/prefix verification, atomic no-replace publication and durable receipt; two real agent SIGKILL/restart fixture resumed 1,048,576 of 4,194,325 bytes via TLS relay. Expiry plus 24-hour grace cleanup validates ownership/lock/binding and never unlinks final files. Follow-up: bounded separate 20-ticket incoming/outgoing snapshots, in-progress-first/FIFO ordering, local round-robin single outgoing attempt per cycle, active QUIC ticket refresh/cancellation, configurable payload pacing (8 MiB/s per direction default), receiving filesystem reserve (64 MiB default), terminal ticket expiry and idempotent owner cancellation implemented. Real local forced-relay cancellation stopped after 1,048,576-byte checkpoint in 0.375 s without publication; subsequent recovery fixture and API priority/expiry/cancellation tests passed. Follow-up: rolling 30-minute scoped source lease, renewal within 5 minutes, 24-hour hard lifetime, expiry-independent journal identity, QUIC v3 protocol capability and destination-authorized PostgreSQL publication fence implemented. Cancellation and publication authorization are mutually exclusive row updates; destination reports durable receipt before encrypted ACK, matching completion replay accepted. Local API, renewed-checkpoint recovery and final publication denial tested. Follow-up: PostgreSQL serialized admission and durable transfer-row reservation for scoped QUIC, global 16/account 4/device direction 1/unordered peer 1, exact source size, fresh capacity and 64 MiB free-space floor; device + Linux st_dev volume grouping, immutable root identity, conservative terminal holds, shared-root deletion guard. Isolated API 3/3 including concurrent last global slot, account and device/peer admission, alias-root capacity and cancellation drain passed. Mesh 22/22 and local direct/relay restart recovery passed. 2026-12-13 (Telegram Track Step 4): added `storage_provider_transfers` & `s3_object_replicas`, verified `Telegram ↔ S3` bridge + staged `Telegram ↔ Mesh` / cross-account transfers + cancel lifecycle + `CrossProviderTransferPanel.tsx` (`cross_provider_transfers` 1/1 in both builds). Background workers for staged Mesh/cross-account transfers, unresolved publication with missing/changed destination or revoked destination credentials, operator resolution, same physical volume across registered device IDs, actual filesystem quotas/reservations, user priorities, dual-progress and sustained large-file qualification remain open. See the [2026-12-20 Linux Telegram copy checks](TRANSFER-ENGINE.md#telegram-and-linux-mesh-copies) for the server-assisted path and remaining release work.
 - [ ] **ROXI-21B.13** Authorized browser file access and HTTP Range media streaming; bounded buffering, backpressure and playback priority (`34bed2e` Range gateway, `RemoteRootBrowser` ranged P2P chunk download, and agent `webrtc_responder.rs` DataChannel responder landed; browser `<video>`/`<audio>` streaming player hook remains open).
 - [ ] **ROXI-21B.14** Offline transfer queue, reconnect/resume, idempotency, source-version fencing, disconnected drive and changed-file handling; distinguish cached metadata from available content. 2026-12-11: local QUIC lost-ACK replay, source-version mismatch and changed destination identity rejection verified; replacement root offline across restart, no data written there, original root resumed from durable offset. Expired receipt cleanup preserves the final inode and SHA-256. Physical unplug/remount, host reboot, retry/expiry control-plane lifecycle and cross-platform recovery remain open.
   - 2026-12-12: independent destination receipt reconciliation implemented and locally validated (PostgreSQL API 5/5, Mesh 29/29, two real Linux agent processes with retired ticket and receiver restart; 4,194,325 bytes and original inode preserved; no source restart or central file payload). Unacknowledged verified journals and unresolved fenced reservations are retained. See TESTING.md. Missing/changed destination, revoked destination credentials, operator resolution and distinct-host acceptance remain open.
@@ -3712,7 +3796,7 @@ Existing foundation checklist:
 
 - [x] **ROXI-21B.14A — Durable Publication & Receipt Reconciliation (P0, local implementation and validation).** Existing publication fence and reservation bind a destination-only metadata receipt endpoint to the original ticket fingerprint, exact size/digest and enrolled root identity. Retired ticket stays retired; identical receipt replay is idempotent. Linux bounded journal scan verifies the original visible inode (or pre-marker hard link) and full digest, syncs file/parent, retries independently of the sender and retains unacknowledged verified evidence. Acknowledged journals become eligible for existing expiry cleanup; unknown publication holds capacity and prevents root deletion. UI distinguishes unknown publication from ordinary failure. Isolated PostgreSQL API 5/5, Mesh 29/29, real same-host two-process QUIC receipt failure/restart fixture (4,194,325 bytes, no retransmission, zero control-plane file payload), scoped Mesh Clippy and frontend check passed. Parent .12/.14/.19 remain open: missing/replaced file or revoked destination requires operator reconciliation, verified orphan holds may persist, large-file rehash/backoff and external physical-host qualification remain open. No production deployment. See TESTING.md.
 
-Revised delivery & priority order (2026-12-07):
+Historical delivery order (2026-12-07), superseded by the [current delivery order](#current-delivery-order).
 - **Wave 1 (P1 — Storage Mesh Core & Agents):** Shared `roxifile-mesh-core` crate, `Iroh`/QUIC two-Linux-device PoC, Linux Rust agent (`ROXI-21B.01–.10`), browser HTTP Range streaming & Telegram ↔ Mesh transfers (`ROXI-21B.12–.13`), and the low-power native Android Rust storage agent (`ROXI-21B.16`).
 - **Wave 2 (P1 — Account Security & Core UX):** Encrypted Vault UI (`ROXI-14B/14C`), TOTP 2FA & Passkeys (`ROXI-02A.13/.14`), Web Telegram browser auth (`ROXI-03B`), and Admin worker/spool panels (`ROXI-19`).
 - **Wave 3 (Release Validation Gates):** Live MTProto & two-device `Iroh`/NAT/relay soak, PHP-vs-Rust benchmarks (`ROXI-25`), staging/backup-restore drill (`ROXI-26`), and external security audit (`ROXI-23`).
@@ -3994,6 +4078,8 @@ Do not mark experimental security features production-ready without appropriate 
 
 ### ROXI-24C — Fault injection
 
+2026-12-20 · [Local recovery run](TRANSFER-ENGINE.md#load-and-recovery-checks-on-2026-12-20) on `d20da98` with uncommitted changes. ROXI-24C.01, .04, .05, .07, .09 and .14–.16 have additional HTTP, worker, database, same-owner concurrency and publication evidence. The fixture advances the stopped agent’s lease. It does not exercise physical power loss.
+
 **Task priority:** P0 continuous.
 
 **Implementation:** Partial — simulator/local SIGKILL/PostgreSQL/Valkey/disk/proxy fault injection implemented across Phases 5–9 (`CRASH-RECOVERY.md`, `PROXY-MANAGEMENT.md`); live MTProto & broadcast fault chaos open · **Validation:** Verified locally in `ROXI-05F`, `ROXI-06E`, `ROXI-08A/B/C`, `ROXI-09B` · **Release:** Not ready
@@ -4137,6 +4223,8 @@ Do not infer performance improvements from unrelated network conditions.
 - [ ] **ROXI-25B.20** Recovery time.
 
 ### ROXI-25C — Test scenarios
+
+2026-12-20 · [Telegram and Mesh stress cases](TRANSFER-ENGINE.md#load-and-recovery-checks-on-2026-12-20) extend ROXI-25C.03–.09 and .12–.13 with a 50 MiB simulator rerun, concurrent playback, a 200 MiB Linux LAN transfer and agent restarts in both directions. The measurements are local. Paired live benchmarks remain open.
 
 **Task priority:** P0 release gate.
 

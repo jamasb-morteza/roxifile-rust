@@ -39,6 +39,38 @@ const FIELD_LABELS_FA: Record<string, string> = {
 
 const MESSAGE_MAP_FA: ReadonlyArray<readonly [RegExp, string]> = [
     [
+        /^Telegram needs review before this copy can finish/i,
+        'برای تکمیل کپی، نتیجهٔ ارسال را در تلگرام بررسی کنید. فایل را دوباره نفرستید.',
+    ],
+    [/^Telegram upload paused/i, 'بارگذاری تلگرام موقتاً متوقف شده است. وضعیت آپلود را برای ادامه بررسی کنید.'],
+    [/^Telegram upload failed/i, 'ارسال به تلگرام ناموفق بود. پیش از تلاش دوباره، وضعیت آپلود را بررسی کنید.'],
+    [
+        /^Device copies paused while the Mesh fleet limit is active/i,
+        'تا وقتی سقف مشترک پهنای باند Mesh فعال است، کپی بین تلگرام و دستگاه متوقف می‌ماند.',
+    ],
+    [
+        /^Source verification failed\. Nothing was published/i,
+        'محتوای فایل با نسخهٔ اولیه یکسان نبود. فایلی در تلگرام منتشر نشد.',
+    ],
+    [
+        /^Legacy transfer lacks destination evidence/i,
+        'رسید مقصد برای این انتقال قدیمی موجود نیست. پیش از کپی دوباره، مبدأ و مقصد را بررسی کنید.',
+    ],
+    [/^Device rejected the transfer/i, 'دستگاه انتقال را نپذیرفت. مسیر، محتوای فایل و فضای خالی را بررسی کنید.'],
+    [
+        /^Could not resume\. Check the source file/i,
+        'ادامهٔ انتقال ممکن نشد. فایل مبدأ، اتصال تلگرام و سرویس انتقال را بررسی کنید.',
+    ],
+    [
+        /^(?:Mesh publication already authorized|Telegram publication already started)/i,
+        'ثبت فایل در مقصد شروع شده است. برای جلوگیری از تکرار ارسال، منتظر تأیید مقصد بمانید.',
+    ],
+    [
+        /^Select an available, verified, unprotected Telegram upload/i,
+        'یک فایل در دسترس و تأییدشدهٔ تلگرام را انتخاب کنید که با کلید دستگاه رمزگذاری نشده باشد.',
+    ],
+    [/^Reserved or oversized Mesh path/i, 'مسیر پوشهٔ Mesh بیش از حد طولانی است یا نام رزروشده دارد.'],
+    [
         /these credentials do not match our records|invalid email or password|invalid credentials/i,
         'ایمیل یا رمز عبور نادرست است.',
     ],
@@ -65,6 +97,8 @@ const MESSAGE_MAP_FA: ReadonlyArray<readonly [RegExp, string]> = [
     [/invalid api token name/i, 'نام توکن API نامعتبر است.'],
     [/invalid collaborator email/i, 'ایمیل همکار نامعتبر است.'],
     [/playlist unavailable/i, 'لیست پخش در دسترس نیست.'],
+    [/not permitted to add tracks to this playlist/i, 'اجازهٔ افزودن قطعه به این لیست پخش را ندارید.'],
+    [/invalid playlist name/i, 'نام لیست پخش نامعتبر است.'],
     [/playlist folder already exists/i, 'پوشه لیست پخش با این نام از قبل وجود دارد.'],
     [/smart playlists cannot be collaborative/i, 'لیست‌های پخش هوشمند نمی‌توانند مشترک باشند.'],
     [/cannot manually edit smart playlist/i, 'امکان ویرایش دستی قطعات لیست پخش هوشمند وجود ندارد.'],
@@ -84,6 +118,10 @@ const MESSAGE_MAP_FA: ReadonlyArray<readonly [RegExp, string]> = [
     [/invalid(?: [a-z_]+)? identifier/i, 'شناسه واردشده نامعتبر است.'],
     [/authentication required/i, 'برای انجام این عملیات باید وارد حساب کاربری شوید.'],
     [
+        /invalid telegram proxy selection|include the proxy list when changing/i,
+        'حداکثر ۱۰ پروکسی متفاوت انتخاب کنید و تعداد تلاش را بین ۱ تا ۱۰ بگذارید.',
+    ],
+    [
         /telegram.*(?:code|recipient).*(?:invalid|expired)|invalid telegram/i,
         'کد یا شناسه تلگرام نامعتبر یا منقضی شده است.',
     ],
@@ -100,13 +138,44 @@ const MESSAGE_MAP_FA: ReadonlyArray<readonly [RegExp, string]> = [
         'این اتصال تلگرام هم‌اکنون در پردازش دیگری در حال انجام است؛ لحظاتی بعد دوباره تلاش کنید.',
     ],
     [
+        /telegram sign-in needs a data center change|telegram requires DC migration review/i,
+        'تلگرام برای ورود، مرکز دادهٔ دیگری را تعیین کرده است. ورود را روی همین اتصال تکرار کنید. اگر خطا ادامه داشت، با مدیر سامانه تماس بگیرید.',
+    ],
+    [
         /could not connect to telegram through the assigned proxy route/i,
         'اتصال به تلگرام از طریق پروکسی انتخاب‌شده برقرار نشد. سلامت پروکسی را بررسی کنید.',
     ],
     [
-        /telegram did not respond in time over the assigned route|timed out connecting to telegram/i,
-        'تلگرام از طریق مسیر فعلی در زمان مقرر پاسخ نداد. لطفاً وضعیت پروکسی را بررسی کنید.',
+        /no enabled proxy is available for this telegram connection/i,
+        'پروکسی‌های این اتصال در دسترس نیستند. در تنظیمات اتصال، یک پروکسی فعال انتخاب کنید.',
     ],
+    [
+        /a selected proxy is unavailable or the telegram connection changed/i,
+        'یکی از پروکسی‌های انتخاب‌شده در دسترس نیست یا اتصال تلگرام تغییر کرده است. اطلاعات اتصال و پروکسی‌ها را تازه کنید.',
+    ],
+    [
+        /telegram did not respond in time over the assigned route|timed out connecting to telegram/i,
+        'تلگرام در مهلت تعیین‌شده پاسخ نداد. کمی بعد دوباره تلاش کنید.',
+    ],
+    [
+        /telegram worker stopped responding/i,
+        'پردازش تلگرام پاسخ نمی‌دهد. سرویس تلگرام (tg-sync) را دوباره راه‌اندازی کنید.',
+    ],
+    [/telegram session supervisor is unavailable/i, 'سرویس تلگرام در دسترس نیست. وضعیت اجرای tg-sync را بررسی کنید.'],
+    [/telegram operation queue timed out/i, 'نوبت این درخواست نرسید. کمی بعد دوباره تلاش کنید.'],
+    [/telegram network connection was interrupted/i, 'ارتباط با تلگرام قطع شد. اتصال شبکه را بررسی و دوباره تلاش کنید.'],
+    [/telegram session is not authorized/i, 'در تنظیمات حساب، اتصال تلگرام را دوباره تأیید کنید.'],
+    [/telegram sync progress changed/i, 'وضعیت همگام‌سازی تغییر کرده است. فهرست را تازه و دوباره تلاش کنید.'],
+    [/telegram history did not advance/i, 'تلگرام صفحهٔ بعدی را برنگرداند. برای ادامه دوباره تلاش کنید.'],
+    [/telegram session or resource state changed/i, 'وضعیت اتصال یا منبع تلگرام تغییر کرده است. فهرست را تازه کنید.'],
+    [/telegram resource unavailable/i, 'این منبع تلگرام در دسترس نیست. دسترسی حساب به کانال را بررسی کنید.'],
+    [/telegram operation unavailable/i, 'عملیات تلگرام انجام نشد. وضعیت اتصال را بررسی و دوباره تلاش کنید.'],
+    [/sync response interrupted/i, 'پاسخ همگام‌سازی قطع شد. پیش از تلاش دوباره، وضعیت منبع را بررسی کنید.'],
+    [
+        /the server did not respond in time/i,
+        'سرور در مهلت تعیین‌شده پاسخ نداد. پیش از تلاش دوباره، وضعیت اتصال را بررسی کنید.',
+    ],
+    [/connection to the server was lost/i, 'ارتباط با سرور قطع شد. اتصال شبکه را بررسی و دوباره تلاش کنید.'],
     [
         /live telegram (?:client runtime|authentication) (?:is disabled|requires)/i,
         'موتور زنده تلگرام در این بیلد سرور فعال نیست.',

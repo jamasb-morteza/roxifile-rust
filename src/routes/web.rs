@@ -455,6 +455,10 @@ pub fn routes(route: &mut Router) {
         "/account/telegram-connections",
         crate::domains::telegram::http::handlers::connections::index,
     );
+    route.get(
+        "/account/telegram-connections/routes",
+        crate::domains::telegram::http::handlers::connection_routes::index,
+    );
     route
         .post(
             "/account/telegram-connections",

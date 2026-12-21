@@ -4,7 +4,7 @@ use crate::domains::telegram::dto::connections::BrowserAuthStep;
 mod live {
     use super::BrowserAuthStep;
     use crate::config::{TelegramLogin, TelegramSystemMessaging};
-    use crate::domains::networking::proxy_registry;
+    use crate::domains::networking::{proxy::ProxyRoute, proxy_registry};
     use crate::domains::telegram::services::runtime::{AuthOutcome, QrLoginOutcome, Runtime};
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
     use ring::rand::{SecureRandom, SystemRandom};
@@ -72,7 +72,7 @@ mod live {
     pub(crate) async fn resolve_runtime_params(
         owner: i64,
         session_id: i64,
-    ) -> laravel::Result<(i32, String, Option<String>, bool)> {
+    ) -> laravel::Result<(i32, String, Option<ProxyRoute>, bool)> {
         let login = laravel::config().section::<TelegramLogin>().clone();
         let messaging = laravel::config().section::<TelegramSystemMessaging>().clone();
         if login.api_id <= 0 || login.api_hash.trim().is_empty() {
@@ -81,17 +81,24 @@ mod live {
                 "Telegram application credentials (TELEGRAM_APP_ID / TELEGRAM_API_HASH) are not configured.",
             ));
         }
-        let proxy_url = match proxy_registry::assigned(owner, session_id).await {
-            Ok(assigned) => Some(assigned.route.into_url()),
-            Err(_) if messaging.allow_direct => None,
+        let proxy_url = match proxy_registry::optional_assigned(owner, session_id).await {
+            Ok(Some(assigned)) => Some(assigned.route),
+            Ok(None) if messaging.allow_direct => None,
             Err(_) => {
+                return Err(laravel::abort_with(
+                    422,
+                    "No enabled proxy is available for this Telegram connection.",
+                ));
+            }
+            Ok(None) => {
                 return Err(laravel::abort_with(
                     422,
                     "Assign a proxy route to this Telegram connection (or enable direct connections) first.",
                 ));
             }
         };
-        Ok((login.api_id, login.api_hash, proxy_url, messaging.allow_direct))
+        let direct = messaging.allow_direct && proxy_url.is_none();
+        Ok((login.api_id, login.api_hash, proxy_url, direct))
     }
 
     fn step_without_qr(
@@ -214,6 +221,7 @@ mod live {
 
             let initial_fut = async {
                 if runtime.has_persisted_checkpoint() {
+                    runtime.prepare_pending_login().await?;
                     match runtime.restore().await {
                         Ok(AuthOutcome::Authorized(account)) => Ok(AuthOutcome::Authorized(account)),
                         Ok(AuthOutcome::NotAuthorized) => runtime.request_code(&phone, &api_hash).await,
@@ -236,6 +244,7 @@ mod live {
                 None => (false, false),
             };
 
+            let mut cancelled = None;
             if keep_open && delivered {
                 let deadline = tokio::time::Instant::from_std(expires_at);
                 loop {
@@ -269,7 +278,7 @@ mod live {
                                     )));
                                 }
                                 Some(AuthCommand::Cancel { reply }) => {
-                                    let _ = reply.send(());
+                                    cancelled = Some(reply);
                                     break;
                                 }
                                 None => break,
@@ -284,6 +293,9 @@ mod live {
             }
             if let Err(error) = runtime.shutdown_browser_auth().await {
                 tracing::warn!(session_id, "Telegram browser auth runtime shutdown error: {error}");
+            }
+            if let Some(reply) = cancelled {
+                let _ = reply.send(());
             }
             Ok(())
         }) {
@@ -362,6 +374,7 @@ mod live {
 
             let initial_fut = async {
                 if runtime.has_persisted_checkpoint() {
+                    runtime.prepare_pending_login().await?;
                     match runtime.restore().await {
                         Ok(AuthOutcome::Authorized(account)) => Ok(QrLoginOutcome::Authorized(account)),
                         Ok(AuthOutcome::NotAuthorized) => runtime.export_qr_login(&api_hash).await,
@@ -384,6 +397,7 @@ mod live {
                 None => (false, false),
             };
 
+            let mut cancelled = None;
             if keep_open && delivered {
                 let deadline = tokio::time::Instant::from_std(expires_at);
                 loop {
@@ -414,7 +428,7 @@ mod live {
                                     )));
                                 }
                                 Some(AuthCommand::Cancel { reply }) => {
-                                    let _ = reply.send(());
+                                    cancelled = Some(reply);
                                     break;
                                 }
                                 None => break,
@@ -429,6 +443,9 @@ mod live {
             }
             if let Err(error) = runtime.shutdown_browser_auth().await {
                 tracing::warn!(session_id, "Telegram QR auth runtime shutdown error: {error}");
+            }
+            if let Some(reply) = cancelled {
+                let _ = reply.send(());
             }
             Ok(())
         }) {

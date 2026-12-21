@@ -20,11 +20,11 @@ pub struct RouteSnapshot {
 }
 
 fn valid_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 64
+    !name.trim().is_empty()
+        && name.chars().count() <= 64
         && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b' '))
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | ' ' | '\u{200c}'))
 }
 
 fn encode(user: i64, id: i64, revision: i64, route: &ProxyRoute) -> laravel::Result<String> {
@@ -86,6 +86,7 @@ pub async fn delete(user: i64, id: i64) -> laravel::Result<()> {
         if db::query!(
             "DELETE FROM telegram_proxies p WHERE id={id} AND user_id={user}
             AND NOT EXISTS(SELECT 1 FROM telegram_sessions s WHERE s.proxy_id=p.id)
+            AND NOT EXISTS(SELECT 1 FROM telegram_session_proxy_fallbacks f WHERE f.proxy_id=p.id AND f.user_id=p.user_id)
             AND NOT EXISTS(SELECT 1 FROM telegram_proxy_probe_runs r WHERE r.proxy_id=p.id AND r.state='running')"
         )
         .delete()
@@ -107,12 +108,55 @@ pub(super) async fn route_any_state(user: i64, id: i64) -> laravel::Result<Route
     decode_row(user, id, row.try_get("revision")?, row.try_get("encrypted_route")?)
 }
 
+pub const DEFAULT_PROXY_ATTEMPTS: u8 = 3;
+
 pub async fn assign(user: i64, session: i64, proxy: Option<i64>) -> laravel::Result<()> {
-    if db::query!("UPDATE telegram_sessions SET proxy_id={proxy} WHERE id={session} AND user_id={user} AND state<>'invalidated'
-        AND (CAST({proxy} AS bigint) IS NULL OR EXISTS(SELECT 1 FROM telegram_proxies p WHERE p.id={proxy} AND p.user_id={user} AND p.enabled))").update().await?!=1{
-        return Err(SessionError::Unavailable.into());
+    assign_many(user, session, proxy.as_slice(), DEFAULT_PROXY_ATTEMPTS).await
+}
+
+pub async fn assign_many(user: i64, session: i64, proxies: &[i64], failure_limit: u8) -> laravel::Result<()> {
+    if proxies.len() > 10
+        || !(1..=10).contains(&failure_limit)
+        || proxies
+            .iter()
+            .enumerate()
+            .any(|(index, id)| *id <= 0 || proxies[..index].contains(id))
+    {
+        return Err(laravel::abort_with(422, "Invalid Telegram proxy selection."));
     }
-    Ok(())
+    db::transaction(async |_| {
+        db::query!("SELECT id FROM telegram_sessions WHERE id={session} AND user_id={user} AND state<>'invalidated' FOR UPDATE")
+            .scalar::<i64>().await?.ok_or_else(|| laravel::abort(404))?;
+
+        // Take locks in a stable order, independent of each user's preferred priority.
+        let ids = serde_json::to_string(proxies)?;
+        let profiles = db::query!(
+            "SELECT enabled FROM telegram_proxies WHERE user_id={user}
+             AND id IN (SELECT value::bigint FROM jsonb_array_elements_text(CAST({ids} AS jsonb)))
+             ORDER BY id FOR SHARE"
+        ).select().await?;
+        if profiles.len() != proxies.len() {
+            return Err(laravel::abort(404));
+        }
+        for profile in profiles {
+            if !profile.try_get::<bool>("enabled")? {
+                return Err(laravel::abort_with(409, "A selected proxy is unavailable or the Telegram connection changed."));
+            }
+        }
+        let primary = proxies.first().copied();
+        let failure_limit = i16::from(failure_limit);
+        db::query!("UPDATE telegram_sessions SET proxy_id={primary},proxy_failure_limit={failure_limit},updated_at=clock_timestamp()
+            WHERE id={session} AND user_id={user}").update().await?;
+        db::query!("DELETE FROM telegram_session_proxy_fallbacks WHERE session_id={session} AND user_id={user}")
+            .delete().await?;
+        if proxies.len() > 1 {
+            db::query!("INSERT INTO telegram_session_proxy_fallbacks(user_id,session_id,proxy_id,position)
+                SELECT {user},{session},value::bigint,(ordinality-1)::smallint
+                FROM jsonb_array_elements_text(CAST({ids} AS jsonb)) WITH ORDINALITY WHERE ordinality>1")
+                .insert().await?;
+        }
+        Ok(())
+    }).await
 }
 
 async fn decode(user: i64, id: i64) -> laravel::Result<RouteSnapshot> {
@@ -137,7 +181,7 @@ pub(super) fn decode_row(user: i64, id: i64, revision: i64, encrypted: String) -
         id,
         user,
         revision,
-        route: ProxyRoute::parse(&value.route)?,
+        route: ProxyRoute::parse(&value.route)?.with_profile_id(id),
     })
 }
 
@@ -146,13 +190,38 @@ pub async fn route(user: i64, id: i64) -> laravel::Result<RouteSnapshot> {
 }
 
 pub async fn assigned(user: i64, session: i64) -> laravel::Result<RouteSnapshot> {
-    let row=db::query!("SELECT p.id,p.revision,p.encrypted_route FROM telegram_sessions s JOIN telegram_proxies p ON p.id=s.proxy_id AND p.user_id=s.user_id WHERE s.id={session} AND s.user_id={user} AND s.state<>'invalidated' AND p.enabled").select_one().await?.ok_or(SessionError::Unavailable)?;
-    decode_row(
-        user,
-        row.try_get("id")?,
-        row.try_get("revision")?,
-        row.try_get("encrypted_route")?,
+    optional_assigned(user, session)
+        .await?
+        .ok_or(SessionError::Unavailable.into())
+}
+
+pub async fn optional_assigned(user: i64, session: i64) -> laravel::Result<Option<RouteSnapshot>> {
+    let rows = db::query!(
+        "SELECT s.proxy_id AS primary_id,s.proxy_failure_limit,p.id,p.revision,p.encrypted_route
+        FROM telegram_sessions s
+        LEFT JOIN telegram_session_enabled_proxies e ON e.session_id=s.id AND e.user_id=s.user_id
+        LEFT JOIN telegram_proxies p ON p.id=e.proxy_id AND p.user_id=s.user_id
+        WHERE s.id={session} AND s.user_id={user} AND s.state<>'invalidated'
+        ORDER BY e.position"
     )
+    .select()
+    .await?;
+    let (first, backups) = rows.split_first().ok_or(SessionError::Unavailable)?;
+    if first.try_get::<Option<i64>>("primary_id")?.is_none() {
+        return Ok(None);
+    }
+    let decode = |row: &db::Row| {
+        let id = row.try_get::<Option<i64>>("id")?.ok_or(SessionError::Unavailable)?;
+        decode_row(user, id, row.try_get("revision")?, row.try_get("encrypted_route")?)
+    };
+    let failure_limit = u8::try_from(first.try_get::<i16>("proxy_failure_limit")?)?;
+    let mut primary = decode(first)?;
+    let backups = backups
+        .iter()
+        .map(|row| decode(row).map(|item| item.route))
+        .collect::<laravel::Result<Vec<_>>>()?;
+    primary.route = primary.route.with_fallbacks(backups, failure_limit);
+    Ok(Some(primary))
 }
 
 #[derive(Debug)]

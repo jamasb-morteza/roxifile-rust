@@ -6,6 +6,7 @@ export type MusicTrack = {
     duration: number | null;
     source: string;
     artwork?: string;
+    playlistId?: string | null;
 };
 export type RepeatMode = 'off' | 'all' | 'one';
 export function nextTrack(
@@ -35,4 +36,15 @@ export function shuffleQueue(ids: readonly string[], current: string, random = M
         [rest[i], rest[j]] = [rest[j], rest[i]];
     }
     return ids.includes(current) ? [current, ...rest] : rest;
+}
+
+export function bufferedSegments(ranges: TimeRanges, duration: number) {
+    if (!Number.isFinite(duration) || duration <= 0) return [];
+    const segments: { start: number; end: number }[] = [];
+    for (let i = 0; i < ranges.length; i++) {
+        const start = Math.max(0, ranges.start(i));
+        const end = Math.min(duration, ranges.end(i));
+        if (end > start) segments.push({ start: start / duration, end: end / duration });
+    }
+    return segments;
 }

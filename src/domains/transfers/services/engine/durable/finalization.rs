@@ -142,8 +142,11 @@ pub async fn begin_publication(
     let generation = lease.generation.get() as i64;
     let owner = lease.owner.as_str();
     let digest = source.as_bytes().to_vec();
-    db::transaction(async |_| {
-        // Acquire the transfer row first, following the binding/ACK lock order.
+    let approved = db::transaction(async |_| {
+        if !crate::domains::storage::actions::telegram_handoff::validate_publication(user,id,fence,&digest).await? {
+            return Ok::<_,laravel::Error>(false);
+        }
+        // The upload lock precedes the binding and ACK locks.
         db::query!("SELECT id FROM upload_transfers WHERE id={id} AND user_id={user} FOR UPDATE").select_one().await?.ok_or(DurableError::NotOwned)?;
         check_destination(id,user,destination).await?;
         if let Some(binding)=crate::domains::telegram::provider::read(user,lease.id).await? {
@@ -175,8 +178,13 @@ pub async fn begin_publication(
                 AND NOT EXISTS(SELECT 1 FROM telegram_transfer_routes b WHERE b.transfer_id={id})))
             AND EXISTS(SELECT 1 FROM upload_provider_generations g WHERE g.transfer_id={id} AND g.generation={generation} AND g.provider_upload_id=upload_transfers.provider_upload_id)
             AND (SELECT count(*) FROM upload_transfer_parts p WHERE p.transfer_id={id} AND p.generation={generation} AND p.acknowledged_at IS NOT NULL)=part_count").update().await?;
-        ensure_one(changed)
-    }).await
+        ensure_one(changed)?;
+        Ok(true)
+    }).await?;
+    if !approved {
+        return Err(DurableError::CorruptCheckpoint.into());
+    }
+    Ok(())
 }
 
 fn ensure_one(changed: u64) -> laravel::Result<()> {
@@ -295,7 +303,8 @@ pub(crate) async fn commit_verification_with_content(
     AND (NOT EXISTS(SELECT 1 FROM telegram_transfer_routes b WHERE b.transfer_id={id})
         OR (telegram_message_id IS NOT NULL AND split_part(file_identifier,':',4)=telegram_message_id::text))").update().await?;
     ensure_one(changed)?;
-        crate::domains::catalog::materialize_verified(user,id,content).await
+        crate::domains::catalog::materialize_verified(user,id,content).await?;
+        crate::domains::storage::actions::telegram_handoff::verified(user,id).await
     }).await
 }
 

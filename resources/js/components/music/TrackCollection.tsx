@@ -1,0 +1,286 @@
+import {
+    AudioLines,
+    Clock3,
+    Ellipsis,
+    Heart,
+    ListPlus,
+    LoaderCircle,
+    Pause,
+    Play,
+    Star,
+    Tag,
+    Trash2,
+} from 'lucide-react';
+import { useAccountText } from '@/components/account/AccountFields';
+import { Button } from '@/components/ui/button';
+import {
+    DropdownMenu,
+    DropdownMenuContent,
+    DropdownMenuItem,
+    DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import { cn } from '@/lib/utils';
+import type { TrackSummary } from '@/pages/Music/Index';
+import Artwork from './Artwork';
+import { usePlayback } from './MusicPlayback';
+import { timeLabel } from './player-state';
+
+type Props = {
+    tracks: TrackSummary[];
+    grid?: boolean;
+    busy: boolean;
+    playlistId?: string;
+    onPlay: (track: TrackSummary) => void;
+    onFavorite?: (track: TrackSummary) => void;
+    onManage?: (track: TrackSummary) => void;
+    onAdd?: (track: TrackSummary) => void;
+    onRemove?: (track: TrackSummary) => void;
+};
+
+export function TrackCollection({
+    tracks,
+    grid = false,
+    busy,
+    playlistId,
+    onPlay,
+    onFavorite,
+    onManage,
+    onAdd,
+    onRemove,
+}: Props) {
+    const t = useAccountText();
+    const player = usePlayback();
+    const columns =
+        'grid min-w-0 grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-1 px-2.5 @min-[36rem]:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)_4rem_4.75rem] @min-[36rem]:gap-x-3 @min-[36rem]:px-4';
+    return (
+        <div className="@container min-w-0" data-music-layout={grid ? 'grid' : 'list'}>
+            <div
+                className={
+                    grid
+                        ? 'grid grid-cols-[repeat(auto-fill,minmax(min(100%,9.5rem),1fr))] gap-3 max-[370px]:grid-cols-2'
+                        : 'rounded-xl border border-border/75 bg-card shadow-2xs'
+                }
+            >
+                {!grid && (
+                    <div
+                        aria-hidden="true"
+                        className={cn(
+                            columns,
+                            'hidden rounded-t-xl border-b border-border/65 bg-muted/35 py-2.5 text-xs font-medium text-muted-foreground @min-[36rem]:grid',
+                        )}
+                    >
+                        <span>{t('Track', 'قطعه')}</span>
+                        <span>{t('Album', 'آلبوم')}</span>
+                        <Clock3 className="size-3.5 justify-self-center" />
+                    </div>
+                )}
+                {tracks.map((track) => {
+                    const active =
+                        player.track?.id === track.id &&
+                        (playlistId === undefined || player.track.playlistId === playlistId);
+                    const playing = active && (player.playing || player.loading);
+                    const artist = track.artist || t('Unknown artist', 'هنرمند نامشخص');
+                    const title = track.title || t('Untitled', 'بدون عنوان');
+                    const cover = track.cover_file_id ? `/files/${track.cover_file_id}/preview` : undefined;
+                    const rating = track.rating !== null && (
+                        <span className="inline-flex shrink-0 items-center gap-0.5 text-[11px] tabular-nums text-muted-foreground">
+                            <Star className="size-3 fill-amber-400 text-amber-500" aria-hidden="true" />
+                            {track.rating}
+                        </span>
+                    );
+                    const controls = (
+                        <div className={cn('flex shrink-0 items-center', grid ? 'ms-auto' : 'justify-end')}>
+                            {onFavorite && (
+                                <Button
+                                    type="button"
+                                    size="icon"
+                                    variant="ghost"
+                                    disabled={busy}
+                                    className="size-8 rounded-full"
+                                    aria-label={
+                                        track.favorite
+                                            ? t(`Remove ${title} from favorites`, `حذف ${title} از علاقه‌مندی‌ها`)
+                                            : t(`Favorite ${title}`, `افزودن ${title} به علاقه‌مندی‌ها`)
+                                    }
+                                    aria-pressed={track.favorite}
+                                    onClick={() => onFavorite(track)}
+                                >
+                                    <Heart
+                                        className={cn(
+                                            'size-4',
+                                            track.favorite ? 'fill-rose-500 text-rose-500' : 'text-muted-foreground',
+                                        )}
+                                        aria-hidden="true"
+                                    />
+                                </Button>
+                            )}
+                            {(onManage || onAdd || onRemove) && (
+                                <DropdownMenu>
+                                    <DropdownMenuTrigger
+                                        render={
+                                            <Button
+                                                type="button"
+                                                size="icon"
+                                                variant="ghost"
+                                                className="size-8 rounded-full"
+                                            />
+                                        }
+                                        disabled={busy}
+                                        data-music-actions={track.id}
+                                        aria-label={t(`Actions for ${title}`, `گزینه‌های ${title}`)}
+                                    >
+                                        <Ellipsis aria-hidden="true" />
+                                    </DropdownMenuTrigger>
+                                    <DropdownMenuContent align="end">
+                                        {onAdd && (
+                                            <DropdownMenuItem
+                                                data-music-add-to={track.id}
+                                                onSelect={() => onAdd(track)}
+                                            >
+                                                <ListPlus />
+                                                {t('Add to playlist', 'افزودن به لیست پخش')}
+                                            </DropdownMenuItem>
+                                        )}
+                                        {onManage && (
+                                            <DropdownMenuItem
+                                                data-track-manage={track.id}
+                                                onSelect={() => onManage(track)}
+                                            >
+                                                <Tag />
+                                                {t('Rating & tags', 'امتیاز و برچسب‌ها')}
+                                            </DropdownMenuItem>
+                                        )}
+                                        {onRemove && (
+                                            <DropdownMenuItem
+                                                variant="destructive"
+                                                data-playlist-remove={track.id}
+                                                onSelect={() => onRemove(track)}
+                                            >
+                                                <Trash2 />
+                                                {t('Remove from playlist', 'حذف از لیست پخش')}
+                                            </DropdownMenuItem>
+                                        )}
+                                    </DropdownMenuContent>
+                                </DropdownMenu>
+                            )}
+                        </div>
+                    );
+                    return (
+                        <article
+                            key={track.id}
+                            tabIndex={-1}
+                            data-music-track={track.id}
+                            aria-current={active || undefined}
+                            className={cn(
+                                'group min-w-0 transition-colors focus-visible:outline-2 focus-visible:outline-ring',
+                                grid
+                                    ? 'rounded-xl border border-border/75 bg-card p-2 shadow-2xs hover:border-primary/40'
+                                    : cn(
+                                          columns,
+                                          'border-b border-border/55 py-2 last:rounded-b-xl last:border-b-0 hover:bg-muted/40',
+                                      ),
+                                active && 'bg-primary/[0.08] hover:bg-primary/10 dark:bg-primary/[0.14]',
+                            )}
+                        >
+                            <button
+                                type="button"
+                                className={cn(
+                                    'flex w-full min-w-0 items-center gap-3 rounded-md text-start focus-visible:outline-2 focus-visible:outline-ring',
+                                    grid && 'flex-col items-stretch gap-2',
+                                )}
+                                aria-label={
+                                    playing ? t(`Pause ${title}`, `توقف ${title}`) : t(`Play ${title}`, `پخش ${title}`)
+                                }
+                                onClick={() => onPlay(track)}
+                            >
+                                <span
+                                    className={cn(
+                                        'relative shrink-0 overflow-hidden rounded-lg',
+                                        grid ? 'aspect-square w-full' : 'size-10',
+                                    )}
+                                >
+                                    <Artwork
+                                        source={cover}
+                                        seed={track.album || track.artist || title}
+                                        className="size-full rounded-none"
+                                    />
+                                    {grid && rating && (
+                                        <span className="absolute start-1.5 top-1.5 flex rounded-md bg-card/95 px-1.5 py-0.5 shadow-xs">
+                                            {rating}
+                                        </span>
+                                    )}
+                                    <span
+                                        className={cn(
+                                            'absolute flex items-center justify-center rounded-full text-white transition-opacity',
+                                            grid
+                                                ? 'bottom-2 end-2 size-8 bg-black/65 shadow-sm'
+                                                : 'inset-0 rounded-none bg-black/55 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100',
+                                            active && 'bg-primary/85 opacity-100',
+                                        )}
+                                        aria-hidden="true"
+                                    >
+                                        {active && player.loading ? (
+                                            <LoaderCircle className="size-4 animate-spin motion-reduce:animate-none" />
+                                        ) : playing ? (
+                                            <Pause className="size-4 fill-current" />
+                                        ) : (
+                                            <Play className="size-4 fill-current" />
+                                        )}
+                                    </span>
+                                </span>
+                                <span className="min-w-0 flex-1 space-y-0.5">
+                                    <span
+                                        className={cn(
+                                            'flex items-center gap-1.5 text-sm font-medium',
+                                            active && 'text-primary',
+                                        )}
+                                    >
+                                        {playing && <AudioLines className="size-3.5 shrink-0" aria-hidden="true" />}
+                                        <bdi className="truncate" title={title}>
+                                            {title}
+                                        </bdi>
+                                        {!grid && rating}
+                                    </span>
+                                    <span className="flex items-center gap-2 text-xs text-muted-foreground">
+                                        <bdi className="truncate" title={artist}>
+                                            {artist}
+                                        </bdi>
+                                        {!grid && track.tags.length > 0 && (
+                                            <span
+                                                className="hidden max-w-[45%] truncate rounded bg-muted px-1.5 text-[11px] @min-[42rem]:inline"
+                                                title={track.tags.join(' · ')}
+                                            >
+                                                {track.tags[0]}
+                                                {track.tags.length > 1 ? ` +${track.tags.length - 1}` : ''}
+                                            </span>
+                                        )}
+                                    </span>
+                                </span>
+                            </button>
+                            {!grid && (
+                                <span
+                                    className="hidden truncate text-xs text-muted-foreground @min-[36rem]:block"
+                                    title={track.album}
+                                >
+                                    <bdi>{track.album || '—'}</bdi>
+                                </span>
+                            )}
+                            <div
+                                className={cn(
+                                    'flex items-center gap-1 text-xs text-muted-foreground',
+                                    grid ? 'mt-1' : 'justify-center',
+                                )}
+                            >
+                                <bdi dir="ltr" className="tabular-nums">
+                                    {timeLabel(track.duration_seconds || null)}
+                                </bdi>
+                                {grid && controls}
+                            </div>
+                            {!grid && controls}
+                        </article>
+                    );
+                })}
+            </div>
+        </div>
+    );
+}

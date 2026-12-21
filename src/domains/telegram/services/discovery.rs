@@ -19,6 +19,7 @@ pub enum DiscoveryError {
     Unauthorized,
     NotFound,
     FeatureDisabled,
+    ProxyUnavailable,
     Unavailable(String),
 }
 
@@ -34,6 +35,7 @@ impl fmt::Display for DiscoveryError {
                 f,
                 "Live Telegram discovery requires the `grammers-client` Cargo feature."
             ),
+            Self::ProxyUnavailable => write!(f, "Could not connect to Telegram through the assigned proxy route."),
             Self::Unavailable(msg) => write!(f, "{msg}"),
         }
     }
@@ -55,8 +57,40 @@ impl DiscoveryError {
                 503,
                 "Live Telegram client runtime is disabled in this build (enable `grammers-client`).",
             ),
+            Self::ProxyUnavailable => laravel::abort_with(502, self.to_string()),
+            Self::Unavailable(msg) if msg.ends_with("timed out.") => {
+                laravel::abort_with(504, "Telegram did not respond in time over the assigned route.")
+            }
             Self::Unavailable(msg) => laravel::abort_with(503, msg),
         }
+    }
+}
+
+/// Only these public messages may cross the supervisor socket or a live sync stream.
+pub(crate) fn public_error(error: &laravel::Error) -> &'static str {
+    let message = error.to_string();
+    match error.status().as_u16() {
+        401 | 403 => "Telegram access is unavailable.",
+        404 => "Telegram resource unavailable.",
+        409 if message.contains("currently busy") => "Telegram connection is currently busy in another process.",
+        409 if message.contains("not authorized") => "Telegram session is not authorized.",
+        409 if message.contains("sync progress changed") => {
+            "Telegram sync progress changed. Refresh the source and try again."
+        }
+        409 => "Telegram session or resource state changed.",
+        410 => "Telegram file reference expired.",
+        422 => "Check the Telegram connection, proxy and request.",
+        429 => "Telegram rate limit active. Retry later.",
+        502 => "Could not connect to Telegram through the assigned proxy route.",
+        503 if message.contains("history did not advance") => "Telegram history did not advance. Retry sync.",
+        503 if message.contains("worker stopped responding") => {
+            "Telegram worker stopped responding. Restart the Telegram supervisor."
+        }
+        503 if message.contains("session supervisor is unavailable") => "Telegram session supervisor is unavailable.",
+        503 if message.contains("operation queue timed out") => "Telegram operation queue timed out.",
+        503 if message.contains("network connection was interrupted") => "Telegram network connection was interrupted.",
+        504 => "Telegram did not respond in time over the assigned route.",
+        _ => "Telegram operation unavailable.",
     }
 }
 
@@ -302,7 +336,7 @@ pub(super) fn map_discovery_connect_error(err: laravel::Error) -> laravel::Error
                 return laravel::abort_with(409, "Telegram session data is invalid; please reconnect.");
             }
             SessionError::ProxyBeforeDispatch => {
-                return laravel::abort_with(502, "Could not connect to Telegram through the assigned proxy route.");
+                return DiscoveryError::ProxyUnavailable.into_laravel_error();
             }
             SessionError::Remote => {
                 return laravel::abort_with(504, "Telegram did not respond in time over the assigned route.");
@@ -330,6 +364,7 @@ pub(super) fn map_discovery_connect_error(err: laravel::Error) -> laravel::Error
 #[cfg(feature = "grammers-client")]
 pub struct LiveDiscoveryBackend {
     session: super::session_manager::SharedSession,
+    playback: Option<tokio::sync::mpsc::Sender<laravel::Result<Vec<u8>>>>,
 }
 
 #[cfg(feature = "grammers-client")]
@@ -349,7 +384,15 @@ impl LiveDiscoveryBackend {
         let session = SharedSession::acquire(owner, session_id, route, work)
             .await
             .map_err(map_discovery_connect_error)?;
-        Ok(Self { session })
+        Ok(Self {
+            session,
+            playback: None,
+        })
+    }
+
+    pub(crate) fn for_stream(mut self, tx: tokio::sync::mpsc::Sender<laravel::Result<Vec<u8>>>) -> Self {
+        self.playback = Some(tx);
+        self
     }
 
     pub async fn shutdown(self) -> laravel::Result<()> {
@@ -405,6 +448,13 @@ impl TelegramDiscoveryBackend for LiveDiscoveryBackend {
         limit: i32,
     ) -> Result<Vec<u8>, DiscoveryError> {
         let runtime = &self.session;
-        runtime.read_document_chunk(locator, offset, limit).await
+        match &self.playback {
+            Some(tx) => {
+                runtime
+                    .read_document_chunk_until(locator, offset, limit, tx.closed())
+                    .await
+            }
+            None => runtime.read_document_chunk(locator, offset, limit).await,
+        }
     }
 }

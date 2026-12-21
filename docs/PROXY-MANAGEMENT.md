@@ -1,12 +1,31 @@
 # Managed proxy registry and diagnostics (ROXI-09A)
 
-This is a local operator-only SOCKS5 registry, not a public HTTP API or
-a general-purpose network scanner. Credentials are read from the existing
-private route-file contract (absolute path, parent 0700, regular file
-0600, owner only, no symlinks or multiple links). They are encrypted by
-Laravel crypt in PostgreSQL, bound to user ID, proxy ID and revision.
-Keep the application encryption key private. The stored route is never
-printed by list/history. Operator-supplied names should not contain secrets.
+## Saved profiles and Telegram fallback
+
+Account settings has separate **Proxies** and **Telegram connections** entries. A verified owner can save multiple named SOCKS5 and HTTP CONNECT profiles, edit or disable a profile, run a test and inspect its results. The same profile can serve several connections. Existing profiles retain their IDs. The database table keeps its historical name `telegram_proxies`. The settings screen does not change the host's system proxy.
+
+In **Telegram connections**, add an account or edit an existing card. Select up to ten different enabled profiles and use the arrows to set priority. The limit is the total number of attempts per enabled profile, including the first attempt. It defaults to three and accepts 1–10. With profiles A and B at the default, two failures and a success on A leave B unused. Three failures on A allow B to try. A disabled profile stays in the saved list and is skipped when the application resolves the route. Re-enable it or remove it to change the list.
+
+Each new Telegram DC socket starts at the first enabled choice. An authenticated loopback bridge negotiates the upstream connection before returning SOCKS success to Grammers. The bridge limits the whole dial sequence to 12 seconds and any single attempt to five seconds. Time is shared across remaining profiles and retries so a silent primary cannot consume the backup's budget. A deadline or cancellation can end attempts early. Long lists leave less time per proxy. There is no round-robin rotation, sticky failover or profile change based on a scheduled probe.
+
+A successful proxy handshake pins the stream. A later disconnect, a silent Telegram server behind a working tunnel, a rejected login, a DC redirect or a flood wait does not trigger replay on a backup. A later connection can retry in priority order. See [session review](TELEGRAM-SESSIONS.md#session-and-transport-review) for recovery and live checks.
+
+If all configured profiles are disabled, unreadable or unreachable, the application stops. An empty selection removes the proxy assignment. Browser sign-in and interactive reads can then go direct only under the existing server policy. Supervised transfers still require an enabled assignment. The current API reports `direct_login_allowed` for the sign-in UI. Explicit operator overrides and the system messaging defaults for unassigned sessions remain separate.
+
+### Active proxy on a connection card
+
+`GET /account/telegram-connections/routes` reads one owner-scoped PostgreSQL snapshot for all cards. The visible accounts tab refreshes it every five seconds and on return to the tab. This request opens no Telegram connection, decrypts no credentials and makes no proxy probe. Only saved profile IDs and names are returned with each connection's local ID, lease flag and mode.
+
+The bridge counts open tunnels after a successful SOCKS5 or HTTP CONNECT handshake. A backup appears when it actually carries an open tunnel. Different data centers can use different profiles at the same time. The final socket close removes that profile. Changes are coalesced over 100 ms and written by the current holder of the lease with the same token and fence as the regular 15-second heartbeat. Release clears the observation. A heartbeat older than 30 seconds hides the active names without changing the ownership rules.
+
+The remaining modes distinguish direct policy, an external proxy without a saved profile, idle and unavailable observations. Direct mode describes the runtime configuration. A tunnel alone cannot prove Telegram has answered or that the account is authorized. If negotiation fails, the sender uses the bridge's own evidence and avoids repeating the entire dial sequence as a diagnostic.
+
+### Persistence and API
+
+- `POST /account/telegram-connections` and `PATCH /account/telegram-connections/{id}` accept ordered decimal string IDs in `proxy_ids` and an integer `proxy_failure_limit`. The connection and its routes save in the same transaction. Omitted route fields leave an edit unchanged. Use an explicit empty list to unassign.
+- `PATCH /account/telegram-connections/{id}/proxy` also accepts the ordered list. A legacy numeric `proxy_id` replaces the entire selection with one profile, and explicit null clears it. Sending both forms is invalid. The compatibility response field `proxy_id` always refers to the first configured profile.
+- PostgreSQL keeps the primary on `telegram_sessions.proxy_id` and backup positions in `telegram_session_proxy_fallbacks`. Composite foreign keys enforce ownership. The route views separate configured order from enabled order. Referenced profiles cannot be deleted. A running connection keeps its existing snapshot until a safe admission or batch boundary.
+- Laravel crypt binds credentials to owner, profile and revision. Settings expose names, protocol, host, port and authentication presence. Keep names free of secrets. Operator route files still require absolute paths, a private 0700 parent and a regular, single-link, owner-only 0600 file.
 
 ## Operator usage
 
@@ -35,19 +54,18 @@ cargo run --locked --features grammers-client -- \
 
 Assigned-proxy mode is explicit and mutually exclusive with --direct
 and --proxy-file. It uses the same safe dispatch-boundary reconnect
-protocol as ROXI-08B. Missing, disabled, invalid or inaccessible assignments
-stop the worker; no direct fallback. Other session commands continue to
-use their existing operator-selected route. Assignment lookup and route
-read are one database statement; there is still a normal cooperative
-batch boundary before a change takes effect. No automatic health-based
-failover is implemented. Existing private-file and prompted modes remain.
+protocol as ROXI-08B. A single query resolves the enabled profiles.
+The worker stops if no usable assignment remains. The CLI assignment
+command replaces the full list with a single proxy or clears the list.
+Private-file and prompted modes keep their operator-selected routes.
 
 ## Independent diagnostic layers
 
 * DNS: local proxy hostname resolution; skipped for numeric IPs.
-* TCP: connect to the configured SOCKS5 listener.
+* TCP: connect to the configured proxy listener.
 * SOCKS5: negotiate no-auth or username/password authentication.
-* DC2: fixed Telegram DC2 SOCKS CONNECT target; a successful reply only
+* HTTP CONNECT: test CONNECT and optional Basic credentials.
+* DC2: fixed Telegram DC2 tunnel target; a successful reply only
   indicates that the proxy reported a successful tunnel.
 * MTProto: bounded unauthenticated req_pq_multi / resPQ exchange with
   unpredictable nonce, exact frame-length and vector validation. It does

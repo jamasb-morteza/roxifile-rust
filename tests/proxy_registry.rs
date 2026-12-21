@@ -33,7 +33,7 @@ async fn proxy_owner_assignment_and_encrypted_revision(_app: Application) -> lar
     assert!(registry::assign(other, foreign, Some(id)).await.is_err());
     assert!(registry::assign(owner, foreign, Some(id)).await.is_err());
     registry::assign(owner, session, Some(id)).await?;
-    assert!(registry::assigned(owner, session).await?.route == route);
+    assert_eq!(registry::assigned(owner, session).await?.route.as_str(), route.as_str());
     assert!(registry::delete(owner, id).await.is_err());
     assert!(registry::list(other, 0).await?.is_empty());
     assert_eq!(registry::list(owner, 0).await?.len(), 2);
@@ -45,13 +45,48 @@ async fn proxy_owner_assignment_and_encrypted_revision(_app: Application) -> lar
     let replacement = ProxyRoute::parse("socks5://127.0.0.1:2080")?;
     registry::update(owner, id, "updated", &replacement).await?;
     let snapshot = registry::assigned(owner, session).await?;
-    assert!(snapshot.route == replacement);
+    assert_eq!(snapshot.route.as_str(), replacement.as_str());
     assert_eq!(snapshot.revision, 2);
     registry::configure(owner, id, false, false).await?;
     assert!(registry::assigned(owner, session).await.is_err());
     registry::assign(owner, session, None).await?;
     registry::delete(owner, id).await?;
     assert!(registry::route(owner, id).await.is_err());
+    Ok(())
+}
+
+#[laravel::test]
+async fn proxy_fallbacks_preserve_order_owner_and_failure_limit(_app: Application) -> laravel::Result<()> {
+    let owner = user().await?;
+    let other = user().await?;
+    let session = sessions::create(owner, sessions::ConnectionKind::Personal).await?;
+    let first = registry::create(owner, "priority one", &ProxyRoute::parse("socks5://127.0.0.1:1001")?).await?;
+    let second = registry::create(owner, "priority two", &ProxyRoute::parse("socks5://127.0.0.1:1002")?).await?;
+    let foreign = registry::create(other, "foreign route", &ProxyRoute::parse("socks5://127.0.0.1:1003")?).await?;
+    assert!(
+        registry::assign_many(owner, session, &[first, foreign], 3)
+            .await
+            .is_err()
+    );
+    assert!(registry::assign_many(owner, session, &[first, first], 3).await.is_err());
+    assert!(registry::assign_many(owner, session, &[first], 0).await.is_err());
+
+    registry::assign_many(owner, session, &[first, second], 4).await?;
+    let rows = db::query!("SELECT proxy_id,position FROM telegram_session_proxy_fallbacks WHERE session_id={session} AND user_id={owner} ORDER BY position").select().await?;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].try_get::<i64>("proxy_id")?, second);
+    assert_eq!(rows[0].try_get::<i16>("position")?, 1);
+    let route = registry::assigned(owner, session).await?;
+    assert_eq!(route.id, first);
+    assert!(route.route.as_str().contains("127.0.0.1:1001"));
+
+    registry::configure(owner, first, false, false).await?;
+    assert_eq!(registry::assigned(owner, session).await?.id, second);
+    assert!(registry::delete(owner, second).await.is_err());
+    registry::assign_many(owner, session, &[second], 2).await?;
+    assert_eq!(registry::assigned(owner, session).await?.id, second);
+    registry::assign_many(owner, session, &[], 3).await?;
+    assert!(registry::optional_assigned(owner, session).await?.is_none());
     Ok(())
 }
 
@@ -427,7 +462,7 @@ async fn old_revision_and_foreign_owner_ciphertexts_fail_closed(_app: Applicatio
     db::query!("UPDATE telegram_proxies SET encrypted_route={current} WHERE id={id}")
         .update()
         .await?;
-    assert!(registry::assigned(owner, session).await?.route == route);
+    assert_eq!(registry::assigned(owner, session).await?.route.as_str(), route.as_str());
     assert_eq!(registry::route(owner, id).await?.revision, 2);
     Ok(())
 }
@@ -499,5 +534,108 @@ async fn proxy_cli_redacts_route_and_credentials_on_success_and_failure(app: App
         }
     }
     assert_eq!(probe::availability(owner, id).await?.unreachable, 1);
+    Ok(())
+}
+
+fn direct_app(allow_direct: bool) -> laravel::Application {
+    use app::config::SpoolStorage;
+    use std::os::unix::fs::PermissionsExt;
+
+    struct TestSpoolRoot {
+        _directory: tempfile::TempDir,
+    }
+
+    app::testing::configure()
+        .with_env(
+            "TELEGRAM_ADMIN_ALLOW_DIRECT",
+            if allow_direct { "true" } else { "false" },
+        )
+        .with_config(|config, _| {
+            let directory = tempfile::tempdir().expect("private test spool");
+            std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))
+                .expect("private spool permissions");
+            config.set(SpoolStorage {
+                path: directory.path().to_str().expect("UTF-8 test path").to_owned(),
+                global_limit_bytes: 64 * 1024 * 1024,
+                user_limit_bytes: 64 * 1024 * 1024,
+                min_free_bytes: 0,
+            });
+            config.set(TestSpoolRoot { _directory: directory });
+        })
+        .create()
+}
+
+fn direct_disabled_app() -> laravel::Application {
+    direct_app(false)
+}
+
+fn direct_enabled_app() -> laravel::Application {
+    direct_app(true)
+}
+
+async fn seed_authorized_session_with_queued_upload(
+    app: &laravel::Application,
+    actor: &User,
+    account_id: i64,
+) -> laravel::Result<app::domains::telegram::orchestration::SessionCandidate> {
+    use app::domains::{
+        telegram::orchestration::SessionCandidate,
+        transfers::{ByteCount, durable},
+    };
+    let owner = i64::try_from(actor.id)?;
+    let session_id = sessions::create(owner, sessions::ConnectionKind::Personal).await?;
+    db::query!(
+        "UPDATE telegram_sessions
+         SET state='authorized', telegram_account_id={account_id}, verified_home_dc=2, encrypted_snapshot='fixture'
+         WHERE id={session_id} AND user_id={owner}"
+    )
+    .update()
+    .await?;
+    let res = app
+        .post("/tus")
+        .acting_as(actor)
+        .header("tus-resumable", "1.0.0")
+        .header("upload-length", "524288")
+        .header("roxifile-telegram-session", session_id.to_string())
+        .await;
+    res.assert_created();
+    let public_id = res.header("location").unwrap().rsplit('/').next().unwrap();
+    let transfer = durable::tus_info(owner, public_id).await?.id;
+    let ingress = durable::acquire_ingress(owner, transfer, 60).await?;
+    let spool = laravel::config().section::<app::config::SpoolStorage>().open()?;
+    spool.append_ingress(&ingress, ByteCount::ZERO, vec![7; 524288]).await?;
+    Ok(SessionCandidate {
+        user_id: owner,
+        session_id,
+        dc_id: 2,
+    })
+}
+
+#[laravel::test(app = direct_disabled_app)]
+async fn supervisor_excludes_unproxied_session_when_direct_disabled(app: Application) -> laravel::Result<()> {
+    use app::domains::telegram::orchestration;
+    let actor = User::factory().create().await?;
+    let candidate = seed_authorized_session_with_queued_upload(&app, &actor, 910_001).await?;
+    assert!(orchestration::candidates(0).await?.is_empty());
+    assert!(!orchestration::is_ready(candidate, true).await?);
+    Ok(())
+}
+
+#[laravel::test(app = direct_enabled_app)]
+async fn supervisor_admits_unproxied_session_only_without_configured_proxy(app: Application) -> laravel::Result<()> {
+    use app::domains::telegram::orchestration;
+    let actor = User::factory().create().await?;
+    let owner = i64::try_from(actor.id)?;
+    let candidate = seed_authorized_session_with_queued_upload(&app, &actor, 910_002).await?;
+    assert_eq!(orchestration::candidates(0).await?, vec![candidate]);
+    assert!(orchestration::is_ready(candidate, true).await?);
+
+    let route = ProxyRoute::parse("socks5://127.0.0.1:1089")?;
+    let proxy_id = registry::create(owner, "disabled route", &route).await?;
+    registry::assign(owner, candidate.session_id, Some(proxy_id)).await?;
+    registry::configure(owner, proxy_id, false, false).await?;
+
+    assert!(orchestration::candidates(0).await?.is_empty());
+    assert!(!orchestration::is_ready(candidate, true).await?);
     Ok(())
 }

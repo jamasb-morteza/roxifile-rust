@@ -263,8 +263,9 @@ const page = (u) => ({
                             : u.pathname === '/account'
                               ? 'Auth/AccountSettings'
                               : 'Files/Index',
-    props:
-        u.pathname === '/'
+    props: {
+        playbackOwner: u.pathname === '/' || authModes.has(u.pathname) ? undefined : '7',
+        ...(u.pathname === '/'
             ? { laravelVersion: 'fixture' }
             : u.pathname === '/missing-page'
               ? { error: { status: 404, message: 'Fixture missing resource' } }
@@ -297,10 +298,10 @@ const page = (u) => ({
                             {
                                 id: '42',
                                 kind: 'personal',
-                                state: 'authorized',
+                                state: musicStreamState === 'pending' ? 'pending' : 'authorized',
                                 account_id: '12345',
-                                home_dc: 2,
-                                in_use: true,
+                                home_dc: musicStreamState === 'pending' ? null : 2,
+                                in_use: musicStreamState !== 'pending',
                             },
                         ],
                         errors: (() => {
@@ -316,7 +317,8 @@ const page = (u) => ({
                         global_trash: u.searchParams.get('trash_scope') === 'all',
                         collection: u.searchParams.get('collection'),
                         errors: {},
-                    },
+                    }),
+    },
     url: u.pathname + u.search,
     version: 'fixture',
     clearHistory: false,
@@ -449,7 +451,7 @@ let mediaTracks = [
         mime_type: 'audio/mpeg',
         cover_file_id: null,
         favorite: false,
-        rating: 5,
+        rating: null,
         play_count: 3,
         total_listened_seconds: 410,
         completed_count: 2,
@@ -478,6 +480,11 @@ let mediaPlaylists = [
         tags: [],
     },
 ];
+let mediaPlaylistNextId = 1102;
+const createdPlaylists = [];
+const playlistEdits = [];
+const registeredTracks = [];
+const mediaPlayEvents = [];
 let mediaChats = [];
 let mediaChatNextId = 1201;
 const telegramDialogsFixture = [
@@ -514,9 +521,13 @@ const telegramDialogRequests = [];
 let telegramBusy = false;
 let musicAccount = '12345';
 let musicDocumentsRequests = 0;
-let musicStreamUnavailable = true;
+let musicStreamState = 'ready';
+let loginCodesRequested = 0;
 let musicStreamReads = 0;
+let musicStreamChecks = 0;
+const syncRequests = [];
 let syncBusyOnce = true;
+let syncMode = 'normal';
 const syncedMediaChatIds = [];
 let galleryItems = [
     {
@@ -541,11 +552,45 @@ let galleryItems = [
     },
 ];
 let managedMode = 'paused';
+let telegramLabel = 'Personal account #42';
+let assignedProxy = null;
+let assignedProxies = [];
+let proxyFailureLimit = 3;
+let connectionProxyPatch;
+let proxyPatch;
+let proxyAssignmentCount = 0;
+let telegramRouteStatus = {
+    mode: 'proxy',
+    active_proxies: [
+        { id: '71', name: 'Frankfurt' },
+        { id: '73', name: 'Helsinki' },
+    ],
+};
+let extendedProbe = false;
+let accountAdmin = true;
+const proxyFixture = {
+    id: '71',
+    name: 'Frankfurt',
+    scheme: 'socks5',
+    host: 'proxy.example.test',
+    port: 1080,
+    enabled: true,
+    scheduled: false,
+    has_auth: true,
+    revision: 1,
+    latest: 'ok',
+    mtproto: 'ok',
+    availability_pct: 99,
+    assigned_session_count: 0,
+};
 let managedAllowChannelDrives = false;
 let managedAllowInbox = false;
 let inboxDrives = [];
 let inboxReceipts = [];
 let policyPreviews = 0;
+let crossStatus = 'in_progress';
+let crossReads = 0;
+const crossRequests = [];
 let quickState = null;
 const quickCode = 'abc12345'.repeat(4);
 let channelChallengeState = null;
@@ -554,6 +599,56 @@ const channelCode = 'ROXI-CH-' + 'def98765'.repeat(4);
 const server = createServer(async (req, res) => {
     const u = new URL(req.url, 'http://127.0.0.1');
     try {
+        if (u.pathname === '/storage-network/capabilities') {
+            send(res, 200, {
+                capabilities: [],
+                telegram_connections: [{ id: '31', label: 'Personal' }],
+                s3_connections: [],
+                mesh_devices: [
+                    {
+                        id: '25',
+                        name: 'Linux agent',
+                        revoked: false,
+                        platform: 'linux',
+                        roots: [
+                            { id: '12', label: 'Read', allow_read: true, allow_write: false },
+                            { id: '13', label: 'Write', allow_read: false, allow_write: true },
+                        ],
+                    },
+                ],
+            });
+            return;
+        }
+        if (u.pathname === '/storage-network/cross-transfers' && req.method === 'POST') {
+            let raw = '';
+            for await (const chunk of req) raw += chunk;
+            crossRequests.push(JSON.parse(raw));
+            if (crossRequests.length === 1) send(res, 503, { message: 'Telegram upload paused.' });
+            else send(res, 202, { id: '73', status: 'in_progress' });
+            return;
+        }
+        if (u.pathname === '/storage-network/cross-transfers' && req.method === 'GET') {
+            crossReads++;
+            send(res, 200, {
+                replicas: [],
+                data: [
+                    {
+                        id: '73',
+                        operation: 'copy',
+                        source_kind: 'mesh',
+                        destination_kind: 'telegram',
+                        source_ref: 'mesh:25:12',
+                        destination_ref: 'telegram:31',
+                        bytes_total: '4096',
+                        bytes_transferred: '4096',
+                        status: crossStatus,
+                        verified: crossStatus === 'completed',
+                        destination_object_key: 'mesh-fixture.bin',
+                    },
+                ],
+            });
+            return;
+        }
         if (req.method === 'GET' && ['/directories', '/files/verified'].includes(u.pathname) && catalogLatency)
             await sleep(catalogLatency);
         if (u.pathname === '/icon-192.png') {
@@ -1073,7 +1168,22 @@ const server = createServer(async (req, res) => {
         }
         if (req.method === 'GET' && u.pathname === '/media/tracks') {
             const favOnly = u.searchParams.get('favorite') === 'true';
-            const rows = favOnly ? mediaTracks.filter((t) => t.favorite) : mediaTracks;
+            const srcFilter = u.searchParams.get('source_kind') ?? '';
+            const minRating = Number(u.searchParams.get('min_rating') || '0');
+            const artist = (u.searchParams.get('artist') ?? '').trim().toLowerCase();
+            const album = (u.searchParams.get('album') ?? '').trim().toLowerCase();
+            const genre = (u.searchParams.get('genre') ?? '').trim().toLowerCase();
+            const tag = (u.searchParams.get('tag') ?? '').trim().toLowerCase();
+            const rows = mediaTracks.filter(
+                (t) =>
+                    (!favOnly || t.favorite) &&
+                    (!srcFilter || t.source_kind === srcFilter) &&
+                    (!minRating || (t.rating ?? 0) >= minRating) &&
+                    (!artist || t.artist.toLowerCase() === artist) &&
+                    (!album || t.album.toLowerCase() === album) &&
+                    (!genre || t.genre.toLowerCase() === genre) &&
+                    (!tag || (t.tags ?? []).some((name) => name.toLowerCase() === tag)),
+            );
             send(res, 200, { data: rows, total: rows.length, page: 1, per_page: 50, has_more: false });
             return;
         }
@@ -1083,7 +1193,15 @@ const server = createServer(async (req, res) => {
             let raw = '';
             for await (const chunk of req) raw += chunk;
             const body = raw ? JSON.parse(raw) : {};
-            mediaTracks = mediaTracks.map((t) => (t.id === id ? { ...t, favorite: Boolean(body.favorite) } : t));
+            mediaTracks = mediaTracks.map((t) =>
+                t.id === id
+                    ? {
+                          ...t,
+                          favorite: typeof body.favorite === 'boolean' ? body.favorite : t.favorite,
+                          rating: body.clear_rating ? null : typeof body.rating === 'number' ? body.rating : t.rating,
+                      }
+                    : t,
+            );
             send(
                 res,
                 200,
@@ -1091,13 +1209,114 @@ const server = createServer(async (req, res) => {
             );
             return;
         }
+        if ((req.method === 'POST' || req.method === 'DELETE') && /^\/media\/tracks\/\d+\/tags$/.test(u.pathname)) {
+            assert.equal(req.headers['x-csrf-token'], 'fixture-token');
+            const id = u.pathname.split('/')[3];
+            let raw = '';
+            for await (const chunk of req) raw += chunk;
+            const body = raw ? JSON.parse(raw) : {};
+            const ids = Array.isArray(body.tag_ids) ? body.tag_ids.map(String) : [];
+            const names = ids.map((tid) => tags.find((tg) => tg.id === tid)?.name).filter(Boolean);
+            mediaTracks = mediaTracks.map((t) => {
+                if (t.id !== id) return t;
+                const next = new Set(t.tags ?? []);
+                for (const name of names) {
+                    if (req.method === 'POST') next.add(name);
+                    else next.delete(name);
+                }
+                return { ...t, tags: [...next] };
+            });
+            send(
+                res,
+                200,
+                mediaTracks.find((t) => t.id === id),
+            );
+            return;
+        }
+        if (
+            req.method === 'POST' &&
+            (/^\/media\/tracks\/\d+\/plays$/.test(u.pathname) ||
+                /^\/media\/playlists\/\d+\/tracks\/\d+\/plays$/.test(u.pathname))
+        ) {
+            assert.equal(req.headers['x-csrf-token'], 'fixture-token');
+            let raw = '';
+            for await (const chunk of req) raw += chunk;
+            const body = raw ? JSON.parse(raw) : {};
+            mediaPlayEvents.push({ path: u.pathname, ...body });
+            send(res, 200, mediaTracks[0]);
+            return;
+        }
         if (req.method === 'GET' && u.pathname === '/media/playlists') {
-            send(res, 200, { data: mediaPlaylists });
+            const kind = u.searchParams.get('kind');
+            const data = kind ? mediaPlaylists.filter((pl) => pl.kind === kind) : mediaPlaylists;
+            send(res, 200, { data });
+            return;
+        }
+        if (req.method === 'POST' && u.pathname === '/media/playlists') {
+            assert.equal(req.headers['x-csrf-token'], 'fixture-token');
+            let raw = '';
+            for await (const chunk of req) raw += chunk;
+            const body = raw ? JSON.parse(raw) : {};
+            const created = {
+                id: String(mediaPlaylistNextId++),
+                owner_id: '7',
+                folder_id: null,
+                name: String(body.name ?? ''),
+                description: String(body.description ?? ''),
+                kind: String(body.kind ?? 'manual'),
+                cover_file_id: null,
+                visibility: String(body.visibility ?? 'private'),
+                collaborative: false,
+                allow_guest_playback: false,
+                allow_contributor_copy: false,
+                encrypted: false,
+                follower_count: 0,
+                like_count: 0,
+                track_count: 0,
+                tags: [],
+            };
+            mediaPlaylists = [created, ...mediaPlaylists];
+            createdPlaylists.push(created);
+            send(res, 201, created);
+            return;
+        }
+        if (req.method === 'POST' && u.pathname === '/media/tracks/from-file') {
+            assert.equal(req.headers['x-csrf-token'], 'fixture-token');
+            let raw = '';
+            for await (const chunk of req) raw += chunk;
+            const body = raw ? JSON.parse(raw) : {};
+            const created = {
+                ...mediaTracks[0],
+                id: String(1010 + registeredTracks.length),
+                file_id: String(body.file_id ?? ''),
+                telegram_document_id: null,
+                source_kind: 'storage',
+                title: String(body.title ?? ''),
+                artist: String(body.artist ?? ''),
+                album: String(body.album ?? ''),
+                genre: String(body.genre ?? ''),
+                favorite: false,
+                rating: null,
+                tags: [],
+            };
+            registeredTracks.push(body);
+            mediaTracks = [created, ...mediaTracks];
+            send(res, 201, created);
+            return;
+        }
+        if (req.method === 'POST' && u.pathname === '/media/playlists/1101/tracks') {
+            assert.equal(req.headers['x-csrf-token'], 'fixture-token');
+            let raw = '';
+            for await (const chunk of req) raw += chunk;
+            playlistEdits.push(JSON.parse(raw));
+            send(res, 200, { tracks: mediaTracks });
             return;
         }
         if (req.method === 'GET' && /^\/media\/playlists\/\d+$/.test(u.pathname)) {
+            const id = u.pathname.split('/')[3];
+            const playlist = mediaPlaylists.find((pl) => pl.id === id) ?? mediaPlaylists[0];
             send(res, 200, {
-                playlist: mediaPlaylists[0],
+                playlist,
                 role: 'owner',
                 followed_by_actor: false,
                 liked_by_actor: false,
@@ -1107,15 +1326,29 @@ const server = createServer(async (req, res) => {
         }
         if (req.method === 'GET' && u.pathname === '/media/stats') {
             send(res, 200, {
-                total_plays: 3,
+                total_plays: 4,
                 total_listened_seconds: 410,
-                unique_tracks_played: 1,
-                shared_plays: 0,
-                shared_listened_seconds: 0,
+                unique_tracks_played: 2,
+                shared_plays: 1,
+                shared_listened_seconds: 95,
                 completed_plays: 2,
-                skipped_plays: 0,
-                completion_rate_pct: 67,
+                skipped_plays: 1,
+                completion_rate_pct: 50,
                 top_tracks: mediaTracks,
+                recent_events: [
+                    {
+                        id: '9001',
+                        track_id: mediaTracks[0]?.id ?? '1001',
+                        track_title: mediaTracks[0]?.title ?? 'Midnight Prelude',
+                        playlist_id: '1101',
+                        listener_user_id: '7',
+                        shared_playback: true,
+                        listened_seconds: 95,
+                        completed: true,
+                        skipped: false,
+                        played_at_unix: '1765110000',
+                    },
+                ],
             });
             return;
         }
@@ -1299,19 +1532,122 @@ const server = createServer(async (req, res) => {
                 drive_id: '97',
             });
         }
+
+        if (req.method === 'GET' && u.pathname === '/account/proxies') {
+            return send(res, 200, {
+                data: [
+                    proxyFixture,
+                    {
+                        ...proxyFixture,
+                        id: '72',
+                        name: 'Office',
+                        host: 'office.example.test',
+                        scheme: 'http',
+                        port: 8080,
+                        has_auth: false,
+                        mtproto: null,
+                        latest: null,
+                        availability_pct: null,
+                    },
+                ],
+            });
+        }
+        if (
+            (req.method === 'GET' && u.pathname === '/account/proxies/71/diagnostics') ||
+            (req.method === 'POST' && u.pathname === '/account/proxies/71/probe')
+        ) {
+            const diagnostics = {
+                proxy: proxyFixture,
+                availability: { reachable: 8, unreachable: 1 },
+                runs: [],
+                samples: [{ layer: 'mtproto', outcome: 'ok', duration_ms: 120 }],
+            };
+            if (req.method === 'GET') return send(res, 200, diagnostics);
+            let raw = '';
+            for await (const data of req) raw += data;
+            extendedProbe = JSON.parse(raw).extended;
+            return send(res, 200, { cooldown_or_busy: false, diagnostics });
+        }
+        if (
+            req.method === 'PATCH' &&
+            [
+                '/account/proxies/71',
+                '/account/telegram-connections/42',
+                '/account/telegram-connections/42/proxy',
+                '/account/proxies/71/config',
+            ].includes(u.pathname)
+        ) {
+            let raw = '';
+            for await (const data of req) raw += data;
+            const parsed = JSON.parse(raw);
+            if (u.pathname === '/account/telegram-connections/42') {
+                telegramLabel = parsed.label;
+                if (Array.isArray(parsed.proxy_ids)) {
+                    connectionProxyPatch = parsed;
+                    assignedProxies = parsed.proxy_ids;
+                    assignedProxy = assignedProxies[0] ?? null;
+                    proxyFailureLimit = parsed.proxy_failure_limit;
+                }
+                return send(res, 200, {
+                    id: '42',
+                    label: telegramLabel,
+                    proxy_id: assignedProxies[0] ?? null,
+                    proxy_ids: assignedProxies,
+                    proxy_failure_limit: proxyFailureLimit,
+                });
+            }
+            if (u.pathname.endsWith('/proxy')) {
+                proxyAssignmentCount++;
+                assignedProxy = parsed.proxy_id === null ? null : String(parsed.proxy_id);
+                return send(res, 200, { proxy_id: assignedProxy });
+            }
+            if (u.pathname.endsWith('/config')) {
+                Object.assign(proxyFixture, parsed);
+                return send(res, 200, proxyFixture);
+            }
+            proxyPatch = parsed;
+            proxyFixture.name = parsed.name;
+            return send(res, 200, proxyFixture);
+        }
+        if (req.method === 'POST' && u.pathname === '/account/telegram-connections/42/auth/phone') {
+            loginCodesRequested++;
+            return send(res, 200, { status: 'code_required', challenge_id: 'rxtg_auth_fixture' });
+        }
+        if (req.method === 'POST' && u.pathname === '/account/telegram-connections/42/auth/code') {
+            return send(
+                res,
+                410,
+                { message: 'Telegram sign-in was interrupted.' },
+                { 'X-Roxi-Telegram-Login': 'interrupted', 'Retry-After': '2' },
+            );
+        }
+        if (req.method === 'GET' && u.pathname === '/account/telegram-connections/routes') {
+            return send(res, 200, {
+                data: [
+                    {
+                        id: '42',
+                        in_use: true,
+                        mode: telegramRouteStatus.mode,
+                        active_proxies: telegramRouteStatus.active_proxies,
+                    },
+                    { id: '43', in_use: true, mode: 'direct', active_proxies: [] },
+                ],
+            });
+        }
         if (req.method === 'GET' && u.pathname === '/account/telegram-connections') {
             send(res, 200, {
                 live_auth_enabled: true,
-                is_admin: true,
+                direct_login_allowed: false,
+                is_admin: accountAdmin,
                 connections: [
                     {
                         id: '42',
                         kind: 'personal',
-                        label: 'Personal account #42',
-                        state: 'authorized',
+                        label: telegramLabel,
+                        state: musicStreamState === 'pending' ? 'pending' : 'authorized',
                         account_id: '12345',
-                        home_dc: 2,
-                        in_use: true,
+                        home_dc: musicStreamState === 'pending' ? null : 2,
+                        in_use: musicStreamState !== 'pending',
                         is_default: true,
                         destination_kind: 'saved_messages',
                         destination_chat_id: null,
@@ -1320,9 +1656,41 @@ const server = createServer(async (req, res) => {
                         used_bytes: '0',
                         max_upload_bytes: null,
                         shared_enabled: false,
-                        proxy_id: null,
+                        proxy_id: assignedProxy,
+                        proxy_ids: assignedProxies,
+                        proxy_failure_limit: proxyFailureLimit,
                         authentication_required: false,
                         dc_migration_required: false,
+                    },
+                    {
+                        id: '43',
+                        kind: 'bot',
+                        label: 'Archive bot',
+                        state: 'pending',
+                        account_id: null,
+                        in_use: false,
+                        is_default: false,
+                        home_dc: null,
+                        destination_kind: 'channel',
+                        destination_title: 'Backups',
+                        used_bytes: '0',
+                        shared_enabled: false,
+                        proxy_id: null,
+                    },
+                    {
+                        id: '44',
+                        kind: 'personal',
+                        label: 'Work',
+                        state: 'authorized',
+                        account_id: '12346',
+                        in_use: false,
+                        is_default: false,
+                        home_dc: 2,
+                        destination_kind: 'group',
+                        destination_title: 'Team',
+                        used_bytes: '0',
+                        shared_enabled: false,
+                        proxy_id: null,
                     },
                 ],
                 drives: [],
@@ -1415,6 +1783,32 @@ const server = createServer(async (req, res) => {
                 syncBusyOnce = false;
                 return send(res, 409, { message: 'Telegram connection is currently busy in another process.' });
             }
+            let raw = '';
+            for await (const chunk of req) raw += chunk;
+            const payload = JSON.parse(raw);
+            assert.equal(payload.progress, true);
+            syncRequests.push(payload);
+            const playlistId = payload.playlist_id ? String(payload.playlist_id) : null;
+            res.writeHead(200, { 'Content-Type': 'application/x-ndjson' });
+            res.write('{"stage":"preparing"}\n{"stage":"connecting"}\n');
+            if (syncMode === 'proxy') {
+                res.end(
+                    '{"stage":"error","status":502,"message":"Could not connect to Telegram through the assigned proxy route."}\n',
+                );
+                return;
+            }
+            if (syncMode === 'stall') {
+                const paused = mediaChats.find((chat) => chat.id === id);
+                paused.history_in_progress = true;
+                paused.synced_track_count = 100;
+                res.write(
+                    '{"stage":"page_saved","pages":1,"scanned":100,"inserted":50,"total_tracks":100}\n{"stage":"fetching"}\n',
+                );
+                return;
+            }
+            res.write('{"stage":"fetching"}\n');
+            await sleep(450);
+            res.write('{"stage":"indexing","scanned":3}\n{"stage":"saving","tracks":2}\n');
             syncedMediaChatIds.push(id);
             if (!mediaTracks.some((track) => track.id === '1002')) {
                 mediaTracks.push({
@@ -1425,6 +1819,8 @@ const server = createServer(async (req, res) => {
                     source_kind: 'chat',
                     title: 'Radio Test',
                     favorite: false,
+                    rating: null,
+                    tags: [],
                 });
             }
             mediaChats = mediaChats.map((c) =>
@@ -1438,7 +1834,24 @@ const server = createServer(async (req, res) => {
                     : c,
             );
             const chat = mediaChats.find((c) => c.id === id);
-            send(res, 200, { chat, inserted: 2, duplicates_skipped: 0, skipped_before_cursor: 0 });
+            const playlistAdded = playlistId ? 2 : 0;
+            if (playlistId) {
+                mediaPlaylists = mediaPlaylists.map((pl) =>
+                    pl.id === playlistId ? { ...pl, track_count: pl.track_count + playlistAdded } : pl,
+                );
+            }
+            res.end(
+                JSON.stringify({
+                    stage: 'complete',
+                    result: {
+                        chat,
+                        inserted: 2,
+                        duplicates_skipped: 0,
+                        skipped_before_cursor: 0,
+                        playlist_added: playlistAdded,
+                    },
+                }) + '\n',
+            );
             return;
         }
         if (req.method === 'GET' && u.pathname === '/files/offline-owner') {
@@ -1469,9 +1882,21 @@ const server = createServer(async (req, res) => {
             return;
         }
         if (u.pathname === '/telegram/documents/8801/stream') {
-            musicStreamReads++;
-            if (musicStreamUnavailable)
-                return send(res, 409, { message: 'Telegram connection is currently busy in another process.' });
+            if (req.method === 'HEAD') {
+                assert.equal(req.headers['x-roxi-playback-check'], '1');
+                musicStreamChecks++;
+            } else musicStreamReads++;
+            if (musicStreamState === 'pending') {
+                res.setHeader('X-Roxi-Telegram-Sign-In', '42');
+                return send(res, 409, { message: 'Authorize this Telegram connection before playing tracks.' });
+            }
+            if (['busy', 'migration', 'authentication'].includes(musicStreamState))
+                return send(
+                    res,
+                    409,
+                    { message: 'Telegram is unavailable.' },
+                    { 'X-Roxi-Telegram-State': musicStreamState },
+                );
             res.writeHead(200, { 'Content-Type': 'audio/wav', 'Content-Length': String(wave.length) });
             return res.end(wave);
         }
@@ -2375,31 +2800,206 @@ try {
     console.log(
         'PASS: real quota contract display, exact aggregate bytes, malformed/error recovery, RTL mobile, offline capability/limits and shared theme preferences.',
     );
-    await button('Telegram & proxies');
-    await wait('document.body.innerText.includes("Personal account")');
-    assert.equal(await evaluate('document.querySelector("main details").open'), false);
-    await evaluate('document.querySelector("main details summary").click()');
-    await wait('document.querySelector("main details").open && document.body.innerText.includes("12345")');
-    const servicePanel = `document.querySelector('#managed-telegram-title')?.closest('section')`;
+    await button('Telegram connections');
+
+    const accountElement = (selector) => 'document.querySelector(' + JSON.stringify(selector) + ')';
+    const accountClick = async (selector) => {
+        await wait(accountElement(selector) + ' && !' + accountElement(selector) + '.disabled');
+        await evaluate(accountElement(selector) + '.click()');
+    };
+    const closeAccountDialog = async (selector) => {
+        await wait('!!' + accountElement(selector));
+        await press('Escape');
+        await wait('!' + accountElement(selector));
+    };
+    const tgDialog = (view) => '[data-telegram-dialog="' + view + '"]';
+    const sharesRow = (selector) =>
+        evaluate(
+            `(()=>{const items=document.querySelectorAll('${selector}');return items.length>=2 && items[0].offsetTop===items[1].offsetTop && items[0].offsetWidth < 400;})()`,
+        );
+    await wait('document.querySelectorAll("[data-telegram-card]").length===3');
+    assert.equal(await sharesRow('[data-telegram-card]'), true);
+    assert.equal(
+        await evaluate(
+            '!!document.querySelector("[data-telegram-card] input, [data-telegram-card] form, [data-proxy-card], [data-managed-telegram]")',
+        ),
+        false,
+    );
+    await writeFile(
+        join(temp, 'telegram-cards-desktop.png'),
+        Buffer.from((await cdp('Page.captureScreenshot', { format: 'png' })).data, 'base64'),
+    );
+    await accountClick('[data-telegram-menu="42"]');
+    await accountClick('[data-telegram-details="42"]');
+    await wait(accountElement(tgDialog('details')) + '?.innerText.includes("12345")');
+    await closeAccountDialog(tgDialog('details'));
+    await accountClick('[data-telegram-edit="42"]');
+    await wait('!!document.querySelector("#tg-edit-label-42")');
+    await input('#tg-edit-label-42', 'Draft');
+    await closeAccountDialog(tgDialog('edit'));
+    await accountClick('[data-telegram-edit="42"]');
+    await wait('document.querySelector("#tg-edit-label-42")?.value==="Personal account #42"');
+    await input('#tg-edit-label-42', 'Personal account');
+    await button('Save changes', accountElement(tgDialog('edit')));
+    await wait(
+        '!' +
+            accountElement(tgDialog('edit')) +
+            ' && document.querySelector("#telegram-connection-42")?.innerText.includes("Personal account")',
+    );
+    assert.equal(telegramLabel, 'Personal account');
+    await accountClick('[data-telegram-edit="42"]');
+    await wait('!!' + accountElement('[data-telegram-proxy-list="42"]'));
+    await wait(
+        'document.querySelector("[data-telegram-proxy-list]")?.innerText.includes("Direct sign-in is disabled")',
+    );
+    assert.equal(await evaluate('document.querySelector("[data-telegram-proxy-failure-limit]").value'), '3');
+    const proxyRouteOrder = () =>
+        evaluate(
+            'Array.from(document.querySelectorAll("[data-telegram-proxy-route]")).map((el)=>el.getAttribute("data-telegram-proxy-route"))',
+        );
+    const addConnectionProxy = async (id) => {
+        await evaluate(
+            `(()=>{const e=document.querySelector('[data-telegram-proxy-add]');e.value=${JSON.stringify(id)};e.dispatchEvent(new Event('change',{bubbles:true}));})()`,
+        );
+    };
+    await addConnectionProxy('72');
+    await addConnectionProxy('71');
+    assert.deepEqual(await proxyRouteOrder(), ['72', '71'], 'selected proxies keep user-defined order');
+    await accountClick('[data-telegram-proxy-up="71"]');
+    assert.deepEqual(await proxyRouteOrder(), ['71', '72'], 'proxy order can be changed');
+    await input('[data-telegram-proxy-failure-limit]', '5');
+    await closeAccountDialog(tgDialog('edit'));
+    assert.equal(connectionProxyPatch, undefined, 'cancelling route edits does not submit');
+    await accountClick('[data-telegram-edit="42"]');
+    await wait('!!' + accountElement('[data-telegram-proxy-list="42"]'));
+    await addConnectionProxy('71');
+    await addConnectionProxy('72');
+    await accountClick('[data-telegram-proxy-down="71"]');
+    await input('[data-telegram-proxy-failure-limit]', '5');
+    await button('Save changes', accountElement(tgDialog('edit')));
+    await wait('!document.querySelector("[data-telegram-dialog=edit]")');
+    assert.deepEqual(connectionProxyPatch, {
+        label: 'Personal account',
+        destination_kind: 'saved_messages',
+        destination_chat_id: null,
+        destination_title: null,
+        quota_bytes: null,
+        max_upload_bytes: null,
+        is_default: true,
+        proxy_ids: ['72', '71'],
+        proxy_failure_limit: 5,
+        shared_enabled: false,
+    });
+    await wait('!!' + accountElement('[data-telegram-proxy-count="2"]'));
+    await wait('document.querySelector("[data-telegram-active-proxy]")?.innerText.includes("Frankfurt")');
+    assert.equal(
+        await evaluate('document.querySelector("[data-telegram-active-proxy]")?.innerText.includes("Helsinki")'),
+        true,
+    );
+    assert.equal(
+        await evaluate('document.querySelector("[data-telegram-active-proxy]")?.dataset.telegramActiveProxy'),
+        'proxy',
+    );
+    assert.equal(
+        await evaluate(
+            `document.querySelector('[data-telegram-card="43"] [data-telegram-active-proxy]')?.innerText.includes("Direct mode")`,
+        ),
+        true,
+    );
+    assert.equal(
+        await evaluate('document.querySelector("[data-telegram-active-proxy]")?.innerText.includes("Office")'),
+        false,
+    );
+    telegramRouteStatus = { mode: 'idle', active_proxies: [] };
+    await wait('document.querySelector("[data-telegram-active-proxy]")?.innerText.includes("Idle")');
+    await accountClick('[data-telegram-menu="42"]');
+    await accountClick('[data-telegram-disconnect="42"]');
+    await wait('!!document.querySelector("#tg-disc-pw-42")');
+    await closeAccountDialog(tgDialog('disconnect'));
+    await accountClick('[data-telegram-drives="42"]');
+    await wait('!!' + accountElement(tgDialog('drives')));
+    await button('Add Drive', accountElement(tgDialog('drives')));
+    await closeAccountDialog(tgDialog('add-drive'));
+    await button('Sharing');
+    await closeAccountDialog(tgDialog('sharing'));
+    await button('Add account');
+    await wait('!!document.querySelector("[data-telegram-proxy-add]")');
+    await addConnectionProxy('72');
+    await input('[data-telegram-proxy-failure-limit]', '8');
+    await closeAccountDialog(tgDialog('create'));
+    await button('Add account');
+    await wait('!!document.querySelector("[data-telegram-proxy-add]")');
+    assert.deepEqual(await proxyRouteOrder(), [], 'a new account starts with no previous route selection');
+    assert.equal(await evaluate('document.querySelector("[data-telegram-proxy-failure-limit]").value'), '3');
+    await closeAccountDialog(tgDialog('create'));
+    await accountClick('[data-account-section="proxies"]');
+    await wait('document.querySelectorAll("[data-proxy-card]").length===2');
+    assert.equal(await sharesRow('[data-proxy-card]'), true);
+    assert.equal(
+        await evaluate('!!document.querySelector("[data-proxy-card] input, [data-proxy-card] select")'),
+        false,
+    );
+    await button('Add proxy');
+    await closeAccountDialog('[data-proxy-editor="create"]');
+    await accountClick('[data-proxy-edit="71"]');
+    await wait('document.querySelector("#proxy-name")?.value==="Frankfurt"');
+    assert.equal(await evaluate('!!document.querySelector("#proxy-pass")'), false);
+    await input('#proxy-name', 'Berlin');
+    await button('Save proxy', accountElement('[data-proxy-editor]'));
+    await wait(accountElement('[data-proxy-card="71"]') + '?.innerText.includes("Berlin")');
+    assert.deepEqual(proxyPatch, { name: 'Berlin' }, 'renaming must preserve the stored route and credentials');
+    await accountClick('[data-proxy-menu="71"]');
+    await accountClick('[data-proxy-diagnostics="71"]');
+    await wait(accountElement('[data-proxy-diagnostics-dialog]') + '?.innerText.includes("120ms")');
+    await button('Extended test', accountElement('[data-proxy-diagnostics-dialog]'));
+    await wait(accountElement('[data-proxy-diagnostics-dialog]') + '?.innerText.includes("Probe completed")');
+    assert.equal(extendedProbe, true);
+    await closeAccountDialog('[data-proxy-diagnostics-dialog]');
+    await accountClick('[data-proxy-menu="71"]');
+    await accountClick('[data-proxy-schedule="71"]');
+    await wait(accountElement('[data-proxy-card="71"]') + `?.querySelector('[title="Scheduled tests"]')!==null`);
+    assert.equal(proxyFixture.scheduled, true);
+    await accountClick('[data-proxy-menu="71"]');
+    await accountClick('[data-proxy-delete="71"]');
+    await closeAccountDialog('[data-proxy-delete-dialog]');
+    await accountClick('[data-account-section="proxies"]');
+    await wait('document.querySelectorAll("[data-proxy-card]").length===2');
+    assert.equal(await evaluate('document.querySelectorAll("[data-telegram-card]").length'), 0);
+    assert.deepEqual(assignedProxies, ['72', '71']);
+    assert.equal(proxyAssignmentCount, 0, 'connection changes must not send a second routing request');
+    assert.equal(proxyFailureLimit, 5);
+    console.log(
+        'PASS: compact Telegram and independent proxy sections, ordered multi-proxy selection, retry limit, save/cancel, scoped edits and diagnostics.',
+    );
+    await accountClick('[data-account-section="connections"]');
+    await accountClick('[data-account-tab="managed"]');
+    const servicePanel = `document.querySelector('[data-managed-telegram]')`;
     await wait(servicePanel + '?.innerText.includes("Dedicated fixture")');
+    assert.equal(await evaluate(servicePanel + '.querySelectorAll("input,select").length'), 0);
+    await button('Register account', servicePanel);
+    await closeAccountDialog('[data-managed-register-modal]');
+    await accountClick('[data-managed-edit="47"]');
+    const managedEditor = accountElement('[data-managed-edit-modal="47"]');
+    await wait('!!' + managedEditor + '?.querySelector("input")');
     await evaluate(
-        `(()=>{const input=${servicePanel}?.querySelector("li input");input?.focus();input?.dispatchEvent(new FocusEvent("focusout",{bubbles:true}));})()`,
+        `(()=>{const input=${managedEditor}?.querySelector("input");input.focus();input.dispatchEvent(new FocusEvent("focusout",{bubbles:true}));})()`,
     );
     for (let attempt = 0; attempt < 50 && !policyPreviews; attempt++) await sleep(100);
     assert.ok(policyPreviews > 0, 'editing the managed account must send a Precognition request');
-    await evaluate(servicePanel + '.querySelector("input[type=checkbox]").click()');
-    await evaluate(servicePanel + '.querySelector("[data-allow-channel-drives]").click()');
-    await evaluate(servicePanel + '.querySelector("[data-allow-inbox]").click()');
-    await evaluate(servicePanel + '.querySelector("input[type=checkbox]").focus()');
+    await evaluate(managedEditor + '.querySelector("input[type=checkbox]").click()');
+    await evaluate(managedEditor + '.querySelector("[data-allow-channel-drives]").click()');
+    await evaluate(managedEditor + '.querySelector("[data-allow-inbox]").click()');
     assert.equal(managedMode, 'paused');
-    await evaluate(servicePanel + '.querySelector("li button").click()');
-    await wait(servicePanel + '?.innerText.includes("Settings saved")');
+    await button('Save', managedEditor);
+    await wait('!' + managedEditor + ' && ' + servicePanel + '?.innerText.includes("Settings saved")');
     assert.equal(managedMode, 'pairing');
     assert.equal(managedAllowChannelDrives, true);
     assert.equal(managedAllowInbox, true);
-    console.log('PASS: administrator policy preview and pairing opt-in.');
+    console.log('PASS: administrator policy preview and pairing opt-in in a modal.');
+    telegramRouteStatus = { mode: 'proxy', active_proxies: [{ id: '71', name: proxyFixture.name }] };
+    await accountClick('[data-account-tab="accounts"]');
     await button('فارسی');
-    await wait('document.querySelector("main").dir === "rtl" && document.body.innerText.includes("تلگرام و پروکسی")');
+    await wait('document.querySelector("main").dir === "rtl" && document.body.innerText.includes("اتصالات تلگرام")');
     await cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
     await wait('innerWidth === 390');
     assert.equal(
@@ -2408,12 +3008,76 @@ try {
         ),
         true,
     );
+    await wait(
+        'document.querySelector("[data-telegram-active-proxy]")?.innerText.includes("Berlin") && document.querySelector("[data-telegram-active-proxy]").innerText.includes("پروکسی فعال")',
+    );
     const settingsScreenshot = join(temp, 'account-settings-rtl-mobile.png');
     await writeFile(
         settingsScreenshot,
         Buffer.from((await cdp('Page.captureScreenshot', { format: 'png' })).data, 'base64'),
     );
+
+    await wait('!!document.querySelector("[data-telegram-card]")');
+    assert.equal(await sharesRow('[data-telegram-card]'), false);
+    assert.equal(await evaluate('document.querySelector("main nav select").value'), 'connections');
+    await cdp('Emulation.setDeviceMetricsOverride', { width: 320, height: 568, deviceScaleFactor: 1, mobile: false });
+    await wait('innerWidth === 320');
+    await wait(
+        'document.querySelector("[data-telegram-card]").getBoundingClientRect().bottom <= document.querySelector("[data-transfer-slot]").getBoundingClientRect().top',
+    );
+
+    const fitsModal = (selector) =>
+        evaluate(
+            `(()=>{const el=${accountElement(selector)};return el.scrollWidth<=el.clientWidth+1 && el.getBoundingClientRect().width<=innerWidth;})()`,
+        );
+    await accountClick('[data-telegram-edit="42"]');
+    await wait('!!' + accountElement(tgDialog('edit')));
+    assert.equal(await fitsModal(tgDialog('edit')), true);
+    await evaluate(`(async () => {
+        const list = document.querySelector('[data-telegram-proxy-list]');
+        const dialog = list.closest('[data-telegram-dialog]');
+        await new Promise(resolve => requestAnimationFrame(resolve));
+        await Promise.allSettled(dialog.getAnimations().map(animation => animation.finished));
+        list.scrollIntoView({block:'center', behavior:'instant'});
+    })()`);
+    await writeFile(
+        join(temp, 'telegram-proxy-order-fa.png'),
+        Buffer.from((await cdp('Page.captureScreenshot', { format: 'png' })).data, 'base64'),
+    );
+    await closeAccountDialog(tgDialog('edit'));
+    await accountClick('[data-account-section="proxies"]');
+    await accountClick('[data-proxy-edit="71"]');
+    await accountClick('[data-proxy-editor] input[type="checkbox"]');
+    await wait('!!document.querySelector("#proxy-pass")');
+    assert.equal(await fitsModal('[data-proxy-editor]'), true);
+    await closeAccountDialog('[data-proxy-editor]');
+    await accountClick('[data-account-section="connections"]');
+    await accountClick('[data-account-tab="accounts"]');
+    await cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
+    await wait('innerWidth === 390');
     await button('English');
+    await cdp('Emulation.clearDeviceMetricsOverride');
+    await wait('innerWidth > 1024');
+    await cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
+    await wait('innerWidth === 390');
+    await evaluate(
+        `(()=>{const e=document.querySelector('main nav select[aria-label="Account section"]');e.value='proxies';e.dispatchEvent(new Event('change',{bubbles:true}));})()`,
+    );
+    await wait('document.querySelectorAll("[data-proxy-card]").length===2');
+    assert.equal(await evaluate('document.querySelectorAll("[data-telegram-card]").length'), 0);
+    assert.equal(
+        await evaluate('document.documentElement.scrollWidth <= innerWidth'),
+        true,
+        'separate mobile proxy section remains contained',
+    );
+    await writeFile(
+        join(temp, 'proxy-settings-english-mobile.png'),
+        Buffer.from((await cdp('Page.captureScreenshot', { format: 'png' })).data, 'base64'),
+    );
+    await evaluate(
+        `(()=>{const e=document.querySelector('main nav select[aria-label="Account section"]');e.value='connections';e.dispatchEvent(new Event('change',{bubbles:true}));})()`,
+    );
+    await wait('!!document.querySelector("[data-telegram-card]")');
     await cdp('Emulation.clearDeviceMetricsOverride');
     await wait('innerWidth > 1024');
     console.log(
@@ -3256,6 +3920,40 @@ try {
     assert.equal(quickState, 'paired');
     assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true);
     console.log('PASS: Quick Drive pairing with a synthetic private message and explicit confirmation.');
+    await evaluate(
+        `[...document.querySelectorAll('main [role=tab]')].find(tab => tab.textContent.includes('انتقال')).click()`,
+    );
+    await wait(
+        `document.querySelector('#cross-mesh-root')?.value==='13' && document.body.innerText.includes('در انتظار بارگذاری تلگرام')`,
+    );
+    const crossPanel = "document.querySelector('#cross-route-select').closest('section')";
+    assert.equal(await evaluate(`document.querySelector('#cross-op-select option[value=move]')===null`), true);
+    await evaluate(
+        `(() => {const s=document.querySelector('#cross-route-select');s.value='mesh_to_telegram';s.dispatchEvent(new Event('change',{bubbles:true}));})()`,
+    );
+    await wait(`document.querySelector('#cross-mesh-root')?.value==='12'`);
+    assert.equal(await evaluate(`document.querySelector('#cross-mesh-path').required`), true);
+    const readBefore = crossReads;
+    crossStatus = 'completed';
+    await wait(crossPanel + ".innerText.includes('تکمیل شد')");
+    assert.ok(crossReads > readBefore);
+    await evaluate(`(() => {
+        const input = document.querySelector('#cross-mesh-path');
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'mesh-fixture.bin');
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    const submitCopy = "document.querySelector('#cross-mesh-path').form.requestSubmit()";
+    await evaluate(submitCopy);
+    await wait(crossPanel + ".innerText.includes('موقتاً متوقف')");
+    await evaluate(submitCopy);
+    await wait(crossPanel + ".querySelector('button[type=submit]')?.disabled === false");
+    assert.equal(crossRequests.length, 2);
+    assert.equal(crossRequests[0].source_root_id, 12);
+    assert.equal(crossRequests[0].operation, 'copy');
+    assert.ok(crossRequests[0].request_id);
+    assert.equal(crossRequests[1].request_id, crossRequests[0].request_id);
+    assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true);
+    console.log('PASS: Telegram and Mesh copies, folder grants, upload confirmation and background status refresh.');
     await cdp('Page.reload');
     const channelPanel = `document.querySelector('[data-managed-channel-drives]')`;
     await wait('!!' + channelPanel + '?.querySelector("input")');
@@ -3398,12 +4096,30 @@ try {
     );
     assert.equal(await evaluate('!!document.querySelector("header [data-slot=\\"segmented-control\\"]")'), true);
     musicAware = true;
+    await evaluate('document.querySelector("[data-music-grid]").click()');
+    await wait('document.querySelector("[data-music-layout]")?.dataset.musicLayout === "grid"');
+    assert.equal(await evaluate('document.documentElement.scrollWidth <= innerWidth'), true);
+    await evaluate('document.querySelector("[data-music-list]").click()');
+    await wait('document.querySelector("[data-music-layout]")?.dataset.musicLayout === "list"');
     const musicReportsBefore = playbackReports.length;
     await evaluate(
         `document.querySelector('[data-player-slot] audio').muted=true;document.querySelector('button[aria-label*="Midnight Prelude"]:not([aria-pressed])').click()`,
         true,
     );
     await wait('document.querySelector("[data-player-slot] audio")?.currentTime>0.15');
+    await wait(
+        '!!document.querySelector("[data-wave-seek] canvas") && !!document.querySelector("[data-wave-seek] [data-buffered-range]")',
+    );
+    assert.equal(
+        await evaluate('document.querySelector("[data-wave-seek] [data-buffered-percent]").dataset.bufferedPercent'),
+        '100',
+    );
+    assert.equal(
+        await evaluate(
+            'document.querySelector("[data-player-crossfade]").getBoundingClientRect().width > 0 && document.querySelector("[data-music-player]").offsetHeight <= 84',
+        ),
+        true,
+    );
     for (let i = 0; i < 60 && playbackReports.length === musicReportsBefore; i++) await sleep(100);
     assert.ok(playbackReports.length > musicReportsBefore, 'production Music player emits native buffer feedback');
     await evaluate('document.querySelector("[data-player-slot] audio").pause()');
@@ -3420,6 +4136,21 @@ try {
     await wait('document.body.innerText.includes("Focus Mix")');
     assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true);
     assert.deepEqual(runtimeErrors, []);
+    await evaluate(
+        `Array.from(document.querySelectorAll('main button')).find(b=>b.textContent.includes('لیست پخش جدید')).click()`,
+    );
+    await wait('!!document.querySelector("[data-create-playlist] #pl-name")');
+    await press('Escape');
+    await wait('!document.querySelector("[data-create-playlist]")');
+    assert.equal(createdPlaylists.length, 0);
+    await evaluate('document.querySelector("[data-playlist-card]").click()');
+    await wait('!!document.querySelector("[data-playlist-add]") && !!document.querySelector("[data-music-track]")');
+    await evaluate('document.querySelector("[data-playlist-add]").click()');
+    await wait('!!document.querySelector("[data-playlist-picker] [data-playlist-choice]")');
+    await press('Escape');
+    await wait('!document.querySelector("[data-playlist-picker]")');
+    await evaluate('document.querySelector("[data-playlist-back]").click()');
+    await wait('!!document.querySelector("[data-playlist-card]")');
     console.log('PASS: production Music workspace (library, favorites, playlists) and 390px RTL containment.');
     await evaluate(
         `Array.from(document.querySelectorAll('main nav button')).find(b => b.textContent.includes('کتابخانه')).click()`,
@@ -3439,6 +4170,10 @@ try {
     );
     const firstOpenRequests = telegramDialogRequests.length;
     assert.equal(firstOpenRequests, 1, 'Initial open fetches only one dialog page');
+    await wait('!!document.querySelector("dialog[open] [data-sync-pause-autoload]")');
+    await evaluate('document.querySelector("dialog[open] [data-sync-pause-autoload]").click()');
+    await sleep(600);
+    assert.equal(telegramDialogRequests.length, firstOpenRequests, 'Pause stops automatic background dialog loading');
     assert.ok(
         await evaluate(`(() => {
         const control = document.querySelector('header [data-slot="segmented-control"]');
@@ -3495,14 +4230,25 @@ try {
         input.dispatchEvent(new Event('input', { bubbles: true }));
     })()`);
     await wait('document.querySelector("dialog[open]").innerText.includes("Synth Radio")');
+    // Refresh resumes automatic continuous background loading without clicking Load More.
+    await evaluate(`document.querySelector('dialog[open] button[aria-label="به‌روزرسانی فهرست تلگرام"]').click()`);
+    await evaluate(`(() => {
+        const input = document.querySelector('dialog[open] input[type="search"]');
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+        setter.call(input, 'Special Choices');
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
     await wait(
-        '(() => { const b = Array.from(document.querySelectorAll("dialog[open] button")).find(el => el.textContent.includes("بارگذاری بیشتر")); return !!b && !b.disabled; })()',
+        'document.querySelector("dialog[open]").innerText.includes("Special Choices Audio") && !document.querySelector("dialog[open] [data-sync-pause-autoload]")',
     );
-    await evaluate(
-        `Array.from(document.querySelectorAll('dialog[open] button')).find(el => el.textContent.includes('بارگذاری بیشتر')).click()`,
-    );
+    await evaluate(`(() => {
+        const input = document.querySelector('dialog[open] input[type="search"]');
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+        setter.call(input, '');
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
     await wait(
-        'document.querySelector("dialog[open]").innerText.includes("Special Choices Audio") && !Array.from(document.querySelectorAll("dialog[open] button")).some(el => el.textContent.includes("بارگذاری بیشتر"))',
+        'document.querySelector("dialog[open]").innerText.includes("Synth Radio") && document.querySelector("dialog[open]").innerText.includes("Special Choices Audio") && !Array.from(document.querySelectorAll("dialog[open] button")).some(el => el.textContent.includes("بارگذاری بیشتر"))',
     );
     assert.equal(
         await evaluate(
@@ -3539,7 +4285,7 @@ try {
         `Array.from(document.querySelectorAll('dialog[open] label')).find(l => l.innerText.includes('Ambient Collectors')).querySelector('input[type="checkbox"]').click()`,
     );
     await wait(
-        '(() => { const b = Array.from(document.querySelectorAll("dialog[open] footer button")).find(el => el.textContent.includes("افزودن و همگام‌سازی (2)")); return !!b && !b.disabled; })()',
+        '(() => { const b = Array.from(document.querySelectorAll("dialog[open] footer button")).find(el => el.textContent.includes("افزودن و همگام‌سازی همه (2)")); return !!b && !b.disabled; })()',
     );
     await sleep(800);
     assert.equal(
@@ -3554,12 +4300,51 @@ try {
         input.dispatchEvent(new Event('input', { bubbles: true }));
     })()`);
     await wait(
-        'document.querySelector("dialog[open]").innerText.includes("2 مورد انتخاب‌شده") && document.querySelector("dialog[open]").innerText.includes("افزودن و همگام‌سازی (2)")',
+        'document.querySelector("dialog[open]").innerText.includes("2 مورد انتخاب‌شده") && document.querySelector("dialog[open]").innerText.includes("افزودن و همگام‌سازی همه (2)")',
+    );
+    const countSelector = 'dialog[open] input[inputmode="numeric"]';
+    const setSyncCount = (count) =>
+        evaluate(`(() => {
+        const input = document.querySelector('${countSelector}');
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, '${count}');
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    assert.equal(
+        await evaluate(`document.querySelector('dialog[open] [data-sync-scope=all]').getAttribute('aria-pressed')`),
+        'true',
+        'Telegram sync must default to All tracks',
+    );
+    assert.equal(
+        await evaluate(`!document.querySelector('${countSelector}')`),
+        true,
+        'Numeric limit input is hidden when All tracks is active',
+    );
+    await evaluate(`document.querySelector('dialog[open] [data-sync-scope=limit]').click()`);
+    await wait(`!!document.querySelector('${countSelector}')`);
+    assert.equal(await evaluate(`document.querySelector('${countSelector}').value`), '50');
+    await setSyncCount('۰');
+    await wait(
+        `Array.from(document.querySelectorAll('dialog[open] footer button')).find(b => b.textContent.includes('افزودن و همگام‌سازی')).disabled`,
+    );
+    await setSyncCount('۱۶۵');
+    await wait(
+        `!Array.from(document.querySelectorAll('dialog[open] footer button')).find(b => b.textContent.includes('افزودن و همگام‌سازی ۱۶۵ (2)')).disabled`,
     );
     await evaluate(
-        `Array.from(document.querySelectorAll('dialog[open] footer button')).find(b => b.textContent.includes('افزودن و همگام‌سازی (2)')).click()`,
+        `Array.from(document.querySelectorAll('dialog[open] footer button')).find(b => b.textContent.includes('افزودن و همگام‌سازی ۱۶۵ (2)')).click()`,
     );
+    await wait(
+        `document.querySelector('dialog[open] [role=progressbar]')?.getAttribute('aria-valuenow') === '0' && document.querySelector('dialog[open] footer').innerText.includes('دریافت پیام‌های صوتی')`,
+    );
+    await wait(`document.querySelector('dialog[open] [role=progressbar]')?.getAttribute('aria-valuenow') === '1'`);
     await wait('document.querySelector("dialog[open]").innerText.includes("2 منبع همگام‌سازی شد")');
+    assert.deepEqual(
+        syncRequests.map(({ limit, all_history }) => [limit, all_history]),
+        [
+            [165, undefined],
+            [165, undefined],
+        ],
+    );
     assert.equal(syncedMediaChatIds.length, 2, 'batch sync triggers sync-live for all selected channels');
     assert.equal(mediaChats.length, 2, 'batch sync creates/upserts media chats for all selected channels');
     assert.ok(telegramDialogRequests.some((q) => q.includes('offset=3') && q.includes('limit=200')));
@@ -3572,12 +4357,100 @@ try {
     await evaluate(
         `Array.from(document.querySelectorAll('main button')).find(b => b.textContent.includes('همگام‌سازی تلگرام')).click()`,
     );
-    await wait('document.querySelector("dialog[open]")?.innerText.includes("همگام‌سازی همه")');
+    await wait('document.querySelector("dialog[open]")?.innerText.includes("همگام‌سازی همه (همهٔ آهنگ‌ها)")');
     assert.equal(telegramDialogRequests.length, afterSync, 'Saved sources open without Telegram discovery');
     assert.equal(musicDocumentsRequests, 0, 'Documents stay collapsed until requested');
+    const startSync = `Array.from(document.querySelectorAll('dialog[open] button')).find(b => b.textContent.includes('همگام‌سازی همه (همهٔ آهنگ‌ها)')).click()`;
+    assert.equal(
+        await evaluate(
+            `document.querySelector('dialog[open] [data-sync-scope=all]').getAttribute('aria-pressed') === 'true' && !document.querySelector('${countSelector}') && document.querySelector('dialog[open]').innerText.includes('تا ابتدای هر کانال یا چت')`,
+        ),
+        true,
+        'Reopening saved sources defaults to All tracks',
+    );
+    syncMode = 'proxy';
+    await evaluate(startSync);
+    await wait(`document.querySelector('dialog[open] [role=alert]')?.innerText.includes('سلامت پروکسی')`);
+    assert.equal(syncedMediaChatIds.length, 2, 'Proxy failure pauses the batch and preserves the selection');
+    syncMode = 'stall';
+    await evaluate(
+        `Array.from(document.querySelectorAll('dialog[open] [role=alert] button')).find(b => b.textContent.includes('تلاش دوباره')).click()`,
+    );
+    await wait(`document.querySelector('dialog[open] footer')?.innerText.includes('100 بررسی شد')`);
+    assert.deepEqual(
+        syncRequests.slice(-2).map(({ limit, all_history }) => [limit, all_history]),
+        [
+            [undefined, true],
+            [undefined, true],
+        ],
+    );
+    await evaluate(
+        `Array.from(document.querySelectorAll('dialog[open] footer button')).find(b => b.textContent.includes('توقف انتظار')).click()`,
+    );
+    await wait(
+        `document.querySelector('dialog[open] [role=alert]')?.innerText.includes('انتظار متوقف شد') && !document.querySelector('dialog[open] [role=progressbar]')`,
+    );
+    await wait(`document.querySelector('dialog[open]').innerText.includes('ادامهٔ همگام‌سازی')`);
+    assert.equal(
+        await evaluate(
+            `document.querySelector('dialog[open] [role=alert]').innerText.includes('100 آهنگ در کتابخانه')`,
+        ),
+        true,
+    );
+    assert.equal(
+        await evaluate(
+            `document.querySelector('dialog[open]').scrollWidth <= document.querySelector('dialog[open]').clientWidth`,
+        ),
+        true,
+    );
+    syncMode = 'normal';
     await evaluate(`document.querySelector('dialog[open] summary').click()`);
     await wait('document.querySelector("dialog[open] details[open]")?.innerText.includes("Radio Test.wav")');
     assert.equal(musicDocumentsRequests, 1);
+    await evaluate(`(() => {
+        const sel = document.querySelector('dialog[open] [data-sync-playlist-select]');
+        Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(sel, '__new__');
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+    await wait(`!!document.querySelector('dialog[open] [data-sync-new-playlist-name]')`);
+    assert.equal(
+        await evaluate(
+            `Array.from(document.querySelectorAll('dialog[open] button')).find(b => b.textContent.includes('همگام‌سازی همه در لیست پخش')).disabled`,
+        ),
+        true,
+        'Sync to new playlist stays disabled until a name is provided',
+    );
+    await evaluate(`(() => {
+        const input = document.querySelector('dialog[open] [data-sync-new-playlist-name]');
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'Roadtrip Mix');
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        for (const cb of document.querySelectorAll('dialog[open] input[type="checkbox"]')) cb.click();
+    })()`);
+    await wait(
+        `(() => { const b = Array.from(document.querySelectorAll('dialog[open] footer button')).find(el => el.textContent.includes('همگام‌سازی همه در لیست پخش (2)')); return !!b && !b.disabled; })()`,
+    );
+    await evaluate(
+        `Array.from(document.querySelectorAll('dialog[open] footer button')).find(b => b.textContent.includes('همگام‌سازی همه در لیست پخش (2)')).click()`,
+    );
+    await wait(
+        `document.querySelector('dialog[open]').innerText.includes('Roadtrip Mix') && document.querySelector('dialog[open]').innerText.includes('4 مورد به «Roadtrip Mix» اضافه شد')`,
+    );
+    assert.equal(createdPlaylists.length, 1, 'Sync creates the new playlist once');
+    assert.equal(createdPlaylists[0].name, 'Roadtrip Mix');
+    assert.deepEqual(
+        syncRequests.slice(-2).map(({ all_history, playlist_id }) => [all_history, playlist_id]),
+        [
+            [true, Number(createdPlaylists[0].id)],
+            [true, Number(createdPlaylists[0].id)],
+        ],
+    );
+    assert.equal(
+        await evaluate(
+            `document.querySelector('dialog[open]').scrollWidth <= document.querySelector('dialog[open]').clientWidth`,
+        ),
+        true,
+        'Sync-to-playlist controls stay contained in 390px RTL',
+    );
     await evaluate(
         `Array.from(document.querySelectorAll('dialog[open] nav button')).find(b => b.textContent.includes('کانال‌ها')).click()`,
     );
@@ -3587,14 +4460,123 @@ try {
         `Array.from(document.querySelectorAll('dialog[open] footer button')).find(b => b.textContent.trim() === 'بستن').click()`,
     );
     await wait('!document.querySelector("dialog[open]")');
+    // Verify Quick Start Onboarding Guide in 390px RTL and deep-link to /music?action=sync.
+    await evaluate(`window.dispatchEvent(new Event('roxifile:open-onboarding'))`);
+    await wait('!!document.querySelector("[data-onboarding-dialog]")');
+    assert.equal(
+        await evaluate(
+            '(() => { const d = document.querySelector("[data-onboarding-dialog]"); return !!d && d.scrollWidth <= d.clientWidth; })()',
+        ),
+        true,
+        'Onboarding dialog stays horizontally contained in 390px RTL',
+    );
+    for (const stepId of ['telegram', 'drive', 'upload', 'music']) {
+        await evaluate(`document.querySelector('[data-onboarding-step="${stepId}"]').click()`);
+        await wait(
+            `document.querySelector('[data-onboarding-step="${stepId}"]').getAttribute('aria-selected') === 'true'`,
+        );
+    }
+    await evaluate(
+        `Array.from(document.querySelectorAll('[data-onboarding-dialog] button')).find(b => b.textContent.includes('انتخاب کانال موسیقی')).click()`,
+    );
+    await wait(
+        '!!document.querySelector("dialog[open][aria-modal=true]#telegram-sync-modal-title, dialog[open][aria-modal=true] #telegram-sync-modal-title")',
+    );
+    await evaluate(
+        `Array.from(document.querySelectorAll('dialog[open] footer button')).find(b => b.textContent.trim() === 'بستن').click()`,
+    );
+    await wait('!document.querySelector("dialog[open]")');
+    console.log('PASS: continuous Music channel auto-load & guided 4-step Onboarding dialog.');
+    files.push(file('5501', 'Studio Demo.mp3', null, false));
+    await evaluate(
+        `Array.from(document.querySelectorAll('main button')).find(b => b.textContent.includes('افزودن فایل صوتی')).click()`,
+    );
+    await wait('!!document.querySelector(\'[role="dialog"] #music-reg-file-id\')');
+    assert.equal(
+        await evaluate(
+            `(() => { const el = document.querySelector('#music-reg-file-id'); const dlg = el?.closest('[role="dialog"]'); return !!dlg && getComputedStyle(dlg).position === 'fixed'; })()`,
+        ),
+        true,
+        'Add audio file form renders inside a fixed modal dialog',
+    );
+    assert.equal(
+        await evaluate(
+            `(() => { const d = document.querySelector('[role="dialog"]'); return !!d && d.scrollWidth <= d.clientWidth; })()`,
+        ),
+        true,
+        'Add audio file modal stays horizontally contained in 390px RTL',
+    );
+    await wait(
+        '(() => { const s = document.querySelector(\'[role="dialog"] select\'); return !!s && s.options.length > 1; })()',
+    );
+    await evaluate(`(() => {
+        const s = document.querySelector('[role="dialog"] select');
+        Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(s, s.options[1].value);
+        s.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+    await wait('document.querySelector(\'[role="dialog"] #music-reg-title\').value.trim().length > 0');
+    await evaluate('document.querySelector(\'[role="dialog"] button[type="submit"]\').click()');
+    await wait('!document.querySelector(\'[role="dialog"]\')');
+    await wait(
+        'document.querySelector("main [role=status]")?.innerText.includes("قطعه به کتابخانه موسیقی شما اضافه شد")',
+    );
+    assert.equal(registeredTracks.length, 1, 'Add audio file modal submits /media/tracks/from-file');
+    assert.equal(registeredTracks[0].file_id, 5501);
+    assert.equal(registeredTracks[0].title, 'Studio Demo');
+    files = files.filter((f) => f.id !== '5501');
+    accountAdmin = false;
+    musicStreamState = 'pending';
+    await wait('!!document.querySelector(\'[data-music-track="1002"] button\')');
     await evaluate(
         `document.querySelector('[data-player-slot] audio').muted=true;document.querySelector('[data-music-track="1002"] button').click()`,
         true,
     );
-    await wait('!!document.querySelector("[data-playback-retry]")');
-    musicStreamUnavailable = false;
+    const signInLink = '[data-player-slot] a[href="/account?section=connections#telegram-connection-42"]';
+    await wait(`document.querySelector('${signInLink}')?.innerText.includes('تلگرام')`);
+    assert.equal(musicStreamReads, 1, 'Diagnosing the failed media request must not download it again');
+    assert.equal(musicStreamChecks, 1);
+    await evaluate(`document.querySelector('${signInLink}').click()`);
+    await wait(
+        'location.pathname === "/account" && !!' +
+            accountElement(tgDialog('sign-in')) +
+            '?.querySelector("#tg-card-phone-42")',
+    );
+    assert.equal(await evaluate('!!document.querySelector("[data-account-tab=managed]")'), false);
+    await input('#tg-card-phone-42', '+10000000000');
+    await evaluate('document.querySelector("#tg-card-phone-42").form.requestSubmit()', true);
+    await wait('!!document.querySelector("#tg-card-code-42")');
+    await input('#tg-card-code-42', '12345');
+    await evaluate('document.querySelector("#tg-card-code-42").form.requestSubmit()', true);
+    await wait('!!document.querySelector("[data-login-recovery]")');
+    assert.equal(await evaluate('!!document.querySelector("#tg-card-code-42")'), false);
+    await wait('!!document.querySelector("#tg-card-phone-42")');
+    assert.equal(loginCodesRequested, 1, 'an interrupted sign-in must never resend the login code automatically');
+    console.log('PASS: interrupted Telegram sign-in waits and returns to the same account without resending a code.');
+    await closeAccountDialog(tgDialog('sign-in'));
+    await wait('document.activeElement?.id === "telegram-connection-42"');
+    accountAdmin = true;
+    for (const [state, expected] of [
+        ['busy', 'مشغول'],
+        ['migration', 'مرکز داده'],
+        ['authentication', 'تنظیمات اتصال'],
+    ]) {
+        musicStreamState = state;
+        await evaluate('document.querySelector("[data-playback-retry]").click()', true);
+        await wait(
+            `document.querySelector("[data-player-slot] [role=alert]")?.innerText.includes(${JSON.stringify(expected)})`,
+        );
+        assert.equal(await evaluate(`!!document.querySelector('${signInLink}')`), false);
+    }
+    assert.equal(musicStreamChecks, 4);
+    console.log(
+        'PASS: the player distinguishes a busy Telegram sender, DC review, authentication and pending sign-in.',
+    );
+    musicStreamState = 'ready';
     await evaluate('document.querySelector("[data-playback-retry]").click()', true);
     await wait('document.querySelector("[data-player-slot] audio").currentTime > 0.2');
+    assert.equal(musicStreamChecks, 4, 'Successful playback needs no additional HEAD');
+    await evaluate('history.back()');
+    await wait('location.pathname === "/music" && !!document.querySelector(\'[data-music-track="1002"] button\')');
     const starts = musicStreamReads;
     await evaluate(`document.querySelector('[data-music-track="1002"] button').click()`, true);
     await wait('document.querySelector("[data-player-slot] audio").paused');
@@ -3614,16 +4596,156 @@ try {
         ),
         'Inertia navigation keeps the same audio playing',
     );
+    await wait(
+        `document.querySelector('[data-shell-content]').getBoundingClientRect().bottom <= document.querySelector('[data-player-slot]').getBoundingClientRect().top`,
+    );
+    assert.ok(
+        await evaluate('document.title.startsWith("▶ ") && document.title.includes("Radio Test")'),
+        'Playing track updates document title dynamically',
+    );
     assert.ok(
         await evaluate(
-            `document.querySelector('[data-shell-content]').getBoundingClientRect().bottom <= document.querySelector('[data-player-slot]').getBoundingClientRect().top`,
+            'document.querySelector(\'link[rel="icon"]\')?.getAttribute("href")?.startsWith("data:image/svg+xml;utf8,")',
         ),
-        'The player does not overlay the library',
+        'Playing track sets playback-aware SVG favicon',
     );
-    await evaluate('document.querySelector("[data-player-slot] audio").pause()');
+    assert.ok(
+        await evaluate('!!localStorage.getItem("roxifile.media-resume.v1:7")'),
+        'Playback resume snapshot is persisted for owner 7',
+    );
+    // Cross-tab playback notification pauses local audio.
+    await evaluate(`window.dispatchEvent(new StorageEvent('storage', {
+        key: 'roxifile.media-resume.v1:7',
+        newValue: JSON.stringify({
+            ownerKey: '7',
+            trackId: '1002',
+            positionSeconds: 1,
+            volume: 0.7,
+            repeat: 'off',
+            shuffle: false,
+            crossfadeSeconds: 0,
+            updatedAtMs: Date.now(),
+            tabId: 'other-tab-id',
+            isPlaying: true,
+        }),
+    }))`);
+    await wait('document.querySelector("[data-player-slot] audio").paused');
+    // Keyboard mute shortcut & Player options (crossfade, visualizer mode & FFT persistence).
+    await evaluate(`document.querySelector('[data-player-slot] button[aria-label="تنظیمات پخش"]').click()`);
+    await wait('!!document.querySelector("[data-player-crossfade]")');
+    await evaluate(`(() => {
+        const cf = document.querySelector('[data-player-crossfade]');
+        Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(cf, '4');
+        cf.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+    await evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'm', bubbles: true, cancelable: true }))`);
+    await wait('document.querySelector("[data-player-mute]")?.getAttribute("aria-pressed") === "true"');
+    await evaluate('document.querySelector("[data-wave-settings]").click()');
+    await wait('!!document.querySelector("[data-visualizer-mode=bars]")');
+    await evaluate('document.querySelector("[data-visualizer-mode=bars]").click()');
+    await wait('JSON.parse(localStorage.getItem("roxifile.visualizer-prefs.v1:7") || "{}").mode === "bars"');
+    await evaluate(`(() => {
+        const fft = document.querySelector('[data-visualizer-fft]');
+        Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(fft, '512');
+        fft.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+    await wait('JSON.parse(localStorage.getItem("roxifile.visualizer-prefs.v1:7") || "{}").fftSize === 512');
+    await press('Escape');
+    await wait('!document.querySelector("[data-visualizer-mode]")');
+    // Return to Library and test Focus current track + keyboard 'f'.
+    await evaluate(
+        `Array.from(document.querySelectorAll('main nav button')).find(b => b.textContent.includes('کتابخانه')).click()`,
+    );
+    await wait(
+        '!!document.querySelector(\'[data-music-track="1002"]\') && !!document.querySelector("[data-focus-current-track]:not([disabled])")',
+    );
+    await evaluate('document.querySelector("[data-focus-current-track]").click()');
+    await wait('document.activeElement?.getAttribute("data-music-track") === "1002"');
+    await evaluate('document.activeElement?.blur()');
+    await evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', bubbles: true, cancelable: true }))`);
+    await wait('document.activeElement?.getAttribute("data-music-track") === "1002"');
+    await evaluate(`document.querySelector('[data-music-actions="1002"]').click()`);
+    await wait(`!!document.querySelector('[data-music-add-to="1002"]')`);
+    await evaluate(`document.querySelector('[data-music-add-to="1002"]').click()`);
+    await wait(`!!document.querySelector('[data-playlist-choice="1101"]')`);
+    await evaluate(`document.querySelector('[data-playlist-choice="1101"]').click()`);
+    await wait('!!document.querySelector("[data-playlist-save]:not([disabled])")');
+    await evaluate('document.querySelector("[data-playlist-save]").click()');
+    await wait('!document.querySelector("[data-playlist-picker]")');
+    assert.deepEqual(playlistEdits, [{ op: 'add', track_ids: [1002] }]);
+    // TrackManageModal: rate 5 stars and assign a tag.
+    await evaluate(`document.querySelector('[data-music-actions="1002"]').click()`);
+    await wait(`!!document.querySelector('[data-track-manage="1002"]')`);
+    await evaluate('document.querySelector("[data-track-manage=\\"1002\\"]").click()');
+    await wait('!!document.querySelector(\'[role="dialog"] [data-track-rating="5"]\')');
+    await evaluate('document.querySelector(\'[role="dialog"] [data-track-rating="5"]\').click()');
+    await wait(
+        'document.querySelector(\'[role="dialog"] [data-track-rating="5"]\').getAttribute("aria-pressed") === "true"',
+    );
+    if (tags.length > 0) {
+        await wait('!!document.querySelector(\'[role="dialog"] [data-track-tag]\')');
+        await evaluate('document.querySelector(\'[role="dialog"] [data-track-tag]\').click()');
+        await wait(
+            'document.querySelector(\'[role="dialog"] [data-track-tag]\').getAttribute("aria-pressed") === "true"',
+        );
+    }
+    await evaluate(
+        `Array.from(document.querySelectorAll('[role="dialog"] button')).find(b => b.textContent.trim() === 'بستن').click()`,
+    );
+    await wait('!document.querySelector(\'[role="dialog"]\')');
+    await wait('document.querySelector(\'[data-music-track="1002"]\').innerText.includes("5")');
+    // Multi-facet Filters panel (min rating = 5 keeps rated track, hides unrated).
+    await evaluate('document.querySelector("[data-music-filters-toggle]").click()');
+    await wait('!!document.querySelector("[data-music-filter-rating]")');
+    await evaluate(`(() => {
+        const sel = document.querySelector('[data-music-filter-rating]');
+        Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(sel, '5');
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+    await evaluate('document.querySelector("[data-apply-filters]").click()');
+    await wait('!document.querySelector("[data-music-filter-rating]")');
+    await wait(
+        '!!document.querySelector(\'[data-music-track="1002"]\') && !document.querySelector(\'[data-music-track="1001"]\')',
+    );
+    assert.equal(
+        await evaluate('document.documentElement.scrollWidth <= window.innerWidth'),
+        true,
+        'Music filters stay contained in 390px RTL',
+    );
+    // Recently played & full Stats dashboard.
+    await evaluate(
+        `Array.from(document.querySelectorAll('main nav button')).find(b => b.textContent.includes('اخیر')).click()`,
+    );
+    await wait('location.search.includes("view=recent") && document.body.innerText.includes("تکمیل‌شده")');
+    await evaluate(
+        `Array.from(document.querySelectorAll('main nav button')).find(b => b.textContent.includes('آمار')).click()`,
+    );
+    await wait(
+        'location.search.includes("view=stats") && document.body.innerText.includes("پرپخش‌ترین قطعات") && document.body.innerText.includes("پخش‌های مشترک")',
+    );
+    assert.equal(
+        await evaluate('document.documentElement.scrollWidth <= window.innerWidth'),
+        true,
+        'Music stats dashboard stays contained in 390px RTL',
+    );
+    await evaluate(`document.querySelector('[data-player-slot] button[aria-label="تنظیمات پخش"]').click()`);
+    await wait('!!document.querySelector("[data-visualizer-mode]")');
+    // Stop and close player; confirm title & favicon restore and resume snapshot clears.
+    await evaluate(
+        `Array.from(document.querySelectorAll('[data-player-slot] button')).find(b => b.textContent.includes('توقف و بستن')).click()`,
+    );
+    await wait('!localStorage.getItem("roxifile.media-resume.v1:7")');
+    await wait('!document.title.startsWith("▶ ") && !document.title.startsWith("❚❚ ")');
+    assert.equal(
+        await evaluate(
+            '!document.querySelector(\'link[rel="icon"]\')?.getAttribute("href")?.startsWith("data:image/svg+xml")',
+        ),
+        true,
+        'Stopping playback restores original favicon',
+    );
     assert.deepEqual(runtimeErrors, []);
     console.log(
-        'PASS: production Music Telegram sync modal (auto-load, filter, search, multi-select batch sync) and 390px RTL containment.',
+        'PASS: production Music player (resume, cross-tab pause, crossfade, mute/focus shortcuts, MediaSession title/favicon, visualizer modes/FFT, rating/tags, filters, recent & stats) and 390px RTL containment.',
     );
     await cdp('Page.navigate', { url: base + '/gallery' });
     await wait('location.pathname === "/gallery" && !!document.body && document.body.innerText.includes("Pixel.png")');

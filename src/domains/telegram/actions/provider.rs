@@ -226,13 +226,15 @@ async fn bind_with_mode(
         {
             return Err(ProviderError::Unsupported.into());
         }
+        // Serialize all new reservations for this owner before checking either narrower quota.
+        crate::domains::storage::quota::admit(user_id,size).await?;
         if let Some(limit) = drive_quota_bytes
             && let Some(did) = resolved_drive_id
         {
             let used = db::query!(
                 "SELECT COALESCE(SUM(t.total_bytes), 0)::bigint
                  FROM telegram_upload_bindings b
-                 JOIN upload_transfers t ON t.id = b.transfer_id AND t.user_id = b.user_id
+                 JOIN personal_storage_quota_charges t ON t.transfer_id = b.transfer_id AND t.user_id = b.user_id
                  WHERE b.user_id = {user_id}
                    AND b.session_id = {session_id}
                    AND (
@@ -243,9 +245,7 @@ async fn bind_with_mode(
                            AND b.destination_chat_id IS NOT DISTINCT FROM {dest_chat_id}
                        )
                    )
-                   AND t.id <> {id}
-                   AND t.tus_terminated_at IS NULL
-                   AND t.state IN ('queued','uploading','finalizing','completed')"
+                   AND t.transfer_id <> {id}"
             )
             .scalar::<i64>()
             .await?
@@ -258,12 +258,10 @@ async fn bind_with_mode(
             let used = db::query!(
                 "SELECT COALESCE(SUM(t.total_bytes), 0)::bigint
                  FROM telegram_upload_bindings b
-                 JOIN upload_transfers t ON t.id = b.transfer_id AND t.user_id = b.user_id
+                 JOIN personal_storage_quota_charges t ON t.transfer_id = b.transfer_id AND t.user_id = b.user_id
                  WHERE b.session_id = {session_id}
                    AND b.user_id = {user_id}
-                   AND t.id <> {id}
-                   AND t.tus_terminated_at IS NULL
-                   AND t.state IN ('queued','uploading','finalizing','completed')"
+                   AND t.transfer_id <> {id}"
             )
             .scalar::<i64>()
             .await?
@@ -272,7 +270,6 @@ async fn bind_with_mode(
                 return Err(ProviderError::Unavailable.into());
             }
         }
-        crate::domains::storage::quota::admit(user_id,size).await?;
         let binding_dest_kind = destination.kind();
         let binding_dest_chat_id = destination.chat_id();
         db::query!("INSERT INTO telegram_upload_bindings (transfer_id,user_id,session_id,account_id,dc_id,destination,destination_chat_id,drive_id) VALUES ({id},{user_id},{session_id},{account_id},{dc_id},{binding_dest_kind},{binding_dest_chat_id},{resolved_drive_id}) ON CONFLICT (transfer_id) DO NOTHING").insert().await?;

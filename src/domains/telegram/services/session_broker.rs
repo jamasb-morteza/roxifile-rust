@@ -5,7 +5,10 @@ use super::{
     session_manager::{self, SessionPool},
 };
 use crate::domains::{
-    media::actions::library,
+    media::{
+        actions::library,
+        dto::library::{SyncReporter, SyncStage},
+    },
     telegram::{
         actions::{discovery, pairing_receiver},
         dto::discovery::{ListDialogsQuery, ListMessagesQuery, StreamRangeOutput},
@@ -51,6 +54,8 @@ pub(crate) enum Command {
         session: Option<i64>,
         full: bool,
         limit: Option<usize>,
+        #[serde(default)]
+        playlist_id: Option<i64>,
     },
     Refresh {
         document: i64,
@@ -83,6 +88,8 @@ pub(crate) enum Command {
 
 #[derive(Serialize, Deserialize)]
 struct Request {
+    #[serde(default)]
+    progress: bool,
     owner: i64,
     command: Command,
     challenge: [u8; 32],
@@ -120,7 +127,11 @@ async fn read_frame(socket: &mut UnixStream, max: usize) -> laravel::Result<Vec<
 
 // A missing listener allows standalone operation. Once anything is dispatched
 // never repeat it on a second runtime, especially creation or delivery.
-async fn exchange<T: DeserializeOwned>(owner: i64, command: Command) -> laravel::Result<Option<(T, UnixStream)>> {
+async fn exchange<T: DeserializeOwned>(
+    owner: i64,
+    command: Command,
+    progress: Option<&SyncReporter>,
+) -> laravel::Result<Option<(T, UnixStream)>> {
     if session_manager::supervised() {
         return Ok(None);
     }
@@ -145,6 +156,7 @@ async fn exchange<T: DeserializeOwned>(owner: i64, command: Command) -> laravel:
     // A lost acknowledgement after dispatch is not permission to send a second message.
     let lost_reply = || if delivery { laravel::abort(504) } else { unavailable() };
     let encrypted = crypt::encrypt(Request {
+        progress: progress.is_some(),
         owner,
         command,
         challenge,
@@ -155,14 +167,29 @@ async fn exchange<T: DeserializeOwned>(owner: i64, command: Command) -> laravel:
     write_frame(&mut socket, encrypted.as_bytes())
         .await
         .map_err(|_| lost_reply())?;
-    let (status, bytes) = timeout(FIRST_REPLY, async {
-        let status = socket.read_u16().await?;
-        let bytes = read_frame(&mut socket, RESPONSE_LIMIT).await?;
-        Ok::<_, laravel::Error>((status, bytes))
-    })
-    .await
-    .map_err(|_| laravel::abort(504))?
-    .map_err(|_| lost_reply())?;
+    // Each frame is evidence of progress. Large archives can take many minutes.
+    let (status, bytes) = loop {
+        let receive = timeout(FIRST_REPLY, async {
+            let status = socket.read_u16().await?;
+            let bytes = read_frame(&mut socket, if status == 102 { 256 } else { RESPONSE_LIMIT }).await?;
+            Ok::<_, laravel::Error>((status, bytes))
+        });
+        let (status, bytes) = if let Some(report) = progress {
+            tokio::select! {
+                result = receive => result,
+                _ = report.closed() => return Err(laravel::abort(499)),
+            }
+        } else {
+            receive.await
+        }
+        .map_err(|_| laravel::abort(504))?
+        .map_err(|_| lost_reply())?;
+        if status != 102 {
+            break (status, bytes);
+        }
+        let report = progress.ok_or_else(unavailable)?;
+        let _ = report.try_send(serde_json::from_slice::<SyncStage>(&bytes)?);
+    };
     if status != 200 {
         return Err(laravel::abort_with(
             status,
@@ -176,7 +203,15 @@ async fn exchange<T: DeserializeOwned>(owner: i64, command: Command) -> laravel:
 }
 
 pub(crate) async fn request<T: DeserializeOwned>(owner: i64, command: Command) -> laravel::Result<Option<T>> {
-    Ok(exchange(owner, command).await?.map(|(value, _)| value))
+    request_reporting(owner, command, None).await
+}
+
+pub(crate) async fn request_reporting<T: DeserializeOwned>(
+    owner: i64,
+    command: Command,
+    progress: Option<&SyncReporter>,
+) -> laravel::Result<Option<T>> {
+    Ok(exchange(owner, command, progress).await?.map(|(value, _)| value))
 }
 
 pub(crate) async fn stream(
@@ -190,6 +225,7 @@ pub(crate) async fn stream(
             document,
             range: range.map(str::to_owned),
         },
+        None,
     )
     .await?
     else {
@@ -253,7 +289,7 @@ impl Reply {
     }
 }
 
-async fn dispatch(pool: &SessionPool, request: Request) -> laravel::Result<Reply> {
+async fn dispatch(pool: &SessionPool, request: Request, progress: Option<SyncReporter>) -> laravel::Result<Reply> {
     let owner = request.owner;
     let actor = discovery::broker_actor(owner).await?;
     match request.command {
@@ -268,7 +304,11 @@ async fn dispatch(pool: &SessionPool, request: Request) -> laravel::Result<Reply
             session,
             full,
             limit,
-        } => Reply::json(library::sync_chat_live(&actor, chat, session, full, limit).await?),
+            playlist_id,
+        } => Reply::json(
+            library::sync_chat_live_reporting(&actor, chat, session, full, limit, playlist_id, progress.as_ref())
+                .await?,
+        ),
         Command::Refresh { document } => Reply::json(discovery::refresh_document_reference(&actor, document).await?),
         Command::Stream { document, range } => {
             let (output, chunks) = discovery::stream_document_range(&actor, document, range.as_deref(), false).await?;
@@ -330,35 +370,44 @@ async fn serve(
         return Err(laravel::abort(403));
     }
     let cancellable = matches!(request.command, Command::Dialogs { .. } | Command::Stream { .. });
-    let request = pool.scope(dispatch(&pool, request));
-    let response = if cancellable {
+    let response = if request.progress && matches!(request.command, Command::Sync { .. }) {
+        let (tx, rx) = mpsc::channel(8);
+        let job = pool.scope(dispatch(&pool, request, Some(tx)));
+        let forward = async {
+            let mut rx = rx;
+            let mut extra = [0];
+            loop {
+                let stage = tokio::select! {
+                    _ = shutdown.changed() => return Err(unavailable()),
+                    _ = socket.read(&mut extra) => return Err(unavailable()),
+                    stage = rx.recv() => stage,
+                };
+                let Some(stage) = stage else { break };
+                socket.write_u16(102).await?;
+                write_frame(&mut socket, &serde_json::to_vec(&stage)?).await?;
+            }
+            Ok::<_, laravel::Error>(())
+        };
+        // Losing a progress listener must not replay or interrupt a library write.
+        let (result, sent) = tokio::join!(job, forward);
+        sent?;
+        result
+    } else if cancellable {
         let mut extra = [0];
         tokio::select! {
             _ = shutdown.changed() => return Ok(()),
             _ = socket.read(&mut extra) => return Ok(()),
-            result = request => result,
+            result = pool.scope(dispatch(&pool, request, None)) => result,
         }
     } else {
-        request.await
+        pool.scope(dispatch(&pool, request, None)).await
     };
     let reply = match response {
         Ok(reply) if reply.metadata.len() <= RESPONSE_LIMIT => reply,
         other => {
             let error = other.err().unwrap_or_else(unavailable);
             let status = error.status().as_u16();
-            let label = match status {
-                401 | 403 => "Telegram access is unavailable.",
-                404 => "Telegram resource unavailable.",
-                409 if error.to_string().contains("currently busy") => {
-                    "Telegram connection is currently busy in another process."
-                }
-                409 => "Telegram session or resource state changed.",
-                410 => "Telegram file reference expired.",
-                422 => "Check the Telegram connection, proxy and request.",
-                429 => "Telegram rate limit active. Retry later.",
-                504 => "Telegram did not respond in time over the assigned route.",
-                _ => "Telegram operation unavailable.",
-            };
+            let label = super::discovery::public_error(&error);
             socket.write_u16(status).await?;
             return write_frame(&mut socket, label.as_bytes()).await;
         }
@@ -508,12 +557,40 @@ mod tests {
         client.read_exact(&mut challenge).await?;
         challenge[0] ^= 1;
         let request = crypt::encrypt(Request {
+            progress: false,
             owner: 1,
             command: Command::Retire { session: 1 },
             challenge,
         })?;
         write_frame(&mut client, request.as_bytes()).await?;
         assert_eq!(task.await?.unwrap_err().status().as_u16(), 403);
+        Ok(())
+    }
+
+    #[test]
+    fn sync_command_round_trips_playlist_id_and_defaults_to_none() -> serde_json::Result<()> {
+        let with_playlist = Command::Sync {
+            chat: 12,
+            session: Some(3),
+            full: false,
+            limit: Some(50),
+            playlist_id: Some(77),
+        };
+        let encoded = serde_json::to_value(&with_playlist)?;
+        assert_eq!(encoded["Sync"]["playlist_id"], serde_json::json!(77));
+        let decoded: Command = serde_json::from_value(encoded)?;
+        match decoded {
+            Command::Sync { playlist_id, .. } => assert_eq!(playlist_id, Some(77)),
+            _ => panic!("expected Sync command"),
+        }
+
+        let legacy: Command = serde_json::from_value(serde_json::json!({
+            "Sync": { "chat": 12, "session": 3, "full": false, "limit": null }
+        }))?;
+        match legacy {
+            Command::Sync { playlist_id, .. } => assert_eq!(playlist_id, None),
+            _ => panic!("expected Sync command"),
+        }
         Ok(())
     }
 }

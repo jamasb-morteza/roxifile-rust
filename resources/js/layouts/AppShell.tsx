@@ -16,6 +16,7 @@ import {
     Settings,
     Share2,
     ShieldCheck,
+    Sparkles,
     Star,
     Tag,
     Trash2,
@@ -44,6 +45,8 @@ import AppearanceControls from '../components/account/AppearanceControls';
 import BrandMark from '../components/account/BrandMark';
 import { CommandPalette } from '../components/navigation/CommandPalette';
 import { SidebarStorageMeter } from '../components/navigation/SidebarStorageMeter';
+import { OnboardingGuide } from '../components/onboarding/OnboardingGuide';
+import { OPEN_ONBOARDING_EVENT } from '../components/onboarding/onboarding-state';
 import { Avatar, AvatarFallback } from '../components/ui/avatar';
 import { IconBadge, type IconTone } from '../components/ui/icon-badge';
 import { SegmentedControl, SegmentedControlItem } from '../components/ui/segmented-control';
@@ -108,6 +111,7 @@ export default function AppShell({
     const [commandOpen, setCommandOpen] = useState(false);
     const [signingOut, setSigningOut] = useState(false);
     const [navigationBlocked, setNavigationBlocked] = useState(false);
+    const [onboardingSummary, setOnboardingSummary] = useState({ completed: 0, total: 4, loaded: false });
     const [sidebarWidth, setSidebarWidth] = useState<number>(() => readStoredSidebarWidth());
     const [resizing, setResizing] = useState(false);
     useEffect(() => {
@@ -217,6 +221,13 @@ export default function AppShell({
             icon: Star,
             tone: 'amber',
             active: page.component === 'Music/Index' && musicView === 'favorites',
+        },
+        {
+            href: '/music?view=recent',
+            label: t('Recently played', 'پخش‌های اخیر'),
+            icon: Clock,
+            tone: 'sky',
+            active: page.component === 'Music/Index' && musicView === 'recent',
         },
         {
             href: '/music?view=playlists',
@@ -441,6 +452,31 @@ export default function AppShell({
                 </div>
                 <div className="min-h-0 flex-1 overflow-auto p-2">{navigation()}</div>
                 <div className="px-2 pb-2">
+                    {Boolean(page.props.playbackOwner) &&
+                        !(onboardingSummary.loaded && onboardingSummary.completed >= onboardingSummary.total) && (
+                            <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                data-onboarding-trigger
+                                disabled={navigationBlocked}
+                                onClick={() => window.dispatchEvent(new Event(OPEN_ONBOARDING_EVENT))}
+                                className="mb-2 h-8 w-full justify-between rounded-xl border-border/75 bg-card/70 px-2.5 text-xs font-medium shadow-2xs"
+                            >
+                                <span className="inline-flex min-w-0 items-center gap-1.5">
+                                    <Sparkles
+                                        className="size-3.5 shrink-0 text-sky-600 dark:text-sky-300"
+                                        aria-hidden="true"
+                                    />
+                                    <span className="truncate">{t('Quick start', 'شروع سریع')}</span>
+                                </span>
+                                {onboardingSummary.loaded && (
+                                    <span className="rounded-full bg-muted px-1.5 py-0.5 text-[10px] tabular-nums text-muted-foreground">
+                                        {onboardingSummary.completed}/{onboardingSummary.total}
+                                    </span>
+                                )}
+                            </Button>
+                        )}
                     <SidebarStorageMeter disabled={navigationBlocked} />
                     {profileMenu()}
                 </div>
@@ -578,7 +614,12 @@ export default function AppShell({
                         </BreadcrumbList>
                     </Breadcrumb>
                 </div>
-                <MusicPlayback locale={locale} player={player} key={page.props.playbackOwner ?? 'guest'}>
+                <MusicPlayback
+                    locale={locale}
+                    ownerKey={page.props.playbackOwner ?? null}
+                    player={player}
+                    key={page.props.playbackOwner ?? 'guest'}
+                >
                     <div
                         id="shell-content"
                         data-shell-content
@@ -675,6 +716,14 @@ export default function AppShell({
                 administrator={Boolean(page.props.administrator)}
                 disabled={navigationBlocked}
             />
+            {page.props.playbackOwner && (
+                <OnboardingGuide
+                    owner={page.props.playbackOwner}
+                    pageComponent={page.component}
+                    pageUrl={page.url}
+                    onSummaryChange={setOnboardingSummary}
+                />
+            )}
             <Toaster className="bottom-16" />
             {mobileOpen && (
                 <dialog
@@ -709,6 +758,34 @@ export default function AppShell({
                     </div>
                     <div className="flex min-h-0 flex-1 flex-col gap-2">
                         <div className="min-h-0 flex-1 overflow-auto">{navigation(true)}</div>
+                        {Boolean(page.props.playbackOwner) &&
+                            !(onboardingSummary.loaded && onboardingSummary.completed >= onboardingSummary.total) && (
+                                <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="sm"
+                                    data-onboarding-trigger
+                                    disabled={navigationBlocked}
+                                    onClick={() => {
+                                        nav.current?.close();
+                                        window.dispatchEvent(new Event(OPEN_ONBOARDING_EVENT));
+                                    }}
+                                    className="h-8 w-full justify-between rounded-xl border-border/75 bg-card/70 px-2.5 text-xs font-medium shadow-2xs"
+                                >
+                                    <span className="inline-flex min-w-0 items-center gap-1.5">
+                                        <Sparkles
+                                            className="size-3.5 shrink-0 text-sky-600 dark:text-sky-300"
+                                            aria-hidden="true"
+                                        />
+                                        <span className="truncate">{t('Quick start', 'شروع سریع')}</span>
+                                    </span>
+                                    {onboardingSummary.loaded && (
+                                        <span className="rounded-full bg-muted px-1.5 py-0.5 text-[10px] tabular-nums text-muted-foreground">
+                                            {onboardingSummary.completed}/{onboardingSummary.total}
+                                        </span>
+                                    )}
+                                </Button>
+                            )}
                         <SidebarStorageMeter disabled={navigationBlocked} onNavigate={() => nav.current?.close()} />
                         {profileMenu(true)}
                     </div>

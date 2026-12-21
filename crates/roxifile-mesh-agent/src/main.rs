@@ -2,6 +2,8 @@
 mod quic_transport;
 #[cfg(target_os = "linux")]
 mod root_lifecycle;
+#[cfg(target_os = "linux")]
+mod telegram_transfer;
 mod webrtc_responder;
 #[cfg(all(feature = "iroh-transport", target_os = "linux"))]
 use quic_transport::{QuicTransport, RelaySettings, scoped_ticket};
@@ -32,7 +34,7 @@ use webrtc_responder::WebRtcResponder;
 #[command(
     name = "roxifile-mesh-agent",
     version,
-    about = "Zero-server-bandwidth storage mesh agent for RoxiFile (Linux / Desktop / NAS)"
+    about = "RoxiFile storage agent for peer transfers and Telegram copies"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -52,7 +54,7 @@ enum Commands {
         #[arg(long, default_value = "./roxifile-agent.json")]
         config: PathBuf,
     },
-    /// Run the mesh receiver & adaptive heartbeat/transfer worker without central payload proxying.
+    /// Run the peer receiver, heartbeat and transfer worker. Telegram copies use server bandwidth.
     Serve {
         #[arg(long, default_value = "./roxifile-agent.json")]
         config: PathBuf,
@@ -282,7 +284,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             );
 
             loop {
-                let active = run_control_cycle(&ctx).await;
+                let active = run_control_cycle(&ctx, once).await;
 
                 if once {
                     break;
@@ -359,7 +361,7 @@ impl AgentContext<'_> {
     }
 }
 
-async fn run_control_cycle(ctx: &AgentContext<'_>) -> bool {
+async fn run_control_cycle(ctx: &AgentContext<'_>, _once: bool) -> bool {
     #[cfg(target_os = "linux")]
     {
         let roots = ctx.root_registry.clone();
@@ -406,6 +408,17 @@ async fn run_control_cycle(ctx: &AgentContext<'_>) -> bool {
     let active = !pending.is_empty();
     let sources: Vec<_> = pending.into_iter().filter(|t| t.role == "source").collect();
     if ctx.policy.check_transfer_allowed(DevicePowerState::default()).is_ok() {
+        #[cfg(target_os = "linux")]
+        if _once {
+            telegram_transfer::poll_and_process(ctx.client, &ctx.cfg.auth_token, ctx.root_registry).await;
+        } else if !telegram_transfer::busy() {
+            let client = ctx.client.clone();
+            let token = ctx.cfg.auth_token.clone();
+            let roots = ctx.root_registry.clone();
+            tokio::spawn(async move {
+                telegram_transfer::poll_and_process(&client, &token, &roots).await;
+            });
+        }
         let ids = sources.iter().map(|job| job.id.as_str()).collect::<Vec<_>>();
         let next = next_attempt(&ids, &mut ctx.attempted.borrow_mut());
         if let Some(index) = next {

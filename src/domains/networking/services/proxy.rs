@@ -3,7 +3,7 @@
 use crate::domains::telegram::registry::SessionError;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use rustix::fs::{self, Mode, OFlags};
-use std::{ffi::OsString, fs::File, io::Read, os::unix::fs::MetadataExt, path::Path};
+use std::{ffi::OsString, fs::File, io::Read, os::unix::fs::MetadataExt, path::Path, sync::Arc};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
@@ -26,7 +26,18 @@ pub enum HttpConnectOutcome {
 }
 
 #[derive(Clone, PartialEq, Eq)]
-pub struct ProxyRoute(String);
+struct Endpoint {
+    profile_id: Option<i64>,
+    url: url::Url,
+    raw: String,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct ProxyRoute {
+    primary: Arc<Endpoint>,
+    fallbacks: Vec<Arc<Endpoint>>,
+    attempts: u8,
+}
 
 impl ProxyRoute {
     pub fn parse(raw: &str) -> Result<Self, SessionError> {
@@ -50,11 +61,40 @@ impl ProxyRoute {
         {
             return Err(SessionError::Unavailable);
         }
-        Ok(Self(raw.to_owned()))
+        Ok(Self {
+            primary: Arc::new(Endpoint {
+                profile_id: None,
+                url,
+                raw: raw.to_owned(),
+            }),
+            fallbacks: Vec::new(),
+            attempts: 1,
+        })
+    }
+
+    pub(crate) fn with_profile_id(mut self, id: i64) -> Self {
+        Arc::make_mut(&mut self.primary).profile_id = Some(id);
+        self
+    }
+
+    pub(crate) fn with_fallbacks(mut self, backups: Vec<Self>, failure_limit: u8) -> Self {
+        self.fallbacks = backups.into_iter().map(|proxy| proxy.primary).collect();
+        self.attempts = failure_limit.clamp(1, 10);
+        self
+    }
+
+    pub(super) fn endpoints(&self) -> impl Iterator<Item = (&url::Url, Option<i64>)> {
+        std::iter::once(&self.primary)
+            .chain(&self.fallbacks)
+            .map(|endpoint| (&endpoint.url, endpoint.profile_id))
+    }
+
+    pub(super) fn attempts(&self) -> u8 {
+        self.attempts
     }
 
     pub fn scheme(&self) -> ProxyScheme {
-        if self.0.starts_with("http://") {
+        if self.primary.url.scheme() == "http" {
             ProxyScheme::HttpConnect
         } else {
             ProxyScheme::Socks5
@@ -70,7 +110,7 @@ impl ProxyRoute {
 
     /// Returns `(scheme, host, port, has_auth)` with credentials stripped.
     pub fn redacted_endpoint(&self) -> (ProxyScheme, String, u16, bool) {
-        let parsed = url::Url::parse(&self.0).expect("ProxyRoute was already validated");
+        let parsed = &self.primary.url;
         let host = parsed.host_str().unwrap_or("").to_owned();
         let port = parsed.port().unwrap_or(0);
         let has_auth = !parsed.username().is_empty() || parsed.password().is_some();
@@ -78,12 +118,7 @@ impl ProxyRoute {
     }
 
     pub fn as_str(&self) -> &str {
-        &self.0
-    }
-
-    #[cfg(feature = "grammers-client")]
-    pub(crate) fn into_url(self) -> String {
-        self.0
+        &self.primary.raw
     }
 }
 
@@ -111,22 +146,31 @@ pub async fn http_connect_tunnel(
     request.push_str("\r\n");
     stream.write_all(request.as_bytes()).await?;
 
-    let mut buffer = Vec::with_capacity(512);
-    let mut byte = [0u8; 1];
-    while buffer.len() < MAX_CONNECT_RESPONSE_BYTES {
-        let read = stream.read(&mut byte).await?;
+    // Read through the delimiter only. A proxy may send the first payload
+    // bytes together with the headers, including across a chunk boundary.
+    let mut buffer = vec![0; MAX_CONNECT_RESPONSE_BYTES];
+    let mut used: usize = 0;
+    loop {
+        let read = stream.peek(&mut buffer[used..]).await?;
         if read == 0 {
             return Ok(HttpConnectOutcome::Failed);
         }
-        buffer.push(byte[0]);
-        if buffer.ends_with(b"\r\n\r\n") {
+        let start = used.saturating_sub(3);
+        let end = buffer[start..used + read]
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .map(|offset| start + offset + 4);
+        let next = end.unwrap_or(used + read);
+        stream.read_exact(&mut buffer[used..next]).await?;
+        used = next;
+        if end.is_some() {
             break;
         }
+        if used == buffer.len() {
+            return Ok(HttpConnectOutcome::Failed);
+        }
     }
-    if !buffer.ends_with(b"\r\n\r\n") {
-        return Ok(HttpConnectOutcome::Failed);
-    }
-    let header_text = std::str::from_utf8(&buffer).unwrap_or("");
+    let header_text = std::str::from_utf8(&buffer[..used]).unwrap_or("");
     let status_line = header_text.lines().next().unwrap_or("");
     let mut parts = status_line.split_whitespace();
     let version = parts.next().unwrap_or("");
@@ -138,6 +182,67 @@ pub async fn http_connect_tunnel(
         Some(200) => Ok(HttpConnectOutcome::Connected),
         Some(407) => Ok(HttpConnectOutcome::AuthRejected),
         _ => Ok(HttpConnectOutcome::Failed),
+    }
+}
+
+#[cfg(test)]
+mod http_connect_tests {
+    use super::*;
+    use tokio::net::TcpListener;
+
+    async fn pair() -> (TcpStream, TcpStream) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap());
+        let (client, accepted) = tokio::join!(client, listener.accept());
+        (client.unwrap(), accepted.unwrap().0)
+    }
+
+    #[tokio::test]
+    async fn response_parser_preserves_payload_coalesced_with_connect_headers() {
+        let (mut client, mut proxy) = pair().await;
+        let response = b"HTTP/1.1 200 Connection Established\r\n\r\ntelegram";
+        proxy.write_all(response).await.unwrap();
+        let outcome = http_connect_tunnel(
+            &mut client,
+            &url::Url::parse("http://proxy.example:8080").unwrap(),
+            "149.154.167.51",
+            443,
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome, HttpConnectOutcome::Connected);
+        let mut payload = [0; 8];
+        client.read_exact(&mut payload).await.unwrap();
+        assert_eq!(&payload, b"telegram");
+    }
+
+    #[tokio::test]
+    async fn response_parser_accepts_fragmented_headers() {
+        let (mut client, mut proxy) = pair().await;
+        let writer = async {
+            for part in [b"HTTP/1.1 2".as_slice(), b"00 OK\r\nX-Test: yes\r\n", b"\r\n"] {
+                proxy.write_all(part).await.unwrap();
+                tokio::task::yield_now().await;
+            }
+        };
+        let proxy_url = url::Url::parse("http://proxy.example:8080").unwrap();
+        let parser = http_connect_tunnel(&mut client, &proxy_url, "149.154.167.51", 443);
+        let ((), outcome) = tokio::join!(writer, parser);
+        assert_eq!(outcome.unwrap(), HttpConnectOutcome::Connected);
+    }
+
+    #[tokio::test]
+    async fn response_parser_rejects_oversized_headers() {
+        let (mut client, mut proxy) = pair().await;
+        let writer = async {
+            proxy.write_all(b"HTTP/1.1 200 OK\r\nX-Pad: ").await.unwrap();
+            proxy.write_all(&vec![b'x'; MAX_CONNECT_RESPONSE_BYTES]).await.unwrap();
+            proxy.write_all(b"\r\n\r\n").await.unwrap();
+        };
+        let proxy_url = url::Url::parse("http://proxy.example:8080").unwrap();
+        let parser = http_connect_tunnel(&mut client, &proxy_url, "149.154.167.51", 443);
+        let ((), outcome) = tokio::join!(writer, parser);
+        assert_eq!(outcome.unwrap(), HttpConnectOutcome::Failed);
     }
 }
 

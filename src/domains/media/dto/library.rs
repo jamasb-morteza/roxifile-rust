@@ -9,6 +9,10 @@ pub struct MediaChatSummary {
     pub title: String,
     pub username: Option<String>,
     pub last_synced_message_id: i64,
+    #[serde(default)]
+    pub history_complete: bool,
+    #[serde(default)]
+    pub history_in_progress: bool,
     pub synced_track_count: i64,
     pub last_synced_at_unix: Option<String>,
 }
@@ -39,8 +43,30 @@ pub struct DiscoveredMessageTrack {
 #[derive(Clone, Debug)]
 pub struct SyncChatTracksInput {
     pub full_resync: bool,
+    pub playlist_id: Option<i64>,
     pub tracks: Vec<DiscoveredMessageTrack>,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "stage", rename_all = "snake_case")]
+pub(crate) enum SyncStage {
+    Connecting,
+    Fetching,
+    Indexing {
+        scanned: usize,
+    },
+    Saving {
+        tracks: usize,
+    },
+    PageSaved {
+        pages: usize,
+        scanned: usize,
+        inserted: i64,
+        total_tracks: i64,
+    },
+}
+
+pub(crate) type SyncReporter = tokio::sync::mpsc::Sender<SyncStage>;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SyncChatTracksResult {
@@ -48,6 +74,8 @@ pub struct SyncChatTracksResult {
     pub inserted: i64,
     pub duplicates_skipped: i64,
     pub skipped_before_cursor: i64,
+    #[serde(default)]
+    pub playlist_added: i64,
 }
 
 #[derive(Clone, Debug)]

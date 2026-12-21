@@ -8,23 +8,16 @@ use super::super::{
         s3::{self as s3_svc, S3_MULTIPART_PART_BYTES, S3ClientConfig},
     },
 };
+use super::telegram_handoff;
 use super::{mesh, s3 as s3_actions};
 use crate::config::SpoolStorage;
-use crate::domains::{
-    catalog, identity, telegram,
-    transfers::{
-        ByteCount, FileSize,
-        durable::{self, spool::TusReservationOptions},
-        qos,
-    },
-};
+use crate::domains::{catalog, identity, storage::dto::mesh::validate_confined_transfer_path, transfers::qos};
 use crate::models::User;
 use laravel::db;
 use sha2::{Digest, Sha256};
-use std::num::NonZeroU32;
 
 const MAX_STREAM_OBJECT_BYTES: u64 = 2 * 1024 * 1024 * 1024;
-const PART_SIZE: i64 = 512 * 1024;
+pub(super) const PART_SIZE: i64 = 512 * 1024;
 
 pub(super) fn hex_lower(bytes: &[u8]) -> String {
     let mut s = String::with_capacity(bytes.len() * 2);
@@ -68,7 +61,7 @@ fn validate_object_key(raw: Option<&str>, fallback: &str) -> laravel::Result<Str
     Ok(key.to_owned())
 }
 
-fn sanitize_filename(raw: &str, fallback: &str) -> String {
+pub(super) fn sanitize_filename(raw: &str, fallback: &str) -> String {
     let base = raw.trim().rsplit(['/', '\\']).next().unwrap_or(fallback).trim();
     let cleaned: String = base
         .chars()
@@ -149,7 +142,11 @@ pub(super) async fn load_s3_config(owner: i64, conn_id: i64) -> laravel::Result<
     })
 }
 
-async fn enforce_telegram_session_limits(owner: i64, session_id: i64, add_bytes: i64) -> laravel::Result<(i64, i32)> {
+pub(super) async fn enforce_telegram_session_limits(
+    owner: i64,
+    session_id: i64,
+    add_bytes: i64,
+) -> laravel::Result<(i64, i32)> {
     if session_id <= 0 {
         return Err(laravel::abort_with(422, "Invalid Telegram connection identifier."));
     }
@@ -191,11 +188,9 @@ async fn enforce_telegram_session_limits(owner: i64, session_id: i64, add_bytes:
         let used = db::query!(
             "SELECT COALESCE(SUM(t.total_bytes), 0)::bigint
              FROM telegram_upload_bindings b
-             JOIN upload_transfers t ON t.id = b.transfer_id AND t.user_id = b.user_id
+             JOIN personal_storage_quota_charges t ON t.transfer_id = b.transfer_id AND t.user_id = b.user_id
              WHERE b.session_id = {session_id}
-               AND b.user_id = {owner}
-               AND t.tus_terminated_at IS NULL
-               AND t.state IN ('queued','uploading','finalizing','completed')"
+               AND b.user_id = {owner}"
         )
         .scalar::<i64>()
         .await?
@@ -298,7 +293,16 @@ pub async fn list_cross_transfers(user: &User) -> laravel::Result<Vec<CrossProvi
     let rows = db::query!(
         "SELECT id, request_id::text AS request_id_text, operation, source_kind, source_ref, source_file_id,
             destination_kind, destination_ref, destination_object_key, destination_file_id,
-            bytes_total, bytes_transferred, source_sha256, destination_sha256, verified, status, error_message,
+            bytes_total, bytes_transferred, source_sha256, destination_sha256, verified, status,
+            CASE WHEN status IN ('pending','in_progress') AND mesh_root_id IS NOT NULL
+                AND mesh_publish_authorized_at IS NULL AND (bytes_total=0 OR bytes_transferred<bytes_total)
+                AND (SELECT fleet_mib FROM mesh_qos_policy WHERE id=1)>0
+                THEN 'Device copies paused while the Mesh fleet limit is active.'
+            WHEN status='in_progress' THEN COALESCE((
+                SELECT CASE u.state WHEN 'needs_review' THEN 'Telegram needs review before this copy can finish.'
+                    WHEN 'paused' THEN 'Telegram upload paused. Check the upload to resume.'
+                    END FROM upload_transfers u WHERE u.id=telegram_upload_id AND u.user_id={owner}
+                ),error_message) ELSE error_message END AS error_message,
             floor(extract(epoch FROM created_at))::bigint::text AS created_at_unix,
             floor(extract(epoch FROM completed_at))::bigint::text AS completed_at_unix
          FROM storage_provider_transfers
@@ -364,6 +368,18 @@ pub async fn create_cross_transfer(
         ));
     }
 
+    if (src_kind == "mesh" || dst_kind == "mesh") && op != "copy" {
+        return Err(laravel::abort_with(
+            422,
+            "Mesh cross-provider transfers support copy only.",
+        ));
+    }
+    if src_kind == "telegram" && dst_kind == "telegram" && op != "migrate" {
+        return Err(laravel::abort_with(
+            422,
+            "Use migrate to copy between Telegram accounts.",
+        ));
+    }
     // Idempotent replay check.
     if let Some(existing) = db::query!(
         "SELECT id, request_id::text AS request_id_text, operation, source_kind, source_ref, source_file_id,
@@ -377,7 +393,42 @@ pub async fn create_cross_transfer(
     .select_one()
     .await?
     {
-        return map_transfer_row(&existing);
+        let prior = map_transfer_row(&existing)?;
+        if src_kind != "s3"
+            && dst_kind != "s3"
+            && (prior.source_kind != src_kind
+                || prior.destination_kind != dst_kind
+                || prior.source_file_id != dto.source_file_id.map(|v| v.to_string())
+                || (src_kind == "mesh"
+                    && (prior.source_ref
+                        != format!(
+                            "mesh:{}:{}",
+                            dto.source_device_id.unwrap_or_default(),
+                            dto.source_root_id.unwrap_or_default()
+                        )
+                        || Some(prior.destination_object_key.as_deref().unwrap_or_default())
+                            != dto.source_object_key.as_deref()))
+                || (dst_kind == "mesh"
+                    && (prior.destination_ref
+                        != format!(
+                            "mesh:{}:{}",
+                            dto.destination_device_id.unwrap_or_default(),
+                            dto.destination_root_id.unwrap_or_default()
+                        )
+                        || dto
+                            .destination_object_key
+                            .as_ref()
+                            .is_some_and(|k| Some(k) != prior.destination_object_key.as_ref())))
+                || (dst_kind == "telegram"
+                    && prior.destination_ref.split(':').nth(1).and_then(|v| v.parse().ok())
+                        != dto.destination_connection_id))
+        {
+            return Err(laravel::abort_with(
+                409,
+                "Request ID already used for a different transfer.",
+            ));
+        }
+        return Ok(prior);
     }
 
     match (src_kind.as_str(), dst_kind.as_str()) {
@@ -874,6 +925,18 @@ pub(super) async fn import_s3_object_to_telegram(
     load_transfer_for_owner(owner, transfer_id).await
 }
 
+fn bridge_path(raw: &str) -> laravel::Result<String> {
+    let path = validate_confined_transfer_path(raw)?;
+    if path.len() > 512
+        || path
+            .split('/')
+            .any(|s| s.len() > 255 || s.starts_with(".roxifile-transfer-") || s.ends_with(".roxifile.part"))
+    {
+        return Err(laravel::abort_with(422, "Reserved or oversized Mesh path."));
+    }
+    Ok(path)
+}
+
 async fn stage_telegram_to_mesh(
     user: &User,
     owner: i64,
@@ -898,20 +961,25 @@ async fn stage_telegram_to_mesh(
     if f.deleted_at.is_some() {
         return Err(laravel::abort(404));
     }
+    catalog::require_visible(owner, f.directory_id).await?;
     let oid = f.object_id;
     let obj_row = db::query!(
-        "SELECT size_bytes, encode(sha256, 'hex') AS sha256_hex
-         FROM storage_objects
-         WHERE id = {oid} AND user_id = {owner}"
+        "SELECT o.size_bytes, encode(o.sha256, 'hex') AS sha256_hex
+         FROM storage_objects o
+         JOIN upload_transfers t ON t.id=o.id AND t.user_id=o.user_id
+         JOIN telegram_transfer_routes b ON b.transfer_id=t.id AND b.user_id=t.user_id AND b.available
+         WHERE o.id={oid} AND o.user_id={owner} AND t.state='completed'
+           AND t.protected_header IS NULL AND t.verified_digest=o.sha256 AND t.verified_bytes=o.size_bytes
+           AND t.publication_key LIKE 'telegram:publication:%'"
     )
     .select_one()
     .await?
-    .ok_or_else(|| laravel::abort(404))?;
+    .ok_or_else(|| laravel::abort_with(409, "Select an available, verified, unprotected Telegram upload."))?;
     let size_bytes: i64 = obj_row.try_get("size_bytes")?;
     let sha_hex: String = obj_row.try_get("sha256_hex")?;
 
     let root_row = db::query!(
-        "SELECT d.revoked_at IS NOT NULL AS device_revoked, r.allow_write
+        "SELECT d.platform,d.revoked_at IS NOT NULL AS device_revoked, r.mount_identity, r.allow_write
          FROM mesh_shared_roots r
          JOIN mesh_devices d ON d.id = r.device_id AND d.user_id = r.user_id
          WHERE r.id = {root_id} AND r.device_id = {device_id} AND r.user_id = {owner}"
@@ -919,6 +987,9 @@ async fn stage_telegram_to_mesh(
     .select_one()
     .await?
     .ok_or_else(|| laravel::abort(404))?;
+    if root_row.try_get::<String>("platform")? != "linux" {
+        return Err(laravel::abort_with(422, "Telegram copies require a Linux Mesh agent."));
+    }
     if root_row.try_get::<bool>("device_revoked")? {
         return Err(laravel::abort_with(409, "Destination Mesh device has been revoked."));
     }
@@ -926,7 +997,8 @@ async fn stage_telegram_to_mesh(
         return Err(laravel::abort_with(403, "Destination Mesh root denies write access."));
     }
 
-    let obj_key = validate_object_key(dto.destination_object_key.as_deref(), &f.name)?;
+    let mount: Option<String> = root_row.try_get("mount_identity")?;
+    let obj_key = bridge_path(dto.destination_object_key.as_deref().unwrap_or(&f.name))?;
     let source_ref = format!("file:{file_id}");
     let dst_ref = format!("mesh:{device_id}:{root_id}");
 
@@ -934,18 +1006,22 @@ async fn stage_telegram_to_mesh(
         "INSERT INTO storage_provider_transfers (
             user_id, request_id, operation, source_kind, source_ref, source_file_id,
             destination_kind, destination_ref, destination_object_key,
-            bytes_total, source_sha256, verified, status
+            source_object_id, mesh_root_id, mesh_root_identity, bytes_total, source_sha256, verified, status
          )
          VALUES (
             {owner}, CAST({request_id} AS uuid), {op}, 'telegram', {source_ref}, {file_id},
             'mesh', {dst_ref}, {obj_key},
-            {size_bytes}, {sha_hex}, false, 'pending'
+            {oid}, {root_id}, {mount}, {size_bytes}, {sha_hex}, false, 'pending'
          )
+         ON CONFLICT (user_id, request_id) DO UPDATE SET request_id=EXCLUDED.request_id
+         WHERE storage_provider_transfers.source_ref=EXCLUDED.source_ref
+           AND split_part(storage_provider_transfers.destination_ref,':transfer:',1)=EXCLUDED.destination_ref
+           AND storage_provider_transfers.destination_object_key=EXCLUDED.destination_object_key
          RETURNING id"
     )
     .scalar::<i64>()
     .await?
-    .ok_or_else(|| laravel::abort_with(500, "Failed to stage Telegram -> Mesh transfer."))?;
+    .ok_or_else(|| laravel::abort_with(409, "Request ID already used for a different transfer."))?;
 
     load_transfer_for_owner(owner, id).await
 }
@@ -970,7 +1046,7 @@ async fn stage_mesh_to_telegram(
         .ok_or_else(|| laravel::abort_with(422, "destination_connection_id is required."))?;
 
     let root_row = db::query!(
-        "SELECT d.revoked_at IS NOT NULL AS device_revoked, r.allow_read
+        "SELECT d.platform,d.revoked_at IS NOT NULL AS device_revoked, r.mount_identity, r.allow_read
          FROM mesh_shared_roots r
          JOIN mesh_devices d ON d.id = r.device_id AND d.user_id = r.user_id
          WHERE r.id = {root_id} AND r.device_id = {device_id} AND r.user_id = {owner}"
@@ -978,6 +1054,9 @@ async fn stage_mesh_to_telegram(
     .select_one()
     .await?
     .ok_or_else(|| laravel::abort(404))?;
+    if root_row.try_get::<String>("platform")? != "linux" {
+        return Err(laravel::abort_with(422, "Telegram copies require a Linux Mesh agent."));
+    }
     if root_row.try_get::<bool>("device_revoked")? {
         return Err(laravel::abort_with(409, "Source Mesh device has been revoked."));
     }
@@ -985,8 +1064,9 @@ async fn stage_mesh_to_telegram(
         return Err(laravel::abort_with(403, "Source Mesh root denies read access."));
     }
 
-    let _ = enforce_telegram_session_limits(owner, session_id, 0).await?;
-    let src_path = validate_object_key(dto.source_object_key.as_deref(), "remote-file")?;
+    let mount: Option<String> = root_row.try_get("mount_identity")?;
+    let (target_account_id, _) = enforce_telegram_session_limits(owner, session_id, 0).await?;
+    let src_path = bridge_path(dto.source_object_key.as_deref().unwrap_or_default())?;
     let source_ref = format!("mesh:{device_id}:{root_id}");
     let dst_ref = format!("telegram:{session_id}");
 
@@ -994,18 +1074,22 @@ async fn stage_mesh_to_telegram(
         "INSERT INTO storage_provider_transfers (
             user_id, request_id, operation, source_kind, source_ref,
             destination_kind, destination_ref, destination_object_key,
-            bytes_total, verified, status
+            telegram_account_id, mesh_root_id, mesh_root_identity, bytes_total, verified, status
          )
          VALUES (
             {owner}, CAST({request_id} AS uuid), {op}, 'mesh', {source_ref},
             'telegram', {dst_ref}, {src_path},
-            0, false, 'pending'
+            {target_account_id}, {root_id}, {mount}, 0, false, 'pending'
          )
+         ON CONFLICT (user_id, request_id) DO UPDATE SET request_id=EXCLUDED.request_id
+         WHERE storage_provider_transfers.source_ref=EXCLUDED.source_ref
+           AND split_part(storage_provider_transfers.destination_ref,':transfer:',1)=EXCLUDED.destination_ref
+           AND storage_provider_transfers.destination_object_key=EXCLUDED.destination_object_key
          RETURNING id"
     )
     .scalar::<i64>()
     .await?
-    .ok_or_else(|| laravel::abort_with(500, "Failed to stage Mesh -> Telegram transfer."))?;
+    .ok_or_else(|| laravel::abort_with(409, "Request ID already used for a different transfer."))?;
 
     load_transfer_for_owner(owner, id).await
 }
@@ -1030,16 +1114,20 @@ async fn stage_telegram_migration(
     if f.deleted_at.is_some() {
         return Err(laravel::abort(404));
     }
+    catalog::require_visible(owner, f.directory_id).await?;
     let oid = f.object_id;
     let src_row = db::query!(
         "SELECT o.size_bytes, encode(o.sha256, 'hex') AS sha256_hex, b.session_id, b.account_id
          FROM storage_objects o
          JOIN telegram_upload_bindings b ON b.transfer_id = o.id AND b.user_id = o.user_id
-         WHERE o.id = {oid} AND o.user_id = {owner}"
+         JOIN upload_transfers t ON t.id=o.id AND t.user_id=o.user_id
+         WHERE o.id = {oid} AND o.user_id = {owner} AND t.state='completed'
+           AND t.protected_header IS NULL AND t.verified_digest=o.sha256 AND t.verified_bytes=o.size_bytes
+           AND t.publication_key LIKE 'telegram:publication:%'"
     )
     .select_one()
     .await?
-    .ok_or_else(|| laravel::abort(404))?;
+    .ok_or_else(|| laravel::abort_with(409, "Select an available, verified, unprotected Telegram upload."))?;
 
     let size_bytes: i64 = src_row.try_get("size_bytes")?;
     let sha_hex: String = src_row.try_get("sha256_hex")?;
@@ -1062,48 +1150,63 @@ async fn stage_telegram_migration(
         "INSERT INTO storage_provider_transfers (
             user_id, request_id, operation, source_kind, source_ref, source_file_id,
             destination_kind, destination_ref, destination_object_key,
-            bytes_total, source_sha256, verified, status
+            source_object_id, telegram_account_id, bytes_total, source_sha256, verified, status
          )
          VALUES (
             {owner}, CAST({request_id} AS uuid), 'migrate', 'telegram', {source_ref}, {file_id},
             'telegram', {dst_ref}, {obj_key},
-            {size_bytes}, {sha_hex}, false, 'pending'
+            {oid}, {target_account_id}, {size_bytes}, {sha_hex}, false, 'pending'
          )
+         ON CONFLICT (user_id, request_id) DO UPDATE SET request_id=EXCLUDED.request_id
+         WHERE storage_provider_transfers.source_ref=EXCLUDED.source_ref
+           AND split_part(storage_provider_transfers.destination_ref,':transfer:',1)=EXCLUDED.destination_ref
+           AND storage_provider_transfers.destination_object_key=EXCLUDED.destination_object_key
          RETURNING id"
     )
     .scalar::<i64>()
     .await?
-    .ok_or_else(|| laravel::abort_with(500, "Failed to stage Telegram account migration."))?;
+    .ok_or_else(|| laravel::abort_with(409, "Request ID already used for a different transfer."))?;
 
     load_transfer_for_owner(owner, id).await
 }
 
 pub async fn cancel_cross_transfer(user: &User, transfer_id: i64) -> laravel::Result<CrossProviderTransferSummary> {
     let owner = identity::owner(user)?;
-    if transfer_id <= 0 {
-        return Err(laravel::abort_with(422, "Invalid cross-provider transfer identifier."));
-    }
-    let updated = db::query!(
-        "UPDATE storage_provider_transfers
-         SET status = 'cancelled', completed_at = clock_timestamp(), updated_at = clock_timestamp()
-         WHERE id = {transfer_id} AND user_id = {owner} AND status IN ('pending', 'in_progress', 'verified')"
-    )
-    .update()
-    .await?;
-    if updated == 0 {
-        let exists = db::query!(
-            "SELECT EXISTS(SELECT 1 FROM storage_provider_transfers WHERE id = {transfer_id} AND user_id = {owner})"
+    db::transaction(async |_| {
+        let row = db::query!(
+            "SELECT status, telegram_upload_id, mesh_publish_authorized_at IS NOT NULL AS publishing,
+             EXISTS(SELECT 1 FROM upload_transfers u WHERE u.id=telegram_upload_id AND u.publication_key IS NOT NULL) AS publishing_telegram
+             FROM storage_provider_transfers
+             WHERE id={transfer_id} AND user_id={owner} FOR UPDATE"
         )
-        .scalar::<bool>()
-        .await?;
-        if exists != Some(true) {
-            return Err(laravel::abort(404));
+        .select_one()
+        .await?
+        .ok_or_else(|| laravel::abort(404))?;
+        if row.try_get::<bool>("publishing_telegram")?{
+            return Err(laravel::abort_with(409,"Telegram publication already started. Check the upload before retrying."));
         }
-        return Err(laravel::abort_with(
-            409,
-            "Only pending, in-progress, or staged-verified transfers can be cancelled.",
-        ));
-    }
+        if row.try_get::<bool>("publishing")? {
+            return Err(laravel::abort_with(409,"Mesh publication already authorized. Wait for destination confirmation."));
+        }
+        if !matches!(
+            row.try_get::<String>("status")?.as_str(),
+            "pending" | "in_progress" | "verified"
+        ) {
+            return Err(laravel::abort_with(409, "Only unfinished transfers can be cancelled."));
+        }
+        if let Some(child) = row.try_get::<Option<i64>>("telegram_upload_id")? {
+            telegram_handoff::cancel_upload(owner, child).await?;
+        }
+        db::query!(
+            "UPDATE storage_provider_transfers
+            SET status='cancelled', completed_at=clock_timestamp(), updated_at=clock_timestamp()
+            WHERE id={transfer_id} AND user_id={owner}"
+        )
+        .update()
+        .await?;
+        Ok::<_, laravel::Error>(())
+    })
+    .await?;
     load_transfer_for_owner(owner, transfer_id).await
 }
 
@@ -1113,18 +1216,26 @@ pub async fn execute_cross_transfer(
     transfer_id: i64,
 ) -> laravel::Result<CrossProviderTransferSummary> {
     let owner = identity::owner(user)?;
-    if transfer_id <= 0 {
-        return Err(laravel::abort_with(422, "Invalid cross-provider transfer identifier."));
+    let transfer = load_transfer_for_owner(owner, transfer_id).await?;
+    if !matches!(transfer.status.as_str(), "pending" | "in_progress") {
+        return Err(laravel::abort_with(409, "Only unfinished transfers can be executed."));
     }
-    let exists = db::query!(
-        "SELECT EXISTS(SELECT 1 FROM storage_provider_transfers WHERE id = {transfer_id} AND user_id = {owner})"
-    )
-    .scalar::<bool>()
-    .await?;
-    if exists != Some(true) {
-        return Err(laravel::abort(404));
+    if transfer.source_kind == "telegram" && transfer.destination_kind == "telegram" {
+        telegram_handoff::copy_account(owner, transfer_id, spool).await?;
+    } else if transfer.source_kind == "mesh" || transfer.destination_kind == "mesh" {
+        // The authenticated device drives both directions, including after a browser disconnect.
+        db::query!(
+            "UPDATE storage_provider_transfers SET status='in_progress', updated_at=clock_timestamp()
+            WHERE id={transfer_id} AND user_id={owner} AND status='pending' AND mesh_root_id IS NOT NULL"
+        )
+        .update()
+        .await?;
+    } else {
+        return Err(laravel::abort_with(
+            409,
+            "Transfer route does not support deferred execution.",
+        ));
     }
-    execute_claimed_transfer(owner, transfer_id, spool).await?;
     load_transfer_for_owner(owner, transfer_id).await
 }
 
@@ -1132,301 +1243,45 @@ pub async fn process_pending_cross_transfers(
     spool: &SpoolStorage,
     limit: i64,
 ) -> laravel::Result<CrossWorkerBatchReport> {
+    let limit = limit.clamp(1, 50);
+    let (settled, failed) = telegram_handoff::reconcile(limit).await?;
+    let backlog = crate::domains::transfers::durable::spool::MAX_FORWARD_BACKLOG as i64;
     let rows = db::query!(
-        "SELECT id, user_id
-         FROM storage_provider_transfers
-         WHERE status = 'pending'
-           AND (
-             (source_kind = 'telegram' AND destination_kind = 'telegram' AND operation = 'migrate')
-             OR (source_kind = 'telegram' AND destination_kind = 'mesh')
-           )
-         ORDER BY id ASC
-         LIMIT {limit}"
+        "SELECT t.id,t.user_id FROM storage_provider_transfers t
+         JOIN users u ON u.id=t.user_id AND u.suspended_at IS NULL
+         WHERE t.status IN ('pending','in_progress') AND t.source_kind='telegram'
+            AND t.destination_kind='telegram' AND t.bytes_transferred<t.bytes_total
+            AND (t.telegram_upload_id IS NULL OR EXISTS(
+                SELECT 1 FROM upload_transfers child WHERE child.id=t.telegram_upload_id AND child.user_id=t.user_id
+                    AND child.state IN ('queued','transferring','retry_waiting') AND child.tus_terminated_at IS NULL
+                    AND child.tus_expires_at>statement_timestamp() AND t.bytes_transferred-child.confirmed_bytes<{backlog}))
+         ORDER BY t.updated_at,t.id LIMIT {limit}"
     )
     .select()
     .await?;
 
     let mut report = CrossWorkerBatchReport {
-        processed: 0,
+        processed: settled,
         completed: 0,
-        failed: 0,
+        failed,
     };
-
     for row in rows {
-        let id: i64 = row.try_get("id")?;
-        let owner: i64 = row.try_get("user_id")?;
+        let id = row.try_get("id")?;
+        let owner = row.try_get("user_id")?;
         report.processed += 1;
-        match execute_claimed_transfer(owner, id, spool).await {
-            Ok(()) => report.completed += 1,
-            Err(_) => report.failed += 1,
+        if let Err(error) = telegram_handoff::copy_account(owner, id, spool).await {
+            if error.status().as_u16() == 429 {
+                continue;
+            }
+            report.failed += 1;
+            db::query!(
+                "UPDATE storage_provider_transfers SET updated_at=clock_timestamp(),
+                error_message='Could not resume. Check the source file, account and transfer worker.'
+                WHERE id={id} AND user_id={owner} AND status IN ('pending','in_progress')"
+            )
+            .update()
+            .await?;
         }
     }
-
     Ok(report)
-}
-
-async fn execute_claimed_transfer(owner: i64, transfer_id: i64, spool: &SpoolStorage) -> laravel::Result<()> {
-    let claimed = db::query!(
-        "UPDATE storage_provider_transfers
-         SET status = 'in_progress', error_message = NULL, updated_at = clock_timestamp()
-         WHERE id = {transfer_id} AND user_id = {owner} AND status = 'pending'
-         RETURNING source_kind, destination_kind, operation, source_file_id, destination_ref, bytes_total, source_sha256"
-    )
-    .select_one()
-    .await?;
-
-    let Some(row) = claimed else {
-        return Err(laravel::abort_with(
-            409,
-            "Only pending cross-provider transfers can be executed.",
-        ));
-    };
-
-    let src_kind: String = row.try_get("source_kind")?;
-    let dst_kind: String = row.try_get("destination_kind")?;
-    let _op: String = row.try_get("operation")?;
-    let source_file_id: Option<i64> = row.try_get("source_file_id")?;
-    let dst_ref: String = row.try_get("destination_ref")?;
-    let expected_sha_hex: Option<String> = row.try_get("source_sha256")?;
-
-    if src_kind == "mesh" && dst_kind == "telegram" {
-        let _ = db::query!(
-            "UPDATE storage_provider_transfers SET status = 'pending', updated_at = clock_timestamp()
-             WHERE id = {transfer_id} AND user_id = {owner}"
-        )
-        .update()
-        .await;
-        return Err(laravel::abort_with(
-            409,
-            "Mesh -> Telegram requires an active Mesh agent RemoteFs stream.",
-        ));
-    }
-
-    let exec_result: laravel::Result<()> = match (src_kind.as_str(), dst_kind.as_str()) {
-        ("telegram", "telegram") => {
-            execute_telegram_migration(
-                owner,
-                transfer_id,
-                spool,
-                source_file_id,
-                &dst_ref,
-                expected_sha_hex.as_deref(),
-            )
-            .await
-        }
-        ("telegram", "mesh") => {
-            execute_telegram_to_mesh_stage(
-                owner,
-                transfer_id,
-                spool,
-                source_file_id,
-                &dst_ref,
-                expected_sha_hex.as_deref(),
-            )
-            .await
-        }
-        _ => Err(laravel::abort_with(
-            409,
-            "Transfer route does not require deferred execution.",
-        )),
-    };
-
-    if let Err(err) = exec_result {
-        let msg = err.to_string();
-        let _ = db::query!(
-            "UPDATE storage_provider_transfers
-             SET status = 'failed', error_message = {msg}, updated_at = clock_timestamp()
-             WHERE id = {transfer_id} AND user_id = {owner}"
-        )
-        .update()
-        .await;
-        return Err(err);
-    }
-
-    Ok(())
-}
-
-async fn execute_telegram_migration(
-    owner: i64,
-    transfer_id: i64,
-    spool: &SpoolStorage,
-    source_file_id: Option<i64>,
-    dst_ref: &str,
-    expected_sha_hex: Option<&str>,
-) -> laravel::Result<()> {
-    let file_id = source_file_id
-        .filter(|id| *id > 0)
-        .ok_or_else(|| laravel::abort_with(422, "Missing source_file_id."))?;
-    let target_session_id = dst_ref
-        .strip_prefix("telegram:")
-        .and_then(|s| s.split(':').next())
-        .and_then(|s| s.parse::<i64>().ok())
-        .filter(|id| *id > 0)
-        .ok_or_else(|| laravel::abort_with(422, "Invalid Telegram target session reference."))?;
-
-    let obj_row = db::query!(
-        "SELECT f.object_id, o.size_bytes
-         FROM files f
-         JOIN storage_objects o ON o.id = f.object_id AND o.user_id = f.user_id
-         WHERE f.id = {file_id} AND f.user_id = {owner} AND f.deleted_at IS NULL"
-    )
-    .select_one()
-    .await?
-    .ok_or_else(|| laravel::abort_with(404, "Source file unavailable."))?;
-    let oid: i64 = obj_row.try_get("object_id")?;
-    let size_bytes: i64 = obj_row.try_get("size_bytes")?;
-
-    let _ = enforce_telegram_session_limits(owner, target_session_id, size_bytes).await?;
-
-    let spool_handle = spool.open()?;
-    let source = spool_handle
-        .verified_source_for(owner, oid, qos::ReadClass::Bulk)
-        .await
-        .map_err(|_| laravel::abort_with(503, "Verified source bytes unavailable in local spool."))?;
-
-    let part_size = NonZeroU32::new(PART_SIZE as u32).ok_or_else(|| laravel::abort_with(500, "Invalid part size."))?;
-    let provider_limit = NonZeroU32::new(4000).ok_or_else(|| laravel::abort_with(500, "Invalid provider limit."))?;
-    let width = NonZeroU32::new(4).ok_or_else(|| laravel::abort_with(500, "Invalid width."))?;
-
-    let (public_id, _) = spool_handle
-        .reserve_tus(
-            owner,
-            FileSize::new(source.size)?,
-            part_size,
-            provider_limit,
-            width,
-            TusReservationOptions {
-                metadata: String::new(),
-                ttl_seconds: 86_400,
-            },
-        )
-        .await?;
-    let new_upload_id = durable::tus_info(owner, &public_id).await?.id;
-    let _binding = telegram::provider::bind(owner, new_upload_id, target_session_id).await?;
-
-    let mut hasher = Sha256::new();
-    let mut offset: u64 = 0;
-    while offset < source.size {
-        let chunk = source.read_next(offset, source.size).await?;
-        let chunk_len = chunk.len() as u64;
-        hasher.update(&chunk);
-        let ingress = durable::acquire_ingress(owner, new_upload_id, 60).await?;
-        let append_res = spool_handle
-            .append_ingress(&ingress, ByteCount::new(offset)?, chunk)
-            .await;
-        let release_res = durable::release_ingress(&ingress).await;
-        append_res?;
-        release_res?;
-        offset += chunk_len;
-    }
-
-    let computed_hex = hex_lower(&hasher.finalize());
-    if let Some(expected) = expected_sha_hex
-        && !expected.eq_ignore_ascii_case(&computed_hex)
-    {
-        return Err(laravel::abort_with(
-            409,
-            "Migrated stream SHA-256 mismatch against source object.",
-        ));
-    }
-
-    let final_ref = format!("telegram:{target_session_id}:transfer:{}", new_upload_id.get());
-    let total_i64 = i64::try_from(source.size)?;
-    db::query!(
-        "UPDATE storage_provider_transfers
-         SET destination_ref = {final_ref},
-             bytes_transferred = {total_i64},
-             destination_sha256 = {computed_hex},
-             verified = true,
-             status = 'completed',
-             completed_at = clock_timestamp(),
-             updated_at = clock_timestamp()
-         WHERE id = {transfer_id} AND user_id = {owner}"
-    )
-    .update()
-    .await?;
-
-    Ok(())
-}
-
-async fn execute_telegram_to_mesh_stage(
-    owner: i64,
-    transfer_id: i64,
-    spool: &SpoolStorage,
-    source_file_id: Option<i64>,
-    dst_ref: &str,
-    expected_sha_hex: Option<&str>,
-) -> laravel::Result<()> {
-    let file_id = source_file_id
-        .filter(|id| *id > 0)
-        .ok_or_else(|| laravel::abort_with(422, "Missing source_file_id."))?;
-    let mut parts = dst_ref.strip_prefix("mesh:").unwrap_or("").split(':');
-    let device_id = parts
-        .next()
-        .and_then(|s| s.parse::<i64>().ok())
-        .filter(|id| *id > 0)
-        .ok_or_else(|| laravel::abort_with(422, "Invalid Mesh device target."))?;
-    let root_id = parts
-        .next()
-        .and_then(|s| s.parse::<i64>().ok())
-        .filter(|id| *id > 0)
-        .ok_or_else(|| laravel::abort_with(422, "Invalid Mesh root target."))?;
-
-    let root_row = db::query!(
-        "SELECT d.revoked_at IS NOT NULL AS device_revoked, r.allow_write
-         FROM mesh_shared_roots r
-         JOIN mesh_devices d ON d.id = r.device_id AND d.user_id = r.user_id
-         WHERE r.id = {root_id} AND r.device_id = {device_id} AND r.user_id = {owner}"
-    )
-    .select_one()
-    .await?
-    .ok_or_else(|| laravel::abort_with(404, "Target Mesh shared root unavailable."))?;
-    if root_row.try_get::<bool>("device_revoked")? {
-        return Err(laravel::abort_with(409, "Destination Mesh device has been revoked."));
-    }
-    if !root_row.try_get::<bool>("allow_write")? {
-        return Err(laravel::abort_with(403, "Destination Mesh root denies write access."));
-    }
-
-    let oid =
-        db::query!("SELECT object_id FROM files WHERE id = {file_id} AND user_id = {owner} AND deleted_at IS NULL")
-            .scalar::<i64>()
-            .await?
-            .ok_or_else(|| laravel::abort_with(404, "Source file unavailable."))?;
-
-    let spool_handle = spool.open()?;
-    let source = spool_handle
-        .verified_source_for(owner, oid, qos::ReadClass::Bulk)
-        .await
-        .map_err(|_| laravel::abort_with(503, "Verified source bytes unavailable in local spool."))?;
-
-    let mut hasher = Sha256::new();
-    let mut offset: u64 = 0;
-    while offset < source.size {
-        let chunk = source.read_next(offset, source.size).await?;
-        offset += chunk.len() as u64;
-        hasher.update(&chunk);
-    }
-
-    let computed_hex = hex_lower(&hasher.finalize());
-    if let Some(expected) = expected_sha_hex
-        && !expected.eq_ignore_ascii_case(&computed_hex)
-    {
-        return Err(laravel::abort_with(409, "Source spool SHA-256 verification failed."));
-    }
-
-    let total_i64 = i64::try_from(source.size)?;
-    db::query!(
-        "UPDATE storage_provider_transfers
-         SET bytes_transferred = {total_i64},
-             destination_sha256 = {computed_hex},
-             verified = true,
-             status = 'verified',
-             updated_at = clock_timestamp()
-         WHERE id = {transfer_id} AND user_id = {owner}"
-    )
-    .update()
-    .await?;
-
-    Ok(())
 }

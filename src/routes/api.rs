@@ -4,7 +4,7 @@ use serde_json::json;
 
 use crate::domains::discovery::http::handlers::ai as ai_api;
 use crate::domains::identity::http::handlers::api_v1;
-use crate::domains::storage::http::handlers::mesh as mesh_api;
+use crate::domains::storage::http::handlers::{mesh as mesh_api, mesh_telegram};
 use crate::http::handlers::readiness;
 
 pub fn routes(route: &mut Router) {
@@ -53,6 +53,7 @@ pub fn routes(route: &mut Router) {
                     route
                         .post("/v1/mesh/heartbeat", mesh_api::agent_heartbeat)
                         .middleware(LimitBody::bytes(16384));
+                    route.get("/v1/mesh/telegram-transfers", mesh_telegram::index);
                     route.get("/v1/mesh/identity", mesh_api::agent_identity);
                     route.get("/v1/mesh/manifest", mesh_api::agent_manifest);
                     route.get("/v1/mesh/transfers/pending", mesh_api::agent_pending_transfers);
@@ -82,6 +83,13 @@ pub fn routes(route: &mut Router) {
                     );
                 });
         });
+
+    route
+        .post("/v1/mesh/telegram-transfers/{id}", mesh_telegram::store)
+        .middleware(crate::domains::storage::http::middleware::mesh_https::require_mesh_https)
+        .middleware(Throttle::per_second(128).bucket("mesh-chunks"))
+        .middleware(LimitBody::bytes(704 * 1024))
+        .middleware(crate::domains::storage::http::middleware::mesh_chunks::admit_mesh_chunk);
 
     route.fallback(async || laravel::abort(404));
 }

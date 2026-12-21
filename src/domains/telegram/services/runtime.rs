@@ -6,6 +6,10 @@ use super::{
     registry::{self, ConnectionKind, SessionError, SessionState},
     session::PostgresSession,
 };
+use crate::domains::networking::services::{
+    http_connect_bridge::HttpConnectBridge,
+    tunnel_activity::{ActivitySender, TunnelActivity},
+};
 use crate::domains::telegram::dto::{
     discovery::{DialogListPage, DiscoveredDialog, DiscoveredDocument, RawDiscoveredMessage, RawDocumentLocator},
     managed_inbox::{IncomingInboxMessage, UpdateCursor},
@@ -66,6 +70,7 @@ pub struct Runtime {
     client: Client,
     runner: Option<JoinHandle<()>>,
     sender_joined: bool,
+    cancel_connect: Arc<tokio::sync::Notify>,
     route_reconnects: u8,
     heartbeat: JoinHandle<()>,
     ownership_failed: Arc<AtomicBool>,
@@ -75,27 +80,19 @@ pub struct Runtime {
     challenge: Challenge,
     attempts: u8,
     api_id: i32,
-    http_bridge: Option<crate::domains::networking::services::http_connect_bridge::HttpConnectBridge>,
+    http_bridge: Option<HttpConnectBridge>,
+    activity: ActivitySender,
     proxied: bool,
     allow_direct: bool,
 }
 
 async fn resolve_grammers_proxy(
     route: Option<ProxyRoute>,
-) -> laravel::Result<(
-    Option<String>,
-    Option<crate::domains::networking::services::http_connect_bridge::HttpConnectBridge>,
-)> {
-    match route {
-        None => Ok((None, None)),
-        Some(route) if route.scheme() == crate::domains::networking::services::proxy::ProxyScheme::HttpConnect => {
-            let bridge =
-                crate::domains::networking::services::http_connect_bridge::HttpConnectBridge::start(&route).await?;
-            let url = bridge.socks5_url();
-            Ok((Some(url), Some(bridge)))
-        }
-        Some(route) => Ok((Some(route.into_url()), None)),
-    }
+    activity: &ActivitySender,
+) -> laravel::Result<(Option<String>, Option<HttpConnectBridge>)> {
+    let Some(route) = route else { return Ok((None, None)) };
+    let bridge = HttpConnectBridge::start_observed(&route, activity.clone()).await?;
+    Ok((Some(bridge.socks5_url()), Some(bridge)))
 }
 
 #[derive(Clone, Debug)]
@@ -629,17 +626,28 @@ impl Runtime {
         proxy_url: Option<String>,
         allow_direct: bool,
     ) -> laravel::Result<Self> {
-        Self::start_inner(user_id, id, api_id, proxy_url, allow_direct, false).await
+        let route = proxy_url.as_deref().map(ProxyRoute::parse).transpose()?;
+        Self::start_with_route(user_id, id, api_id, route, allow_direct).await
+    }
+
+    pub(crate) async fn start_with_route(
+        user_id: i64,
+        id: i64,
+        api_id: i32,
+        route: Option<ProxyRoute>,
+        allow_direct: bool,
+    ) -> laravel::Result<Self> {
+        Self::start_inner(user_id, id, api_id, route, allow_direct, false).await
     }
 
     pub(in crate::domains::telegram) async fn start_for_browser_auth(
         user_id: i64,
         id: i64,
         api_id: i32,
-        proxy_url: Option<String>,
+        parsed_route: Option<ProxyRoute>,
         allow_direct: bool,
     ) -> laravel::Result<Self> {
-        Self::start_inner(user_id, id, api_id, proxy_url, allow_direct, true).await
+        Self::start_inner(user_id, id, api_id, parsed_route, allow_direct, true).await
     }
 
     pub(in crate::domains::telegram) fn has_persisted_checkpoint(&self) -> bool {
@@ -650,14 +658,13 @@ impl Runtime {
         user_id: i64,
         id: i64,
         api_id: i32,
-        proxy_url: Option<String>,
+        parsed_route: Option<ProxyRoute>,
         allow_direct: bool,
         allow_request_context: bool,
     ) -> laravel::Result<Self> {
-        if api_id <= 0 || (!allow_direct && proxy_url.is_none()) {
+        if api_id <= 0 || (!allow_direct && parsed_route.is_none()) {
             return Err(SessionError::Unavailable.into());
         }
-        let parsed_route = proxy_url.as_deref().map(ProxyRoute::parse).transpose()?;
         let context = laravel::context::Context::current().ok_or(SessionError::Unavailable)?;
         if !allow_request_context && context.is_request() {
             return Err(SessionError::Unavailable.into());
@@ -665,20 +672,22 @@ impl Runtime {
         let spool = laravel::config().section::<crate::config::SpoolStorage>().open()?;
         let session = Arc::new(PostgresSession::open_guarded(user_id, id, &spool).await?);
         let proxied = parsed_route.is_some();
-        let (grammers_proxy_url, http_bridge) = match resolve_grammers_proxy(parsed_route).await {
+        let (activity, routes) = TunnelActivity::channel(!proxied);
+        let (grammers_proxy_url, http_bridge) = match resolve_grammers_proxy(parsed_route, &activity).await {
             Ok(resolved) => resolved,
             Err(error) => {
                 let _ = registry::release(session.lease()).await;
                 return Err(error);
             }
         };
-        let (client, runner) = Self::sender(&session, api_id, grammers_proxy_url);
+        let (client, runner, cancel_connect) = Self::sender(&session, api_id, grammers_proxy_url);
         let ownership_failed = Arc::new(AtomicBool::new(false));
-        let heartbeat = Self::spawn_heartbeat(session.clone(), ownership_failed.clone(), HEARTBEAT_INTERVAL);
+        let heartbeat = Self::spawn_heartbeat(session.clone(), ownership_failed.clone(), HEARTBEAT_INTERVAL, routes);
         Ok(Self {
             session,
             client,
             runner: Some(runner),
+            cancel_connect,
             sender_joined: false,
             route_reconnects: 0,
             heartbeat,
@@ -690,17 +699,39 @@ impl Runtime {
             attempts: 0,
             api_id,
             http_bridge,
+            activity,
             proxied,
             allow_direct,
         })
     }
 
-    fn spawn_heartbeat(session: Arc<PostgresSession>, failed: Arc<AtomicBool>, interval: Duration) -> JoinHandle<()> {
+    fn spawn_heartbeat(
+        session: Arc<PostgresSession>,
+        failed: Arc<AtomicBool>,
+        interval: Duration,
+        mut routes: tokio::sync::watch::Receiver<TunnelActivity>,
+    ) -> JoinHandle<()> {
         laravel::task::spawn(async move {
+            // Coalesce bursts of DC opens/closes without blocking the transport.
+            // Acquisition already published an idle route. Direct mode has no bridge event.
+            if routes.borrow().snapshot().0 == "direct" {
+                routes.mark_changed();
+            }
             loop {
-                tokio::time::sleep(interval).await;
+                tokio::select! {
+                    _ = tokio::time::sleep(interval) => {},
+                    changed = routes.changed() => {
+                        if changed.is_err() { break; }
+                        tokio::time::sleep(Duration::from_millis(100).min(interval)).await;
+                    }
+                }
+                let (mode, ids) = routes.borrow_and_update().snapshot();
                 if !matches!(
-                    tokio::time::timeout(HEARTBEAT_TIMEOUT, registry::heartbeat(session.lease())).await,
+                    tokio::time::timeout(
+                        HEARTBEAT_TIMEOUT,
+                        registry::heartbeat_with_routes(session.lease(), Some(mode), &ids)
+                    )
+                    .await,
                     Ok(Ok(()))
                 ) {
                     failed.store(true, Ordering::Release);
@@ -744,38 +775,23 @@ impl Runtime {
     }
 
     pub(crate) async fn check_shared_ownership(&self) -> laravel::Result<()> {
-        let valid = tokio::time::timeout(
-            HEARTBEAT_TIMEOUT,
-            super::rpc::ensure_valid_session(self.session.lease().user_id(), self.session.lease().id()),
-        )
-        .await;
-        if let Ok(Err(ref error)) = valid
-            && error.downcast_ref::<super::rpc::InvalidSession>().is_some()
-        {
-            self.ownership_failed.store(true, Ordering::Release);
-            return Err(super::rpc::InvalidSession.into());
-        }
-        if !matches!(valid, Ok(Ok(())))
-            || self.ownership_failed.load(Ordering::Acquire)
-            || self.heartbeat.is_finished()
-            || self.runner.as_ref().is_none_or(|runner| runner.is_finished())
-            || !matches!(
-                tokio::time::timeout(HEARTBEAT_TIMEOUT, registry::check_current(self.session.lease())).await,
-                Ok(Ok(()))
-            )
-        {
-            self.ownership_failed.store(true, Ordering::Release);
-            self.client.disconnect();
-            return Err(SessionError::Unavailable.into());
-        }
-        match tokio::time::timeout(
-            HEARTBEAT_TIMEOUT,
-            super::rpc::ensure_dc_route(self.session.lease().user_id(), self.session.lease().id()),
-        )
-        .await
-        {
-            Ok(Ok(())) => Ok(()),
-            Ok(Err(error)) if error.downcast_ref::<super::rpc::DcMigrationRequired>().is_some() => Err(error),
+        // Read revocation, lease ownership and DC restrictions in one PostgreSQL snapshot.
+        let persisted = tokio::time::timeout(HEARTBEAT_TIMEOUT, registry::check_current(self.session.lease())).await;
+        match persisted {
+            Ok(Err(error)) if error.downcast_ref::<super::rpc::InvalidSession>().is_some() => {
+                self.ownership_failed.store(true, Ordering::Release);
+                Err(error)
+            }
+            Ok(Ok(redirect))
+                if !self.ownership_failed.load(Ordering::Acquire)
+                    && !self.heartbeat.is_finished()
+                    && self.runner.as_ref().is_some_and(|runner| !runner.is_finished()) =>
+            {
+                match redirect {
+                    Some(migration) => Err(migration.into()),
+                    None => Ok(()),
+                }
+            }
             _ => {
                 self.ownership_failed.store(true, Ordering::Release);
                 self.client.disconnect();
@@ -784,7 +800,11 @@ impl Runtime {
         }
     }
 
-    fn sender(session: &Arc<PostgresSession>, api_id: i32, proxy_url: Option<String>) -> (Client, JoinHandle<()>) {
+    fn sender(
+        session: &Arc<PostgresSession>,
+        api_id: i32,
+        proxy_url: Option<String>,
+    ) -> (Client, JoinHandle<()>, Arc<tokio::sync::Notify>) {
         let pool = SenderPool::with_configuration(
             session.clone(),
             api_id,
@@ -795,10 +815,26 @@ impl Runtime {
             },
         );
         let client = Client::new(pool.handle);
-        let runner = laravel::task::spawn(pool.runner.run());
+        let cancel_connect = Arc::new(tokio::sync::Notify::new());
+        let cancelled = cancel_connect.clone();
+        let session = session.clone();
+        let runner = laravel::task::spawn(async move {
+            let mut run = std::pin::pin!(pool.runner.run());
+            tokio::select! {
+                _ = &mut run => {}
+                _ = cancelled.notified() => {
+                    // Grammers 0.12 awaits the initial handshake inline and cannot read Quit.
+                    // It calls set_dc_option before spawning any sender. Once that starts,
+                    // keep polling this same future to finish writes and join all senders.
+                    if session.dc_write_started() {
+                        run.await;
+                    }
+                }
+            }
+        });
         // This runtime is for RPCs; update consumption is not enabled yet.
         drop(pool.updates);
-        (client, runner)
+        (client, runner, cancel_connect)
     }
 
     fn checked_result<T>(&self, result: laravel::Result<T>) -> laravel::Result<T> {
@@ -887,17 +923,59 @@ impl Runtime {
 
     /// Check the real authorized identity before exposing an account as usable.
     pub async fn restore(&mut self) -> laravel::Result<AuthOutcome> {
-        self.restore_expected(None, false).await
+        self.restore_expected(None, false, RPC_DEADLINE).await
+    }
+
+    /// Only an explicit personal sign-in may resume a redirect left by an older build.
+    pub(crate) async fn prepare_pending_login(&self) -> laravel::Result<()> {
+        use grammers_client::session::Session;
+        let lease = self.session.lease();
+        if lease.kind() != ConnectionKind::Personal
+            || lease.state() != SessionState::Pending
+            || lease.account_id().is_none()
+            || !self.has_persisted_checkpoint()
+            || !matches!(self.challenge, Challenge::Idle)
+        {
+            return Ok(());
+        }
+        if let Err(error) = self.check_shared_ownership().await {
+            let Some(target) = error
+                .downcast_ref::<super::rpc::DcMigrationRequired>()
+                .and_then(|redirect| redirect.target)
+                .filter(|dc| (1..=5).contains(dc))
+            else {
+                return Err(error);
+            };
+            if target == self.session.home_dc_id()? {
+                return Err(error);
+            }
+            self.check_flood().await?;
+            super::rpc::ensure_authenticated(lease.user_id(), lease.id()).await?;
+            self.session.resume_login_dc(target).await?;
+        }
+        Ok(())
     }
 
     pub(crate) async fn restore_interactive(&mut self) -> laravel::Result<AuthOutcome> {
-        self.restore_expected(None, true).await
+        self.prepare_pending_login().await?;
+        self.restore_expected(None, true, RPC_DEADLINE).await
+    }
+
+    pub(super) async fn restore_shared(&mut self, deadline: Duration) -> laravel::Result<AuthOutcome> {
+        self.restore_expected(None, false, deadline).await
+    }
+
+    pub(super) fn failed_to_open_tunnel(&self) -> bool {
+        self.http_bridge
+            .as_ref()
+            .is_some_and(HttpConnectBridge::attempted_without_tunnel)
     }
 
     async fn restore_expected(
         &mut self,
         expected: Option<(i64, i32)>,
         interactive: bool,
+        deadline: Duration,
     ) -> laravel::Result<AuthOutcome> {
         self.check_ownership().await?;
         self.check_flood().await?;
@@ -914,7 +992,7 @@ impl Runtime {
         // pending (including reconnected) connections to enter interactive login.
         if self.session.lease().state() == SessionState::Authorized && self.session.lease().account_id().is_some() {
             if let Err(error) = tokio::time::timeout(
-                RPC_DEADLINE,
+                deadline,
                 self.client
                     .invoke(&grammers_client::tl::functions::updates::GetState {}),
             )
@@ -924,7 +1002,7 @@ impl Runtime {
                 return Err(self.restore_failure(error).await);
             }
         } else {
-            let authorized = match tokio::time::timeout(RPC_DEADLINE, self.client.is_authorized())
+            let authorized = match tokio::time::timeout(deadline, self.client.is_authorized())
                 .await
                 .map_err(|_| SessionError::Remote)?
             {
@@ -936,7 +1014,7 @@ impl Runtime {
                 return Ok(AuthOutcome::NotAuthorized);
             }
         }
-        self.finish(expected).await
+        self.finish(expected, deadline).await
     }
 
     pub async fn request_code(&mut self, phone: &str, api_hash: &str) -> laravel::Result<AuthOutcome> {
@@ -949,6 +1027,7 @@ impl Runtime {
         {
             return Err(SessionError::Unavailable.into());
         }
+        self.check_flood().await?;
         self.challenge = Challenge::Blocked;
         let authorized = match tokio::time::timeout(RPC_DEADLINE, self.client.is_authorized())
             .await
@@ -989,7 +1068,7 @@ impl Runtime {
             .await
             .map_err(|_| SessionError::Remote)?
         {
-            Ok(_) => self.finish(None).await,
+            Ok(_) => self.finish(None, RPC_DEADLINE).await,
             Err(SignInError::PasswordRequired(token)) => {
                 self.challenge = Challenge::Password(token);
                 self.attempts = 0;
@@ -1018,7 +1097,7 @@ impl Runtime {
             .await
             .map_err(|_| SessionError::Remote)?
         {
-            Ok(_) => self.finish(None).await,
+            Ok(_) => self.finish(None, RPC_DEADLINE).await,
             Err(SignInError::InvalidPassword(token)) => {
                 self.challenge = Challenge::Password(token);
                 Ok(AuthOutcome::InvalidPassword)
@@ -1045,7 +1124,7 @@ impl Runtime {
     }
 
     async fn finalize_qr_success(&mut self) -> laravel::Result<QrLoginOutcome> {
-        match self.finish(None).await? {
+        match self.finish(None, RPC_DEADLINE).await? {
             AuthOutcome::Authorized(account) => Ok(QrLoginOutcome::Authorized(account)),
             _ => Err(SessionError::Identity.into()),
         }
@@ -1091,6 +1170,8 @@ impl Runtime {
                 if !is_valid_media_dc(dc_id) {
                     return Err(SessionError::Remote.into());
                 }
+                // get_me and the optional password step must use the DC that accepts the QR token.
+                grammers_client::session::Session::set_home_dc_id(self.session.as_ref(), dc_id).await?;
                 let imported = match tokio::time::timeout(
                     RPC_DEADLINE,
                     self.client
@@ -1146,14 +1227,14 @@ impl Runtime {
         {
             return Err(self.restore_failure(error).await);
         }
-        self.finish(None).await
+        self.finish(None, RPC_DEADLINE).await
     }
 
-    async fn finish(&mut self, expected: Option<(i64, i32)>) -> laravel::Result<AuthOutcome> {
+    async fn finish(&mut self, expected: Option<(i64, i32)>, deadline: Duration) -> laravel::Result<AuthOutcome> {
         self.check_ownership().await?;
         self.challenge = Challenge::Blocked;
         self.check_flood().await?;
-        let user = match tokio::time::timeout(RPC_DEADLINE, self.client.get_me())
+        let user = match tokio::time::timeout(deadline, self.client.get_me())
             .await
             .map_err(|_| SessionError::Remote)?
         {
@@ -1780,7 +1861,7 @@ impl Runtime {
             || self.heartbeat.is_finished()
             || !matches!(
                 tokio::time::timeout(HEARTBEAT_TIMEOUT, registry::check_current(self.session.lease())).await,
-                Ok(Ok(()))
+                Ok(Ok(_))
             )
         {
             self.ownership_failed.store(true, Ordering::Release);
@@ -1790,15 +1871,16 @@ impl Runtime {
         if grammers_client::session::Session::home_dc_id(self.session.as_ref())? != dc {
             return Err(SessionError::Identity.into());
         }
-        let (grammers_proxy_url, http_bridge) = resolve_grammers_proxy(Some(route)).await?;
-        let (client, runner) = Self::sender(&self.session, self.api_id, grammers_proxy_url);
+        let (grammers_proxy_url, http_bridge) = resolve_grammers_proxy(Some(route), &self.activity).await?;
+        let (client, runner, cancel_connect) = Self::sender(&self.session, self.api_id, grammers_proxy_url);
         self.http_bridge = http_bridge;
         self.client = client;
         self.runner = Some(runner);
+        self.cancel_connect = cancel_connect;
         self.sender_joined = false;
         self.proxied = true;
         self.challenge = Challenge::Idle;
-        if self.restore_expected(Some((account, dc)), false).await? != AuthOutcome::Authorized(account) {
+        if self.restore_expected(Some((account, dc)), false, RPC_DEADLINE).await? != AuthOutcome::Authorized(account) {
             self.challenge = Challenge::Blocked;
             return Err(SessionError::Identity.into());
         }
@@ -1833,6 +1915,11 @@ impl Runtime {
                 Err(SessionError::Shutdown.into())
             }
         }
+    }
+
+    pub(super) async fn shutdown_shared(self) -> laravel::Result<()> {
+        self.cancel_connect.notify_one();
+        self.shutdown().await
     }
 
     pub async fn shutdown(mut self) -> laravel::Result<()> {
@@ -2366,7 +2453,11 @@ impl Runtime {
         let fetch_target = normalized_limit.saturating_add(1);
 
         if let Some(msg_filter) = filter {
-            let mut iter = self.client.search_messages(peer_ref).filter(msg_filter);
+            let mut iter = self
+                .client
+                .search_messages(peer_ref)
+                .filter(msg_filter)
+                .limit(fetch_target);
             if let Some(oid) = offset_id.filter(|v| *v > 0) {
                 iter = iter.offset_id(oid);
             }
@@ -2466,7 +2557,32 @@ impl Runtime {
         offset: i64,
         limit: i32,
     ) -> Result<Vec<u8>, DiscoveryError> {
+        self.read_document_chunk_until(locator, offset, limit, std::future::pending())
+            .await
+    }
+
+    pub(super) async fn read_document_chunk_until(
+        &self,
+        locator: &RawDocumentLocator,
+        offset: i64,
+        limit: i32,
+        disconnected: impl std::future::Future<Output = ()>,
+    ) -> Result<Vec<u8>, DiscoveryError> {
+        // Drain the DB admission checks even when a range is cancelled mid-query.
         self.ensure_verified_for_discovery().await?;
+        tokio::select! {
+            biased;
+            _ = disconnected => Err(DiscoveryError::Unavailable("Playback stopped.".into())),
+            data = self.read_verified_document_chunk(locator, offset, limit) => data,
+        }
+    }
+
+    async fn read_verified_document_chunk(
+        &self,
+        locator: &RawDocumentLocator,
+        offset: i64,
+        limit: i32,
+    ) -> Result<Vec<u8>, DiscoveryError> {
         if !self.proxied && !self.allow_direct {
             return Err(DiscoveryError::Unauthorized);
         }
@@ -2605,6 +2721,9 @@ impl Runtime {
         match result {
             Ok(value) => Ok(value),
             Err(error) => {
+                if self.proxied && super::proxy::before_dispatch(&error) {
+                    return Err(DiscoveryError::ProxyUnavailable);
+                }
                 let mapped = map_invocation_error(&error);
                 // A provider block observed by any reader also applies to uploads
                 // and other readers of this sender. Keep file redirects local.
@@ -3438,8 +3557,8 @@ fn map_invocation_error(error: &InvocationError) -> DiscoveryError {
             DiscoveryError::Unauthorized
         }
         InvocationError::Rpc(rpc) => DiscoveryError::Unavailable(format!("Telegram RPC error: {}", rpc.name)),
-        InvocationError::Io(err) => DiscoveryError::Unavailable(format!("Telegram I/O error: {err}")),
-        other => DiscoveryError::Unavailable(format!("Telegram client error: {other}")),
+        InvocationError::Io(_) => DiscoveryError::Unavailable("Telegram network connection was interrupted.".into()),
+        _ => DiscoveryError::Unavailable("Telegram client unavailable.".into()),
     }
 }
 
@@ -3641,6 +3760,74 @@ mod tests {
             .await?,
             Some(true)
         );
+        Ok(())
+    }
+
+    #[laravel::test(app = runtime_test_app)]
+    async fn dc_migration_pending_personal_login_recovers_only_the_recorded_route() -> laravel::Result<()> {
+        use super::super::rpc::{self, DcMigrationRequired};
+        use crate::models::User;
+        use grammers_client::session::Session;
+
+        let owner = i64::try_from(User::factory().create().await?.id)?;
+        let id = registry::create(owner, ConnectionKind::Personal).await?;
+        let initial = PostgresSession::open(owner, id).await?;
+        initial.set_home_dc_id(2).await?;
+        registry::authorize(initial.lease(), 123456789, false, 2).await?;
+        initial.close().await?;
+        laravel::db::query!(
+            "UPDATE telegram_sessions SET state='pending', verified_home_dc=NULL, encrypted_snapshot=NULL
+             WHERE user_id={owner} AND id={id}"
+        )
+        .update()
+        .await?;
+
+        // A new phone challenge may redirect before the original identity is proven again.
+        let login = PostgresSession::open(owner, id).await?;
+        login.set_home_dc_id(2).await?;
+        login.set_home_dc_id(4).await?;
+        assert_eq!(login.home_dc_id()?, 4);
+        rpc::ensure_dc_route(owner, id).await?;
+        login.set_home_dc_id(2).await?;
+        login.close().await?;
+
+        // Older builds persisted this redirect as a block. Only interactive login resumes it.
+        rpc::record_dc_migration(owner, id, DcMigrationRequired { target: Some(4) }).await?;
+        let blocked = PostgresSession::open(owner, id).await?;
+        assert!(blocked.resume_login_dc(3).await.is_err());
+        assert!(blocked.set_home_dc_id(4).await.is_err());
+        assert_eq!(blocked.home_dc_id()?, 2);
+        assert_eq!(registry::info(owner, id).await?.migration_target_dc, Some(4));
+        blocked.close().await?;
+        let route = "socks5://127.0.0.1:1".to_owned();
+        let mut runtime = Runtime::start(owner, id, 1, Some(route), false).await?;
+        let err = runtime.restore().await.unwrap_err();
+        assert!(err.downcast_ref::<DcMigrationRequired>().is_some());
+        assert_eq!(runtime.session.home_dc_id()?, 2);
+        runtime.shutdown().await?;
+        let login = Runtime::start(owner, id, 1, Some("socks5://127.0.0.1:1".into()), false).await?;
+        super::super::flood::record(owner, id, 60).await?;
+        assert!(login.prepare_pending_login().await.is_err());
+        assert_eq!(registry::info(owner, id).await?.migration_target_dc, Some(4));
+        laravel::db::query!("UPDATE telegram_sessions SET flood_until=NULL WHERE id={id} AND user_id={owner}")
+            .update()
+            .await?;
+        login.prepare_pending_login().await?;
+        assert_eq!(login.session.home_dc_id()?, 4);
+        rpc::ensure_dc_route(owner, id).await?;
+        assert!(
+            registry::authorize(login.session.lease(), 987654321, false, 4)
+                .await
+                .is_err()
+        );
+        registry::authorize(login.session.lease(), 123456789, false, 4).await?;
+        // The lease was acquired while pending. A later write must still respect authorization.
+        assert!(login.session.set_home_dc_id(3).await.is_err());
+        login.shutdown().await?;
+        let reopened = PostgresSession::open(owner, id).await?;
+        assert_eq!(reopened.home_dc_id()?, 4);
+        assert_eq!(reopened.lease().account_id(), Some(123456789));
+        reopened.close().await?;
         Ok(())
     }
 
@@ -4432,7 +4619,8 @@ mod tests {
         .update()
         .await?;
         let failed = Arc::new(AtomicBool::new(false));
-        let task = Runtime::spawn_heartbeat(session.clone(), failed.clone(), Duration::from_millis(10));
+        let (_activity, routes) = TunnelActivity::channel(false);
+        let task = Runtime::spawn_heartbeat(session.clone(), failed.clone(), Duration::from_millis(10), routes);
         tokio::time::timeout(Duration::from_secs(3),async {
             loop {
                 if db::query!("SELECT last_heartbeat_at>clock_timestamp()-interval '5 seconds' FROM telegram_sessions WHERE id={id}").scalar::<bool>().await.unwrap()==Some(true) {break;}

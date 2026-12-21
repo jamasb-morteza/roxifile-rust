@@ -48,8 +48,9 @@ async fn load_proxy_summary(owner: i64, proxy_id: i64) -> laravel::Result<ProxyS
             (SELECT h.outcome FROM telegram_proxy_probes h
              WHERE h.proxy_id = p.id AND h.revision = p.revision AND h.layer = 'mtproto'
              ORDER BY h.id DESC LIMIT 1) AS mtproto,
-            (SELECT count(*)::bigint FROM telegram_sessions s
-             WHERE s.proxy_id = p.id AND s.user_id = p.user_id AND s.state <> 'invalidated') AS assigned_session_count
+            (SELECT count(*)::bigint FROM telegram_session_proxy_routes r
+             JOIN telegram_sessions s ON s.id=r.session_id AND s.user_id=r.user_id
+             WHERE r.proxy_id=p.id AND r.user_id=p.user_id AND s.state<>'invalidated') AS assigned_session_count
          FROM telegram_proxies p
          WHERE p.id = {proxy_id} AND p.user_id = {owner}"
     )
@@ -107,8 +108,9 @@ pub async fn list_proxies(user: &User) -> laravel::Result<Vec<ProxySummary>> {
             (SELECT h.outcome FROM telegram_proxy_probes h
              WHERE h.proxy_id = p.id AND h.revision = p.revision AND h.layer = 'mtproto'
              ORDER BY h.id DESC LIMIT 1) AS mtproto,
-            (SELECT count(*)::bigint FROM telegram_sessions s
-             WHERE s.proxy_id = p.id AND s.user_id = p.user_id AND s.state <> 'invalidated') AS assigned_session_count
+            (SELECT count(*)::bigint FROM telegram_session_proxy_routes r
+             JOIN telegram_sessions s ON s.id=r.session_id AND s.user_id=r.user_id
+             WHERE r.proxy_id=p.id AND r.user_id=p.user_id AND s.state<>'invalidated') AS assigned_session_count
          FROM telegram_proxies p
          WHERE p.user_id = {owner}
          ORDER BY p.id DESC
@@ -186,37 +188,16 @@ pub async fn delete_proxy(user: &User, proxy_id: i64) -> laravel::Result<()> {
     })
 }
 
-pub async fn assign_proxy_to_session(
+pub async fn assign_proxies_to_session(
     user: &User,
     session_id: i64,
-    proxy_id: Option<i64>,
-) -> laravel::Result<Option<String>> {
+    proxy_ids: Vec<i64>,
+    failure_limit: u8,
+) -> laravel::Result<Vec<String>> {
     let owner = identity::owner(user)?;
-    if session_id <= 0 {
-        return Err(laravel::abort_with(422, "Invalid Telegram connection identifier."));
-    }
-    let session_exists = db::query!(
-        "SELECT EXISTS(SELECT 1 FROM telegram_sessions WHERE id = {session_id} AND user_id = {owner} AND state <> 'invalidated')"
-    )
-    .scalar::<bool>()
-    .await?;
-    if session_exists != Some(true) {
-        return Err(laravel::abort(404));
-    }
-    if let Some(pid) = proxy_id {
-        ensure_owned_proxy(owner, pid).await?;
-        let enabled = db::query!("SELECT enabled FROM telegram_proxies WHERE id = {pid} AND user_id = {owner}")
-            .scalar::<bool>()
-            .await?;
-        if enabled != Some(true) {
-            return Err(laravel::abort_with(
-                409,
-                "Enable the selected proxy before assigning it.",
-            ));
-        }
-    }
-    proxy_registry::assign(owner, session_id, proxy_id).await?;
-    Ok(proxy_id.map(|id| id.to_string()))
+    proxy_registry::assign_many(owner, session_id, &proxy_ids, failure_limit).await?;
+    crate::observability::cache::invalidate_storage_capabilities(owner).await;
+    Ok(proxy_ids.into_iter().map(|id| id.to_string()).collect())
 }
 
 pub async fn get_proxy_diagnostics(user: &User, proxy_id: i64) -> laravel::Result<ProxyDetailResponse> {

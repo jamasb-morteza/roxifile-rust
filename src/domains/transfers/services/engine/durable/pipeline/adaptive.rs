@@ -371,13 +371,13 @@ pub async fn read_inputs(
             AND (x.ingress_bytes=x.total_bytes OR (x.tus_expires_at>clock_timestamp() AND x.ingress_bytes-x.confirmed_bytes>=x.part_size))) AS competing,
         COALESCE({assigned_proxy} AND p.enabled AND EXISTS(SELECT 1 FROM (SELECT DISTINCT ON (h.layer) h.outcome,h.finished_at FROM
             (SELECT id,layer,outcome,finished_at,revision FROM telegram_proxy_probes
-                WHERE proxy_id=p.id AND user_id={user} ORDER BY id DESC LIMIT 32) h
-            WHERE h.revision=p.revision AND (h.layer='socks5' OR ({dc}=2 AND h.layer IN ('dc2','mtproto')))
+                WHERE proxy_id=p.id AND user_id=s.user_id ORDER BY id DESC LIMIT 32) h
+            WHERE h.revision=p.revision AND (h.layer IN ('socks5','http_connect') OR ({dc}=2 AND h.layer IN ('dc2','mtproto')))
             ORDER BY h.layer,h.id DESC) latest
             WHERE latest.finished_at>=clock_timestamp()-interval '5 minutes' AND latest.outcome IN ('failed','timeout','auth_rejected')),false) AS degraded
         FROM upload_transfers t JOIN telegram_transfer_routes b ON b.transfer_id=t.id AND b.user_id=t.user_id
         JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.service_owner_id AND b.available
-        LEFT JOIN telegram_proxies p ON p.id=s.proxy_id AND p.user_id=s.user_id
+        LEFT JOIN telegram_proxies p ON p.id=(SELECT e.proxy_id FROM telegram_session_enabled_proxies e WHERE e.session_id=s.id AND e.user_id=s.user_id ORDER BY e.position LIMIT 1) AND p.user_id=s.user_id
         WHERE t.id={id} AND t.user_id={user} AND b.session_id={session} AND b.account_id={account} AND b.dc_id={dc}").select_one().await?
         .ok_or(super::DurableError::NotOwned)?;
     let total = u64::try_from(row.try_get::<i64>("total_bytes")?)?;

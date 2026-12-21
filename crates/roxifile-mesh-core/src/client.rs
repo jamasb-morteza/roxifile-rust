@@ -174,6 +174,42 @@ pub struct TransferProgressUpdate {
 }
 
 #[derive(Clone, Debug, Deserialize)]
+pub struct TelegramMeshTransfer {
+    #[serde(default)]
+    pub publish_authorized: bool,
+    pub id: i64,
+    pub request_id: String,
+    pub direction: String,
+    pub root_id: i64,
+    pub root_identity: String,
+    pub path: String,
+    pub size_bytes: i64,
+    pub sha256: Option<String>,
+    pub offset: i64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct TelegramMeshTransferAction {
+    pub request_id: String,
+    pub root_identity: String,
+    pub action: String,
+    pub offset: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size_bytes: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct TelegramMeshTransferReply {
+    pub offset: i64,
+    #[serde(default)]
+    pub data: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
 pub struct SignalMessage {
     pub id: String,
     pub from_device_id: Option<String>,
@@ -324,6 +360,40 @@ impl MeshControlClient {
             .await?;
         let wrap: Wrap = decode_json(resp).await?;
         Ok(wrap.data)
+    }
+
+    pub async fn pending_telegram_mesh_transfers(&self, bearer: &str) -> MeshResult<Vec<TelegramMeshTransfer>> {
+        #[derive(Deserialize)]
+        struct Wrap {
+            data: Vec<TelegramMeshTransfer>,
+        }
+        let resp = self
+            .http
+            .get(format!("{}/api/v1/mesh/telegram-transfers", self.base_url))
+            .bearer_auth(bearer)
+            .send()
+            .await?;
+        Ok(decode_json::<Wrap>(resp).await?.data)
+    }
+
+    pub async fn telegram_mesh_transfer_action(
+        &self,
+        bearer: &str,
+        transfer_id: i64,
+        action: &TelegramMeshTransferAction,
+    ) -> MeshResult<TelegramMeshTransferReply> {
+        let resp = self
+            .http
+            .post(format!(
+                "{}/api/v1/mesh/telegram-transfers/{transfer_id}",
+                self.base_url
+            ))
+            .bearer_auth(bearer)
+            .header("content-type", "application/json")
+            .body(serde_json::to_vec(action)?)
+            .send()
+            .await?;
+        decode_json(resp).await
     }
 
     pub async fn report_transfer_progress(

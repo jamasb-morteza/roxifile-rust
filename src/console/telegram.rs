@@ -65,6 +65,16 @@ pub async fn session_status(user_id: i64, session_id: i64, console: &mut Console
     Ok(())
 }
 
+/// Check the assigned proxy and home DC without opening a Telegram account session.
+#[command("telegram:route-check")]
+async fn check_route(user_id: i64, session_id: i64, console: &mut Console) -> laravel::Result<()> {
+    let dc = crate::domains::networking::proxy_probe::check_session_route(user_id, session_id).await?;
+    console.success(format!(
+        "Assigned proxy tunnel and unauthenticated Telegram DC{dc} MTProto probe passed."
+    ));
+    Ok(())
+}
+
 /// Explicitly reset a session's circuit breaker without bypassing FloodWait or quarantine gates.
 #[command("telegram:session-circuit-reset")]
 async fn reset_session_circuit(
@@ -163,7 +173,7 @@ pub async fn connect(
     {
         return Ok(());
     }
-    let mut runtime = Runtime::start(user_id, session_id, login.api_id, Some(route.route.into_url()), false).await?;
+    let mut runtime = Runtime::start_with_route(user_id, session_id, login.api_id, Some(route.route), false).await?;
     let result = async {
         match runtime.restore_interactive().await? {
             AuthOutcome::Authorized(account) => Ok(account),
@@ -323,7 +333,10 @@ pub async fn forward(
     console: &mut Console,
 ) -> laravel::Result<()> {
     use crate::domains::{
-        networking::{proxy::ProxyFile, proxy_registry},
+        networking::{
+            proxy::{ProxyFile, ProxyRoute},
+            proxy_registry,
+        },
         telegram::registry::SessionState,
     };
     use std::num::NonZeroU32;
@@ -368,13 +381,14 @@ pub async fn forward(
         .transpose()?;
     let active_route = if assigned_proxy {
         Some(proxy_registry::assigned(user_id, session_id).await?.route)
+    } else if let Some(file) = &control {
+        Some(file.read()?)
     } else {
-        control.as_ref().map(ProxyFile::read).transpose()?
-    };
-    let proxy = if let Some(route) = &active_route {
-        Some(route.as_str().to_owned())
-    } else {
-        proxy_prompt(console, direct).await?
+        proxy_prompt(console, direct)
+            .await?
+            .as_deref()
+            .map(ProxyRoute::parse)
+            .transpose()?
     };
     let spool = spool_config.open()?;
     let shutdown = console.trap_shutdown()?;
@@ -386,7 +400,6 @@ pub async fn forward(
             direct,
             assigned_proxy,
             active_route,
-            proxy,
             control: control.as_ref(),
             width,
             adaptive,
@@ -954,6 +967,7 @@ pub async fn roxi_auth(
     }
     let mut runtime = Runtime::start(user_id, session_id, login.api_id, Some(login.proxy_url.clone()), false).await?;
     let result = async {
+        runtime.prepare_pending_login().await?;
         match runtime.restore().await? {
             AuthOutcome::Authorized(account) => Ok(account),
             AuthOutcome::NotAuthorized => {
