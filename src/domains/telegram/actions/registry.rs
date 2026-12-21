@@ -466,6 +466,33 @@ pub(crate) async fn confirm_reconnect(
     check(changed)
 }
 
+/// Discard an unverified or rejected pending login checkpoint while preserving
+/// any bound `telegram_account_id` identity guard for reconnection.
+#[cfg_attr(not(feature = "grammers-client"), allow(dead_code))]
+pub(crate) async fn clear_pending_snapshot(lease: &SessionLease) -> laravel::Result<()> {
+    if lease.state != SessionState::Pending {
+        return Err(SessionError::Unavailable.into());
+    }
+    let id = lease.id;
+    let user = lease.user_id;
+    let fence = lease.fence;
+    let token = lease.token.as_str();
+    let changed = db::query!(
+        "UPDATE telegram_sessions
+         SET encrypted_snapshot=NULL,
+             verified_home_dc=NULL,
+             dc_migration_required_at=NULL,
+             migration_target_dc=NULL,
+             updated_at=clock_timestamp()
+         WHERE id={id} AND user_id={user} AND fence={fence} AND owner_token::text={token}
+           AND last_heartbeat_at>clock_timestamp()-interval '90 seconds'
+           AND state='pending' AND invalid_session_at IS NULL"
+    )
+    .update()
+    .await?;
+    check(changed)
+}
+
 /// Internal callers must prove sender shutdown before releasing ownership.
 /// Never expose this as an ordinary HTTP endpoint.
 pub async fn release(lease: &SessionLease) -> laravel::Result<()> {

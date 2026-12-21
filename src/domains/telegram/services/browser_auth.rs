@@ -173,6 +173,46 @@ mod live {
         }
     }
 
+    fn is_rejected_account_error(error: &laravel::Error) -> bool {
+        matches!(
+            error.downcast_ref::<crate::domains::telegram::actions::registry::SessionError>(),
+            Some(
+                crate::domains::telegram::actions::registry::SessionError::Identity
+                    | crate::domains::telegram::actions::registry::SessionError::AccountAlreadyLinked
+            )
+        )
+    }
+
+    async fn replace_rejected_pending_runtime(
+        runtime_slot: &mut Option<Runtime>,
+        owner: i64,
+        session_id: i64,
+        api_id: i32,
+        proxy_url: Option<ProxyRoute>,
+        allow_direct: bool,
+    ) -> laravel::Result<()> {
+        if let Some(old) = runtime_slot.take() {
+            old.discard_rejected_pending_auth().await?;
+        }
+        let fresh = Runtime::start_for_browser_auth(owner, session_id, api_id, proxy_url, allow_direct).await?;
+        *runtime_slot = Some(fresh);
+        Ok(())
+    }
+
+    async fn teardown_runtime(runtime_slot: &mut Option<Runtime>, discard_pending: bool, session_id: i64, label: &str) {
+        let Some(runtime) = runtime_slot.take() else {
+            return;
+        };
+        let res = if discard_pending {
+            runtime.discard_rejected_pending_auth().await
+        } else {
+            runtime.shutdown_browser_auth().await
+        };
+        if let Err(error) = res {
+            tracing::warn!(session_id, "{label} runtime shutdown error: {error}");
+        }
+    }
+
     pub async fn start_phone_login(owner: i64, session_id: i64, phone: String) -> laravel::Result<BrowserAuthStep> {
         reserve_flow_slot(owner)?;
 
@@ -207,8 +247,9 @@ mod live {
         }
 
         if let Err(error) = laravel::task::background(async move {
-            let mut runtime =
-                match Runtime::start_for_browser_auth(owner, session_id, api_id, proxy_url, allow_direct).await {
+            let runtime =
+                match Runtime::start_for_browser_auth(owner, session_id, api_id, proxy_url.clone(), allow_direct).await
+                {
                     Ok(rt) => rt,
                     Err(error) => {
                         let _ = init_tx.send(Err(error));
@@ -218,34 +259,80 @@ mod live {
                         return Ok(());
                     }
                 };
+            let mut runtime_slot = Some(runtime);
 
             let initial_fut = async {
-                if runtime.has_persisted_checkpoint() {
-                    runtime.prepare_pending_login().await?;
-                    match runtime.restore().await {
+                let has_checkpoint = runtime_slot.as_ref().is_some_and(Runtime::has_persisted_checkpoint);
+                if has_checkpoint {
+                    if let Some(rt) = runtime_slot.as_ref() {
+                        rt.prepare_pending_login().await?;
+                    }
+                    let restore_res = match runtime_slot.as_mut() {
+                        Some(rt) => rt.restore().await,
+                        None => return Err(laravel::abort_with(500, "Telegram auth runtime unavailable.")),
+                    };
+                    match restore_res {
                         Ok(AuthOutcome::Authorized(account)) => Ok(AuthOutcome::Authorized(account)),
-                        Ok(AuthOutcome::NotAuthorized) => runtime.request_code(&phone, &api_hash).await,
+                        Ok(AuthOutcome::NotAuthorized) => match runtime_slot.as_mut() {
+                            Some(rt) => rt.request_code(&phone, &api_hash).await,
+                            None => Err(laravel::abort_with(500, "Telegram auth runtime unavailable.")),
+                        },
                         Ok(other) => Ok(other),
+                        Err(error) if is_rejected_account_error(&error) => {
+                            tracing::warn!(
+                                session_id,
+                                "Discarding stale rejected pending Telegram checkpoint before phone login: {error}"
+                            );
+                            replace_rejected_pending_runtime(
+                                &mut runtime_slot,
+                                owner,
+                                session_id,
+                                api_id,
+                                proxy_url.clone(),
+                                allow_direct,
+                            )
+                            .await?;
+                            match runtime_slot.as_mut() {
+                                Some(rt) => rt.request_code(&phone, &api_hash).await,
+                                None => Err(laravel::abort_with(500, "Telegram auth runtime unavailable.")),
+                            }
+                        }
                         Err(error) => Err(error),
                     }
                 } else {
-                    runtime.request_code(&phone, &api_hash).await
+                    match runtime_slot.as_mut() {
+                        Some(rt) => rt.request_code(&phone, &api_hash).await,
+                        None => Err(laravel::abort_with(500, "Telegram auth runtime unavailable.")),
+                    }
                 }
             };
             let initial = tokio::select! {
                 _ = abort_rx => None,
                 res = initial_fut => Some(res),
             };
-            let (keep_open, delivered) = match initial {
-                Some(res) => {
-                    let keep = matches!(res, Ok(AuthOutcome::CodeRequired));
-                    (keep, init_tx.send(res).is_ok())
+            let mut init_tx = Some(init_tx);
+            let mut discard_pending = false;
+            let mut deferred_reply: Option<(
+                oneshot::Sender<laravel::Result<AuthOutcome>>,
+                laravel::Result<AuthOutcome>,
+            )> = None;
+            let mut initial_to_send = None;
+            let mut keep_running = false;
+            match initial {
+                Some(res) if matches!(res, Ok(AuthOutcome::CodeRequired)) => {
+                    if init_tx.take().is_some_and(|tx| tx.send(res).is_ok()) {
+                        keep_running = true;
+                    }
                 }
-                None => (false, false),
-            };
+                Some(res) => {
+                    discard_pending = res.as_ref().is_err_and(is_rejected_account_error);
+                    initial_to_send = Some(res);
+                }
+                None => {}
+            }
 
             let mut cancelled = None;
-            if keep_open && delivered {
+            if keep_running {
                 let deadline = tokio::time::Instant::from_std(expires_at);
                 loop {
                     tokio::select! {
@@ -253,23 +340,33 @@ mod live {
                         cmd = rx.recv() => {
                             match cmd {
                                 Some(AuthCommand::SubmitCode { code, reply }) => {
-                                    let outcome = runtime.submit_code(&code).await;
+                                    let outcome = match runtime_slot.as_mut() {
+                                        Some(rt) => rt.submit_code(&code).await,
+                                        None => Err(laravel::abort_with(500, "Telegram auth runtime unavailable.")),
+                                    };
                                     let terminal = !matches!(
                                         outcome,
                                         Ok(AuthOutcome::PasswordRequired | AuthOutcome::InvalidCode)
                                     );
-                                    let _ = reply.send(outcome);
                                     if terminal {
+                                        discard_pending = outcome.as_ref().is_err_and(is_rejected_account_error);
+                                        deferred_reply = Some((reply, outcome));
                                         break;
                                     }
+                                    let _ = reply.send(outcome);
                                 }
                                 Some(AuthCommand::SubmitPassword { password, reply }) => {
-                                    let outcome = runtime.submit_password(&password).await;
+                                    let outcome = match runtime_slot.as_mut() {
+                                        Some(rt) => rt.submit_password(&password).await,
+                                        None => Err(laravel::abort_with(500, "Telegram auth runtime unavailable.")),
+                                    };
                                     let terminal = !matches!(outcome, Ok(AuthOutcome::InvalidPassword));
-                                    let _ = reply.send(outcome);
                                     if terminal {
+                                        discard_pending = outcome.as_ref().is_err_and(is_rejected_account_error);
+                                        deferred_reply = Some((reply, outcome));
                                         break;
                                     }
+                                    let _ = reply.send(outcome);
                                 }
                                 Some(AuthCommand::PollQr { reply }) => {
                                     let _ = reply.send(Err(laravel::abort_with(
@@ -291,8 +388,12 @@ mod live {
             if let Ok(mut guard) = coordinator().flows.lock() {
                 guard.remove(&cid_for_task);
             }
-            if let Err(error) = runtime.shutdown_browser_auth().await {
-                tracing::warn!(session_id, "Telegram browser auth runtime shutdown error: {error}");
+            teardown_runtime(&mut runtime_slot, discard_pending, session_id, "Telegram browser auth").await;
+            if let (Some(tx), Some(res)) = (init_tx, initial_to_send) {
+                let _ = tx.send(res);
+            }
+            if let Some((reply, outcome)) = deferred_reply {
+                let _ = reply.send(outcome);
             }
             if let Some(reply) = cancelled {
                 let _ = reply.send(());
@@ -360,8 +461,9 @@ mod live {
         }
 
         if let Err(error) = laravel::task::background(async move {
-            let mut runtime =
-                match Runtime::start_for_browser_auth(owner, session_id, api_id, proxy_url, allow_direct).await {
+            let runtime =
+                match Runtime::start_for_browser_auth(owner, session_id, api_id, proxy_url.clone(), allow_direct).await
+                {
                     Ok(rt) => rt,
                     Err(error) => {
                         let _ = init_tx.send(Err(error));
@@ -371,34 +473,84 @@ mod live {
                         return Ok(());
                     }
                 };
+            let mut runtime_slot = Some(runtime);
 
             let initial_fut = async {
-                if runtime.has_persisted_checkpoint() {
-                    runtime.prepare_pending_login().await?;
-                    match runtime.restore().await {
+                let has_checkpoint = runtime_slot.as_ref().is_some_and(Runtime::has_persisted_checkpoint);
+                if has_checkpoint {
+                    if let Some(rt) = runtime_slot.as_ref() {
+                        rt.prepare_pending_login().await?;
+                    }
+                    let restore_res = match runtime_slot.as_mut() {
+                        Some(rt) => rt.restore().await,
+                        None => return Err(laravel::abort_with(500, "Telegram auth runtime unavailable.")),
+                    };
+                    match restore_res {
                         Ok(AuthOutcome::Authorized(account)) => Ok(QrLoginOutcome::Authorized(account)),
-                        Ok(AuthOutcome::NotAuthorized) => runtime.export_qr_login(&api_hash).await,
+                        Ok(AuthOutcome::NotAuthorized) => match runtime_slot.as_mut() {
+                            Some(rt) => rt.export_qr_login(&api_hash).await,
+                            None => Err(laravel::abort_with(500, "Telegram auth runtime unavailable.")),
+                        },
                         Ok(_) => Err(laravel::abort_with(409, "Unexpected Telegram session restore outcome.")),
+                        Err(error) if is_rejected_account_error(&error) => {
+                            tracing::warn!(
+                                session_id,
+                                "Discarding stale rejected pending Telegram checkpoint before QR login: {error}"
+                            );
+                            replace_rejected_pending_runtime(
+                                &mut runtime_slot,
+                                owner,
+                                session_id,
+                                api_id,
+                                proxy_url.clone(),
+                                allow_direct,
+                            )
+                            .await?;
+                            match runtime_slot.as_mut() {
+                                Some(rt) => rt.export_qr_login(&api_hash).await,
+                                None => Err(laravel::abort_with(500, "Telegram auth runtime unavailable.")),
+                            }
+                        }
                         Err(error) => Err(error),
                     }
                 } else {
-                    runtime.export_qr_login(&api_hash).await
+                    match runtime_slot.as_mut() {
+                        Some(rt) => rt.export_qr_login(&api_hash).await,
+                        None => Err(laravel::abort_with(500, "Telegram auth runtime unavailable.")),
+                    }
                 }
             };
             let initial = tokio::select! {
                 _ = abort_rx => None,
                 res = initial_fut => Some(res),
             };
-            let (keep_open, delivered) = match initial {
-                Some(res) => {
-                    let keep = matches!(res, Ok(QrLoginOutcome::Token { .. } | QrLoginOutcome::PasswordRequired));
-                    (keep, init_tx.send(res).is_ok())
+            let mut init_tx = Some(init_tx);
+            let mut discard_pending = false;
+            let mut deferred_qr_reply: Option<(
+                oneshot::Sender<laravel::Result<QrLoginOutcome>>,
+                laravel::Result<QrLoginOutcome>,
+            )> = None;
+            let mut deferred_pw_reply: Option<(
+                oneshot::Sender<laravel::Result<AuthOutcome>>,
+                laravel::Result<AuthOutcome>,
+            )> = None;
+            let mut initial_to_send = None;
+            let mut keep_running = false;
+            match initial {
+                Some(res) if matches!(res, Ok(QrLoginOutcome::Token { .. } | QrLoginOutcome::PasswordRequired)) => {
+                    if init_tx.take().is_some_and(|tx| tx.send(res).is_ok()) {
+                        keep_running = true;
+                    }
                 }
-                None => (false, false),
-            };
+                Some(res) => {
+                    discard_pending = res.as_ref().is_err_and(is_rejected_account_error);
+                    initial_to_send = Some(res);
+                }
+                None => {}
+            }
 
             let mut cancelled = None;
-            if keep_open && delivered {
+            if keep_running {
                 let deadline = tokio::time::Instant::from_std(expires_at);
                 loop {
                     tokio::select! {
@@ -406,20 +558,30 @@ mod live {
                         cmd = rx.recv() => {
                             match cmd {
                                 Some(AuthCommand::PollQr { reply }) => {
-                                    let outcome = runtime.export_qr_login(&api_hash).await;
+                                    let outcome = match runtime_slot.as_mut() {
+                                        Some(rt) => rt.export_qr_login(&api_hash).await,
+                                        None => Err(laravel::abort_with(500, "Telegram auth runtime unavailable.")),
+                                    };
                                     let keep = matches!(outcome, Ok(QrLoginOutcome::Token { .. } | QrLoginOutcome::PasswordRequired));
-                                    let _ = reply.send(outcome);
                                     if !keep {
+                                        discard_pending = outcome.as_ref().is_err_and(is_rejected_account_error);
+                                        deferred_qr_reply = Some((reply, outcome));
                                         break;
                                     }
+                                    let _ = reply.send(outcome);
                                 }
                                 Some(AuthCommand::SubmitPassword { password, reply }) => {
-                                    let outcome = runtime.submit_password(&password).await;
+                                    let outcome = match runtime_slot.as_mut() {
+                                        Some(rt) => rt.submit_password(&password).await,
+                                        None => Err(laravel::abort_with(500, "Telegram auth runtime unavailable.")),
+                                    };
                                     let terminal = !matches!(outcome, Ok(AuthOutcome::InvalidPassword));
-                                    let _ = reply.send(outcome);
                                     if terminal {
+                                        discard_pending = outcome.as_ref().is_err_and(is_rejected_account_error);
+                                        deferred_pw_reply = Some((reply, outcome));
                                         break;
                                     }
+                                    let _ = reply.send(outcome);
                                 }
                                 Some(AuthCommand::SubmitCode { reply, .. }) => {
                                     let _ = reply.send(Err(laravel::abort_with(
@@ -441,8 +603,15 @@ mod live {
             if let Ok(mut guard) = coordinator().flows.lock() {
                 guard.remove(&cid_for_task);
             }
-            if let Err(error) = runtime.shutdown_browser_auth().await {
-                tracing::warn!(session_id, "Telegram QR auth runtime shutdown error: {error}");
+            teardown_runtime(&mut runtime_slot, discard_pending, session_id, "Telegram QR auth").await;
+            if let (Some(tx), Some(res)) = (init_tx, initial_to_send) {
+                let _ = tx.send(res);
+            }
+            if let Some((reply, outcome)) = deferred_qr_reply {
+                let _ = reply.send(outcome);
+            }
+            if let Some((reply, outcome)) = deferred_pw_reply {
+                let _ = reply.send(outcome);
             }
             if let Some(reply) = cancelled {
                 let _ = reply.send(());
@@ -578,30 +747,71 @@ mod live {
         let (done_tx, done_rx) = oneshot::channel::<laravel::Result<AuthOutcome>>();
         let (abort_tx, abort_rx) = oneshot::channel::<()>();
         laravel::task::background(async move {
-            let mut runtime =
-                match Runtime::start_for_browser_auth(owner, session_id, api_id, proxy_url, allow_direct).await {
+            let runtime =
+                match Runtime::start_for_browser_auth(owner, session_id, api_id, proxy_url.clone(), allow_direct).await
+                {
                     Ok(rt) => rt,
                     Err(error) => {
                         let _ = done_tx.send(Err(error));
                         return Ok(());
                     }
                 };
+            let mut runtime_slot = Some(runtime);
             let result = tokio::select! {
                 _ = abort_rx => None,
                 res = async {
-                    if runtime.has_persisted_checkpoint() {
-                        match runtime.restore().await {
+                    let has_checkpoint = runtime_slot
+                        .as_ref()
+                        .is_some_and(Runtime::has_persisted_checkpoint);
+                    if has_checkpoint {
+                        let restore_res = match runtime_slot.as_mut() {
+                            Some(rt) => rt.restore().await,
+                            None => return Err(laravel::abort_with(500, "Telegram auth runtime unavailable.")),
+                        };
+                        match restore_res {
                             Ok(AuthOutcome::Authorized(account)) => Ok(AuthOutcome::Authorized(account)),
-                            Ok(AuthOutcome::NotAuthorized) => runtime.sign_in_bot(&token, &api_hash).await,
+                            Ok(AuthOutcome::NotAuthorized) => match runtime_slot.as_mut() {
+                                Some(rt) => rt.sign_in_bot(&token, &api_hash).await,
+                                None => Err(laravel::abort_with(500, "Telegram auth runtime unavailable.")),
+                            },
                             Ok(other) => Ok(other),
+                            Err(error) if is_rejected_account_error(&error) => {
+                                tracing::warn!(
+                                    session_id,
+                                    "Discarding stale rejected pending Telegram checkpoint before bot login: {error}"
+                                );
+                                replace_rejected_pending_runtime(
+                                    &mut runtime_slot,
+                                    owner,
+                                    session_id,
+                                    api_id,
+                                    proxy_url.clone(),
+                                    allow_direct,
+                                )
+                                .await?;
+                                match runtime_slot.as_mut() {
+                                    Some(rt) => rt.sign_in_bot(&token, &api_hash).await,
+                                    None => Err(laravel::abort_with(500, "Telegram auth runtime unavailable.")),
+                                }
+                            }
                             Err(error) => Err(error),
                         }
                     } else {
-                        runtime.sign_in_bot(&token, &api_hash).await
+                        match runtime_slot.as_mut() {
+                            Some(rt) => rt.sign_in_bot(&token, &api_hash).await,
+                            None => Err(laravel::abort_with(500, "Telegram auth runtime unavailable.")),
+                        }
                     }
                 } => Some(res),
             };
-            let shutdown_res = runtime.shutdown_browser_auth().await;
+            let discard_pending = result
+                .as_ref()
+                .is_some_and(|r| r.as_ref().is_err_and(is_rejected_account_error));
+            let shutdown_res = match runtime_slot.take() {
+                Some(rt) if discard_pending => rt.discard_rejected_pending_auth().await,
+                Some(rt) => rt.shutdown_browser_auth().await,
+                None => Ok(()),
+            };
             if let Some(res) = result {
                 let outcome = match res {
                     Ok(v) => shutdown_res.map(|()| v),

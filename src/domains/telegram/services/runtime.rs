@@ -1961,6 +1961,33 @@ impl Runtime {
         self.shutdown().await
     }
 
+    /// Discard a pending login checkpoint belonging to a rejected Telegram
+    /// account (`SessionError::Identity` or `SessionError::AccountAlreadyLinked`).
+    /// Best-effort signs out the unwanted MTProto auth key, stops the runner so
+    /// no late checkpoint write can race, clears `encrypted_snapshot` on the
+    /// pending row (preserving `telegram_account_id`), and releases the lease.
+    pub(in crate::domains::telegram) async fn discard_rejected_pending_auth(mut self) -> laravel::Result<()> {
+        if self.session.lease().state() != SessionState::Pending {
+            return self.shutdown().await;
+        }
+        self.challenge = Challenge::Blocked;
+        let _ = tokio::time::timeout(Duration::from_secs(3), self.client.sign_out()).await;
+        self.cancel_connect.notify_one();
+        self.client.disconnect();
+        if let Some(mut runner) = self.runner.take() {
+            if tokio::time::timeout(Duration::from_secs(3), &mut runner).await.is_err() {
+                runner.abort();
+                let _ = runner.await;
+            }
+            self.sender_joined = true;
+        }
+        self.heartbeat.abort();
+        let _ = (&mut self.heartbeat).await;
+        let clear_res = registry::clear_pending_snapshot(self.session.lease()).await;
+        let release_res = registry::release(self.session.lease()).await;
+        clear_res.and(release_res)
+    }
+
     /// Only call in response to an explicit authorized logout request.
     pub async fn logout(mut self) -> laravel::Result<()> {
         self.check_ownership().await?;
@@ -4188,6 +4215,108 @@ mod tests {
         registry::authorize(runtime.session.lease(), 123456789, false, 2).await?;
         assert_eq!(registry::info(owner, id).await?.state, SessionState::Authorized);
         runtime.shutdown().await?;
+        Ok(())
+    }
+
+    #[laravel::test(app = runtime_test_app)]
+    async fn clear_pending_snapshot_clears_checkpoint_and_preserves_bound_account_guard() -> laravel::Result<()> {
+        use crate::models::User;
+        use grammers_client::session::Session;
+
+        let owner = i64::try_from(User::factory().create().await?.id)?;
+        let id = registry::create(owner, ConnectionKind::Personal).await?;
+        let initial = PostgresSession::open(owner, id).await?;
+        initial.set_home_dc_id(2).await?;
+        registry::authorize(initial.lease(), 123456789, false, 2).await?;
+
+        let err = registry::clear_pending_snapshot(initial.lease()).await.unwrap_err();
+        assert!(
+            err.downcast_ref::<SessionError>()
+                .is_some_and(|e| matches!(e, SessionError::Unavailable))
+        );
+        assert!(registry::load::<serde_json::Value>(initial.lease()).await?.is_some());
+        initial.close().await?;
+
+        // Reset to pending while preserving bound telegram_account_id.
+        laravel::db::query!(
+            "UPDATE telegram_sessions
+             SET state='pending', encrypted_snapshot=NULL, verified_home_dc=NULL,
+                 owner_token=NULL, owner_guard_identity=NULL, fence=fence+1
+             WHERE id={id} AND user_id={owner}"
+        )
+        .update()
+        .await?;
+
+        let session = PostgresSession::open(owner, id).await?;
+        session.set_home_dc_id(2).await?;
+        assert!(registry::load::<serde_json::Value>(session.lease()).await?.is_some());
+
+        registry::clear_pending_snapshot(session.lease()).await?;
+        assert!(registry::load::<serde_json::Value>(session.lease()).await?.is_none());
+        let info = registry::info(owner, id).await?;
+        assert_eq!(info.state, SessionState::Pending);
+        assert_eq!(info.account_id, Some(123456789));
+
+        session.set_home_dc_id(2).await?;
+        let mismatch = registry::authorize(session.lease(), 987654321, false, 2)
+            .await
+            .unwrap_err();
+        assert!(
+            mismatch
+                .downcast_ref::<SessionError>()
+                .is_some_and(|e| matches!(e, SessionError::Identity))
+        );
+        registry::authorize(session.lease(), 123456789, false, 2).await?;
+        session.close().await?;
+        Ok(())
+    }
+
+    #[laravel::test(app = runtime_test_app)]
+    async fn discard_rejected_pending_auth_clears_poisoned_snapshot_and_releases_lease() -> laravel::Result<()> {
+        use crate::models::User;
+        use grammers_client::session::Session;
+
+        let owner = i64::try_from(User::factory().create().await?.id)?;
+        let id = registry::create(owner, ConnectionKind::Personal).await?;
+        let initial = PostgresSession::open(owner, id).await?;
+        initial.set_home_dc_id(2).await?;
+        registry::authorize(initial.lease(), 123456789, false, 2).await?;
+        initial.close().await?;
+
+        // Simulate a poisoned pending row with encrypted_snapshot populated.
+        laravel::db::query!(
+            "UPDATE telegram_sessions
+             SET state='pending', encrypted_snapshot=NULL, verified_home_dc=NULL,
+                 owner_token=NULL, owner_guard_identity=NULL, fence=fence+1
+             WHERE id={id} AND user_id={owner}"
+        )
+        .update()
+        .await?;
+        let poisoned = PostgresSession::open(owner, id).await?;
+        poisoned.set_home_dc_id(2).await?;
+        poisoned.close().await?;
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+        let route = format!("socks5://{}", listener.local_addr()?);
+        let _server = tokio::spawn(async move {
+            while let Ok((socket, _)) = listener.accept().await {
+                drop(socket);
+            }
+        });
+
+        let runtime = Runtime::start(owner, id, 1, Some(route), false).await?;
+        assert!(runtime.has_persisted_checkpoint());
+        assert_eq!(runtime.session.lease().account_id(), Some(123456789));
+
+        runtime.discard_rejected_pending_auth().await?;
+        let info = registry::info(owner, id).await?;
+        assert!(!info.owned);
+        assert_eq!(info.state, SessionState::Pending);
+        assert_eq!(info.account_id, Some(123456789));
+
+        let reopened = PostgresSession::open(owner, id).await?;
+        assert!(!reopened.has_checkpoint());
+        reopened.close().await?;
         Ok(())
     }
 
