@@ -3,13 +3,15 @@ use crate::domains::media::actions::library;
 use crate::domains::media::dto::library::{RecordPlaybackInput, TrackSummary, validate_tag_ids};
 use crate::domains::media::dto::playlists::{
     CreatePlaylistInput, MutatePlaylistTracksInput, PlaylistCollaboratorSummary, PlaylistDetail, PlaylistFolderSummary,
-    PlaylistListQuery, PlaylistSnapshotSummary, PlaylistSummary, SmartPlaylistRules, ToggleStateResult,
-    validate_collaborator_role, validate_folder_name, validate_playlist_description, validate_playlist_kind,
-    validate_playlist_name, validate_smart_rules, validate_snapshot_label, validate_visibility,
+    PlaylistListQuery, PlaylistSnapshotSummary, PlaylistSummary, PlaylistTrackMeta, RestoreSnapshotResult,
+    SmartPlaylistRules, ToggleStateResult, UpdatePlaylistInput, validate_collaborator_role, validate_folder_name,
+    validate_playlist_description, validate_playlist_kind, validate_playlist_name, validate_smart_rules,
+    validate_snapshot_label, validate_visibility,
 };
 use crate::domains::{catalog, identity};
 use crate::models::User;
 use laravel::db;
+use std::collections::{HashMap, HashSet};
 
 async fn has_active_device(user_id: i64) -> laravel::Result<bool> {
     let active =
@@ -118,13 +120,16 @@ async fn evaluate_smart_tracks(owner_id: i64, rules: &SmartPlaylistRules) -> lar
     rows.iter().map(library::map_track).collect()
 }
 
-async fn load_manual_playlist_tracks(playlist_id: i64) -> laravel::Result<Vec<TrackSummary>> {
+async fn load_manual_playlist_tracks_with_meta(
+    playlist_id: i64,
+) -> laravel::Result<(Vec<TrackSummary>, Vec<PlaylistTrackMeta>)> {
     let rows = db::query!(
         "SELECT t.id, t.user_id, t.source_kind, t.file_id, t.telegram_document_id, t.media_chat_id, t.external_message_id,
             t.copied_from_track_id, t.track_identity, t.title, t.artist, t.album, t.genre,
             t.duration_seconds, t.size_bytes, t.mime_type, t.cover_file_id, t.favorite, t.rating,
             t.play_count, t.total_listened_seconds, t.completed_count, t.skip_count,
             extract(epoch from t.last_played_at)::bigint::text AS last_played_at_unix,
+            pt.added_by_user_id, pt.copy_authorized,
             COALESCE((
                 SELECT jsonb_agg(dt.name ORDER BY dt.name, dt.id)
                 FROM discovery_tag_assignments dta
@@ -139,7 +144,22 @@ async fn load_manual_playlist_tracks(playlist_id: i64) -> laravel::Result<Vec<Tr
     .select()
     .await?;
 
-    rows.iter().map(library::map_track).collect()
+    let mut tracks = Vec::with_capacity(rows.len());
+    let mut meta = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let track = library::map_track(row)?;
+        meta.push(PlaylistTrackMeta {
+            track_id: track.id.clone(),
+            added_by_user_id: row.try_get::<i64>("added_by_user_id")?.to_string(),
+            copy_authorized: row.try_get("copy_authorized")?,
+        });
+        tracks.push(track);
+    }
+    Ok((tracks, meta))
+}
+
+async fn load_manual_playlist_tracks(playlist_id: i64) -> laravel::Result<Vec<TrackSummary>> {
+    Ok(load_manual_playlist_tracks_with_meta(playlist_id).await?.0)
 }
 
 pub async fn create_folder(user: &User, name: &str, parent_id: Option<i64>) -> laravel::Result<PlaylistFolderSummary> {
@@ -192,6 +212,24 @@ pub async fn list_folders(user: &User) -> laravel::Result<Vec<PlaylistFolderSumm
     .select()
     .await?;
     rows.iter().map(map_folder).collect()
+}
+
+pub async fn delete_folder(user: &User, folder_id: i64) -> laravel::Result<()> {
+    let owner = identity::owner(user)?;
+    if folder_id <= 0 {
+        return Err(laravel::abort_with(422, "Invalid folder identifier."));
+    }
+    db::transaction(async |_| {
+        catalog::lock_owner(owner).await?;
+        let deleted = db::query!("DELETE FROM media_playlist_folders WHERE id = {folder_id} AND user_id = {owner}")
+            .delete()
+            .await?;
+        if deleted == 0 {
+            return Err(laravel::abort_with(404, "Playlist folder unavailable."));
+        }
+        Ok(())
+    })
+    .await
 }
 
 pub async fn create_playlist(user: &User, input: CreatePlaylistInput) -> laravel::Result<PlaylistSummary> {
@@ -426,15 +464,15 @@ pub async fn show_playlist(user: Option<&User>, playlist_id: i64) -> laravel::Re
     }
 
     let mut summary = load_playlist_summary(playlist_id).await?;
-    let tracks = if kind == "smart" {
+    let (tracks, track_meta) = if kind == "smart" {
         let rules = smart_rules
             .as_ref()
             .ok_or_else(|| laravel::abort_with(500, "Corrupt smart playlist rules."))?;
         let evaluated = evaluate_smart_tracks(owner_id, rules).await?;
         summary.track_count = i64::try_from(evaluated.len()).unwrap_or(0);
-        evaluated
+        (evaluated, Vec::new())
     } else {
-        load_manual_playlist_tracks(playlist_id).await?
+        load_manual_playlist_tracks_with_meta(playlist_id).await?
     };
 
     let (followed_by_actor, liked_by_actor) = if let Some(aid) = actor_id {
@@ -507,9 +545,216 @@ pub async fn show_playlist(user: Option<&User>, playlist_id: i64) -> laravel::Re
         liked_by_actor,
         smart_rules,
         tracks,
+        track_meta,
         collaborators,
         snapshots,
     })
+}
+
+pub async fn update_playlist(
+    user: &User,
+    playlist_id: i64,
+    input: UpdatePlaylistInput,
+) -> laravel::Result<PlaylistSummary> {
+    let actor = identity::owner(user)?;
+    if playlist_id <= 0 {
+        return Err(laravel::abort_with(422, "Invalid playlist identifier."));
+    }
+
+    let touches_owner_settings = input.visibility.is_some()
+        || input.collaborative.is_some()
+        || input.allow_guest_playback.is_some()
+        || input.allow_contributor_copy.is_some()
+        || input.encrypted.is_some();
+
+    db::transaction(async |_| {
+        catalog::lock_owner(actor).await?;
+        let prow = db::query!(
+            "SELECT p.owner_id, p.folder_id, p.name, p.description, p.kind,
+                p.smart_rules::text AS smart_rules_text, p.cover_file_id,
+                p.visibility, p.collaborative, p.allow_guest_playback,
+                p.allow_contributor_copy, p.encrypted, m.role
+             FROM media_playlists p
+             JOIN media_playlist_members m ON m.playlist_id = p.id AND m.user_id = {actor}
+             WHERE p.id = {playlist_id}
+             FOR UPDATE OF p"
+        )
+        .select_one()
+        .await?
+        .ok_or_else(|| laravel::abort_with(404, "Playlist unavailable."))?;
+
+        let owner_id: i64 = prow.try_get("owner_id")?;
+        let role: String = prow.try_get("role")?;
+        if role != "owner" && role != "editor" {
+            return Err(laravel::abort_with(
+                403,
+                "Only owners or editors can update this playlist.",
+            ));
+        }
+        if touches_owner_settings && role != "owner" {
+            return Err(laravel::abort_with(
+                403,
+                "Only playlist owners can change sharing or privacy settings.",
+            ));
+        }
+
+        let kind: String = prow.try_get("kind")?;
+        let current_folder: Option<i64> = prow.try_get("folder_id")?;
+        let current_cover: Option<i64> = prow.try_get("cover_file_id")?;
+        let current_name: String = prow.try_get("name")?;
+        let current_desc: String = prow.try_get("description")?;
+        let current_rules_text: Option<String> = prow.try_get("smart_rules_text")?;
+        let current_visibility: String = prow.try_get("visibility")?;
+        let current_collab: bool = prow.try_get("collaborative")?;
+        let current_guest: bool = prow.try_get("allow_guest_playback")?;
+        let current_copy: bool = prow.try_get("allow_contributor_copy")?;
+        let current_encrypted: bool = prow.try_get("encrypted")?;
+
+        let name = match input.name {
+            Some(ref raw) => validate_playlist_name(raw)?,
+            None => current_name,
+        };
+        let description = match input.description {
+            Some(ref opt) => validate_playlist_description(opt.as_deref())?,
+            None => current_desc,
+        };
+        let folder_id = match input.folder_id {
+            Some(Some(fid)) => {
+                if fid <= 0 {
+                    return Err(laravel::abort_with(422, "Invalid folder identifier."));
+                }
+                if role != "owner" && Some(fid) != current_folder {
+                    return Err(laravel::abort_with(403, "Only playlist owners can move playlists between folders."));
+                }
+                if role == "owner" {
+                    let ok = db::query!(
+                        "SELECT EXISTS(SELECT 1 FROM media_playlist_folders WHERE id = {fid} AND user_id = {actor})"
+                    )
+                    .scalar::<bool>()
+                    .await?;
+                    if ok != Some(true) {
+                        return Err(laravel::abort_with(404, "Playlist folder unavailable."));
+                    }
+                }
+                Some(fid)
+            }
+            Some(None) => {
+                if role != "owner" && current_folder.is_some() {
+                    return Err(laravel::abort_with(403, "Only playlist owners can move playlists between folders."));
+                }
+                None
+            }
+            None => current_folder,
+        };
+        let cover_file_id = match input.cover_file_id {
+            Some(Some(cid)) => {
+                if cid <= 0 {
+                    return Err(laravel::abort_with(422, "Invalid cover file identifier."));
+                }
+                if Some(cid) != current_cover {
+                    if role != "owner" {
+                        return Err(laravel::abort_with(403, "Only playlist owners can change cover artwork."));
+                    }
+                    let ok = db::query!(
+                        "SELECT EXISTS(SELECT 1 FROM files WHERE id = {cid} AND user_id = {actor} AND deleted_at IS NULL)"
+                    )
+                    .scalar::<bool>()
+                    .await?;
+                    if ok != Some(true) {
+                        return Err(laravel::abort_with(404, "Cover file unavailable."));
+                    }
+                }
+                Some(cid)
+            }
+            Some(None) => {
+                if role != "owner" && current_cover.is_some() {
+                    return Err(laravel::abort_with(403, "Only playlist owners can change cover artwork."));
+                }
+                None
+            }
+            None => current_cover,
+        };
+        let rules_json = match input.smart_rules {
+            Some(rules) => validate_smart_rules(&kind, Some(rules))?
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()?,
+            None => current_rules_text,
+        };
+        let visibility = match input.visibility {
+            Some(ref raw) => validate_visibility(raw)?,
+            None => current_visibility,
+        };
+        let collaborative = input.collaborative.unwrap_or(current_collab);
+        let allow_guest = input.allow_guest_playback.unwrap_or(current_guest);
+        let allow_copy = input.allow_contributor_copy.unwrap_or(current_copy);
+        let encrypted = input.encrypted.unwrap_or(current_encrypted);
+
+        if encrypted && (visibility == "public" || allow_guest) {
+            return Err(laravel::abort_with(
+                422,
+                "Encrypted playlists cannot be public or permit guest playback.",
+            ));
+        }
+        if collaborative && kind == "smart" {
+            return Err(laravel::abort_with(422, "Smart playlists cannot be collaborative."));
+        }
+        if encrypted && !has_active_device(owner_id).await? {
+            return Err(laravel::abort_with(
+                422,
+                "Verify an active protection device before enabling playlist encryption.",
+            ));
+        }
+
+        db::query!(
+            "UPDATE media_playlists
+             SET folder_id = {folder_id},
+                 name = {name},
+                 description = {description},
+                 smart_rules = CAST({rules_json}::text AS jsonb),
+                 cover_file_id = {cover_file_id},
+                 visibility = {visibility},
+                 collaborative = {collaborative},
+                 allow_guest_playback = {allow_guest},
+                 allow_contributor_copy = {allow_copy},
+                 encrypted = {encrypted},
+                 updated_at = clock_timestamp()
+             WHERE id = {playlist_id}"
+        )
+        .update()
+        .await?;
+
+        load_playlist_summary(playlist_id).await
+    })
+    .await
+}
+
+pub async fn delete_playlist(user: &User, playlist_id: i64) -> laravel::Result<()> {
+    let actor = identity::owner(user)?;
+    if playlist_id <= 0 {
+        return Err(laravel::abort_with(422, "Invalid playlist identifier."));
+    }
+    db::transaction(async |_| {
+        catalog::lock_owner(actor).await?;
+        let owner_id = db::query!("SELECT owner_id FROM media_playlists WHERE id = {playlist_id} FOR UPDATE")
+            .scalar::<i64>()
+            .await?
+            .ok_or_else(|| laravel::abort_with(404, "Playlist unavailable."))?;
+        if owner_id != actor {
+            return Err(laravel::abort_with(403, "Only playlist owners can delete playlists."));
+        }
+        db::query!(
+            "DELETE FROM discovery_tag_assignments
+             WHERE user_id = {actor} AND target_kind = 'playlist' AND target_id = {playlist_id}"
+        )
+        .delete()
+        .await?;
+        db::query!("DELETE FROM media_playlists WHERE id = {playlist_id} AND owner_id = {actor}")
+            .delete()
+            .await?;
+        Ok(())
+    })
+    .await
 }
 
 fn check_playlist_add_permission(kind: &str, collaborative: bool, role: &str) -> laravel::Result<()> {
@@ -850,6 +1095,121 @@ pub async fn create_snapshot(user: &User, playlist_id: i64, label: &str) -> lara
             track_ids: track_ids.into_iter().map(|v| v.to_string()).collect(),
             created_at_unix: row.try_get("created_at_unix")?,
         })
+    })
+    .await
+}
+
+pub async fn restore_snapshot(
+    user: &User,
+    playlist_id: i64,
+    snapshot_id: i64,
+) -> laravel::Result<RestoreSnapshotResult> {
+    let actor = identity::owner(user)?;
+    if playlist_id <= 0 || snapshot_id <= 0 {
+        return Err(laravel::abort_with(422, "Invalid identifier."));
+    }
+    db::transaction(async |_| {
+        catalog::lock_owner(actor).await?;
+        let prow = db::query!(
+            "SELECT p.kind, m.role
+             FROM media_playlists p
+             JOIN media_playlist_members m ON m.playlist_id = p.id AND m.user_id = {actor}
+             WHERE p.id = {playlist_id}
+             FOR UPDATE OF p"
+        )
+        .select_one()
+        .await?
+        .ok_or_else(|| laravel::abort_with(404, "Playlist unavailable."))?;
+
+        let role: String = prow.try_get("role")?;
+        if role != "owner" && role != "editor" {
+            return Err(laravel::abort_with(
+                403,
+                "Only owners or editors can restore snapshots.",
+            ));
+        }
+        let kind: String = prow.try_get("kind")?;
+        if kind != "manual" {
+            return Err(laravel::abort_with(
+                422,
+                "Snapshots can only be restored on manual playlists.",
+            ));
+        }
+
+        let ids_text = db::query!(
+            "SELECT track_ids::text AS track_ids_text
+             FROM media_playlist_snapshots
+             WHERE id = {snapshot_id} AND playlist_id = {playlist_id}"
+        )
+        .scalar::<String>()
+        .await?
+        .ok_or_else(|| laravel::abort_with(404, "Snapshot unavailable."))?;
+
+        let raw_ids: Vec<i64> = serde_json::from_str(&ids_text)?;
+        let mut unique_ids = Vec::with_capacity(raw_ids.len());
+        let mut seen = HashSet::with_capacity(raw_ids.len());
+        for tid in raw_ids {
+            if tid > 0 && seen.insert(tid) {
+                unique_ids.push(tid);
+            }
+        }
+
+        let existing_rows = db::query!(
+            "SELECT track_id, added_by_user_id, copy_authorized
+             FROM media_playlist_tracks
+             WHERE playlist_id = {playlist_id}"
+        )
+        .select()
+        .await?;
+        let mut existing_meta: HashMap<i64, (i64, bool)> = HashMap::with_capacity(existing_rows.len());
+        for row in &existing_rows {
+            existing_meta.insert(
+                row.try_get::<i64>("track_id")?,
+                (
+                    row.try_get::<i64>("added_by_user_id")?,
+                    row.try_get::<bool>("copy_authorized")?,
+                ),
+            );
+        }
+
+        let live_set: HashSet<i64> = if unique_ids.is_empty() {
+            HashSet::new()
+        } else {
+            let ids_json = serde_json::to_string(&unique_ids)?;
+            let live_rows = db::query!(
+                "SELECT id FROM media_tracks
+                 WHERE id IN (SELECT value::bigint FROM jsonb_array_elements_text(CAST({ids_json} AS jsonb)))"
+            )
+            .select()
+            .await?;
+            live_rows
+                .iter()
+                .map(|r| r.try_get::<i64>("id"))
+                .collect::<Result<HashSet<i64>, _>>()?
+        };
+
+        db::query!("DELETE FROM media_playlist_tracks WHERE playlist_id = {playlist_id}")
+            .delete()
+            .await?;
+
+        let mut restored_count = 0i64;
+        for tid in unique_ids {
+            if !live_set.contains(&tid) {
+                continue;
+            }
+            let pos = i32::try_from(restored_count).unwrap_or(i32::MAX);
+            let (added_by, copy_auth) = existing_meta.get(&tid).copied().unwrap_or((actor, false));
+            db::query!(
+                "INSERT INTO media_playlist_tracks (playlist_id, track_id, position, added_by_user_id, copy_authorized)
+                 VALUES ({playlist_id}, {tid}, {pos}, {added_by}, {copy_auth})"
+            )
+            .insert()
+            .await?;
+            restored_count += 1;
+        }
+
+        let tracks = load_manual_playlist_tracks(playlist_id).await?;
+        Ok(RestoreSnapshotResult { tracks, restored_count })
     })
     .await
 }

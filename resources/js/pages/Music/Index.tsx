@@ -1,11 +1,20 @@
 import { Head, router, usePage } from '@inertiajs/react';
 import {
     ArrowLeft,
+    CheckSquare,
+    Compass,
+    FolderPlus,
+    Globe,
     HardDriveDownload,
+    Heart,
     LayoutGrid,
     List,
+    Lock,
+    Pencil,
     Search,
+    Settings2,
     Trash2,
+    Users,
     X,
     Clock,
     ListMusic,
@@ -25,17 +34,34 @@ import { AddAudioFileModal } from '@/components/music/AddAudioFileModal';
 import Artwork from '@/components/music/Artwork';
 import { FOCUS_CURRENT_TRACK_EVENT, usePlayback } from '@/components/music/MusicPlayback';
 import { timeLabel, type MusicTrack } from '@/components/music/player-state';
+import { PlaylistFormDialog } from '@/components/music/PlaylistFormDialog';
+import { PlaylistManageDialog } from '@/components/music/PlaylistManageDialog';
+import {
+    buildPlaylistQueryString,
+    canAddPlaylistTracks,
+    canCopyPlaylistTrack,
+    canEditPlaylistMeta,
+    canRemovePlaylistTrack,
+    moveTrackId,
+    type PlaylistCollaboratorSummary,
+    type PlaylistFolderSummary,
+    type PlaylistSnapshotSummary,
+    type PlaylistSummary,
+    type PlaylistTrackMeta,
+    type SmartPlaylistRules,
+} from '@/components/music/playlist-helpers';
 import { TelegramSyncPanel } from '@/components/music/TelegramSyncPanel';
 import { TrackManageModal, type MusicTagOption } from '@/components/music/TrackManageModal';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { ChoiceCard, ChoiceCardGroup } from '@/components/ui/choice-card';
 import { IconBadge } from '@/components/ui/icon-badge';
 import { Input } from '@/components/ui/input';
+import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
 import { AppSelect } from '@/components/ui/select';
 import { PaginationBar } from '@/components/ui/PaginationBar';
 import { useNavigationGuard } from '@/layouts/navigation-guard';
 import { errorLabel, json, mutate, type PageSizeOption } from '@/lib/catalog-ui';
+import { getConfiguredOfflineBudget } from '@/lib/offline-files';
 import { useLocale } from '@/lib/ui-preferences';
 
 import { TrackCollection } from '@/components/music/TrackCollection';
@@ -54,7 +80,6 @@ import { Progress } from '@/components/ui/progress';
 import { Spinner } from '@/components/ui/spinner';
 import type { OfflineTrackRecord } from '@/lib/media-player-engine';
 import {
-    MUSIC_OFFLINE_BUDGET,
     OFFLINE_MUSIC_CHANGED_EVENT,
     clearAllOfflineTracks,
     downloadPlaylistForOffline,
@@ -66,6 +91,7 @@ import {
     type PlaylistDownloadProgress,
 } from '@/lib/offline-music';
 import { OFFLINE_OWNER_EVENT, OFFLINE_OWNER_KEY } from '@/lib/offline-pins';
+export type { PlaylistSummary };
 export type TrackSummary = {
     id: string;
     owner_user_id: string;
@@ -102,31 +128,16 @@ export type TrackListResponse = {
     has_more: boolean;
 };
 
-export type PlaylistSummary = {
-    id: string;
-    owner_id: string;
-    folder_id: string | null;
-    name: string;
-    description: string;
-    kind: string;
-    cover_file_id: string | null;
-    visibility: string;
-    collaborative: boolean;
-    allow_guest_playback: boolean;
-    allow_contributor_copy: boolean;
-    encrypted: boolean;
-    follower_count: number;
-    like_count: number;
-    track_count: number;
-    tags: string[];
-};
-
 export type PlaylistDetail = {
     playlist: PlaylistSummary;
     role: string | null;
     followed_by_actor: boolean;
     liked_by_actor: boolean;
+    smart_rules?: SmartPlaylistRules | null;
     tracks: TrackSummary[];
+    track_meta?: PlaylistTrackMeta[];
+    collaborators?: PlaylistCollaboratorSummary[];
+    snapshots?: PlaylistSnapshotSummary[];
 };
 
 export type ListeningEventSummary = {
@@ -266,13 +277,24 @@ export default function MusicIndex() {
     const [telegramSyncOpen, setTelegramSyncOpen] = useState(false);
     const [syncDefaultPlaylistId, setSyncDefaultPlaylistId] = useState<string | null>(null);
 
-    // Create playlist form
-    const [createPlaylistOpen, setCreatePlaylistOpen] = useState(false);
-    const [plName, setPlName] = useState('');
-    const [plDesc, setPlDesc] = useState('');
-    const [plKind, setPlKind] = useState<'manual' | 'smart'>('manual');
-    const [plSmartFavorite, setPlSmartFavorite] = useState(true);
-    const [plSmartArtist, setPlSmartArtist] = useState('');
+    // Playlist management, folders, filters & discovery state
+    const [playlistFormOpen, setPlaylistFormOpen] = useState(false);
+    const [playlistFormMode, setPlaylistFormMode] = useState<'create' | 'edit'>('create');
+    const [playlistManageOpen, setPlaylistManageOpen] = useState(false);
+    const [playlistsMode, setPlaylistsMode] = useState<'mine' | 'discover'>('mine');
+    const [folders, setFolders] = useState<PlaylistFolderSummary[]>([]);
+    const [activeFolderId, setActiveFolderId] = useState<string | null>(null);
+    const [playlistSearch, setPlaylistSearch] = useState('');
+    const [playlistQuery, setPlaylistQuery] = useState('');
+    const [playlistKindFilter, setPlaylistKindFilter] = useState<'' | 'manual' | 'smart'>('');
+    const [playlistTagFilter, setPlaylistTagFilter] = useState('');
+    const [folderDialogOpen, setFolderDialogOpen] = useState(false);
+    const [newFolderName, setNewFolderName] = useState('');
+    const [folderError, setFolderError] = useState<string | null>(null);
+    const [deletingFolderId, setDeletingFolderId] = useState<string | null>(null);
+    const [bulkMode, setBulkMode] = useState(false);
+    const [bulkSelectedIds, setBulkSelectedIds] = useState<Set<string>>(() => new Set());
+    const offlineBudget = getConfiguredOfflineBudget();
 
     // Offline music state
     const [offlineTracks, setOfflineTracks] = useState<OfflineTrackRecord[]>([]);
@@ -340,6 +362,14 @@ export default function MusicIndex() {
         const timer = window.setTimeout(() => setQuery(search.trim()), 250);
         return () => window.clearTimeout(timer);
     }, [search]);
+    useEffect(() => {
+        const timer = window.setTimeout(() => setPlaylistQuery(playlistSearch.trim()), 250);
+        return () => window.clearTimeout(timer);
+    }, [playlistSearch]);
+    useEffect(() => {
+        setBulkMode(false);
+        setBulkSelectedIds(new Set());
+    }, [playlistId]);
     const activeFilterCount = Object.values(filters).filter((value) => value.trim()).length;
     const ensureTagsLoaded = useCallback(() => {
         if (tagsLoadedRef.current) return;
@@ -354,8 +384,8 @@ export default function MusicIndex() {
     }, []);
 
     useEffect(() => {
-        if (filtersOpen || managedTrack) ensureTagsLoaded();
-    }, [filtersOpen, managedTrack, ensureTagsLoaded]);
+        if (filtersOpen || managedTrack || view === 'playlists') ensureTagsLoaded();
+    }, [filtersOpen, managedTrack, view, ensureTagsLoaded]);
 
     useEffect(() => {
         if (typeof window === 'undefined') return;
@@ -412,11 +442,35 @@ export default function MusicIndex() {
 
             if (view === 'playlists') {
                 if (playlistId) {
-                    const detail = await json<PlaylistDetail>(`/media/playlists/${playlistId}`, { signal });
-                    if (!signal.aborted) setSelectedPlaylist(detail);
-                } else {
-                    const lists = await json<{ data: PlaylistSummary[] }>('/media/playlists', { signal });
+                    const [detail, folderRes] = await Promise.all([
+                        json<PlaylistDetail>(`/media/playlists/${playlistId}`, { signal }),
+                        json<{ data: PlaylistFolderSummary[] }>('/media/playlist-folders', { signal }).catch(() => ({
+                            data: [],
+                        })),
+                    ]);
+                    if (!signal.aborted) {
+                        setSelectedPlaylist(detail);
+                        setFolders(folderRes.data);
+                    }
+                } else if (playlistsMode === 'discover') {
+                    const q = playlistQuery ? `?q=${encodeURIComponent(playlistQuery)}` : '';
+                    const lists = await json<{ data: PlaylistSummary[] }>(`/media/playlists/discover${q}`, { signal });
                     if (!signal.aborted) setPlaylists(lists.data);
+                } else {
+                    const qs = buildPlaylistQueryString({
+                        q: playlistQuery,
+                        folderId: activeFolderId,
+                        kind: playlistKindFilter,
+                        tag: playlistTagFilter,
+                    });
+                    const [lists, folderRes] = await Promise.all([
+                        json<{ data: PlaylistSummary[] }>(`/media/playlists${qs}`, { signal }),
+                        json<{ data: PlaylistFolderSummary[] }>('/media/playlist-folders', { signal }),
+                    ]);
+                    if (!signal.aborted) {
+                        setPlaylists(lists.data);
+                        setFolders(folderRes.data);
+                    }
                 }
                 return;
             }
@@ -434,7 +488,22 @@ export default function MusicIndex() {
         } finally {
             if (!signal.aborted) setLoading(false);
         }
-    }, [filters, locale, page, perPage, query, refreshOfflineMusic, sort, view, playlistId]);
+    }, [
+        activeFolderId,
+        filters,
+        locale,
+        page,
+        perPage,
+        playlistId,
+        playlistKindFilter,
+        playlistQuery,
+        playlistTagFilter,
+        playlistsMode,
+        query,
+        refreshOfflineMusic,
+        sort,
+        view,
+    ]);
     useEffect(() => {
         void loadData();
         return () => request.current?.abort();
@@ -512,32 +581,138 @@ export default function MusicIndex() {
         }
     }
 
-    async function handleCreatePlaylist(event: React.FormEvent) {
+    async function handleCreateFolder(event: React.FormEvent) {
         event.preventDefault();
-        if (!plName.trim()) return;
+        if (!newFolderName.trim() || busy) return;
+        setBusy(true);
+        setFolderError(null);
+        try {
+            await mutate('/media/playlist-folders', 'POST', { name: newFolderName.trim() });
+            setNewFolderName('');
+            setFolderDialogOpen(false);
+            toast.success(t('Folder created.', 'پوشه ایجاد شد.'));
+            await loadData();
+        } catch (err) {
+            setFolderError(errorLabel(err, locale));
+        } finally {
+            setBusy(false);
+        }
+    }
+
+    async function handleDeleteFolder(folderId: string) {
+        if (busy) return;
         setBusy(true);
         setError(null);
-        setNotice(null);
         try {
-            await mutate('/media/playlists', 'POST', {
-                name: plName.trim(),
-                description: plDesc.trim() || null,
-                kind: plKind,
-                smart_rules:
-                    plKind === 'smart'
-                        ? {
-                              favorite: plSmartFavorite || null,
-                              artist: plSmartArtist.trim() || null,
-                          }
-                        : null,
-                visibility: 'private',
-            });
-            setCreatePlaylistOpen(false);
-            setPlName('');
-            setPlDesc('');
-            setPlSmartArtist('');
-            setNotice(t('Playlist created.', 'لیست پخش ایجاد شد.'));
+            await mutate(`/media/playlist-folders/${folderId}`, 'DELETE');
+            if (activeFolderId === folderId) setActiveFolderId(null);
+            setDeletingFolderId(null);
+            toast.success(t('Folder deleted.', 'پوشه حذف شد.'));
             await loadData();
+        } catch (err) {
+            setError(errorLabel(err, locale));
+        } finally {
+            setBusy(false);
+        }
+    }
+
+    async function handleToggleFollow() {
+        if (!selectedPlaylist || busy) return;
+        setBusy(true);
+        setError(null);
+        try {
+            const res = await mutate<{ active: boolean; count: number }>(
+                `/media/playlists/${selectedPlaylist.playlist.id}/follow`,
+                'POST',
+            );
+            setSelectedPlaylist((prev) =>
+                prev
+                    ? {
+                          ...prev,
+                          followed_by_actor: res.active,
+                          playlist: { ...prev.playlist, follower_count: res.count },
+                      }
+                    : prev,
+            );
+        } catch (err) {
+            setError(errorLabel(err, locale));
+        } finally {
+            setBusy(false);
+        }
+    }
+
+    async function handleToggleLike() {
+        if (!selectedPlaylist || busy) return;
+        setBusy(true);
+        setError(null);
+        try {
+            const res = await mutate<{ active: boolean; count: number }>(
+                `/media/playlists/${selectedPlaylist.playlist.id}/like`,
+                'POST',
+            );
+            setSelectedPlaylist((prev) =>
+                prev
+                    ? {
+                          ...prev,
+                          liked_by_actor: res.active,
+                          playlist: { ...prev.playlist, like_count: res.count },
+                      }
+                    : prev,
+            );
+        } catch (err) {
+            setError(errorLabel(err, locale));
+        } finally {
+            setBusy(false);
+        }
+    }
+
+    async function handleMoveTrack(trackId: string, direction: 'up' | 'down') {
+        if (!selectedPlaylist || busy) return;
+        const currentIds = selectedPlaylist.tracks.map((tr) => tr.id);
+        const nextIds = moveTrackId(currentIds, trackId, direction);
+        if (nextIds === currentIds) return;
+        setBusy(true);
+        setError(null);
+        try {
+            await mutate(`/media/playlists/${selectedPlaylist.playlist.id}/tracks`, 'POST', {
+                op: 'reorder',
+                track_ids: nextIds.map(Number),
+            });
+            await loadData();
+        } catch (err) {
+            setError(errorLabel(err, locale));
+        } finally {
+            setBusy(false);
+        }
+    }
+
+    async function handleBulkRemove() {
+        if (!selectedPlaylist || bulkSelectedIds.size === 0 || busy) return;
+        setBusy(true);
+        setError(null);
+        try {
+            await mutate(`/media/playlists/${selectedPlaylist.playlist.id}/tracks`, 'POST', {
+                op: 'remove',
+                track_ids: Array.from(bulkSelectedIds, Number),
+            });
+            setBulkSelectedIds(new Set());
+            setBulkMode(false);
+            toast.success(t('Selected tracks removed.', 'قطعات انتخاب‌شده حذف شدند.'));
+            await loadData();
+        } catch (err) {
+            setError(errorLabel(err, locale));
+        } finally {
+            setBusy(false);
+        }
+    }
+
+    async function handleCopyTrack(track: TrackSummary) {
+        if (!selectedPlaylist || busy) return;
+        setBusy(true);
+        setError(null);
+        try {
+            await mutate(`/media/playlists/${selectedPlaylist.playlist.id}/tracks/${track.id}/copy`, 'POST');
+            toast.success(t('Track copied to your library.', 'قطعه به کتابخانه شما کپی شد.'));
         } catch (err) {
             setError(errorLabel(err, locale));
         } finally {
@@ -654,11 +829,12 @@ export default function MusicIndex() {
                     ? t('Listening statistics', 'آمار گوش دادن')
                     : t('Music library', 'کتابخانه موسیقی');
 
-    const editable =
+    const editable = canAddPlaylistTracks(selectedPlaylist);
+    const canEditMeta = canEditPlaylistMeta(selectedPlaylist);
+    const canReorderTracks = selectedPlaylist?.playlist.kind === 'manual' && canEditPlaylistMeta(selectedPlaylist);
+    const canBulkRemove =
         selectedPlaylist?.playlist.kind === 'manual' &&
-        (selectedPlaylist.role === 'owner' ||
-            selectedPlaylist.role === 'editor' ||
-            (selectedPlaylist.role === 'contributor' && selectedPlaylist.playlist.collaborative));
+        Boolean(selectedPlaylist.tracks.some((tr) => canRemovePlaylistTrack(selectedPlaylist, musicOwner, tr.id)));
     const tabs: [MusicView, string][] = [
         ['library', t('Library', 'کتابخانه')],
         ['favorites', t('Favorites', 'علاقه‌مندی‌ها')],
@@ -745,7 +921,9 @@ export default function MusicIndex() {
                         >
                             <RefreshCw className={loading ? 'animate-spin motion-reduce:animate-none' : ''} />
                         </Button>
-                        {(isLibrary || (view === 'playlists' && (!playlistId || editable))) && (
+                        {(isLibrary ||
+                            (view === 'playlists' &&
+                                ((!playlistId && playlistsMode === 'mine') || (playlistId && editable)))) && (
                             <>
                                 <Button
                                     size="sm"
@@ -772,7 +950,8 @@ export default function MusicIndex() {
                                         else if (selectedPlaylist) setPicker({ playlist: selectedPlaylist });
                                         else {
                                             setError(null);
-                                            setCreatePlaylistOpen(true);
+                                            setPlaylistFormMode('create');
+                                            setPlaylistFormOpen(true);
                                         }
                                     }}
                                 >
@@ -805,7 +984,7 @@ export default function MusicIndex() {
                     </p>
                 )}
 
-                {error && !createPlaylistOpen && (
+                {error && !playlistFormOpen && !playlistManageOpen && !folderDialogOpen && (
                     <p
                         role="alert"
                         className="rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm text-danger-text"
@@ -1062,116 +1241,255 @@ export default function MusicIndex() {
 
                 {view === 'playlists' && (
                     <section aria-label={t('Playlists', 'لیست‌های پخش')} className="space-y-4">
+                        <PlaylistFormDialog
+                            open={playlistFormOpen}
+                            mode={playlistFormMode}
+                            detail={playlistFormMode === 'edit' ? selectedPlaylist : null}
+                            folders={folders}
+                            availableTags={availableTags}
+                            onOpenChange={setPlaylistFormOpen}
+                            onSaved={async (_pl, savedMode) => {
+                                setNotice(
+                                    savedMode === 'edit'
+                                        ? t('Playlist updated.', 'لیست پخش به‌روزرسانی شد.')
+                                        : t('Playlist created.', 'لیست پخش ایجاد شد.'),
+                                );
+                                await loadData();
+                            }}
+                            onDeleted={async () => {
+                                toast.success(t('Playlist deleted.', 'لیست پخش حذف شد.'));
+                                router.visit('/music?view=playlists');
+                            }}
+                        />
+
+                        {selectedPlaylist && (
+                            <PlaylistManageDialog
+                                open={playlistManageOpen}
+                                detail={selectedPlaylist}
+                                availableTags={availableTags}
+                                onOpenChange={setPlaylistManageOpen}
+                                onChanged={loadData}
+                            />
+                        )}
+
                         <Dialog
-                            open={createPlaylistOpen}
-                            onOpenChange={(open) => {
+                            open={folderDialogOpen}
+                            onOpenChange={(next) => {
                                 if (!busy) {
-                                    setCreatePlaylistOpen(open);
-                                    setError(null);
+                                    setFolderDialogOpen(next);
+                                    setFolderError(null);
                                 }
                             }}
                         >
                             <DialogContent
-                                data-create-playlist
-                                className="max-h-[90dvh] grid-cols-[minmax(0,1fr)] overflow-y-auto p-4 sm:p-6"
+                                data-folder-dialog
+                                dir={locale === 'fa' ? 'rtl' : 'ltr'}
+                                lang={locale}
+                                className="max-w-sm"
                             >
                                 <DialogHeader>
-                                    <DialogTitle>{t('Create playlist', 'ایجاد لیست پخش')}</DialogTitle>
+                                    <DialogTitle>{t('New playlist folder', 'پوشهٔ جدید لیست پخش')}</DialogTitle>
                                     <DialogDescription>
                                         {t(
-                                            'Choose how to collect tracks in this private playlist.',
-                                            'شیوهٔ افزودن قطعات به این لیست خصوصی را انتخاب کنید.',
+                                            'Group related playlists together for quick filtering.',
+                                            'لیست‌های پخش مرتبط را در یک پوشه دسته‌بندی کنید.',
                                         )}
                                     </DialogDescription>
                                 </DialogHeader>
-                                {error && (
-                                    <p role="alert" className="text-sm text-danger-text">
-                                        {error}
+                                {folderError && (
+                                    <p role="alert" className="text-xs text-danger-text">
+                                        {folderError}
                                     </p>
                                 )}
-                                <form className="space-y-4 text-sm" onSubmit={handleCreatePlaylist}>
-                                    <div className="space-y-2">
-                                        <p className="text-xs font-medium text-muted-foreground">{t('Kind', 'نوع')}</p>
-                                        <ChoiceCardGroup label={t('Playlist type', 'نوع لیست پخش')} columns={2}>
-                                            <ChoiceCard
-                                                selected={plKind === 'manual'}
-                                                onSelect={() => setPlKind('manual')}
-                                                title={t('Manual', 'دستی')}
-                                                description={t(
-                                                    'Hand-pick tracks you want in this playlist',
-                                                    'انتخاب دستی قطعات دلخواه',
-                                                )}
-                                                icon={ListMusic}
-                                                tone="indigo"
-                                            />
-                                            <ChoiceCard
-                                                selected={plKind === 'smart'}
-                                                onSelect={() => setPlKind('smart')}
-                                                title={t('Smart rules', 'هوشمند')}
-                                                description={t(
-                                                    'Automatically include matching tracks',
-                                                    'افزودن خودکار بر اساس قوانین',
-                                                )}
-                                                icon={Sparkles}
-                                                tone="violet"
-                                            />
-                                        </ChoiceCardGroup>
-                                    </div>
-                                    <div className="grid gap-3 sm:grid-cols-2">
-                                        <AccountField
-                                            id="pl-name"
-                                            label={t('Name', 'نام')}
-                                            value={plName}
-                                            maxLength={120}
-                                            onChange={(e) => setPlName(e.target.value)}
-                                            required
-                                        />
-                                        <AccountField
-                                            id="pl-desc"
-                                            label={t('Description (optional)', 'توضیحات (اختیاری)')}
-                                            value={plDesc}
-                                            maxLength={500}
-                                            onChange={(e) => setPlDesc(e.target.value)}
-                                        />
-                                        {plKind === 'smart' && (
-                                            <AccountField
-                                                id="pl-smart-artist"
-                                                label={t('Filter by artist (optional)', 'فیلتر هنرمند (اختیاری)')}
-                                                value={plSmartArtist}
-                                                onChange={(e) => setPlSmartArtist(e.target.value)}
-                                            />
-                                        )}
-                                    </div>
-                                    {plKind === 'smart' && (
-                                        <label className="flex items-center gap-2 text-sm">
-                                            <input
-                                                type="checkbox"
-                                                checked={plSmartFavorite}
-                                                onChange={(e) => setPlSmartFavorite(e.target.checked)}
-                                            />
-                                            {t('Include favorite tracks only', 'فقط قطعات مورد علاقه')}
-                                        </label>
-                                    )}
-                                    <div className="flex flex-wrap gap-2">
-                                        <Button type="submit" size="sm" disabled={busy || !plName.trim()}>
-                                            {t('Create', 'ایجاد')}
-                                        </Button>
+                                <form className="space-y-3" onSubmit={(e) => void handleCreateFolder(e)}>
+                                    <AccountField
+                                        id="pl-folder-name"
+                                        label={t('Folder name', 'نام پوشه')}
+                                        value={newFolderName}
+                                        maxLength={120}
+                                        required
+                                        onChange={(e) => setNewFolderName(e.target.value)}
+                                    />
+                                    <DialogFooter className="gap-2">
                                         <Button
                                             type="button"
                                             size="sm"
                                             variant="outline"
                                             disabled={busy}
-                                            onClick={() => {
-                                                setCreatePlaylistOpen(false);
-                                                setError(null);
-                                            }}
+                                            onClick={() => setFolderDialogOpen(false)}
                                         >
                                             {t('Cancel', 'انصراف')}
                                         </Button>
-                                    </div>
+                                        <Button
+                                            type="submit"
+                                            size="sm"
+                                            loading={busy}
+                                            disabled={busy || !newFolderName.trim()}
+                                            data-folder-save
+                                        >
+                                            {t('Create', 'ایجاد')}
+                                        </Button>
+                                    </DialogFooter>
                                 </form>
                             </DialogContent>
                         </Dialog>
+
+                        {!playlistId && (
+                            <div className="space-y-3">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <SegmentedControl
+                                        value={playlistsMode}
+                                        onValueChange={(val) => {
+                                            setPlaylistsMode(val as 'mine' | 'discover');
+                                            setPlaylists([]);
+                                        }}
+                                    >
+                                        <SegmentedControlItem value="mine" data-playlists-mode-mine>
+                                            <ListMusic className="size-3.5" aria-hidden="true" />
+                                            {t('My playlists', 'لیست‌های من')}
+                                        </SegmentedControlItem>
+                                        <SegmentedControlItem value="discover" data-playlists-mode-discover>
+                                            <Compass className="size-3.5" aria-hidden="true" />
+                                            {t('Discover', 'کشف')}
+                                        </SegmentedControlItem>
+                                    </SegmentedControl>
+                                </div>
+
+                                <div className="flex flex-wrap items-center gap-2">
+                                    <div className="relative min-w-0 flex-1 sm:max-w-xs">
+                                        <Search
+                                            aria-hidden="true"
+                                            className="pointer-events-none absolute start-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
+                                        />
+                                        <Input
+                                            type="search"
+                                            data-playlist-search
+                                            className="h-9 w-full bg-card ps-8 text-sm"
+                                            aria-label={t('Search playlists', 'جست‌وجو در لیست‌های پخش')}
+                                            placeholder={
+                                                playlistsMode === 'discover'
+                                                    ? t('Search public playlists…', 'جست‌وجوی لیست‌های عمومی…')
+                                                    : t('Search playlists…', 'جست‌وجو در لیست‌ها…')
+                                            }
+                                            value={playlistSearch}
+                                            onChange={(e) => setPlaylistSearch(e.target.value)}
+                                        />
+                                    </div>
+                                    {playlistsMode === 'mine' && (
+                                        <>
+                                            <div className="w-28 shrink-0 sm:w-32">
+                                                <AppSelect
+                                                    data-playlist-kind-filter
+                                                    aria-label={t('Filter by kind', 'فیلتر نوع')}
+                                                    className="h-9 bg-card text-xs"
+                                                    value={playlistKindFilter}
+                                                    onValueChange={(val) =>
+                                                        setPlaylistKindFilter(val as '' | 'manual' | 'smart')
+                                                    }
+                                                    options={[
+                                                        { value: '', label: t('All kinds', 'همه انواع') },
+                                                        { value: 'manual', label: t('Manual', 'دستی') },
+                                                        { value: 'smart', label: t('Smart', 'هوشمند') },
+                                                    ]}
+                                                />
+                                            </div>
+                                            {availableTags.length > 0 && (
+                                                <div className="w-32 shrink-0 sm:w-36">
+                                                    <AppSelect
+                                                        data-playlist-tag-filter
+                                                        aria-label={t('Filter by tag', 'فیلتر برچسب')}
+                                                        className="h-9 bg-card text-xs"
+                                                        value={playlistTagFilter}
+                                                        onValueChange={setPlaylistTagFilter}
+                                                        options={[
+                                                            { value: '', label: t('All tags', 'همه برچسب‌ها') },
+                                                            ...availableTags.map((tag) => ({
+                                                                value: tag.name,
+                                                                label: tag.name,
+                                                            })),
+                                                        ]}
+                                                    />
+                                                </div>
+                                            )}
+                                        </>
+                                    )}
+                                </div>
+
+                                {playlistsMode === 'mine' && (
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                        <Button
+                                            type="button"
+                                            size="sm"
+                                            variant={activeFolderId === null ? 'secondary' : 'outline'}
+                                            className="h-7 rounded-full text-xs"
+                                            onClick={() => setActiveFolderId(null)}
+                                        >
+                                            {t('All folders', 'همه پوشه‌ها')}
+                                        </Button>
+                                        {folders.map((folder) => {
+                                            const active = activeFolderId === folder.id;
+                                            const confirming = deletingFolderId === folder.id;
+                                            return (
+                                                <div
+                                                    key={folder.id}
+                                                    className="inline-flex items-center rounded-full border bg-card"
+                                                >
+                                                    <button
+                                                        type="button"
+                                                        data-folder-chip={folder.id}
+                                                        aria-pressed={active}
+                                                        className={`h-7 rounded-s-full px-2.5 text-xs font-medium ${active ? 'bg-secondary text-foreground' : 'text-muted-foreground hover:text-foreground'}`}
+                                                        onClick={() => setActiveFolderId(active ? null : folder.id)}
+                                                    >
+                                                        {folder.name}
+                                                    </button>
+                                                    {confirming ? (
+                                                        <button
+                                                            type="button"
+                                                            data-folder-delete-confirm={folder.id}
+                                                            disabled={busy}
+                                                            className="h-7 rounded-e-full bg-destructive/15 px-2 text-[11px] font-medium text-danger-text"
+                                                            onClick={() => void handleDeleteFolder(folder.id)}
+                                                        >
+                                                            {t('Delete', 'حذف')}
+                                                        </button>
+                                                    ) : (
+                                                        <button
+                                                            type="button"
+                                                            data-folder-delete={folder.id}
+                                                            aria-label={t(
+                                                                `Delete folder ${folder.name}`,
+                                                                `حذف پوشه ${folder.name}`,
+                                                            )}
+                                                            className="flex h-7 items-center rounded-e-full px-1.5 text-muted-foreground hover:text-danger-text"
+                                                            onClick={() => setDeletingFolderId(folder.id)}
+                                                        >
+                                                            <X className="size-3" aria-hidden="true" />
+                                                        </button>
+                                                    )}
+                                                </div>
+                                            );
+                                        })}
+                                        <Button
+                                            type="button"
+                                            size="sm"
+                                            variant="ghost"
+                                            className="h-7 rounded-full text-xs"
+                                            data-folder-create
+                                            onClick={() => {
+                                                setFolderError(null);
+                                                setNewFolderName('');
+                                                setFolderDialogOpen(true);
+                                            }}
+                                        >
+                                            <FolderPlus className="size-3.5" aria-hidden="true" />
+                                            {t('Folder', 'پوشه جدید')}
+                                        </Button>
+                                    </div>
+                                )}
+                            </div>
+                        )}
+
                         {loading && !selectedPlaylist && !playlists.length ? (
                             <p role="status" className="p-4 text-center text-sm text-muted-foreground">
                                 {t('Loading playlists…', 'در حال بارگذاری لیست‌ها…')}
@@ -1179,98 +1497,251 @@ export default function MusicIndex() {
                         ) : playlistId ? (
                             selectedPlaylist && (
                                 <>
-                                    <div className="flex items-center gap-3 rounded-xl border bg-card p-3">
-                                        <Artwork
-                                            source={
-                                                selectedPlaylist.playlist.cover_file_id
-                                                    ? `/files/${selectedPlaylist.playlist.cover_file_id}/preview`
-                                                    : undefined
-                                            }
-                                            seed={selectedPlaylist.playlist.name}
-                                            className="size-14 rounded-lg"
-                                        />
-                                        <div className="min-w-0 flex-1 space-y-1 text-xs text-muted-foreground">
-                                            <p>
-                                                {selectedPlaylist.playlist.kind === 'smart'
-                                                    ? t('Smart playlist', 'لیست هوشمند')
-                                                    : t('Manual playlist', 'لیست دستی')}{' '}
-                                                · {selectedPlaylist.tracks.length} {t('tracks', 'قطعه')}
-                                            </p>
-                                            {selectedPlaylist.playlist.description && (
-                                                <p className="wrap-anywhere">{selectedPlaylist.playlist.description}</p>
+                                    <div className="space-y-3 rounded-xl border bg-card p-3">
+                                        <div className="flex flex-wrap items-center gap-3">
+                                            <Artwork
+                                                source={
+                                                    selectedPlaylist.playlist.cover_file_id
+                                                        ? `/files/${selectedPlaylist.playlist.cover_file_id}/preview`
+                                                        : undefined
+                                                }
+                                                seed={selectedPlaylist.playlist.name}
+                                                className="size-14 rounded-lg"
+                                            />
+                                            <div className="min-w-0 flex-1 space-y-1 text-xs text-muted-foreground">
+                                                <div className="flex flex-wrap items-center gap-1.5">
+                                                    <Badge variant="secondary">
+                                                        {selectedPlaylist.playlist.kind === 'smart'
+                                                            ? t('Smart', 'هوشمند')
+                                                            : t('Manual', 'دستی')}
+                                                    </Badge>
+                                                    <Badge variant="outline" className="gap-1">
+                                                        {selectedPlaylist.playlist.visibility === 'public' ? (
+                                                            <Globe className="size-3" aria-hidden="true" />
+                                                        ) : selectedPlaylist.playlist.visibility === 'shared' ? (
+                                                            <Users className="size-3" aria-hidden="true" />
+                                                        ) : (
+                                                            <Lock className="size-3" aria-hidden="true" />
+                                                        )}
+                                                        {selectedPlaylist.playlist.visibility}
+                                                    </Badge>
+                                                    {selectedPlaylist.playlist.collaborative && (
+                                                        <Badge variant="outline">{t('Collaborative', 'مشارکتی')}</Badge>
+                                                    )}
+                                                    {selectedPlaylist.playlist.encrypted && (
+                                                        <Badge variant="outline" className="gap-1">
+                                                            <Lock className="size-3" aria-hidden="true" />
+                                                            {t('Encrypted', 'رمزگذاری‌شده')}
+                                                        </Badge>
+                                                    )}
+                                                    <span className="tabular-nums">
+                                                        {selectedPlaylist.tracks.length} {t('tracks', 'قطعه')}
+                                                    </span>
+                                                </div>
+                                                {selectedPlaylist.playlist.description && (
+                                                    <p className="wrap-anywhere">
+                                                        {selectedPlaylist.playlist.description}
+                                                    </p>
+                                                )}
+                                                {selectedPlaylist.playlist.tags.length > 0 && (
+                                                    <div className="flex flex-wrap gap-1">
+                                                        {selectedPlaylist.playlist.tags.map((tag) => (
+                                                            <Badge
+                                                                key={tag}
+                                                                variant="secondary"
+                                                                className="px-1.5 py-0 text-[10px]"
+                                                            >
+                                                                #{tag}
+                                                            </Badge>
+                                                        ))}
+                                                    </div>
+                                                )}
+                                            </div>
+                                            {firstTrack && (
+                                                <Button
+                                                    size="icon"
+                                                    className="shrink-0 rounded-full"
+                                                    aria-label={
+                                                        firstPlaying
+                                                            ? t('Pause', 'توقف پخش')
+                                                            : t('Play first track', 'پخش قطعهٔ اول')
+                                                    }
+                                                    onClick={() =>
+                                                        startTrack(firstTrack, selectedPlaylist.tracks, playlistId)
+                                                    }
+                                                >
+                                                    {firstPlaying ? (
+                                                        <Pause className="fill-current" />
+                                                    ) : (
+                                                        <Play className="fill-current" />
+                                                    )}
+                                                </Button>
                                             )}
                                         </div>
-                                        {offlineSupported && musicOwner && selectedPlaylist.tracks.length > 0 && (
-                                            <div className="flex shrink-0 items-center gap-1.5">
-                                                {playlistDownload?.playlistId === playlistId ? (
-                                                    <>
-                                                        <span className="inline-flex items-center gap-1 text-xs tabular-nums text-muted-foreground">
-                                                            <Spinner
-                                                                className="size-3.5 text-primary"
-                                                                aria-hidden="true"
-                                                            />
-                                                            {playlistDownload.completed}/{playlistDownload.total}
+
+                                        <div className="flex flex-wrap items-center gap-1.5">
+                                            {musicOwner && (
+                                                <>
+                                                    <Button
+                                                        type="button"
+                                                        size="sm"
+                                                        variant={
+                                                            selectedPlaylist.followed_by_actor ? 'secondary' : 'outline'
+                                                        }
+                                                        disabled={busy}
+                                                        aria-pressed={selectedPlaylist.followed_by_actor}
+                                                        data-playlist-follow
+                                                        onClick={() => void handleToggleFollow()}
+                                                    >
+                                                        <Users className="size-3.5" aria-hidden="true" />
+                                                        {selectedPlaylist.followed_by_actor
+                                                            ? t('Following', 'دنبال‌شده')
+                                                            : t('Follow', 'دنبال کردن')}{' '}
+                                                        <span className="tabular-nums">
+                                                            ({selectedPlaylist.playlist.follower_count})
                                                         </span>
+                                                    </Button>
+                                                    <Button
+                                                        type="button"
+                                                        size="sm"
+                                                        variant={
+                                                            selectedPlaylist.liked_by_actor ? 'secondary' : 'outline'
+                                                        }
+                                                        disabled={busy}
+                                                        aria-pressed={selectedPlaylist.liked_by_actor}
+                                                        data-playlist-like
+                                                        onClick={() => void handleToggleLike()}
+                                                    >
+                                                        <Heart
+                                                            className={
+                                                                selectedPlaylist.liked_by_actor
+                                                                    ? 'size-3.5 fill-rose-500 text-rose-500'
+                                                                    : 'size-3.5'
+                                                            }
+                                                            aria-hidden="true"
+                                                        />
+                                                        <span className="tabular-nums">
+                                                            {selectedPlaylist.playlist.like_count}
+                                                        </span>
+                                                    </Button>
+                                                </>
+                                            )}
+                                            {canEditMeta && (
+                                                <Button
+                                                    type="button"
+                                                    size="sm"
+                                                    variant="outline"
+                                                    disabled={busy}
+                                                    data-playlist-edit
+                                                    onClick={() => {
+                                                        setPlaylistFormMode('edit');
+                                                        setPlaylistFormOpen(true);
+                                                    }}
+                                                >
+                                                    <Pencil className="size-3.5" aria-hidden="true" />
+                                                    {t('Edit', 'ویرایش')}
+                                                </Button>
+                                            )}
+                                            {selectedPlaylist.role && (
+                                                <Button
+                                                    type="button"
+                                                    size="sm"
+                                                    variant="outline"
+                                                    disabled={busy}
+                                                    data-playlist-manage
+                                                    onClick={() => setPlaylistManageOpen(true)}
+                                                >
+                                                    <Settings2 className="size-3.5" aria-hidden="true" />
+                                                    {t('Manage', 'مدیریت')}
+                                                </Button>
+                                            )}
+                                            {canBulkRemove && (
+                                                <Button
+                                                    type="button"
+                                                    size="sm"
+                                                    variant={bulkMode ? 'secondary' : 'outline'}
+                                                    disabled={busy}
+                                                    data-playlist-bulk-toggle
+                                                    onClick={() => {
+                                                        setBulkMode((prev) => !prev);
+                                                        setBulkSelectedIds(new Set());
+                                                    }}
+                                                >
+                                                    <CheckSquare className="size-3.5" aria-hidden="true" />
+                                                    {bulkMode ? t('Done', 'پایان انتخاب') : t('Select', 'انتخاب')}
+                                                </Button>
+                                            )}
+                                            {bulkMode && bulkSelectedIds.size > 0 && (
+                                                <Button
+                                                    type="button"
+                                                    size="sm"
+                                                    variant="destructive"
+                                                    loading={busy}
+                                                    data-playlist-bulk-remove
+                                                    onClick={() => void handleBulkRemove()}
+                                                >
+                                                    <Trash2 className="size-3.5" aria-hidden="true" />
+                                                    {t(
+                                                        `Remove (${bulkSelectedIds.size})`,
+                                                        `حذف (${bulkSelectedIds.size})`,
+                                                    )}
+                                                </Button>
+                                            )}
+                                            {offlineSupported && musicOwner && selectedPlaylist.tracks.length > 0 && (
+                                                <div className="flex shrink-0 items-center gap-1.5">
+                                                    {playlistDownload?.playlistId === playlistId ? (
+                                                        <>
+                                                            <span className="inline-flex items-center gap-1 text-xs tabular-nums text-muted-foreground">
+                                                                <Spinner
+                                                                    className="size-3.5 text-primary"
+                                                                    aria-hidden="true"
+                                                                />
+                                                                {playlistDownload.completed}/{playlistDownload.total}
+                                                            </span>
+                                                            <Button
+                                                                type="button"
+                                                                size="sm"
+                                                                variant="outline"
+                                                                onClick={() => downloadAbortRef.current?.abort()}
+                                                            >
+                                                                {t('Cancel', 'لغو')}
+                                                            </Button>
+                                                        </>
+                                                    ) : selectedPlaylist.tracks.every((tr) => offlineIds.has(tr.id)) ? (
+                                                        <Badge
+                                                            variant="secondary"
+                                                            className="gap-1 border-emerald-500/25 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
+                                                        >
+                                                            <HardDriveDownload className="size-3" aria-hidden="true" />
+                                                            {t('Saved offline', 'آفلاین')}
+                                                        </Badge>
+                                                    ) : (
                                                         <Button
                                                             type="button"
                                                             size="sm"
                                                             variant="outline"
-                                                            onClick={() => downloadAbortRef.current?.abort()}
+                                                            disabled={
+                                                                busy ||
+                                                                downloadingTrack !== null ||
+                                                                playlistDownload !== null
+                                                            }
+                                                            data-playlist-save-offline
+                                                            onClick={() =>
+                                                                void handleDownloadPlaylistOffline(selectedPlaylist)
+                                                            }
                                                         >
-                                                            {t('Cancel', 'لغو')}
+                                                            <HardDriveDownload
+                                                                className="size-3.5"
+                                                                aria-hidden="true"
+                                                            />
+                                                            <span className="max-sm:sr-only">
+                                                                {t('Save playlist offline', 'ذخیره آفلاین لیست')}
+                                                            </span>
                                                         </Button>
-                                                    </>
-                                                ) : selectedPlaylist.tracks.every((tr) => offlineIds.has(tr.id)) ? (
-                                                    <Badge
-                                                        variant="secondary"
-                                                        className="gap-1 border-emerald-500/25 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
-                                                    >
-                                                        <HardDriveDownload className="size-3" aria-hidden="true" />
-                                                        {t('Saved offline', 'آفلاین')}
-                                                    </Badge>
-                                                ) : (
-                                                    <Button
-                                                        type="button"
-                                                        size="sm"
-                                                        variant="outline"
-                                                        disabled={
-                                                            busy ||
-                                                            downloadingTrack !== null ||
-                                                            playlistDownload !== null
-                                                        }
-                                                        data-playlist-save-offline
-                                                        onClick={() =>
-                                                            void handleDownloadPlaylistOffline(selectedPlaylist)
-                                                        }
-                                                    >
-                                                        <HardDriveDownload className="size-3.5" aria-hidden="true" />
-                                                        <span className="max-sm:sr-only">
-                                                            {t('Save playlist offline', 'ذخیره آفلاین لیست')}
-                                                        </span>
-                                                    </Button>
-                                                )}
-                                            </div>
-                                        )}
-                                        {firstTrack && (
-                                            <Button
-                                                size="icon"
-                                                className="rounded-full"
-                                                aria-label={
-                                                    firstPlaying
-                                                        ? t('Pause', 'توقف پخش')
-                                                        : t('Play first track', 'پخش قطعهٔ اول')
-                                                }
-                                                onClick={() =>
-                                                    startTrack(firstTrack, selectedPlaylist.tracks, playlistId)
-                                                }
-                                            >
-                                                {firstPlaying ? (
-                                                    <Pause className="fill-current" />
-                                                ) : (
-                                                    <Play className="fill-current" />
-                                                )}
-                                            </Button>
-                                        )}
+                                                    )}
+                                                </div>
+                                            )}
+                                        </div>
                                     </div>
                                     {firstTrack ? (
                                         <TrackCollection
@@ -1279,8 +1750,33 @@ export default function MusicIndex() {
                                             playlistId={playlistId}
                                             offlineIds={offlineIds}
                                             downloadingTrack={downloadingTrack}
+                                            selectable={bulkMode}
+                                            selectedIds={bulkSelectedIds}
+                                            onToggleSelect={(trackId) =>
+                                                setBulkSelectedIds((prev) => {
+                                                    const next = new Set(prev);
+                                                    if (next.has(trackId)) next.delete(trackId);
+                                                    else next.add(trackId);
+                                                    return next;
+                                                })
+                                            }
+                                            canReorder={canReorderTracks}
+                                            onMoveTrack={
+                                                canReorderTracks
+                                                    ? (trackId, dir) => void handleMoveTrack(trackId, dir)
+                                                    : undefined
+                                            }
+                                            canRemoveTrack={(tr) =>
+                                                canRemovePlaylistTrack(selectedPlaylist, musicOwner, tr.id)
+                                            }
+                                            canCopyTrack={(tr) =>
+                                                canCopyPlaylistTrack(selectedPlaylist, musicOwner, tr.id)
+                                            }
+                                            onCopyTrack={(tr) => void handleCopyTrack(tr)}
                                             onPlay={(track) => startTrack(track, selectedPlaylist.tracks, playlistId)}
-                                            onRemove={editable ? removeTrack : undefined}
+                                            onRemove={
+                                                selectedPlaylist.playlist.kind === 'manual' ? removeTrack : undefined
+                                            }
                                             onSaveOffline={
                                                 offlineSupported && musicOwner
                                                     ? (track) => void handleSaveTrackOffline(track)
@@ -1303,7 +1799,16 @@ export default function MusicIndex() {
                             !error && (
                                 <div className="rounded-xl border border-border/75 bg-card p-6 text-center text-sm text-muted-foreground shadow-xs">
                                     <IconBadge icon={ListMusic} tone="indigo" size="lg" className="mx-auto mb-2.5" />
-                                    <p>{t('No playlists created yet.', 'هنوز لیست پخشی ایجاد نشده است.')}</p>
+                                    <p>
+                                        {playlistsMode === 'discover'
+                                            ? t('No public playlists found.', 'لیست پخش عمومی پیدا نشد.')
+                                            : playlistQuery || activeFolderId || playlistKindFilter || playlistTagFilter
+                                              ? t(
+                                                    'No playlists match your filters.',
+                                                    'لیست پخشی با این فیلترها پیدا نشد.',
+                                                )
+                                              : t('No playlists created yet.', 'هنوز لیست پخشی ایجاد نشده است.')}
+                                    </p>
                                 </div>
                             )
                         ) : (
@@ -1323,17 +1828,45 @@ export default function MusicIndex() {
                                         />
                                         <span className="min-w-0 flex-1 space-y-1">
                                             <bdi className="block truncate text-sm font-semibold">{pl.name}</bdi>
-                                            <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                                            <span className="flex flex-wrap items-center gap-1 text-[11px] text-muted-foreground">
                                                 {pl.kind === 'smart' ? (
-                                                    <>
-                                                        <Sparkles className="size-3.5" />
-                                                        {t('Smart', 'هوشمند')} ·{' '}
-                                                    </>
+                                                    <span className="inline-flex items-center gap-0.5">
+                                                        <Sparkles className="size-3" aria-hidden="true" />
+                                                        {t('Smart', 'هوشمند')}
+                                                    </span>
                                                 ) : (
-                                                    <ListMusic className="size-3.5" />
+                                                    <ListMusic className="size-3" aria-hidden="true" />
                                                 )}
-                                                {pl.track_count} {t('tracks', 'قطعه')}
+                                                <span>
+                                                    · {pl.track_count} {t('tracks', 'قطعه')}
+                                                </span>
+                                                {pl.visibility === 'public' && (
+                                                    <Globe className="size-3" aria-hidden="true" />
+                                                )}
+                                                {pl.collaborative && <Users className="size-3" aria-hidden="true" />}
+                                                {pl.encrypted && <Lock className="size-3" aria-hidden="true" />}
                                             </span>
+                                            <span className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground tabular-nums">
+                                                <span>
+                                                    {pl.follower_count} {t('followers', 'دنبال‌کننده')}
+                                                </span>
+                                                <span className="inline-flex items-center gap-0.5">
+                                                    <Heart className="size-3" aria-hidden="true" />
+                                                    {pl.like_count}
+                                                </span>
+                                            </span>
+                                            {pl.tags.length > 0 && (
+                                                <span className="flex flex-wrap gap-1">
+                                                    {pl.tags.slice(0, 2).map((tag) => (
+                                                        <span
+                                                            key={tag}
+                                                            className="rounded bg-muted px-1.5 text-[10px] text-muted-foreground"
+                                                        >
+                                                            #{tag}
+                                                        </span>
+                                                    ))}
+                                                </span>
+                                            )}
                                             {pl.description && (
                                                 <span className="block truncate text-xs text-muted-foreground">
                                                     {pl.description}
@@ -1429,7 +1962,7 @@ export default function MusicIndex() {
                                     tr.artist.toLowerCase().includes(q) ||
                                     tr.album.toLowerCase().includes(q),
                             );
-                        const usedPct = Math.min(100, Math.round((offlineBytes / MUSIC_OFFLINE_BUDGET) * 100));
+                        const usedPct = Math.min(100, Math.round((offlineBytes / offlineBudget) * 100));
                         return (
                             <section aria-label={t('Offline music', 'موسیقی آفلاین')} className="space-y-3">
                                 <div className="space-y-2 rounded-xl border border-border/75 bg-card p-3.5 shadow-2xs">
@@ -1439,7 +1972,7 @@ export default function MusicIndex() {
                                         </span>
                                         <span dir="ltr" className="font-semibold tabular-nums text-foreground">
                                             {formatMusicMb(offlineBytes, locale)} /{' '}
-                                            {formatMusicMb(MUSIC_OFFLINE_BUDGET, locale)}
+                                            {formatMusicMb(offlineBudget, locale)}
                                         </span>
                                     </div>
                                     <Progress value={usedPct} max={100} className="h-2" />

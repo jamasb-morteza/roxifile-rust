@@ -1,11 +1,12 @@
 use crate::domains::media::actions::playlists as actions;
 use crate::domains::media::dto::library::RecordPlaybackInput;
 use crate::domains::media::dto::playlists::{
-    CreatePlaylistInput, MutatePlaylistTracksInput, PlaylistListQuery, SmartPlaylistRules,
+    CreatePlaylistInput, MutatePlaylistTracksInput, PlaylistListQuery, SmartPlaylistRules, UpdatePlaylistInput,
 };
 use crate::models::User;
 use laravel::auth::Auth;
 use laravel::prelude::*;
+use laravel::validation::Sometimes;
 use serde::{Deserialize, Serialize};
 
 fn json(value: impl Serialize, status: StatusCode) -> laravel::Result<Response> {
@@ -25,6 +26,38 @@ fn parse_id(raw: &str) -> laravel::Result<i64> {
     Ok(id)
 }
 
+fn parse_opt_i64(val: Option<serde_json::Value>) -> laravel::Result<Option<i64>> {
+    let Some(val) = val else {
+        return Ok(None);
+    };
+    match val {
+        serde_json::Value::Null => Ok(None),
+        serde_json::Value::Number(num) => num
+            .as_i64()
+            .map(Some)
+            .ok_or_else(|| laravel::abort_with(422, "Invalid identifier.")),
+        serde_json::Value::String(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                Ok(None)
+            } else {
+                trimmed
+                    .parse::<i64>()
+                    .map(Some)
+                    .map_err(|_| laravel::abort_with(422, "Invalid identifier."))
+            }
+        }
+        _ => Err(laravel::abort_with(422, "Invalid identifier.")),
+    }
+}
+
+fn parse_patch_i64(val: Sometimes<Option<serde_json::Value>>) -> laravel::Result<Option<Option<i64>>> {
+    match val {
+        Sometimes::Missing => Ok(None),
+        Sometimes::Present(inner) => parse_opt_i64(inner).map(Some),
+    }
+}
+
 #[derive(Deserialize)]
 pub struct PlaylistMemberPath {
     id: String,
@@ -35,6 +68,12 @@ pub struct PlaylistMemberPath {
 pub struct PlaylistTrackPath {
     id: String,
     track_id: String,
+}
+
+#[derive(Deserialize)]
+pub struct PlaylistSnapshotPath {
+    id: String,
+    snapshot_id: String,
 }
 
 #[laravel::input]
@@ -70,6 +109,23 @@ pub struct CreatePlaylistPayload {
     kind: Option<String>,
     smart_rules: Option<SmartRulesPayload>,
     cover_file_id: Option<i64>,
+    visibility: Option<String>,
+    collaborative: Option<bool>,
+    allow_guest_playback: Option<bool>,
+    allow_contributor_copy: Option<bool>,
+    encrypted: Option<bool>,
+}
+
+#[laravel::input]
+#[validate(authenticated)]
+pub struct UpdatePlaylistPayload {
+    folder_id: Sometimes<Option<serde_json::Value>>,
+    #[validate(max_length(120))]
+    name: Option<String>,
+    description: Sometimes<Option<String>>,
+    smart_rules: Option<SmartRulesPayload>,
+    cover_file_id: Sometimes<Option<serde_json::Value>>,
+    #[validate(max_length(16))]
     visibility: Option<String>,
     collaborative: Option<bool>,
     allow_guest_playback: Option<bool>,
@@ -144,6 +200,11 @@ pub async fn create_folder(
     json(folder, StatusCode::CREATED)
 }
 
+pub async fn delete_folder(user: Authenticated<User>, Params(id): Params<String>) -> laravel::Result<Response> {
+    actions::delete_folder(&user, parse_id(&id)?).await?;
+    json(serde_json::json!({ "deleted": true }), StatusCode::OK)
+}
+
 pub async fn index(user: Authenticated<User>, Query(q): Query<PlaylistQueryParams>) -> laravel::Result<Response> {
     let data = actions::list_playlists(
         &user,
@@ -198,6 +259,48 @@ pub async fn show(auth: Auth<User>, Params(id): Params<String>) -> laravel::Resu
     json(detail, StatusCode::OK)
 }
 
+pub async fn update(
+    user: Authenticated<User>,
+    Params(id): Params<String>,
+    Valid(input): Valid<UpdatePlaylistPayload>,
+) -> laravel::Result<Response> {
+    let smart_rules = input.smart_rules.map(|r| SmartPlaylistRules {
+        favorite: r.favorite,
+        min_rating: r.min_rating,
+        genre: r.genre,
+        artist: r.artist,
+        tag: r.tag,
+        source_kind: r.source_kind,
+    });
+    let description = match input.description {
+        Sometimes::Missing => None,
+        Sometimes::Present(inner) => Some(inner),
+    };
+    let updated = actions::update_playlist(
+        &user,
+        parse_id(&id)?,
+        UpdatePlaylistInput {
+            folder_id: parse_patch_i64(input.folder_id)?,
+            name: input.name,
+            description,
+            smart_rules,
+            cover_file_id: parse_patch_i64(input.cover_file_id)?,
+            visibility: input.visibility,
+            collaborative: input.collaborative,
+            allow_guest_playback: input.allow_guest_playback,
+            allow_contributor_copy: input.allow_contributor_copy,
+            encrypted: input.encrypted,
+        },
+    )
+    .await?;
+    json(updated, StatusCode::OK)
+}
+
+pub async fn destroy(user: Authenticated<User>, Params(id): Params<String>) -> laravel::Result<Response> {
+    actions::delete_playlist(&user, parse_id(&id)?).await?;
+    json(serde_json::json!({ "deleted": true }), StatusCode::OK)
+}
+
 pub async fn mutate_tracks(
     user: Authenticated<User>,
     Params(id): Params<String>,
@@ -223,6 +326,14 @@ pub async fn create_snapshot(
 ) -> laravel::Result<Response> {
     let snapshot = actions::create_snapshot(&user, parse_id(&id)?, &input.label).await?;
     json(snapshot, StatusCode::CREATED)
+}
+
+pub async fn restore_snapshot(
+    user: Authenticated<User>,
+    Params(path): Params<PlaylistSnapshotPath>,
+) -> laravel::Result<Response> {
+    let res = actions::restore_snapshot(&user, parse_id(&path.id)?, parse_id(&path.snapshot_id)?).await?;
+    json(res, StatusCode::OK)
 }
 
 pub async fn assign_tags(

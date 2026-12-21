@@ -383,3 +383,274 @@ async fn encrypted_playlists_fail_closed_without_verified_devices_or_on_public_f
 
     Ok(())
 }
+
+#[laravel::test]
+async fn update_delete_folder_restore_snapshot_and_track_meta_enforce_rbac(app: Application) -> laravel::Result<()> {
+    let owner = User::factory().create().await?;
+    let editor = User::factory().create().await?;
+    let contributor = User::factory().create().await?;
+    let viewer = User::factory().create().await?;
+
+    let owner_tracks = seed_chat_tracks(
+        &app,
+        &owner,
+        "-1008801",
+        vec![
+            json!({ "external_message_id": 1, "title": "Track One", "artist": "Art", "genre": "Rock", "duration_seconds": 120, "size_bytes": 1000 }),
+            json!({ "external_message_id": 2, "title": "Track Two", "artist": "Art", "genre": "Jazz", "duration_seconds": 150, "size_bytes": 1200 }),
+        ],
+    )
+    .await;
+    let contrib_tracks = seed_chat_tracks(
+        &app,
+        &contributor,
+        "-1008802",
+        vec![json!({ "external_message_id": 3, "title": "Contrib Track", "artist": "Guest", "duration_seconds": 140, "size_bytes": 1100 })],
+    )
+    .await;
+
+    let folder = app
+        .post("/media/playlist-folders")
+        .acting_as(&owner)
+        .json(json!({ "name": "Roadtrips" }))
+        .await;
+    folder.assert_created();
+    let folder_id: i64 = folder.json()["id"].as_str().unwrap().parse().unwrap();
+
+    let other_folder = app
+        .post("/media/playlist-folders")
+        .acting_as(&editor)
+        .json(json!({ "name": "Editor Folder" }))
+        .await;
+    other_folder.assert_created();
+    let other_folder_id: i64 = other_folder.json()["id"].as_str().unwrap().parse().unwrap();
+
+    let pl = app
+        .post("/media/playlists")
+        .acting_as(&owner)
+        .json(json!({
+            "folder_id": folder_id,
+            "name": "Initial Name",
+            "description": "Initial Desc",
+            "kind": "manual",
+            "visibility": "private",
+            "collaborative": true,
+            "allow_contributor_copy": true
+        }))
+        .await;
+    pl.assert_created();
+    let pl_id = pl.json()["id"].as_str().unwrap().to_owned();
+
+    app.post(format!("/media/playlists/{pl_id}/members"))
+        .acting_as(&owner)
+        .json(json!({ "email": editor.email, "role": "editor" }))
+        .await
+        .assert_ok();
+    app.post(format!("/media/playlists/{pl_id}/members"))
+        .acting_as(&owner)
+        .json(json!({ "email": contributor.email, "role": "contributor" }))
+        .await
+        .assert_ok();
+    app.post(format!("/media/playlists/{pl_id}/members"))
+        .acting_as(&owner)
+        .json(json!({ "email": viewer.email, "role": "viewer" }))
+        .await
+        .assert_ok();
+
+    app.post(format!("/media/playlists/{pl_id}/tracks"))
+        .acting_as(&owner)
+        .json(json!({ "op": "add", "track_ids": [owner_tracks[0], owner_tracks[1]] }))
+        .await
+        .assert_ok();
+    app.post(format!("/media/playlists/{pl_id}/tracks"))
+        .acting_as(&contributor)
+        .json(json!({ "op": "add", "track_ids": [contrib_tracks[0]], "copy_authorized": true }))
+        .await
+        .assert_ok();
+
+    // Verify track_meta ordering and contributor ownership/copy flag.
+    let detail = app.get(format!("/media/playlists/{pl_id}")).acting_as(&owner).await;
+    detail.assert_ok();
+    let meta = detail.json()["track_meta"].as_array().unwrap().clone();
+    assert_eq!(meta.len(), 3);
+    assert_eq!(
+        meta[2]["track_id"].as_str(),
+        Some(contrib_tracks[0].to_string().as_str())
+    );
+    assert_eq!(
+        meta[2]["added_by_user_id"].as_str(),
+        Some(contributor.id.to_string().as_str())
+    );
+    assert_eq!(meta[2]["copy_authorized"].as_bool(), Some(true));
+
+    // Save snapshot of 3-track state before mutating order & removing one track.
+    let snap = app
+        .post(format!("/media/playlists/{pl_id}/snapshots"))
+        .acting_as(&owner)
+        .json(json!({ "label": "Before reorder" }))
+        .await;
+    snap.assert_created();
+    let snap_id = snap.json()["id"].as_str().unwrap().to_owned();
+
+    app.post(format!("/media/playlists/{pl_id}/tracks"))
+        .acting_as(&owner)
+        .json(json!({ "op": "remove", "track_ids": [owner_tracks[0]] }))
+        .await
+        .assert_ok();
+
+    // Viewer & contributor cannot restore snapshots.
+    app.post(format!("/media/playlists/{pl_id}/snapshots/{snap_id}/restore"))
+        .acting_as(&viewer)
+        .await
+        .assert_status(403);
+    app.post(format!("/media/playlists/{pl_id}/snapshots/{snap_id}/restore"))
+        .acting_as(&contributor)
+        .await
+        .assert_status(403);
+
+    // Editor restores snapshot; existing contributor track keeps added_by_user_id and copy_authorized.
+    let restored = app
+        .post(format!("/media/playlists/{pl_id}/snapshots/{snap_id}/restore"))
+        .acting_as(&editor)
+        .await;
+    restored.assert_ok();
+    assert_eq!(restored.json()["restored_count"].as_i64(), Some(3));
+    let after_restore = app.get(format!("/media/playlists/{pl_id}")).acting_as(&owner).await;
+    after_restore.assert_ok();
+    let after_meta = after_restore.json()["track_meta"].as_array().unwrap().clone();
+    assert_eq!(
+        after_meta[2]["track_id"].as_str(),
+        Some(contrib_tracks[0].to_string().as_str())
+    );
+    assert_eq!(
+        after_meta[2]["added_by_user_id"].as_str(),
+        Some(contributor.id.to_string().as_str())
+    );
+    assert_eq!(after_meta[2]["copy_authorized"].as_bool(), Some(true));
+
+    // Editor can update name/description but NOT owner-only sharing/privacy fields or folders.
+    let ed_ok = app
+        .patch(format!("/media/playlists/{pl_id}"))
+        .acting_as(&editor)
+        .json(json!({ "name": "Editor Renamed", "description": null }))
+        .await;
+    ed_ok.assert_ok();
+    assert_eq!(ed_ok.json()["name"].as_str(), Some("Editor Renamed"));
+    assert_eq!(ed_ok.json()["description"].as_str(), Some(""));
+
+    for owner_only_payload in [
+        json!({ "visibility": "public" }),
+        json!({ "collaborative": false }),
+        json!({ "allow_guest_playback": true }),
+        json!({ "allow_contributor_copy": false }),
+        json!({ "encrypted": true }),
+        json!({ "folder_id": other_folder_id }),
+    ] {
+        app.patch(format!("/media/playlists/{pl_id}"))
+            .acting_as(&editor)
+            .json(owner_only_payload)
+            .await
+            .assert_status(403);
+    }
+
+    // Viewer cannot update at all.
+    app.patch(format!("/media/playlists/{pl_id}"))
+        .acting_as(&viewer)
+        .json(json!({ "name": "Nope" }))
+        .await
+        .assert_status(403);
+
+    // Owner cannot assign another user's folder or enable encryption without active device.
+    app.patch(format!("/media/playlists/{pl_id}"))
+        .acting_as(&owner)
+        .json(json!({ "folder_id": other_folder_id }))
+        .await
+        .assert_status(404);
+    app.patch(format!("/media/playlists/{pl_id}"))
+        .acting_as(&owner)
+        .json(json!({ "encrypted": true }))
+        .await
+        .assert_status(422);
+    app.patch(format!("/media/playlists/{pl_id}"))
+        .acting_as(&owner)
+        .json(json!({ "visibility": "public", "allow_guest_playback": true }))
+        .await
+        .assert_ok();
+
+    // Smart playlist rejects collaborative & snapshot restore & returns empty track_meta.
+    let smart = app
+        .post("/media/playlists")
+        .acting_as(&owner)
+        .json(json!({ "name": "Smart Rock", "kind": "smart", "smart_rules": { "genre": "Rock" } }))
+        .await;
+    smart.assert_created();
+    let smart_id = smart.json()["id"].as_str().unwrap().to_owned();
+    let smart_detail = app.get(format!("/media/playlists/{smart_id}")).acting_as(&owner).await;
+    smart_detail.assert_ok();
+    assert!(smart_detail.json()["track_meta"].as_array().unwrap().is_empty());
+
+    app.patch(format!("/media/playlists/{smart_id}"))
+        .acting_as(&owner)
+        .json(json!({ "collaborative": true }))
+        .await
+        .assert_status(422);
+    app.patch(format!("/media/playlists/{smart_id}"))
+        .acting_as(&owner)
+        .json(json!({ "smart_rules": { "genre": "Jazz" } }))
+        .await
+        .assert_ok();
+
+    let smart_snap = app
+        .post(format!("/media/playlists/{smart_id}/snapshots"))
+        .acting_as(&owner)
+        .json(json!({ "label": "Smart v1" }))
+        .await;
+    smart_snap.assert_created();
+    let smart_snap_id = smart_snap.json()["id"].as_str().unwrap().to_owned();
+    app.post(format!("/media/playlists/{smart_id}/snapshots/{smart_snap_id}/restore"))
+        .acting_as(&owner)
+        .await
+        .assert_status(422);
+
+    // Delete folder sets playlist.folder_id = null; non-owner gets 404.
+    app.delete(format!("/media/playlist-folders/{folder_id}"))
+        .acting_as(&editor)
+        .await
+        .assert_status(404);
+    app.delete(format!("/media/playlist-folders/{folder_id}"))
+        .acting_as(&owner)
+        .await
+        .assert_ok();
+    let after_folder_del = app.get(format!("/media/playlists/{pl_id}")).acting_as(&owner).await;
+    after_folder_del.assert_ok();
+    assert!(after_folder_del.json()["playlist"]["folder_id"].is_null());
+
+    // Delete playlist cleans up tags; non-owner gets 403.
+    let tag = app
+        .post("/tags")
+        .acting_as(&owner)
+        .json(json!({ "name": "TempTag", "color": "blue" }))
+        .await;
+    tag.assert_created();
+    let tag_id: i64 = tag.json()["id"].as_str().unwrap().parse().unwrap();
+    app.post(format!("/media/playlists/{pl_id}/tags"))
+        .acting_as(&owner)
+        .json(json!({ "tag_ids": [tag_id] }))
+        .await
+        .assert_ok();
+
+    app.delete(format!("/media/playlists/{pl_id}"))
+        .acting_as(&editor)
+        .await
+        .assert_status(403);
+    app.delete(format!("/media/playlists/{pl_id}"))
+        .acting_as(&owner)
+        .await
+        .assert_ok();
+    app.get(format!("/media/playlists/{pl_id}"))
+        .acting_as(&owner)
+        .await
+        .assert_status(404);
+
+    Ok(())
+}

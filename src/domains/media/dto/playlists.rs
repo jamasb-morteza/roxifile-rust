@@ -80,6 +80,13 @@ pub struct PlaylistSnapshotSummary {
 }
 
 #[derive(Clone, Debug, Serialize)]
+pub struct PlaylistTrackMeta {
+    pub track_id: String,
+    pub added_by_user_id: String,
+    pub copy_authorized: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
 pub struct PlaylistDetail {
     pub playlist: PlaylistSummary,
     pub role: Option<String>,
@@ -87,8 +94,29 @@ pub struct PlaylistDetail {
     pub liked_by_actor: bool,
     pub smart_rules: Option<SmartPlaylistRules>,
     pub tracks: Vec<TrackSummary>,
+    pub track_meta: Vec<PlaylistTrackMeta>,
     pub collaborators: Vec<PlaylistCollaboratorSummary>,
     pub snapshots: Vec<PlaylistSnapshotSummary>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct UpdatePlaylistInput {
+    pub folder_id: Option<Option<i64>>,
+    pub name: Option<String>,
+    pub description: Option<Option<String>>,
+    pub smart_rules: Option<SmartPlaylistRules>,
+    pub cover_file_id: Option<Option<i64>>,
+    pub visibility: Option<String>,
+    pub collaborative: Option<bool>,
+    pub allow_guest_playback: Option<bool>,
+    pub allow_contributor_copy: Option<bool>,
+    pub encrypted: Option<bool>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct RestoreSnapshotResult {
+    pub tracks: Vec<TrackSummary>,
+    pub restored_count: i64,
 }
 
 #[derive(Clone, Debug)]

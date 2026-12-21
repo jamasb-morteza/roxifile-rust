@@ -1019,6 +1019,12 @@ pub fn routes(route: &mut Router) {
             crate::domains::media::http::handlers::playlists::create_folder,
         )
         .middleware(LimitBody::bytes(1024));
+    route
+        .delete(
+            "/media/playlist-folders/{id}",
+            crate::domains::media::http::handlers::playlists::delete_folder,
+        )
+        .middleware(LimitBody::bytes(0));
     route.get(
         "/media/playlists",
         crate::domains::media::http::handlers::playlists::index,
@@ -1038,6 +1044,18 @@ pub fn routes(route: &mut Router) {
         crate::domains::media::http::handlers::playlists::show,
     );
     route
+        .patch(
+            "/media/playlists/{id}",
+            crate::domains::media::http::handlers::playlists::update,
+        )
+        .middleware(LimitBody::bytes(4096));
+    route
+        .delete(
+            "/media/playlists/{id}",
+            crate::domains::media::http::handlers::playlists::destroy,
+        )
+        .middleware(LimitBody::bytes(0));
+    route
         .post(
             "/media/playlists/{id}/tracks",
             crate::domains::media::http::handlers::playlists::mutate_tracks,
@@ -1049,6 +1067,12 @@ pub fn routes(route: &mut Router) {
             crate::domains::media::http::handlers::playlists::create_snapshot,
         )
         .middleware(LimitBody::bytes(1024));
+    route
+        .post(
+            "/media/playlists/{id}/snapshots/{snapshot_id}/restore",
+            crate::domains::media::http::handlers::playlists::restore_snapshot,
+        )
+        .middleware(LimitBody::bytes(0));
     route
         .post(
             "/media/playlists/{id}/tags",

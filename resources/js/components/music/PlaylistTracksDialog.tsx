@@ -27,6 +27,7 @@ export function PlaylistTracksDialog({ target, onClose, onAdded }: Props) {
     const [playlists, setPlaylists] = useState<PlaylistSummary[]>([]);
     const [selected, setSelected] = useState<string[]>([]);
     const [listId, setListId] = useState('');
+    const [copyAuthorized, setCopyAuthorized] = useState(false);
     const [loading, setLoading] = useState(true);
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState('');
@@ -34,6 +35,13 @@ export function PlaylistTracksDialog({ target, onClose, onAdded }: Props) {
     const existing = new Set(playlist?.tracks.map((item) => item.id));
     const destination = playlist?.playlist ?? playlists.find((p) => p.id === listId);
     const chosen = track ? [track.id] : selected;
+    const showCopyOptIn = Boolean(
+        playlist &&
+        playlist.playlist.kind === 'manual' &&
+        playlist.playlist.allow_contributor_copy &&
+        !playlist.playlist.encrypted &&
+        playlist.role !== 'owner',
+    );
 
     useEffect(() => {
         const controller = new AbortController();
@@ -57,7 +65,11 @@ export function PlaylistTracksDialog({ target, onClose, onAdded }: Props) {
                     });
                     if (!signal.aborted)
                         setPlaylists(
-                            data.filter((item) => item.owner_id === props.playbackOwner && item.kind === 'manual'),
+                            data.filter(
+                                (item) =>
+                                    item.kind === 'manual' &&
+                                    (item.owner_id === props.playbackOwner || item.collaborative),
+                            ),
                         );
                 }
             } catch (err) {
@@ -83,7 +95,11 @@ export function PlaylistTracksDialog({ target, onClose, onAdded }: Props) {
         setSaving(true);
         setError('');
         try {
-            await mutate(`/media/playlists/${destination.id}/tracks`, 'POST', { op: 'add', track_ids: ids });
+            await mutate(`/media/playlists/${destination.id}/tracks`, 'POST', {
+                op: 'add',
+                track_ids: ids,
+                ...(showCopyOptIn && copyAuthorized ? { copy_authorized: true } : {}),
+            });
             onAdded(destination.name);
         } catch (err) {
             setError(errorLabel(err, locale));
@@ -239,6 +255,24 @@ export function PlaylistTracksDialog({ target, onClose, onAdded }: Props) {
                             <ChevronRight className="rtl:rotate-180" />
                         </Button>
                     </div>
+                )}
+                {showCopyOptIn && (
+                    <label className="flex items-start gap-2 rounded-lg border bg-muted/30 p-2.5 text-xs">
+                        <input
+                            type="checkbox"
+                            className="mt-0.5"
+                            data-playlist-copy-authorized
+                            checked={copyAuthorized}
+                            disabled={saving}
+                            onChange={(e) => setCopyAuthorized(e.target.checked)}
+                        />
+                        <span>
+                            {t(
+                                'Authorize playlist members to copy these tracks to their own library.',
+                                'به اعضای این لیست اجازه می‌دهم این قطعات را به کتابخانهٔ خود کپی کنند.',
+                            )}
+                        </span>
+                    </label>
                 )}
                 <div className="flex flex-wrap justify-end gap-2">
                     <Button type="button" variant="outline" disabled={saving} onClick={onClose}>

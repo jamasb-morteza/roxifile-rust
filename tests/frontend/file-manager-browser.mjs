@@ -485,6 +485,63 @@ let mediaPlaylists = [
     },
 ];
 let mediaPlaylistNextId = 1102;
+let mediaPlaylistFolders = [];
+let mediaPlaylistFolderNextId = 1301;
+let mediaPlaylistSnapshotNextId = 1401;
+const contribTrackFixture = {
+    id: '1099',
+    owner_user_id: '42',
+    source_kind: 'chat',
+    file_id: null,
+    telegram_document_id: null,
+    media_chat_id: null,
+    external_message_id: null,
+    copied_from_track_id: null,
+    track_identity: 'chat:42:1099',
+    title: 'Collab Jam',
+    artist: 'Guest Artist',
+    album: 'Shared Tapes',
+    genre: 'Electronic',
+    duration_seconds: 150,
+    size_bytes: 1500000,
+    mime_type: 'audio/mpeg',
+    cover_file_id: null,
+    favorite: false,
+    rating: null,
+    play_count: 0,
+    total_listened_seconds: 0,
+    completed_count: 0,
+    skip_count: 0,
+    last_played_at_unix: null,
+    tags: [],
+};
+const mediaDiscoverFixture = {
+    id: '1190',
+    owner_id: '99',
+    folder_id: null,
+    name: 'Community Radio',
+    description: 'Public ambient sets',
+    kind: 'manual',
+    cover_file_id: null,
+    visibility: 'public',
+    collaborative: false,
+    allow_guest_playback: true,
+    allow_contributor_copy: false,
+    encrypted: false,
+    follower_count: 12,
+    like_count: 5,
+    track_count: 1,
+    tags: ['Ambient'],
+};
+const playlistTracksById = new Map([['1101', ['1001', '1099']]]);
+const playlistMembersById = new Map([
+    ['1101', [{ user_id: '7', name: 'Fixture', email: 'fixture@example.test', role: 'owner' }]],
+]);
+const playlistSnapshotsById = new Map();
+const playlistFollowedIds = new Set();
+const playlistLikedIds = new Set();
+const copiedPlaylistTracks = [];
+const deletedPlaylistIds = [];
 const createdPlaylists = [];
 const playlistEdits = [];
 const registeredTracks = [];
@@ -1256,9 +1313,55 @@ const server = createServer(async (req, res) => {
             send(res, 200, mediaTracks[0]);
             return;
         }
+        if (req.method === 'GET' && u.pathname === '/media/playlist-folders') {
+            send(res, 200, { data: mediaPlaylistFolders });
+            return;
+        }
+        if (req.method === 'POST' && u.pathname === '/media/playlist-folders') {
+            assert.equal(req.headers['x-csrf-token'], 'fixture-token');
+            let raw = '';
+            for await (const chunk of req) raw += chunk;
+            const body = raw ? JSON.parse(raw) : {};
+            const created = { id: String(mediaPlaylistFolderNextId++), parent_id: null, name: String(body.name ?? '') };
+            mediaPlaylistFolders = [...mediaPlaylistFolders, created];
+            send(res, 201, created);
+            return;
+        }
+        if (req.method === 'DELETE' && /^\/media\/playlist-folders\/\d+$/.test(u.pathname)) {
+            assert.equal(req.headers['x-csrf-token'], 'fixture-token');
+            const fid = u.pathname.split('/')[3];
+            mediaPlaylistFolders = mediaPlaylistFolders.filter((f) => f.id !== fid);
+            mediaPlaylists = mediaPlaylists.map((pl) => (pl.folder_id === fid ? { ...pl, folder_id: null } : pl));
+            send(res, 200, { deleted: true });
+            return;
+        }
+        if (req.method === 'GET' && u.pathname === '/media/playlists/discover') {
+            const q = (u.searchParams.get('q') ?? '').trim().toLowerCase();
+            const list = [
+                mediaDiscoverFixture,
+                ...mediaPlaylists.filter((pl) => pl.visibility === 'public' && !pl.encrypted),
+            ];
+            const seen = new Set();
+            const data = list.filter((pl) => {
+                if (seen.has(pl.id)) return false;
+                seen.add(pl.id);
+                return !q || `${pl.name} ${pl.description}`.toLowerCase().includes(q);
+            });
+            send(res, 200, { data });
+            return;
+        }
         if (req.method === 'GET' && u.pathname === '/media/playlists') {
             const kind = u.searchParams.get('kind');
-            const data = kind ? mediaPlaylists.filter((pl) => pl.kind === kind) : mediaPlaylists;
+            const folderId = u.searchParams.get('folder_id');
+            const q = (u.searchParams.get('q') ?? '').trim().toLowerCase();
+            const tag = (u.searchParams.get('tag') ?? '').trim().toLowerCase();
+            const data = mediaPlaylists.filter((pl) => {
+                if (kind && pl.kind !== kind) return false;
+                if (folderId && pl.folder_id !== folderId) return false;
+                if (q && !`${pl.name} ${pl.description}`.toLowerCase().includes(q)) return false;
+                if (tag && !pl.tags.some((tg) => tg.toLowerCase() === tag)) return false;
+                return true;
+            });
             send(res, 200, { data });
             return;
         }
@@ -1270,22 +1373,26 @@ const server = createServer(async (req, res) => {
             const created = {
                 id: String(mediaPlaylistNextId++),
                 owner_id: '7',
-                folder_id: null,
+                folder_id: body.folder_id != null ? String(body.folder_id) : null,
                 name: String(body.name ?? ''),
                 description: String(body.description ?? ''),
                 kind: String(body.kind ?? 'manual'),
-                cover_file_id: null,
+                cover_file_id: body.cover_file_id != null ? String(body.cover_file_id) : null,
                 visibility: String(body.visibility ?? 'private'),
-                collaborative: false,
-                allow_guest_playback: false,
-                allow_contributor_copy: false,
-                encrypted: false,
+                collaborative: Boolean(body.collaborative),
+                allow_guest_playback: Boolean(body.allow_guest_playback),
+                allow_contributor_copy: Boolean(body.allow_contributor_copy),
+                encrypted: Boolean(body.encrypted),
                 follower_count: 0,
                 like_count: 0,
                 track_count: 0,
                 tags: [],
             };
             mediaPlaylists = [created, ...mediaPlaylists];
+            playlistTracksById.set(created.id, []);
+            playlistMembersById.set(created.id, [
+                { user_id: '7', name: 'Fixture', email: 'fixture@example.test', role: 'owner' },
+            ]);
             createdPlaylists.push(created);
             send(res, 201, created);
             return;
@@ -1314,23 +1421,214 @@ const server = createServer(async (req, res) => {
             send(res, 201, created);
             return;
         }
-        if (req.method === 'POST' && u.pathname === '/media/playlists/1101/tracks') {
+        if (req.method === 'POST' && /^\/media\/playlists\/\d+\/tracks$/.test(u.pathname)) {
             assert.equal(req.headers['x-csrf-token'], 'fixture-token');
+            const id = u.pathname.split('/')[3];
             let raw = '';
             for await (const chunk of req) raw += chunk;
-            playlistEdits.push(JSON.parse(raw));
-            send(res, 200, { tracks: mediaTracks });
+            const body = raw ? JSON.parse(raw) : {};
+            playlistEdits.push(body);
+            const allTracks = new Map([...mediaTracks, contribTrackFixture].map((t) => [t.id, t]));
+            let ids = playlistTracksById.get(id) ?? mediaTracks.map((t) => t.id);
+            const op = String(body.op ?? '');
+            const incoming = (body.track_ids ?? []).map(String);
+            if (op === 'add') {
+                for (const tid of incoming) {
+                    if (!ids.includes(tid)) ids = [...ids, tid];
+                }
+            } else if (op === 'remove') {
+                ids = ids.filter((tid) => !incoming.includes(tid));
+            } else if (op === 'reorder') {
+                ids = incoming.filter((tid) => allTracks.has(tid));
+            }
+            playlistTracksById.set(id, ids);
+            mediaPlaylists = mediaPlaylists.map((pl) => (pl.id === id ? { ...pl, track_count: ids.length } : pl));
+            send(res, 200, { tracks: ids.map((tid) => allTracks.get(tid)).filter(Boolean) });
+            return;
+        }
+        if (req.method === 'POST' && /^\/media\/playlists\/\d+\/tracks\/\d+\/copy$/.test(u.pathname)) {
+            assert.equal(req.headers['x-csrf-token'], 'fixture-token');
+            copiedPlaylistTracks.push(u.pathname);
+            send(res, 201, { ...contribTrackFixture, id: '1098', source_kind: 'copied' });
+            return;
+        }
+        if (req.method === 'POST' && /^\/media\/playlists\/\d+\/follow$/.test(u.pathname)) {
+            assert.equal(req.headers['x-csrf-token'], 'fixture-token');
+            const id = u.pathname.split('/')[3];
+            let active = false;
+            if (playlistFollowedIds.has(id)) playlistFollowedIds.delete(id);
+            else {
+                playlistFollowedIds.add(id);
+                active = true;
+            }
+            const count = active ? 1 : 0;
+            mediaPlaylists = mediaPlaylists.map((pl) => (pl.id === id ? { ...pl, follower_count: count } : pl));
+            send(res, 200, { active, count });
+            return;
+        }
+        if (req.method === 'POST' && /^\/media\/playlists\/\d+\/like$/.test(u.pathname)) {
+            assert.equal(req.headers['x-csrf-token'], 'fixture-token');
+            const id = u.pathname.split('/')[3];
+            let active = false;
+            if (playlistLikedIds.has(id)) playlistLikedIds.delete(id);
+            else {
+                playlistLikedIds.add(id);
+                active = true;
+            }
+            const count = active ? 1 : 0;
+            mediaPlaylists = mediaPlaylists.map((pl) => (pl.id === id ? { ...pl, like_count: count } : pl));
+            send(res, 200, { active, count });
+            return;
+        }
+        if (req.method === 'POST' && /^\/media\/playlists\/\d+\/snapshots$/.test(u.pathname)) {
+            assert.equal(req.headers['x-csrf-token'], 'fixture-token');
+            const id = u.pathname.split('/')[3];
+            let raw = '';
+            for await (const chunk of req) raw += chunk;
+            const body = raw ? JSON.parse(raw) : {};
+            const snap = {
+                id: String(mediaPlaylistSnapshotNextId++),
+                label: String(body.label ?? 'Snapshot'),
+                track_ids: [...(playlistTracksById.get(id) ?? ['1001'])],
+                created_at_unix: '1765110000',
+            };
+            playlistSnapshotsById.set(id, [snap, ...(playlistSnapshotsById.get(id) ?? [])]);
+            send(res, 201, snap);
+            return;
+        }
+        if (req.method === 'POST' && /^\/media\/playlists\/\d+\/snapshots\/\d+\/restore$/.test(u.pathname)) {
+            assert.equal(req.headers['x-csrf-token'], 'fixture-token');
+            const [, , , id, , snapId] = u.pathname.split('/');
+            const snap = (playlistSnapshotsById.get(id) ?? []).find((s) => s.id === snapId);
+            if (!snap) {
+                send(res, 404, { message: 'Snapshot unavailable.' });
+                return;
+            }
+            const allTracks = new Map([...mediaTracks, contribTrackFixture].map((t) => [t.id, t]));
+            playlistTracksById.set(id, [...snap.track_ids]);
+            const restored = snap.track_ids.map((tid) => allTracks.get(tid)).filter(Boolean);
+            mediaPlaylists = mediaPlaylists.map((pl) => (pl.id === id ? { ...pl, track_count: restored.length } : pl));
+            send(res, 200, { tracks: restored, restored_count: restored.length });
+            return;
+        }
+        if (req.method === 'POST' && /^\/media\/playlists\/\d+\/members$/.test(u.pathname)) {
+            assert.equal(req.headers['x-csrf-token'], 'fixture-token');
+            const id = u.pathname.split('/')[3];
+            let raw = '';
+            for await (const chunk of req) raw += chunk;
+            const body = raw ? JSON.parse(raw) : {};
+            const email = String(body.email ?? '')
+                .trim()
+                .toLowerCase();
+            const role = String(body.role ?? 'viewer');
+            const members = playlistMembersById.get(id) ?? [];
+            const existing = members.find((m) => m.email === email);
+            const member = existing
+                ? { ...existing, role }
+                : { user_id: String(40 + members.length), name: email.split('@')[0] || 'Member', email, role };
+            const next = existing ? members.map((m) => (m.email === email ? member : m)) : [...members, member];
+            playlistMembersById.set(id, next);
+            send(res, 200, member);
+            return;
+        }
+        if (req.method === 'DELETE' && /^\/media\/playlists\/\d+\/members\/\d+$/.test(u.pathname)) {
+            assert.equal(req.headers['x-csrf-token'], 'fixture-token');
+            const [, , , id, , mid] = u.pathname.split('/');
+            playlistMembersById.set(
+                id,
+                (playlistMembersById.get(id) ?? []).filter((m) => m.user_id !== mid),
+            );
+            send(res, 200, { removed: true });
+            return;
+        }
+        if ((req.method === 'POST' || req.method === 'DELETE') && /^\/media\/playlists\/\d+\/tags$/.test(u.pathname)) {
+            assert.equal(req.headers['x-csrf-token'], 'fixture-token');
+            const id = u.pathname.split('/')[3];
+            let raw = '';
+            for await (const chunk of req) raw += chunk;
+            const body = raw ? JSON.parse(raw) : {};
+            const tagNames = (body.tag_ids ?? [])
+                .map((tid) => tags.find((tg) => tg.id === String(tid))?.name)
+                .filter(Boolean);
+            mediaPlaylists = mediaPlaylists.map((pl) => {
+                if (pl.id !== id) return pl;
+                const set = new Set(pl.tags);
+                for (const name of tagNames) {
+                    if (req.method === 'POST') set.add(name);
+                    else set.delete(name);
+                }
+                return { ...pl, tags: Array.from(set) };
+            });
+            send(res, 200, mediaPlaylists.find((pl) => pl.id === id) ?? mediaPlaylists[0]);
+            return;
+        }
+        if (req.method === 'PATCH' && /^\/media\/playlists\/\d+$/.test(u.pathname)) {
+            assert.equal(req.headers['x-csrf-token'], 'fixture-token');
+            const id = u.pathname.split('/')[3];
+            let raw = '';
+            for await (const chunk of req) raw += chunk;
+            const body = raw ? JSON.parse(raw) : {};
+            let updated = null;
+            mediaPlaylists = mediaPlaylists.map((pl) => {
+                if (pl.id !== id) return pl;
+                updated = {
+                    ...pl,
+                    ...(body.name !== undefined ? { name: String(body.name) } : {}),
+                    ...(body.description !== undefined
+                        ? { description: body.description ? String(body.description) : '' }
+                        : {}),
+                    ...(body.folder_id !== undefined
+                        ? { folder_id: body.folder_id == null ? null : String(body.folder_id) }
+                        : {}),
+                    ...(body.cover_file_id !== undefined
+                        ? { cover_file_id: body.cover_file_id == null ? null : String(body.cover_file_id) }
+                        : {}),
+                    ...(body.visibility !== undefined ? { visibility: String(body.visibility) } : {}),
+                    ...(body.collaborative !== undefined ? { collaborative: Boolean(body.collaborative) } : {}),
+                    ...(body.allow_guest_playback !== undefined
+                        ? { allow_guest_playback: Boolean(body.allow_guest_playback) }
+                        : {}),
+                    ...(body.allow_contributor_copy !== undefined
+                        ? { allow_contributor_copy: Boolean(body.allow_contributor_copy) }
+                        : {}),
+                    ...(body.encrypted !== undefined ? { encrypted: Boolean(body.encrypted) } : {}),
+                };
+                return updated;
+            });
+            send(res, updated ? 200 : 404, updated ?? { message: 'Playlist unavailable.' });
+            return;
+        }
+        if (req.method === 'DELETE' && /^\/media\/playlists\/\d+$/.test(u.pathname)) {
+            assert.equal(req.headers['x-csrf-token'], 'fixture-token');
+            const id = u.pathname.split('/')[3];
+            deletedPlaylistIds.push(id);
+            mediaPlaylists = mediaPlaylists.filter((pl) => pl.id !== id);
+            send(res, 200, { deleted: true });
             return;
         }
         if (req.method === 'GET' && /^\/media\/playlists\/\d+$/.test(u.pathname)) {
             const id = u.pathname.split('/')[3];
-            const playlist = mediaPlaylists.find((pl) => pl.id === id) ?? mediaPlaylists[0];
+            const playlist =
+                mediaPlaylists.find((pl) => pl.id === id) ??
+                (id === mediaDiscoverFixture.id ? mediaDiscoverFixture : mediaPlaylists[0]);
+            const allTracks = new Map([...mediaTracks, contribTrackFixture].map((t) => [t.id, t]));
+            const orderedIds = playlistTracksById.get(playlist.id) ?? ['1001'];
+            const tracks = orderedIds.map((tid) => allTracks.get(tid)).filter(Boolean);
+            const track_meta = tracks.map((tr) => ({
+                track_id: tr.id,
+                added_by_user_id: tr.id === '1099' ? '42' : '7',
+                copy_authorized: tr.id === '1099',
+            }));
             send(res, 200, {
                 playlist,
-                role: 'owner',
-                followed_by_actor: false,
-                liked_by_actor: false,
-                tracks: mediaTracks,
+                role: playlist.owner_id === '7' ? 'owner' : null,
+                followed_by_actor: playlistFollowedIds.has(playlist.id),
+                liked_by_actor: playlistLikedIds.has(playlist.id),
+                smart_rules: playlist.kind === 'smart' ? { favorite: true } : null,
+                tracks,
+                track_meta,
+                collaborators: playlistMembersById.get(playlist.id) ?? [],
+                snapshots: playlistSnapshotsById.get(playlist.id) ?? [],
             });
             return;
         }
@@ -4251,7 +4549,138 @@ try {
     await wait('!document.querySelector("[data-playlist-picker]")');
     await evaluate('document.querySelector("[data-playlist-back]").click()');
     await wait('!!document.querySelector("[data-playlist-card]")');
-    console.log('PASS: production Music workspace (library, favorites, playlists) and 390px RTL containment.');
+    // Extended ROXI-16E/16F checks: folders, search, discover, follow/like, edit, reorder, copy, manage, bulk remove, snapshot restore, delete.
+    await evaluate('document.querySelector("[data-folder-create]").click()');
+    await wait('!!document.querySelector("[data-folder-dialog] #pl-folder-name")');
+    await evaluate(`(() => {
+        const el = document.querySelector("#pl-folder-name");
+        const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+        set.call(el, "Studio Sets");
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
+    await evaluate('document.querySelector("[data-folder-save]").click()');
+    await wait('document.body.innerText.includes("Studio Sets") && !document.querySelector("[data-folder-dialog]")');
+    await evaluate('document.querySelector("[data-folder-chip]").click()');
+    await wait('!document.querySelector("[data-playlist-card=\\"1101\\"]")');
+    await evaluate('document.querySelector("[data-folder-chip]").click()');
+    await wait('!!document.querySelector("[data-playlist-card=\\"1101\\"]")');
+    await evaluate('document.querySelector("[data-folder-delete]").click()');
+    await wait('!!document.querySelector("[data-folder-delete-confirm]")');
+    await evaluate('document.querySelector("[data-folder-delete-confirm]").click()');
+    await wait('!document.querySelector("[data-folder-chip]")');
+    await evaluate('document.querySelector("[data-playlists-mode-discover]").click()');
+    await wait('document.body.innerText.includes("Community Radio")');
+    await evaluate('document.querySelector("[data-playlists-mode-mine]").click()');
+    await wait('!!document.querySelector("[data-playlist-card=\\"1101\\"]")');
+    await evaluate('document.querySelector("[data-playlist-card=\\"1101\\"]").click()');
+    await wait(
+        '!!document.querySelector("[data-playlist-follow]") && !!document.querySelector("[data-playlist-edit]")',
+    );
+    assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true);
+    await evaluate('document.querySelector("[data-playlist-follow]").click()');
+    await wait('document.querySelector("[data-playlist-follow]").getAttribute("aria-pressed") === "true"');
+    await evaluate('document.querySelector("[data-playlist-like]").click()');
+    await wait('document.querySelector("[data-playlist-like]").getAttribute("aria-pressed") === "true"');
+    await evaluate('document.querySelector("[data-playlist-edit]").click()');
+    await wait('!!document.querySelector("[data-create-playlist] #pl-name")');
+    await evaluate(`(() => {
+        const el = document.querySelector("#pl-name");
+        const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+        set.call(el, "Focus Mix Pro");
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
+    await pickSelect('[data-playlist-visibility-select]', 'public');
+    await evaluate('document.querySelector("[data-playlist-collaborative-switch]").click()');
+    await evaluate('document.querySelector("[data-playlist-copy-switch]").click()');
+    await evaluate('document.querySelector("[data-create-playlist] button[type=submit]").click()');
+    await wait(
+        'document.body.innerText.includes("Focus Mix Pro") && !document.querySelector("[data-create-playlist]")',
+    );
+    await wait('document.body.innerText.includes("public")');
+    await evaluate('document.querySelector("[data-music-actions=\\"1001\\"]").click()');
+    await wait('!!document.querySelector("[data-playlist-move-down=\\"1001\\"]")');
+    await evaluate('document.querySelector("[data-playlist-move-down=\\"1001\\"]").click()');
+    await wait('document.querySelector("[data-music-track]").getAttribute("data-music-track") === "1099"');
+    await evaluate('document.querySelector("[data-music-actions=\\"1099\\"]").click()');
+    await wait('!!document.querySelector("[data-playlist-copy-track=\\"1099\\"]")');
+    await evaluate('document.querySelector("[data-playlist-copy-track=\\"1099\\"]").click()');
+    await wait('true');
+    await sleep(250);
+    assert.ok(copiedPlaylistTracks.includes('/media/playlists/1101/tracks/1099/copy'));
+    await evaluate('document.querySelector("[data-playlist-manage]").click()');
+    await wait('!!document.querySelector("[data-playlist-manage-dialog]")');
+    await evaluate(`(() => {
+        const el = document.querySelector("[data-member-email-input]");
+        const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+        set.call(el, "collab@example.test");
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
+    await pickSelect('[data-member-role-select]', 'editor');
+    await evaluate('document.querySelector("[data-member-invite-submit]").click()');
+    await wait('document.body.innerText.includes("collab@example.test")');
+    await evaluate('document.querySelector("[data-manage-tab-snapshots]").click()');
+    await wait('!!document.querySelector("[data-snapshot-label-input]")');
+    await evaluate(`(() => {
+        const el = document.querySelector("[data-snapshot-label-input]");
+        const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+        set.call(el, "Snapshot v1");
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
+    await evaluate('document.querySelector("[data-snapshot-save]").click()');
+    await wait(
+        'document.body.innerText.includes("Snapshot v1") && !!document.querySelector("[data-snapshot-restore]")',
+    );
+    await press('Escape');
+    await wait('!document.querySelector("[data-playlist-manage-dialog]")');
+    await evaluate('document.querySelector("[data-playlist-bulk-toggle]").click()');
+    await wait('!!document.querySelector("[data-playlist-select=\\"1001\\"]")');
+    await evaluate('document.querySelector("[data-playlist-select=\\"1001\\"]").click()');
+    await wait('!!document.querySelector("[data-playlist-bulk-remove]")');
+    await evaluate('document.querySelector("[data-playlist-bulk-remove]").click()');
+    await wait('!document.querySelector("[data-music-track=\\"1001\\"]")');
+    await evaluate('document.querySelector("[data-playlist-manage]").click()');
+    await wait('!!document.querySelector("[data-manage-tab-snapshots]")');
+    await evaluate('document.querySelector("[data-manage-tab-snapshots]").click()');
+    await wait('!!document.querySelector("[data-snapshot-restore]")');
+    await evaluate('document.querySelector("[data-snapshot-restore]").click()');
+    await wait('!!document.querySelector("[data-music-track=\\"1001\\"]")');
+    await press('Escape');
+    await wait('!document.querySelector("[data-playlist-manage-dialog]")');
+    await evaluate('document.querySelector("[data-playlist-back]").click()');
+    await wait('!!document.querySelector("[data-playlist-card]")');
+    // Create and delete a temporary playlist to confirm delete confirmation flow.
+    await evaluate(
+        `Array.from(document.querySelectorAll('main button')).find(b=>b.textContent.includes('لیست پخش جدید')).click()`,
+    );
+    await wait('!!document.querySelector("[data-create-playlist] #pl-name")');
+    await evaluate(`(() => {
+        const el = document.querySelector("#pl-name");
+        const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+        set.call(el, "Temp Delete");
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
+    await evaluate('document.querySelector("[data-create-playlist] button[type=submit]").click()');
+    await wait('document.body.innerText.includes("Temp Delete") && !document.querySelector("[data-create-playlist]")');
+    await evaluate('document.querySelector("[data-playlist-card=\\"1102\\"]").click()');
+    await wait('!!document.querySelector("[data-playlist-edit]")');
+    await evaluate('document.querySelector("[data-playlist-edit]").click()');
+    await wait('!!document.querySelector("[data-playlist-delete]")');
+    await evaluate('document.querySelector("[data-playlist-delete]").click()');
+    await wait('!!document.querySelector("[data-playlist-delete-confirm]")');
+    await evaluate('document.querySelector("[data-playlist-delete-confirm]").click()');
+    await wait(
+        '!!document.querySelector("[data-playlist-card=\\"1101\\"]") && !document.body.innerText.includes("Temp Delete")',
+    );
+    assert.ok(deletedPlaylistIds.includes('1102'));
+    assert.ok(playlistEdits.some((e) => e.op === 'reorder'));
+    assert.ok(playlistEdits.some((e) => e.op === 'remove' && e.track_ids?.[0] === 1001));
+    createdPlaylists.length = 0;
+    playlistEdits.length = 0;
+    assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true);
+    assert.deepEqual(runtimeErrors, []);
+    console.log(
+        'PASS: production Music workspace (library, favorites, playlists, ROXI-16E/16F) and 390px RTL containment.',
+    );
     await evaluate(
         `Array.from(document.querySelectorAll('main nav button')).find(b => b.textContent.includes('کتابخانه')).click()`,
     );

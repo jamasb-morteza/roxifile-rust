@@ -1,6 +1,9 @@
 import {
+    ArrowDown,
+    ArrowUp,
     AudioLines,
     Clock3,
+    Copy,
     Ellipsis,
     HardDriveDownload,
     Heart,
@@ -14,6 +17,7 @@ import {
 } from 'lucide-react';
 import { useAccountText } from '@/components/account/AccountFields';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
 import {
     DropdownMenu,
     DropdownMenuContent,
@@ -34,6 +38,14 @@ type Props = {
     playlistId?: string;
     offlineIds?: ReadonlySet<string>;
     downloadingTrack?: { id: string; percent: number } | null;
+    selectable?: boolean;
+    selectedIds?: ReadonlySet<string>;
+    onToggleSelect?: (trackId: string) => void;
+    canReorder?: boolean;
+    onMoveTrack?: (trackId: string, direction: 'up' | 'down') => void;
+    canRemoveTrack?: (track: TrackSummary) => boolean;
+    canCopyTrack?: (track: TrackSummary) => boolean;
+    onCopyTrack?: (track: TrackSummary) => void;
     onPlay: (track: TrackSummary) => void;
     onFavorite?: (track: TrackSummary) => void;
     onManage?: (track: TrackSummary) => void;
@@ -50,6 +62,14 @@ export function TrackCollection({
     playlistId,
     offlineIds,
     downloadingTrack,
+    selectable = false,
+    selectedIds,
+    onToggleSelect,
+    canReorder = false,
+    onMoveTrack,
+    canRemoveTrack,
+    canCopyTrack,
+    onCopyTrack,
     onPlay,
     onFavorite,
     onManage,
@@ -61,7 +81,7 @@ export function TrackCollection({
     const t = useAccountText();
     const player = usePlayback();
     const columns =
-        'grid min-w-0 grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-1 px-2.5 @min-[36rem]:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)_4rem_7rem] @min-[36rem]:gap-x-3 @min-[36rem]:px-4';
+        'grid min-w-0 grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-1 px-2.5 @min-[36rem]:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)_4rem_auto] @min-[36rem]:gap-x-3 @min-[36rem]:px-4';
     return (
         <div className="@container min-w-0" data-music-layout={grid ? 'grid' : 'list'}>
             <div
@@ -84,7 +104,7 @@ export function TrackCollection({
                         <Clock3 className="size-3.5 justify-self-center" />
                     </div>
                 )}
-                {tracks.map((track) => {
+                {tracks.map((track, index) => {
                     const active =
                         player.track?.id === track.id &&
                         (playlistId === undefined || player.track.playlistId === playlistId);
@@ -102,8 +122,50 @@ export function TrackCollection({
                     const isDownloadingOffline = downloadingTrack?.id === track.id;
                     const canToggleOffline = Boolean(onSaveOffline || onRemoveOffline);
                     const hasSource = Boolean(track.file_id || track.telegram_document_id);
+                    const allowRemove = Boolean(onRemove && (canRemoveTrack ? canRemoveTrack(track) : true));
+                    const allowCopy = Boolean(onCopyTrack && (canCopyTrack ? canCopyTrack(track) : true));
+                    const allowMoveUp = canReorder && Boolean(onMoveTrack) && index > 0;
+                    const allowMoveDown = canReorder && Boolean(onMoveTrack) && index < tracks.length - 1;
+                    const isSelected = selectedIds?.has(track.id) ?? false;
+                    const showMenu = Boolean(
+                        onManage ||
+                        onAdd ||
+                        allowRemove ||
+                        allowCopy ||
+                        (canReorder && onMoveTrack) ||
+                        onSaveOffline ||
+                        onRemoveOffline,
+                    );
                     const controls = (
                         <div className={cn('flex shrink-0 items-center', grid ? 'ms-auto' : 'justify-end')}>
+                            {canReorder && onMoveTrack && !grid && (
+                                <div className="hidden items-center @min-[36rem]:flex">
+                                    <Button
+                                        type="button"
+                                        size="icon"
+                                        variant="ghost"
+                                        className="size-7 rounded-full"
+                                        disabled={busy || !allowMoveUp}
+                                        data-playlist-move-up-btn={track.id}
+                                        aria-label={t(`Move ${title} up`, `انتقال ${title} به بالا`)}
+                                        onClick={() => onMoveTrack(track.id, 'up')}
+                                    >
+                                        <ArrowUp className="size-3.5" aria-hidden="true" />
+                                    </Button>
+                                    <Button
+                                        type="button"
+                                        size="icon"
+                                        variant="ghost"
+                                        className="size-7 rounded-full"
+                                        disabled={busy || !allowMoveDown}
+                                        data-playlist-move-down-btn={track.id}
+                                        aria-label={t(`Move ${title} down`, `انتقال ${title} به پایین`)}
+                                        onClick={() => onMoveTrack(track.id, 'down')}
+                                    >
+                                        <ArrowDown className="size-3.5" aria-hidden="true" />
+                                    </Button>
+                                </div>
+                            )}
                             {canToggleOffline && (isSavedOffline ? onRemoveOffline : hasSource && onSaveOffline) && (
                                 <Button
                                     type="button"
@@ -170,7 +232,7 @@ export function TrackCollection({
                                     />
                                 </Button>
                             )}
-                            {(onManage || onAdd || onRemove || onSaveOffline || onRemoveOffline) && (
+                            {showMenu && (
                                 <DropdownMenu>
                                     <DropdownMenuTrigger
                                         render={
@@ -209,6 +271,35 @@ export function TrackCollection({
                                                 </DropdownMenuItem>
                                             )
                                         )}
+                                        {canReorder && onMoveTrack && (
+                                            <>
+                                                <DropdownMenuItem
+                                                    disabled={busy || !allowMoveUp}
+                                                    data-playlist-move-up={track.id}
+                                                    onSelect={() => onMoveTrack(track.id, 'up')}
+                                                >
+                                                    <ArrowUp />
+                                                    {t('Move up', 'انتقال به بالا')}
+                                                </DropdownMenuItem>
+                                                <DropdownMenuItem
+                                                    disabled={busy || !allowMoveDown}
+                                                    data-playlist-move-down={track.id}
+                                                    onSelect={() => onMoveTrack(track.id, 'down')}
+                                                >
+                                                    <ArrowDown />
+                                                    {t('Move down', 'انتقال به پایین')}
+                                                </DropdownMenuItem>
+                                            </>
+                                        )}
+                                        {allowCopy && onCopyTrack && (
+                                            <DropdownMenuItem
+                                                data-playlist-copy-track={track.id}
+                                                onSelect={() => onCopyTrack(track)}
+                                            >
+                                                <Copy />
+                                                {t('Copy to my library', 'کپی به کتابخانه من')}
+                                            </DropdownMenuItem>
+                                        )}
                                         {onAdd && (
                                             <DropdownMenuItem
                                                 data-music-add-to={track.id}
@@ -227,7 +318,7 @@ export function TrackCollection({
                                                 {t('Rating & tags', 'امتیاز و برچسب‌ها')}
                                             </DropdownMenuItem>
                                         )}
-                                        {onRemove && (
+                                        {allowRemove && onRemove && (
                                             <DropdownMenuItem
                                                 variant="destructive"
                                                 data-playlist-remove={track.id}
@@ -259,88 +350,106 @@ export function TrackCollection({
                                 active && 'bg-primary/[0.08] hover:bg-primary/10 dark:bg-primary/[0.14]',
                             )}
                         >
-                            <button
-                                type="button"
+                            <div
                                 className={cn(
-                                    'flex w-full min-w-0 items-center gap-3 rounded-md text-start focus-visible:outline-2 focus-visible:outline-ring',
-                                    grid && 'flex-col items-stretch gap-2',
+                                    'flex w-full min-w-0 items-center gap-2',
+                                    grid && 'flex-col items-stretch',
                                 )}
-                                aria-label={
-                                    playing ? t(`Pause ${title}`, `توقف ${title}`) : t(`Play ${title}`, `پخش ${title}`)
-                                }
-                                onClick={() => onPlay(track)}
                             >
-                                <span
-                                    className={cn(
-                                        'relative shrink-0 overflow-hidden rounded-lg',
-                                        grid ? 'aspect-square w-full' : 'size-10',
-                                    )}
-                                >
-                                    <Artwork
-                                        source={cover}
-                                        seed={track.album || track.artist || title}
-                                        className="size-full rounded-none"
+                                {selectable && onToggleSelect && (
+                                    <Checkbox
+                                        data-playlist-select={track.id}
+                                        checked={isSelected}
+                                        disabled={busy}
+                                        aria-label={t(`Select ${title}`, `انتخاب ${title}`)}
+                                        onCheckedChange={() => onToggleSelect(track.id)}
                                     />
-                                    {grid && rating && (
-                                        <span className="absolute start-1.5 top-1.5 flex rounded-md bg-card/95 px-1.5 py-0.5 shadow-xs">
-                                            {rating}
-                                        </span>
+                                )}
+                                <button
+                                    type="button"
+                                    className={cn(
+                                        'flex w-full min-w-0 flex-1 items-center gap-3 rounded-md text-start focus-visible:outline-2 focus-visible:outline-ring',
+                                        grid && 'flex-col items-stretch gap-2',
                                     )}
+                                    aria-label={
+                                        playing
+                                            ? t(`Pause ${title}`, `توقف ${title}`)
+                                            : t(`Play ${title}`, `پخش ${title}`)
+                                    }
+                                    onClick={() => onPlay(track)}
+                                >
                                     <span
                                         className={cn(
-                                            'absolute flex items-center justify-center rounded-full text-white transition-opacity',
-                                            grid
-                                                ? 'bottom-2 end-2 size-8 bg-black/65 shadow-sm'
-                                                : 'inset-0 rounded-none bg-black/55 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100',
-                                            active && 'bg-primary/85 opacity-100',
-                                        )}
-                                        aria-hidden="true"
-                                    >
-                                        {active && player.loading ? (
-                                            <LoaderCircle className="size-4 animate-spin motion-reduce:animate-none" />
-                                        ) : playing ? (
-                                            <Pause className="size-4 fill-current" />
-                                        ) : (
-                                            <Play className="size-4 fill-current" />
-                                        )}
-                                    </span>
-                                </span>
-                                <span className="min-w-0 flex-1 space-y-0.5">
-                                    <span
-                                        className={cn(
-                                            'flex items-center gap-1.5 text-sm font-medium',
-                                            active && 'text-primary',
+                                            'relative shrink-0 overflow-hidden rounded-lg',
+                                            grid ? 'aspect-square w-full' : 'size-10',
                                         )}
                                     >
-                                        {playing && <AudioLines className="size-3.5 shrink-0" aria-hidden="true" />}
-                                        <bdi className="truncate" title={title}>
-                                            {title}
-                                        </bdi>
-                                        {isSavedOffline && (
-                                            <HardDriveDownload
-                                                data-track-offline="true"
-                                                className="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400"
-                                                aria-label={t('Available offline', 'در دسترس آفلاین')}
-                                            />
-                                        )}
-                                        {!grid && rating}
-                                    </span>
-                                    <span className="flex items-center gap-2 text-xs text-muted-foreground">
-                                        <bdi className="truncate" title={artist}>
-                                            {artist}
-                                        </bdi>
-                                        {!grid && track.tags.length > 0 && (
-                                            <span
-                                                className="hidden max-w-[45%] truncate rounded bg-muted px-1.5 text-[11px] @min-[42rem]:inline"
-                                                title={track.tags.join(' · ')}
-                                            >
-                                                {track.tags[0]}
-                                                {track.tags.length > 1 ? ` +${track.tags.length - 1}` : ''}
+                                        <Artwork
+                                            source={cover}
+                                            seed={track.album || track.artist || title}
+                                            className="size-full rounded-none"
+                                        />
+                                        {grid && rating && (
+                                            <span className="absolute start-1.5 top-1.5 flex rounded-md bg-card/95 px-1.5 py-0.5 shadow-xs">
+                                                {rating}
                                             </span>
                                         )}
+                                        <span
+                                            className={cn(
+                                                'absolute flex items-center justify-center rounded-full text-white transition-opacity',
+                                                grid
+                                                    ? 'bottom-2 end-2 size-8 bg-black/65 shadow-sm'
+                                                    : 'inset-0 rounded-none bg-black/55 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100',
+                                                active && 'bg-primary/85 opacity-100',
+                                            )}
+                                            aria-hidden="true"
+                                        >
+                                            {active && player.loading ? (
+                                                <LoaderCircle className="size-4 animate-spin motion-reduce:animate-none" />
+                                            ) : playing ? (
+                                                <Pause className="size-4 fill-current" />
+                                            ) : (
+                                                <Play className="size-4 fill-current" />
+                                            )}
+                                        </span>
                                     </span>
-                                </span>
-                            </button>
+                                    <span className="min-w-0 flex-1 space-y-0.5">
+                                        <span
+                                            className={cn(
+                                                'flex items-center gap-1.5 text-sm font-medium',
+                                                active && 'text-primary',
+                                            )}
+                                        >
+                                            {playing && <AudioLines className="size-3.5 shrink-0" aria-hidden="true" />}
+                                            <bdi className="truncate" title={title}>
+                                                {title}
+                                            </bdi>
+                                            {isSavedOffline && (
+                                                <HardDriveDownload
+                                                    data-track-offline="true"
+                                                    className="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400"
+                                                    aria-label={t('Available offline', 'در دسترس آفلاین')}
+                                                />
+                                            )}
+                                            {!grid && rating}
+                                        </span>
+                                        <span className="flex items-center gap-2 text-xs text-muted-foreground">
+                                            <bdi className="truncate" title={artist}>
+                                                {artist}
+                                            </bdi>
+                                            {!grid && track.tags.length > 0 && (
+                                                <span
+                                                    className="hidden max-w-[45%] truncate rounded bg-muted px-1.5 text-[11px] @min-[42rem]:inline"
+                                                    title={track.tags.join(' · ')}
+                                                >
+                                                    {track.tags[0]}
+                                                    {track.tags.length > 1 ? ` +${track.tags.length - 1}` : ''}
+                                                </span>
+                                            )}
+                                        </span>
+                                    </span>
+                                </button>
+                            </div>
                             {!grid && (
                                 <span
                                     className="hidden truncate text-xs text-muted-foreground @min-[36rem]:block"

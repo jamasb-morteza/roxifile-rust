@@ -3096,64 +3096,64 @@ Design modules so they can later be extracted into RoxiMedia without requiring t
 
 **Task priority:** P1.
 
-**Implementation:** **2/9 end-to-end (`9/9` backend APIs complete).** All 9 backend APIs are implemented and tested (`tests/media_playlists.rs` 3/3, plus `playlist_id` Telegram channel sync in `tests/telegram_discovery.rs`). Production `Music/Index.tsx` wires manual playlist creation, card navigation, multi-track addition and single-track removal, Telegram channel sync-to-playlist (`TelegramSyncPanel.tsx`), and basic smart playlist creation (`favorite` + `artist`); folders, playlist search, track reorder, multi-track bulk editor, snapshots, playlist artwork, playlist tags, and playlist rename/delete (update/delete endpoints are also not yet implemented in `playlists.rs`) remain open · **Validation:** PostgreSQL integration tests pass (`tests/media_playlists.rs` 3/3, `tests/telegram_discovery.rs` 9/9) · **Release:** Not ready
+**Implementation:** **9/9 locally wired (backend CRUD + full production Music UI).** Backend implements folders create/list/delete, playlists create/list/filter/show/update/delete (`PATCH /media/playlists/{id}`, `DELETE /media/playlists/{id}`, `DELETE /media/playlist-folders/{id}`), manual/smart playlists, `track_meta` on `PlaylistDetail`, track add/remove/reorder, snapshot save & restore (`POST /media/playlists/{id}/snapshots/{snapshot_id}/restore`), tags assign/unassign, and verified image `cover_file_id` ownership checks. Production UI (`PlaylistFormDialog.tsx`, `PlaylistManageDialog.tsx`, `playlist-helpers.ts`, `PlaylistTracksDialog.tsx`, `TrackCollection.tsx`, `Music/Index.tsx`) wires create/edit/delete with inline confirm, folder chips/create/delete, search/kind/tag filters, full smart rule editing, verified image artwork picker, reorder controls, bulk select/remove, snapshot save/restore, and owner tag toggles · **Validation:** PostgreSQL integration tests pass (`media_playlists` 4/4, `media_library` 3/3), `check-domain-layout.sh`, `cargo fmt --all -- --check`, strict `clippy` (default & `--features grammers-client`), `vp check` (244 formatted / 226 checked), both `tsc` checks, `test:frontend` (**166/166**, including `music-playlists.test.ts`), `npm run build`, and all 4 Chromium suites (`file-manager-browser.mjs` incl. 390px RTL `ROXI-16E/16F` flow, `transfer-manager-browser.mjs`, `music-browser.mjs`, `offline-restart-browser.mjs`) · **Release:** Not ready (live Telegram/multi-user preview QA open)
 
 **Dependencies:** Phases 03, 07, 10, 13; Phase 15 for collaboration (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** `database/migrations/2026_12_07_000006_create_media_playlists.rs`, `src/domains/media/{dto,actions,http/handlers}/playlists.rs`, `tests/media_playlists.rs`. Verified `cargo test --locked --offline --test media_playlists` (3/3), `discovery_tags` (4/4), `media_library` (2/2), `protection_devices` (2/2), `vp check`, `vp build`.
+**Evidence / limitations / commits:** `database/migrations/2026_12_07_000006_create_media_playlists.rs`, `src/domains/media/{dto,actions,http/handlers}/playlists.rs`, `src/routes/web.rs`, `tests/media_playlists.rs`, `resources/js/components/music/{playlist-helpers.ts,PlaylistFormDialog.tsx,PlaylistManageDialog.tsx,PlaylistTracksDialog.tsx,TrackCollection.tsx}`, `resources/js/pages/Music/Index.tsx`, `tests/frontend/music-playlists.test.ts`, `tests/frontend/file-manager-browser.mjs`. Verified `media_playlists` (4/4), `media_library` (3/3), `test:frontend` (166/166), all 4 Chromium suites.
 
 - [x] **ROXI-16E.01** Manual playlists.
-- [x] **ROXI-16E.02** Smart playlists.
-- [ ] **ROXI-16E.03** Playlist folders (backend `/media/playlist-folders` complete; production UI pending in `Music/Index.tsx`).
-- [ ] **ROXI-16E.04** Playlist search (backend `/media/playlists?q=&folder_id=&kind=&tag=` complete; production UI pending in `Music/Index.tsx`).
-- [ ] **ROXI-16E.05** Track ordering (backend `op: "reorder"` complete; production UI pending in `Music/Index.tsx`).
-- [ ] **ROXI-16E.06** Bulk operations (backend multi-ID `track_ids` and Telegram sync-to-playlist complete; multi-track addition available in `PlaylistTracksDialog.tsx`, bulk removal and editing still open).
-- [ ] **ROXI-16E.07** Saved snapshots (backend `/media/playlists/{id}/snapshots` complete; production UI pending in `Music/Index.tsx`).
-- [ ] **ROXI-16E.08** Playlist artwork (backend `cover_file_id` ownership check complete; cards and details render existing covers, artwork selection still open).
-- [ ] **ROXI-16E.09** Playlist tags (backend `/media/playlists/{id}/tags` complete; production UI pending in `Music/Index.tsx`).
+- [x] **ROXI-16E.02** Smart playlists (full create/edit UI for favorite, rating, artist, genre, tag, and source rules).
+- [x] **ROXI-16E.03** Playlist folders (`/media/playlist-folders` create/list/delete + folder filter chips and create/delete UI).
+- [x] **ROXI-16E.04** Playlist search (`q`, `folder_id`, `kind`, `tag` filters wired in `Music/Index.tsx`).
+- [x] **ROXI-16E.05** Track ordering (desktop arrows and mobile dropdown move up/down wired to `op: "reorder"`).
+- [x] **ROXI-16E.06** Bulk operations (multi-track add in `PlaylistTracksDialog.tsx`, bulk select/remove in `TrackCollection.tsx`/`Music/Index.tsx`, Telegram sync-to-playlist).
+- [x] **ROXI-16E.07** Saved snapshots (create and manual restore preserving existing `added_by_user_id`/`copy_authorized` in `PlaylistManageDialog.tsx`).
+- [x] **ROXI-16E.08** Playlist artwork (verified non-SVG image cover selector in `PlaylistFormDialog.tsx` + card/detail rendering).
+- [x] **ROXI-16E.09** Playlist tags (owner tag toggles in `PlaylistManageDialog.tsx` + list filter and card badges).
 
 ### ROXI-16F — Collaboration
 
 **Task priority:** P1.
 
-**Implementation:** **Backend APIs complete & tested (`tests/media_playlists.rs` 3/3); production Music UI wiring pending (`0/9`).** Backend supports shared & collaborative playlists, `viewer`/`contributor`/`editor`/`owner` role hierarchy, contributor-only delete bounds, follow/like toggles, public discovery, opt-in guest playback, contributor-authorized independent track copying, and verified-device fail-closed encrypted playlists. Production `Music/Index.tsx` hardcodes `visibility: 'private'` and exposes none of these controls · **Validation:** PostgreSQL integration tests pass (`tests/media_playlists.rs` 3/3) · **Release:** Not ready
+**Implementation:** **9/9 locally wired (backend RBAC + full production Music UI).** Supports private/shared/public visibility, collaborative manual playlists, `viewer`/`contributor`/`editor`/`owner` role management with owner-only `403` guards on sharing/privacy/folder/cover updates, contributor-scoped track removal (`track_meta`), follow/like toggles, public discovery (`My playlists` vs `Discover`), opt-in guest playback, contributor-authorized track copy opt-in and one-click copy to library, and fail-closed encrypted playlists requiring verified protection devices · **Validation:** PostgreSQL integration tests pass (`media_playlists` 4/4), `test:frontend` (**166/166** incl. `playlist-helpers` RBAC unit tests), and all 4 Chromium suites (`file-manager-browser.mjs` 390px RTL Discover/Follow/Like/Edit/Invite/Copy flows) · **Release:** Not ready (live multi-user browser QA & release gate remain open)
 
 **Dependencies:** Phases 03, 07, 10, 13; Phase 15 for collaboration (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** `database/migrations/2026_12_07_000006_create_media_playlists.rs`, `src/domains/media/{dto,actions,http/handlers}/playlists.rs`, `tests/media_playlists.rs`. Verified `cargo test --locked --offline --test media_playlists` (3/3). Live multi-user browser QA & release gate remain open.
+**Evidence / limitations / commits:** `database/migrations/2026_12_07_000006_create_media_playlists.rs`, `src/domains/media/{dto,actions,http/handlers}/playlists.rs`, `tests/media_playlists.rs`, `resources/js/components/music/{playlist-helpers.ts,PlaylistFormDialog.tsx,PlaylistManageDialog.tsx,PlaylistTracksDialog.tsx,TrackCollection.tsx}`, `resources/js/pages/Music/Index.tsx`, `tests/frontend/music-playlists.test.ts`, `tests/frontend/file-manager-browser.mjs`. Live multi-user browser QA & release gate remain open.
 
-- [ ] **ROXI-16F.01** Shared playlists (backend complete & tested; production UI pending in `Music/Index.tsx`).
-- [ ] **ROXI-16F.02** Collaborative playlists (backend complete & tested; production UI pending in `Music/Index.tsx`).
-- [ ] **ROXI-16F.03** Member roles (backend complete & tested; production UI pending in `Music/Index.tsx`).
-- [ ] **ROXI-16F.04** Contributor permissions (backend complete & tested; production UI pending in `Music/Index.tsx`).
-- [ ] **ROXI-16F.05** Follow (backend `/media/playlists/{id}/follow` complete; production UI pending in `Music/Index.tsx`).
-- [ ] **ROXI-16F.06** Like (backend `/media/playlists/{id}/like` complete; production UI pending in `Music/Index.tsx`).
-- [ ] **ROXI-16F.07** Public discovery (backend `/media/playlists/discover` complete; production UI pending in `Music/Index.tsx`).
-- [ ] **ROXI-16F.08** Opt-in guest playback (backend complete & tested; production UI pending in `Music/Index.tsx`).
-- [ ] **ROXI-16F.09** Contributor-authorized track copying (backend `/media/playlists/{id}/tracks/{track_id}/copy` complete; production UI pending in `Music/Index.tsx`).
+- [x] **ROXI-16F.01** Shared playlists (visibility selector + copyable link in `PlaylistFormDialog.tsx`/`PlaylistManageDialog.tsx`).
+- [x] **ROXI-16F.02** Collaborative playlists (manual-only collaborative switch + `PlaylistTracksDialog.tsx` inclusion).
+- [x] **ROXI-16F.03** Member roles (`viewer`/`contributor`/`editor` invite, role change, and removal in `PlaylistManageDialog.tsx`).
+- [x] **ROXI-16F.04** Contributor permissions (`track_meta`-driven UI gating + server-side RBAC enforcement).
+- [x] **ROXI-16F.05** Follow (detail toggle + live count + card badges).
+- [x] **ROXI-16F.06** Like (detail toggle + live count + card badges).
+- [x] **ROXI-16F.07** Public discovery (`Discover` mode querying `/media/playlists/discover`).
+- [x] **ROXI-16F.08** Opt-in guest playback (owner toggle constrained to public non-encrypted playlists + backend enforcement).
+- [x] **ROXI-16F.09** Contributor-authorized track copying (opt-in checkbox on add + `Copy to my library` action gated by `copy_authorized`).
 
 ### ROXI-16G — Offline music
 
 **Task priority:** P1.
 
-**Implementation:** **Standalone `OfflineMusicStore` class in `resources/js/lib/media-player-engine.ts` + mock-driver unit test only; production UI and `useMusicPlayer.ts` playback wiring pending (`0/6`).** Reuses `OfflineStorageDriver` + incremental `Sha256` with strict owner isolation, but is not imported by any production component · **Validation:** Frontend unit test passes (`tests/frontend/media-player-engine.test.ts` within `test:frontend` `127/127`) · **Release:** Not ready
+**Implementation:** **6/6 locally wired (shipped in Packages 2 & 3: `0848aa1`, `46c8b05`; budget wired to `getConfiguredOfflineBudget()`).** Isolated `roxifile-offline-music-v1` store (`resources/js/lib/offline-music.ts`) with `OfflineMusicStore` metadata & `mergePlaylistIds`, `503` storage auto-prepare, sequential playlist download with progress/cancel, transparent `blob:` playback & `[data-playing-offline]` badge in `useMusicPlayer.ts`/`MusicPlayerBar.tsx`, `/music?view=offline` workspace & `Save playlist offline` in `Music/Index.tsx`/`TrackCollection.tsx`, configurable offline budget tier display, and logout music erasure · **Validation:** Frontend unit tests pass (`media-player-engine.test.ts` & `offline-package3.test.ts` within `166/166`), Chromium `file-manager-browser.mjs` (Package 2 Offline Music save/play/remove) & `offline-restart-browser.mjs` · **Release:** Not ready (live Telegram hardware soak open)
 
 **Dependencies:** Phases 03, 07, 10, 13; Phase 15 for collaboration (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** `resources/js/lib/media-player-engine.ts`, `resources/js/lib/offline-storage-arch.ts`, `tests/frontend/media-player-engine.test.ts`. Browser restart E2E & OPFS music playback QA remain open.
+**Evidence / limitations / commits:** `0848aa1`, `46c8b05`, `resources/js/lib/offline-music.ts`, `resources/js/lib/media-player-engine.ts`, `resources/js/components/music/{useMusicPlayer.ts,MusicPlayerBar.tsx,TrackCollection.tsx}`, `resources/js/pages/Music/Index.tsx`. Live Telegram/hardware soak open.
 
-- [ ] **ROXI-16G.01** Offline track download (standalone `OfflineMusicStore` + mock-driver unit test only; production UI and player wiring pending).
-- [ ] **ROXI-16G.02** Per-track progress (standalone `OfflineMusicStore` + mock-driver unit test only; production UI pending).
-- [ ] **ROXI-16G.03** Offline playlist playback (standalone `OfflineMusicStore` + mock-driver unit test only; production UI and `useMusicPlayer.ts` wiring pending).
-- [ ] **ROXI-16G.04** Cached chat music (standalone `OfflineMusicStore` + mock-driver unit test only; production UI pending).
-- [ ] **ROXI-16G.05** Storage management (standalone `OfflineMusicStore` + mock-driver unit test only; production UI pending).
-- [ ] **ROXI-16G.06** Exact file verification (standalone `OfflineMusicStore` + mock-driver unit test only; production UI pending).
+- [x] **ROXI-16G.01** Offline track download (`downloadTrackForOffline` wired in `TrackCollection.tsx`/`Music/Index.tsx`).
+- [x] **ROXI-16G.02** Per-track progress (spinner/progress percent and playlist sequential progress with cancel).
+- [x] **ROXI-16G.03** Offline playlist playback (`downloadPlaylistForOffline` + transparent `blob:` playback in `useMusicPlayer.ts`).
+- [x] **ROXI-16G.04** Cached chat music (chat-sourced tracks supported via `503` auto-prepare and `telegram_document_id` streaming).
+- [x] **ROXI-16G.05** Storage management (`/music?view=offline` search, configured budget meter from `getConfiguredOfflineBudget()`, clear-all confirmation, and logout erasure).
+- [x] **ROXI-16G.06** Exact file verification (incremental SHA-256 verification and strict owner isolation on `roxifile-offline-music-v1`).
 
 ### ROXI-16H — Listening statistics
 
