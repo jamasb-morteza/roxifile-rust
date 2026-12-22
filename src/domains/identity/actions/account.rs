@@ -2,6 +2,7 @@ use super::super::dto::account::{
     AccountDetails, GetAccountDetailsDto, TelegramConnectionSummary, TelegramIdentitySummary, UpdateProfileDto,
     WebSession,
 };
+use crate::models::{AccountTelegramIdentity, TelegramSession};
 use laravel::config::session::Driver as SessionDriver;
 use laravel::db;
 use laravel::model::update;
@@ -32,21 +33,14 @@ pub(crate) async fn get_account_details(dto: GetAccountDetailsDto<'_>) -> larave
         Vec::new()
     };
     let telegram_connections = list_connections_for_user(dto.actor).await?;
-    let telegram_identity = db::query!(
-        "SELECT telegram_user_id, username, first_name FROM account_telegram_identities WHERE user_id = {owner} LIMIT 1"
-    )
-    .select()
-    .await?
-    .into_iter()
-    .next()
-    .map(|row| {
-        Ok::<_, laravel::Error>(TelegramIdentitySummary {
-            telegram_user_id: row.try_get::<Option<i64>>("telegram_user_id")?.map(|id| id.to_string()),
-            username: row.try_get("username")?,
-            first_name: row.try_get("first_name")?,
-        })
-    })
-    .transpose()?;
+    let telegram_identity =
+        AccountTelegramIdentity::find(dto.actor.id)
+            .await?
+            .map(|identity| TelegramIdentitySummary {
+                telegram_user_id: identity.telegram_user_id.map(|id| id.to_string()),
+                username: identity.username,
+                first_name: identity.first_name,
+            });
     Ok(AccountDetails {
         session_inventory_supported: inventory_supported,
         sessions,
@@ -58,37 +52,37 @@ pub(crate) async fn get_account_details(dto: GetAccountDetailsDto<'_>) -> larave
 pub(crate) async fn list_connections_for_user(
     actor: &crate::models::User,
 ) -> laravel::Result<Vec<TelegramConnectionSummary>> {
-    let owner = i64::try_from(actor.id)?;
-    db::query!(
-        "SELECT id, kind, label,
-                CASE WHEN invalid_session_at IS NOT NULL AND state <> 'invalidated' THEN 'invalid_session' ELSE state END AS state,
-                telegram_account_id, verified_home_dc, (owner_token IS NOT NULL) AS in_use,
-                is_default, destination_kind, destination_title, quota_bytes, shared_enabled
-         FROM telegram_sessions
-         WHERE user_id={owner}
-         ORDER BY is_default DESC, id DESC
-         LIMIT 50"
-    )
-    .select()
-    .await?
-    .into_iter()
-    .map(|row| {
-        Ok::<_, laravel::Error>(TelegramConnectionSummary {
-            id: row.try_get::<i64>("id")?.to_string(),
-            kind: row.try_get("kind")?,
-            label: row.try_get("label")?,
-            state: row.try_get("state")?,
-            account_id: row.try_get::<Option<i64>>("telegram_account_id")?.map(|id| id.to_string()),
-            home_dc: row.try_get("verified_home_dc")?,
-            in_use: row.try_get("in_use")?,
-            is_default: row.try_get("is_default")?,
-            destination_kind: row.try_get("destination_kind")?,
-            destination_title: row.try_get("destination_title")?,
-            quota_bytes: row.try_get::<Option<i64>>("quota_bytes")?.map(|b| b.to_string()),
-            shared_enabled: row.try_get("shared_enabled")?,
+    let sessions = actor
+        .telegram_sessions()
+        .order_by(TelegramSession::is_default.desc())
+        .order_by(TelegramSession::id.desc())
+        .limit(50)
+        .get()
+        .await?;
+    Ok(sessions
+        .into_iter()
+        .map(|s| {
+            let state = if s.invalid_session_at.is_some() && s.state != "invalidated" {
+                "invalid_session".to_owned()
+            } else {
+                s.state
+            };
+            TelegramConnectionSummary {
+                id: s.id.to_string(),
+                kind: s.kind,
+                label: s.label,
+                state,
+                account_id: s.telegram_account_id.map(|id| id.to_string()),
+                home_dc: s.verified_home_dc,
+                in_use: s.owner_token.is_some(),
+                is_default: s.is_default,
+                destination_kind: s.destination_kind,
+                destination_title: s.destination_title,
+                quota_bytes: s.quota_bytes.map(|b| b.to_string()),
+                shared_enabled: s.shared_enabled,
+            }
         })
-    })
-    .collect::<laravel::Result<Vec<_>>>()
+        .collect())
 }
 
 pub(crate) async fn update_profile(dto: UpdateProfileDto<'_>) -> laravel::Result<()> {

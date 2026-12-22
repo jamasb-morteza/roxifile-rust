@@ -2,7 +2,7 @@
 pub(crate) mod actions;
 pub(crate) mod dto;
 pub(crate) mod http;
-pub(crate) mod models;
+pub mod models;
 // Public domain API and compatibility exports.
 pub use actions::{
     BulkAction, BulkItem, BulkResult, ItemKind, Metadata, Properties, PurgeReport, bulk_edit, bulk_metadata,

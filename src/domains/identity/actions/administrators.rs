@@ -1,5 +1,10 @@
-use crate::models::User;
-use laravel::{db, hash::Password, model::create, validation::Validate};
+use crate::models::{AccountAdministrator, AccountSecurityAuditLog, User, UserPlan};
+use laravel::{
+    db,
+    hash::Password,
+    model::{create, update},
+    validation::Validate,
+};
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -50,10 +55,10 @@ pub(in crate::domains::identity) async fn create_administrator(
     }
     let id = db::transaction(async |_| {
         let email = &input.email;
-        if db::query!("SELECT EXISTS(SELECT 1 FROM users WHERE lower(email)={email})")
-            .scalar::<bool>()
+        if User::query()
+            .filter(db::raw!("lower(email) = {email}"))
+            .exists()
             .await?
-            == Some(true)
         {
             return Err(laravel::abort_with(
                 409,
@@ -68,9 +73,7 @@ pub(in crate::domains::identity) async fn create_administrator(
         })
         .await?;
         let owner = i64::try_from(user.id)?;
-        db::query!("INSERT INTO account_administrators(user_id) VALUES ({owner})")
-            .insert()
-            .await?;
+        create!(AccountAdministrator { user: &user }).await?;
         record_audit_event(
             Some(owner),
             Some(owner),
@@ -96,18 +99,33 @@ pub(in crate::domains::identity) async fn promote_administrator(email: String, v
         email: email.trim().to_ascii_lowercase(),
     };
     input.validate().await?;
-    let id=db::transaction(async |_| {
-        let email=&input.email;
-        let rows=db::query!("SELECT id,email_verified_at IS NOT NULL AS verified FROM users WHERE lower(email)={email} FOR UPDATE").select().await?;
-        let [row]=rows.as_slice() else {
-            return Err(laravel::abort_with(404,"Expected exactly one existing account."));
-        };
-        let owner=row.try_get::<i64>("id")?;
-        if !row.try_get::<bool>("verified")? {
-            if !verify {return Err(laravel::abort_with(403,"Email is unverified; explicitly request --verify."));}
-            db::query!("UPDATE users SET email_verified_at=clock_timestamp(),updated_at=clock_timestamp() WHERE id={owner} AND email_verified_at IS NULL").update().await?;
+    let id = db::transaction(async |_| {
+        let email = &input.email;
+        let mut rows = User::query()
+            .filter(db::raw!("lower(email) = {email}"))
+            .lock_for_update()
+            .get()
+            .await?;
+        if rows.len() != 1 {
+            return Err(laravel::abort_with(404, "Expected exactly one existing account."));
         }
-        db::query!("INSERT INTO account_administrators(user_id) VALUES ({owner}) ON CONFLICT(user_id) DO NOTHING").insert().await?;
+        let mut user = rows.remove(0);
+        if user.email_verified_at.is_none() {
+            if !verify {
+                return Err(laravel::abort_with(
+                    403,
+                    "Email is unverified; explicitly request --verify.",
+                ));
+            }
+            update!(user {
+                email_verified_at: laravel::now(),
+            })
+            .await?;
+        }
+        if AccountAdministrator::find(user.id).await?.is_none() {
+            create!(AccountAdministrator { user: &user }).await?;
+        }
+        let owner = i64::try_from(user.id)?;
         record_audit_event(
             Some(owner),
             Some(owner),
@@ -116,8 +134,9 @@ pub(in crate::domains::identity) async fn promote_administrator(email: String, v
             serde_json::json!({ "manual_verification": verify }),
         )
         .await?;
-        Ok::<_,laravel::Error>(u64::try_from(owner)?)
-    }).await?;
+        Ok::<_, laravel::Error>(user.id)
+    })
+    .await?;
     tracing::info!(
         user_id = id,
         manual_verification = verify,
@@ -128,8 +147,11 @@ pub(in crate::domains::identity) async fn promote_administrator(email: String, v
 }
 
 pub(crate) async fn is_administrator(actor: &User) -> laravel::Result<bool> {
-    let id = i64::try_from(actor.id)?;
-    Ok(db::query!("SELECT EXISTS(SELECT 1 FROM account_administrators a JOIN users u ON u.id=a.user_id WHERE u.id={id} AND u.email_verified_at IS NOT NULL)").scalar::<bool>().await? == Some(true))
+    User::query()
+        .filter(User::id.eq(actor.id) & User::verified())
+        .has(User::administrator)
+        .exists()
+        .await
 }
 
 #[derive(Serialize)]
@@ -368,12 +390,15 @@ pub(crate) async fn record_audit_event(
     summary: &str,
     metadata: serde_json::Value,
 ) -> laravel::Result<()> {
-    let meta_json = metadata.to_string();
-    db::query!(
-        "INSERT INTO account_security_audit_logs (actor_user_id, target_user_id, event_type, summary, metadata)
-         VALUES ({actor_user_id}, {target_user_id}, {event_type}, {summary}, CAST({meta_json} AS jsonb))"
-    )
-    .insert()
+    let actor_uid = actor_user_id.map(u64::try_from).transpose()?;
+    let target_uid = target_user_id.map(u64::try_from).transpose()?;
+    create!(AccountSecurityAuditLog {
+        actor_user_id: actor_uid,
+        target_user_id: target_uid,
+        event_type,
+        summary,
+        metadata,
+    })
     .await?;
     Ok(())
 }
@@ -385,76 +410,71 @@ pub(in crate::domains::identity) async fn list_users(
     if after < 0 || !is_administrator(actor).await? {
         return Err(laravel::abort(403));
     }
-    let owner = i64::try_from(actor.id)?;
-    let rows=db::query!(
-        "SELECT u.id,u.name,u.email,u.email_verified_at IS NOT NULL AS verified,
-                u.suspended_at IS NOT NULL AS suspended,
-                EXISTS(SELECT 1 FROM account_administrators a WHERE a.user_id=u.id) AS administrator,
-                u.plan_id,
-                p.id AS eff_plan_id,
-                COALESCE(p.slug, 'standard') AS plan_slug,
-                COALESCE(p.name, 'Standard') AS plan_name,
-                COALESCE(o.max_telegram_connections, p.max_telegram_connections, 10) AS eff_max_conns,
-                COALESCE(o.max_drives_per_connection, p.max_drives_per_connection, 20) AS eff_max_drives,
-                COALESCE(o.max_channel_drives, p.max_channel_drives, 10) AS eff_max_channels,
-                COALESCE(o.max_bot_connections, p.max_bot_connections, 5) AS eff_max_bots,
-                COALESCE(o.max_concurrent_uploads, p.max_concurrent_uploads, 10) AS eff_max_uploads,
-                o.max_telegram_connections AS ov_max_conns,
-                o.max_drives_per_connection AS ov_max_drives,
-                o.max_channel_drives AS ov_max_channels,
-                o.max_bot_connections AS ov_max_bots,
-                o.max_concurrent_uploads AS ov_max_uploads
-         FROM users u
-         LEFT JOIN user_plans p ON p.id = COALESCE(u.plan_id, (SELECT id FROM user_plans WHERE is_default LIMIT 1))
-         LEFT JOIN user_limit_overrides o ON o.user_id = u.id
-         WHERE u.id>{after}
-           AND EXISTS(SELECT 1 FROM account_administrators a JOIN users x ON x.id=a.user_id WHERE x.id={owner} AND x.email_verified_at IS NOT NULL)
-         ORDER BY u.id LIMIT 51"
-    ).select().await?;
-    let mut users = Vec::new();
-    for row in rows {
-        let id = row.try_get::<i64>("id")?;
-        let ov_conns: Option<i32> = row.try_get("ov_max_conns")?;
-        let ov_drives: Option<i32> = row.try_get("ov_max_drives")?;
-        let ov_channels: Option<i32> = row.try_get("ov_max_channels")?;
-        let ov_bots: Option<i32> = row.try_get("ov_max_bots")?;
-        let ov_uploads: Option<i32> = row.try_get("ov_max_uploads")?;
-        let has_overrides = ov_conns.is_some()
-            || ov_drives.is_some()
-            || ov_channels.is_some()
-            || ov_bots.is_some()
-            || ov_uploads.is_some();
-        let plan_slug: String = row.try_get("plan_slug")?;
-        let plan_name: String = row.try_get("plan_name")?;
-        let eff_plan_id = row.try_get::<Option<i64>>("eff_plan_id")?.map(|v| v.to_string());
+    let default_plan = UserPlan::query().filter(UserPlan::default_plan()).first().await?;
+    let rows = User::query()
+        .filter(User::id.gt(u64::try_from(after)?))
+        .with((User::administrator, User::plan, User::limit_override))
+        .order_by(User::id)
+        .limit(51)
+        .get()
+        .await?;
+    let mut users = Vec::with_capacity(rows.len());
+    for u in rows {
+        let plan = u.plan.as_ref().or(default_plan.as_ref());
+        let ov = u.limit_override.as_ref();
+        let has_overrides = ov.is_some_and(|o| {
+            o.max_telegram_connections.is_some()
+                || o.max_drives_per_connection.is_some()
+                || o.max_channel_drives.is_some()
+                || o.max_bot_connections.is_some()
+                || o.max_concurrent_uploads.is_some()
+        });
+        let plan_slug = plan.map_or_else(|| "standard".to_owned(), |p| p.slug.clone());
+        let plan_name = plan.map_or_else(|| "Standard".to_owned(), |p| p.name.clone());
+        let eff_plan_id = plan.map(|p| p.id.to_string());
         users.push(ManagedUser {
-            id: id.to_string(),
-            name: row.try_get("name")?,
-            email: row.try_get("email")?,
-            verified: row.try_get("verified")?,
-            administrator: row.try_get("administrator")?,
-            current: id == owner,
-            suspended: row.try_get("suspended")?,
-            plan_id: row.try_get::<Option<i64>>("plan_id")?.map(|v| v.to_string()),
+            id: u.id.to_string(),
+            name: u.name,
+            email: u.email,
+            verified: u.email_verified_at.is_some(),
+            administrator: u.administrator.is_some(),
+            current: u.id == actor.id,
+            suspended: u.suspended_at.is_some(),
+            plan_id: u.plan_id.map(|v| v.to_string()),
             plan_slug: plan_slug.clone(),
             plan_name: plan_name.clone(),
             effective_limits: crate::domains::identity::dto::plans::EffectiveUserLimits {
                 plan_id: eff_plan_id,
                 plan_slug,
                 plan_name,
-                max_telegram_connections: row.try_get("eff_max_conns")?,
-                max_drives_per_connection: row.try_get("eff_max_drives")?,
-                max_channel_drives: row.try_get("eff_max_channels")?,
-                max_bot_connections: row.try_get("eff_max_bots")?,
-                max_concurrent_uploads: row.try_get("eff_max_uploads")?,
+                max_telegram_connections: ov
+                    .and_then(|o| o.max_telegram_connections)
+                    .or_else(|| plan.map(|p| p.max_telegram_connections))
+                    .unwrap_or(10),
+                max_drives_per_connection: ov
+                    .and_then(|o| o.max_drives_per_connection)
+                    .or_else(|| plan.map(|p| p.max_drives_per_connection))
+                    .unwrap_or(20),
+                max_channel_drives: ov
+                    .and_then(|o| o.max_channel_drives)
+                    .or_else(|| plan.map(|p| p.max_channel_drives))
+                    .unwrap_or(10),
+                max_bot_connections: ov
+                    .and_then(|o| o.max_bot_connections)
+                    .or_else(|| plan.map(|p| p.max_bot_connections))
+                    .unwrap_or(5),
+                max_concurrent_uploads: ov
+                    .and_then(|o| o.max_concurrent_uploads)
+                    .or_else(|| plan.map(|p| p.max_concurrent_uploads))
+                    .unwrap_or(10),
                 has_overrides,
             },
             overrides: crate::domains::identity::dto::plans::UserLimitOverrides {
-                max_telegram_connections: ov_conns,
-                max_drives_per_connection: ov_drives,
-                max_channel_drives: ov_channels,
-                max_bot_connections: ov_bots,
-                max_concurrent_uploads: ov_uploads,
+                max_telegram_connections: ov.and_then(|o| o.max_telegram_connections),
+                max_drives_per_connection: ov.and_then(|o| o.max_drives_per_connection),
+                max_channel_drives: ov.and_then(|o| o.max_channel_drives),
+                max_bot_connections: ov.and_then(|o| o.max_bot_connections),
+                max_concurrent_uploads: ov.and_then(|o| o.max_concurrent_uploads),
             },
         });
     }
@@ -486,13 +506,36 @@ pub(in crate::domains::identity) async fn update_user(
     {
         return Err(laravel::abort(403));
     }
+    let target_uid = u64::try_from(target)?;
     db::transaction(async |_| {
-        let row=db::query!("SELECT u.password FROM users u JOIN account_administrators a ON a.user_id=u.id WHERE u.id={owner} AND u.email_verified_at IS NOT NULL FOR SHARE OF u,a").select_one().await?.ok_or_else(||laravel::abort(403))?;
-        if row.try_get::<String>("password")? != actor.password.as_str() {return Err(laravel::abort(403));}
-        let row=db::query!("SELECT id FROM users WHERE id={target} FOR UPDATE").select_one().await?.ok_or_else(||laravel::abort(404))?;
-        let _:i64=row.try_get("id")?;
-        if db::query!("SELECT EXISTS(SELECT 1 FROM account_administrators WHERE user_id={target})").scalar::<bool>().await? == Some(true) {return Err(laravel::abort(403));}
-        db::query!("UPDATE users SET name={name},email_verified_at=CASE WHEN {verify} THEN COALESCE(email_verified_at,clock_timestamp()) ELSE email_verified_at END,updated_at=clock_timestamp() WHERE id={target}").update().await?;
+        let row = db::query!(
+            "SELECT u.password FROM users u JOIN account_administrators a ON a.user_id=u.id WHERE u.id={owner} AND u.email_verified_at IS NOT NULL FOR SHARE OF u,a"
+        )
+        .select_one()
+        .await?
+        .ok_or_else(|| laravel::abort(403))?;
+        if row.try_get::<String>("password")? != actor.password.as_str() {
+            return Err(laravel::abort(403));
+        }
+        let mut target_user = User::query()
+            .filter(User::id.eq(target_uid))
+            .lock_for_update()
+            .first()
+            .await?
+            .ok_or_else(|| laravel::abort(404))?;
+        if AccountAdministrator::find(target_uid).await?.is_some() {
+            return Err(laravel::abort(403));
+        }
+        let next_verified_at = if verify && target_user.email_verified_at.is_none() {
+            Some(laravel::now().timestamp())
+        } else {
+            target_user.email_verified_at
+        };
+        update!(target_user {
+            name,
+            email_verified_at: next_verified_at,
+        })
+        .await?;
         record_audit_event(
             Some(owner),
             Some(target),
@@ -501,8 +544,9 @@ pub(in crate::domains::identity) async fn update_user(
             serde_json::json!({ "manual_verification": verify }),
         )
         .await?;
-        Ok::<_,laravel::Error>(())
-    }).await?;
+        Ok::<_, laravel::Error>(())
+    })
+    .await?;
     tracing::info!(
         actor_id = owner,
         target_id = target,
@@ -538,6 +582,7 @@ pub(in crate::domains::identity) async fn set_user_suspension(
     {
         return Err(laravel::abort(403));
     }
+    let target_uid = u64::try_from(target)?;
     db::transaction(async |_| {
         let row = db::query!(
             "SELECT u.password FROM users u JOIN account_administrators a ON a.user_id = u.id
@@ -549,27 +594,24 @@ pub(in crate::domains::identity) async fn set_user_suspension(
         if row.try_get::<String>("password")? != actor.password.as_str() {
             return Err(laravel::abort(403));
         }
-        let target_row = db::query!("SELECT id FROM users WHERE id = {target} FOR UPDATE")
-            .select_one()
+        let mut target_user = User::query()
+            .filter(User::id.eq(target_uid))
+            .lock_for_update()
+            .first()
             .await?
             .ok_or_else(|| laravel::abort(404))?;
-        let _: i64 = target_row.try_get("id")?;
-        if db::query!("SELECT EXISTS(SELECT 1 FROM account_administrators WHERE user_id = {target})")
-            .scalar::<bool>()
-            .await?
-            == Some(true)
-        {
+        if AccountAdministrator::find(target_uid).await?.is_some() {
             return Err(laravel::abort(403));
         }
-        let stored_reason = if suspend { normalized_reason.as_deref() } else { None };
-        db::query!(
-            "UPDATE users
-             SET suspended_at = CASE WHEN {suspend} THEN clock_timestamp() ELSE NULL END,
-                 suspended_reason = {stored_reason},
-                 updated_at = clock_timestamp()
-             WHERE id = {target}"
-        )
-        .update()
+        let (suspended_at, suspended_reason) = if suspend {
+            (Some(laravel::now().timestamp()), normalized_reason.clone())
+        } else {
+            (None, None)
+        };
+        update!(target_user {
+            suspended_at,
+            suspended_reason,
+        })
         .await?;
         let event_type = if suspend {
             "administrator_user_suspended"
@@ -604,28 +646,23 @@ pub(in crate::domains::identity) async fn list_audit_logs(
         return Err(laravel::abort(403));
     }
     let clamped = limit.clamp(1, 100);
-    let rows = db::query!(
-        "SELECT id, actor_user_id, target_user_id, event_type, summary,
-            extract(epoch from created_at)::bigint::text AS created_at_unix
-         FROM account_security_audit_logs
-         ORDER BY id DESC
-         LIMIT {clamped}"
-    )
-    .select()
-    .await?;
+    let logs = AccountSecurityAuditLog::query()
+        .order_by(AccountSecurityAuditLog::id.desc())
+        .limit(u64::try_from(clamped)?)
+        .get()
+        .await?;
 
-    let mut out = Vec::with_capacity(rows.len());
-    for r in &rows {
-        out.push(SecurityAuditEntry {
-            id: r.try_get::<i64>("id")?.to_string(),
-            actor_user_id: r.try_get::<Option<i64>>("actor_user_id")?.map(|v| v.to_string()),
-            target_user_id: r.try_get::<Option<i64>>("target_user_id")?.map(|v| v.to_string()),
-            event_type: r.try_get("event_type")?,
-            summary: r.try_get("summary")?,
-            created_at_unix: r.try_get("created_at_unix")?,
-        });
-    }
-    Ok(out)
+    Ok(logs
+        .into_iter()
+        .map(|log| SecurityAuditEntry {
+            id: log.id.to_string(),
+            actor_user_id: log.actor_user_id.map(|v| v.to_string()),
+            target_user_id: log.target_user_id.map(|v| v.to_string()),
+            event_type: log.event_type,
+            summary: log.summary,
+            created_at_unix: log.created_at.as_second().to_string(),
+        })
+        .collect())
 }
 
 async fn admin_dashboard_fingerprint() -> laravel::Result<String> {

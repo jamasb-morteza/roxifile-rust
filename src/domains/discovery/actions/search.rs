@@ -3,10 +3,12 @@ use crate::domains::discovery::dto::{Definition, Entry, SavedSearch, SearchPage,
 use crate::observability::cache::{get_or_load, invalidate_saved_searches, metadata_ttl, saved_searches_key};
 use crate::{
     domains::{catalog, identity},
-    models::User,
+    models::{SavedFileSearch, SavedFileSearchPolicy, TelegramSession, User},
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use laravel::auth::Authorizable;
 use laravel::db;
+use laravel::model::{create, update};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -104,15 +106,24 @@ pub async fn search(user: &User, d: Definition, cursor: Option<&str>) -> laravel
 
 pub async fn saved(user: &User) -> laravel::Result<Vec<SavedSearch>> {
     let owner = identity::owner(user)?;
+    let user_id = user.id;
     get_or_load(&saved_searches_key(owner), metadata_ttl(), || async move {
-        let rows=db::query!("SELECT id,name,kind,definition::text AS definition FROM saved_file_searches WHERE user_id={owner} ORDER BY kind,name,id LIMIT 100").select().await?;
+        let rows = SavedFileSearch::query()
+            .filter(SavedFileSearch::user_id.eq(user_id))
+            .order_by(SavedFileSearch::kind.asc())
+            .order_by(SavedFileSearch::name.asc())
+            .order_by(SavedFileSearch::id.asc())
+            .limit(100)
+            .get()
+            .await?;
         rows.into_iter()
             .map(|r| {
+                let spec = serde_json::to_string(&r.definition)?;
                 Ok(SavedSearch {
-                    id: r.try_get::<i64>("id")?.to_string(),
-                    name: r.try_get("name")?,
-                    kind: r.try_get("kind")?,
-                    definition: Definition::parse(&r.try_get::<String>("definition")?)?,
+                    id: r.id.to_string(),
+                    name: r.name,
+                    kind: r.kind,
+                    definition: Definition::parse(&spec)?,
                 })
             })
             .collect()
@@ -136,32 +147,72 @@ pub async fn save(user: &User, id: Option<i64>, name: &str, kind: &str, mut d: D
     }
     d.validate()?;
     let owner = identity::owner(user)?;
-    let spec = serde_json::to_string(&d)?;
-    let result = db::transaction(async |_|{
+    let definition_json = serde_json::to_value(&d)?;
+    let result = db::transaction(async |_| {
         catalog::lock_owner(owner).await?;
-        if let Some(id)=d.directory { catalog::require_visible(owner,Some(id)).await?; }
-        if let Some(id)=d.connection
-            && db::query!("SELECT EXISTS(SELECT 1 FROM telegram_sessions WHERE id={id} AND user_id={owner})").scalar::<bool>().await?!=Some(true) {
+        if let Some(dir_id) = d.directory {
+            catalog::require_visible(owner, Some(dir_id)).await?;
+        }
+        if let Some(session_id) = d.connection
+            && !TelegramSession::query()
+                .filter(TelegramSession::id.eq(session_id))
+                .filter(TelegramSession::user_id.eq(user.id))
+                .exists()
+                .await?
+        {
             return Err(invalid());
         }
-        if let Some(id)=id {
-            if id<=0 {return Err(invalid());}
-            if db::query!("SELECT EXISTS(SELECT 1 FROM saved_file_searches WHERE user_id={owner} AND id={id})").scalar::<bool>().await?!=Some(true) {
-                return Err(laravel::abort_with(404,"Saved view unavailable."));
+        if let Some(id) = id {
+            if id <= 0 {
+                return Err(invalid());
             }
-            if db::query!("UPDATE saved_file_searches SET name={name},kind={kind},definition=CAST({spec} AS jsonb)
-                WHERE user_id={owner} AND id={id} AND NOT EXISTS(SELECT 1 FROM saved_file_searches other WHERE other.user_id={owner} AND other.kind={kind} AND other.name={name} AND other.id<>{id})").update().await?!=1 {
-                return Err(laravel::abort_with(409,"Saved view already exists."));
+            let Some(mut existing) = SavedFileSearch::find(id).await? else {
+                return Err(laravel::abort_with(404, "Saved view unavailable."));
+            };
+            if !user.can(SavedFileSearchPolicy::update, &existing).await? {
+                return Err(laravel::abort_with(404, "Saved view unavailable."));
             }
+            let duplicate = SavedFileSearch::query()
+                .filter(SavedFileSearch::user_id.eq(user.id))
+                .filter(SavedFileSearch::kind.eq(kind))
+                .filter(SavedFileSearch::name.eq(name))
+                .filter(SavedFileSearch::id.ne(id))
+                .exists()
+                .await?;
+            if duplicate {
+                return Err(laravel::abort_with(409, "Saved view already exists."));
+            }
+            update!(existing {
+                name: name.to_owned(),
+                kind: kind.to_owned(),
+                definition: definition_json,
+            })
+            .await?;
             return Ok(());
         }
-        let count=db::query!("SELECT count(*) FROM saved_file_searches WHERE user_id={owner}").scalar::<i64>().await?.unwrap_or(0);
-        if count>=100 {return Err(laravel::abort_with(409,"Saved view limit reached."));}
-        if db::query!("INSERT INTO saved_file_searches(user_id,name,kind,definition) VALUES({owner},{name},{kind},CAST({spec} AS jsonb)) ON CONFLICT(user_id,kind,name) DO NOTHING RETURNING id").insert_returning().await?.is_none() {
-            return Err(laravel::abort_with(409,"Saved view already exists."));
+        let count = user.saved_searches().count().await?;
+        if count >= 100 {
+            return Err(laravel::abort_with(409, "Saved view limit reached."));
         }
+        let duplicate = SavedFileSearch::query()
+            .filter(SavedFileSearch::user_id.eq(user.id))
+            .filter(SavedFileSearch::kind.eq(kind))
+            .filter(SavedFileSearch::name.eq(name))
+            .exists()
+            .await?;
+        if duplicate {
+            return Err(laravel::abort_with(409, "Saved view already exists."));
+        }
+        create!(SavedFileSearch {
+            user,
+            name: name.to_owned(),
+            kind: kind.to_owned(),
+            definition: definition_json,
+        })
+        .await?;
         Ok(())
-    }).await;
+    })
+    .await;
     if result.is_ok() {
         invalidate_saved_searches(owner).await;
     }
@@ -172,25 +223,28 @@ pub async fn delete(user: &User, id: i64) -> laravel::Result<()> {
     if id <= 0 {
         return Err(invalid());
     }
-    if db::query!("DELETE FROM saved_file_searches WHERE user_id={owner} AND id={id}")
-        .delete()
-        .await?
-        != 1
-    {
+    let Some(saved_search) = SavedFileSearch::find(id).await? else {
+        return Err(laravel::abort_with(404, "Saved view unavailable."));
+    };
+    if !user.can(SavedFileSearchPolicy::delete, &saved_search).await? {
         return Err(laravel::abort_with(404, "Saved view unavailable."));
     }
+    saved_search.delete().await?;
     invalidate_saved_searches(owner).await;
     Ok(())
 }
 
 pub async fn run_saved(user: &User, id: i64, cursor: Option<&str>) -> laravel::Result<SearchPage> {
-    let owner = identity::owner(user)?;
+    let _owner = identity::owner(user)?;
     if id <= 0 {
         return Err(invalid());
     }
-    let spec = db::query!("SELECT definition::text FROM saved_file_searches WHERE user_id={owner} AND id={id}")
-        .scalar::<String>()
-        .await?
-        .ok_or_else(|| laravel::abort_with(404, "Saved view unavailable."))?;
+    let Some(saved_search) = SavedFileSearch::find(id).await? else {
+        return Err(laravel::abort_with(404, "Saved view unavailable."));
+    };
+    if !user.can(SavedFileSearchPolicy::view, &saved_search).await? {
+        return Err(laravel::abort_with(404, "Saved view unavailable."));
+    }
+    let spec = serde_json::to_string(&saved_search.definition)?;
     search(user, Definition::parse(&spec)?, cursor).await
 }

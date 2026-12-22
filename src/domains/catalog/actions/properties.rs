@@ -1,6 +1,7 @@
 //! Owner-scoped, bounded metadata. Never expose provider credentials or locators.
 use super::*;
 use crate::observability::cache::{bump_catalog_epoch, catalog_epoch, catalog_ttl, file_properties_key, get_or_load};
+use laravel::model::update;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -172,13 +173,15 @@ pub async fn set_favorite(user: &User, id: i64, favorite: bool) -> laravel::Resu
         if current.trashed {
             return Err(laravel::abort_with(404, "File unavailable."));
         }
-        let count =
-            db::query!("UPDATE files SET favorite={favorite}, updated_at=clock_timestamp() WHERE user_id={owner} AND id={id} AND deleted_at IS NULL")
-                .update()
-                .await?;
-        if count != 1 {
+        let mut target = file(user, id).await?;
+        if target.deleted_at.is_some() {
             return Err(laravel::abort_with(404, "File unavailable."));
         }
+        update!(target {
+            favorite,
+            updated_at: laravel::now(),
+        })
+        .await?;
         read_locked(user, id).await
     })
     .await?;

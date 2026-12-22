@@ -1,5 +1,7 @@
 //! Atomic owner-scoped catalog mutations. No provider or spool side effects.
 use super::*;
+use crate::models::{Directory, File};
+use laravel::model::create;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 const MAX_SELECTION: usize = 100;
@@ -154,21 +156,34 @@ async fn copy_tree(user: &User, root: i64, destination: Option<i64>, budget: &mu
     let mut files = Vec::new();
     while let Some((dir, depth)) = queue.pop_front() {
         let id = dir.id;
-        let limit = (*budget + 1) as i64;
-        let children=db::query!("SELECT id FROM directories WHERE user_id={owner} AND parent_id={id} AND deleted_at IS NULL ORDER BY id LIMIT {limit}").select().await?;
+        let limit = u64::try_from(*budget + 1).map_err(|_| conflict("Invalid directory subtree."))?;
+        let children = Directory::query()
+            .filter(Directory::user_id.eq(user.id))
+            .filter(Directory::parent_id.eq(id))
+            .filter(Directory::deleted_at.is_null())
+            .order_by(Directory::id.asc())
+            .limit(limit)
+            .pluck(Directory::id)
+            .await?;
         for child in children {
             spend(budget)?;
-            let child = child.try_get::<i64>("id")?;
             if depth >= 64 || !seen.insert(child) {
                 return Err(conflict("Invalid directory subtree."));
             }
             queue.push_back((folder(user, child).await?, depth + 1));
         }
-        let limit = (*budget + 1) as i64;
-        let entries=db::query!("SELECT id FROM files WHERE user_id={owner} AND directory_id={id} AND deleted_at IS NULL ORDER BY id LIMIT {limit}").select().await?;
+        let limit = u64::try_from(*budget + 1).map_err(|_| conflict("Invalid directory subtree."))?;
+        let entries = File::query()
+            .filter(File::user_id.eq(user.id))
+            .filter(File::directory_id.eq(id))
+            .filter(File::deleted_at.is_null())
+            .order_by(File::id.asc())
+            .limit(limit)
+            .pluck(File::id)
+            .await?;
         for entry in entries {
             spend(budget)?;
-            files.push((id, entry.try_get::<i64>("id")?));
+            files.push((id, entry));
         }
         directories.push(dir);
     }
@@ -186,14 +201,13 @@ async fn copy_tree(user: &User, root: i64, destination: Option<i64>, budget: &mu
         placement(owner, parent, None).await?;
         validate_name(&dir.name)?;
         unique_name(owner, parent, &dir.name, 0).await?;
-        let name = dir.name.as_str();
-        let id =
-            db::query!("INSERT INTO directories(user_id,parent_id,name) VALUES({owner},{parent},{name}) RETURNING id")
-                .insert_returning()
-                .await?
-                .ok_or_else(|| laravel::abort_with(500, "Directory creation failed."))?
-                .try_get::<i64>("id")?;
-        copies.insert(dir.id, id);
+        let created = create!(Directory {
+            user,
+            parent_id: parent,
+            name: dir.name.clone(),
+        })
+        .await?;
+        copies.insert(dir.id, created.id);
     }
     for (parent, id) in files {
         let target = *copies

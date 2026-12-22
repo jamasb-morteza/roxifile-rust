@@ -1,5 +1,6 @@
 use crate::models::{Directory, DirectoryPolicy, File, FilePolicy, User};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use laravel::model::{create, update};
 use laravel::{db, prelude::*};
 
 pub fn valid_name(name: &str) -> bool {
@@ -49,8 +50,17 @@ pub async fn require_visible(user: i64, id: Option<i64>) -> laravel::Result<()> 
     Ok(())
 }
 pub(super) async fn unique_name(user: i64, parent: Option<i64>, name: &str, except: i64) -> laravel::Result<()> {
-    let exists=db::query!("SELECT EXISTS(SELECT 1 FROM directories WHERE user_id={user} AND parent_id IS NOT DISTINCT FROM CAST({parent} AS bigint) AND name={name} AND deleted_at IS NULL AND id<>{except})").scalar::<bool>().await?;
-    if exists == Some(true) {
+    let owner_id = u64::try_from(user).map_err(|_| laravel::abort_with(400, "Invalid owner."))?;
+    let mut query = Directory::query()
+        .filter(Directory::user_id.eq(owner_id))
+        .filter(Directory::name.eq(name))
+        .filter(Directory::deleted_at.is_null())
+        .filter(Directory::id.ne(except));
+    query = match parent {
+        Some(pid) => query.filter(Directory::parent_id.eq(pid)),
+        None => query.filter(Directory::parent_id.is_null()),
+    };
+    if query.exists().await? {
         return Err(laravel::abort_with(409, "Directory name already exists."));
     }
     Ok(())
@@ -114,12 +124,13 @@ pub async fn create_directory(user: &User, parent: Option<i64>, name: &str) -> l
         lock_owner(owner).await?;
         placement(owner, parent, None).await?;
         unique_name(owner, parent, name, 0).await?;
-        let row =
-            db::query!("INSERT INTO directories(user_id,parent_id,name) VALUES ({owner},{parent},{name}) RETURNING id")
-                .insert_returning()
-                .await?
-                .ok_or_else(|| laravel::abort_with(500, "Directory creation failed."))?;
-        row.try_get("id")
+        let dir = create!(Directory {
+            user,
+            parent_id: parent,
+            name: name.to_owned(),
+        })
+        .await?;
+        Ok(dir.id)
     })
     .await?;
     crate::observability::cache::bump_catalog_epoch(owner).await;
@@ -144,7 +155,7 @@ pub async fn edit_directory(user: &User, id: i64, edit: Edit<'_>) -> laravel::Re
 }
 pub(super) async fn edit_directory_locked(user: &User, id: i64, edit: Edit<'_>) -> laravel::Result<()> {
     let owner = owner(user)?;
-    let d = folder(user, id).await?;
+    let mut d = folder(user, id).await?;
     require_visible(owner, d.parent_id).await?;
     match edit {
         Edit::Restore => {
@@ -152,30 +163,39 @@ pub(super) async fn edit_directory_locked(user: &User, id: i64, edit: Edit<'_>) 
                 return Ok(());
             }
             unique_name(owner, d.parent_id, &d.name, id).await?;
-            db::query!(
-                "UPDATE directories SET deleted_at=NULL,updated_at=clock_timestamp() WHERE id={id} AND user_id={owner}"
-            )
-            .update()
+            update!(d {
+                deleted_at: None::<laravel::time::Timestamp>,
+                updated_at: laravel::now(),
+            })
             .await?;
         }
         Edit::Trash => {
-            db::query!("UPDATE directories SET deleted_at=COALESCE(deleted_at,clock_timestamp()),updated_at=clock_timestamp() WHERE id={id} AND user_id={owner}").update().await?;
+            let deleted_at = d.deleted_at.unwrap_or_else(|| laravel::now().timestamp());
+            update!(d {
+                deleted_at: Some(deleted_at),
+                updated_at: laravel::now(),
+            })
+            .await?;
         }
         Edit::Rename(name) => {
             require_visible(owner, Some(id)).await?;
             validate_name(name)?;
             unique_name(owner, d.parent_id, name, id).await?;
-            db::query!(
-                "UPDATE directories SET name={name},updated_at=clock_timestamp() WHERE id={id} AND user_id={owner}"
-            )
-            .update()
+            update!(d {
+                name: name.to_owned(),
+                updated_at: laravel::now(),
+            })
             .await?;
         }
         Edit::Move(parent) => {
             require_visible(owner, Some(id)).await?;
             placement(owner, parent, Some(id)).await?;
             unique_name(owner, parent, &d.name, id).await?;
-            db::query!("UPDATE directories SET parent_id={parent},updated_at=clock_timestamp() WHERE id={id} AND user_id={owner}").update().await?;
+            update!(d {
+                parent_id: parent,
+                updated_at: laravel::now(),
+            })
+            .await?;
         }
     }
     Ok(())
@@ -192,7 +212,7 @@ pub async fn edit_file(user: &User, id: i64, edit: Edit<'_>) -> laravel::Result<
 }
 pub(super) async fn edit_file_locked(user: &User, id: i64, edit: Edit<'_>) -> laravel::Result<()> {
     let owner = owner(user)?;
-    let f = file(user, id).await?;
+    let mut f = file(user, id).await?;
     require_visible(owner, f.directory_id).await?;
     if f.deleted_at.is_some() && !matches!(edit, Edit::Restore | Edit::Trash) {
         return Err(laravel::abort_with(404, "File unavailable."));
@@ -200,22 +220,33 @@ pub(super) async fn edit_file_locked(user: &User, id: i64, edit: Edit<'_>) -> la
     match edit {
         Edit::Rename(name) => {
             validate_name(name)?;
-            db::query!("UPDATE files SET name={name},updated_at=clock_timestamp() WHERE id={id} AND user_id={owner}")
-                .update()
-                .await?;
+            update!(f {
+                name: name.to_owned(),
+                updated_at: laravel::now(),
+            })
+            .await?;
         }
         Edit::Move(directory) => {
             require_visible(owner, directory).await?;
-            db::query!("UPDATE files SET directory_id={directory},updated_at=clock_timestamp() WHERE id={id} AND user_id={owner}").update().await?;
+            update!(f {
+                directory_id: directory,
+                updated_at: laravel::now(),
+            })
+            .await?;
         }
         Edit::Trash => {
-            db::query!("UPDATE files SET deleted_at=COALESCE(deleted_at,clock_timestamp()),updated_at=clock_timestamp() WHERE id={id} AND user_id={owner}").update().await?;
+            let deleted_at = f.deleted_at.unwrap_or_else(|| laravel::now().timestamp());
+            update!(f {
+                deleted_at: Some(deleted_at),
+                updated_at: laravel::now(),
+            })
+            .await?;
         }
         Edit::Restore => {
-            db::query!(
-                "UPDATE files SET deleted_at=NULL,updated_at=clock_timestamp() WHERE id={id} AND user_id={owner}"
-            )
-            .update()
+            update!(f {
+                deleted_at: None::<laravel::time::Timestamp>,
+                updated_at: laravel::now(),
+            })
             .await?;
         }
     }

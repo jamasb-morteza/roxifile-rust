@@ -23,10 +23,7 @@ async fn read_history(user: &User, id: i64) -> laravel::Result<History> {
     let owner = owner(user)?;
     let entry = file(user, id).await?;
     require_visible(owner, entry.directory_id).await?;
-    let current = db::query!("SELECT current_version FROM files WHERE id={id} AND user_id={owner}")
-        .scalar::<i32>()
-        .await?
-        .ok_or_else(|| laravel::abort(404))?;
+    let current = entry.current_version;
     let rows = db::query!(
         "SELECT v.version_number,o.original_name,o.mime_type,o.size_bytes,encode(o.sha256,'hex') AS sha256,
         floor(extract(epoch FROM v.created_at))::bigint AS created

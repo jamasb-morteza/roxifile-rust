@@ -7,8 +7,14 @@ use crate::domains::protection::dto::devices::{
     validate_optional_label, validate_public_key_and_fingerprint,
 };
 use crate::domains::{catalog, identity};
-use crate::models::User;
+use crate::models::{
+    ProtectionDevice, ProtectionDevicePolicy, ProtectionDeviceStatus, ProtectionTrustedRecipient,
+    ProtectionTrustedRecipientPolicy, User,
+};
+use laravel::auth::Authorizable;
 use laravel::db;
+use laravel::model::{create, update};
+use laravel::time::{Dates, Timestamp, ToSpan};
 
 fn generate_challenge_nonce() -> laravel::Result<String> {
     let mut bytes = [0u8; 32];
@@ -16,52 +22,38 @@ fn generate_challenge_nonce() -> laravel::Result<String> {
     Ok(STANDARD.encode(bytes))
 }
 
-fn map_device_row(row: &laravel::db::Row) -> laravel::Result<DeviceSummary> {
-    Ok(DeviceSummary {
-        id: row.try_get::<i64>("id")?.to_string(),
-        name: row.try_get("name")?,
-        fingerprint: row.try_get("fingerprint")?,
-        public_key_spki: row.try_get("public_key_spki")?,
-        algorithm: row.try_get("algorithm")?,
-        status: row.try_get("status")?,
-        challenge_nonce: row.try_get("challenge_nonce")?,
-        verified_at_unix: row.try_get("verified_at_unix")?,
-        revoked_at_unix: row.try_get("revoked_at_unix")?,
-        rotated_from_device_id: row
-            .try_get::<Option<i64>>("rotated_from_device_id")?
-            .map(|v| v.to_string()),
-    })
+fn status_as_str(status: ProtectionDeviceStatus) -> &'static str {
+    match status {
+        ProtectionDeviceStatus::PendingProof => "pending_proof",
+        ProtectionDeviceStatus::Active => "active",
+        ProtectionDeviceStatus::Rotated => "rotated",
+        ProtectionDeviceStatus::Revoked => "revoked",
+    }
 }
 
-async fn load_device(owner: i64, id: i64) -> laravel::Result<DeviceSummary> {
-    let row = db::query!(
-        "SELECT id, name, trim(fingerprint) AS fingerprint, public_key_spki, algorithm, status, challenge_nonce,
-            floor(extract(epoch FROM verified_at))::bigint::text AS verified_at_unix,
-            floor(extract(epoch FROM revoked_at))::bigint::text AS revoked_at_unix,
-            rotated_from_device_id
-         FROM protection_devices
-         WHERE user_id = {owner} AND id = {id}"
-    )
-    .select_one()
-    .await?
-    .ok_or_else(|| laravel::abort_with(404, "Protection device not found."))?;
-    map_device_row(&row)
+fn map_device(d: ProtectionDevice) -> DeviceSummary {
+    DeviceSummary {
+        id: d.id.to_string(),
+        name: d.name,
+        fingerprint: d.fingerprint.trim().to_owned(),
+        public_key_spki: d.public_key_spki,
+        algorithm: d.algorithm,
+        status: status_as_str(d.status).to_owned(),
+        challenge_nonce: d.challenge_nonce,
+        verified_at_unix: d.verified_at.map(|ts| ts.as_second().to_string()),
+        revoked_at_unix: d.revoked_at.map(|ts| ts.as_second().to_string()),
+        rotated_from_device_id: d.rotated_from_device_id.map(|v| v.to_string()),
+    }
 }
 
 pub async fn list_devices(user: &User) -> laravel::Result<Vec<DeviceSummary>> {
-    let owner = identity::owner(user)?;
-    let rows = db::query!(
-        "SELECT id, name, trim(fingerprint) AS fingerprint, public_key_spki, algorithm, status, challenge_nonce,
-            floor(extract(epoch FROM verified_at))::bigint::text AS verified_at_unix,
-            floor(extract(epoch FROM revoked_at))::bigint::text AS revoked_at_unix,
-            rotated_from_device_id
-         FROM protection_devices
-         WHERE user_id = {owner}
-         ORDER BY id DESC"
-    )
-    .select()
-    .await?;
-    rows.iter().map(map_device_row).collect()
+    let _owner = identity::owner(user)?;
+    let rows = user
+        .protection_devices()
+        .order_by(ProtectionDevice::id.desc())
+        .get()
+        .await?;
+    Ok(rows.into_iter().map(map_device).collect())
 }
 
 pub async fn register_device(user: &User, input: RegisterDeviceInput) -> laravel::Result<DeviceSummary> {
@@ -72,26 +64,28 @@ pub async fn register_device(user: &User, input: RegisterDeviceInput) -> laravel
 
     db::transaction(async |_| {
         catalog::lock_owner(owner).await?;
-        let exists = db::query!(
-            "SELECT 1 FROM protection_devices WHERE user_id = {owner} AND fingerprint = {fingerprint} LIMIT 1"
-        )
-        .scalar::<i32>()
-        .await?;
-        if exists.is_some() {
+        let exists = ProtectionDevice::query()
+            .filter(ProtectionDevice::user_id.eq(user.id))
+            .filter(ProtectionDevice::fingerprint.eq(&fingerprint))
+            .exists()
+            .await?;
+        if exists {
             return Err(laravel::abort_with(409, "Device key fingerprint is already registered."));
         }
 
-        let id = db::query!(
-            "INSERT INTO protection_devices (user_id, name, fingerprint, public_key_spki, algorithm, status, challenge_nonce, challenge_expires_at)
-             VALUES ({owner}, {name}, {fingerprint}, {spki}, 'RSA-OAEP-256', 'pending_proof', {nonce}, clock_timestamp() + interval '10 minutes')
-             RETURNING id"
-        )
-        .insert_returning()
-        .await?
-        .ok_or_else(|| laravel::abort_with(409, "Failed to register protection device."))?
-        .try_get::<i64>("id")?;
+        let device = create!(ProtectionDevice {
+            user,
+            name,
+            fingerprint,
+            public_key_spki: spki,
+            algorithm: "RSA-OAEP-256".to_owned(),
+            status: ProtectionDeviceStatus::PendingProof,
+            challenge_nonce: Some(nonce),
+            challenge_expires_at: Some(laravel::now().plus(10.minutes()).timestamp()),
+        })
+        .await?;
 
-        load_device(owner, id).await
+        Ok(map_device(device))
     })
     .await
 }
@@ -105,42 +99,38 @@ pub async fn verify_device_proof(user: &User, device_id: i64, proof_digest: &str
 
     db::transaction(async |_| {
         catalog::lock_owner(owner).await?;
-        let row = db::query!(
-            "SELECT trim(fingerprint) AS fingerprint, status, challenge_nonce,
-                (challenge_expires_at IS NOT NULL AND challenge_expires_at > clock_timestamp()) AS unexpired
-             FROM protection_devices
-             WHERE user_id = {owner} AND id = {device_id}
-             FOR UPDATE"
-        )
-        .select_one()
-        .await?
-        .ok_or_else(|| laravel::abort_with(404, "Protection device not found."))?;
+        let Some(mut device) = ProtectionDevice::find(device_id).await? else {
+            return Err(laravel::abort_with(404, "Protection device not found."));
+        };
+        if !user.can(ProtectionDevicePolicy::update, &device).await? {
+            return Err(laravel::abort_with(404, "Protection device not found."));
+        }
 
-        let status: String = row.try_get("status")?;
-        if status != "pending_proof" {
+        if device.status != ProtectionDeviceStatus::PendingProof {
             return Err(laravel::abort_with(409, "Device challenge is no longer pending verification."));
         }
-        let unexpired: bool = row.try_get("unexpired")?;
-        let nonce: Option<String> = row.try_get("challenge_nonce")?;
-        let Some(nonce) = nonce.filter(|_| unexpired) else {
+        let now = laravel::now().timestamp();
+        let unexpired = device.challenge_expires_at.is_some_and(|exp| exp > now);
+        let Some(nonce) = device.challenge_nonce.as_deref().filter(|_| unexpired) else {
             return Err(laravel::abort_with(422, "Device verification challenge has expired."));
         };
 
-        let fingerprint: String = row.try_get("fingerprint")?;
-        let expected = compute_device_proof_digest(owner, &fingerprint, &nonce);
+        let expected = compute_device_proof_digest(owner, device.fingerprint.trim(), nonce);
         if !constant_time_eq(expected.as_bytes(), clean_proof.as_bytes()) {
             return Err(laravel::abort_with(422, "Device proof-of-possession digest mismatch."));
         }
 
-        db::query!(
-            "UPDATE protection_devices
-             SET status = 'active', challenge_nonce = NULL, challenge_expires_at = NULL, verified_at = clock_timestamp(), updated_at = clock_timestamp()
-             WHERE user_id = {owner} AND id = {device_id}"
-        )
-        .update()
+        let verified_now = laravel::now().timestamp();
+        update!(device {
+            status: ProtectionDeviceStatus::Active,
+            challenge_nonce: None::<String>,
+            challenge_expires_at: None::<Timestamp>,
+            verified_at: Some(verified_now),
+            updated_at: laravel::now(),
+        })
         .await?;
 
-        load_device(owner, device_id).await
+        Ok(map_device(device))
     })
     .await
 }
@@ -160,44 +150,45 @@ pub async fn rotate_device(
 
     db::transaction(async |_| {
         catalog::lock_owner(owner).await?;
-        let old_status = db::query!(
-            "SELECT status FROM protection_devices WHERE user_id = {owner} AND id = {old_device_id} FOR UPDATE"
-        )
-        .scalar::<String>()
-        .await?
-        .ok_or_else(|| laravel::abort_with(404, "Source device not found."))?;
-        if old_status != "active" {
+        let Some(mut old_device) = ProtectionDevice::find(old_device_id).await? else {
+            return Err(laravel::abort_with(404, "Source device not found."));
+        };
+        if !user.can(ProtectionDevicePolicy::update, &old_device).await? {
+            return Err(laravel::abort_with(404, "Source device not found."));
+        }
+        if old_device.status != ProtectionDeviceStatus::Active {
             return Err(laravel::abort_with(409, "Only active verified devices can be rotated."));
         }
 
-        let exists = db::query!(
-            "SELECT 1 FROM protection_devices WHERE user_id = {owner} AND fingerprint = {fingerprint} LIMIT 1"
-        )
-        .scalar::<i32>()
-        .await?;
-        if exists.is_some() {
+        let exists = ProtectionDevice::query()
+            .filter(ProtectionDevice::user_id.eq(user.id))
+            .filter(ProtectionDevice::fingerprint.eq(&fingerprint))
+            .exists()
+            .await?;
+        if exists {
             return Err(laravel::abort_with(409, "Replacement device fingerprint is already registered."));
         }
 
-        db::query!(
-            "UPDATE protection_devices
-             SET status = 'rotated', updated_at = clock_timestamp()
-             WHERE user_id = {owner} AND id = {old_device_id}"
-        )
-        .update()
+        update!(old_device {
+            status: ProtectionDeviceStatus::Rotated,
+            updated_at: laravel::now(),
+        })
         .await?;
 
-        let new_id = db::query!(
-            "INSERT INTO protection_devices (user_id, name, fingerprint, public_key_spki, algorithm, status, challenge_nonce, challenge_expires_at, rotated_from_device_id)
-             VALUES ({owner}, {name}, {fingerprint}, {spki}, 'RSA-OAEP-256', 'pending_proof', {nonce}, clock_timestamp() + interval '10 minutes', {old_device_id})
-             RETURNING id"
-        )
-        .insert_returning()
-        .await?
-        .ok_or_else(|| laravel::abort_with(409, "Failed to insert replacement device."))?
-        .try_get::<i64>("id")?;
+        let new_device = create!(ProtectionDevice {
+            user,
+            name,
+            fingerprint,
+            public_key_spki: spki,
+            algorithm: "RSA-OAEP-256".to_owned(),
+            status: ProtectionDeviceStatus::PendingProof,
+            challenge_nonce: Some(nonce),
+            challenge_expires_at: Some(laravel::now().plus(10.minutes()).timestamp()),
+            rotated_from_device_id: Some(old_device_id),
+        })
+        .await?;
 
-        load_device(owner, new_id).await
+        Ok(map_device(new_device))
     })
     .await
 }
@@ -210,20 +201,22 @@ pub async fn revoke_device(user: &User, device_id: i64) -> laravel::Result<Devic
 
     db::transaction(async |_| {
         catalog::lock_owner(owner).await?;
-        let status = db::query!(
-            "SELECT status FROM protection_devices WHERE user_id = {owner} AND id = {device_id} FOR UPDATE"
-        )
-        .scalar::<String>()
-        .await?
-        .ok_or_else(|| laravel::abort_with(404, "Protection device not found."))?;
+        let Some(mut device) = ProtectionDevice::find(device_id).await? else {
+            return Err(laravel::abort_with(404, "Protection device not found."));
+        };
+        if !user.can(ProtectionDevicePolicy::delete, &device).await? {
+            return Err(laravel::abort_with(404, "Protection device not found."));
+        }
 
-        if status != "revoked" {
-            db::query!(
-                "UPDATE protection_devices
-                 SET status = 'revoked', challenge_nonce = NULL, challenge_expires_at = NULL, revoked_at = clock_timestamp(), updated_at = clock_timestamp()
-                 WHERE user_id = {owner} AND id = {device_id}"
-            )
-            .update()
+        if device.status != ProtectionDeviceStatus::Revoked {
+            let revoked_now = laravel::now().timestamp();
+            update!(device {
+                status: ProtectionDeviceStatus::Revoked,
+                challenge_nonce: None::<String>,
+                challenge_expires_at: None::<Timestamp>,
+                revoked_at: Some(revoked_now),
+                updated_at: laravel::now(),
+            })
             .await?;
 
             db::query!(
@@ -235,35 +228,33 @@ pub async fn revoke_device(user: &User, device_id: i64) -> laravel::Result<Devic
             .await?;
         }
 
-        load_device(owner, device_id).await
+        Ok(map_device(device))
     })
     .await
 }
 
 pub async fn list_trusted_recipients(user: &User) -> laravel::Result<Vec<TrustedRecipientSummary>> {
-    let owner = identity::owner(user)?;
-    let rows = db::query!(
-        "SELECT r.id, r.recipient_user_id, r.recipient_device_id, trim(r.verified_fingerprint) AS verified_fingerprint, r.label, d.status AS device_status
-         FROM protection_trusted_recipients r
-         JOIN protection_devices d ON d.id = r.recipient_device_id
-         WHERE r.user_id = {owner} AND r.revoked_at IS NULL AND d.status = 'active'
-         ORDER BY r.id DESC"
-    )
-    .select()
-    .await?;
+    let _owner = identity::owner(user)?;
+    let rows = ProtectionTrustedRecipient::query()
+        .filter(ProtectionTrustedRecipient::user_id.eq(user.id))
+        .filter(ProtectionTrustedRecipient::active())
+        .with(ProtectionTrustedRecipient::recipient_device)
+        .order_by(ProtectionTrustedRecipient::id.desc())
+        .get()
+        .await?;
 
-    rows.iter()
-        .map(|row| {
-            Ok(TrustedRecipientSummary {
-                id: row.try_get::<i64>("id")?.to_string(),
-                recipient_user_id: row.try_get::<i64>("recipient_user_id")?.to_string(),
-                recipient_device_id: row.try_get::<i64>("recipient_device_id")?.to_string(),
-                verified_fingerprint: row.try_get("verified_fingerprint")?,
-                label: row.try_get("label")?,
-                device_status: row.try_get("device_status")?,
-            })
+    Ok(rows
+        .into_iter()
+        .filter(|row| row.recipient_device.status == ProtectionDeviceStatus::Active)
+        .map(|row| TrustedRecipientSummary {
+            id: row.id.to_string(),
+            recipient_user_id: row.recipient_user_id.to_string(),
+            recipient_device_id: row.recipient_device_id.to_string(),
+            verified_fingerprint: row.verified_fingerprint.trim().to_owned(),
+            label: row.label,
+            device_status: status_as_str(row.recipient_device.status).to_owned(),
         })
-        .collect()
+        .collect())
 }
 
 pub async fn trust_recipient_device(
@@ -277,52 +268,59 @@ pub async fn trust_recipient_device(
     if input.recipient_user_id == owner {
         return Err(laravel::abort_with(422, "Cannot add own device as trusted recipient."));
     }
+    let recipient_user_id = u64::try_from(input.recipient_user_id)
+        .map_err(|_| laravel::abort_with(422, "Invalid recipient identifier."))?;
     let verified_fp = validate_fingerprint(&input.verified_fingerprint)?;
     let label = validate_optional_label(input.label.as_deref())?;
 
     db::transaction(async |_| {
         catalog::lock_owner(owner).await?;
-        let target = db::query!(
-            "SELECT user_id, trim(fingerprint) AS fingerprint, status
-             FROM protection_devices
-             WHERE id = {input.recipient_device_id}"
-        )
-        .select_one()
-        .await?
-        .ok_or_else(|| laravel::abort_with(404, "Recipient device not found."))?;
+        let Some(target) = ProtectionDevice::find(input.recipient_device_id).await? else {
+            return Err(laravel::abort_with(404, "Recipient device not found."));
+        };
 
-        let device_owner: i64 = target.try_get("user_id")?;
-        if device_owner != input.recipient_user_id {
+        if target.user_id != recipient_user_id {
             return Err(laravel::abort_with(404, "Recipient device not found."));
         }
-        let status: String = target.try_get("status")?;
-        if status != "active" {
+        if target.status != ProtectionDeviceStatus::Active {
             return Err(laravel::abort_with(409, "Recipient device is not verified and active."));
         }
-        let actual_fp: String = target.try_get("fingerprint")?;
-        if !constant_time_eq(actual_fp.as_bytes(), verified_fp.as_bytes()) {
+        if !constant_time_eq(target.fingerprint.trim().as_bytes(), verified_fp.as_bytes()) {
             return Err(laravel::abort_with(409, "Verified fingerprint does not match recipient device."));
         }
 
-        let trust_id = db::query!(
-            "INSERT INTO protection_trusted_recipients (user_id, recipient_user_id, recipient_device_id, verified_fingerprint, label)
-             VALUES ({owner}, {input.recipient_user_id}, {input.recipient_device_id}, {verified_fp}, {label})
-             ON CONFLICT (user_id, recipient_device_id)
-             DO UPDATE SET verified_fingerprint = EXCLUDED.verified_fingerprint, label = EXCLUDED.label, trusted_at = clock_timestamp(), revoked_at = NULL
-             RETURNING id"
-        )
-        .insert_returning()
-        .await?
-        .ok_or_else(|| laravel::abort_with(409, "Failed to store trusted recipient."))?
-        .try_get::<i64>("id")?;
+        let trust = if let Some(mut existing) = ProtectionTrustedRecipient::query()
+            .filter(ProtectionTrustedRecipient::user_id.eq(user.id))
+            .filter(ProtectionTrustedRecipient::recipient_device_id.eq(input.recipient_device_id))
+            .first()
+            .await?
+        {
+            update!(existing {
+                verified_fingerprint: verified_fp.clone(),
+                label: label.clone(),
+                trusted_at: laravel::now(),
+                revoked_at: None::<Timestamp>,
+            })
+            .await?;
+            existing
+        } else {
+            create!(ProtectionTrustedRecipient {
+                user,
+                recipient_user_id,
+                recipient_device_id: input.recipient_device_id,
+                verified_fingerprint: verified_fp.clone(),
+                label: label.clone(),
+            })
+            .await?
+        };
 
         Ok(TrustedRecipientSummary {
-            id: trust_id.to_string(),
+            id: trust.id.to_string(),
             recipient_user_id: input.recipient_user_id.to_string(),
             recipient_device_id: input.recipient_device_id.to_string(),
             verified_fingerprint: verified_fp,
             label,
-            device_status: status,
+            device_status: status_as_str(target.status).to_owned(),
         })
     })
     .await
@@ -336,17 +334,16 @@ pub async fn revoke_trusted_recipient(user: &User, trust_id: i64) -> laravel::Re
 
     db::transaction(async |_| {
         catalog::lock_owner(owner).await?;
-        let affected = db::query!(
-            "UPDATE protection_trusted_recipients
-             SET revoked_at = clock_timestamp()
-             WHERE user_id = {owner} AND id = {trust_id} AND revoked_at IS NULL"
-        )
-        .update()
-        .await?;
-
-        if affected == 0 {
+        let Some(mut trust) = ProtectionTrustedRecipient::find(trust_id).await? else {
+            return Err(laravel::abort_with(404, "Trusted recipient entry not found."));
+        };
+        if !user.can(ProtectionTrustedRecipientPolicy::delete, &trust).await? || trust.revoked_at.is_some() {
             return Err(laravel::abort_with(404, "Trusted recipient entry not found."));
         }
+        update!(trust {
+            revoked_at: Some(laravel::now().timestamp()),
+        })
+        .await?;
         Ok(())
     })
     .await

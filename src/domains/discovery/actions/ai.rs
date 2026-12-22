@@ -11,39 +11,37 @@ use crate::domains::discovery::dto::ai::{
 use crate::domains::discovery::dto::tags::{BulkTagInput, CreateTagInput, TagTarget};
 use crate::domains::discovery::services::ai as ai_service;
 use crate::domains::identity;
-use crate::models::User;
+use crate::models::{AiUserPreference, DiscoveryTag, User};
 use laravel::cache;
 use laravel::db;
+use laravel::model::{create, update};
 use laravel::time::ToSpan;
 use std::collections::{BTreeMap, BTreeSet};
 
 const TTS_RATE_LIMIT_PER_MINUTE: u32 = 10;
 
-async fn load_preferences(owner: i64) -> laravel::Result<AiPreferences> {
-    let Some(row) = db::query!(
-        "SELECT enabled, provider, base_url, embedding_model, chat_model, auto_tag_enabled
-         FROM ai_user_preferences
-         WHERE user_id = {owner}"
-    )
-    .select_one()
-    .await?
+async fn load_preferences(user: &User) -> laravel::Result<AiPreferences> {
+    let Some(row) = AiUserPreference::query()
+        .filter(AiUserPreference::user_id.eq(user.id))
+        .first()
+        .await?
     else {
         return Ok(AiPreferences::default());
     };
 
     Ok(AiPreferences {
-        enabled: row.try_get("enabled")?,
-        provider: row.try_get("provider")?,
-        base_url: row.try_get("base_url")?,
-        embedding_model: row.try_get("embedding_model")?,
-        chat_model: row.try_get("chat_model")?,
-        auto_tag_enabled: row.try_get("auto_tag_enabled")?,
+        enabled: row.enabled,
+        provider: row.provider,
+        base_url: row.base_url,
+        embedding_model: row.embedding_model,
+        chat_model: row.chat_model,
+        auto_tag_enabled: row.auto_tag_enabled,
         encrypted_excluded: true,
     })
 }
 
-async fn require_ai_opt_in(owner: i64) -> laravel::Result<AiPreferences> {
-    let prefs = load_preferences(owner).await?;
+async fn require_ai_opt_in(user: &User) -> laravel::Result<AiPreferences> {
+    let prefs = load_preferences(user).await?;
     if !prefs.enabled {
         return Err(laravel::abort_with(
             403,
@@ -54,33 +52,47 @@ async fn require_ai_opt_in(owner: i64) -> laravel::Result<AiPreferences> {
 }
 
 pub async fn get_preferences(user: &User) -> laravel::Result<AiPreferences> {
-    let owner = identity::owner(user)?;
-    load_preferences(owner).await
+    let _owner = identity::owner(user)?;
+    load_preferences(user).await
 }
 
 pub async fn update_preferences(user: &User, input: UpdateAiPreferencesInput) -> laravel::Result<AiPreferences> {
-    let owner = identity::owner(user)?;
+    let _owner = identity::owner(user)?;
     let provider = validate_provider(&input.provider)?;
     let base_url = validate_base_url(&input.base_url)?;
     let embedding_model = validate_model_name(&input.embedding_model, "embedding model")?;
     let chat_model = validate_model_name(&input.chat_model, "chat model")?;
 
-    db::query!(
-        "INSERT INTO ai_user_preferences (user_id, enabled, provider, base_url, embedding_model, chat_model, auto_tag_enabled, updated_at)
-         VALUES ({owner}, {input.enabled}, {provider}, {base_url}, {embedding_model}, {chat_model}, {input.auto_tag_enabled}, clock_timestamp())
-         ON CONFLICT (user_id) DO UPDATE SET
-            enabled = EXCLUDED.enabled,
-            provider = EXCLUDED.provider,
-            base_url = EXCLUDED.base_url,
-            embedding_model = EXCLUDED.embedding_model,
-            chat_model = EXCLUDED.chat_model,
-            auto_tag_enabled = EXCLUDED.auto_tag_enabled,
-            updated_at = clock_timestamp()"
-    )
-    .insert()
-    .await?;
+    if let Some(mut existing) = AiUserPreference::query()
+        .filter(AiUserPreference::user_id.eq(user.id))
+        .first()
+        .await?
+    {
+        update!(existing {
+            enabled: input.enabled,
+            provider,
+            base_url,
+            embedding_model,
+            chat_model,
+            auto_tag_enabled: input.auto_tag_enabled,
+            updated_at: laravel::now(),
+        })
+        .await?;
+    } else {
+        create!(AiUserPreference {
+            user,
+            enabled: input.enabled,
+            provider,
+            base_url,
+            embedding_model,
+            chat_model,
+            auto_tag_enabled: input.auto_tag_enabled,
+            updated_at: laravel::now(),
+        })
+        .await?;
+    }
 
-    load_preferences(owner).await
+    load_preferences(user).await
 }
 
 struct IndexCandidate<'a> {
@@ -169,7 +181,7 @@ async fn count_active_encrypted_files(owner: i64) -> laravel::Result<usize> {
 
 pub async fn index_files(user: &User, input: IndexFilesInput) -> laravel::Result<ReindexSummary> {
     let owner = identity::owner(user)?;
-    let prefs = require_ai_opt_in(owner).await?;
+    let prefs = require_ai_opt_in(user).await?;
     let excerpt = sanitize_text_excerpt(input.text_excerpt.as_deref())?;
 
     if let Some(file_id) = input.file_id {
@@ -311,7 +323,7 @@ pub async fn semantic_search(
     limit: Option<i64>,
 ) -> laravel::Result<SemanticSearchResult> {
     let owner = identity::owner(user)?;
-    let prefs = require_ai_opt_in(owner).await?;
+    let prefs = require_ai_opt_in(user).await?;
     let query = validate_search_query(raw_query)?;
     let take = usize::try_from(limit.unwrap_or(20).clamp(1, 50)).unwrap_or(20);
 
@@ -414,7 +426,7 @@ pub async fn semantic_search(
 
 pub async fn auto_tag_files(user: &User, input: AutoTagInput) -> laravel::Result<AutoTagResult> {
     let owner = identity::owner(user)?;
-    let _prefs = require_ai_opt_in(owner).await?;
+    let _prefs = require_ai_opt_in(user).await?;
 
     let mut filter_ids = Vec::new();
     for fid in &input.file_ids {
@@ -482,13 +494,12 @@ pub async fn auto_tag_files(user: &User, input: AutoTagInput) -> laravel::Result
     let mut suggestions = Vec::new();
     let mut tag_id_cache: BTreeMap<String, i64> = BTreeMap::new();
     if input.apply {
-        let existing = db::query!("SELECT id, normalized_name FROM discovery_tags WHERE user_id = {owner}")
-            .select()
+        let existing = DiscoveryTag::query()
+            .filter(DiscoveryTag::user_id.eq(user.id))
+            .get()
             .await?;
         for r in existing {
-            let id: i64 = r.try_get("id")?;
-            let norm: String = r.try_get("normalized_name")?;
-            tag_id_cache.insert(norm, id);
+            tag_id_cache.insert(r.normalized_name, r.id);
         }
     }
 
@@ -575,7 +586,7 @@ pub async fn auto_tag_files(user: &User, input: AutoTagInput) -> laravel::Result
 
 pub async fn media_recommendations(user: &User, limit: Option<i64>) -> laravel::Result<MediaRecommendationsResult> {
     let owner = identity::owner(user)?;
-    let _prefs = require_ai_opt_in(owner).await?;
+    let _prefs = require_ai_opt_in(user).await?;
     let take = usize::try_from(limit.unwrap_or(10).clamp(1, 25)).unwrap_or(10);
 
     let rows = db::query!(
@@ -787,7 +798,7 @@ async fn compute_org_plan(
 
 pub async fn smart_organization_plan(user: &User) -> laravel::Result<SmartOrganizationPlanResult> {
     let owner = identity::owner(user)?;
-    let _prefs = require_ai_opt_in(owner).await?;
+    let _prefs = require_ai_opt_in(user).await?;
     let (items, skipped_encrypted) = compute_org_plan(owner, None).await?;
 
     for item in &items {
@@ -810,7 +821,7 @@ pub async fn smart_organization_plan(user: &User) -> laravel::Result<SmartOrgani
 
 pub async fn apply_smart_organization(user: &User, file_ids: Vec<i64>) -> laravel::Result<SmartOrgApplyResult> {
     let owner = identity::owner(user)?;
-    let _prefs = require_ai_opt_in(owner).await?;
+    let _prefs = require_ai_opt_in(user).await?;
     for &fid in &file_ids {
         if fid <= 0 {
             return Err(laravel::abort_with(422, "Invalid file identifier."));

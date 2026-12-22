@@ -1,10 +1,12 @@
 use super::super::services::passkeys as svc;
 use super::administrators::record_audit_event;
-use crate::models::User;
+use crate::models::{AccountPasskey, AccountPasskeyChallenge, AccountPasskeyPolicy, User};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use laravel::auth::Auth;
+use laravel::auth::{Auth, Authorizable};
 use laravel::db;
 use laravel::hash::Password;
+use laravel::model::{create, update};
+use laravel::time::{Dates, ToSpan};
 use serde::Serialize;
 
 const CHALLENGE_TTL_SECONDS: i64 = 300;
@@ -104,35 +106,27 @@ fn clean_transports(items: &[String]) -> Vec<String> {
         .collect()
 }
 
-pub(crate) async fn list_passkeys(user: &User) -> laravel::Result<Vec<PasskeySummary>> {
-    let owner = i64::try_from(user.id)?;
-    let rows = db::query!(
-        "SELECT id, label, credential_id, sign_count, transports::text AS transports_json,
-                floor(extract(epoch FROM last_used_at))::bigint AS last_used_at_unix,
-                floor(extract(epoch FROM created_at))::bigint AS created_at_unix
-         FROM account_passkeys
-         WHERE user_id = {owner}
-         ORDER BY id DESC
-         LIMIT 25"
-    )
-    .select()
-    .await?;
-
-    let mut out = Vec::with_capacity(rows.len());
-    for row in &rows {
-        let transports_raw: String = row.try_get("transports_json")?;
-        let transports = serde_json::from_str::<Vec<String>>(&transports_raw).unwrap_or_default();
-        out.push(PasskeySummary {
-            id: row.try_get::<i64>("id")?.to_string(),
-            label: row.try_get("label")?,
-            credential_id: row.try_get("credential_id")?,
-            sign_count: row.try_get("sign_count")?,
-            transports,
-            last_used_at_unix: row.try_get::<Option<i64>>("last_used_at_unix")?.map(|v| v.to_string()),
-            created_at_unix: row.try_get::<i64>("created_at_unix")?.to_string(),
-        });
+fn map_passkey(passkey: AccountPasskey) -> PasskeySummary {
+    let transports = serde_json::from_value::<Vec<String>>(passkey.transports).unwrap_or_default();
+    PasskeySummary {
+        id: passkey.id.to_string(),
+        label: passkey.label,
+        credential_id: passkey.credential_id,
+        sign_count: passkey.sign_count,
+        transports,
+        last_used_at_unix: passkey.last_used_at.map(|ts| ts.as_second().to_string()),
+        created_at_unix: passkey.created_at.as_second().to_string(),
     }
-    Ok(out)
+}
+
+pub(crate) async fn list_passkeys(user: &User) -> laravel::Result<Vec<PasskeySummary>> {
+    let rows = user
+        .passkeys()
+        .order_by(AccountPasskey::id.desc())
+        .limit(25)
+        .get()
+        .await?;
+    Ok(rows.into_iter().map(map_passkey).collect())
 }
 
 pub(crate) async fn begin_registration(
@@ -145,25 +139,22 @@ pub(crate) async fn begin_registration(
     let owner = i64::try_from(user.id)?;
     let challenge = svc::generate_challenge_b64()?;
 
-    db::query!(
-        "INSERT INTO account_passkey_challenges (user_id, purpose, challenge_b64, expires_at)
-         VALUES ({owner}, 'register', {challenge}, clock_timestamp() + make_interval(secs => {CHALLENGE_TTL_SECONDS}::double precision))"
-    )
-    .insert()
+    create!(AccountPasskeyChallenge {
+        user,
+        purpose: "register",
+        challenge_b64: &challenge,
+        expires_at: laravel::now().plus(CHALLENGE_TTL_SECONDS.seconds()),
+    })
     .await?;
 
-    let existing_rows = db::query!("SELECT credential_id FROM account_passkeys WHERE user_id = {owner} LIMIT 25")
-        .select()
-        .await?;
-    let exclude_credentials = existing_rows
-        .iter()
-        .map(|row| {
-            Ok(PasskeyDescriptor {
-                kind: "public-key".to_owned(),
-                id: row.try_get("credential_id")?,
-            })
+    let existing_ids = user.passkeys().limit(25).pluck(AccountPasskey::credential_id).await?;
+    let exclude_credentials = existing_ids
+        .into_iter()
+        .map(|id| PasskeyDescriptor {
+            kind: "public-key".to_owned(),
+            id,
         })
-        .collect::<laravel::Result<Vec<_>>>()?;
+        .collect();
 
     Ok(PasskeyRegistrationOptions {
         challenge,
@@ -199,20 +190,19 @@ pub(crate) async fn finish_registration(user: &User, dto: RegisterPasskeyDto) ->
     }
     let stored_pub_b64 = URL_SAFE_NO_PAD.encode(&pub_raw);
     let transports = clean_transports(&dto.transports);
-    let transports_json = serde_json::to_string(&transports)?;
+    let transports_json = serde_json::to_value(&transports)?;
     let challenge_trimmed = dto.challenge.trim().to_owned();
 
-    let row = db::transaction(async |_| {
-        let consumed = db::query!(
-            "UPDATE account_passkey_challenges
-             SET consumed_at = clock_timestamp()
-             WHERE challenge_b64 = {challenge_trimmed}
-               AND user_id = {owner}
-               AND purpose = 'register'
-               AND consumed_at IS NULL
-               AND expires_at > clock_timestamp()"
-        )
-        .update()
+    let inserted = db::transaction(async |_| {
+        let consumed = update!(AccountPasskeyChallenge::query().filter(
+            AccountPasskeyChallenge::challenge_b64.eq(&challenge_trimmed)
+                & AccountPasskeyChallenge::user_id.eq(Some(user.id))
+                & AccountPasskeyChallenge::purpose.eq("register")
+                & AccountPasskeyChallenge::consumed_at.is_null()
+                & AccountPasskeyChallenge::expires_at.is_future()
+        ) {
+            consumed_at: laravel::now(),
+        })
         .await?;
         if consumed == 0 {
             return Err(laravel::abort_with(
@@ -221,23 +211,22 @@ pub(crate) async fn finish_registration(user: &User, dto: RegisterPasskeyDto) ->
             ));
         }
 
-        let exists = db::query!("SELECT EXISTS(SELECT 1 FROM account_passkeys WHERE credential_id = {credential_id})")
-            .scalar::<bool>()
+        let exists = AccountPasskey::query()
+            .filter(AccountPasskey::credential_id.eq(&credential_id))
+            .exists()
             .await?;
-        if exists == Some(true) {
+        if exists {
             return Err(laravel::abort_with(409, "Passkey credential is already registered."));
         }
 
-        let inserted = db::query!(
-            "INSERT INTO account_passkeys (user_id, label, credential_id, public_key_spki_b64, transports)
-             VALUES ({owner}, {label}, {credential_id}, {stored_pub_b64}, {transports_json}::jsonb)
-             RETURNING id, label, credential_id, sign_count, transports::text AS transports_json,
-                       floor(extract(epoch FROM last_used_at))::bigint AS last_used_at_unix,
-                       floor(extract(epoch FROM created_at))::bigint AS created_at_unix"
-        )
-        .insert_returning()
-        .await?
-        .ok_or_else(|| laravel::abort_with(500, "Failed to save passkey."))?;
+        let inserted = create!(AccountPasskey {
+            user,
+            label: &label,
+            credential_id,
+            public_key_spki_b64: stored_pub_b64,
+            transports: transports_json,
+        })
+        .await?;
 
         record_audit_event(
             Some(owner),
@@ -252,16 +241,7 @@ pub(crate) async fn finish_registration(user: &User, dto: RegisterPasskeyDto) ->
     })
     .await?;
 
-    let t_json: String = row.try_get("transports_json")?;
-    Ok(PasskeySummary {
-        id: row.try_get::<i64>("id")?.to_string(),
-        label: row.try_get("label")?,
-        credential_id: row.try_get("credential_id")?,
-        sign_count: row.try_get("sign_count")?,
-        transports: serde_json::from_str(&t_json).unwrap_or_default(),
-        last_used_at_unix: row.try_get::<Option<i64>>("last_used_at_unix")?.map(|v| v.to_string()),
-        created_at_unix: row.try_get::<i64>("created_at_unix")?.to_string(),
-    })
+    Ok(map_passkey(inserted))
 }
 
 pub(crate) async fn delete_passkey(user: &User, passkey_id: i64, current_password: &Password) -> laravel::Result<()> {
@@ -271,13 +251,14 @@ pub(crate) async fn delete_passkey(user: &User, passkey_id: i64, current_passwor
     if !laravel::hash::check(current_password, &user.password).await {
         return Err(laravel::abort_with(403, "Current password does not match."));
     }
-    let owner = i64::try_from(user.id)?;
-    let deleted = db::query!("DELETE FROM account_passkeys WHERE id = {passkey_id} AND user_id = {owner}")
-        .delete()
-        .await?;
-    if deleted == 0 {
+    let Some(passkey) = AccountPasskey::find(passkey_id).await? else {
+        return Err(laravel::abort_with(404, "Passkey not found."));
+    };
+    if !user.can(AccountPasskeyPolicy::delete, &passkey).await? {
         return Err(laravel::abort_with(404, "Passkey not found."));
     }
+    passkey.delete().await?;
+    let owner = i64::try_from(user.id)?;
     record_audit_event(
         Some(owner),
         Some(owner),
@@ -297,32 +278,34 @@ pub(crate) async fn begin_authentication(email: Option<&str>) -> laravel::Result
         .map(str::to_ascii_lowercase);
 
     let (target_uid, allow_credentials) = if let Some(addr) = clean_email {
-        let uid = db::query!("SELECT id FROM users WHERE lower(email) = {addr} AND suspended_at IS NULL LIMIT 1")
-            .scalar::<i64>()
+        let user = User::query()
+            .filter(User::active() & db::raw!("lower(email) = {addr}"))
+            .first()
             .await?;
         let mut creds = Vec::new();
-        if let Some(id) = uid {
-            let rows = db::query!("SELECT credential_id FROM account_passkeys WHERE user_id = {id} LIMIT 25")
-                .select()
-                .await?;
-            for r in rows {
+        let uid = if let Some(u) = user {
+            let ids = u.passkeys().limit(25).pluck(AccountPasskey::credential_id).await?;
+            for id in ids {
                 creds.push(PasskeyDescriptor {
                     kind: "public-key".to_owned(),
-                    id: r.try_get("credential_id")?,
+                    id,
                 });
             }
-        }
+            Some(u.id)
+        } else {
+            None
+        };
         (uid, creds)
     } else {
         (None, Vec::new())
     };
 
-    db::query!(
-        "INSERT INTO account_passkey_challenges (user_id, purpose, challenge_b64, expires_at)
-         VALUES ({target_uid}, 'authenticate', {challenge}, clock_timestamp() + make_interval(secs => {CHALLENGE_TTL_SECONDS}::double precision))"
-    )
-    .insert()
-    .await?;
+    AccountPasskeyChallenge::create()
+        .user_id(target_uid)
+        .purpose("authenticate")
+        .challenge_b64(&challenge)
+        .expires_at(laravel::now().plus(CHALLENGE_TTL_SECONDS.seconds()))
+        .await?;
 
     Ok(PasskeyAssertionOptions {
         challenge,
@@ -340,84 +323,79 @@ pub(crate) async fn finish_authentication(auth: Auth<User>, dto: VerifyPasskeyDt
     let (_, new_sign_count) = svc::parse_authenticator_data(&auth_data_bytes)?;
     let sig_bytes = svc::decode_b64_flexible(&dto.signature_b64)?;
 
-    let user_id = db::transaction(async |_| {
-        let Some(challenge_row) = db::query!(
-            "UPDATE account_passkey_challenges
-             SET consumed_at = clock_timestamp()
-             WHERE challenge_b64 = {challenge_trimmed}
-               AND purpose = 'authenticate'
-               AND consumed_at IS NULL
-               AND expires_at > clock_timestamp()
-             RETURNING user_id"
-        )
-        .select_one()
-        .await?
+    let user = db::transaction(async |_| {
+        let Some(mut challenge) = AccountPasskeyChallenge::query()
+            .filter(
+                AccountPasskeyChallenge::challenge_b64.eq(&challenge_trimmed)
+                    & AccountPasskeyChallenge::purpose.eq("authenticate")
+                    & AccountPasskeyChallenge::consumed_at.is_null()
+                    & AccountPasskeyChallenge::expires_at.is_future(),
+            )
+            .lock_for_update()
+            .first()
+            .await?
         else {
             return Err(laravel::abort_with(
                 403,
                 "Invalid or expired WebAuthn sign-in challenge.",
             ));
         };
-        let scoped_user_id: Option<i64> = challenge_row.try_get("user_id")?;
+        let scoped_user_id = challenge.user_id;
+        update!(challenge {
+            consumed_at: laravel::now(),
+        })
+        .await?;
 
-        let Some(cred_row) = db::query!(
-            "SELECT p.id, p.user_id, p.public_key_spki_b64, p.sign_count,
-                    u.suspended_at IS NOT NULL AS suspended
-             FROM account_passkeys p
-             JOIN users u ON u.id = p.user_id
-             WHERE p.credential_id = {credential_id}
-             LIMIT 1
-             FOR UPDATE OF p"
-        )
-        .select_one()
-        .await?
+        let Some(mut passkey) = AccountPasskey::query()
+            .filter(AccountPasskey::credential_id.eq(&credential_id))
+            .lock_for_update()
+            .with(AccountPasskey::user)
+            .first()
+            .await?
         else {
             return Err(laravel::abort_with(403, "Unknown passkey credential."));
         };
 
-        let passkey_id: i64 = cred_row.try_get("id")?;
-        let owner_id: i64 = cred_row.try_get("user_id")?;
+        let passkey_id = passkey.id;
+        let owner_uid = passkey.user_id;
         if let Some(expected_uid) = scoped_user_id
-            && expected_uid != owner_id
+            && expected_uid != owner_uid
         {
             return Err(laravel::abort_with(403, "Passkey does not match challenged account."));
         }
-        if cred_row.try_get::<bool>("suspended")? {
+        if passkey.user.suspended_at.is_some() {
             return Err(laravel::abort_with(403, "Account is suspended."));
         }
 
-        let stored_pub_b64: String = cred_row.try_get("public_key_spki_b64")?;
-        let stored_pub_bytes = svc::decode_b64_flexible(&stored_pub_b64)?;
-        let stored_sign_count: i64 = cred_row.try_get("sign_count")?;
+        let stored_pub_bytes = svc::decode_b64_flexible(&passkey.public_key_spki_b64)?;
         let next_count = i64::from(new_sign_count);
-        if stored_sign_count > 0 && next_count <= stored_sign_count {
+        if passkey.sign_count > 0 && next_count <= passkey.sign_count {
             return Err(laravel::abort_with(403, "Passkey signature counter rollback rejected."));
         }
 
         svc::verify_assertion_signature(&stored_pub_bytes, &auth_data_bytes, &client_data_bytes, &sig_bytes)?;
 
-        db::query!(
-            "UPDATE account_passkeys
-             SET sign_count = {next_count}, last_used_at = clock_timestamp()
-             WHERE id = {passkey_id}"
-        )
-        .update()
+        let owner_user = (*passkey.user).clone();
+        update!(passkey {
+            sign_count: next_count,
+            last_used_at: laravel::now(),
+        })
         .await?;
 
+        let owner_i64 = i64::try_from(owner_uid)?;
         record_audit_event(
-            Some(owner_id),
-            Some(owner_id),
+            Some(owner_i64),
+            Some(owner_i64),
             "passkey_authenticated",
             "Authenticated via WebAuthn passkey",
             serde_json::json!({ "passkey_id": passkey_id }),
         )
         .await?;
 
-        Ok(owner_id)
+        Ok(owner_user)
     })
     .await?;
 
-    let user = User::find_or_fail(u64::try_from(user_id)?).await?;
     auth.login(&user).await?;
     Ok(user)
 }

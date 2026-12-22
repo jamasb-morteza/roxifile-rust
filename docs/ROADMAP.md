@@ -9,6 +9,8 @@ Owner decision, 2026-12-20. This order supersedes earlier scheduling notes. Exis
 1. **Telegram and Mesh together.** Focus on personal and managed Telegram accounts, session recovery, proxy fallback and media streaming (`ROXI-03`, `ROXI-MTG`, `ROXI-09A`), alongside Mesh pairing, device access, reconnects and resumable transfers (`ROXI-21B`). Include the shared transfer engine, permissions, UI and performance work these paths need.
 2. **All remaining non-S3 features.** Complete the rest of the planned product across Files, Music, Gallery, sharing, workspaces, Vault, offline access, integrations and administration. Continue security, recovery and performance checks throughout.
 3. **S3 last.** Only after all other planned features are complete, resume S3-compatible storage, including R2 and MinIO, S3-specific transfers, replicas, recovery and live endpoint validation (`ROXI-04D.03–.04` and the S3 portions of `ROXI-04A` and `ROXI-21A`). No S3 endpoint or credentials are needed for Telegram or Mesh acceptance.
+4. **Post-S3 — Trust, Privacy, Telegram Transparency & Consent Center (`ROXI-TRUST`).** Owner decision, 2026-12-21. After S3 work concludes, deliver the verifiable trust UX, Telegram connection transparency, opt-in Consent Center, pseudonymized music-taste sharing, ethical badges/rewards, and scoped AI/MCP access controls specified in [docs/TRUST-AND-PRIVACY.md](TRUST-AND-PRIVACY.md). Do not pull these items ahead of Telegram/Mesh, remaining non-S3 features, or S3 unless the owner explicitly re-prioritizes them.
+5. **Final Stage — Standalone Local-First Mobile App, Hybrid Cloud & Monetization (`ROXI-MOBILE`).** Owner decision, 2026-12-22. After S3 and `ROXI-TRUST` conclude, deliver the standalone local-first mobile app (direct on-device Telegram drives, local SQLite catalog, native Music/Gallery/Vault, and unified Mesh P2P with zero RoxiFile Web requirement), optional server connection for sharing/workspaces/social playlists/sync, 3-layer privacy-preserving music recommendations, and the BYOS-compliant monetization layer specified in [docs/MOBILE-AND-PRODUCT.md](MOBILE-AND-PRODUCT.md). Do not pull these items ahead of Telegram/Mesh, remaining non-S3 features, S3, or `ROXI-TRUST` unless the owner explicitly re-prioritizes them.
 
 **First joint acceptance scenario** (`ROXI-05D.12`, `ROXI-08`, `ROXI-21B.12–.14`). Exercise Telegram to Mesh and Mesh to Telegram with an interrupted transfer and a restart. Require a destination receipt and matching file size and SHA-256 on independent readback before reporting completion. Preserve the source on failure. Also verify Telegram account-to-account transfers and device-to-device transfers independently.
 
@@ -3870,6 +3872,89 @@ Keep appropriate shared modules reusable by:
 - [ ] **ROXI-21D.04** Future RoxiTel services.
 
 Do not prematurely split the application into independent deployments.
+
+---
+
+## Post-S3 Track — Trust, Privacy, Telegram Transparency & Consent Center (`ROXI-TRUST`)
+
+**Task priority:** Post-S3 (owner scheduling decision, 2026-12-21 — queued after `ROXI-04D.03–.04` and the S3 portions of `ROXI-04A`/`ROXI-21A`).
+
+**Implementation:** Planned (specification recorded in [docs/TRUST-AND-PRIVACY.md](TRUST-AND-PRIVACY.md)) · **Validation:** Not run · **Release:** Not ready
+
+**Dependencies:** S3 final stage complete (per [Current delivery order](#current-delivery-order)); coordinates with `ROXI-03`, `ROXI-MTG`, `ROXI-14`, `ROXI-16`, `ROXI-20A`, `ROXI-21C`, `ROXI-23A`.
+**Acceptance:** Follow [docs/TRUST-AND-PRIVACY.md](TRUST-AND-PRIVACY.md) in full. Every checklist item implemented, verified in EN/FA + RTL/LTR, and backed by automated tests (including negative tests proving `ROXIF001` Protected items, Telegram sessions, and encryption keys never leak to optional sharing, AI, or MCP paths).
+**Security:** Enforce true opt-in (default OFF), granular per-purpose consent, versioned consent ledger, hard `ROXIF001` exclusion, no 2FA password persistence, and honest server-side MTProto / disconnect disclosures. Never ship dark patterns or privacy penalties.
+**Performance:** Keep disclosure cards, consent reads, and access logs lightweight and owner-indexed; no background polling or heavy scans.
+**Evidence / limitations / commits:** Specification created 2026-12-21 in `docs/TRUST-AND-PRIVACY.md`.
+
+### A. File, Document & Verifiable Trust
+
+- [ ] **ROXI-TRUST.01** Distinct `Protected` (end-to-end encrypted `ROXIF001`) vs. `Standard` (server-searchable) badges across files, folders, and upload flows, plus explicit irreversible-loss disclosure for Vault password + Recovery Kit (`roxifile-recovery-v1`).
+- [ ] **ROXI-TRUST.02** Public plain-language Security & Privacy page (EN/FA) with the honest data-boundary table (what is stored, where, and what server/admin can technically see) plus open limitations from `docs/KNOWN-LIMITATIONS.md`.
+- [ ] **ROXI-TRUST.03** User-facing Account Activity & Security view: login history, active devices/sessions, connected Telegram sessions, active shares, trusted recipient fingerprints, and one-click revocation.
+- [ ] **ROXI-TRUST.04** Complete user data export and verified hard-deletion flow (account data, files/references, and session snapshots).
+- [ ] **ROXI-TRUST.05** Publish `/.well-known/security.txt` and responsible disclosure contact/policy.
+- [ ] **ROXI-TRUST.06** Verifiable trust package: evaluate open/source-available release of client crypto (`roxif001-crypto.ts`) and Telegram session/runtime adapters, signed client releases (desktop/mobile), Self-Hosting guide for high-sensitivity users, and alignment with the open independent security audit/pen-test (`ROXI-23A`, `ROXI-27A.13`).
+
+### B. Telegram Account Connection Trust
+
+- [ ] **ROXI-TRUST.07** Tiered least-privilege connection picker presenting options from lowest to highest access: (1) Managed Telegram Quick Drive / Private Channel Drive (`ROXI-MTG`, no login credentials), (2) Personal Bot Token (`--bot`, scoped to one channel/group), (3) Personal MTProto login.
+- [ ] **ROXI-TRUST.08** Pre-login MTProto honest disclosure card (EN/FA): server-side encryption at rest (not zero-knowledge while active), no 2FA password storage, RPC-only mode (no background chat monitoring, unsolicited messages, or contact dumping), QR login preference, secondary-account recommendation, and pairing with `ROXIF001` for sensitive files.
+- [ ] **ROXI-TRUST.09** Distinct Disconnect status UI separating *Remotely signed out* from *Disconnected locally (remote sign-out unconfirmed)*, recognizable session name in Telegram (*e.g.*, `RoxiFile Web`), and explicit *Telegram → Settings → Devices → Terminate Session* verification instructions.
+- [ ] **ROXI-TRUST.10** Auditable session/runtime privacy verification checklist (strict redaction of codes/passwords/keys/session IDs in logs; true local invalidation/deletion of encrypted session snapshots on disconnect).
+
+### C. Opt-In Consent Center, Optional Sharing, Rewards, AI & MCP
+
+- [ ] **ROXI-TRUST.11** Versioned Consent Ledger (`consent_records` migration + actions): `user_id`, `purpose_key`, `policy_version`, `state` (`granted`/`revoked`), `scope_json`, `granted_at`, `revoked_at`, and re-consent enforcement whenever a purpose's data scope expands.
+- [ ] **ROXI-TRUST.12** Settings **Consent Center** UI (EN/FA, all toggles OFF by default, never bundled into Terms of Service): independent per-purpose controls with the 4-line card (*what is shared / what is never shared / why & where / how to disable or delete*) and one-click revocation.
+- [ ] **ROXI-TRUST.13** Pseudonymized & aggregated music-taste sharing pipeline (genre/artist/listening patterns only, decoupled from user identity, Telegram account IDs, source chats, and strictly excluding `ROXIF001` Protected tracks), plus explicit withdrawal semantics distinguishing revocable personal records from already-aggregated stats.
+- [ ] **ROXI-TRUST.14** Voluntary points, ratings & badges framework for opted-in contributors (selected files/metadata only) with **zero privacy penalty**: core product features must never be gated behind data-sharing consent.
+- [ ] **ROXI-TRUST.15** Scoped AI & MCP access framework built on hashed, expiring, revocable tokens (`api_personal_tokens`): separate per-task vs. folder-scoped permissions, explicit model-training disclosure (default: never train without separate opt-in), pre-grant accessible-count preview, per-call access audit log, one-click revoke, and hard automated exclusion of `ROXIF001` Protected items, Telegram session snapshots, and encryption keys.
+
+---
+
+## Final Stage Track — Standalone Local-First Mobile App, Hybrid Cloud & Monetization (`ROXI-MOBILE`)
+
+**Task priority:** Final Stage / Step 5 (owner scheduling decision, 2026-12-22 — queued after S3 and `ROXI-TRUST`).
+
+**Implementation:** Planned (specification recorded in [docs/MOBILE-AND-PRODUCT.md](MOBILE-AND-PRODUCT.md)) · **Validation:** Not run · **Release:** Not ready
+
+**Dependencies:** S3 final stage and `ROXI-TRUST` complete (per [Current delivery order](#current-delivery-order)); builds on `ROXI-03`, `ROXI-MTG`, `ROXI-14`, `ROXI-15`, `ROXI-16`, `ROXI-20A/D`, `ROXI-21B.16/22`, `ROXI-21C`, and `ROXI-23A`.
+**Acceptance:** Follow [docs/MOBILE-AND-PRODUCT.md](MOBILE-AND-PRODUCT.md) in full. Standalone local-first flows must operate with zero RoxiFile Web/account dependency; optional server features must cleanly disconnect back to local mode, satisfy `ROXI-TRUST` opt-in/privacy boundaries, and pass store/BYOS compliance and Phase 23 security review before release.
+**Security:** Enforce independent device-local MTProto sessions (`AUTH_KEY_DUPLICATED` prevention), Android Keystore / iOS Keychain storage, wire-compatible `ROXIF001` encryption, hard exclusion of Protected items/PII from optional taste sharing, zero privacy penalties, and strict copyright/takedown guardrails on public discovery.
+**Performance:** Enforce battery/Doze/memory budgets, bounded concurrency, zero busy-polling, and incremental SHA-256 verification on physical Android and iOS devices; do not promise always-on background Mesh hosting on iOS.
+**Evidence / limitations / commits:** Specification created 2026-12-22 in `docs/MOBILE-AND-PRODUCT.md`.
+
+### M1. Shared Rust Mobile Core
+
+- [ ] **ROXI-MOBILE.01** Shared `roxifile-mobile-core` crate unifying `roxifile-mesh-core`, local SQLite catalog/offline verification, and typed UniFFI (or `flutter_rust_bridge`) bindings for Android & iOS.
+- [ ] **ROXI-MOBILE.02** On-device independent `grammers-client` MTProto engine (personal account, bot token, private channel drives, SOCKS5/HTTP CONNECT proxy & system VPN support) with dedicated `RoxiFile Mobile` session identity stored in Android Keystore / iOS Keychain (never sharing `auth_key` with web servers).
+- [ ] **ROXI-MOBILE.03** Native Rust `ROXIF001` Vault encryption/decryption & Recovery Kit engine 100% wire-compatible with `docs/ENCRYPTION.md` and `roxif001-crypto.ts`.
+- [ ] **ROXI-MOBILE.04** Battery/Doze/memory budgets and incremental SHA-256 offline cache engine unified across Files, Music, and Gallery.
+
+### M2. Standalone Local-First Mobile App
+
+- [ ] **ROXI-MOBILE.05** UI stack decision gate & shell bootstrap (Flutter vs. Android-first Kotlin/Jetpack Compose + Media3 + later SwiftUI; full EN/FA + RTL/LTR; no WebView wrapper).
+- [ ] **ROXI-MOBILE.06** Zero-account standalone onboarding, Files browser, and direct Telegram Drive manager (personal/bot/channel drives without connecting to RoxiFile Web).
+- [ ] **ROXI-MOBILE.07** Native background Music Player (Media3/AVFoundation, lock-screen/Bluetooth controls, queue, crossfade, EQ, offline playlist cache, local channel music sync).
+- [ ] **ROXI-MOBILE.08** Gallery browser, opt-in automatic camera photo backup (to local Telegram drive or Mesh peer), and on-device `ROXIF001` Vault UX.
+- [ ] **ROXI-MOBILE.09** Unified local LAN/QUIC Mesh P2P transfers & SAF confinement (evolving `clients/android-agent/` without requiring central server payload relay; honest iOS background scope).
+
+### M3. Optional RoxiFile Server Connect, Four-Path Sharing & Music Intelligence
+
+- [ ] **ROXI-MOBILE.10** Optional RoxiFile account sign-in over REST API v1 / scoped revocable tokens (`api_personal_tokens`) with clean sign-out back to standalone local mode.
+- [ ] **ROXI-MOBILE.11** Four-path sharing delivery layer (Public/Authorized Channel Reference, Direct Mesh P2P, opt-in Always-On Cloud Share Bridge via `ROXI-MTG`/S3 edge cache, optional independent Web session).
+- [ ] **ROXI-MOBILE.12** Mobile Sharing links, File Requests, Save to Library, Workspaces RBAC/comments/activity, and verified-device E2EE encrypted share grants (`ROXI-15`).
+- [ ] **ROXI-MOBILE.13** Mobile collaborative/public playlists, follow/like/Discover, and cross-device metadata & playback-resume sync (`ROXI-16E/F`, `ROXI-20D`).
+- [ ] **ROXI-MOBILE.14** Three-layer Music Recommendation Engine: on-device personal mixes (zero server egress), `ROXI-TRUST.13` Consent-Center opt-in pseudonymized collaborative filtering (hard `ROXIF001` & PII exclusion), and public playlist/curator graph (`ROXI-16F.07`).
+
+### M4. Monetization, Growth & Store Compliance
+
+- [ ] **ROXI-MOBILE.15** Entitlements & dual-market billing architecture (Free / Plus-Pro / Workspaces + S3 Edge & AI Credit add-ons; Iran + International support across web checkout, local PSPs, signed direct APK, and store IAP).
+- [ ] **ROXI-MOBILE.16** Pro Music, Always-On Sharing, Sync, Managed Relay, and hosted AI/MCP feature gating with zero privacy penalty (`ROXI-TRUST.14`).
+- [ ] **ROXI-MOBILE.17** Product-Led Growth surfaces: branded public playlist & file share web pages with deep-link app handoff and shareable monthly/yearly Listening Wrapped cards.
+- [ ] **ROXI-MOBILE.18** Creator & Music Curator monetization expansion: verified Curator profiles with listening analytics (`ROXI-16H`), opt-in fan support, and Paywalled Share Links / paid creator file packs for original user content.
+- [ ] **ROXI-MOBILE.19** Compliance & release gate: strict BYOS positioning, copyright/DMCA takedown workflow & `copy_authorized` enforcement on public discovery, Telegram client ToS compliance, Google Play / App Store review readiness, and Phase 23 security review.
 
 ---
 

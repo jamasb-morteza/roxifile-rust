@@ -1,7 +1,7 @@
 //! Owner-scoped persistence of opaque client-side vault envelopes per Telegram connection.
 use crate::domains::identity;
 use crate::domains::protection::dto::vaults::{VaultEnvelope, VaultSummary};
-use crate::models::User;
+use crate::models::{TelegramSession, User};
 use laravel::db;
 
 pub async fn list_vaults(user: &User) -> laravel::Result<Vec<VaultSummary>> {
@@ -38,13 +38,15 @@ pub async fn list_vaults(user: &User) -> laravel::Result<Vec<VaultSummary>> {
     Ok(out)
 }
 
-async fn require_owned_connection(owner: i64, connection_id: i64) -> laravel::Result<()> {
-    let owned = db::query!(
-        "SELECT EXISTS(SELECT 1 FROM telegram_sessions WHERE id = {connection_id} AND user_id = {owner} AND state = 'authorized')"
-    )
-    .scalar::<bool>()
-    .await?
-        == Some(true);
+async fn require_owned_connection(user: &User, connection_id: i64) -> laravel::Result<()> {
+    let owned = TelegramSession::query()
+        .filter(
+            TelegramSession::id.eq(connection_id)
+                & TelegramSession::user_id.eq(user.id)
+                & TelegramSession::state.eq("authorized"),
+        )
+        .exists()
+        .await?;
     if owned {
         Ok(())
     } else {
@@ -57,7 +59,7 @@ pub async fn create_vault(user: &User, connection_id: i64, envelope: &VaultEnvel
     if !envelope.validate() {
         return Err(laravel::abort_with(422, "Invalid vault envelope."));
     }
-    require_owned_connection(owner, connection_id).await?;
+    require_owned_connection(user, connection_id).await?;
     let json = serde_json::to_string(envelope)?;
     let inserted = db::query!(
         "INSERT INTO protection_vault_envelopes(user_id, connection_id, envelope_json)

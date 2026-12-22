@@ -7,18 +7,52 @@ use crate::domains::sharing::dto::workspaces::{
     validate_workspace_name,
 };
 use crate::domains::{catalog, identity};
-use crate::models::User;
+use crate::models::{
+    File, ProtectionDevice, ProtectionDeviceStatus, SharingWorkspace, SharingWorkspaceActivity,
+    SharingWorkspaceComment, SharingWorkspaceInvitation, User, WorkspaceRole,
+};
 use laravel::db;
+use laravel::model::{create, update};
+use laravel::time::{Dates, ToSpan};
 
-async fn record_activity(workspace_id: i64, actor_id: i64, action: &str, summary: &str) -> laravel::Result<()> {
+fn workspace_role_str(role: WorkspaceRole) -> &'static str {
+    match role {
+        WorkspaceRole::Viewer => "viewer",
+        WorkspaceRole::Downloader => "downloader",
+        WorkspaceRole::Uploader => "uploader",
+        WorkspaceRole::Editor => "editor",
+        WorkspaceRole::Manager => "manager",
+        WorkspaceRole::Owner => "owner",
+    }
+}
+
+fn parse_workspace_role(role: &str) -> laravel::Result<WorkspaceRole> {
+    match role {
+        "viewer" => Ok(WorkspaceRole::Viewer),
+        "downloader" => Ok(WorkspaceRole::Downloader),
+        "uploader" => Ok(WorkspaceRole::Uploader),
+        "editor" => Ok(WorkspaceRole::Editor),
+        "manager" => Ok(WorkspaceRole::Manager),
+        "owner" => Ok(WorkspaceRole::Owner),
+        _ => Err(laravel::abort_with(422, "Invalid workspace role.")),
+    }
+}
+
+async fn record_activity(
+    workspace_id: i64,
+    actor_uid: u64,
+    action: &str,
+    summary: &str,
+) -> laravel::Result<SharingWorkspaceActivity> {
     let clean_summary: String = summary.chars().take(255).collect();
-    db::query!(
-        "INSERT INTO sharing_workspace_activities(workspace_id, actor_user_id, action, summary)
-         VALUES({workspace_id}, {actor_id}, {action}, {clean_summary})"
-    )
-    .insert()
-    .await?;
-    Ok(())
+    create!(SharingWorkspaceActivity {
+        workspace_id,
+        actor_user_id: actor_uid,
+        action: action.to_owned(),
+        summary: clean_summary,
+        created_at: laravel::now().timestamp(),
+    })
+    .await
 }
 
 async fn require_member_role(workspace_id: i64, actor: i64) -> laravel::Result<String> {
@@ -41,11 +75,13 @@ pub async fn create_workspace(
     db::transaction(async |_| {
         catalog::lock_owner(owner).await?;
         if encrypted {
-            let active_dev =
-                db::query!("SELECT 1 FROM protection_devices WHERE user_id = {owner} AND status = 'active' LIMIT 1")
-                    .scalar::<i32>()
-                    .await?
-                    .is_some();
+            let active_dev = ProtectionDevice::query()
+                .filter(
+                    ProtectionDevice::user_id.eq(user.id)
+                        & ProtectionDevice::status.eq(ProtectionDeviceStatus::Active),
+                )
+                .exists()
+                .await?;
             if !active_dev {
                 return Err(laravel::abort_with(
                     422,
@@ -54,15 +90,17 @@ pub async fn create_workspace(
             }
         }
 
-        let ws_id = db::query!(
-            "INSERT INTO sharing_workspaces(owner_id, name, description, encrypted)
-             VALUES({owner}, {clean_name}, {clean_desc}, {encrypted})
-             RETURNING id"
-        )
-        .insert_returning()
-        .await?
-        .ok_or_else(|| laravel::abort_with(500, "Failed to create workspace."))?
-        .try_get::<i64>("id")?;
+        let now = laravel::now().timestamp();
+        let ws = create!(SharingWorkspace {
+            owner_id: user.id,
+            name: clean_name.clone(),
+            description: clean_desc.clone(),
+            encrypted,
+            created_at: now,
+            updated_at: now,
+        })
+        .await?;
+        let ws_id = ws.id;
 
         db::query!(
             "INSERT INTO sharing_workspace_members(workspace_id, user_id, role, last_read_activity_id)
@@ -71,18 +109,14 @@ pub async fn create_workspace(
         .insert()
         .await?;
 
-        record_activity(
+        let created_activity = record_activity(
             ws_id,
-            owner,
+            user.id,
             "workspace.created",
             &format!("Created workspace {clean_name}"),
         )
         .await?;
-        let latest =
-            db::query!("SELECT COALESCE(max(id), 0) FROM sharing_workspace_activities WHERE workspace_id = {ws_id}")
-                .scalar::<i64>()
-                .await?
-                .unwrap_or(0);
+        let latest = created_activity.id;
         db::query!(
             "UPDATE sharing_workspace_members SET last_read_activity_id = {latest}
              WHERE workspace_id = {ws_id} AND user_id = {owner}"
@@ -170,25 +204,20 @@ pub async fn get_workspace(user: &User, workspace_id: i64) -> laravel::Result<Wo
 
     let role: String = head.try_get("role")?;
     let invitations = if permits(&role, "manager") {
-        db::query!(
-            "SELECT id, email, role, state, floor(extract(epoch FROM expires_at))::bigint::text AS expires_at_unix
-             FROM sharing_workspace_invitations
-             WHERE workspace_id = {workspace_id}
-             ORDER BY id DESC"
-        )
-        .select()
-        .await?
-        .iter()
-        .map(|r| {
-            Ok(WorkspaceInvitationSummary {
-                id: r.try_get::<i64>("id")?.to_string(),
-                email: r.try_get("email")?,
-                role: r.try_get("role")?,
-                state: r.try_get("state")?,
-                expires_at_unix: r.try_get("expires_at_unix")?,
+        SharingWorkspaceInvitation::query()
+            .filter(SharingWorkspaceInvitation::workspace_id.eq(workspace_id))
+            .order_by(SharingWorkspaceInvitation::id.desc())
+            .get()
+            .await?
+            .into_iter()
+            .map(|inv| WorkspaceInvitationSummary {
+                id: inv.id.to_string(),
+                email: inv.email,
+                role: workspace_role_str(inv.role).to_owned(),
+                state: inv.state,
+                expires_at_unix: inv.expires_at.as_second().to_string(),
             })
-        })
-        .collect::<laravel::Result<Vec<_>>>()?
+            .collect()
     } else {
         Vec::new()
     };
@@ -211,49 +240,37 @@ pub async fn get_workspace(user: &User, workspace_id: i64) -> laravel::Result<Wo
     })
     .collect::<laravel::Result<Vec<_>>>()?;
 
-    let comments = db::query!(
-        "SELECT id, file_id, author_user_id, body,
-            floor(extract(epoch FROM created_at))::bigint::text AS created_at_unix
-         FROM sharing_workspace_comments
-         WHERE workspace_id = {workspace_id}
-         ORDER BY id DESC
-         LIMIT 50"
-    )
-    .select()
-    .await?
-    .iter()
-    .map(|r| {
-        Ok(WorkspaceCommentSummary {
-            id: r.try_get::<i64>("id")?.to_string(),
-            file_id: r.try_get::<Option<i64>>("file_id")?.map(|v| v.to_string()),
-            author_user_id: r.try_get::<i64>("author_user_id")?.to_string(),
-            body: r.try_get("body")?,
-            created_at_unix: r.try_get("created_at_unix")?,
+    let comments = SharingWorkspaceComment::query()
+        .filter(SharingWorkspaceComment::workspace_id.eq(workspace_id))
+        .order_by(SharingWorkspaceComment::id.desc())
+        .limit(50)
+        .get()
+        .await?
+        .into_iter()
+        .map(|c| WorkspaceCommentSummary {
+            id: c.id.to_string(),
+            file_id: c.file_id.map(|v| v.to_string()),
+            author_user_id: c.author_user_id.to_string(),
+            body: c.body,
+            created_at_unix: c.created_at.as_second().to_string(),
         })
-    })
-    .collect::<laravel::Result<Vec<_>>>()?;
+        .collect();
 
-    let activity = db::query!(
-        "SELECT id, actor_user_id, action, summary,
-            floor(extract(epoch FROM created_at))::bigint::text AS created_at_unix
-         FROM sharing_workspace_activities
-         WHERE workspace_id = {workspace_id}
-         ORDER BY id DESC
-         LIMIT 50"
-    )
-    .select()
-    .await?
-    .iter()
-    .map(|r| {
-        Ok(WorkspaceActivitySummary {
-            id: r.try_get::<i64>("id")?.to_string(),
-            actor_user_id: r.try_get::<i64>("actor_user_id")?.to_string(),
-            action: r.try_get("action")?,
-            summary: r.try_get("summary")?,
-            created_at_unix: r.try_get("created_at_unix")?,
+    let activity = SharingWorkspaceActivity::query()
+        .filter(SharingWorkspaceActivity::workspace_id.eq(workspace_id))
+        .order_by(SharingWorkspaceActivity::id.desc())
+        .limit(50)
+        .get()
+        .await?
+        .into_iter()
+        .map(|a| WorkspaceActivitySummary {
+            id: a.id.to_string(),
+            actor_user_id: a.actor_user_id.to_string(),
+            action: a.action,
+            summary: a.summary,
+            created_at_unix: a.created_at.as_second().to_string(),
         })
-    })
-    .collect::<laravel::Result<Vec<_>>>()?;
+        .collect();
 
     Ok(WorkspaceDetail {
         id: head.try_get::<i64>("id")?.to_string(),
@@ -289,19 +306,23 @@ pub async fn invite_member(
         if !permits(&actor_role, "manager") || !can_assign_role(&actor_role, target_role) {
             return Err(laravel::abort_with(403, "Insufficient workspace role to invite member."));
         }
-
-        let inv_row = db::query!(
-            "INSERT INTO sharing_workspace_invitations(workspace_id, invited_by_user_id, email, role, token_hash, expires_at)
-             VALUES({workspace_id}, {actor}, {clean_email}, {target_role}, {token_hash}, clock_timestamp() + interval '7 days')
-             RETURNING id, floor(extract(epoch FROM expires_at))::bigint::text AS expires_at_unix"
-        )
-        .insert_returning()
-        .await?
-        .ok_or_else(|| laravel::abort_with(500, "Failed to create workspace invitation."))?;
+        let parsed_role = parse_workspace_role(target_role)?;
+        let now = laravel::now();
+        let inv = create!(SharingWorkspaceInvitation {
+            workspace_id,
+            invited_by_user_id: user.id,
+            email: clean_email.clone(),
+            role: parsed_role,
+            token_hash,
+            state: "pending".to_owned(),
+            expires_at: now.plus(7.days()).timestamp(),
+            created_at: now.timestamp(),
+        })
+        .await?;
 
         record_activity(
             workspace_id,
-            actor,
+            user.id,
             "member.invited",
             &format!("Invited {clean_email} as {target_role}"),
         )
@@ -309,11 +330,11 @@ pub async fn invite_member(
 
         Ok(CreatedWorkspaceInvitation {
             invitation: WorkspaceInvitationSummary {
-                id: inv_row.try_get::<i64>("id")?.to_string(),
+                id: inv.id.to_string(),
                 email: clean_email,
                 role: target_role.to_owned(),
-                state: "pending".to_owned(),
-                expires_at_unix: inv_row.try_get("expires_at_unix")?,
+                state: inv.state,
+                expires_at_unix: inv.expires_at.as_second().to_string(),
             },
             token,
         })
@@ -326,14 +347,13 @@ pub async fn accept_invitation(user: &User, token: &str) -> laravel::Result<Work
     let token_hash = hash_opaque_token(token)?;
 
     db::transaction(async |_| {
-        let user_row = db::query!("SELECT lower(trim(email)) AS email, (email_verified_at IS NOT NULL) AS verified FROM users WHERE id = {actor}")
-            .select_one()
+        let account = User::find(user.id)
             .await?
             .ok_or_else(|| laravel::abort_with(401, "Account unavailable."))?;
-        if !user_row.try_get::<bool>("verified")? {
+        if account.email_verified_at.is_none() {
             return Err(laravel::abort_with(422, "Verify your email before accepting invitations."));
         }
-        let actor_email: String = user_row.try_get("email")?;
+        let actor_email = account.email.trim().to_ascii_lowercase();
 
         let inv = db::query!(
             "SELECT id, workspace_id, lower(trim(email)) AS email, role, state,
@@ -373,18 +393,23 @@ pub async fn accept_invitation(user: &User, token: &str) -> laravel::Result<Work
         .insert()
         .await?;
 
-        record_activity(workspace_id, actor, "member.joined", &format!("Joined workspace as {role}")).await?;
+        record_activity(
+            workspace_id,
+            user.id,
+            "member.joined",
+            &format!("Joined workspace as {role}"),
+        )
+        .await?;
 
-        let ws = db::query!("SELECT name, description, encrypted FROM sharing_workspaces WHERE id = {workspace_id}")
-            .select_one()
+        let ws = SharingWorkspace::find(workspace_id)
             .await?
             .ok_or_else(|| laravel::abort_with(404, "Workspace not found."))?;
 
         Ok(WorkspaceSummary {
             id: workspace_id.to_string(),
-            name: ws.try_get("name")?,
-            description: ws.try_get("description")?,
-            encrypted: ws.try_get("encrypted")?,
+            name: ws.name,
+            description: ws.description,
+            encrypted: ws.encrypted,
             role,
             unread_count: 0,
         })
@@ -403,19 +428,22 @@ pub async fn revoke_invitation(user: &User, workspace_id: i64, invitation_id: i6
         if !permits(&actor_role, "manager") {
             return Err(laravel::abort_with(403, "Insufficient role to revoke invitation."));
         }
-        let affected = db::query!(
-            "UPDATE sharing_workspace_invitations
-             SET state = 'revoked'
-             WHERE workspace_id = {workspace_id} AND id = {invitation_id} AND state = 'pending'"
-        )
-        .update()
+        let mut inv = SharingWorkspaceInvitation::query()
+            .filter(
+                SharingWorkspaceInvitation::workspace_id.eq(workspace_id)
+                    & SharingWorkspaceInvitation::id.eq(invitation_id)
+                    & SharingWorkspaceInvitation::state.eq("pending"),
+            )
+            .first()
+            .await?
+            .ok_or_else(|| laravel::abort_with(404, "Pending invitation not found."))?;
+        update!(inv {
+            state: "revoked".to_owned(),
+        })
         .await?;
-        if affected == 0 {
-            return Err(laravel::abort_with(404, "Pending invitation not found."));
-        }
         record_activity(
             workspace_id,
-            actor,
+            user.id,
             "invitation.revoked",
             "Revoked workspace invitation",
         )
@@ -458,7 +486,7 @@ pub async fn update_member_role(
 
         record_activity(
             workspace_id,
-            actor,
+            user.id,
             "member.role_updated",
             &format!("Updated member {member_id} role to {next_role}"),
         )
@@ -493,7 +521,7 @@ pub async fn remove_member(user: &User, workspace_id: i64, member_id: i64) -> la
 
         record_activity(
             workspace_id,
-            actor,
+            user.id,
             "member.removed",
             &format!("Removed member {member_id}"),
         )
@@ -519,16 +547,17 @@ pub async fn attach_workspace_file(
             return Err(laravel::abort_with(403, "Uploader role required to attach files."));
         }
 
-        let ws_encrypted = db::query!("SELECT encrypted FROM sharing_workspaces WHERE id = {workspace_id}")
-            .scalar::<bool>()
+        let ws_encrypted = SharingWorkspace::find(workspace_id)
             .await?
-            .unwrap_or(false);
+            .is_some_and(|w| w.encrypted);
         if ws_encrypted {
-            let has_device =
-                db::query!("SELECT 1 FROM protection_devices WHERE user_id = {actor} AND status = 'active' LIMIT 1")
-                    .scalar::<i32>()
-                    .await?
-                    .is_some();
+            let has_device = ProtectionDevice::query()
+                .filter(
+                    ProtectionDevice::user_id.eq(user.id)
+                        & ProtectionDevice::status.eq(ProtectionDeviceStatus::Active),
+                )
+                .exists()
+                .await?;
             if !has_device {
                 return Err(laravel::abort_with(
                     403,
@@ -537,11 +566,12 @@ pub async fn attach_workspace_file(
             }
         }
 
-        let file_name =
-            db::query!("SELECT name FROM files WHERE user_id = {actor} AND id = {file_id} AND deleted_at IS NULL")
-                .scalar::<String>()
-                .await?
-                .ok_or_else(|| laravel::abort_with(404, "Owned file not found."))?;
+        let file = File::query()
+            .filter(File::user_id.eq(user.id) & File::id.eq(file_id) & File::deleted_at.is_null())
+            .first()
+            .await?
+            .ok_or_else(|| laravel::abort_with(404, "Owned file not found."))?;
+        let file_name = file.name;
 
         db::query!(
             "INSERT INTO sharing_workspace_items(workspace_id, file_id, added_by_user_id, display_name)
@@ -551,7 +581,7 @@ pub async fn attach_workspace_file(
         .insert()
         .await?;
 
-        record_activity(workspace_id, actor, "file.attached", &format!("Added {file_name}")).await?;
+        record_activity(workspace_id, user.id, "file.attached", &format!("Added {file_name}")).await?;
 
         Ok(WorkspaceItemSummary {
             file_id: file_id.to_string(),
@@ -595,7 +625,7 @@ pub async fn edit_workspace_file(
 
         record_activity(
             workspace_id,
-            actor,
+            user.id,
             "file.edited",
             &format!("Renamed workspace item to {clean_name}"),
         )
@@ -625,23 +655,23 @@ pub async fn post_comment(
     db::transaction(async |_| {
         let _role = require_member_role(workspace_id, actor).await?;
 
-        let row = db::query!(
-            "INSERT INTO sharing_workspace_comments(workspace_id, file_id, author_user_id, body)
-             VALUES({workspace_id}, {file_id}, {actor}, {clean_body})
-             RETURNING id, floor(extract(epoch FROM created_at))::bigint::text AS created_at_unix"
-        )
-        .insert_returning()
-        .await?
-        .ok_or_else(|| laravel::abort_with(500, "Failed to save comment."))?;
+        let comment = create!(SharingWorkspaceComment {
+            workspace_id,
+            file_id,
+            author_user_id: user.id,
+            body: clean_body.clone(),
+            created_at: laravel::now().timestamp(),
+        })
+        .await?;
 
-        record_activity(workspace_id, actor, "comment.created", "Posted a workspace comment").await?;
+        record_activity(workspace_id, user.id, "comment.created", "Posted a workspace comment").await?;
 
         Ok(WorkspaceCommentSummary {
-            id: row.try_get::<i64>("id")?.to_string(),
+            id: comment.id.to_string(),
             file_id: file_id.map(|v| v.to_string()),
             author_user_id: actor.to_string(),
             body: clean_body,
-            created_at_unix: row.try_get("created_at_unix")?,
+            created_at_unix: comment.created_at.as_second().to_string(),
         })
     })
     .await

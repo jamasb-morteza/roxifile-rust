@@ -9,24 +9,31 @@ use crate::domains::media::dto::playlists::{
     validate_snapshot_label, validate_visibility,
 };
 use crate::domains::{catalog, identity};
-use crate::models::User;
+use crate::models::{
+    File, MediaPlaylist, MediaPlaylistFolder, MediaPlaylistFolderPolicy, MediaPlaylistSnapshot, ProtectionDevice,
+    ProtectionDeviceStatus, User,
+};
+use laravel::auth::Authorizable;
 use laravel::db;
+use laravel::model::create;
 use std::collections::{HashMap, HashSet};
 
 async fn has_active_device(user_id: i64) -> laravel::Result<bool> {
-    let active =
-        db::query!("SELECT EXISTS(SELECT 1 FROM protection_devices WHERE user_id = {user_id} AND status = 'active')")
-            .scalar::<bool>()
-            .await?;
-    Ok(active == Some(true))
+    let Ok(uid) = u64::try_from(user_id) else {
+        return Ok(false);
+    };
+    ProtectionDevice::query()
+        .filter(ProtectionDevice::user_id.eq(uid) & ProtectionDevice::status.eq(ProtectionDeviceStatus::Active))
+        .exists()
+        .await
 }
 
-fn map_folder(row: &laravel::db::Row) -> laravel::Result<PlaylistFolderSummary> {
-    Ok(PlaylistFolderSummary {
-        id: row.try_get::<i64>("id")?.to_string(),
-        parent_id: row.try_get::<Option<i64>>("parent_id")?.map(|v| v.to_string()),
-        name: row.try_get("name")?,
-    })
+fn map_folder_model(folder: MediaPlaylistFolder) -> PlaylistFolderSummary {
+    PlaylistFolderSummary {
+        id: folder.id.to_string(),
+        parent_id: folder.parent_id.map(|v| v.to_string()),
+        name: folder.name,
+    }
 }
 
 fn map_playlist_summary(row: &laravel::db::Row) -> laravel::Result<PlaylistSummary> {

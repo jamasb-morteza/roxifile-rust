@@ -5,8 +5,15 @@ use crate::domains::identity::{
         UserLimitsUsage, UserPlanItem,
     },
 };
-use crate::models::User;
-use laravel::{db, hash::Password};
+use crate::models::{
+    AccountAdministrator, ManagedTelegramDrive, TelegramDrive, TelegramSession, UploadTransfer, User,
+    UserLimitOverride, UserPlan,
+};
+use laravel::{
+    db,
+    hash::Password,
+    model::{create, row, update},
+};
 use serde_json::json;
 
 const FALLBACK_CONNECTIONS: i32 = 10;
@@ -84,63 +91,53 @@ async fn require_admin_password(actor: &User, password: &Password) -> laravel::R
     Ok(owner)
 }
 
-fn map_plan_row(row: &laravel::db::Row) -> laravel::Result<UserPlanItem> {
-    Ok(UserPlanItem {
-        id: row.try_get::<i64>("id")?.to_string(),
-        slug: row.try_get("slug")?,
-        name: row.try_get("name")?,
-        description: row.try_get("description")?,
-        is_default: row.try_get("is_default")?,
-        max_telegram_connections: row.try_get("max_telegram_connections")?,
-        max_drives_per_connection: row.try_get("max_drives_per_connection")?,
-        max_channel_drives: row.try_get("max_channel_drives")?,
-        max_bot_connections: row.try_get("max_bot_connections")?,
-        max_concurrent_uploads: row.try_get("max_concurrent_uploads")?,
-        users_count: row.try_get("users_count")?,
-    })
+fn map_plan_item(plan: UserPlan, users_count: i64) -> UserPlanItem {
+    UserPlanItem {
+        id: plan.id.to_string(),
+        slug: plan.slug,
+        name: plan.name,
+        description: plan.description,
+        is_default: plan.is_default,
+        max_telegram_connections: plan.max_telegram_connections,
+        max_drives_per_connection: plan.max_drives_per_connection,
+        max_channel_drives: plan.max_channel_drives,
+        max_bot_connections: plan.max_bot_connections,
+        max_concurrent_uploads: plan.max_concurrent_uploads,
+        users_count,
+    }
 }
 
 async fn load_plan_item(plan_id: i64) -> laravel::Result<UserPlanItem> {
-    let row = db::query!(
-        "SELECT p.id, p.slug, p.name, p.description, p.is_default,
-                p.max_telegram_connections, p.max_drives_per_connection,
-                p.max_channel_drives, p.max_bot_connections, p.max_concurrent_uploads,
-                (SELECT count(*)::bigint FROM users u
-                 WHERE u.plan_id = p.id OR (p.is_default AND u.plan_id IS NULL)) AS users_count
-         FROM user_plans p
-         WHERE p.id = {plan_id}"
-    )
-    .select_one()
-    .await?
-    .ok_or_else(|| laravel::abort(404))?;
-    map_plan_row(&row)
+    let plan = UserPlan::query()
+        .with_count(UserPlan::users)
+        .find(plan_id)
+        .await?
+        .ok_or_else(|| laravel::abort(404))?;
+    let mut users_count = i64::try_from(plan.users.count())?;
+    if plan.is_default {
+        users_count += i64::try_from(User::query().filter(User::plan_id.is_null()).count().await?)?;
+    }
+    Ok(map_plan_item(plan, users_count))
 }
 
 pub(crate) async fn effective_limits(user_id: i64) -> laravel::Result<EffectiveUserLimits> {
-    let row = db::query!(
-        "SELECT
-            p.id AS plan_id,
-            COALESCE(p.slug, 'standard') AS plan_slug,
-            COALESCE(p.name, 'Standard') AS plan_name,
-            COALESCE(o.max_telegram_connections, p.max_telegram_connections, {FALLBACK_CONNECTIONS}) AS max_telegram_connections,
-            COALESCE(o.max_drives_per_connection, p.max_drives_per_connection, {FALLBACK_DRIVES}) AS max_drives_per_connection,
-            COALESCE(o.max_channel_drives, p.max_channel_drives, {FALLBACK_CHANNELS}) AS max_channel_drives,
-            COALESCE(o.max_bot_connections, p.max_bot_connections, {FALLBACK_BOTS}) AS max_bot_connections,
-            COALESCE(o.max_concurrent_uploads, p.max_concurrent_uploads, {FALLBACK_CONCURRENT_UPLOADS}) AS max_concurrent_uploads,
-            (o.max_telegram_connections IS NOT NULL
-             OR o.max_drives_per_connection IS NOT NULL
-             OR o.max_channel_drives IS NOT NULL
-             OR o.max_bot_connections IS NOT NULL
-             OR o.max_concurrent_uploads IS NOT NULL) AS has_overrides
-         FROM users u
-         LEFT JOIN user_plans p ON p.id = COALESCE(u.plan_id, (SELECT id FROM user_plans WHERE is_default LIMIT 1))
-         LEFT JOIN user_limit_overrides o ON o.user_id = u.id
-         WHERE u.id = {user_id}"
-    )
-    .select_one()
-    .await?;
-
-    let Some(row) = row else {
+    let uid = match u64::try_from(user_id) {
+        Ok(id) => id,
+        Err(_) => {
+            return Ok(EffectiveUserLimits {
+                plan_id: None,
+                plan_slug: "standard".to_owned(),
+                plan_name: "Standard".to_owned(),
+                max_telegram_connections: FALLBACK_CONNECTIONS,
+                max_drives_per_connection: FALLBACK_DRIVES,
+                max_channel_drives: FALLBACK_CHANNELS,
+                max_bot_connections: FALLBACK_BOTS,
+                max_concurrent_uploads: FALLBACK_CONCURRENT_UPLOADS,
+                has_overrides: false,
+            });
+        }
+    };
+    let Some(user) = User::query().with((User::plan, User::limit_override)).find(uid).await? else {
         return Ok(EffectiveUserLimits {
             plan_id: None,
             plan_slug: "standard".to_owned(),
@@ -154,64 +151,129 @@ pub(crate) async fn effective_limits(user_id: i64) -> laravel::Result<EffectiveU
         });
     };
 
+    let plan = match user.plan.as_ref() {
+        Some(p) => Some(p.clone()),
+        None => UserPlan::query().filter(UserPlan::default_plan()).first().await?,
+    };
+    let ov = user.limit_override.as_ref();
+    let has_overrides = ov.is_some_and(|o| {
+        o.max_telegram_connections.is_some()
+            || o.max_drives_per_connection.is_some()
+            || o.max_channel_drives.is_some()
+            || o.max_bot_connections.is_some()
+            || o.max_concurrent_uploads.is_some()
+    });
+
     Ok(EffectiveUserLimits {
-        plan_id: row.try_get::<Option<i64>>("plan_id")?.map(|id| id.to_string()),
-        plan_slug: row.try_get("plan_slug")?,
-        plan_name: row.try_get("plan_name")?,
-        max_telegram_connections: row.try_get("max_telegram_connections")?,
-        max_drives_per_connection: row.try_get("max_drives_per_connection")?,
-        max_channel_drives: row.try_get("max_channel_drives")?,
-        max_bot_connections: row.try_get("max_bot_connections")?,
-        max_concurrent_uploads: row.try_get("max_concurrent_uploads")?,
-        has_overrides: row.try_get::<Option<bool>>("has_overrides")?.unwrap_or(false),
+        plan_id: plan.as_ref().map(|p| p.id.to_string()),
+        plan_slug: plan.as_ref().map_or_else(|| "standard".to_owned(), |p| p.slug.clone()),
+        plan_name: plan.as_ref().map_or_else(|| "Standard".to_owned(), |p| p.name.clone()),
+        max_telegram_connections: ov
+            .and_then(|o| o.max_telegram_connections)
+            .or_else(|| plan.as_ref().map(|p| p.max_telegram_connections))
+            .unwrap_or(FALLBACK_CONNECTIONS),
+        max_drives_per_connection: ov
+            .and_then(|o| o.max_drives_per_connection)
+            .or_else(|| plan.as_ref().map(|p| p.max_drives_per_connection))
+            .unwrap_or(FALLBACK_DRIVES),
+        max_channel_drives: ov
+            .and_then(|o| o.max_channel_drives)
+            .or_else(|| plan.as_ref().map(|p| p.max_channel_drives))
+            .unwrap_or(FALLBACK_CHANNELS),
+        max_bot_connections: ov
+            .and_then(|o| o.max_bot_connections)
+            .or_else(|| plan.as_ref().map(|p| p.max_bot_connections))
+            .unwrap_or(FALLBACK_BOTS),
+        max_concurrent_uploads: ov
+            .and_then(|o| o.max_concurrent_uploads)
+            .or_else(|| plan.as_ref().map(|p| p.max_concurrent_uploads))
+            .unwrap_or(FALLBACK_CONCURRENT_UPLOADS),
+        has_overrides,
     })
 }
 
 pub(crate) async fn user_limits_and_usage(actor: &User) -> laravel::Result<UserLimitsSummary> {
     let owner = i64::try_from(actor.id)?;
     let limits = effective_limits(owner).await?;
-    let row = db::query!(
-        "SELECT
-            (SELECT count(*)::bigint FROM telegram_sessions WHERE user_id={owner} AND state <> 'invalidated') AS active_telegram_connections,
-            (SELECT count(*)::bigint FROM telegram_sessions WHERE user_id={owner} AND kind='bot' AND state <> 'invalidated') AS active_bot_connections,
-            (
-                (SELECT count(*)::bigint FROM telegram_drives WHERE user_id={owner} AND destination_kind='channel')
-                + (SELECT count(*)::bigint FROM managed_telegram_drives WHERE user_id={owner} AND destination_kind='channel' AND state IN ('active','permission_lost'))
-            ) AS total_channel_drives,
-            (SELECT count(*)::bigint FROM upload_transfers
-             WHERE user_id={owner}
-               AND tus_terminated_at IS NULL
-               AND (tus_expires_at IS NULL OR tus_expires_at > clock_timestamp())
-               AND state IN ('queued','transferring','retry_waiting','ready_to_publish','publishing','verifying')) AS active_concurrent_uploads"
-    )
-    .select_one()
-    .await?
-    .ok_or_else(|| laravel::abort(404))?;
+    let active_telegram_connections = i64::try_from(
+        actor
+            .telegram_sessions()
+            .filter(TelegramSession::state.ne("invalidated"))
+            .count()
+            .await?,
+    )?;
+    let active_bot_connections = i64::try_from(
+        actor
+            .telegram_sessions()
+            .filter(TelegramSession::kind.eq("bot") & TelegramSession::state.ne("invalidated"))
+            .count()
+            .await?,
+    )?;
+    let personal_channel_drives = i64::try_from(
+        actor
+            .telegram_drives()
+            .filter(TelegramDrive::destination_kind.eq("channel"))
+            .count()
+            .await?,
+    )?;
+    let managed_channel_drives = i64::try_from(
+        ManagedTelegramDrive::query()
+            .filter(
+                ManagedTelegramDrive::user_id.eq(actor.id)
+                    & ManagedTelegramDrive::destination_kind.eq("channel")
+                    & ManagedTelegramDrive::state.is_in(["active", "permission_lost"]),
+            )
+            .count()
+            .await?,
+    )?;
+    let active_concurrent_uploads = i64::try_from(
+        actor
+            .upload_transfers()
+            .filter(
+                UploadTransfer::tus_terminated_at.is_null()
+                    & (UploadTransfer::tus_expires_at.is_null() | UploadTransfer::tus_expires_at.is_future())
+                    & UploadTransfer::state.is_in([
+                        "queued",
+                        "transferring",
+                        "retry_waiting",
+                        "ready_to_publish",
+                        "publishing",
+                        "verifying",
+                    ]),
+            )
+            .count()
+            .await?,
+    )?;
 
     Ok(UserLimitsSummary {
         limits,
         usage: UserLimitsUsage {
-            active_telegram_connections: row.try_get("active_telegram_connections")?,
-            active_bot_connections: row.try_get("active_bot_connections")?,
-            total_channel_drives: row.try_get("total_channel_drives")?,
-            active_concurrent_uploads: row.try_get("active_concurrent_uploads")?,
+            active_telegram_connections,
+            active_bot_connections,
+            total_channel_drives: personal_channel_drives + managed_channel_drives,
+            active_concurrent_uploads,
         },
     })
 }
 
 pub(crate) async fn list_plans_internal() -> laravel::Result<Vec<UserPlanItem>> {
-    let rows = db::query!(
-        "SELECT p.id, p.slug, p.name, p.description, p.is_default,
-                p.max_telegram_connections, p.max_drives_per_connection,
-                p.max_channel_drives, p.max_bot_connections, p.max_concurrent_uploads,
-                (SELECT count(*)::bigint FROM users u
-                 WHERE u.plan_id = p.id OR (p.is_default AND u.plan_id IS NULL)) AS users_count
-         FROM user_plans p
-         ORDER BY p.is_default DESC, p.id ASC"
-    )
-    .select()
-    .await?;
-    rows.iter().map(map_plan_row).collect()
+    let plans = UserPlan::query()
+        .with_count(UserPlan::users)
+        .order_by(UserPlan::is_default.desc())
+        .order_by(UserPlan::id)
+        .get()
+        .await?;
+    let unassigned = i64::try_from(User::query().filter(User::plan_id.is_null()).count().await?)?;
+    plans
+        .into_iter()
+        .map(|plan| {
+            let mut count = i64::try_from(plan.users.count())?;
+            if plan.is_default {
+                count += unassigned;
+            }
+            Ok(map_plan_item(plan, count))
+        })
+        .collect()
 }
 
 pub(in crate::domains::identity) async fn list_plans(actor: &User) -> laravel::Result<Vec<UserPlanItem>> {
@@ -237,31 +299,31 @@ pub(in crate::domains::identity) async fn create_plan(
 
     let plan_id = db::transaction(async |_| {
         let admin_id = require_admin_password(actor, password).await?;
-        let exists = db::query!("SELECT EXISTS(SELECT 1 FROM user_plans WHERE slug={slug})")
-            .scalar::<bool>()
-            .await?
-            .unwrap_or(false);
+        let exists = UserPlan::query().filter(UserPlan::slug.eq(&slug)).exists().await?;
         if exists {
             return Err(laravel::abort_with(409, "A plan with this slug already exists."));
         }
-        let id = db::query!(
-            "INSERT INTO user_plans
-             (slug, name, description, is_default, max_telegram_connections, max_drives_per_connection, max_channel_drives, max_bot_connections, max_concurrent_uploads)
-             VALUES ({slug}, {name}, {description}, FALSE, {max_conns}, {max_drives}, {max_channels}, {max_bots}, {max_uploads})
-             RETURNING id"
-        )
-        .scalar::<i64>()
-        .await?
-        .ok_or_else(|| laravel::abort(500))?;
+        let created = create!(UserPlan {
+            slug: &slug,
+            name,
+            description,
+            is_default: false,
+            max_telegram_connections: max_conns,
+            max_drives_per_connection: max_drives,
+            max_channel_drives: max_channels,
+            max_bot_connections: max_bots,
+            max_concurrent_uploads: max_uploads,
+        })
+        .await?;
         record_audit_event(
             Some(admin_id),
             None,
             "administrator_plan_created",
             "Administrator created a user plan",
-            json!({ "plan_id": id, "slug": slug }),
+            json!({ "plan_id": created.id, "slug": slug }),
         )
         .await?;
-        Ok(id)
+        Ok(created.id)
     })
     .await?;
 
@@ -280,56 +342,51 @@ pub(in crate::domains::identity) async fn update_plan(
     }
     db::transaction(async |_| {
         let admin_id = require_admin_password(actor, password).await?;
-        let current = db::query!(
-            "SELECT slug, name, description, max_telegram_connections, max_drives_per_connection,
-                    max_channel_drives, max_bot_connections, max_concurrent_uploads
-             FROM user_plans WHERE id={plan_id} FOR UPDATE"
-        )
-        .select_one()
-        .await?
-        .ok_or_else(|| laravel::abort(404))?;
-        let slug: String = current.try_get("slug")?;
+        let mut plan = UserPlan::query()
+            .filter(UserPlan::id.eq(plan_id))
+            .lock_for_update()
+            .first()
+            .await?
+            .ok_or_else(|| laravel::abort(404))?;
+        let slug = plan.slug.clone();
         let name = match dto.name {
             Some(ref raw) => validate_name(raw)?,
-            None => current.try_get("name")?,
+            None => plan.name.clone(),
         };
         let description = match dto.description {
             Some(ref raw) => validate_description(raw)?,
-            None => current.try_get("description")?,
+            None => plan.description.clone(),
         };
         let max_conns = match dto.max_telegram_connections {
             Some(v) => validate_limit_range(v, 0, 1000, "Max Telegram connections")?,
-            None => current.try_get("max_telegram_connections")?,
+            None => plan.max_telegram_connections,
         };
         let max_drives = match dto.max_drives_per_connection {
             Some(v) => validate_limit_range(v, 0, 1000, "Max drives per connection")?,
-            None => current.try_get("max_drives_per_connection")?,
+            None => plan.max_drives_per_connection,
         };
         let max_channels = match dto.max_channel_drives {
             Some(v) => validate_limit_range(v, 0, 1000, "Max channel drives")?,
-            None => current.try_get("max_channel_drives")?,
+            None => plan.max_channel_drives,
         };
         let max_bots = match dto.max_bot_connections {
             Some(v) => validate_limit_range(v, 0, 1000, "Max bot connections")?,
-            None => current.try_get("max_bot_connections")?,
+            None => plan.max_bot_connections,
         };
         let max_uploads = match dto.max_concurrent_uploads {
             Some(v) => validate_limit_range(v, 1, 1000, "Max concurrent uploads")?,
-            None => current.try_get("max_concurrent_uploads")?,
+            None => plan.max_concurrent_uploads,
         };
 
-        db::query!(
-            "UPDATE user_plans
-             SET name={name}, description={description},
-                 max_telegram_connections={max_conns},
-                 max_drives_per_connection={max_drives},
-                 max_channel_drives={max_channels},
-                 max_bot_connections={max_bots},
-                 max_concurrent_uploads={max_uploads},
-                 updated_at=clock_timestamp()
-             WHERE id={plan_id}"
-        )
-        .update()
+        update!(plan {
+            name,
+            description,
+            max_telegram_connections: max_conns,
+            max_drives_per_connection: max_drives,
+            max_channel_drives: max_channels,
+            max_bot_connections: max_bots,
+            max_concurrent_uploads: max_uploads,
+        })
         .await?;
 
         record_audit_event(
@@ -358,18 +415,17 @@ pub(in crate::domains::identity) async fn set_default_plan(
     }
     db::transaction(async |_| {
         let admin_id = require_admin_password(actor, password).await?;
-        let exists = db::query!("SELECT id FROM user_plans WHERE id={plan_id} FOR UPDATE")
-            .scalar::<i64>()
-            .await?;
-        if exists.is_none() {
-            return Err(laravel::abort(404));
-        }
-        db::query!("UPDATE user_plans SET is_default=FALSE, updated_at=clock_timestamp() WHERE is_default")
-            .update()
-            .await?;
-        db::query!("UPDATE user_plans SET is_default=TRUE, updated_at=clock_timestamp() WHERE id={plan_id}")
-            .update()
-            .await?;
+        let mut plan = UserPlan::query()
+            .filter(UserPlan::id.eq(plan_id))
+            .lock_for_update()
+            .first()
+            .await?
+            .ok_or_else(|| laravel::abort(404))?;
+        update!(UserPlan::query().filter(UserPlan::default_plan()) {
+            is_default: false,
+        })
+        .await?;
+        update!(plan { is_default: true }).await?;
         record_audit_event(
             Some(admin_id),
             None,
@@ -416,43 +472,31 @@ pub(in crate::domains::identity) async fn assign_user_limits(
         .map(|v| validate_limit_range(v, 1, 1000, "Max concurrent uploads"))
         .transpose()?;
 
+    let target_uid = u64::try_from(target_user_id)?;
     db::transaction(async |_| {
         let admin_id = require_admin_password(actor, password).await?;
-        let target_exists = db::query!("SELECT id FROM users WHERE id={target_user_id} FOR UPDATE")
-            .scalar::<i64>()
-            .await?;
-        if target_exists.is_none() {
-            return Err(laravel::abort(404));
-        }
-        if target_user_id != admin_id {
-            let target_is_admin =
-                db::query!("SELECT EXISTS(SELECT 1 FROM account_administrators WHERE user_id={target_user_id})")
-                    .scalar::<bool>()
-                    .await?
-                    .unwrap_or(false);
-            if target_is_admin {
-                return Err(laravel::abort_with(
-                    403,
-                    "Cannot modify another administrator's plan or limits.",
-                ));
-            }
+        let mut target_user = User::query()
+            .filter(User::id.eq(target_uid))
+            .lock_for_update()
+            .first()
+            .await?
+            .ok_or_else(|| laravel::abort(404))?;
+        if target_user_id != admin_id && AccountAdministrator::find(target_uid).await?.is_some() {
+            return Err(laravel::abort_with(
+                403,
+                "Cannot modify another administrator's plan or limits.",
+            ));
         }
         if let Some(plan_id) = dto.plan_id {
             if plan_id <= 0 {
                 return Err(laravel::abort_with(422, "Invalid plan identifier."));
             }
-            let plan_exists = db::query!("SELECT EXISTS(SELECT 1 FROM user_plans WHERE id={plan_id})")
-                .scalar::<bool>()
-                .await?
-                .unwrap_or(false);
-            if !plan_exists {
+            if UserPlan::find(plan_id).await?.is_none() {
                 return Err(laravel::abort_with(404, "Selected plan was not found."));
             }
         }
         let next_plan_id = dto.plan_id;
-        db::query!("UPDATE users SET plan_id={next_plan_id}, updated_at=clock_timestamp() WHERE id={target_user_id}")
-            .update()
-            .await?;
+        update!(target_user { plan_id: next_plan_id }).await?;
 
         let all_none = ov_conns.is_none()
             && ov_drives.is_none()
@@ -460,25 +504,31 @@ pub(in crate::domains::identity) async fn assign_user_limits(
             && ov_bots.is_none()
             && ov_uploads.is_none();
         if all_none {
-            db::query!("DELETE FROM user_limit_overrides WHERE user_id={target_user_id}")
+            UserLimitOverride::query()
+                .filter(UserLimitOverride::user_id.eq(target_uid))
                 .delete()
                 .await?;
         } else {
-            db::query!(
-                "INSERT INTO user_limit_overrides
-                 (user_id, max_telegram_connections, max_drives_per_connection, max_channel_drives, max_bot_connections, max_concurrent_uploads, updated_by_user_id)
-                 VALUES ({target_user_id}, {ov_conns}, {ov_drives}, {ov_channels}, {ov_bots}, {ov_uploads}, {admin_id})
-                 ON CONFLICT (user_id)
-                 DO UPDATE SET
-                    max_telegram_connections = EXCLUDED.max_telegram_connections,
-                    max_drives_per_connection = EXCLUDED.max_drives_per_connection,
-                    max_channel_drives = EXCLUDED.max_channel_drives,
-                    max_bot_connections = EXCLUDED.max_bot_connections,
-                    max_concurrent_uploads = EXCLUDED.max_concurrent_uploads,
-                    updated_by_user_id = EXCLUDED.updated_by_user_id,
-                    updated_at = clock_timestamp()"
+            UserLimitOverride::upsert(
+                row!([UserLimitOverride {
+                    user_id: target_uid,
+                    max_telegram_connections: ov_conns,
+                    max_drives_per_connection: ov_drives,
+                    max_channel_drives: ov_channels,
+                    max_bot_connections: ov_bots,
+                    max_concurrent_uploads: ov_uploads,
+                    updated_by_user_id: Some(actor.id),
+                }]),
+                [UserLimitOverride::user_id],
+                (
+                    UserLimitOverride::max_telegram_connections,
+                    UserLimitOverride::max_drives_per_connection,
+                    UserLimitOverride::max_channel_drives,
+                    UserLimitOverride::max_bot_connections,
+                    UserLimitOverride::max_concurrent_uploads,
+                    UserLimitOverride::updated_by_user_id,
+                ),
             )
-            .insert()
             .await?;
         }
 

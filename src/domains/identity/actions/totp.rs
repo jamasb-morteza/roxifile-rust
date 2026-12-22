@@ -1,8 +1,10 @@
 use super::super::services::totp as svc;
 use super::administrators::record_audit_event;
-use crate::models::User;
+use crate::models::{AccountTotpFactor, User};
 use laravel::db;
 use laravel::hash::Password;
+use laravel::model::{row, update};
+use laravel::time::Timestamp;
 use serde::Serialize;
 
 #[derive(Clone, Debug, Serialize)]
@@ -32,27 +34,15 @@ pub struct TotpVerifySummary {
 }
 
 fn current_unix_secs() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
+    laravel::now().timestamp().as_second()
 }
 
-fn parse_hashes(raw: &str) -> Vec<String> {
-    serde_json::from_str::<Vec<String>>(raw).unwrap_or_default()
+fn parse_hashes(value: &serde_json::Value) -> Vec<String> {
+    serde_json::from_value::<Vec<String>>(value.clone()).unwrap_or_default()
 }
 
 pub(crate) async fn status(user: &User) -> laravel::Result<TotpStatusSummary> {
-    let owner = i64::try_from(user.id)?;
-    let Some(row) = db::query!(
-        "SELECT confirmed_at IS NOT NULL AS confirmed, recovery_hashes::text AS hashes
-         FROM account_totp_factors
-         WHERE user_id = {owner}
-         LIMIT 1"
-    )
-    .select_one()
-    .await?
-    else {
+    let Some(factor) = AccountTotpFactor::find(user.id).await? else {
         return Ok(TotpStatusSummary {
             enabled: false,
             pending: false,
@@ -60,9 +50,8 @@ pub(crate) async fn status(user: &User) -> laravel::Result<TotpStatusSummary> {
         });
     };
 
-    let confirmed: bool = row.try_get("confirmed")?;
-    let hashes_raw: String = row.try_get("hashes")?;
-    let hashes = parse_hashes(&hashes_raw);
+    let confirmed = factor.confirmed_at.is_some();
+    let hashes = parse_hashes(&factor.recovery_hashes);
     Ok(TotpStatusSummary {
         enabled: confirmed,
         pending: !confirmed,
@@ -74,13 +63,11 @@ pub(crate) async fn setup(user: &User, current_password: &Password) -> laravel::
     if !laravel::hash::check(current_password, &user.password).await {
         return Err(laravel::abort_with(403, "Current password does not match."));
     }
-    let owner = i64::try_from(user.id)?;
-    let existing_confirmed = db::query!(
-        "SELECT EXISTS(SELECT 1 FROM account_totp_factors WHERE user_id = {owner} AND confirmed_at IS NOT NULL)"
-    )
-    .scalar::<bool>()
-    .await?;
-    if existing_confirmed == Some(true) {
+    let existing_confirmed = AccountTotpFactor::query()
+        .filter(AccountTotpFactor::user_id.eq(user.id) & AccountTotpFactor::confirmed_at.is_not_null())
+        .exists()
+        .await?;
+    if existing_confirmed {
         return Err(laravel::abort_with(
             409,
             "Disable existing two-factor authentication before enrolling a new secret.",
@@ -90,17 +77,22 @@ pub(crate) async fn setup(user: &User, current_password: &Password) -> laravel::
     let secret_base32 = svc::generate_secret_base32()?;
     let otpauth_uri = svc::build_otpauth_uri("RoxiFile", &user.email, &secret_base32);
 
-    db::query!(
-        "INSERT INTO account_totp_factors (user_id, secret_base32, confirmed_at, last_used_step, recovery_hashes)
-         VALUES ({owner}, {secret_base32}, NULL, NULL, '[]'::jsonb)
-         ON CONFLICT (user_id) DO UPDATE
-         SET secret_base32 = EXCLUDED.secret_base32,
-             confirmed_at = NULL,
-             last_used_step = NULL,
-             recovery_hashes = '[]'::jsonb,
-             updated_at = clock_timestamp()"
+    AccountTotpFactor::upsert(
+        row!([AccountTotpFactor {
+            user_id: user.id,
+            secret_base32: &secret_base32,
+            confirmed_at: None::<Timestamp>,
+            last_used_step: None::<i64>,
+            recovery_hashes: serde_json::json!([]),
+        }]),
+        [AccountTotpFactor::user_id],
+        (
+            AccountTotpFactor::secret_base32,
+            AccountTotpFactor::confirmed_at,
+            AccountTotpFactor::last_used_step,
+            AccountTotpFactor::recovery_hashes,
+        ),
     )
-    .insert()
     .await?;
 
     Ok(TotpSetupSummary {
@@ -113,41 +105,31 @@ pub(crate) async fn confirm(user: &User, code: &str) -> laravel::Result<TotpConf
     let owner = i64::try_from(user.id)?;
     let recovery_codes = svc::generate_recovery_codes()?;
     let hashed: Vec<String> = recovery_codes.iter().map(|c| svc::hash_recovery_code(c)).collect();
-    let hashed_json = serde_json::to_string(&hashed)?;
+    let hashed_json = serde_json::to_value(&hashed)?;
     let now = current_unix_secs();
 
     db::transaction(async |_| {
-        let Some(row) = db::query!(
-            "SELECT secret_base32, confirmed_at IS NOT NULL AS confirmed, last_used_step
-             FROM account_totp_factors
-             WHERE user_id = {owner}
-             LIMIT 1
-             FOR UPDATE"
-        )
-        .select_one()
-        .await?
+        let Some(mut factor) = AccountTotpFactor::query()
+            .filter(AccountTotpFactor::user_id.eq(user.id))
+            .lock_for_update()
+            .first()
+            .await?
         else {
             return Err(laravel::abort_with(404, "Start two-factor setup before confirming."));
         };
 
-        if row.try_get::<bool>("confirmed")? {
+        if factor.confirmed_at.is_some() {
             return Err(laravel::abort_with(409, "Two-factor authentication is already active."));
         }
-        let secret: String = row.try_get("secret_base32")?;
-        let last_step: Option<i64> = row.try_get("last_used_step")?;
-        let Some(step) = svc::verify_totp_code(&secret, code, now, last_step) else {
+        let Some(step) = svc::verify_totp_code(&factor.secret_base32, code, now, factor.last_used_step) else {
             return Err(laravel::abort_with(422, "Invalid two-factor verification code."));
         };
 
-        db::query!(
-            "UPDATE account_totp_factors
-             SET confirmed_at = clock_timestamp(),
-                 last_used_step = {step},
-                 recovery_hashes = {hashed_json}::jsonb,
-                 updated_at = clock_timestamp()
-             WHERE user_id = {owner}"
-        )
-        .update()
+        update!(factor {
+            confirmed_at: laravel::now(),
+            last_used_step: step,
+            recovery_hashes: hashed_json,
+        })
         .await?;
 
         record_audit_event(
@@ -170,36 +152,25 @@ pub(crate) async fn confirm(user: &User, code: &str) -> laravel::Result<TotpConf
 }
 
 async fn consume_factor_code(owner: i64, code: &str) -> laravel::Result<(&'static str, usize)> {
+    let uid = u64::try_from(owner)?;
     let now = current_unix_secs();
     db::transaction(async |_| {
-        let Some(row) = db::query!(
-            "SELECT secret_base32, confirmed_at IS NOT NULL AS confirmed, last_used_step, recovery_hashes::text AS hashes
-             FROM account_totp_factors
-             WHERE user_id = {owner}
-             LIMIT 1
-             FOR UPDATE"
-        )
-        .select_one()
-        .await?
+        let Some(mut factor) = AccountTotpFactor::query()
+            .filter(AccountTotpFactor::user_id.eq(uid))
+            .lock_for_update()
+            .first()
+            .await?
         else {
             return Err(laravel::abort_with(404, "Two-factor authentication is not enabled."));
         };
 
-        if !row.try_get::<bool>("confirmed")? {
+        if factor.confirmed_at.is_none() {
             return Err(laravel::abort_with(404, "Two-factor authentication is not confirmed."));
         }
-        let secret: String = row.try_get("secret_base32")?;
-        let last_step: Option<i64> = row.try_get("last_used_step")?;
-        let mut hashes = parse_hashes(&row.try_get::<String>("hashes")?);
+        let mut hashes = parse_hashes(&factor.recovery_hashes);
 
-        if let Some(step) = svc::verify_totp_code(&secret, code, now, last_step) {
-            db::query!(
-                "UPDATE account_totp_factors
-                 SET last_used_step = {step}, updated_at = clock_timestamp()
-                 WHERE user_id = {owner}"
-            )
-            .update()
-            .await?;
+        if let Some(step) = svc::verify_totp_code(&factor.secret_base32, code, now, factor.last_used_step) {
+            update!(factor { last_used_step: step }).await?;
             return Ok(("totp", hashes.len()));
         }
 
@@ -207,13 +178,10 @@ async fn consume_factor_code(owner: i64, code: &str) -> laravel::Result<(&'stati
         if let Some(pos) = hashes.iter().position(|h| h == &target_hash) {
             hashes.remove(pos);
             let remaining = hashes.len();
-            let updated_json = serde_json::to_string(&hashes)?;
-            db::query!(
-                "UPDATE account_totp_factors
-                 SET recovery_hashes = {updated_json}::jsonb, updated_at = clock_timestamp()
-                 WHERE user_id = {owner}"
-            )
-            .update()
+            let updated_json = serde_json::to_value(&hashes)?;
+            update!(factor {
+                recovery_hashes: updated_json,
+            })
             .await?;
             return Ok(("recovery", remaining));
         }
@@ -234,12 +202,11 @@ pub(crate) async fn verify(user: &User, code: &str) -> laravel::Result<TotpVerif
 }
 
 pub(crate) async fn is_enabled_for_user(user_id: i64) -> laravel::Result<bool> {
-    Ok(db::query!(
-        "SELECT EXISTS(SELECT 1 FROM account_totp_factors WHERE user_id = {user_id} AND confirmed_at IS NOT NULL)"
-    )
-    .scalar::<bool>()
-    .await?
-        == Some(true))
+    let uid = u64::try_from(user_id)?;
+    AccountTotpFactor::query()
+        .filter(AccountTotpFactor::user_id.eq(uid) & AccountTotpFactor::confirmed_at.is_not_null())
+        .exists()
+        .await
 }
 
 pub(crate) async fn verify_for_user_id(user_id: i64, code: &str) -> laravel::Result<()> {
@@ -253,7 +220,8 @@ pub(crate) async fn disable(user: &User, current_password: &Password, code: &str
     }
     let owner = i64::try_from(user.id)?;
     let _ = consume_factor_code(owner, code).await?;
-    db::query!("DELETE FROM account_totp_factors WHERE user_id = {owner}")
+    AccountTotpFactor::query()
+        .filter(AccountTotpFactor::user_id.eq(user.id))
         .delete()
         .await?;
     record_audit_event(

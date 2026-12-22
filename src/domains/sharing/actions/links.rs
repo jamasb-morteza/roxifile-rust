@@ -5,39 +5,41 @@ use crate::domains::sharing::dto::links::{
     validate_optional_password,
 };
 use crate::domains::{catalog, identity, storage};
-use crate::models::User;
+use crate::models::{Directory, File, SharingLink, SharingLinkPolicy, SharingSaveRequest, User};
+use laravel::auth::Authorizable;
 use laravel::db;
+use laravel::model::{create, update};
+use laravel::time::Timestamp;
 
-fn map_link_row(row: &laravel::db::Row) -> laravel::Result<ShareLinkSummary> {
-    Ok(ShareLinkSummary {
-        id: row.try_get::<i64>("id")?.to_string(),
-        target_kind: row.try_get("target_kind")?,
-        target_id: row.try_get::<i64>("target_id")?.to_string(),
-        audience: row.try_get("audience")?,
-        recipient_user_id: row.try_get::<Option<i64>>("recipient_user_id")?.map(|v| v.to_string()),
-        has_password: row.try_get("has_password")?,
-        allow_download: row.try_get("allow_download")?,
-        max_downloads: row.try_get("max_downloads")?,
-        download_count: row.try_get("download_count")?,
-        expires_at_unix: row.try_get("expires_at_unix")?,
-        revoked_at_unix: row.try_get("revoked_at_unix")?,
-    })
+fn map_link(link: &SharingLink) -> ShareLinkSummary {
+    ShareLinkSummary {
+        id: link.id.to_string(),
+        target_kind: link.target_kind.clone(),
+        target_id: link.target_id.to_string(),
+        audience: link.audience.clone(),
+        recipient_user_id: link.recipient_user_id.map(|v| v.to_string()),
+        has_password: link.password_hash.is_some(),
+        allow_download: link.allow_download,
+        max_downloads: link.max_downloads,
+        download_count: link.download_count,
+        expires_at_unix: link.expires_at.map(|ts| ts.as_second().to_string()),
+        revoked_at_unix: link.revoked_at.map(|ts| ts.as_second().to_string()),
+    }
 }
 
-async fn load_link(owner: i64, id: i64) -> laravel::Result<ShareLinkSummary> {
-    let row = db::query!(
-        "SELECT id, target_kind, target_id, audience, recipient_user_id,
-            (password_hash IS NOT NULL) AS has_password,
-            allow_download, max_downloads, download_count,
-            floor(extract(epoch FROM expires_at))::bigint::text AS expires_at_unix,
-            floor(extract(epoch FROM revoked_at))::bigint::text AS revoked_at_unix
-         FROM sharing_links
-         WHERE owner_id = {owner} AND id = {id}"
-    )
-    .select_one()
-    .await?
-    .ok_or_else(|| laravel::abort_with(404, "Share link not found."))?;
-    map_link_row(&row)
+fn map_incoming(link: &SharingLink) -> IncomingShareSummary {
+    IncomingShareSummary {
+        id: link.id.to_string(),
+        owner_id: link.owner_id.to_string(),
+        target_kind: link.target_kind.clone(),
+        target_id: link.target_id.to_string(),
+        audience: link.audience.clone(),
+        allow_download: link.allow_download,
+        has_password: link.password_hash.is_some(),
+        max_downloads: link.max_downloads,
+        download_count: link.download_count,
+        expires_at_unix: link.expires_at.map(|ts| ts.as_second().to_string()),
+    }
 }
 
 pub async fn create_share_link(user: &User, input: CreateShareLinkInput) -> laravel::Result<CreatedShareLink> {
@@ -50,38 +52,42 @@ pub async fn create_share_link(user: &User, input: CreateShareLinkInput) -> lara
     };
     let (token, token_hash) = generate_opaque_token()?;
 
+    let recipient_uid = input
+        .recipient_user_id
+        .map(|id| {
+            if id == owner {
+                return Err(laravel::abort_with(422, "Cannot share directly with yourself."));
+            }
+            u64::try_from(id).map_err(|_| laravel::abort_with(422, "Invalid recipient user identifier."))
+        })
+        .transpose()?;
+
     db::transaction(async |_| {
         catalog::lock_owner(owner).await?;
         let target_exists = if input.target_kind == "file" {
-            db::query!(
-                "SELECT 1 FROM files WHERE user_id = {owner} AND id = {input.target_id} AND deleted_at IS NULL LIMIT 1"
-            )
-            .scalar::<i32>()
-            .await?
-            .is_some()
+            File::query()
+                .filter(File::user_id.eq(user.id) & File::id.eq(input.target_id) & File::deleted_at.is_null())
+                .exists()
+                .await?
         } else {
-            db::query!(
-                "SELECT 1 FROM directories WHERE user_id = {owner} AND id = {input.target_id} AND deleted_at IS NULL LIMIT 1"
-            )
-            .scalar::<i32>()
-            .await?
-            .is_some()
+            Directory::query()
+                .filter(
+                    Directory::user_id.eq(user.id)
+                        & Directory::id.eq(input.target_id)
+                        & Directory::deleted_at.is_null(),
+                )
+                .exists()
+                .await?
         };
         if !target_exists {
             return Err(laravel::abort_with(404, "Share target not found."));
         }
 
-        if let Some(recipient_id) = input.recipient_user_id {
-            if recipient_id == owner {
-                return Err(laravel::abort_with(422, "Cannot share directly with yourself."));
-            }
-            let verified = db::query!(
-                "SELECT email_verified_at IS NOT NULL FROM users WHERE id = {recipient_id} LIMIT 1"
-            )
-            .scalar::<bool>()
-            .await?
-            .ok_or_else(|| laravel::abort_with(404, "Recipient user not found."))?;
-            if !verified {
+        if let Some(recipient_id) = recipient_uid {
+            let recipient = User::find(recipient_id)
+                .await?
+                .ok_or_else(|| laravel::abort_with(404, "Recipient user not found."))?;
+            if recipient.email_verified_at.is_none() {
                 return Err(laravel::abort_with(
                     422,
                     "Recipient account email must be verified for direct sharing.",
@@ -89,79 +95,63 @@ pub async fn create_share_link(user: &User, input: CreateShareLinkInput) -> lara
             }
         }
 
-        let link_id = db::query!(
-            "INSERT INTO sharing_links(
-                owner_id, target_kind, target_id, audience, recipient_user_id,
-                token_hash, password_hash, expires_at, max_downloads, allow_download
-             )
-             VALUES(
-                {owner}, {input.target_kind}, {input.target_id}, {input.audience}, {input.recipient_user_id},
-                {token_hash}, {password_hash},
-                clock_timestamp() + ({input.expires_in_seconds}::bigint * interval '1 second'),
-                {input.max_downloads}, {input.allow_download}
-             )
-             RETURNING id"
-        )
-        .insert_returning()
-        .await?
-        .ok_or_else(|| laravel::abort_with(500, "Failed to create share link."))?
-        .try_get::<i64>("id")?;
+        let now = laravel::now().timestamp();
+        let expires_at = input
+            .expires_in_seconds
+            .map(|secs| {
+                Timestamp::from_second(now.as_second().saturating_add(secs))
+                    .map_err(|_| laravel::abort_with(422, "Invalid expiration duration."))
+            })
+            .transpose()?;
+        let link = create!(SharingLink {
+            owner_id: user.id,
+            target_kind: input.target_kind,
+            target_id: input.target_id,
+            audience: input.audience,
+            recipient_user_id: recipient_uid,
+            token_hash,
+            password_hash,
+            expires_at,
+            max_downloads: input.max_downloads,
+            allow_download: input.allow_download,
+            revoked_at: None,
+            created_at: now,
+            updated_at: now,
+        })
+        .await?;
 
-        let link = load_link(owner, link_id).await?;
-        Ok(CreatedShareLink { link, token })
+        Ok(CreatedShareLink {
+            link: map_link(&link),
+            token,
+        })
     })
     .await
 }
 
 pub async fn list_outgoing_shares(user: &User) -> laravel::Result<Vec<ShareLinkSummary>> {
-    let owner = identity::owner(user)?;
-    let rows = db::query!(
-        "SELECT id, target_kind, target_id, audience, recipient_user_id,
-            (password_hash IS NOT NULL) AS has_password,
-            allow_download, max_downloads, download_count,
-            floor(extract(epoch FROM expires_at))::bigint::text AS expires_at_unix,
-            floor(extract(epoch FROM revoked_at))::bigint::text AS revoked_at_unix
-         FROM sharing_links
-         WHERE owner_id = {owner}
-         ORDER BY id DESC"
-    )
-    .select()
-    .await?;
-    rows.iter().map(map_link_row).collect()
+    let _ = identity::owner(user)?;
+    let links = SharingLink::query()
+        .filter(SharingLink::owner_id.eq(user.id))
+        .order_by(SharingLink::id.desc())
+        .get()
+        .await?;
+    Ok(links.iter().map(map_link).collect())
 }
 
 pub async fn list_incoming_shares(user: &User) -> laravel::Result<Vec<IncomingShareSummary>> {
-    let actor = identity::owner(user)?;
-    let rows = db::query!(
-        "SELECT id, owner_id, target_kind, target_id, audience, allow_download,
-            (password_hash IS NOT NULL) AS has_password,
-            max_downloads, download_count,
-            floor(extract(epoch FROM expires_at))::bigint::text AS expires_at_unix
-         FROM sharing_links
-         WHERE recipient_user_id = {actor}
-           AND revoked_at IS NULL
-           AND (expires_at IS NULL OR expires_at > clock_timestamp())
-         ORDER BY id DESC"
-    )
-    .select()
-    .await?;
+    let _ = identity::owner(user)?;
+    let now = laravel::now().timestamp();
+    let links = SharingLink::query()
+        .filter(SharingLink::recipient_user_id.eq(Some(user.id)) & SharingLink::active())
+        .order_by(SharingLink::id.desc())
+        .get()
+        .await?;
 
-    rows.iter()
-        .map(|row| {
-            Ok(IncomingShareSummary {
-                id: row.try_get::<i64>("id")?.to_string(),
-                owner_id: row.try_get::<i64>("owner_id")?.to_string(),
-                target_kind: row.try_get("target_kind")?,
-                target_id: row.try_get::<i64>("target_id")?.to_string(),
-                audience: row.try_get("audience")?,
-                allow_download: row.try_get("allow_download")?,
-                has_password: row.try_get("has_password")?,
-                max_downloads: row.try_get("max_downloads")?,
-                download_count: row.try_get("download_count")?,
-                expires_at_unix: row.try_get("expires_at_unix")?,
-            })
-        })
-        .collect()
+    Ok(links
+        .iter()
+        .filter(|link| link.expires_at.is_none_or(|exp| exp > now))
+        .map(map_incoming)
+        .collect())
 }
 
 pub async fn revoke_share_link(user: &User, link_id: i64) -> laravel::Result<ShareLinkSummary> {
@@ -172,17 +162,19 @@ pub async fn revoke_share_link(user: &User, link_id: i64) -> laravel::Result<Sha
 
     db::transaction(async |_| {
         catalog::lock_owner(owner).await?;
-        let affected = db::query!(
-            "UPDATE sharing_links
-             SET revoked_at = COALESCE(revoked_at, clock_timestamp()), updated_at = clock_timestamp()
-             WHERE owner_id = {owner} AND id = {link_id}"
-        )
-        .update()
-        .await?;
-        if affected == 0 {
+        let mut link = SharingLink::find(link_id)
+            .await?
+            .ok_or_else(|| laravel::abort_with(404, "Share link not found."))?;
+        if !user.can(SharingLinkPolicy::delete, &link).await? {
             return Err(laravel::abort_with(404, "Share link not found."));
         }
-        load_link(owner, link_id).await
+        let now = laravel::now().timestamp();
+        update!(link {
+            revoked_at: Some(link.revoked_at.unwrap_or(now)),
+            updated_at: now,
+        })
+        .await?;
+        Ok(map_link(&link))
     })
     .await
 }
@@ -329,12 +321,10 @@ pub async fn save_shared_file_to_library(
         }
 
         if let Some(dir_id) = destination_directory_id {
-            let dest_ok = db::query!(
-                "SELECT 1 FROM directories WHERE user_id = {recipient} AND id = {dir_id} AND deleted_at IS NULL LIMIT 1"
-            )
-            .scalar::<i32>()
-            .await?
-            .is_some();
+            let dest_ok = Directory::query()
+                .filter(Directory::user_id.eq(user.id) & Directory::id.eq(dir_id) & Directory::deleted_at.is_null())
+                .exists()
+                .await?;
             if !dest_ok {
                 return Err(laravel::abort_with(404, "Destination folder not found."));
             }
@@ -366,24 +356,24 @@ pub async fn save_shared_file_to_library(
             .await
             .map_err(|_| laravel::abort_with(507, "Recipient storage quota exceeded."))?;
 
-        let save_id = db::query!(
-            "INSERT INTO sharing_save_requests(
-                share_link_id, source_owner_id, source_file_id, recipient_user_id,
-                destination_directory_id, copied_name, size_bytes, expected_sha256, status
-             )
-             VALUES(
-                {share_link_id}, {source_owner}, {source_file_id}, {recipient},
-                {destination_directory_id}, {clean_name}, {size_bytes}, {expected_sha256}, 'completed'
-             )
-             RETURNING id"
-        )
-        .insert_returning()
-        .await?
-        .ok_or_else(|| laravel::abort_with(500, "Failed to record library save request."))?
-        .try_get::<i64>("id")?;
+        let source_owner_uid = u64::try_from(source_owner)
+            .map_err(|_| laravel::abort_with(500, "Invalid share owner identifier."))?;
+        let save = create!(SharingSaveRequest {
+            share_link_id,
+            source_owner_id: source_owner_uid,
+            source_file_id,
+            recipient_user_id: user.id,
+            destination_directory_id,
+            copied_name: clean_name.clone(),
+            size_bytes,
+            expected_sha256: expected_sha256.clone(),
+            status: "completed".to_owned(),
+            created_at: laravel::now().timestamp(),
+        })
+        .await?;
 
         Ok(SaveRequestSummary {
-            id: save_id.to_string(),
+            id: save.id.to_string(),
             share_link_id: share_link_id.to_string(),
             source_owner_id: source_owner.to_string(),
             source_file_id: source_file_id.to_string(),
@@ -391,7 +381,7 @@ pub async fn save_shared_file_to_library(
             copied_name: clean_name,
             size_bytes: size_bytes.to_string(),
             expected_sha256,
-            status: "completed".to_owned(),
+            status: save.status,
         })
     })
     .await

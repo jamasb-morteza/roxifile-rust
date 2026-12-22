@@ -5,30 +5,23 @@ use super::super::dto::system_messaging::{
 use super::super::services::telegram_auth;
 use super::administrators;
 use crate::config::{TelegramAuth, TelegramSystemMessaging};
-use crate::models::User;
-use laravel::{db, hash::Password};
+use crate::models::{
+    AppTelegramMessagingSetting, ManagedTelegramAccount, TelegramSession, TelegramSystemMessage, User,
+};
+use laravel::{
+    db,
+    hash::Password,
+    model::{Relation, create, row, update},
+};
 use std::future::Future;
 
 const MAX_SYSTEM_MESSAGE_ATTEMPTS: i32 = 5;
 
 pub(crate) async fn effective_settings() -> laravel::Result<(TelegramMessagingTransport, Option<i64>)> {
-    let row = db::query!(
-        "SELECT transport, admin_telegram_session_id
-         FROM app_telegram_messaging_settings
-         WHERE id = 1
-         LIMIT 1"
-    )
-    .select()
-    .await?
-    .into_iter()
-    .next();
-
-    if let Some(row) = row {
-        let transport_raw: String = row.try_get("transport")?;
+    if let Some(setting) = AppTelegramMessagingSetting::find(1i16).await? {
         let transport =
-            TelegramMessagingTransport::parse(&transport_raw).unwrap_or(TelegramMessagingTransport::Disabled);
-        let session_id: Option<i64> = row.try_get("admin_telegram_session_id")?;
-        return Ok((transport, session_id));
+            TelegramMessagingTransport::parse(&setting.transport).unwrap_or(TelegramMessagingTransport::Disabled);
+        return Ok((transport, setting.admin_telegram_session_id));
     }
 
     let env_cfg = laravel::config().get::<TelegramSystemMessaging>().cloned();
@@ -114,16 +107,19 @@ pub(crate) async fn dispatch_system_message(
                 ));
             }
             let transport_name = TelegramMessagingTransport::AdminAccount.as_str();
-            let id = db::query!(
-                "INSERT INTO telegram_system_messages
-                 (user_id, recipient_telegram_user_id, recipient_username, transport, purpose, body, status, admin_telegram_session_id)
-                 VALUES ({user_id}, {recipient_telegram_user_id}, {clean_username}, {transport_name}, {clean_purpose}, {body}, 'queued', {sid})
-                 RETURNING id"
-            )
-            .scalar::<i64>()
-            .await?
-            .ok_or_else(|| laravel::abort(500))?;
-            Ok(id)
+            let user_uid = user_id.map(u64::try_from).transpose()?;
+            let created = create!(TelegramSystemMessage {
+                user_id: user_uid,
+                recipient_telegram_user_id,
+                recipient_username: clean_username,
+                transport: transport_name,
+                purpose: clean_purpose,
+                body,
+                status: "queued",
+                admin_telegram_session_id: sid,
+            })
+            .await?;
+            Ok(created.id)
         }
         TelegramMessagingTransport::Bot => {
             let config = telegram_auth_config()
@@ -132,15 +128,19 @@ pub(crate) async fn dispatch_system_message(
             let chat_id = recipient_telegram_user_id
                 .ok_or_else(|| laravel::abort_with(422, "Bot transport requires a numeric Telegram user ID."))?;
             let transport_name = TelegramMessagingTransport::Bot.as_str();
-            let msg_id = db::query!(
-                "INSERT INTO telegram_system_messages
-                 (user_id, recipient_telegram_user_id, recipient_username, transport, purpose, body, status, attempts)
-                 VALUES ({user_id}, {chat_id}, {clean_username}, {transport_name}, {clean_purpose}, {body}, 'sending', 1)
-                 RETURNING id"
-            )
-            .scalar::<i64>()
-            .await?
-            .ok_or_else(|| laravel::abort(500))?;
+            let user_uid = user_id.map(u64::try_from).transpose()?;
+            let created = create!(TelegramSystemMessage {
+                user_id: user_uid,
+                recipient_telegram_user_id: chat_id,
+                recipient_username: clean_username,
+                transport: transport_name,
+                purpose: clean_purpose,
+                body,
+                status: "sending",
+                attempts: 1i16,
+            })
+            .await?;
+            let msg_id = created.id;
 
             match telegram_auth::send_telegram_bot_message(&config.bot_api_url, &config.bot_token, chat_id, body).await
             {
@@ -218,26 +218,40 @@ pub(in crate::domains::identity) async fn update_admin_settings(
         }
 
         if let Some(session_id) = validated_session_id {
-            let _session = db::query!("SELECT id FROM telegram_sessions WHERE id={session_id} AND user_id={owner} FOR UPDATE")
-                .select_one().await?.ok_or_else(|| laravel::abort_with(422, "Selected Telegram session is unavailable."))?;
-            let managed = db::query!("SELECT EXISTS(SELECT 1 FROM managed_telegram_accounts WHERE session_id={session_id})")
-                .scalar::<bool>().await?;
-            if managed == Some(true) {
-                return Err(laravel::abort_with(422, "Managed storage sessions cannot send system messages."));
+            let _session = TelegramSession::query()
+                .filter(TelegramSession::id.eq(session_id) & TelegramSession::user_id.eq(actor.id))
+                .lock_for_update()
+                .first()
+                .await?
+                .ok_or_else(|| laravel::abort_with(422, "Selected Telegram session is unavailable."))?;
+            let managed = ManagedTelegramAccount::query()
+                .filter(ManagedTelegramAccount::session_id.eq(session_id))
+                .exists()
+                .await?;
+            if managed {
+                return Err(laravel::abort_with(
+                    422,
+                    "Managed storage sessions cannot send system messages.",
+                ));
             }
         }
 
         let mode = transport.as_str();
-        db::query!(
-            "INSERT INTO app_telegram_messaging_settings (id, transport, admin_telegram_session_id, updated_by_user_id, updated_at)
-             VALUES (1, {mode}, {validated_session_id}, {owner}, clock_timestamp())
-             ON CONFLICT (id) DO UPDATE
-             SET transport = EXCLUDED.transport,
-                 admin_telegram_session_id = EXCLUDED.admin_telegram_session_id,
-                 updated_by_user_id = EXCLUDED.updated_by_user_id,
-                 updated_at = clock_timestamp()"
+        AppTelegramMessagingSetting::upsert(
+            row!([AppTelegramMessagingSetting {
+                id: 1i16,
+                transport: mode,
+                admin_telegram_session_id: validated_session_id,
+                updated_by_user_id: Some(actor.id),
+                updated_at: laravel::now(),
+            }]),
+            [AppTelegramMessagingSetting::id],
+            (
+                AppTelegramMessagingSetting::transport,
+                AppTelegramMessagingSetting::admin_telegram_session_id,
+                AppTelegramMessagingSetting::updated_by_user_id,
+            ),
         )
-        .statement()
         .await?;
 
         administrators::record_audit_event(
@@ -385,18 +399,25 @@ pub(crate) async fn deliver_claimed(owner: i64, session: i64, message: i64, dire
         if admin_session_owner(session).await? != Some(owner) {
             return Err(laravel::abort(403));
         }
-        let row = db::query!(
-            "SELECT recipient_username,recipient_telegram_user_id,body FROM telegram_system_messages
-             WHERE id={message} AND admin_telegram_session_id={session} AND transport='admin_account' AND status='sending'"
-        )
-        .select_one()
-        .await?
-        .ok_or_else(|| laravel::abort(404))?;
-        let username: Option<String> = row.try_get("recipient_username")?;
-        let body: String = row.try_get("body")?;
-        runtime.send_direct_message(username.as_deref(), row.try_get("recipient_telegram_user_id")?, &body).await?;
+        let msg = TelegramSystemMessage::query()
+            .filter(
+                TelegramSystemMessage::id.eq(message)
+                    & TelegramSystemMessage::admin_telegram_session_id.eq(Some(session))
+                    & TelegramSystemMessage::transport.eq("admin_account")
+                    & TelegramSystemMessage::status.eq("sending"),
+            )
+            .first()
+            .await?
+            .ok_or_else(|| laravel::abort(404))?;
+        runtime
+            .send_direct_message(
+                msg.recipient_username.as_deref(),
+                msg.recipient_telegram_user_id,
+                &msg.body,
+            )
+            .await?;
         // Never replay a confirmed remote send if its local acknowledgement fails.
-        mark_message_sent(message).await.map_err(|_|laravel::abort(504))
+        mark_message_sent(message).await.map_err(|_| laravel::abort(504))
     }
     .await;
     let cleanup = runtime.release().await;
@@ -407,47 +428,56 @@ pub(crate) async fn deliver_claimed(owner: i64, session: i64, message: i64, dire
 }
 
 pub async fn mark_message_sent(message_id: i64) -> laravel::Result<()> {
-    db::query!(
-        "UPDATE telegram_system_messages
-         SET status = 'sent',
-             last_error = NULL,
-             sent_at = clock_timestamp()
-         WHERE id = {message_id}"
-    )
-    .update()
+    update!(TelegramSystemMessage::query().filter(TelegramSystemMessage::id.eq(message_id)) {
+        status: "sent",
+        last_error: None::<String>,
+        sent_at: laravel::now(),
+    })
     .await?;
     Ok(())
 }
 
 pub async fn mark_message_failed(message_id: i64, error: &str, retryable: bool) -> laravel::Result<()> {
     let truncated: String = error.trim().chars().take(255).collect();
-    db::query!(
-        "UPDATE telegram_system_messages
-         SET status = CASE WHEN {retryable} AND attempts < {MAX_SYSTEM_MESSAGE_ATTEMPTS} THEN 'queued' ELSE 'failed' END,
-             last_error = {truncated}
-         WHERE id = {message_id} AND status='sending'"
-    )
-    .update()
-    .await?;
-    Ok(())
+    db::transaction(async |_| {
+        if let Some(mut msg) = TelegramSystemMessage::query()
+            .filter(TelegramSystemMessage::id.eq(message_id) & TelegramSystemMessage::status.eq("sending"))
+            .lock_for_update()
+            .first()
+            .await?
+        {
+            let next_status = if retryable && i32::from(msg.attempts) < MAX_SYSTEM_MESSAGE_ATTEMPTS {
+                "queued"
+            } else {
+                "failed"
+            };
+            update!(msg {
+                status: next_status,
+                last_error: truncated,
+            })
+            .await?;
+        }
+        Ok(())
+    })
+    .await
 }
 
 pub async fn admin_session_owner(session_id: i64) -> laravel::Result<Option<i64>> {
-    db::query!(
-        "SELECT s.user_id
-         FROM telegram_sessions s
-         JOIN account_administrators a ON a.user_id = s.user_id
-         JOIN users u ON u.id = a.user_id
-         WHERE s.id = {session_id}
-           AND u.email_verified_at IS NOT NULL
-           AND u.suspended_at IS NULL
-           AND s.state = 'authorized'
-           AND s.invalid_session_at IS NULL
-           AND NOT EXISTS (SELECT 1 FROM managed_telegram_accounts m WHERE m.session_id=s.id)
-         LIMIT 1"
-    )
-    .scalar::<i64>()
-    .await
+    TelegramSession::query()
+        .filter(
+            TelegramSession::id.eq(session_id)
+                & TelegramSession::state.eq("authorized")
+                & TelegramSession::invalid_session_at.is_null(),
+        )
+        .doesnt_have(TelegramSession::managed_account)
+        .has_where(
+            TelegramSession::user,
+            User::verified() & User::active() & User::administrator.exists(),
+        )
+        .first()
+        .await?
+        .map(|s| i64::try_from(s.user_id).map_err(Into::into))
+        .transpose()
 }
 
 pub async fn drain_admin_messages_with<F, Fut>(limit: i64, mut sender: F) -> laravel::Result<(usize, usize)>
@@ -476,34 +506,30 @@ where
 async fn load_admin_settings_snapshot() -> laravel::Result<TelegramSystemMessagingSettings> {
     let (transport, session_id) = effective_settings().await?;
     let effective_ready = is_telegram_code_delivery_ready().await?;
-    let session_rows = db::query!(
-        "SELECT s.id, s.user_id, s.kind,
-                CASE WHEN s.invalid_session_at IS NOT NULL AND s.state <> 'invalidated' THEN 'invalid_session' ELSE s.state END AS state,
-                s.telegram_account_id
-         FROM telegram_sessions s
-         JOIN account_administrators a ON a.user_id = s.user_id
-         JOIN users u ON u.id = a.user_id
-         WHERE u.email_verified_at IS NOT NULL
-         ORDER BY s.id DESC
-         LIMIT 25"
-    )
-    .select()
-    .await?;
+    let session_rows = TelegramSession::query()
+        .has_where(TelegramSession::user, User::verified() & User::administrator.exists())
+        .order_by(TelegramSession::id.desc())
+        .limit(25)
+        .get()
+        .await?;
 
     let admin_sessions = session_rows
         .into_iter()
-        .map(|row| {
-            Ok::<_, laravel::Error>(AdminTelegramSessionOption {
-                id: row.try_get::<i64>("id")?.to_string(),
-                user_id: row.try_get::<i64>("user_id")?.to_string(),
-                kind: row.try_get("kind")?,
-                state: row.try_get("state")?,
-                account_id: row
-                    .try_get::<Option<i64>>("telegram_account_id")?
-                    .map(|id| id.to_string()),
-            })
+        .map(|s| {
+            let state = if s.invalid_session_at.is_some() && s.state != "invalidated" {
+                "invalid_session".to_owned()
+            } else {
+                s.state
+            };
+            AdminTelegramSessionOption {
+                id: s.id.to_string(),
+                user_id: s.user_id.to_string(),
+                kind: s.kind,
+                state,
+                account_id: s.telegram_account_id.map(|id| id.to_string()),
+            }
         })
-        .collect::<laravel::Result<Vec<_>>>()?;
+        .collect::<Vec<_>>();
 
     let queue_row = db::query!(
         "SELECT COUNT(*) FILTER (WHERE status IN ('queued', 'sending'))::bigint AS queued,

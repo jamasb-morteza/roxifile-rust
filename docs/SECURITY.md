@@ -20,3 +20,11 @@
 - Automated pre-release verification (`scripts/qa-security-audit.sh`) verifies Git tracked-file secret/keystore hygiene, `public/sw.js` exclusions, live production HTTP `TrustHosts` `400` rejection, `X-Frame-Options` / `X-Content-Type-Options` / `X-Request-Id` response headers, unauthenticated `302`/`401` gating across protected routes & Bearer endpoints, CSRF `419`/`403` enforcement, and zero debug trace/SQL leakage under `APP_DEBUG=false`.
 
 **Notice:** Automated security tests and `scripts/qa-security-audit.sh` establish local control correctness; external cryptographic certification, dependency CVE audit, and independent third-party penetration testing remain open pre-release gates.
+
+## Trust, Transparency & Consent Center (`ROXI-TRUST` — Post-S3)
+
+Planned user-facing trust UX, honest `ROXIF001` vs. standard boundary disclosures, tiered Telegram connection transparency, opt-in Consent Center, pseudonymized music-taste sharing, ethical badges, and scoped AI/MCP access controls are specified in [TRUST-AND-PRIVACY.md](TRUST-AND-PRIVACY.md) and scheduled after S3 in [ROADMAP.md](ROADMAP.md#post-s3-track--trust-privacy-telegram-transparency--consent-center-roxi-trust).
+
+## Mobile Local-First Boundaries (`ROXI-MOBILE` — Final Stage)
+
+Planned mobile security invariants — independent device-local MTProto sessions (`AUTH_KEY_DUPLICATED` prevention, recognizable `RoxiFile Mobile` label), Android Keystore / iOS Keychain credential storage, wire-compatible native Rust `ROXIF001` encryption, explicit four-path sharing boundaries, hard exclusion of Protected items and PII from optional taste sharing, and BYOS/copyright takedown guardrails — are specified in [MOBILE-AND-PRODUCT.md](MOBILE-AND-PRODUCT.md) and scheduled as Step 5 (after S3 and `ROXI-TRUST`) in [ROADMAP.md](ROADMAP.md#final-stage-track--standalone-local-first-mobile-app-hybrid-cloud--monetization-roxi-mobile).

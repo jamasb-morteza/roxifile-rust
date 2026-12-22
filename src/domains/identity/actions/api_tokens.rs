@@ -1,9 +1,10 @@
-use crate::domains::identity;
 use crate::domains::identity::dto::api_tokens::{
     ApiTokenSummary, CreatedApiToken, validate_scopes, validate_token_name,
 };
-use crate::models::User;
-use laravel::db;
+use crate::models::{ApiPersonalToken, ApiPersonalTokenPolicy, User};
+use laravel::auth::Authorizable;
+use laravel::model::{create, update};
+use laravel::time::{Dates, Timestamp, ToSpan};
 use sha2::{Digest, Sha256};
 
 fn hash_token(plain: &str) -> String {
@@ -27,34 +28,22 @@ fn generate_plain_token() -> laravel::Result<String> {
     Ok(format!("rxk_{hex}"))
 }
 
-fn map_token(row: &laravel::db::Row) -> laravel::Result<ApiTokenSummary> {
-    let scopes_json: String = row.try_get("scopes")?;
-    let scopes: Vec<String> = serde_json::from_str(&scopes_json)?;
+fn map_token(token: ApiPersonalToken) -> laravel::Result<ApiTokenSummary> {
+    let scopes: Vec<String> = serde_json::from_value(token.scopes)?;
     Ok(ApiTokenSummary {
-        id: row.try_get::<i64>("id")?.to_string(),
-        name: row.try_get("name")?,
-        token_prefix: row.try_get("token_prefix")?,
+        id: token.id.to_string(),
+        name: token.name,
+        token_prefix: token.token_prefix,
         scopes,
-        last_used_at_unix: row.try_get("last_used_at_unix")?,
-        expires_at_unix: row.try_get("expires_at_unix")?,
-        revoked_at_unix: row.try_get("revoked_at_unix")?,
+        last_used_at_unix: token.last_used_at.map(|ts| ts.as_second().to_string()),
+        expires_at_unix: token.expires_at.map(|ts| ts.as_second().to_string()),
+        revoked_at_unix: token.revoked_at.map(|ts| ts.as_second().to_string()),
     })
 }
 
 pub(crate) async fn list_api_tokens(user: &User) -> laravel::Result<Vec<ApiTokenSummary>> {
-    let owner = identity::owner(user)?;
-    let rows = db::query!(
-        "SELECT id, name, token_prefix, scopes::text AS scopes,
-            extract(epoch from last_used_at)::bigint::text AS last_used_at_unix,
-            extract(epoch from expires_at)::bigint::text AS expires_at_unix,
-            extract(epoch from revoked_at)::bigint::text AS revoked_at_unix
-         FROM api_personal_tokens
-         WHERE user_id = {owner}
-         ORDER BY id DESC"
-    )
-    .select()
-    .await?;
-    rows.iter().map(map_token).collect()
+    let tokens = user.api_tokens().order_by(ApiPersonalToken::id.desc()).get().await?;
+    tokens.into_iter().map(map_token).collect()
 }
 
 pub(crate) async fn create_api_token(
@@ -63,55 +52,50 @@ pub(crate) async fn create_api_token(
     scopes: Vec<String>,
     expires_in_days: Option<i64>,
 ) -> laravel::Result<CreatedApiToken> {
-    let owner = identity::owner(user)?;
     let valid_name = validate_token_name(name)?;
     let valid_scopes = validate_scopes(&scopes)?;
-    let expires_seconds = match expires_in_days {
+    let expires_at: Option<Timestamp> = match expires_in_days {
         None => None,
-        Some(days) if (1..=365).contains(&days) => Some(days * 86_400),
+        Some(days) if (1..=365).contains(&days) => Some(laravel::now().plus(days.days()).timestamp()),
         Some(_) => return Err(laravel::abort_with(422, "expires_in_days must be between 1 and 365.")),
     };
 
     let plain_text_token = generate_plain_token()?;
     let token_prefix: String = plain_text_token.chars().take(12).collect();
     let token_hash = hash_token(&plain_text_token);
-    let scopes_json = serde_json::to_string(&valid_scopes)?;
+    let scopes_json = serde_json::to_value(&valid_scopes)?;
 
-    let row = db::query!(
-        "INSERT INTO api_personal_tokens (user_id, name, token_prefix, token_hash, scopes, expires_at)
-         VALUES (
-            {owner}, {valid_name}, {token_prefix}, {token_hash}, CAST({scopes_json} AS jsonb),
-            CASE WHEN {expires_seconds}::bigint IS NULL THEN NULL ELSE clock_timestamp() + ({expires_seconds}::bigint * interval '1 second') END
-         )
-         RETURNING id, name, token_prefix, scopes::text AS scopes,
-            extract(epoch from last_used_at)::bigint::text AS last_used_at_unix,
-            extract(epoch from expires_at)::bigint::text AS expires_at_unix,
-            extract(epoch from revoked_at)::bigint::text AS revoked_at_unix"
-    )
-    .insert_returning()
-    .await?
-    .ok_or_else(|| laravel::abort_with(500, "API token creation failed."))?;
+    let token = create!(ApiPersonalToken {
+        user,
+        name: valid_name,
+        token_prefix,
+        token_hash,
+        scopes: scopes_json,
+        expires_at,
+    })
+    .await?;
 
     Ok(CreatedApiToken {
-        token: map_token(&row)?,
+        token: map_token(token)?,
         plain_text_token,
     })
 }
 
 pub(crate) async fn revoke_api_token(user: &User, token_id: i64) -> laravel::Result<()> {
-    let owner = identity::owner(user)?;
     if token_id <= 0 {
         return Err(laravel::abort_with(422, "Invalid API token identifier."));
     }
-    let updated = db::query!(
-        "UPDATE api_personal_tokens
-         SET revoked_at = COALESCE(revoked_at, clock_timestamp())
-         WHERE id = {token_id} AND user_id = {owner}"
-    )
-    .update()
-    .await?;
-    if updated == 0 {
+    let Some(mut token) = ApiPersonalToken::find(token_id).await? else {
         return Err(laravel::abort_with(404, "API token unavailable."));
+    };
+    if !user.can(ApiPersonalTokenPolicy::delete, &token).await? {
+        return Err(laravel::abort_with(404, "API token unavailable."));
+    }
+    if token.revoked_at.is_none() {
+        update!(token {
+            revoked_at: laravel::now(),
+        })
+        .await?;
     }
     Ok(())
 }
@@ -129,36 +113,31 @@ pub(crate) async fn authenticate_bearer_token(
         .ok_or_else(|| laravel::abort_with(401, "Missing or invalid Bearer token."))?;
 
     let token_hash = hash_token(raw_token);
-    let row = db::query!(
-        "SELECT t.id AS token_id, t.user_id, t.scopes::text AS scopes, t.revoked_at IS NOT NULL AS revoked,
-            (t.expires_at IS NOT NULL AND t.expires_at <= clock_timestamp()) AS expired,
-            u.suspended_at IS NOT NULL AS suspended
-         FROM api_personal_tokens t
-         JOIN users u ON u.id = t.user_id
-         WHERE t.token_hash = {token_hash}
-         LIMIT 1"
-    )
-    .select_one()
-    .await?
-    .ok_or_else(|| laravel::abort_with(401, "Invalid API token."))?;
+    let Some(mut token) = ApiPersonalToken::query()
+        .filter(ApiPersonalToken::token_hash.eq(token_hash))
+        .with(ApiPersonalToken::user)
+        .first()
+        .await?
+    else {
+        return Err(laravel::abort_with(401, "Invalid API token."));
+    };
 
-    if row.try_get::<bool>("revoked")? || row.try_get::<bool>("expired")? || row.try_get::<bool>("suspended")? {
+    let now = laravel::now().timestamp();
+    if token.revoked_at.is_some() || token.expires_at.is_some_and(|exp| exp <= now) || token.user.suspended_at.is_some()
+    {
         return Err(laravel::abort_with(401, "API token inactive or account suspended."));
     }
 
-    let scopes: Vec<String> = serde_json::from_str(&row.try_get::<String>("scopes")?)?;
+    let scopes: Vec<String> = serde_json::from_value(token.scopes.clone())?;
     if !scopes.iter().any(|s| s == required_scope) {
         return Err(laravel::abort_with(403, "API token lacks required scope."));
     }
 
-    let token_id: i64 = row.try_get("token_id")?;
-    let user_id: i64 = row.try_get("user_id")?;
-    db::query!("UPDATE api_personal_tokens SET last_used_at = clock_timestamp() WHERE id = {token_id}")
-        .update()
-        .await?;
+    let owner_user = (*token.user).clone();
+    update!(token {
+        last_used_at: laravel::now(),
+    })
+    .await?;
 
-    let uid = u64::try_from(user_id)?;
-    User::find(uid)
-        .await?
-        .ok_or_else(|| laravel::abort_with(401, "Account unavailable."))
+    Ok(owner_user)
 }

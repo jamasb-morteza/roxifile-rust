@@ -14,12 +14,14 @@ use crate::domains::{
         discovery_service::{DiscoveryError, LiveDiscoveryBackend, ScannedMessagesPage, TelegramDiscoveryBackend},
     },
 };
-use crate::models::User;
+use crate::models::{DiscoveryTag, MediaChat, MediaTrack, MediaTrackPolicy, TelegramSession, User};
 use crate::observability::cache::{
     get_or_load, invalidate_media_chats, invalidate_music_stats, invalidate_tags, media_chats_key, media_ttl,
     music_stats_key,
 };
+use laravel::auth::Authorizable;
 use laravel::db;
+use laravel::model::update;
 
 fn map_chat(row: &laravel::db::Row) -> laravel::Result<MediaChatSummary> {
     Ok(MediaChatSummary {

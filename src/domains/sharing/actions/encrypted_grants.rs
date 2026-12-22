@@ -5,8 +5,13 @@ use crate::domains::sharing::dto::encrypted_grants::{
     validate_encrypted_grant, validate_replay_nonce,
 };
 use crate::domains::{catalog, identity};
-use crate::models::User;
+use crate::models::{
+    File, ProtectionDeviceStatus, ProtectionTrustedRecipient, SharingEncryptedGrant, SharingEncryptedGrantPolicy, User,
+};
+use laravel::auth::Authorizable;
 use laravel::db;
+use laravel::model::{create, update};
+use laravel::time::Timestamp;
 
 fn generate_replay_nonce() -> laravel::Result<String> {
     let mut bytes = [0u8; 32];
@@ -14,40 +19,29 @@ fn generate_replay_nonce() -> laravel::Result<String> {
     Ok(encode_hex(&bytes))
 }
 
-fn map_grant_row(row: &laravel::db::Row) -> laravel::Result<EncryptedGrantSummary> {
-    let envelope_json: String = row.try_get("envelope_json")?;
-    let wrapped_key_envelope: WrappedKeyEnvelope = serde_json::from_str(&envelope_json)?;
+fn map_grant(grant: &SharingEncryptedGrant) -> laravel::Result<EncryptedGrantSummary> {
+    let wrapped_key_envelope: WrappedKeyEnvelope = serde_json::from_value(grant.wrapped_key_envelope.clone())?;
     Ok(EncryptedGrantSummary {
-        id: row.try_get::<i64>("id")?.to_string(),
-        owner_id: row.try_get::<i64>("owner_id")?.to_string(),
-        file_id: row.try_get::<i64>("file_id")?.to_string(),
-        recipient_user_id: row.try_get::<i64>("recipient_user_id")?.to_string(),
-        recipient_device_id: row.try_get::<i64>("recipient_device_id")?.to_string(),
-        recipient_fingerprint: row.try_get("recipient_fingerprint")?,
-        header_b64: row.try_get("header_b64")?,
+        id: grant.id.to_string(),
+        owner_id: grant.owner_id.to_string(),
+        file_id: grant.file_id.to_string(),
+        recipient_user_id: grant.recipient_user_id.to_string(),
+        recipient_device_id: grant.recipient_device_id.to_string(),
+        recipient_fingerprint: grant.recipient_fingerprint.trim().to_owned(),
+        header_b64: grant.header_b64.clone(),
         wrapped_key_envelope,
-        replay_nonce: row.try_get("replay_nonce")?,
-        expires_at_unix: row.try_get("expires_at_unix")?,
-        revoked_at_unix: row.try_get("revoked_at_unix")?,
-        access_count: row.try_get("access_count")?,
+        replay_nonce: grant.replay_nonce.trim().to_owned(),
+        expires_at_unix: grant.expires_at.map(|ts| ts.as_second().to_string()),
+        revoked_at_unix: grant.revoked_at.map(|ts| ts.as_second().to_string()),
+        access_count: grant.access_count,
     })
 }
 
 async fn load_grant(id: i64) -> laravel::Result<EncryptedGrantSummary> {
-    let row = db::query!(
-        "SELECT id, owner_id, file_id, recipient_user_id, recipient_device_id,
-            trim(recipient_fingerprint) AS recipient_fingerprint, header_b64,
-            wrapped_key_envelope::text AS envelope_json, trim(replay_nonce) AS replay_nonce,
-            floor(extract(epoch FROM expires_at))::bigint::text AS expires_at_unix,
-            floor(extract(epoch FROM revoked_at))::bigint::text AS revoked_at_unix,
-            access_count
-         FROM sharing_encrypted_grants
-         WHERE id = {id}"
-    )
-    .select_one()
-    .await?
-    .ok_or_else(|| laravel::abort_with(404, "Encrypted grant not found."))?;
-    map_grant_row(&row)
+    let grant = SharingEncryptedGrant::find(id)
+        .await?
+        .ok_or_else(|| laravel::abort_with(404, "Encrypted grant not found."))?;
+    map_grant(&grant)
 }
 
 pub async fn create_encrypted_grant(
@@ -59,109 +53,102 @@ pub async fn create_encrypted_grant(
         return Err(laravel::abort_with(422, "Cannot issue an encrypted grant to yourself."));
     }
     let clean_fp = validate_encrypted_grant(&input)?;
-    let envelope_json = serde_json::to_string(&input.wrapped_key_envelope)?;
+    let recipient_uid = u64::try_from(input.recipient_user_id)
+        .map_err(|_| laravel::abort_with(422, "Invalid recipient user identifier."))?;
+    let wrapped_value = serde_json::to_value(&input.wrapped_key_envelope)?;
     let replay_nonce = generate_replay_nonce()?;
 
     db::transaction(async |_| {
         catalog::lock_owner(owner).await?;
 
-        let owns_file = db::query!(
-            "SELECT 1 FROM files WHERE user_id = {owner} AND id = {input.file_id} AND deleted_at IS NULL LIMIT 1"
-        )
-        .scalar::<i32>()
-        .await?
-        .is_some();
+        let owns_file = File::query()
+            .filter(File::user_id.eq(user.id) & File::id.eq(input.file_id) & File::deleted_at.is_null())
+            .exists()
+            .await?;
         if !owns_file {
             return Err(laravel::abort_with(404, "Owned file not found."));
         }
 
-        let trusted = db::query!(
-            "SELECT d.status, trim(d.fingerprint) AS device_fp
-             FROM protection_trusted_recipients r
-             JOIN protection_devices d ON d.id = r.recipient_device_id
-             WHERE r.user_id = {owner}
-               AND r.recipient_user_id = {input.recipient_user_id}
-               AND r.recipient_device_id = {input.recipient_device_id}
-               AND r.revoked_at IS NULL"
-        )
-        .select_one()
-        .await?
-        .ok_or_else(|| {
-            laravel::abort_with(
-                403,
-                "Recipient device must be explicitly verified and trusted before granting access.",
+        let trusted = ProtectionTrustedRecipient::query()
+            .filter(
+                ProtectionTrustedRecipient::user_id.eq(user.id)
+                    & ProtectionTrustedRecipient::recipient_user_id.eq(recipient_uid)
+                    & ProtectionTrustedRecipient::recipient_device_id.eq(input.recipient_device_id)
+                    & ProtectionTrustedRecipient::revoked_at.is_null(),
             )
-        })?;
+            .with(ProtectionTrustedRecipient::recipient_device)
+            .first()
+            .await?
+            .ok_or_else(|| {
+                laravel::abort_with(
+                    403,
+                    "Recipient device must be explicitly verified and trusted before granting access.",
+                )
+            })?;
 
-        let device_status: String = trusted.try_get("status")?;
-        if device_status != "active" {
+        let device = &trusted.recipient_device;
+        if device.status != ProtectionDeviceStatus::Active {
             return Err(laravel::abort_with(409, "Recipient device is not active."));
         }
-        let actual_fp: String = trusted.try_get("device_fp")?;
-        if !constant_time_eq(actual_fp.as_bytes(), clean_fp.as_bytes()) {
+        if !constant_time_eq(device.fingerprint.trim().as_bytes(), clean_fp.as_bytes()) {
             return Err(laravel::abort_with(409, "Recipient device fingerprint mismatch."));
         }
 
-        let grant_id = db::query!(
-            "INSERT INTO sharing_encrypted_grants(
-                owner_id, file_id, recipient_user_id, recipient_device_id, recipient_fingerprint,
-                header_b64, wrapped_key_envelope, replay_nonce, expires_at
-             )
-             VALUES(
-                {owner}, {input.file_id}, {input.recipient_user_id}, {input.recipient_device_id}, {clean_fp},
-                {input.header_b64}, CAST({envelope_json} AS jsonb), {replay_nonce},
-                clock_timestamp() + ({input.expires_in_seconds}::bigint * interval '1 second')
-             )
-             RETURNING id"
-        )
-        .insert_returning()
-        .await?
-        .ok_or_else(|| laravel::abort_with(500, "Failed to issue encrypted grant."))?
-        .try_get::<i64>("id")?;
+        let now = laravel::now().timestamp();
+        let expires_at = input
+            .expires_in_seconds
+            .map(|secs| {
+                Timestamp::from_second(now.as_second().saturating_add(secs))
+                    .map_err(|_| laravel::abort_with(422, "Invalid expiration duration."))
+            })
+            .transpose()?;
+        let grant = create!(SharingEncryptedGrant {
+            owner_id: user.id,
+            file_id: input.file_id,
+            recipient_user_id: recipient_uid,
+            recipient_device_id: input.recipient_device_id,
+            recipient_fingerprint: clean_fp,
+            header_b64: input.header_b64,
+            wrapped_key_envelope: wrapped_value,
+            replay_nonce,
+            expires_at,
+            revoked_at: None,
+            created_at: now,
+        })
+        .await?;
 
-        load_grant(grant_id).await
+        map_grant(&grant)
     })
     .await
 }
 
 pub async fn list_encrypted_grants(user: &User) -> laravel::Result<EncryptedGrantLists> {
-    let actor = identity::owner(user)?;
+    let _ = identity::owner(user)?;
 
-    let out_rows = db::query!(
-        "SELECT id, owner_id, file_id, recipient_user_id, recipient_device_id,
-            trim(recipient_fingerprint) AS recipient_fingerprint, header_b64,
-            wrapped_key_envelope::text AS envelope_json, trim(replay_nonce) AS replay_nonce,
-            floor(extract(epoch FROM expires_at))::bigint::text AS expires_at_unix,
-            floor(extract(epoch FROM revoked_at))::bigint::text AS revoked_at_unix,
-            access_count
-         FROM sharing_encrypted_grants
-         WHERE owner_id = {actor}
-         ORDER BY id DESC"
-    )
-    .select()
-    .await?;
+    let out_grants = SharingEncryptedGrant::query()
+        .filter(SharingEncryptedGrant::owner_id.eq(user.id))
+        .order_by(SharingEncryptedGrant::id.desc())
+        .get()
+        .await?;
 
-    let in_rows = db::query!(
-        "SELECT g.id, g.owner_id, g.file_id, g.recipient_user_id, g.recipient_device_id,
-            trim(g.recipient_fingerprint) AS recipient_fingerprint, g.header_b64,
-            g.wrapped_key_envelope::text AS envelope_json, trim(g.replay_nonce) AS replay_nonce,
-            floor(extract(epoch FROM g.expires_at))::bigint::text AS expires_at_unix,
-            floor(extract(epoch FROM g.revoked_at))::bigint::text AS revoked_at_unix,
-            g.access_count
-         FROM sharing_encrypted_grants g
-         JOIN protection_devices d ON d.id = g.recipient_device_id
-         WHERE g.recipient_user_id = {actor}
-           AND g.revoked_at IS NULL
-           AND (g.expires_at IS NULL OR g.expires_at > clock_timestamp())
-           AND d.status = 'active'
-         ORDER BY g.id DESC"
-    )
-    .select()
-    .await?;
+    let now = laravel::now().timestamp();
+    let in_grants = SharingEncryptedGrant::query()
+        .filter(SharingEncryptedGrant::recipient_user_id.eq(user.id) & SharingEncryptedGrant::active())
+        .with(SharingEncryptedGrant::recipient_device)
+        .order_by(SharingEncryptedGrant::id.desc())
+        .get()
+        .await?;
 
     Ok(EncryptedGrantLists {
-        outgoing: out_rows.iter().map(map_grant_row).collect::<laravel::Result<_>>()?,
-        incoming: in_rows.iter().map(map_grant_row).collect::<laravel::Result<_>>()?,
+        outgoing: out_grants.iter().map(map_grant).collect::<laravel::Result<_>>()?,
+        incoming: in_grants
+            .iter()
+            .filter(|g| {
+                g.expires_at.is_none_or(|exp| exp > now)
+                    && g.recipient_device.status == ProtectionDeviceStatus::Active
+            })
+            .map(map_grant)
+            .collect::<laravel::Result<_>>()?,
     })
 }
 
@@ -237,17 +224,19 @@ pub async fn revoke_encrypted_grant(user: &User, grant_id: i64) -> laravel::Resu
 
     db::transaction(async |_| {
         catalog::lock_owner(owner).await?;
-        let affected = db::query!(
-            "UPDATE sharing_encrypted_grants
-             SET revoked_at = COALESCE(revoked_at, clock_timestamp())
-             WHERE owner_id = {owner} AND id = {grant_id}"
-        )
-        .update()
-        .await?;
-        if affected == 0 {
+        let mut grant = SharingEncryptedGrant::find(grant_id)
+            .await?
+            .ok_or_else(|| laravel::abort_with(404, "Encrypted grant not found."))?;
+        if !user.can(SharingEncryptedGrantPolicy::delete, &grant).await? {
             return Err(laravel::abort_with(404, "Encrypted grant not found."));
         }
-        load_grant(grant_id).await
+        if grant.revoked_at.is_none() {
+            update!(grant {
+                revoked_at: Some(laravel::now().timestamp()),
+            })
+            .await?;
+        }
+        map_grant(&grant)
     })
     .await
 }
