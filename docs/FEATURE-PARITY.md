@@ -8,7 +8,7 @@ ROXI-TG-DRIVES.09–.11 covers compact drive cards with explicit connection stat
 
 ROXI-TG-DRIVES.13 adds an explicit Change account flow to personal sign-in. A previously bound account uses a verified phone match or QR. Changing the binding requires Telegram approval by QR and a fresh server-side check for dependent files, drives, sharing and service settings. A new connection can still use phone sign-in when there is no known conflict. An unknown number alone cannot establish its Telegram identity. Deployment and live sign-in checks are tracked in ROXI-TG-DRIVES.14.
 
-ROXI-TG-DRIVES.15 reuses the owner’s connection list to show where an existing Telegram ID is active. The four browser phone forms share a country picker, editable dialing code and normalized international phone value. The server remains responsible for identity and ownership checks. Release checks remain open under .14.
+ROXI-TG-DRIVES.15 reuses the owner’s connection list to show where an existing Telegram ID is active. The four browser phone forms share a country picker, editable dialing code and normalized international phone value. The server remains responsible for identity and ownership checks. Roxi received `ff3bb20` with migration batch 4. Public readiness and asset checks passed. Live sign-in with a dedicated test account remains open under .14.
 
 ## 2026-12-20 Telegram and Linux Mesh transfer review
 
