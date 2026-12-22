@@ -4,7 +4,11 @@
 
 ## 2026-12-22 Telegram connections and drive destinations
 
-ROXI-TG-DRIVES.09–.11 covers compact drive cards with explicit connection status, connection selection and inline sign-in. Personal connections support Saved Messages, groups, channels and owner-confirmed private or bot conversations. Direct recipient drives require a manual choice for each upload batch. Managed service storage and bot connections retain separate rules. Local tests use synthetic dialogs and transport. Live Telegram delivery and release remain pending. See the [product flow](PRODUCT-UX.md#connect-first-telegram-accounts--multi-drive-ux-roxi-tg-drives) and [validation record](ROADMAP.md#roxi-tg-drives--telegram-accounts-vs-multi-drive-architecture--connect-first-ux).
+ROXI-TG-DRIVES.09–.11 covers compact drive cards with explicit connection status, connection selection and inline sign-in. Personal connections support Saved Messages, groups, channels and owner-confirmed private or bot conversations. Direct recipient drives require a manual choice for each upload batch. Managed service storage and bot connections retain separate rules. Local tests use synthetic dialogs and transport. Roxi received `0a126e0`. Live recipient delivery remains unverified. See the [product flow](PRODUCT-UX.md#connect-first-telegram-accounts--multi-drive-ux-roxi-tg-drives) and [validation record](ROADMAP.md#roxi-tg-drives--telegram-accounts-vs-multi-drive-architecture--connect-first-ux).
+
+ROXI-TG-DRIVES.13 adds an explicit Change account flow to personal sign-in. A previously bound account uses a verified phone match or QR. Changing the binding requires Telegram approval by QR and a fresh server-side check for dependent files, drives, sharing and service settings. A new connection can still use phone sign-in when there is no known conflict. An unknown number alone cannot establish its Telegram identity. Deployment and live sign-in checks are tracked in ROXI-TG-DRIVES.14.
+
+ROXI-TG-DRIVES.15 reuses the owner’s connection list to show where an existing Telegram ID is active. The four browser phone forms share a country picker, editable dialing code and normalized international phone value. The server remains responsible for identity and ownership checks. Release checks remain open under .14.
 
 ## 2026-12-20 Telegram and Linux Mesh transfer review
 

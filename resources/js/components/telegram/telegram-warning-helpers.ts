@@ -7,6 +7,8 @@ export type WarningConnection = {
     label: string;
     state: string;
     account_id: string | null;
+    has_verified_phone?: boolean;
+    managed?: boolean;
     home_dc: number | null;
     in_use: boolean;
     proxy_id: string | null;
@@ -52,6 +54,25 @@ export type ConnectionRecoveryAction =
     | 'wait_flood'
     | 'retry_playback'
     | 'none';
+
+type AccountConnection = Pick<
+    WarningConnection,
+    'id' | 'account_id' | 'kind' | 'state' | 'managed' | 'authentication_required' | 'dc_migration_required'
+>;
+
+export function activeTelegramConnection<T extends AccountConnection>(connections: T[], current: AccountConnection) {
+    if (!current.account_id || current.kind !== 'personal' || current.managed) return undefined;
+    return connections.find(
+        (candidate) =>
+            candidate.id !== current.id &&
+            candidate.account_id === current.account_id &&
+            candidate.kind === 'personal' &&
+            !candidate.managed &&
+            candidate.state === 'authorized' &&
+            !candidate.authentication_required &&
+            !candidate.dc_migration_required,
+    );
+}
 
 export function connectionNeedsAttention(conn: WarningConnection, playbackState?: string | null): boolean {
     if (conn.state === 'invalidated' || conn.state === 'invalid_session' || conn.state === 'pending') return true;

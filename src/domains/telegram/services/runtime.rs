@@ -78,6 +78,7 @@ pub struct Runtime {
     #[cfg(test)]
     pub(super) music_fixture: Option<(ScannedMessagesPage, Arc<tokio::sync::Notify>)>,
     challenge: Challenge,
+    replacing_account: Option<i64>,
     attempts: u8,
     api_id: i32,
     http_bridge: Option<HttpConnectBridge>,
@@ -697,6 +698,7 @@ impl Runtime {
             #[cfg(test)]
             music_fixture: None,
             challenge: Challenge::Idle,
+            replacing_account: None,
             attempts: 0,
             api_id,
             http_bridge,
@@ -1029,6 +1031,8 @@ impl Runtime {
         {
             return Err(SessionError::Unavailable.into());
         }
+        let lease = self.session.lease();
+        crate::domains::telegram::actions::account_login::check_phone(lease.user_id(), lease.id(), phone).await?;
         self.check_flood().await?;
         self.challenge = Challenge::Blocked;
         let authorized = match tokio::time::timeout(RPC_DEADLINE, self.client.is_authorized())
@@ -1132,6 +1136,21 @@ impl Runtime {
         }
     }
 
+    pub(super) async fn begin_account_change(&mut self, previous: i64) -> laravel::Result<()> {
+        let lease = self.session.lease();
+        if self.has_persisted_checkpoint()
+            || lease.state() != SessionState::Pending
+            || lease.account_id() != Some(previous)
+            || !matches!(self.challenge, Challenge::Idle)
+        {
+            return Err(SessionError::Identity.into());
+        }
+        crate::domains::telegram::actions::account_login::require_replaceable(lease.user_id(), lease.id(), previous)
+            .await?;
+        self.replacing_account = Some(previous);
+        Ok(())
+    }
+
     pub async fn export_qr_login(&mut self, api_hash: &str) -> laravel::Result<QrLoginOutcome> {
         self.check_ownership().await?;
         if (!self.proxied && !self.allow_direct)
@@ -1147,7 +1166,7 @@ impl Runtime {
         let req = tl::functions::auth::ExportLoginToken {
             api_id: self.api_id,
             api_hash: api_hash.to_owned(),
-            except_ids: Vec::new(),
+            except_ids: self.replacing_account.into_iter().collect(),
         };
         let token_res = match tokio::time::timeout(RPC_DEADLINE, self.client.invoke(&req))
             .await
@@ -1245,7 +1264,8 @@ impl Runtime {
         };
         let account = user.id().bare_id().ok_or(SessionError::Identity)?;
         let home_dc = grammers_client::session::Session::home_dc_id(self.session.as_ref())?;
-        self.finish_identity(expected, account, user.is_bot(), home_dc).await
+        self.finish_identity(expected, account, user.is_bot(), home_dc, user.phone())
+            .await
     }
 
     async fn finish_identity(
@@ -1254,6 +1274,7 @@ impl Runtime {
         account: i64,
         is_bot: bool,
         home_dc: i32,
+        phone: Option<&str>,
     ) -> laravel::Result<AuthOutcome> {
         self.challenge = Challenge::Blocked;
         if let Some(identity) = expected {
@@ -1264,7 +1285,15 @@ impl Runtime {
             super::rpc::ensure_ready(self.session.lease().user_id(), self.session.lease().id()).await?;
             registry::confirm_reconnect(self.session.lease(), account, is_bot, home_dc).await?;
         } else {
-            registry::authorize(self.session.lease(), account, is_bot, home_dc).await?;
+            registry::authorize_verified(
+                self.session.lease(),
+                account,
+                is_bot,
+                home_dc,
+                phone,
+                self.replacing_account,
+            )
+            .await?;
         }
         self.challenge = Challenge::Verified(account);
         Ok(AuthOutcome::Authorized(account))
@@ -4177,7 +4206,7 @@ mod tests {
         let id = registry::create(owner, ConnectionKind::Personal).await?;
         let initial = PostgresSession::open(owner, id).await?;
         initial.set_home_dc_id(2).await?;
-        registry::authorize(initial.lease(), 123456789, false, 2).await?;
+        registry::authorize_verified(initial.lease(), 123456789, false, 2, Some("12025550198"), None).await?;
         initial.close().await?;
 
         // Simulate disconnect -> reconnect (state returns to pending, snapshot cleared, account_id kept).
@@ -4206,9 +4235,17 @@ mod tests {
         assert_eq!(runtime.session.lease().state(), SessionState::Pending);
         assert_eq!(runtime.session.lease().account_id(), Some(123456789));
 
-        // request_code passes the state==Pending guard and reaches the SOCKS5 transport (not SessionError::Unavailable).
+        // A mismatched number must not even open the proxy transport.
+        assert!(
+            runtime
+                .request_code("+12025550199", "0123456789abcdef0123456789abcdef")
+                .await
+                .is_err()
+        );
+        assert!(!server.is_finished());
+        // The verified number still reaches the loopback SOCKS5 transport.
         let err = runtime
-            .request_code("+989121234567", "0123456789abcdef0123456789abcdef")
+            .request_code("+12025550198", "0123456789abcdef0123456789abcdef")
             .await
             .unwrap_err();
         tokio::time::timeout(Duration::from_secs(3), server)
@@ -4417,12 +4454,12 @@ mod tests {
         // Exercise the post-get_me boundary directly; no remote authentication
         // is simulated as successful. The real registry and guard are used.
         for (account, bot, dc) in [(123456790, false, 2), (123456789, true, 2), (123456789, false, 4)] {
-            assert!(runtime.finish_identity(expected, account, bot, dc).await.is_err());
+            assert!(runtime.finish_identity(expected, account, bot, dc, None).await.is_err());
             assert!(runtime.forwarding_dc().is_err());
             assert_eq!(registry::info(owner, id).await?.fence, fence);
         }
         assert_eq!(
-            runtime.finish_identity(expected, 123456789, false, 2).await?,
+            runtime.finish_identity(expected, 123456789, false, 2, None).await?,
             AuthOutcome::Authorized(123456789)
         );
         assert_eq!(runtime.forwarding_dc()?, 2);
@@ -4438,7 +4475,12 @@ mod tests {
                 .await
                 .is_err()
         );
-        assert!(runtime.finish_identity(expected, 123456789, false, 2).await.is_err());
+        assert!(
+            runtime
+                .finish_identity(expected, 123456789, false, 2, None)
+                .await
+                .is_err()
+        );
         assert!(runtime.forwarding_dc().is_err());
         assert_eq!(
             db::query!("SELECT authentication_required_at::text FROM telegram_sessions WHERE id={id}")
@@ -4458,7 +4500,12 @@ mod tests {
                 .await
                 .is_err()
         );
-        assert!(runtime.finish_identity(expected, 123456789, false, 2).await.is_err());
+        assert!(
+            runtime
+                .finish_identity(expected, 123456789, false, 2, None)
+                .await
+                .is_err()
+        );
         assert_eq!(
             db::query!("SELECT flood_until::text FROM telegram_sessions WHERE id={id}")
                 .scalar::<String>()
@@ -4469,7 +4516,7 @@ mod tests {
             .update()
             .await?;
         assert_eq!(
-            runtime.finish_identity(expected, 123456789, false, 2).await?,
+            runtime.finish_identity(expected, 123456789, false, 2, None).await?,
             AuthOutcome::Authorized(123456789)
         );
         assert_eq!(

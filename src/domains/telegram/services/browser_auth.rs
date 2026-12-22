@@ -428,7 +428,11 @@ mod live {
         map_outcome(outcome, Some(&challenge_id))
     }
 
-    pub async fn start_qr_login(owner: i64, session_id: i64) -> laravel::Result<BrowserAuthStep> {
+    pub async fn start_qr_login(
+        owner: i64,
+        session_id: i64,
+        previous: Option<i64>,
+    ) -> laravel::Result<BrowserAuthStep> {
         reserve_flow_slot(owner)?;
         let (api_id, api_hash, proxy_url, allow_direct) = resolve_runtime_params(owner, session_id).await?;
         let challenge_id = random_challenge_id()?;
@@ -477,6 +481,22 @@ mod live {
 
             let initial_fut = async {
                 let has_checkpoint = runtime_slot.as_ref().is_some_and(Runtime::has_persisted_checkpoint);
+                if let Some(previous) = previous {
+                    if has_checkpoint {
+                        replace_rejected_pending_runtime(
+                            &mut runtime_slot,
+                            owner,
+                            session_id,
+                            api_id,
+                            proxy_url.clone(),
+                            allow_direct,
+                        )
+                        .await?;
+                    }
+                    let rt = runtime_slot.as_mut().ok_or_else(|| laravel::abort(500))?;
+                    rt.begin_account_change(previous).await?;
+                    return rt.export_qr_login(&api_hash).await;
+                }
                 if has_checkpoint {
                     if let Some(rt) = runtime_slot.as_ref() {
                         rt.prepare_pending_login().await?;
@@ -525,7 +545,7 @@ mod live {
                 res = initial_fut => Some(res),
             };
             let mut init_tx = Some(init_tx);
-            let mut discard_pending = false;
+            let mut discard_pending = previous.is_some();
             let mut deferred_qr_reply: Option<(
                 oneshot::Sender<laravel::Result<QrLoginOutcome>>,
                 laravel::Result<QrLoginOutcome>,
@@ -543,7 +563,9 @@ mod live {
                     }
                 }
                 Some(res) => {
-                    discard_pending = res.as_ref().is_err_and(is_rejected_account_error);
+                    discard_pending = res
+                        .as_ref()
+                        .is_err_and(|e| previous.is_some() || is_rejected_account_error(e));
                     initial_to_send = Some(res);
                 }
                 None => {}
@@ -564,7 +586,7 @@ mod live {
                                     };
                                     let keep = matches!(outcome, Ok(QrLoginOutcome::Token { .. } | QrLoginOutcome::PasswordRequired));
                                     if !keep {
-                                        discard_pending = outcome.as_ref().is_err_and(is_rejected_account_error);
+                                        discard_pending = outcome.as_ref().is_err_and(|e| previous.is_some() || is_rejected_account_error(e));
                                         deferred_qr_reply = Some((reply, outcome));
                                         break;
                                     }
@@ -577,7 +599,7 @@ mod live {
                                     };
                                     let terminal = !matches!(outcome, Ok(AuthOutcome::InvalidPassword));
                                     if terminal {
-                                        discard_pending = outcome.as_ref().is_err_and(is_rejected_account_error);
+                                        discard_pending = outcome.as_ref().is_err_and(|e| previous.is_some() || is_rejected_account_error(e));
                                         deferred_pw_reply = Some((reply, outcome));
                                         break;
                                     }
@@ -1033,6 +1055,7 @@ pub async fn start_phone_login(owner: i64, session_id: i64, phone: String) -> la
             "Phone number must use international E.164 format (e.g. +989121234567).",
         ));
     }
+    crate::domains::telegram::actions::account_login::check_phone(owner, session_id, &phone).await?;
     #[cfg(feature = "grammers-client")]
     {
         live::start_phone_login(owner, session_id, phone).await
@@ -1103,10 +1126,13 @@ pub async fn sign_in_bot(owner: i64, session_id: i64, token: String) -> laravel:
     }
 }
 
-pub async fn start_qr_login(owner: i64, session_id: i64) -> laravel::Result<BrowserAuthStep> {
+pub async fn start_qr_login(owner: i64, session_id: i64, previous: Option<i64>) -> laravel::Result<BrowserAuthStep> {
+    if previous.is_none() {
+        crate::domains::telegram::actions::account_login::check_target(owner, session_id, None).await?;
+    }
     #[cfg(feature = "grammers-client")]
     {
-        live::start_qr_login(owner, session_id).await
+        live::start_qr_login(owner, session_id, previous).await
     }
     #[cfg(not(feature = "grammers-client"))]
     {

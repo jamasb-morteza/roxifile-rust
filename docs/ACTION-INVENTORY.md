@@ -510,6 +510,7 @@ ROXI-21B.19 secure control plane: storage/actions/mesh_control_session.rs valida
 
 | Component / Action | Implementation |
 | --- | --- |
+| `telegram/actions/account_login.rs`, `connections::start_account_change`, `registry::authorize_verified` | Check known ownership and verified phone tags before requesting a code. Start a fresh QR login for an explicit owner-requested change, then recheck the old identity and dependencies under lock before recording the verified replacement and audit event. |
 | `telegram/actions/connections.rs` and `telegram/actions/drives.rs` | Identify managed connections, list personal drives by session and handle owner-scoped CRUD. Only ordinary destinations can be promoted to default, including on deletion. |
 | `telegram/actions/drives.rs` (`drive_dialogs`, `create_drive`) | Opt-in dialog discovery issues a ten-minute encrypted proof for eligible people and bots. Creation rechecks the owner, session, sender, recipient, type, title, expiry and explicit confirmation under the session lock. |
 | `telegram/actions/provider.rs` (`bind_drive`) and `transfers/actions/ingress.rs` | Reserve TUS uploads with quota and file-size checks. Manual drives require matching session, drive and `Roxifile-Telegram-Recipient` headers. The locked drive determines the target. |

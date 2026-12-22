@@ -198,8 +198,16 @@ const MESSAGE_MAP_FA: ReadonlyArray<readonly [RegExp, string]> = [
         'مهلت کد یا لینک ورود تلگرام به پایان رسید. لطفاً دوباره درخواست دهید.',
     ],
     [
+        /no code was requested\. use telegram qr sign-in/i,
+        'کدی درخواست نشد. برای ورود با حساب فعلی از QR استفاده کنید یا «تغییر حساب» را بزنید.',
+    ],
+    [
+        /this connection has account-specific data or settings/i,
+        'فایل‌ها، درایوها یا تنظیمات این اتصال به حساب قبلی وابسته‌اند. برای حساب جدید، اتصال جداگانه بسازید.',
+    ],
+    [
         /this connection belongs to a different telegram account/i,
-        'این اتصال به حساب تلگرام دیگری تعلق دارد. برای اتصال مجدد با شمارهٔ همان حساب اصلی وارد شوید، یا برای حساب جدید یک اتصال تازه بسازید.',
+        'این اتصال به حساب تلگرام دیگری تعلق دارد. با حساب قبلی وارد شوید یا «تغییر حساب» را بزنید.',
     ],
     [
         /only pending telegram connections can be authorized/i,

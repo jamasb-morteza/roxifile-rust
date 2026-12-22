@@ -387,17 +387,32 @@ pub(crate) async fn load<T: serde::de::DeserializeOwned>(lease: &SessionLease) -
     Ok(Some(value.payload))
 }
 
-#[cfg_attr(not(feature = "grammers-client"), allow(dead_code))]
+#[cfg(test)]
 pub(crate) async fn authorize(
     lease: &SessionLease,
     account_id: i64,
     is_bot: bool,
     home_dc: i32,
 ) -> laravel::Result<()> {
+    authorize_verified(lease, account_id, is_bot, home_dc, None, None).await
+}
+
+#[cfg(any(test, feature = "grammers-client"))]
+pub(crate) async fn authorize_verified(
+    lease: &SessionLease,
+    account_id: i64,
+    is_bot: bool,
+    home_dc: i32,
+    phone: Option<&str>,
+    replacing: Option<i64>,
+) -> laravel::Result<()> {
     if account_id <= 0
         || !(1..=5).contains(&home_dc)
         || is_bot != (lease.kind == ConnectionKind::Bot)
-        || lease.account_id.is_some_and(|id| id != account_id)
+        || match replacing {
+            Some(previous) => is_bot || lease.state != SessionState::Pending || lease.account_id != Some(previous),
+            None => lease.account_id.is_some_and(|id| id != account_id),
+        }
     {
         return Err(SessionError::Identity.into());
     }
@@ -405,28 +420,63 @@ pub(crate) async fn authorize(
     let user = lease.user_id;
     let fence = lease.fence;
     let token = lease.token.as_str();
-    let taken = db::query!(
-        "SELECT EXISTS(
-            SELECT 1 FROM telegram_sessions
-            WHERE telegram_account_id = {account_id}
-              AND state = 'authorized'
-              AND id <> {id}
-        )"
-    )
-    .scalar::<bool>()
-    .await?
-        == Some(true);
-    if taken {
-        return Err(SessionError::AccountAlreadyLinked.into());
-    }
-    let changed = match db::query!("UPDATE telegram_sessions SET state='authorized',authentication_required_at=NULL,telegram_account_id={account_id},verified_home_dc={home_dc},updated_at=clock_timestamp() WHERE id={id} AND user_id={user} AND fence={fence} AND owner_token::text={token} AND last_heartbeat_at>clock_timestamp()-interval '90 seconds' AND state IN ('pending','authorized') AND invalid_session_at IS NULL AND encrypted_snapshot IS NOT NULL AND (telegram_account_id IS NULL OR telegram_account_id={account_id}) AND dc_migration_required_at IS NULL AND (verified_home_dc IS NULL OR verified_home_dc={home_dc})").update().await {
-        Ok(changed) => changed,
-        Err(err) if err.to_string().contains("telegram_sessions_authorized_account_idx") => {
+    let tag = phone
+        .filter(|v| !is_bot && !v.is_empty())
+        .map(super::account_login::phone_tag)
+        .transpose()?;
+    let expected = lease.account_id;
+    let pending = lease.state == SessionState::Pending;
+    db::transaction(async |_| {
+        if let Some(previous) = replacing {
+            super::account_login::require_replaceable(user, id, previous).await?;
+        }
+        let taken = db::query!(
+            "SELECT EXISTS(
+                SELECT 1 FROM telegram_sessions
+                WHERE telegram_account_id={account_id} AND state='authorized' AND id<>{id}
+                UNION ALL SELECT 1 FROM account_telegram_identities
+                WHERE {pending} AND telegram_user_id={account_id} AND user_id<>{user}
+            )"
+        )
+        .scalar::<bool>()
+        .await?
+            == Some(true);
+        if taken {
             return Err(SessionError::AccountAlreadyLinked.into());
         }
-        Err(err) => return Err(err),
-    };
-    check(changed)
+        let changed = match db::query!(
+            "UPDATE telegram_sessions SET state='authorized', authentication_required_at=NULL,
+                telegram_account_id={account_id}, verified_phone_tag={tag}, verified_home_dc={home_dc},
+                updated_at=clock_timestamp()
+             WHERE id={id} AND user_id={user} AND fence={fence} AND owner_token::text={token}
+               AND last_heartbeat_at>clock_timestamp()-interval '90 seconds'
+               AND state IN ('pending','authorized') AND invalid_session_at IS NULL
+               AND encrypted_snapshot IS NOT NULL AND telegram_account_id IS NOT DISTINCT FROM {expected}
+               AND dc_migration_required_at IS NULL AND (verified_home_dc IS NULL OR verified_home_dc={home_dc})"
+        )
+        .update()
+        .await
+        {
+            Ok(changed) => changed,
+            Err(err) if err.to_string().contains("telegram_sessions_authorized_account_idx") => {
+                return Err(SessionError::AccountAlreadyLinked.into());
+            }
+            Err(err) => return Err(err),
+        };
+        check(changed)?;
+        if replacing.is_some() && expected != Some(account_id) {
+            crate::domains::identity::record_audit_event(
+                Some(user),
+                Some(user),
+                "telegram_connection_account_changed",
+                "Changed Telegram account on an empty connection",
+                serde_json::json!({ "session_id": id }),
+            )
+            .await?;
+        }
+        Ok(())
+    })
+    .await
 }
 
 /// Reconnect verification is not interactive authentication. Never clear a

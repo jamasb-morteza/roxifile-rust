@@ -176,6 +176,12 @@ In Storage Network, each compact card represents one drive. Its heading identifi
 
 The dashed add card and toolbar action open the same connection picker. It lists the account type, label, connection ID, status, drive count and channel count. Users can sign in, create a connection inline or select an existing connection. The plus button on a drive starts with that connection selected. Changing connections discards the previous destination draft.
 
+The sign-in dialog shows the linked Telegram ID. For an existing personal account with no verified phone, show QR sign-in and explain why a code cannot be sent. **Change account** offers a new QR or a separate connection. Opening the choice sends no login request. Changing an empty connection keeps its name and ID after Telegram approval. If the original connection has account-specific data, keep it intact and use a separate connection. Closing an unfinished QR challenge cancels it.
+
+If the same Telegram ID is active on another personal connection owned by the signed-in user, identify it by name and connection number. Offer to use that connection without requesting a new code or moving any of the previous connection’s destinations. A drive count of zero does not establish that a connection is safe to repurpose.
+
+Phone sign-in in Storage Network, settings, the Telegram warning and onboarding uses one left-to-right group even in Persian. Show the country flag and picker, a fixed plus sign, an editable calling code and a national number. Default to Iran (+98). Accept Persian, Arabic and Latin digits and pasted international numbers. Normalize the Iranian domestic zero while preserving significant zeros in other countries. Incomplete numbers cannot start sign-in.
+
 For a personal connection, choosing an existing chat can also select a person or bot. Display their Telegram name, numeric ID and available username. Require the connection owner to check an initially empty confirmation that the recipient can see and save the files. Clear confirmation whenever the recipient changes. These drives never become defaults. Each upload batch requires manual selection, displays the name and ID again and resets on close or queueing. A bot connection still writes only to a group or channel.
 
 - **Clear 3-layer product model**:

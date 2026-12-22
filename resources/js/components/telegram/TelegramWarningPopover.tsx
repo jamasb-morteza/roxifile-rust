@@ -6,7 +6,6 @@ import {
     ChevronDown,
     CircleDot,
     Clock,
-    ExternalLink,
     KeyRound,
     Link2,
     Play,
@@ -19,12 +18,14 @@ import {
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { TelegramPhoneInput } from '@/components/telegram/TelegramPhoneInput';
 import { Input } from '@/components/ui/input';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
 import { Spinner } from '@/components/ui/spinner';
 import { errorLabel, json, mutate, RequestError, type Locale } from '@/lib/catalog-ui';
 import {
+    activeTelegramConnection,
     buildConnectionSteps,
     connectionNeedsAttention,
     pickWarningConnection,
@@ -35,6 +36,7 @@ import {
     type WarningConnectionsPayload,
     type WarningRouteStatus,
 } from './telegram-warning-helpers';
+import { TelegramLoginQr } from './TelegramLoginQr';
 
 type BrowserAuthStep = {
     status: string;
@@ -101,7 +103,7 @@ export function TelegramWarningPopover({
     const [method, setMethod] = useState<'phone' | 'qr'>('phone');
     const [step, setStep] = useState<'phone' | 'code' | 'password' | 'qr'>('phone');
     const [challengeId, setChallengeId] = useState<string | null>(null);
-    const [phone, setPhone] = useState('');
+    const [phoneDraft, setPhoneDraft] = useState({ connectionId: '', number: '' });
     const [code, setCode] = useState('');
     const [password, setPassword] = useState('');
     const [botToken, setBotToken] = useState('');
@@ -202,6 +204,8 @@ export function TelegramWarningPopover({
         selectedId ?? targetConnectionId,
         hintPlaybackState,
     );
+
+    const phone = phoneDraft.connectionId === activeConnection?.id ? phoneDraft.number : '';
 
     if (variant === 'header' && attentionList.length === 0 && !open) {
         return null;
@@ -485,7 +489,11 @@ export function TelegramWarningPopover({
           })
         : null;
 
+    const qrOnly = Boolean(activeConnection?.account_id && !activeConnection.has_verified_phone);
+    const activeMatch =
+        activeConnection?.state === 'pending' ? activeTelegramConnection(connections, activeConnection) : undefined;
     const showInlineSignIn = Boolean(
+        !activeMatch &&
         activeConnection &&
         activeConnection.state === 'pending' &&
         payload?.live_auth_enabled &&
@@ -679,6 +687,20 @@ export function TelegramWarningPopover({
                             </Button>
                         )}
 
+                        {activeMatch && (
+                            <div className="rounded-lg bg-muted/50 p-2 text-xs leading-5">
+                                {t('This Telegram account is active on ', 'این حساب تلگرام روی اتصال ')}
+                                <Link
+                                    href={`/account?section=connections#telegram-connection-${activeMatch.id}`}
+                                    className="text-primary underline underline-offset-2"
+                                    onClick={() => setOpen(false)}
+                                >
+                                    <bdi>{activeMatch.label}</bdi> <bdi dir="ltr">#{activeMatch.id}</bdi>
+                                </Link>
+                                {t('. No new code is needed.', ' فعال است و نیازی به کد جدید ندارد.')}
+                            </div>
+                        )}
+
                         {showInlineSignIn && (
                             <div className="space-y-2.5 rounded-xl border border-primary/25 bg-muted/25 p-2.5">
                                 {activeConnection.kind === 'bot' ? (
@@ -708,7 +730,7 @@ export function TelegramWarningPopover({
                                     </form>
                                 ) : (
                                     <>
-                                        {step !== 'password' && step !== 'code' && (
+                                        {!qrOnly && step !== 'password' && step !== 'code' && (
                                             <SegmentedControl
                                                 value={method}
                                                 onValueChange={(val) => {
@@ -730,20 +752,20 @@ export function TelegramWarningPopover({
                                             </SegmentedControl>
                                         )}
 
-                                        {step === 'phone' && (
+                                        {!qrOnly && step === 'phone' && (
                                             <form
                                                 className="space-y-2"
                                                 onSubmit={(e) => void handleSendPhone(activeConnection, e)}
                                             >
-                                                <Input
-                                                    type="tel"
-                                                    required
-                                                    dir="ltr"
-                                                    disabled={busy}
+                                                <TelegramPhoneInput
+                                                    key={activeConnection.id}
+                                                    id={`warning-phone-${activeConnection.id}`}
                                                     data-warning-phone
-                                                    placeholder="+98912..."
                                                     value={phone}
-                                                    onChange={(e) => setPhone(e.target.value)}
+                                                    onChange={(number) =>
+                                                        setPhoneDraft({ connectionId: activeConnection.id, number })
+                                                    }
+                                                    disabled={busy}
                                                 />
                                                 <Button
                                                     type="submit"
@@ -839,7 +861,7 @@ export function TelegramWarningPopover({
                                             </form>
                                         )}
 
-                                        {step === 'qr' && (
+                                        {(step === 'qr' || (qrOnly && step === 'phone')) && (
                                             <div className="space-y-2">
                                                 {!qrUrl ? (
                                                     <Button
@@ -856,15 +878,7 @@ export function TelegramWarningPopover({
                                                     </Button>
                                                 ) : (
                                                     <>
-                                                        <a
-                                                            href={qrUrl}
-                                                            target="_blank"
-                                                            rel="noreferrer"
-                                                            className="inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-md border bg-card px-2.5 text-xs font-medium hover:bg-accent"
-                                                        >
-                                                            <ExternalLink className="size-3.5" aria-hidden="true" />
-                                                            {t('Open in Telegram', 'باز کردن در تلگرام')}
-                                                        </a>
+                                                        <TelegramLoginQr url={qrUrl} />
                                                         <Button
                                                             type="button"
                                                             size="sm"

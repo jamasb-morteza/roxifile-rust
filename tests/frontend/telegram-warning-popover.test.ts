@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+    activeTelegramConnection,
     buildConnectionSteps,
     connectionNeedsAttention,
     pickWarningConnection,
@@ -96,4 +97,22 @@ void test('buildConnectionSteps computes accurate steps and recovery actions', (
     assert.equal(healthy.steps[1].status, 'done');
     assert.equal(healthy.steps[2].status, 'done');
     assert.equal(healthy.steps[3].status, 'done');
+});
+
+void test('only another usable personal connection for the same Telegram ID is suggested', () => {
+    const pending = makeConn({ state: 'pending' });
+    const active = makeConn({ id: '77', label: 'Work' });
+    const others = [
+        makeConn(),
+        makeConn({ id: '78', account_id: '12346' }),
+        makeConn({ id: '79', kind: 'bot' }),
+        makeConn({ id: '80', managed: true }),
+        makeConn({ id: '81', authentication_required: true }),
+        makeConn({ id: '82', dc_migration_required: true }),
+        makeConn({ id: '83', state: 'pending' }),
+    ];
+    assert.equal(activeTelegramConnection(others, pending), undefined);
+    assert.equal(activeTelegramConnection([...others, active], pending), active);
+    assert.equal(activeTelegramConnection([active], { ...pending, managed: true }), undefined);
+    assert.equal(activeTelegramConnection([active], { ...pending, account_id: null }), undefined);
 });

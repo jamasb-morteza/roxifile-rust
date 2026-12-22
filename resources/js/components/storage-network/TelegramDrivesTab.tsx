@@ -23,7 +23,10 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useAccountText } from '@/components/account/AccountFields';
 import type { TelegramConnectionItem, TelegramDriveItem } from '@/components/account/TelegramConnectionsSection';
 import { TelegramInlineAuthForm } from '@/components/telegram/TelegramInlineAuthForm';
-import { TELEGRAM_CONNECTIONS_CHANGED_EVENT } from '@/components/telegram/telegram-warning-helpers';
+import {
+    activeTelegramConnection,
+    TELEGRAM_CONNECTIONS_CHANGED_EVENT,
+} from '@/components/telegram/telegram-warning-helpers';
 import { isRecipientDrive } from '@/components/transfers/upload-drive-options';
 import { Badge } from '@/components/ui/badge';
 import { Button, buttonVariants } from '@/components/ui/button';
@@ -62,7 +65,7 @@ interface TelegramDrivesTabProps {
 type ConnectionGroup = { connection: TelegramConnectionItem; drives: TelegramDriveItem[] };
 type Setup =
     | { step: 'choose' }
-    | { step: 'new' }
+    | { step: 'new'; separate?: boolean }
     | { step: 'signin'; connection: TelegramConnectionItem; adding: boolean }
     | { step: 'destination'; id: string; justConnected?: boolean };
 
@@ -579,8 +582,8 @@ export function TelegramDrivesTab({
                                     )
                                   : setup.step === 'signin'
                                     ? t(
-                                          'Use the Telegram account linked to this connection.',
-                                          'با همان حساب تلگرامی وارد شوید که به این اتصال تعلق دارد.',
+                                          'Confirm access to your Telegram account to continue.',
+                                          'برای ادامه، دسترسی به حساب تلگرامتان را تأیید کنید.',
                                       )
                                     : t(
                                           'Each destination is a separate drive on the selected connection.',
@@ -625,7 +628,7 @@ export function TelegramDrivesTab({
                         ))}
                     {setup.step === 'new' && (
                         <NewTelegramConnection
-                            first={!groups.some(({ connection }) => isConnectionOnline(connection))}
+                            first={!setup.separate && !groups.some(({ connection }) => isConnectionOnline(connection))}
                             directLoginAllowed={snapshot?.direct_login_allowed}
                             onBusy={setBusy}
                             onCreated={(connection) => {
@@ -643,13 +646,22 @@ export function TelegramDrivesTab({
                             <TelegramInlineAuthForm
                                 key={setup.connection.id}
                                 connection={setup.connection}
+                                activeMatch={activeTelegramConnection(snapshot?.connections ?? [], setup.connection)}
+                                onUseActive={(active) => setSetup({ step: 'destination', id: active.id })}
+                                hasLinkedDestinations={drives.some(
+                                    (drive) =>
+                                        drive.session_id === setup.connection.id &&
+                                        drive.destination_kind !== 'saved_messages',
+                                )}
                                 liveAuthEnabled={snapshot?.live_auth_enabled === true}
                                 locale={locale}
                                 autoReconnect={!setup.adding && setup.connection.state !== 'pending'}
                                 onConnectionUpdated={onNetworkChanged}
-                                onAuthorized={() => {
+                                onBusyChange={setBusy}
+                                onSeparateConnection={() => setSetup({ step: 'new', separate: true })}
+                                onAuthorized={(changed) => {
                                     onNetworkChanged();
-                                    if (setup.adding) {
+                                    if (setup.adding || changed) {
                                         setSetup((active) =>
                                             active === setup
                                                 ? { step: 'destination', id: setup.connection.id, justConnected: true }

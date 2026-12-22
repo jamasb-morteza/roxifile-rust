@@ -537,6 +537,11 @@ async fn telegram_disconnected_connections_can_be_reconnected_or_deleted(app: Ap
     reconnected_bound.assert_ok();
     assert_eq!(reconnected_bound.json()["state"], "pending");
     assert_eq!(reconnected_bound.json()["account_id"], "555001");
+    app.post(format!("/account/telegram-connections/{sid_str}/auth/change-account"))
+        .acting_as(&owner)
+        .json(json!({ "current_account_id": "555001" }))
+        .await
+        .assert_status(409);
 
     // A second disconnected connection without upload bindings can be deleted cleanly.
     let second = app
@@ -1195,5 +1200,74 @@ async fn authorized_session_needing_reauth_can_be_reconnected_while_healthy_cann
     reconnected_invalid.assert_ok();
     assert_eq!(reconnected_invalid.json()["state"], "pending");
     assert_eq!(reconnected_invalid.json()["authentication_required"], false);
+    Ok(())
+}
+
+#[laravel::test]
+async fn pinned_connection_without_verified_phone_stops_before_requesting_a_code(
+    app: Application,
+) -> laravel::Result<()> {
+    let owner = User::factory().create().await?;
+    let created = app
+        .post("/account/telegram-connections")
+        .acting_as(&owner)
+        .json(json!({ "kind": "personal", "label": "Existing connection" }))
+        .await;
+    created.assert_created();
+    let sid: i64 = created.json()["id"].as_str().unwrap().parse()?;
+    db::query!("UPDATE telegram_sessions SET telegram_account_id=600001 WHERE id={sid}")
+        .update()
+        .await?;
+    app.post(format!("/account/telegram-connections/{sid}/auth/phone"))
+        .acting_as(&owner)
+        .json(json!({ "phone": "+12025550199" }))
+        .await
+        .assert_status(409);
+    Ok(())
+}
+
+#[laravel::test]
+async fn changing_accounts_is_owner_scoped_and_cannot_retarget_a_channel(app: Application) -> laravel::Result<()> {
+    let owner = User::factory().create().await?;
+    let other = User::factory().create().await?;
+    let created = app
+        .post("/account/telegram-connections")
+        .acting_as(&owner)
+        .json(json!({
+            "label": "Existing channel",
+            "kind": "personal",
+            "destination_kind": "channel",
+            "destination_chat_id": "-1001234567890"
+        }))
+        .await;
+    created.assert_created();
+    let sid: i64 = created.json()["id"].as_str().unwrap().parse()?;
+    db::query!("UPDATE telegram_sessions SET telegram_account_id=600002 WHERE id={sid}")
+        .update()
+        .await?;
+    let path = format!("/account/telegram-connections/{sid}/auth/change-account");
+    let params = json!({"current_account_id":"600002"});
+    app.post(&path).json(params.clone()).await.assert_status(401);
+    app.post(&path)
+        .acting_as(&other)
+        .json(params.clone())
+        .await
+        .assert_not_found();
+    app.post(&path)
+        .acting_as(&owner)
+        .json(json!({}))
+        .await
+        .assert_status(422);
+    app.post(&path)
+        .acting_as(&owner)
+        .json(params)
+        .await
+        .assert_status(409)
+        .assert_header("x-roxi-telegram-login", "separate-connection");
+    let list = app.get("/account/telegram-connections").acting_as(&owner).await;
+    list.assert_ok();
+    assert_eq!(list.json()["connections"][0]["account_id"], "600002");
+    assert_eq!(list.json()["connections"][0]["has_verified_phone"], false);
+    assert!(list.json()["connections"][0].get("verified_phone_tag").is_none());
     Ok(())
 }

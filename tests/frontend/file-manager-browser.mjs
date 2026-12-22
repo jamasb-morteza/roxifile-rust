@@ -596,6 +596,12 @@ let musicDocumentsRequests = 0;
 let musicStreamState = 'ready';
 let warningReconnectMode = false;
 let loginCodesRequested = 0;
+let legacyTelegramAccount = false;
+let duplicateTelegramAccount = false;
+let newDrivePhone = null;
+let changeRequests = 0;
+let changedAccount = false;
+let changeCancellations = 0;
 let musicStreamReads = 0;
 let musicStreamChecks = 0;
 const syncRequests = [];
@@ -1977,6 +1983,37 @@ const server = createServer(async (req, res) => {
             warningReconnectMode = true;
             return send(res, 200, { id: '42', state: 'pending', authentication_required: false });
         }
+        if (req.method === 'POST' && u.pathname === '/account/telegram-connections/42/auth/change-account') {
+            let raw = '';
+            for await (const chunk of req) raw += chunk;
+            assert.deepEqual(JSON.parse(raw), { current_account_id: '12345' });
+            changeRequests++;
+            if (changeRequests === 1) {
+                return send(
+                    res,
+                    409,
+                    { message: 'This connection has account-specific data or settings.' },
+                    { 'X-Roxi-Telegram-Login': 'separate-connection' },
+                );
+            }
+            return send(res, 200, {
+                status: 'qr_required',
+                challenge_id: 'change_fixture',
+                qr_login_url: 'tg://login?token=synthetic',
+            });
+        }
+        if (req.method === 'POST' && u.pathname === '/account/telegram-connections/42/auth/cancel') {
+            changeCancellations++;
+            return send(res, 200, {});
+        }
+        if (req.method === 'POST' && u.pathname === '/account/telegram-connections/42/auth/qr/poll') {
+            let raw = '';
+            for await (const chunk of req) raw += chunk;
+            assert.deepEqual(JSON.parse(raw), { challenge_id: 'change_fixture' });
+            changedAccount = true;
+            musicStreamState = 'ready';
+            return send(res, 200, { status: 'authorized', challenge_id: null, account_id: '12349' });
+        }
         if (req.method === 'POST' && u.pathname === '/account/telegram-connections/42/auth/phone') {
             loginCodesRequested++;
             return send(res, 200, { status: 'code_required', challenge_id: 'rxtg_auth_fixture' });
@@ -2065,6 +2102,9 @@ const server = createServer(async (req, res) => {
             return send(res, 201, newDriveConnection);
         }
         if (req.method === 'POST' && u.pathname === '/account/telegram-connections/45/auth/phone') {
+            let raw = '';
+            for await (const chunk of req) raw += chunk;
+            newDrivePhone = JSON.parse(raw);
             newDriveConnection.state = 'authorized';
             return send(res, 200, { status: 'authorized', account_id: '12347' });
         }
@@ -2083,7 +2123,8 @@ const server = createServer(async (req, res) => {
                         kind: 'personal',
                         label: telegramLabel,
                         state: musicStreamState === 'pending' ? 'pending' : 'authorized',
-                        account_id: '12345',
+                        account_id: changedAccount ? '12349' : '12345',
+                        has_verified_phone: !legacyTelegramAccount,
                         home_dc: musicStreamState === 'pending' ? null : 2,
                         in_use: musicStreamState !== 'pending',
                         is_default: true,
@@ -2120,7 +2161,7 @@ const server = createServer(async (req, res) => {
                         kind: 'personal',
                         label: 'Work',
                         state: workConnected ? 'authorized' : 'invalid_session',
-                        account_id: '12346',
+                        account_id: duplicateTelegramAccount ? '12345' : '12346',
                         in_use: false,
                         is_default: false,
                         home_dc: 2,
@@ -4619,6 +4660,60 @@ try {
         await evaluate(accountElement('[data-storage-tab="telegram"]') + '.textContent.trim().endsWith("0")'),
         true,
     );
+    legacyTelegramAccount = true;
+    musicStreamState = 'pending';
+    await evaluate('window.dispatchEvent(new Event("roxifile:telegram-connections-changed"))');
+    await accountClick('[data-telegram-drive-connect="42"]');
+    await wait('!!' + accountElement('[data-inline-change-account]'));
+    assert.equal(await evaluate('!!' + accountElement('#inline-phone-42')), false);
+    assert.equal(await evaluate(accountElement(driveModal) + '.innerText.includes("12345")'), true);
+    await accountClick('[data-inline-change-account]');
+    assert.equal(changeRequests, 0);
+    await accountClick('[data-inline-start-qr]');
+    await wait('!' + accountElement('[data-inline-start-qr]'));
+    assert.equal(await evaluate('!!' + accountElement(driveModal + ' canvas')), false);
+    assert.equal(await evaluate('!!' + accountElement(driveModal + ' [role="alert"]')), false);
+    await accountClick('[data-inline-separate-connection]');
+    await wait('!!' + accountElement('#sn-tg-new-label'));
+    await closeAccountDialog(driveModal);
+    await accountClick('[data-telegram-drive-connect="42"]');
+    await accountClick('[data-inline-change-account]');
+    await accountClick('[data-inline-start-qr]');
+    await wait('!!' + accountElement(driveModal + ' canvas[role="img"]'));
+    assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true);
+    await closeAccountDialog(driveModal);
+    await wait('!!' + accountElement('[data-telegram-drive-connect="42"]'));
+    assert.equal(changedAccount, false);
+    await accountClick('[data-telegram-drive-connect="42"]');
+    await accountClick('[data-inline-change-account]');
+    await accountClick('[data-inline-start-qr]');
+    await accountClick('[data-inline-poll-qr]');
+    await wait('!!' + accountElement('[data-selected-connection="42"]'));
+    assert.equal(changedAccount, true);
+    assert.equal(changeCancellations, 1);
+    assert.equal(changeRequests, 3);
+    assert.equal(loginCodesRequested, 0, 'an account change must not send a phone code');
+    await closeAccountDialog(driveModal);
+    changedAccount = false;
+    duplicateTelegramAccount = true;
+    musicStreamState = 'pending';
+    await evaluate('window.dispatchEvent(new Event("roxifile:telegram-connections-changed"))');
+    await accountClick('[data-telegram-drive-connect="42"]');
+    await wait('!!' + accountElement('[data-inline-use-active="44"]'));
+    assert.equal(await evaluate(accountElement(driveModal) + '.innerText.includes("Work")'), true);
+    assert.equal(await evaluate('!!document.querySelector("#inline-phone-42, [data-inline-start-qr]")'), false);
+    await accountClick('[data-inline-use-active="44"]');
+    await wait('!!' + accountElement('[data-selected-connection="44"]'));
+    assert.equal(loginCodesRequested, 0);
+    assert.equal(changeRequests, 3);
+    await closeAccountDialog(driveModal);
+    duplicateTelegramAccount = false;
+    musicStreamState = 'ready';
+    legacyTelegramAccount = false;
+    await evaluate('window.dispatchEvent(new Event("roxifile:telegram-connections-changed"))');
+    console.log(
+        'PASS: existing Telegram account switches inline after approval, cancels safely, offers a separate connection, and sends no phone codes.',
+    );
     await openDrivePicker();
     assert.equal(await evaluate('document.querySelectorAll("[data-choose-connection]").length'), 3);
     assert.equal(await evaluate('!!' + accountElement('[data-choose-connection="46"]')), false);
@@ -4716,9 +4811,38 @@ try {
     assert.equal(await evaluate('location.pathname'), '/storage-network');
     assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true);
     assert.deepEqual(newDriveConnection.proxy_ids, ['71']);
-    await input('#inline-phone-45', '+15550100000');
+    const countrySelect = accountElement('#inline-phone-45-country');
+    const callingCode = accountElement('#inline-phone-45-calling-code');
+    const nationalNumber = accountElement('#inline-phone-45');
+    const phoneGroup = nationalNumber + '.closest("[data-telegram-phone-group]")';
+    assert.equal(await evaluate(countrySelect + '.value'), 'IR');
+    assert.equal(await evaluate(callingCode + '.value'), '98');
+    assert.equal(await evaluate(phoneGroup + '.dir'), 'ltr');
+    assert.equal(await evaluate(phoneGroup + '.innerText.includes("🇮🇷")'), true);
+    assert.equal(await evaluate(phoneGroup + '.querySelector("span.ms-2").textContent'), '+');
+    assert.equal(await evaluate(phoneGroup + '.scrollWidth <= ' + phoneGroup + '.clientWidth'), true);
+    await evaluate(
+        `(() => { const el = ${countrySelect}; el.value = "GB"; el.dispatchEvent(new Event("change", {bubbles:true})); })()`,
+    );
+    await wait(callingCode + '.value === "44"');
+    await input('#inline-phone-45-calling-code', '۹۸');
+    await wait(countrySelect + '.value === "IR"');
+    await input('#inline-phone-45', '0912');
+    assert.equal(await evaluate(nationalNumber + '.form.querySelector("button[type=submit]").disabled'), true);
+    await input('#inline-phone-45', '9120000000');
+    await wait('!' + nationalNumber + '.form.querySelector("button[type=submit]").disabled');
+    await input('#inline-phone-45', '۰۹۱۲ ۰۰۰ ۰۰۰۰');
+    assert.equal(await evaluate(nationalNumber + '.value'), '9120000000');
+    await input('#inline-phone-45', '09120000001');
+    await wait(nationalNumber + '.value === "9120000001"');
+    await evaluate(
+        `(() => {const data = new DataTransfer(); data.setData("text/plain", "+98 0912 000 0000"); ${nationalNumber}.dispatchEvent(new ClipboardEvent("paste", {bubbles:true, cancelable:true, clipboardData:data}));})()`,
+    );
+    await wait(nationalNumber + '.value === "9120000000"');
     await accountClick('[data-telegram-inline-auth-form="45"] button[type="submit"]');
     await wait('!!' + accountElement('[data-selected-connection="45"]'));
+    assert.deepEqual(newDrivePhone, { phone: '+989120000000' });
+    console.log('PASS: Telegram phone group in RTL, country selection, prefix editing and normalized phone request.');
     await accountClick('[data-tg-drive-mode="saved"]');
     await wait('!!' + accountElement(driveModal + ' [role=status]'));
     await closeAccountDialog(driveModal);
@@ -5608,14 +5732,13 @@ try {
     })()`);
     await wait('!!document.querySelector("[data-help-search-results]")');
     await evaluate(`history.back()`);
-    await wait('location.pathname === "/music"');
+    const addAudioButton = `Array.from(document.querySelectorAll('main button')).find(b => b.textContent.includes('افزودن فایل صوتی'))`;
+    await wait(`location.pathname === "/music" && !!${addAudioButton}`);
     console.log(
         'PASS: continuous Music channel auto-load, Upload dialog, Onboarding tutorial clips & interactive /help docs.',
     );
     files.push(file('5501', 'Studio Demo.mp3', null, false));
-    await evaluate(
-        `Array.from(document.querySelectorAll('main button')).find(b => b.textContent.includes('افزودن فایل صوتی')).click()`,
-    );
+    await evaluate(`${addAudioButton}.click()`);
     await wait('!!document.querySelector(\'[role="dialog"] #music-reg-file-id\')');
     assert.equal(
         await evaluate(

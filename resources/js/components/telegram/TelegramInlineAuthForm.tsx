@@ -1,12 +1,14 @@
 import { toast } from '@ui-sdk/react/toast';
-import { KeyRound, Link2, RefreshCw, RotateCcw, Smartphone, Unlock } from 'lucide-react';
+import { KeyRound, Link2, RefreshCw, RotateCcw, Smartphone, Unlock, UserRoundCog } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { TelegramConnectionItem } from '@/components/account/TelegramConnectionsSection';
 import { Button } from '@/components/ui/button';
+import { TelegramPhoneInput } from '@/components/telegram/TelegramPhoneInput';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
 import { errorLabel, mutate, RequestError, type Locale } from '@/lib/catalog-ui';
+import { TelegramLoginQr } from './TelegramLoginQr';
 import { TELEGRAM_CONNECTIONS_CHANGED_EVENT } from './telegram-warning-helpers';
 
 type BrowserAuthStep = {
@@ -19,24 +21,47 @@ type BrowserAuthStep = {
 
 interface TelegramInlineAuthFormProps {
     connection: TelegramConnectionItem;
+    activeMatch?: TelegramConnectionItem;
+    onUseActive: (active: TelegramConnectionItem) => void;
     liveAuthEnabled: boolean;
     locale: Locale;
     autoReconnect?: boolean;
-    onAuthorized: () => Promise<void> | void;
+    initiallyChanging?: boolean;
+    hasLinkedDestinations: boolean;
+    onAuthorized: (changed: boolean) => Promise<void> | void;
+    onSeparateConnection: () => void;
+    onBusyChange?: (busy: boolean) => void;
     onConnectionUpdated?: () => Promise<void> | void;
 }
 
 export function TelegramInlineAuthForm({
     connection,
+    activeMatch,
+    onUseActive,
     liveAuthEnabled,
     locale,
     autoReconnect = false,
+    initiallyChanging = false,
+    hasLinkedDestinations,
     onAuthorized,
+    onSeparateConnection,
+    onBusyChange,
     onConnectionUpdated,
 }: TelegramInlineAuthFormProps) {
     const t = useCallback((en: string, fa: string) => (locale === 'fa' ? fa : en), [locale]);
-    const [method, setMethod] = useState<'phone' | 'qr'>('phone');
+    const bound = connection.kind === 'personal' && Boolean(connection.account_id);
+    const qrOnly = bound && !connection.has_verified_phone;
+    const [changing, setChanging] = useState(initiallyChanging);
+    const [serverRequiresSeparate, setServerRequiresSeparate] = useState(false);
+    const needsSeparate =
+        serverRequiresSeparate ||
+        hasLinkedDestinations ||
+        connection.shared_enabled ||
+        connection.destination_kind !== 'saved_messages' ||
+        connection.used_bytes !== '0';
+    const [method, setMethod] = useState<'phone' | 'qr'>(qrOnly ? 'qr' : 'phone');
     const [step, setStep] = useState<'phone' | 'code' | 'password' | 'qr'>('phone');
+    const useExisting = !changing && step === 'phone' && activeMatch;
     const [challengeId, setChallengeId] = useState<string | null>(null);
     const [phone, setPhone] = useState('');
     const [code, setCode] = useState('');
@@ -47,21 +72,52 @@ export function TelegramInlineAuthForm({
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [notice, setNotice] = useState<string | null>(null);
+    const activeChallenge = useRef<string | null>(null);
+    useEffect(() => {
+        activeChallenge.current = challengeId;
+    }, [challengeId]);
+    useEffect(
+        () => () => {
+            const pending = activeChallenge.current;
+            if (pending) {
+                void mutate(`/account/telegram-connections/${connection.id}/auth/cancel`, 'POST', {
+                    challenge_id: pending,
+                }).catch(() => {});
+            }
+        },
+        [connection.id],
+    );
+    useEffect(() => {
+        onBusyChange?.(busy);
+        return () => onBusyChange?.(false);
+    }, [busy, onBusyChange]);
     const autoReconnectedRef = useRef<string | null>(null);
 
     useEffect(() => {
         setLocalState(connection.state);
     }, [connection.id, connection.state]);
 
-    const resetWizard = useCallback((nextMethod: 'phone' | 'qr' = 'phone') => {
-        setMethod(nextMethod);
-        setStep(nextMethod === 'qr' ? 'qr' : 'phone');
-        setChallengeId(null);
-        setCode('');
-        setPassword('');
-        setBotToken('');
-        setQrUrl(null);
-    }, []);
+    const resetWizard = useCallback(
+        (nextMethod: 'phone' | 'qr' = 'phone') => {
+            activeChallenge.current = null;
+            setMethod(qrOnly ? 'qr' : nextMethod);
+            setStep('phone');
+            setPhone('');
+            setChallengeId(null);
+            setCode('');
+            setPassword('');
+            setBotToken('');
+            setQrUrl(null);
+        },
+        [qrOnly],
+    );
+
+    function chooseAccountChange(next: boolean) {
+        setChanging(next);
+        resetWizard(next ? 'qr' : 'phone');
+        setError(null);
+        setNotice(null);
+    }
 
     function notifyChanged() {
         window.dispatchEvent(new Event(TELEGRAM_CONNECTIONS_CHANGED_EVENT));
@@ -69,6 +125,12 @@ export function TelegramInlineAuthForm({
 
     const handleAuthError = useCallback(
         (err: unknown) => {
+            if (err instanceof RequestError && err.headers?.get('x-roxi-telegram-login') === 'separate-connection') {
+                setServerRequiresSeparate(true);
+                resetWizard();
+                setError(null);
+                return;
+            }
             if (err instanceof RequestError && err.status === 410) {
                 resetWizard(method);
                 setError(
@@ -113,23 +175,34 @@ export function TelegramInlineAuthForm({
             connection.dc_migration_required);
 
     useEffect(() => {
-        if (autoReconnect && needsReconnectBeforeSignIn && autoReconnectedRef.current !== connection.id) {
+        if (
+            !useExisting &&
+            autoReconnect &&
+            needsReconnectBeforeSignIn &&
+            autoReconnectedRef.current !== connection.id
+        ) {
             autoReconnectedRef.current = connection.id;
             void handleReconnect();
         }
-    }, [autoReconnect, connection.id, handleReconnect, needsReconnectBeforeSignIn]);
+    }, [autoReconnect, connection.id, handleReconnect, needsReconnectBeforeSignIn, useExisting]);
 
     async function applyStep(res: BrowserAuthStep, fallbackMethod: 'phone' | 'qr', isPoll = false) {
         if (res.status === 'authorized') {
             resetWizard(fallbackMethod);
             setLocalState('authorized');
+            const changed = changing && Boolean(res.account_id && res.account_id !== connection.account_id);
             toast.success(
-                connection.kind === 'bot'
-                    ? t('Bot connected.', 'ربات با موفقیت متصل شد.')
-                    : t('Telegram connected.', 'تلگرام با موفقیت متصل شد.'),
+                changed
+                    ? t(
+                          `Telegram account changed to ID ${res.account_id}.`,
+                          `حساب تلگرام اتصال به شناسهٔ ${res.account_id} تغییر کرد.`,
+                      )
+                    : connection.kind === 'bot'
+                      ? t('Bot connected.', 'ربات با موفقیت متصل شد.')
+                      : t('Telegram connected.', 'تلگرام با موفقیت متصل شد.'),
             );
             notifyChanged();
-            await onAuthorized();
+            await onAuthorized(changed);
             return;
         }
         if (res.status === 'code_required') {
@@ -283,7 +356,12 @@ export function TelegramInlineAuthForm({
         setError(null);
         setNotice(null);
         try {
-            const res = await mutate<BrowserAuthStep>(`/account/telegram-connections/${connection.id}/auth/qr`, 'POST');
+            const base = `/account/telegram-connections/${connection.id}/auth`;
+            const res = changing
+                ? await mutate<BrowserAuthStep>(`${base}/change-account`, 'POST', {
+                      current_account_id: connection.account_id,
+                  })
+                : await mutate<BrowserAuthStep>(`${base}/qr`, 'POST');
             await applyStep(res, 'qr');
         } catch (err) {
             handleAuthError(err);
@@ -313,6 +391,7 @@ export function TelegramInlineAuthForm({
 
     async function handleCancelChallenge() {
         if (challengeId) {
+            activeChallenge.current = null;
             await mutate(`/account/telegram-connections/${connection.id}/auth/cancel`, 'POST', {
                 challenge_id: challengeId,
             }).catch(() => {});
@@ -392,7 +471,7 @@ export function TelegramInlineAuthForm({
                 </Button>
             )}
 
-            {localState !== 'pending' ? (
+            {localState !== 'pending' && !useExisting ? (
                 <div className="space-y-2.5 rounded-xl border bg-muted/20 p-3">
                     <p className="text-xs text-muted-foreground">
                         {t(
@@ -449,7 +528,76 @@ export function TelegramInlineAuthForm({
                 </form>
             ) : (
                 <div className="space-y-3">
-                    {step === 'phone' && (
+                    {bound && (
+                        <div className="space-y-2">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="text-xs text-muted-foreground">
+                                    {t('Linked Telegram ID', 'شناسهٔ تلگرام این اتصال')}{' '}
+                                    <bdi dir="ltr" className="font-medium text-foreground">
+                                        {connection.account_id}
+                                    </bdi>
+                                </span>
+                                {step === 'phone' && !connection.managed && (
+                                    <Button
+                                        type="button"
+                                        variant="outline"
+                                        size="sm"
+                                        disabled={busy}
+                                        data-inline-change-account
+                                        onClick={() => chooseAccountChange(!changing)}
+                                    >
+                                        <UserRoundCog aria-hidden="true" />
+                                        {changing
+                                            ? t('Use current account', 'ورود با حساب فعلی')
+                                            : t('Change account', 'تغییر حساب')}
+                                    </Button>
+                                )}
+                            </div>
+                            {changing ? (
+                                <p className="rounded-lg bg-muted/60 px-3 py-2 text-xs leading-5">
+                                    {needsSeparate
+                                        ? t(
+                                              'This connection has files, destinations or settings tied to the current account. Create a separate connection here to keep them intact.',
+                                              'فایل‌ها، مقصدها یا تنظیمات این اتصال به حساب فعلی وابسته‌اند. برای حفظ آن‌ها، همین‌جا برای حساب جدید یک اتصال جداگانه بسازید.',
+                                          )
+                                        : t(
+                                              'Approve sign-in with the new account in Telegram. The connection name and ID stay the same. Cancelling keeps your current account.',
+                                              'در تلگرام با حساب جدید ورود را تأیید کنید. نام و شناسهٔ اتصال حفظ می‌شود. اگر انصراف بدهید، حساب فعلی باقی می‌ماند.',
+                                          )}
+                                </p>
+                            ) : useExisting ? (
+                                <div className="space-y-2 rounded-lg bg-muted/60 p-3 text-xs leading-5">
+                                    <p>
+                                        {t('This Telegram account is already active on ', 'این حساب تلگرام روی اتصال ')}
+                                        <bdi className="font-medium">{useExisting.label}</bdi>{' '}
+                                        <bdi dir="ltr">#{useExisting.id}</bdi>
+                                        {t('. No new code is needed.', ' فعال است و نیازی به کد جدید ندارد.')}
+                                    </p>
+                                    <Button
+                                        type="button"
+                                        size="sm"
+                                        className="w-full"
+                                        disabled={busy}
+                                        data-inline-use-active={useExisting.id}
+                                        onClick={() => onUseActive(useExisting)}
+                                    >
+                                        {t('Use this connection', 'استفاده از این اتصال')}
+                                    </Button>
+                                </div>
+                            ) : (
+                                qrOnly &&
+                                step === 'phone' && (
+                                    <p className="text-xs leading-5 text-muted-foreground">
+                                        {t(
+                                            'There is no verified phone number for this connection. Use QR to sign in without sending a code.',
+                                            'برای این اتصال شمارهٔ تأییدشده نداریم. با QR وارد شوید تا کدی به هیچ شماره‌ای ارسال نشود.',
+                                        )}
+                                    </p>
+                                )
+                            )}
+                        </div>
+                    )}
+                    {step === 'phone' && !changing && !qrOnly && !useExisting && (
                         <SegmentedControl
                             aria-label={t('Sign-in method', 'روش ورود')}
                             value={method}
@@ -473,19 +621,17 @@ export function TelegramInlineAuthForm({
                         </SegmentedControl>
                     )}
 
-                    {step === 'phone' && method === 'phone' && (
+                    {step === 'phone' && method === 'phone' && !changing && !qrOnly && !useExisting && (
                         <form onSubmit={(e) => void handleSendPhone(e)} className="space-y-2.5">
                             <div className="space-y-1">
                                 <Label htmlFor={`inline-phone-${connection.id}`} className="text-xs">
-                                    {t('Phone number (with country code)', 'شماره تلفن (با کد کشور)')}
+                                    {t('Phone number', 'شماره تلفن')}
                                 </Label>
-                                <Input
+                                <TelegramPhoneInput
                                     id={`inline-phone-${connection.id}`}
-                                    dir="ltr"
                                     value={phone}
-                                    onChange={(e) => setPhone(e.target.value)}
-                                    placeholder="+989121234567"
-                                    required
+                                    onChange={setPhone}
+                                    disabled={busy}
                                 />
                             </div>
                             <Button
@@ -501,28 +647,43 @@ export function TelegramInlineAuthForm({
                         </form>
                     )}
 
-                    {step === 'phone' && method === 'qr' && (
+                    {step === 'phone' &&
+                        !useExisting &&
+                        !(changing && needsSeparate) &&
+                        (method === 'qr' || changing || qrOnly) && (
+                            <Button
+                                type="button"
+                                size="sm"
+                                className="w-full"
+                                loading={busy}
+                                disabled={busy}
+                                data-inline-start-qr
+                                onClick={() => void handleStartQr()}
+                            >
+                                <Link2 className="size-3.5" aria-hidden="true" />
+                                {changing
+                                    ? t('Get QR for new account', 'دریافت QR برای حساب جدید')
+                                    : t('Get sign-in QR', 'دریافت QR ورود')}
+                            </Button>
+                        )}
+
+                    {changing && step === 'phone' && (
                         <Button
                             type="button"
+                            variant={needsSeparate ? 'default' : 'ghost'}
                             size="sm"
                             className="w-full"
-                            loading={busy}
                             disabled={busy}
-                            onClick={() => void handleStartQr()}
+                            data-inline-separate-connection
+                            onClick={onSeparateConnection}
                         >
-                            <Link2 className="size-3.5" aria-hidden="true" />
-                            {t('Generate login link', 'دریافت لینک ورود')}
+                            {t('Create a separate connection', 'ساخت اتصال جداگانه')}
                         </Button>
                     )}
 
                     {step === 'qr' && (
                         <div className="space-y-2.5">
-                            <div className="space-y-1">
-                                <Label htmlFor={`inline-qr-${connection.id}`} className="text-xs">
-                                    {t('Telegram login link', 'لینک ورود تلگرام')}
-                                </Label>
-                                <Input id={`inline-qr-${connection.id}`} dir="ltr" readOnly value={qrUrl ?? ''} />
-                            </div>
+                            <TelegramLoginQr url={qrUrl} />
                             <div className="flex flex-wrap gap-2">
                                 <Button
                                     type="button"
@@ -530,6 +691,7 @@ export function TelegramInlineAuthForm({
                                     className="flex-1"
                                     loading={busy}
                                     disabled={busy}
+                                    data-inline-poll-qr
                                     onClick={() => void handlePollQr()}
                                 >
                                     <RefreshCw className="size-3.5" aria-hidden="true" />

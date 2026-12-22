@@ -35,6 +35,7 @@ pub struct TelegramConnectionItem {
     pub label: String,
     pub state: String,
     pub account_id: Option<String>,
+    pub has_verified_phone: bool,
     pub home_dc: Option<i32>,
     pub in_use: bool,
     pub is_default: bool,

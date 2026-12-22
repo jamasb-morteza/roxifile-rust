@@ -132,6 +132,7 @@ fn map_connection_row(row: &laravel::db::Row) -> laravel::Result<TelegramConnect
             .try_get::<Option<i64>>("telegram_account_id")?
             .map(|id| id.to_string()),
         home_dc: row.try_get("verified_home_dc")?,
+        has_verified_phone: row.try_get("has_verified_phone")?,
         in_use: row.try_get("in_use")?,
         is_default: row.try_get("is_default")?,
         destination_kind: row.try_get("destination_kind")?,
@@ -166,7 +167,8 @@ async fn load_connection_item(owner: i64, session_id: i64) -> laravel::Result<Te
         "SELECT s.id, s.kind, s.label,
             EXISTS(SELECT 1 FROM managed_telegram_accounts m WHERE m.session_id=s.id) AS managed,
             CASE WHEN s.invalid_session_at IS NOT NULL AND s.state <> 'invalidated' THEN 'invalid_session' ELSE s.state END AS state,
-            s.telegram_account_id, s.verified_home_dc, (s.owner_token IS NOT NULL) AS in_use,
+            s.telegram_account_id, s.verified_phone_tag IS NOT NULL AS has_verified_phone,
+            s.verified_home_dc, (s.owner_token IS NOT NULL) AS in_use,
             s.is_default, s.destination_kind, s.destination_chat_id, s.destination_title,
             s.quota_bytes, s.max_upload_bytes, s.shared_enabled, s.proxy_id, s.proxy_failure_limit,
             COALESCE((SELECT string_agg(x.proxy_id::text, ',' ORDER BY x.position)
@@ -251,7 +253,8 @@ pub async fn list_connections(actor: &User) -> laravel::Result<TelegramConnectio
         "SELECT s.id, s.kind, s.label,
             EXISTS(SELECT 1 FROM managed_telegram_accounts m WHERE m.session_id=s.id) AS managed,
             CASE WHEN s.invalid_session_at IS NOT NULL AND s.state <> 'invalidated' THEN 'invalid_session' ELSE s.state END AS state,
-            s.telegram_account_id, s.verified_home_dc, (s.owner_token IS NOT NULL) AS in_use,
+            s.telegram_account_id, s.verified_phone_tag IS NOT NULL AS has_verified_phone,
+            s.verified_home_dc, (s.owner_token IS NOT NULL) AS in_use,
             s.is_default, s.destination_kind, s.destination_chat_id, s.destination_title,
             s.quota_bytes, s.max_upload_bytes, s.shared_enabled, s.proxy_id, s.proxy_failure_limit,
             COALESCE((SELECT string_agg(x.proxy_id::text, ',' ORDER BY x.position)
@@ -1233,7 +1236,7 @@ fn map_auth_error(err: laravel::Error) -> laravel::Error {
             registry::SessionError::Identity => {
                 return laravel::abort_with(
                     409,
-                    "This connection belongs to a different Telegram account. Add a new connection to link another account.",
+                    "This connection belongs to a different Telegram account. Sign in with the original account or choose Change account.",
                 );
             }
             registry::SessionError::AccountAlreadyLinked => {
@@ -1303,7 +1306,18 @@ pub async fn submit_2fa_password(
 pub async fn start_qr_auth(actor: &User, session_id: i64) -> laravel::Result<BrowserAuthStep> {
     let owner = require_verified_owner(actor).await?;
     require_pending_auth_session(owner, session_id, "personal", None).await?;
-    let step = browser_auth::start_qr_login(owner, session_id)
+    let step = browser_auth::start_qr_login(owner, session_id, None)
+        .await
+        .map_err(map_auth_error)?;
+    record_auth_outcome(owner, session_id, &step).await?;
+    Ok(step)
+}
+
+pub async fn start_account_change(actor: &User, session_id: i64, previous: i64) -> laravel::Result<BrowserAuthStep> {
+    let owner = require_verified_owner(actor).await?;
+    require_pending_auth_session(owner, session_id, "personal", None).await?;
+    super::account_login::require_replaceable(owner, session_id, previous).await?;
+    let step = browser_auth::start_qr_login(owner, session_id, Some(previous))
         .await
         .map_err(map_auth_error)?;
     record_auth_outcome(owner, session_id, &step).await?;

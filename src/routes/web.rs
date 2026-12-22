@@ -624,6 +624,14 @@ pub fn routes(route: &mut Router) {
         .middleware(LimitBody::bytes(0));
     route
         .post(
+            "/account/telegram-connections/{id}/auth/change-account",
+            crate::domains::telegram::http::handlers::connections::change_account,
+        )
+        .middleware(Throttle::per_minute(5).bucket("telegram-conn-change-account"))
+        .middleware(Timeout::after(90.seconds()))
+        .middleware(LimitBody::bytes(256));
+    route
+        .post(
             "/account/telegram-connections/{id}/auth/qr/poll",
             crate::domains::telegram::http::handlers::connections::auth_qr_poll,
         )

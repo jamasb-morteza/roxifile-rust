@@ -137,6 +137,11 @@ void test('Telegram auth and connection 409 errors map to accurate Persian guida
             'This connection belongs to a different Telegram account. Add a new connection to link another account.',
             /حساب تلگرام دیگری/,
         ],
+        ['No code was requested. Use Telegram QR sign-in or change the account on this connection.', /کدی درخواست نشد/],
+        [
+            'This connection has account-specific data or settings. Use a separate connection to keep them intact.',
+            /اتصال جداگانه/,
+        ],
         ['Only pending Telegram connections can be authorized.', /حالت انتظار برای ورود نیست/],
         ['Only disconnected Telegram connections can be reconnected.', /هم‌اکنون قطع نیست/],
         [

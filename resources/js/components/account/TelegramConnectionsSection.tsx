@@ -27,10 +27,14 @@ import { TelegramConnectionCard, type ConnectionView } from '@/components/accoun
 import { TelegramProxyRouteEditor, type TelegramProxyOption } from '@/components/account/TelegramProxyRouteEditor';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Badge } from '@/components/ui/badge';
+import { TelegramInlineAuthForm } from '@/components/telegram/TelegramInlineAuthForm';
+import { activeTelegramConnection } from '@/components/telegram/telegram-warning-helpers';
+import { TelegramLoginQr } from '@/components/telegram/TelegramLoginQr';
 import { Button } from '@/components/ui/button';
 import { ChoiceCard, ChoiceCardGroup } from '@/components/ui/choice-card';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { IconBadge } from '@/components/ui/icon-badge';
+import { TelegramPhoneInput } from '@/components/telegram/TelegramPhoneInput';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { AppSelect } from '@/components/ui/select';
@@ -47,6 +51,7 @@ export interface InitialTelegramConnection {
     label?: string;
     state: string;
     account_id: string | null;
+    has_verified_phone?: boolean;
     home_dc: number | null;
     in_use: boolean;
     is_default?: boolean;
@@ -66,6 +71,7 @@ export interface TelegramConnectionItem {
     label: string;
     state: string;
     account_id: string | null;
+    has_verified_phone?: boolean;
     home_dc: number | null;
     in_use: boolean;
     is_default: boolean;
@@ -209,6 +215,7 @@ function normalizeInitial(rows: InitialTelegramConnection[]): TelegramConnection
         label: row.label ?? '',
         state: row.state,
         account_id: row.account_id,
+        has_verified_phone: row.has_verified_phone,
         home_dc: row.home_dc,
         in_use: row.in_use,
         is_default: row.is_default ?? false,
@@ -386,6 +393,8 @@ export function TelegramConnectionsSection({
     const [tab, setTab] = useState('accounts');
 
     const routeStatus = useConnectionRoutes(tab === 'accounts', connections);
+    const [changingId, setChangingId] = useState<string | null>(null);
+    const [inlineBusy, setInlineBusy] = useState(false);
     const [panel, setPanel] = useState<{ id: string; view: ConnectionView } | null>(null);
     const selected = connections.find((c) => c.id === panel?.id);
     const handledLink = useRef<string | null>(null);
@@ -575,7 +584,8 @@ export function TelegramConnectionsSection({
     }
 
     function dismissPanel() {
-        if (busyKey) return;
+        if (busyKey || inlineBusy) return;
+        setChangingId(null);
         if (panel?.view === 'sign-in') clearCredentials(panel.id);
         setDisconnectPassword('');
         setPanel(null);
@@ -584,6 +594,20 @@ export function TelegramConnectionsSection({
             requestAnimationFrame(() =>
                 document.getElementById(`telegram-connection-${panel.id}`)?.focus({ preventScroll: true }),
             );
+    }
+
+    function openCreateForm() {
+        setCreateKind('personal');
+        setCreateDestKind('channel');
+        setCreateLabel('');
+        setCreateProxyIds([]);
+        setCreateProxyFailureLimit(3);
+        setCreateChatId('');
+        setCreatedConnId(null);
+        setCreateStep(1);
+        setActionError(null);
+        setStatusMessage(null);
+        setShowCreateForm(true);
     }
 
     function closeCreateForm() {
@@ -991,6 +1015,7 @@ export function TelegramConnectionsSection({
     async function handleAuthPhone(event: React.FormEvent, id: string) {
         event.preventDefault();
         const w = wizardFor(id);
+        if (!w.phone || busyKey || !liveAuthEnabled) return;
         setActionError(null);
         setStatusMessage(null);
         setBusyKey(`auth-${id}`);
@@ -1465,21 +1490,19 @@ export function TelegramConnectionsSection({
                             >
                                 <div className="min-w-48 flex-1 space-y-1">
                                     <Label htmlFor={`tg-${prefix}-phone-${connId}`}>
-                                        {t('Phone number (with country code)', 'شماره تلفن (با کد کشور)')}
+                                        {t('Phone number', 'شماره تلفن')}
                                     </Label>
-                                    <Input
+                                    <TelegramPhoneInput
                                         id={`tg-${prefix}-phone-${connId}`}
-                                        dir="ltr"
                                         value={w.phone}
-                                        onChange={(e) => patchWizard(connId, { phone: e.target.value })}
-                                        placeholder="+989121234567"
-                                        required
+                                        onChange={(phone) => patchWizard(connId, { phone })}
+                                        disabled={busyKey === `auth-${connId}`}
                                     />
                                 </div>
                                 <Button
                                     type="submit"
                                     size="sm"
-                                    disabled={!liveAuthEnabled || busyKey === `auth-${connId}`}
+                                    disabled={!liveAuthEnabled || !w.phone || busyKey === `auth-${connId}`}
                                 >
                                     <KeyRound className="size-3.5" aria-hidden="true" />
                                     {busyKey === `auth-${connId}`
@@ -1505,12 +1528,7 @@ export function TelegramConnectionsSection({
 
                         {w.step === 'qr' && (
                             <div className="flex flex-wrap items-end gap-2">
-                                <div className="min-w-48 flex-1 space-y-1">
-                                    <Label htmlFor={`tg-${prefix}-qr-${connId}`}>
-                                        {t('Telegram login token link', 'لینک ورود تلگرام')}
-                                    </Label>
-                                    <Input id={`tg-${prefix}-qr-${connId}`} dir="ltr" readOnly value={w.qrUrl ?? ''} />
-                                </div>
+                                <TelegramLoginQr url={w.qrUrl} />
                                 <Button
                                     type="button"
                                     size="sm"
@@ -1967,6 +1985,7 @@ export function TelegramConnectionsSection({
 
     function renderConnectionDialog(connection: TelegramConnectionItem, view: ConnectionView) {
         const isPersonal = connection.kind === 'personal';
+        const activeMatch = activeTelegramConnection(connections, connection);
         const isAuthorizedPersonal = isPersonal && connection.state === 'authorized';
         const accountDrives = drives.filter((d) => d.session_id === connection.id);
         const discoveredList = dialogsByConn[connection.id];
@@ -2005,7 +2024,59 @@ export function TelegramConnectionsSection({
                     {view === 'add-drive' && renderAddDriveContent(connection.id, isPersonal)}
                     {view === 'sign-in' && connection.state === 'pending' && (
                         <div className="space-y-3.5">
-                            {renderSignInControls(connection.id, isPersonal, 'card')}
+                            {isPersonal &&
+                            connection.account_id &&
+                            (activeMatch || !connection.has_verified_phone || changingId === connection.id) ? (
+                                <TelegramInlineAuthForm
+                                    key={connection.id}
+                                    connection={connection}
+                                    hasLinkedDestinations={drives.some(
+                                        (drive) =>
+                                            drive.session_id === connection.id &&
+                                            drive.destination_kind !== 'saved_messages',
+                                    )}
+                                    liveAuthEnabled={liveAuthEnabled}
+                                    locale={locale}
+                                    initiallyChanging={changingId === connection.id}
+                                    activeMatch={activeMatch}
+                                    onUseActive={(active) => {
+                                        dismissPanel();
+                                        openPanel(active, 'drives');
+                                    }}
+                                    onBusyChange={setInlineBusy}
+                                    onSeparateConnection={() => {
+                                        dismissPanel();
+                                        openCreateForm();
+                                    }}
+                                    onAuthorized={async () => {
+                                        setChangingId(null);
+                                        setPanel(null);
+                                        await loadConnections();
+                                    }}
+                                />
+                            ) : (
+                                <>
+                                    {renderSignInControls(connection.id, isPersonal, 'card')}
+                                    {isPersonal &&
+                                        connection.account_id &&
+                                        !connection.managed &&
+                                        !wizardFor(connection.id).challengeId && (
+                                            <Button
+                                                type="button"
+                                                size="sm"
+                                                variant="outline"
+                                                disabled={!!busyKey}
+                                                onClick={() => {
+                                                    clearCredentials(connection.id);
+                                                    setActionError(null);
+                                                    setChangingId(connection.id);
+                                                }}
+                                            >
+                                                {t('Change account', 'تغییر حساب')}
+                                            </Button>
+                                        )}
+                                </>
+                            )}
 
                             {ownerId && (
                                 <div className="space-y-2">
@@ -2497,17 +2568,7 @@ export function TelegramConnectionsSection({
                                 className="text-xs"
                                 size="sm"
                                 onClick={() => {
-                                    setCreateKind('personal');
-                                    setCreateDestKind('channel');
-                                    setCreateLabel('');
-                                    setCreateProxyIds([]);
-                                    setCreateProxyFailureLimit(3);
-                                    setCreateChatId('');
-                                    setCreatedConnId(null);
-                                    setCreateStep(1);
-                                    setActionError(null);
-                                    setStatusMessage(null);
-                                    setShowCreateForm(true);
+                                    openCreateForm();
                                 }}
                             >
                                 <Plus className="size-3.5" aria-hidden="true" />

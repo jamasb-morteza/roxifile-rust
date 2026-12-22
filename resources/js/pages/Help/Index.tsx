@@ -784,8 +784,8 @@ export default function HelpIndex() {
                                         <>
                                             <li>
                                                 {t(
-                                                    '1. Enter your Telegram phone number with country code (for example +98912...).',
-                                                    '۱. شماره تلگرام خود را با کد کشور وارد کنید (مثلاً +98912...).',
+                                                    '1. Choose your country or enter its calling code, then enter your Telegram number. For Iran, you can include or omit the leading zero.',
+                                                    '۱. کشور را انتخاب کنید یا پیش‌شماره را بنویسید، سپس شمارهٔ تلگرام را وارد کنید. برای ایران، شماره را با صفر اول یا بدون آن می‌توانید وارد کنید.',
                                                 )}
                                             </li>
                                             <li>

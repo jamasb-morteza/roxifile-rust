@@ -22,6 +22,7 @@ import { Button } from '@/components/ui/button';
 import { ChoiceCard, ChoiceCardGroup } from '@/components/ui/choice-card';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { IconBadge } from '@/components/ui/icon-badge';
+import { TelegramPhoneInput } from '@/components/telegram/TelegramPhoneInput';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
@@ -720,16 +721,13 @@ export function OnboardingGuide({
                                         <form onSubmit={handleSendPhone} className="space-y-3">
                                             <div className="space-y-1">
                                                 <Label htmlFor="onboard-tg-phone">
-                                                    {t('Phone number (with country code)', 'شماره تلفن (با کد کشور)')}
+                                                    {t('Phone number', 'شماره تلفن')}
                                                 </Label>
-                                                <Input
+                                                <TelegramPhoneInput
                                                     id="onboard-tg-phone"
-                                                    dir="ltr"
-                                                    type="tel"
                                                     value={phone}
-                                                    onChange={(e) => setPhone(e.target.value)}
-                                                    placeholder="+989123456789"
-                                                    required
+                                                    onChange={setPhone}
+                                                    disabled={Boolean(busy)}
                                                 />
                                             </div>
                                             <Button

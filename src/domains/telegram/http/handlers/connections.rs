@@ -126,6 +126,13 @@ pub struct DisconnectConnectionInput {
 
 #[laravel::input]
 #[validate(authenticated)]
+pub struct ChangeAccountInput {
+    #[validate(required, max_length(20))]
+    current_account_id: String,
+}
+
+#[laravel::input]
+#[validate(authenticated)]
 pub struct PhoneAuthInput {
     #[validate(required, max_length(24))]
     phone: String,
@@ -324,6 +331,15 @@ pub async fn auth_bot(
 
 pub async fn auth_qr(actor: Authenticated<User>, Params(id): Params<String>) -> laravel::Result<Response> {
     let step = connections::start_qr_auth(&actor, parse_id(&id)?).await?;
+    json_response(step, StatusCode::OK)
+}
+
+pub async fn change_account(
+    actor: Authenticated<User>,
+    Params(id): Params<String>,
+    Valid(form): Valid<ChangeAccountInput>,
+) -> laravel::Result<Response> {
+    let step = connections::start_account_change(&actor, parse_id(&id)?, parse_id(&form.current_account_id)?).await?;
     json_response(step, StatusCode::OK)
 }
 
