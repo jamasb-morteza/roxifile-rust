@@ -68,12 +68,14 @@ pub async fn dashboard(actor: Authenticated<User>) -> laravel::Result<Page> {
     let overview = administrators::admin_dashboard_overview(&actor).await?;
     let audit_logs = administrators::list_audit_logs(&actor, 50).await?;
     let telegram_messaging = system_messaging::get_admin_settings(&actor).await?;
+    let plans = super::super::super::actions::plans::list_plans(&actor).await?;
     Ok(inertia::render(
         "Admin/Dashboard",
         props! {
             "overview" => overview,
             "audit_logs" => audit_logs,
             "telegram_messaging" => telegram_messaging,
+            "plans" => plans,
         },
     ))
 }
@@ -86,7 +88,11 @@ pub async fn index(actor: Authenticated<User>, Query(filters): Query<Filters>) -
         .parse()
         .map_err(|_| laravel::abort(422))?;
     let (users, next) = administrators::list_users(&actor, after).await?;
-    Ok(inertia::render("Admin/Users", props! {"users"=>users,"next"=>next}))
+    let plans = super::super::super::actions::plans::list_plans(&actor).await?;
+    Ok(inertia::render(
+        "Admin/Users",
+        props! {"users"=>users,"next"=>next,"plans"=>plans},
+    ))
 }
 
 pub async fn update(

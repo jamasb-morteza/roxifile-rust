@@ -55,12 +55,36 @@ pub(crate) fn dc_migration(error: &grammers_client::sender::RpcError) -> Option<
 pub async fn record_dc_migration(user: i64, session: i64, error: DcMigrationRequired) -> laravel::Result<()> {
     use laravel::db;
     let target = error.target.filter(|dc| (1..=5).contains(dc));
+    let detail = match target {
+        Some(dc) => format!("Telegram requested data center migration to DC {dc}."),
+        None => "Telegram requested a data center migration review.".to_owned(),
+    };
     // Keep the first known target. Conflicting later redirects do not grant
     // permission to replace it or shorten another durable provider block.
-    let changed=db::query!("UPDATE telegram_sessions SET dc_migration_required_at=COALESCE(dc_migration_required_at,clock_timestamp()),migration_target_dc=COALESCE(migration_target_dc,{target}),updated_at=clock_timestamp() WHERE user_id={user} AND id={session}").update().await?;
+    let changed = db::query!(
+        "UPDATE telegram_sessions
+         SET dc_migration_required_at=COALESCE(dc_migration_required_at,clock_timestamp()),
+             migration_target_dc=COALESCE(migration_target_dc,{target}),
+             disconnect_reason_code=COALESCE(disconnect_reason_code,'dc_migration_required'),
+             disconnect_reason_detail=COALESCE(disconnect_reason_detail,{detail}),
+             updated_at=clock_timestamp()
+         WHERE user_id={user} AND id={session}"
+    )
+    .update()
+    .await?;
     if changed != 1 {
         return Err(super::provider::ProviderError::Unavailable.into());
     }
+    crate::domains::telegram::actions::events::record(
+        user,
+        session,
+        "dc_migration_required",
+        "warning",
+        Some("dc_migration_required"),
+        &detail,
+        serde_json::json!({ "target_dc": target }),
+    )
+    .await;
     Ok(())
 }
 
@@ -96,6 +120,9 @@ pub async fn record_invalid_session(user: i64, session: i64) -> laravel::Result<
     let changed = db::query!(
         "UPDATE telegram_sessions SET
         invalid_session_at=COALESCE(invalid_session_at,clock_timestamp()),
+        disconnected_at=COALESCE(disconnected_at,clock_timestamp()),
+        disconnect_reason_code=COALESCE(disconnect_reason_code,'session_invalidated'),
+        disconnect_reason_detail=COALESCE(disconnect_reason_detail,'Telegram revoked or rejected this session key. Reconnect and sign in again.'),
         state=CASE WHEN owner_token IS NULL THEN 'invalidated' ELSE state END,
         encrypted_snapshot=CASE WHEN owner_token IS NULL THEN NULL ELSE encrypted_snapshot END,
         verified_home_dc=CASE WHEN owner_token IS NULL THEN NULL ELSE verified_home_dc END,
@@ -109,6 +136,16 @@ pub async fn record_invalid_session(user: i64, session: i64) -> laravel::Result<
     if changed != 1 {
         return Err(super::provider::ProviderError::Unavailable.into());
     }
+    crate::domains::telegram::actions::events::record(
+        user,
+        session,
+        "session_invalidated",
+        "error",
+        Some("session_invalidated"),
+        "Telegram revoked or rejected this session key.",
+        serde_json::json!({}),
+    )
+    .await;
     Ok(())
 }
 
@@ -146,10 +183,26 @@ pub(crate) fn is_authentication(error: &grammers_client::sender::RpcError) -> bo
 
 pub async fn record_authentication(user: i64, session: i64) -> laravel::Result<()> {
     use laravel::db;
-    let changed=db::query!("UPDATE telegram_sessions SET authentication_required_at=CASE WHEN invalid_session_at IS NULL THEN COALESCE(authentication_required_at,clock_timestamp()) ELSE NULL END WHERE user_id={user} AND id={session} AND (state='authorized' OR invalid_session_at IS NOT NULL)").update().await?;
+    let changed=db::query!(
+        "UPDATE telegram_sessions
+         SET authentication_required_at=CASE WHEN invalid_session_at IS NULL THEN COALESCE(authentication_required_at,clock_timestamp()) ELSE NULL END,
+             disconnect_reason_code=CASE WHEN invalid_session_at IS NULL THEN COALESCE(disconnect_reason_code,'authentication_required') ELSE disconnect_reason_code END,
+             disconnect_reason_detail=CASE WHEN invalid_session_at IS NULL THEN COALESCE(disconnect_reason_detail,'Telegram requires interactive re-authentication on this connection.') ELSE disconnect_reason_detail END
+         WHERE user_id={user} AND id={session} AND (state='authorized' OR invalid_session_at IS NOT NULL)"
+    ).update().await?;
     if changed != 1 {
         return Err(super::provider::ProviderError::Unavailable.into());
     }
+    crate::domains::telegram::actions::events::record(
+        user,
+        session,
+        "auth_required",
+        "warning",
+        Some("authentication_required"),
+        "Telegram requires interactive re-authentication.",
+        serde_json::json!({}),
+    )
+    .await;
     Ok(())
 }
 

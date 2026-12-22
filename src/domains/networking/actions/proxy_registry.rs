@@ -169,7 +169,7 @@ async fn decode(user: i64, id: i64) -> laravel::Result<RouteSnapshot> {
     decode_row(user, id, row.try_get("revision")?, row.try_get("encrypted_route")?)
 }
 
-pub(super) fn decode_row(user: i64, id: i64, revision: i64, encrypted: String) -> laravel::Result<RouteSnapshot> {
+pub(crate) fn decode_row(user: i64, id: i64, revision: i64, encrypted: String) -> laravel::Result<RouteSnapshot> {
     if encrypted.len() > 16384 {
         return Err(SessionError::Corrupt.into());
     }

@@ -163,6 +163,40 @@ void test('Telegram auth and connection 409 errors map to accurate Persian guida
     }
 });
 
+void test('Telegram dynamic conflict errors preserve exact account names, usernames and IDs in Persian', () => {
+    const mismatch = localizeServerError(
+        409,
+        'You signed in with Telegram account Morteza (@m_jamasb, ID 353112509), but this connection belongs to Telegram ID 258696319. Sign in with ID 258696319 or create a separate connection.',
+        'fa',
+    );
+    assert.match(mismatch, /Morteza \(@m_jamasb, ID 353112509\)/);
+    assert.match(mismatch, /258696319/);
+    assert.match(mismatch, /اتصال جداگانه/);
+
+    const ownActive = localizeServerError(
+        409,
+        'Telegram account Morteza (@m_jamasb, ID 353112509) is already active on your connection "تلگرام من" (#2). Use that connection or disconnect it first.',
+        'fa',
+    );
+    assert.match(ownActive, /Morteza \(@m_jamasb, ID 353112509\)/);
+    assert.match(ownActive, /تلگرام من/);
+    assert.match(ownActive, /#2/);
+
+    const genericLinked = localizeServerError(
+        409,
+        'Telegram account Morteza (@m_jamasb, ID 353112509) is already linked to another active connection on your account. Disconnect the other connection first.',
+        'fa',
+    );
+    assert.match(genericLinked, /Morteza \(@m_jamasb, ID 353112509\)/);
+    assert.match(genericLinked, /اتصال فعال دیگری/);
+
+    const longEn =
+        'You signed in with Telegram account ' +
+        'A'.repeat(120) +
+        ' (@long_user, ID 353112509), but this connection belongs to Telegram ID 258696319. Sign in with ID 258696319 or create a separate connection.';
+    assert.equal(localizeServerError(409, longEn, 'en'), longEn);
+});
+
 void test('Telegram bot verification errors map to accurate Persian guidance', () => {
     assert.match(
         localizeServerError(422, 'Invalid or expired Telegram verification code.', 'fa'),

@@ -1,12 +1,14 @@
-use super::managed_uploads;
-use crate::{domains::catalog, models::User};
+use super::{connections::count_user_channel_drives, managed_uploads};
+use crate::{
+    domains::{catalog, identity},
+    models::User,
+};
 use laravel::db;
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 const CHALLENGE_TTL_MINUTES: i64 = 15;
-const MAX_CHANNEL_DRIVES_PER_USER: i64 = 10;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ChannelProof {
@@ -324,14 +326,9 @@ pub async fn start_challenge(actor: &User, label: &str) -> laravel::Result<Start
             ));
         }
 
-        let live_drives = db::query!(
-            "SELECT COUNT(*)::bigint FROM managed_telegram_drives
-             WHERE user_id={user_id} AND destination_kind='channel' AND state IN ('active','permission_lost')"
-        )
-        .scalar::<i64>()
-        .await?
-        .unwrap_or_default();
-        if live_drives >= MAX_CHANNEL_DRIVES_PER_USER {
+        let limits = identity::effective_limits(user_id).await?;
+        let live_drives = count_user_channel_drives(user_id).await?;
+        if live_drives >= i64::from(limits.max_channel_drives) {
             return Err(laravel::abort_with(
                 422,
                 "Maximum number of Private Channel Drives reached.",
@@ -503,14 +500,9 @@ pub async fn confirm_challenge(
         .await?
         .ok_or_else(|| laravel::abort_with(409, "Channel verification is not ready to confirm."))?;
 
-        let live_drives = db::query!(
-            "SELECT COUNT(*)::bigint FROM managed_telegram_drives
-             WHERE user_id={user_id} AND destination_kind='channel' AND state IN ('active','permission_lost')"
-        )
-        .scalar::<i64>()
-        .await?
-        .unwrap_or_default();
-        if live_drives >= MAX_CHANNEL_DRIVES_PER_USER {
+        let limits = identity::effective_limits(user_id).await?;
+        let live_drives = count_user_channel_drives(user_id).await?;
+        if live_drives >= i64::from(limits.max_channel_drives) {
             return Err(laravel::abort_with(
                 422,
                 "Maximum number of Private Channel Drives reached.",

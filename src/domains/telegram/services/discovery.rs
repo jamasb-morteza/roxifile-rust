@@ -332,7 +332,7 @@ pub(super) fn map_discovery_connect_error(err: laravel::Error) -> laravel::Error
             SessionError::Unavailable => {
                 return laravel::abort_with(409, "Telegram connection is currently busy in another process.");
             }
-            SessionError::Corrupt | SessionError::Identity => {
+            SessionError::Corrupt | SessionError::Identity | SessionError::IdentityMismatch { .. } => {
                 return laravel::abort_with(409, "Telegram session data is invalid; please reconnect.");
             }
             SessionError::ProxyBeforeDispatch => {

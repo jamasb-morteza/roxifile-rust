@@ -876,6 +876,34 @@ const server = createServer(async (req, res) => {
                                       created_at_unix: '1765110000',
                                   },
                               ],
+                              plans: [
+                                  {
+                                      id: '1',
+                                      slug: 'standard',
+                                      name: 'Standard',
+                                      description: 'Default plan',
+                                      is_default: true,
+                                      max_telegram_connections: 10,
+                                      max_drives_per_connection: 20,
+                                      max_channel_drives: 10,
+                                      max_bot_connections: 5,
+                                      max_concurrent_uploads: 10,
+                                      users_count: 3,
+                                  },
+                                  {
+                                      id: '2',
+                                      slug: 'free',
+                                      name: 'Free',
+                                      description: 'Starter tier',
+                                      is_default: false,
+                                      max_telegram_connections: 1,
+                                      max_drives_per_connection: 3,
+                                      max_channel_drives: 1,
+                                      max_bot_connections: 0,
+                                      max_concurrent_uploads: 2,
+                                      users_count: 1,
+                                  },
+                              ],
                           },
                       }
                     : u.pathname === '/admin/users'
@@ -884,6 +912,34 @@ const server = createServer(async (req, res) => {
                             component: 'Admin/Users',
                             props: {
                                 administrator: true,
+                                plans: [
+                                    {
+                                        id: '1',
+                                        slug: 'standard',
+                                        name: 'Standard',
+                                        description: 'Default plan',
+                                        is_default: true,
+                                        max_telegram_connections: 10,
+                                        max_drives_per_connection: 20,
+                                        max_channel_drives: 10,
+                                        max_bot_connections: 5,
+                                        max_concurrent_uploads: 10,
+                                        users_count: 3,
+                                    },
+                                    {
+                                        id: '2',
+                                        slug: 'free',
+                                        name: 'Free',
+                                        description: 'Starter tier',
+                                        is_default: false,
+                                        max_telegram_connections: 1,
+                                        max_drives_per_connection: 3,
+                                        max_channel_drives: 1,
+                                        max_bot_connections: 0,
+                                        max_concurrent_uploads: 2,
+                                        users_count: 1,
+                                    },
+                                ],
                                 users: [
                                     {
                                         id: '18',
@@ -893,6 +949,27 @@ const server = createServer(async (req, res) => {
                                         administrator: false,
                                         current: false,
                                         suspended: false,
+                                        plan_id: '1',
+                                        plan_slug: 'standard',
+                                        plan_name: 'Standard',
+                                        effective_limits: {
+                                            plan_id: '1',
+                                            plan_slug: 'standard',
+                                            plan_name: 'Standard',
+                                            max_telegram_connections: 10,
+                                            max_drives_per_connection: 20,
+                                            max_channel_drives: 10,
+                                            max_bot_connections: 5,
+                                            max_concurrent_uploads: 10,
+                                            has_overrides: false,
+                                        },
+                                        overrides: {
+                                            max_telegram_connections: null,
+                                            max_drives_per_connection: null,
+                                            max_channel_drives: null,
+                                            max_bot_connections: null,
+                                            max_concurrent_uploads: null,
+                                        },
                                     },
                                 ],
                                 next: null,
@@ -1981,6 +2058,136 @@ const server = createServer(async (req, res) => {
             proxyPatch = parsed;
             proxyFixture.name = parsed.name;
             return send(res, 200, proxyFixture);
+        }
+        if (req.method === 'GET' && /^\/account\/telegram-connections\/\d+\/details$/.test(u.pathname)) {
+            const id = u.pathname.split('/')[3];
+            return send(res, 200, {
+                connection: {
+                    id,
+                    kind: 'personal',
+                    label: telegramLabel,
+                    state: 'invalidated',
+                    account_id: '12345',
+                    account_display_name: 'Morteza',
+                    account_username: 'roxifile_qa',
+                    masked_phone: '+98 ••• ••• 8977',
+                    has_verified_phone: true,
+                    home_dc: 4,
+                    first_connected_at: '2026-12-20T08:00:00Z',
+                    last_authorized_at: '2026-12-21T10:00:00Z',
+                    disconnected_at: '2026-12-21T15:00:00Z',
+                    disconnect_reason_code: 'session_invalidated',
+                    disconnect_reason_detail: 'Telegram revoked or rejected this session key.',
+                    in_use: false,
+                    is_default: false,
+                    destination_kind: 'saved_messages',
+                    destination_chat_id: null,
+                    destination_title: null,
+                    quota_bytes: null,
+                    used_bytes: '0',
+                    max_upload_bytes: null,
+                    shared_enabled: false,
+                    proxy_id: null,
+                    proxy_ids: [],
+                    proxy_failure_limit: 3,
+                    authentication_required: false,
+                    dc_migration_required: false,
+                },
+                created_at: '2026-12-20T08:00:00Z',
+                proxies: [],
+                route: { id, in_use: false, mode: 'idle', active_proxies: [] },
+                dependencies: {
+                    drives_count: 0,
+                    channel_drives_count: 0,
+                    uploaded_files_count: 0,
+                    active_uploads_count: 0,
+                    indexed_documents_count: 3,
+                    media_chats_count: 1,
+                    active_grants_count: 0,
+                    pending_invites_count: 0,
+                    vault_envelopes_count: 0,
+                    recovery_receipts_count: 0,
+                    pool_memberships_count: 0,
+                    backup_policies_count: 0,
+                    is_default_provider_preference: false,
+                    is_managed_service: false,
+                    is_system_messaging: false,
+                },
+                safe_delete: {
+                    allowed: false,
+                    reasons: ['has_indexed_documents', 'has_media_chats'],
+                },
+                can_change_account: false,
+                consolidation_targets: [
+                    { id: '99', label: 'Active Sibling', state: 'authorized', home_dc: 4, drive_count: 1 },
+                ],
+                events: [
+                    {
+                        id: '1',
+                        event_kind: 'session_invalidated',
+                        severity: 'error',
+                        reason_code: 'session_invalidated',
+                        summary: 'Telegram revoked or rejected this session key.',
+                        metadata: {},
+                        created_at: '2026-12-21T15:00:00Z',
+                    },
+                ],
+            });
+        }
+        if (req.method === 'GET' && /^\/account\/telegram-connections\/\d+\/consolidation-preview$/.test(u.pathname)) {
+            const id = u.pathname.split('/')[3];
+            const target = u.searchParams.get('target_session_id') ?? '99';
+            return send(res, 200, {
+                eligible: true,
+                blockers: [],
+                source: { id, label: telegramLabel, state: 'invalidated', home_dc: 4 },
+                target: { id: target, label: 'Active Sibling', state: 'authorized', home_dc: 4 },
+                shared_account_id: '12345',
+                will_transfer: {
+                    drives: 0,
+                    merged_drives: 0,
+                    upload_bindings: 0,
+                    indexed_documents: 3,
+                    deduplicated_documents: 0,
+                    media_chats: 1,
+                    storage_preferences: 0,
+                    backup_policies: 0,
+                    pool_memberships: 0,
+                    vault_envelopes: 0,
+                },
+                remaining_recovery_receipts: 0,
+            });
+        }
+        if (req.method === 'POST' && /^\/account\/telegram-connections\/\d+\/transfer-dependencies$/.test(u.pathname)) {
+            const id = u.pathname.split('/')[3];
+            return send(res, 200, {
+                source_session_id: id,
+                target_session_id: '99',
+                shared_account_id: '12345',
+                transferred: {
+                    drives: 0,
+                    merged_drives: 0,
+                    upload_bindings: 0,
+                    indexed_documents: 3,
+                    deduplicated_documents: 0,
+                    media_chats: 1,
+                    storage_preferences: 0,
+                    backup_policies: 0,
+                    pool_memberships: 0,
+                    vault_envelopes: 0,
+                },
+                remaining_recovery_receipts: 0,
+                source_safe_delete: { allowed: true, reasons: [] },
+            });
+        }
+        if (req.method === 'POST' && u.pathname === '/admin/plans') {
+            return send(res, 201, { id: '3', slug: 'team', name: 'Team' });
+        }
+        if (req.method === 'PATCH' && /^\/admin\/users\/\d+\/limits$/.test(u.pathname)) {
+            return send(res, 200, {
+                effective_limits: { plan_slug: 'free', max_bot_connections: 0, has_overrides: false },
+                overrides: {},
+            });
         }
         if (req.method === 'POST' && u.pathname === '/account/telegram-connections/42/reconnect') {
             musicStreamState = 'pending';
@@ -3471,6 +3678,14 @@ try {
     await accountClick('[data-telegram-menu="42"]');
     await accountClick('[data-telegram-details="42"]');
     await wait(accountElement(tgDialog('details')) + '?.innerText.includes("12345")');
+    await wait(accountElement(tgDialog('details')) + '?.innerText.includes("8977")');
+    await wait('!!document.querySelector("[data-connection-reason]")');
+    await wait('!!document.querySelector("[data-consolidation-preview-btn]")');
+    await accountClick('[data-consolidation-preview-btn="99"]');
+    await wait('!!document.querySelector("[data-consolidation-confirm]")');
+    await evaluate('document.querySelector("[data-consolidation-confirm]").click()');
+    await accountClick('[data-consolidation-execute]');
+    await wait('!document.querySelector("[data-consolidation-execute]")');
     await closeAccountDialog(tgDialog('details'));
     await accountClick('[data-telegram-edit="42"]');
     await wait('!!document.querySelector("#tg-edit-label-42")');
@@ -4567,7 +4782,14 @@ try {
         'PASS: Mesh QoS live snapshot, revisioned password-confirmed policy update, adaptive toggle and refresh.',
     );
     assert.equal(await evaluate('document.querySelector("h1")?.textContent?.trim()'), 'نمای کلی سیستم');
-    assert.equal(await evaluate('document.querySelectorAll("main table tbody tr").length'), 1);
+    assert.equal(await evaluate('!!document.querySelector("[data-admin-plans-section]")'), true);
+    assert.equal(await evaluate('document.querySelectorAll("[data-admin-plan-row]").length'), 2);
+    assert.equal(
+        await evaluate(
+            'document.querySelectorAll(\'section[aria-label*="ممیزی"] table tbody tr, section[aria-label*="audit"] table tbody tr\').length',
+        ),
+        1,
+    );
     assert.equal(await evaluate('document.body.innerText.includes("0.75")'), true);
     assert.equal(await evaluate('document.body.innerText.includes("3 ms")'), true);
     assert.equal(await evaluate('document.body.innerText.includes("undefined")'), false);

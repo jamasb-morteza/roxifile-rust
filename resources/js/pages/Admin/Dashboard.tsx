@@ -15,6 +15,7 @@ import {
 import { useState } from 'react';
 import { AccountField, useAccountText } from '@/components/account/AccountFields';
 import MeshQosCard from '@/components/admin/MeshQosCard';
+import PlansLimitsSection, { type UserPlanItem } from '@/components/admin/PlansLimitsSection';
 import { Badge } from '@/components/ui/badge';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { IconBadge, type IconTone } from '@/components/ui/icon-badge';
@@ -386,10 +387,12 @@ export default function Dashboard({
     overview,
     audit_logs,
     telegram_messaging,
+    plans,
 }: {
     overview: AdminOverview;
     audit_logs: SecurityAuditEntry[];
     telegram_messaging?: TelegramSystemMessagingSettings;
+    plans?: UserPlanItem[];
 }) {
     const t = useAccountText();
     const locale = useLocale();
@@ -632,6 +635,8 @@ export default function Dashboard({
                 </div>
 
                 <MeshQosCard />
+
+                {plans && <PlansLimitsSection plans={plans} />}
 
                 {telegram_messaging && <TelegramMessagingCard settings={telegram_messaging} />}
 

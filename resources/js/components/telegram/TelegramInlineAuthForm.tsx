@@ -545,6 +545,24 @@ export function TelegramInlineAuthForm({
                                     <bdi dir="ltr" className="font-medium text-foreground">
                                         {connection.account_id}
                                     </bdi>
+                                    {(connection.account_display_name ||
+                                        connection.account_username ||
+                                        connection.masked_phone) && (
+                                        <>
+                                            {' · '}
+                                            <bdi className="font-medium text-foreground">
+                                                {[
+                                                    connection.account_display_name,
+                                                    connection.account_username
+                                                        ? `@${connection.account_username}`
+                                                        : null,
+                                                    connection.masked_phone,
+                                                ]
+                                                    .filter(Boolean)
+                                                    .join(' · ')}
+                                            </bdi>
+                                        </>
+                                    )}
                                 </span>
                                 {step === 'phone' && !connection.managed && (
                                     <Button

@@ -12,7 +12,7 @@ use crate::{
         },
     },
     domains::{
-        catalog,
+        catalog, identity,
         telegram::{
             provider::{self, ProviderError},
             registry::ProtectedUploadMode,
@@ -21,6 +21,28 @@ use crate::{
 };
 use laravel::db;
 use std::num::NonZeroU32;
+
+#[derive(Debug, thiserror::Error)]
+#[error("Concurrent upload limit reached for your plan.")]
+pub struct ConcurrentUploadLimitExceeded;
+
+async fn ensure_concurrent_upload_slot(owner: i64) -> laravel::Result<()> {
+    let limits = identity::effective_limits(owner).await?;
+    let active = db::query!(
+        "SELECT count(*)::bigint FROM upload_transfers
+         WHERE user_id={owner}
+           AND tus_terminated_at IS NULL
+           AND (tus_expires_at IS NULL OR tus_expires_at > clock_timestamp())
+           AND state IN ('queued','transferring','retry_waiting','ready_to_publish','publishing','verifying')"
+    )
+    .scalar::<i64>()
+    .await?
+    .unwrap_or(0);
+    if active >= i64::from(limits.max_concurrent_uploads) {
+        return Err(ConcurrentUploadLimitExceeded.into());
+    }
+    Ok(())
+}
 
 pub(in crate::domains::transfers) struct TusCreation<'a> {
     pub(in crate::domains::transfers) size: ByteCount,
@@ -64,6 +86,7 @@ pub(in crate::domains::transfers) async fn create_tus_upload(
     // Creation and owner-scoped binding are atomic: a failed selection leaves no orphan upload.
     laravel::db::transaction(async |_| {
         catalog::lock_owner(owner).await?;
+        ensure_concurrent_upload_slot(owner).await?;
         if directory.is_some() {
             catalog::require_visible(owner, directory)
                 .await
@@ -106,6 +129,7 @@ pub(in crate::domains::transfers) async fn register_protected_upload(
 ) -> laravel::Result<(String, i64)> {
     db::transaction(async |_| {
         catalog::lock_owner(owner).await?;
+        ensure_concurrent_upload_slot(owner).await?;
         if descriptor.directory_id.is_some() {
             catalog::require_visible(owner, descriptor.directory_id)
                 .await

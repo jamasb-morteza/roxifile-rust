@@ -1,7 +1,10 @@
 use crate::domains::{
     identity,
     telegram::{
-        actions::connections::{require_verified_owner, validate_destination, validate_label, validate_positive_opt},
+        actions::connections::{
+            count_user_channel_drives, require_verified_owner, validate_destination, validate_label,
+            validate_positive_opt,
+        },
         dto::{
             discovery::DialogListPage,
             drives::{CreateTelegramDriveDto, DriveDialogs, TelegramDriveItem, UpdateTelegramDriveDto},
@@ -12,8 +15,6 @@ use crate::models::User;
 use laravel::{crypt, db};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-
-const MAX_DRIVES_PER_SESSION: i64 = 20;
 
 #[derive(Serialize, Deserialize)]
 struct RecipientProof {
@@ -369,14 +370,21 @@ pub async fn create_drive(
             ));
         }
 
+        let limits = identity::effective_limits(owner).await?;
         let count = db::query!("SELECT count(*) FROM telegram_drives WHERE session_id={session_id} AND user_id={owner}")
             .scalar::<i64>()
             .await?
             .unwrap_or(0);
-        if count >= MAX_DRIVES_PER_SESSION {
+        if count >= i64::from(limits.max_drives_per_connection) {
             return Err(laravel::abort_with(
                 409,
-                "Maximum number of Telegram Drives reached for this account.",
+                "Maximum number of Telegram Drives reached for this connection.",
+            ));
+        }
+        if dest_kind == "channel" && count_user_channel_drives(owner).await? >= i64::from(limits.max_channel_drives) {
+            return Err(laravel::abort_with(
+                409,
+                "Dedicated channel limit reached for your plan.",
             ));
         }
 
@@ -604,6 +612,38 @@ pub async fn delete_drive(actor: &User, drive_id: i64) -> laravel::Result<()> {
                      ORDER BY (d.session_id = {session_id}) DESC, d.id ASC
                      LIMIT 1
                  )"
+            )
+            .update()
+            .await?;
+        }
+
+        let next_drive = db::query!(
+            "SELECT destination_kind, destination_chat_id, destination_title
+             FROM telegram_drives
+             WHERE session_id={session_id} AND user_id={owner} AND confirmed_sender_id IS NULL
+             ORDER BY is_default DESC, id ASC
+             LIMIT 1"
+        )
+        .select_one()
+        .await?;
+        if let Some(next_row) = next_drive {
+            let dk: String = next_row.try_get("destination_kind")?;
+            let dc: Option<i64> = next_row.try_get("destination_chat_id")?;
+            let dt: Option<String> = next_row.try_get("destination_title")?;
+            db::query!(
+                "UPDATE telegram_sessions
+                 SET destination_kind={dk}, destination_chat_id={dc}, destination_title={dt},
+                     updated_at=clock_timestamp()
+                 WHERE id={session_id} AND user_id={owner}"
+            )
+            .update()
+            .await?;
+        } else {
+            db::query!(
+                "UPDATE telegram_sessions
+                 SET destination_kind='saved_messages', destination_chat_id=NULL, destination_title=NULL,
+                     is_default=FALSE, updated_at=clock_timestamp()
+                 WHERE id={session_id} AND user_id={owner}"
             )
             .update()
             .await?;

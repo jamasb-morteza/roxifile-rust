@@ -7,6 +7,7 @@ import {
     ChevronRight,
     FolderOpen,
     HardDrive,
+    Info,
     LogIn,
     MoreHorizontal,
     Plus,
@@ -22,6 +23,7 @@ import {
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useAccountText } from '@/components/account/AccountFields';
 import type { TelegramConnectionItem, TelegramDriveItem } from '@/components/account/TelegramConnectionsSection';
+import { TelegramConnectionDetailsDialog } from '@/components/telegram/TelegramConnectionDetailsDialog';
 import { TelegramInlineAuthForm } from '@/components/telegram/TelegramInlineAuthForm';
 import {
     activeTelegramConnection,
@@ -146,12 +148,14 @@ function DriveCard({
     busy,
     onSetup,
     onChange,
+    onDetails,
 }: {
     connection: TelegramConnectionItem;
     drive?: TelegramDriveItem;
     busy: boolean;
     onSetup: (next: Setup) => void;
     onChange: (drive: TelegramDriveItem, operation: 'default' | 'remove') => void;
+    onDetails: (connection: TelegramConnectionItem) => void;
 }) {
     const t = useAccountText();
     const online = isConnectionOnline(connection);
@@ -336,6 +340,10 @@ function DriveCard({
                             <MoreHorizontal aria-hidden="true" />
                         </DropdownMenuTrigger>
                         <DropdownMenuContent align="end">
+                            <DropdownMenuItem onSelect={() => onDetails(connection)} data-drive-details={connection.id}>
+                                <Info />
+                                {t('Connection details', 'جزئیات اتصال')}
+                            </DropdownMenuItem>
                             <DropdownMenuItem render={<Link href={settings} />}>
                                 <Settings2 />
                                 {t('Connection settings', 'تنظیمات اتصال')}
@@ -347,13 +355,28 @@ function DriveCard({
                         </DropdownMenuContent>
                     </DropdownMenu>
                 ) : (
-                    <Link
-                        href={settings}
-                        className={buttonVariants({ variant: 'ghost', size: 'icon', className: 'size-8' })}
-                        aria-label={t(`Settings for connection ${id}`, `تنظیمات اتصال ${id}`)}
-                    >
-                        <Settings2 />
-                    </Link>
+                    <>
+                        <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            className="size-8"
+                            disabled={busy}
+                            data-drive-details={connection.id}
+                            aria-label={t(`Details for connection ${id}`, `جزئیات اتصال ${id}`)}
+                            title={t('Connection details', 'جزئیات اتصال')}
+                            onClick={() => onDetails(connection)}
+                        >
+                            <Info />
+                        </Button>
+                        <Link
+                            href={settings}
+                            className={buttonVariants({ variant: 'ghost', size: 'icon', className: 'size-8' })}
+                            aria-label={t(`Settings for connection ${id}`, `تنظیمات اتصال ${id}`)}
+                        >
+                            <Settings2 />
+                        </Link>
+                    </>
                 )}
             </footer>
         </article>
@@ -373,6 +396,7 @@ export function TelegramDrivesTab({
     const [refreshing, setRefreshing] = useState(false);
     const request = useRef<AbortController | null>(null);
     const [setup, setSetup] = useState<Setup>({ step: 'choose' });
+    const [detailsConnection, setDetailsConnection] = useState<TelegramConnectionItem | null>(null);
     const [busy, setBusy] = useState(false);
     const heading = useRef<HTMLSpanElement>(null);
 
@@ -523,6 +547,7 @@ export function TelegramDrivesTab({
                                     busy={busy}
                                     onSetup={openSetup}
                                     onChange={changeDrive}
+                                    onDetails={setDetailsConnection}
                                 />
                             ))}
                         </div>
@@ -803,6 +828,28 @@ export function TelegramDrivesTab({
                 <ManagedChannelDrives />
                 <ManagedTelegramInbox />
             </section>
+            {detailsConnection && (
+                <TelegramConnectionDetailsDialog
+                    open
+                    onOpenChange={(open) => {
+                        if (!open) setDetailsConnection(null);
+                    }}
+                    connection={detailsConnection}
+                    busy={busy}
+                    onChanged={() => {
+                        void loadConnections();
+                        onNetworkChanged();
+                    }}
+                    onOpenSignIn={(conn) => {
+                        setDetailsConnection(null);
+                        openSetup({ step: 'signin', connection: conn, adding: false });
+                    }}
+                    onReconnect={(conn) => {
+                        setDetailsConnection(null);
+                        openSetup({ step: 'signin', connection: conn, adding: false });
+                    }}
+                />
+            )}
         </div>
     );
 }

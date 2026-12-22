@@ -141,6 +141,11 @@ pub(in crate::domains::identity) struct ManagedUser {
     administrator: bool,
     current: bool,
     suspended: bool,
+    plan_id: Option<String>,
+    plan_slug: String,
+    plan_name: String,
+    effective_limits: crate::domains::identity::dto::plans::EffectiveUserLimits,
+    overrides: crate::domains::identity::dto::plans::UserLimitOverrides,
 }
 
 #[derive(Serialize)]
@@ -381,10 +386,47 @@ pub(in crate::domains::identity) async fn list_users(
         return Err(laravel::abort(403));
     }
     let owner = i64::try_from(actor.id)?;
-    let rows=db::query!("SELECT u.id,u.name,u.email,u.email_verified_at IS NOT NULL AS verified,u.suspended_at IS NOT NULL AS suspended,EXISTS(SELECT 1 FROM account_administrators a WHERE a.user_id=u.id) AS administrator FROM users u WHERE u.id>{after} AND EXISTS(SELECT 1 FROM account_administrators a JOIN users x ON x.id=a.user_id WHERE x.id={owner} AND x.email_verified_at IS NOT NULL) ORDER BY u.id LIMIT 51").select().await?;
+    let rows=db::query!(
+        "SELECT u.id,u.name,u.email,u.email_verified_at IS NOT NULL AS verified,
+                u.suspended_at IS NOT NULL AS suspended,
+                EXISTS(SELECT 1 FROM account_administrators a WHERE a.user_id=u.id) AS administrator,
+                u.plan_id,
+                p.id AS eff_plan_id,
+                COALESCE(p.slug, 'standard') AS plan_slug,
+                COALESCE(p.name, 'Standard') AS plan_name,
+                COALESCE(o.max_telegram_connections, p.max_telegram_connections, 10) AS eff_max_conns,
+                COALESCE(o.max_drives_per_connection, p.max_drives_per_connection, 20) AS eff_max_drives,
+                COALESCE(o.max_channel_drives, p.max_channel_drives, 10) AS eff_max_channels,
+                COALESCE(o.max_bot_connections, p.max_bot_connections, 5) AS eff_max_bots,
+                COALESCE(o.max_concurrent_uploads, p.max_concurrent_uploads, 10) AS eff_max_uploads,
+                o.max_telegram_connections AS ov_max_conns,
+                o.max_drives_per_connection AS ov_max_drives,
+                o.max_channel_drives AS ov_max_channels,
+                o.max_bot_connections AS ov_max_bots,
+                o.max_concurrent_uploads AS ov_max_uploads
+         FROM users u
+         LEFT JOIN user_plans p ON p.id = COALESCE(u.plan_id, (SELECT id FROM user_plans WHERE is_default LIMIT 1))
+         LEFT JOIN user_limit_overrides o ON o.user_id = u.id
+         WHERE u.id>{after}
+           AND EXISTS(SELECT 1 FROM account_administrators a JOIN users x ON x.id=a.user_id WHERE x.id={owner} AND x.email_verified_at IS NOT NULL)
+         ORDER BY u.id LIMIT 51"
+    ).select().await?;
     let mut users = Vec::new();
     for row in rows {
         let id = row.try_get::<i64>("id")?;
+        let ov_conns: Option<i32> = row.try_get("ov_max_conns")?;
+        let ov_drives: Option<i32> = row.try_get("ov_max_drives")?;
+        let ov_channels: Option<i32> = row.try_get("ov_max_channels")?;
+        let ov_bots: Option<i32> = row.try_get("ov_max_bots")?;
+        let ov_uploads: Option<i32> = row.try_get("ov_max_uploads")?;
+        let has_overrides = ov_conns.is_some()
+            || ov_drives.is_some()
+            || ov_channels.is_some()
+            || ov_bots.is_some()
+            || ov_uploads.is_some();
+        let plan_slug: String = row.try_get("plan_slug")?;
+        let plan_name: String = row.try_get("plan_name")?;
+        let eff_plan_id = row.try_get::<Option<i64>>("eff_plan_id")?.map(|v| v.to_string());
         users.push(ManagedUser {
             id: id.to_string(),
             name: row.try_get("name")?,
@@ -393,6 +435,27 @@ pub(in crate::domains::identity) async fn list_users(
             administrator: row.try_get("administrator")?,
             current: id == owner,
             suspended: row.try_get("suspended")?,
+            plan_id: row.try_get::<Option<i64>>("plan_id")?.map(|v| v.to_string()),
+            plan_slug: plan_slug.clone(),
+            plan_name: plan_name.clone(),
+            effective_limits: crate::domains::identity::dto::plans::EffectiveUserLimits {
+                plan_id: eff_plan_id,
+                plan_slug,
+                plan_name,
+                max_telegram_connections: row.try_get("eff_max_conns")?,
+                max_drives_per_connection: row.try_get("eff_max_drives")?,
+                max_channel_drives: row.try_get("eff_max_channels")?,
+                max_bot_connections: row.try_get("eff_max_bots")?,
+                max_concurrent_uploads: row.try_get("eff_max_uploads")?,
+                has_overrides,
+            },
+            overrides: crate::domains::identity::dto::plans::UserLimitOverrides {
+                max_telegram_connections: ov_conns,
+                max_drives_per_connection: ov_drives,
+                max_channel_drives: ov_channels,
+                max_bot_connections: ov_bots,
+                max_concurrent_uploads: ov_uploads,
+            },
         });
     }
     let next = if users.len() > 50 {

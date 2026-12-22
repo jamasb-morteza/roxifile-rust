@@ -178,7 +178,9 @@ mod live {
             error.downcast_ref::<crate::domains::telegram::actions::registry::SessionError>(),
             Some(
                 crate::domains::telegram::actions::registry::SessionError::Identity
+                    | crate::domains::telegram::actions::registry::SessionError::IdentityMismatch { .. }
                     | crate::domains::telegram::actions::registry::SessionError::AccountAlreadyLinked
+                    | crate::domains::telegram::actions::registry::SessionError::AccountAlreadyLinkedTo { .. }
             )
         )
     }

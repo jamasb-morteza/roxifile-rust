@@ -245,7 +245,7 @@ pub async fn record_failure(
     probe_token: Option<&str>,
 ) -> laravel::Result<CircuitStatus> {
     let reason_code = reason.as_str();
-    db::transaction(async |_| {
+    let result = db::transaction(async |_| {
         let row = db::query!(
             "SELECT circuit_state, circuit_failure_count, circuit_probe_token::text AS probe_token
              FROM telegram_sessions
@@ -267,7 +267,7 @@ pub async fn record_failure(
                 _ => false,
             };
             if !token_matches {
-                return Ok::<CircuitStatus, laravel::Error>(query_status(user_id, session_id).await?.0);
+                return Ok((query_status(user_id, session_id).await?.0, false, false));
             }
         }
 
@@ -311,9 +311,23 @@ pub async fn record_failure(
             .await?;
         }
 
-        Ok(query_status(user_id, session_id).await?.0)
+        let status = query_status(user_id, session_id).await?.0;
+        Ok((status, opens, current_state != "open"))
     })
-    .await
+    .await?;
+    if result.1 && result.2 {
+        crate::domains::telegram::actions::events::record(
+            user_id,
+            session_id,
+            "circuit_opened",
+            "warning",
+            Some(reason_code),
+            "Connection temporarily paused after repeated errors.",
+            json!({ "failure_count": result.0.failure_count }),
+        )
+        .await;
+    }
+    Ok(result.0)
 }
 
 pub async fn release_probe(user_id: i64, session_id: i64, probe_token: &str) -> laravel::Result<()> {
@@ -354,7 +368,7 @@ pub async fn manual_reset(
         })
         .filter(|s| !s.is_empty());
 
-    db::transaction(async |_| {
+    let result = db::transaction(async |_| {
         let prev = db::query!(
             "SELECT circuit_state, circuit_failure_count
              FROM telegram_sessions
@@ -400,7 +414,19 @@ pub async fn manual_reset(
         .insert()
         .await?;
 
-        Ok(query_status(owner_id, session_id).await?.0)
+        let next_status = query_status(owner_id, session_id).await?.0;
+        Ok((next_status, prev_state, prev_failures))
     })
-    .await
+    .await?;
+    crate::domains::telegram::actions::events::record(
+        owner_id,
+        session_id,
+        "circuit_reset",
+        "info",
+        Some("manual_reset"),
+        "Connection cooldown was manually reset.",
+        json!({ "previous_state": result.1, "previous_failures": result.2 }),
+    )
+    .await;
+    Ok(result.0)
 }

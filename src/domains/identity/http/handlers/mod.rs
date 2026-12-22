@@ -5,5 +5,6 @@ pub mod api_v1;
 pub(crate) mod connections;
 mod google;
 pub(super) mod passkeys;
+pub(crate) mod plans;
 pub(crate) mod telegram;
 pub(super) mod totp;

@@ -28,6 +28,7 @@ import { TelegramProxyRouteEditor, type TelegramProxyOption } from '@/components
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Badge } from '@/components/ui/badge';
 import { TelegramInlineAuthForm } from '@/components/telegram/TelegramInlineAuthForm';
+import { TelegramConnectionDetailsDialog } from '@/components/telegram/TelegramConnectionDetailsDialog';
 import { activeTelegramConnection } from '@/components/telegram/telegram-warning-helpers';
 import { TelegramLoginQr, telegramQrToken, type TelegramQrToken } from '@/components/telegram/TelegramLoginQr';
 import { Button } from '@/components/ui/button';
@@ -52,8 +53,16 @@ export interface InitialTelegramConnection {
     label?: string;
     state: string;
     account_id: string | null;
+    account_display_name?: string | null;
+    account_username?: string | null;
+    masked_phone?: string | null;
     has_verified_phone?: boolean;
     home_dc: number | null;
+    first_connected_at?: string | null;
+    last_authorized_at?: string | null;
+    disconnected_at?: string | null;
+    disconnect_reason_code?: string | null;
+    disconnect_reason_detail?: string | null;
     in_use: boolean;
     is_default?: boolean;
     destination_kind?: string;
@@ -72,8 +81,16 @@ export interface TelegramConnectionItem {
     label: string;
     state: string;
     account_id: string | null;
+    account_display_name?: string | null;
+    account_username?: string | null;
+    masked_phone?: string | null;
     has_verified_phone?: boolean;
     home_dc: number | null;
+    first_connected_at?: string | null;
+    last_authorized_at?: string | null;
+    disconnected_at?: string | null;
+    disconnect_reason_code?: string | null;
+    disconnect_reason_detail?: string | null;
     in_use: boolean;
     is_default: boolean;
     destination_kind: string;
@@ -152,6 +169,26 @@ export interface TelegramDriveItem {
     created_at: string;
 }
 
+export interface UserLimitsSummary {
+    limits: {
+        plan_id: string | null;
+        plan_slug: string;
+        plan_name: string;
+        max_telegram_connections: number;
+        max_drives_per_connection: number;
+        max_channel_drives: number;
+        max_bot_connections: number;
+        max_concurrent_uploads: number;
+        has_overrides: boolean;
+    };
+    usage: {
+        active_telegram_connections: number;
+        active_bot_connections: number;
+        total_channel_drives: number;
+        active_concurrent_uploads: number;
+    };
+}
+
 interface TelegramConnectionsPayload {
     live_auth_enabled: boolean;
     direct_login_allowed?: boolean;
@@ -161,6 +198,7 @@ interface TelegramConnectionsPayload {
     shared_with_me: SharedTelegramConnectionItem[];
     invites: TelegramConnectionInviteItem[];
     grants: TelegramConnectionGrantItem[];
+    limits?: UserLimitsSummary;
 }
 
 interface BrowserAuthStep {
@@ -370,6 +408,7 @@ export function TelegramConnectionsSection({
     const [liveAuthEnabled, setLiveAuthEnabled] = useState(false);
     const [directLoginAllowed, setDirectLoginAllowed] = useState<boolean>();
     const [isAdmin, setIsAdmin] = useState(false);
+    const [limitsSummary, setLimitsSummary] = useState<UserLimitsSummary | null>(null);
 
     const [busyKey, setBusyKey] = useState<string | null>(null);
     const [statusMessage, setStatusMessage] = useState<string | null>(null);
@@ -473,6 +512,7 @@ export function TelegramConnectionsSection({
             setGrants(data.grants);
             setLiveAuthEnabled(data.live_auth_enabled);
             setDirectLoginAllowed(data.direct_login_allowed);
+            setLimitsSummary(data.limits ?? null);
 
             if (!data.is_admin) setTab((active) => (active === 'managed' ? 'accounts' : active));
             setActionError(null);
@@ -2005,6 +2045,28 @@ export function TelegramConnectionsSection({
     );
 
     function renderConnectionDialog(connection: TelegramConnectionItem, view: ConnectionView) {
+        if (view === 'details') {
+            return (
+                <TelegramConnectionDetailsDialog
+                    open
+                    onOpenChange={(open) => {
+                        if (!open) dismissPanel();
+                    }}
+                    connection={connection}
+                    busy={busyKey !== null}
+                    onChanged={async () => {
+                        await loadConnections();
+                    }}
+                    onOpenSignIn={(conn) => openPanel(conn, 'sign-in')}
+                    onOpenChangeAccount={(conn) => {
+                        setChangingId(conn.id);
+                        openPanel(conn, 'sign-in');
+                    }}
+                    onOpenDisconnect={(conn) => openPanel(conn, 'disconnect')}
+                    onReconnect={(conn) => void handleReconnect(conn.id)}
+                />
+            );
+        }
         const isPersonal = connection.kind === 'personal';
         const activeMatch = activeTelegramConnection(connections, connection);
         const isAuthorizedPersonal = isPersonal && connection.state === 'authorized';
@@ -2523,33 +2585,6 @@ export function TelegramConnectionsSection({
                             )}
                         </div>
                     )}
-
-                    {view === 'details' && (
-                        <dl className="divide-y text-sm">
-                            {[
-                                [t('Telegram account', 'حساب تلگرام'), connection.account_id],
-                                [t('Verified home DC', 'دیتاسنتر تأییدشده'), connection.home_dc],
-                                [t('Destination', 'مقصد'), destinationLabel(connection)],
-                                [t('Chat ID', 'شناسه چت'), connection.destination_chat_id],
-                                [t('Used storage', 'فضای مصرف‌شده'), bytesLabel(connection.used_bytes)],
-                                [t('Quota', 'سهمیه'), connection.quota_bytes && bytesLabel(connection.quota_bytes)],
-                                [
-                                    t('Max upload size', 'حداکثر حجم هر فایل'),
-                                    connection.max_upload_bytes && bytesLabel(connection.max_upload_bytes),
-                                ],
-                            ].map(
-                                ([label, value]) =>
-                                    value != null && (
-                                        <div key={label} className="flex flex-wrap justify-between gap-2 py-2.5">
-                                            <dt className="text-muted-foreground">{label}</dt>
-                                            <dd className="break-all">
-                                                <bdi>{value}</bdi>
-                                            </dd>
-                                        </div>
-                                    ),
-                            )}
-                        </dl>
-                    )}
                 </DialogContent>
             </Dialog>
         );
@@ -2637,6 +2672,49 @@ export function TelegramConnectionsSection({
                 )}
 
                 {!showCreateForm && !showSharingPanel && !panel && feedback}
+                {limitsSummary && (
+                    <div
+                        data-telegram-plan-limits
+                        className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border border-border/70 bg-muted/20 px-3 py-2 text-[11px] text-muted-foreground"
+                    >
+                        <Badge variant="outline" className="text-[10px]">
+                            {limitsSummary.limits.plan_name}
+                            {limitsSummary.limits.has_overrides ? ` · ${t('Custom', 'سفارشی')}` : ''}
+                        </Badge>
+                        <span className="tabular-nums">
+                            {t('Connections', 'اتصال‌ها')}:{' '}
+                            <strong className="text-foreground">
+                                {limitsSummary.usage.active_telegram_connections}/
+                                {limitsSummary.limits.max_telegram_connections}
+                            </strong>
+                        </span>
+                        <span className="tabular-nums">
+                            {t('Channels', 'کانال‌ها')}:{' '}
+                            <strong className="text-foreground">
+                                {limitsSummary.usage.total_channel_drives}/{limitsSummary.limits.max_channel_drives}
+                            </strong>
+                        </span>
+                        <span className="tabular-nums">
+                            {t('Bots', 'ربات‌ها')}:{' '}
+                            <strong className="text-foreground">
+                                {limitsSummary.usage.active_bot_connections}/{limitsSummary.limits.max_bot_connections}
+                            </strong>
+                        </span>
+                        <span className="tabular-nums">
+                            {t('Drives/conn', 'درایو/اتصال')}:{' '}
+                            <strong className="text-foreground">
+                                {limitsSummary.limits.max_drives_per_connection}
+                            </strong>
+                        </span>
+                        <span className="tabular-nums">
+                            {t('Uploads', 'آپلود هم‌زمان')}:{' '}
+                            <strong className="text-foreground">
+                                {limitsSummary.usage.active_concurrent_uploads}/
+                                {limitsSummary.limits.max_concurrent_uploads}
+                            </strong>
+                        </span>
+                    </div>
+                )}
                 {connections.length === 0 ? (
                     <div className="flex flex-col items-center gap-2 rounded-xl border border-dashed bg-muted/15 px-4 py-8 text-center">
                         <IconBadge icon={UserRound} tone="sky" size="lg" />

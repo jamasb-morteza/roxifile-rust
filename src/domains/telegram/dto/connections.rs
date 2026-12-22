@@ -11,6 +11,8 @@ pub struct TelegramConnectionsPayload {
     pub shared_with_me: Vec<SharedTelegramConnectionItem>,
     pub invites: Vec<TelegramConnectionInviteItem>,
     pub grants: Vec<TelegramConnectionGrantItem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limits: Option<crate::domains::identity::UserLimitsSummary>,
 }
 
 #[derive(Debug, Serialize)]
@@ -35,8 +37,16 @@ pub struct TelegramConnectionItem {
     pub label: String,
     pub state: String,
     pub account_id: Option<String>,
+    pub account_display_name: Option<String>,
+    pub account_username: Option<String>,
+    pub masked_phone: Option<String>,
     pub has_verified_phone: bool,
     pub home_dc: Option<i32>,
+    pub first_connected_at: Option<String>,
+    pub last_authorized_at: Option<String>,
+    pub disconnected_at: Option<String>,
+    pub disconnect_reason_code: Option<String>,
+    pub disconnect_reason_detail: Option<String>,
     pub in_use: bool,
     pub is_default: bool,
     pub destination_kind: String,

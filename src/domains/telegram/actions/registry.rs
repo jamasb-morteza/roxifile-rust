@@ -52,8 +52,22 @@ pub enum SessionError {
     Capacity,
     #[error("Telegram account identity or connection type does not match")]
     Identity,
+    #[error("Telegram account identity mismatch (expected {expected_id}, got {actual_id})")]
+    IdentityMismatch {
+        expected_id: i64,
+        actual_id: i64,
+        actual_name: Option<String>,
+        actual_username: Option<String>,
+    },
     #[error("Telegram account is already linked to another active connection")]
     AccountAlreadyLinked,
+    #[error("Telegram account {account_id} is already linked")]
+    AccountAlreadyLinkedTo {
+        account_id: i64,
+        actual_name: Option<String>,
+        actual_username: Option<String>,
+        own_connection: Option<(i64, String)>,
+    },
     #[error("Telegram operation could not be completed")]
     Remote,
     #[error("Telegram DC migration requires operator review")]
@@ -387,6 +401,14 @@ pub(crate) async fn load<T: serde::de::DeserializeOwned>(lease: &SessionLease) -
     Ok(Some(value.payload))
 }
 
+#[cfg(any(test, feature = "grammers-client"))]
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct VerifiedAccountProfile<'a> {
+    pub display_name: Option<&'a str>,
+    pub username: Option<&'a str>,
+    pub phone: Option<&'a str>,
+}
+
 #[cfg(test)]
 pub(crate) async fn authorize(
     lease: &SessionLease,
@@ -397,7 +419,7 @@ pub(crate) async fn authorize(
     authorize_verified(lease, account_id, is_bot, home_dc, None, None).await
 }
 
-#[cfg(any(test, feature = "grammers-client"))]
+#[cfg(test)]
 pub(crate) async fn authorize_verified(
     lease: &SessionLease,
     account_id: i64,
@@ -406,47 +428,92 @@ pub(crate) async fn authorize_verified(
     phone: Option<&str>,
     replacing: Option<i64>,
 ) -> laravel::Result<()> {
-    if account_id <= 0
-        || !(1..=5).contains(&home_dc)
-        || is_bot != (lease.kind == ConnectionKind::Bot)
-        || match replacing {
-            Some(previous) => is_bot || lease.state != SessionState::Pending || lease.account_id != Some(previous),
-            None => lease.account_id.is_some_and(|id| id != account_id),
-        }
-    {
+    let profile = VerifiedAccountProfile {
+        phone,
+        ..VerifiedAccountProfile::default()
+    };
+    authorize_verified_with_profile(lease, account_id, is_bot, home_dc, profile, replacing).await
+}
+
+#[cfg(any(test, feature = "grammers-client"))]
+pub(crate) async fn authorize_verified_with_profile(
+    lease: &SessionLease,
+    account_id: i64,
+    is_bot: bool,
+    home_dc: i32,
+    profile: VerifiedAccountProfile<'_>,
+    replacing: Option<i64>,
+) -> laravel::Result<()> {
+    let display_name = super::events::sanitize_display_name(profile.display_name);
+    let username = super::events::sanitize_username(profile.username);
+    if account_id <= 0 || !(1..=5).contains(&home_dc) || is_bot != (lease.kind == ConnectionKind::Bot) {
         return Err(SessionError::Identity.into());
+    }
+    match replacing {
+        Some(previous) => {
+            if is_bot || lease.state != SessionState::Pending || lease.account_id != Some(previous) {
+                return Err(SessionError::Identity.into());
+            }
+        }
+        None => {
+            if let Some(expected_id) = lease.account_id
+                && expected_id != account_id
+            {
+                return Err(SessionError::IdentityMismatch {
+                    expected_id,
+                    actual_id: account_id,
+                    actual_name: display_name,
+                    actual_username: username,
+                }
+                .into());
+            }
+        }
     }
     let id = lease.id;
     let user = lease.user_id;
     let fence = lease.fence;
     let token = lease.token.as_str();
-    let tag = phone
+    let tag = profile
+        .phone
         .filter(|v| !is_bot && !v.is_empty())
         .map(super::account_login::phone_tag)
         .transpose()?;
+    let masked_phone = profile
+        .phone
+        .filter(|v| !is_bot && !v.is_empty())
+        .and_then(super::events::mask_phone);
     let expected = lease.account_id;
-    let pending = lease.state == SessionState::Pending;
     db::transaction(async |_| {
         if let Some(previous) = replacing {
             super::account_login::require_replaceable(user, id, previous).await?;
         }
-        let taken = db::query!(
-            "SELECT EXISTS(
-                SELECT 1 FROM telegram_sessions
-                WHERE telegram_account_id={account_id} AND state='authorized' AND id<>{id}
-                UNION ALL SELECT 1 FROM account_telegram_identities
-                WHERE {pending} AND telegram_user_id={account_id} AND user_id<>{user}
-            )"
+        let own_conflict = db::query!(
+            "SELECT id, label FROM telegram_sessions
+             WHERE telegram_account_id={account_id} AND state='authorized' AND user_id={user} AND id<>{id}
+             ORDER BY id ASC LIMIT 1"
         )
-        .scalar::<bool>()
-        .await?
-            == Some(true);
-        if taken {
-            return Err(SessionError::AccountAlreadyLinked.into());
+        .select_one()
+        .await?;
+        if let Some(row) = own_conflict {
+            let other_id: i64 = row.try_get("id")?;
+            let other_label: String = row.try_get("label")?;
+            return Err(SessionError::AccountAlreadyLinkedTo {
+                account_id,
+                actual_name: display_name,
+                actual_username: username,
+                own_connection: Some((other_id, other_label)),
+            }
+            .into());
         }
         let changed = match db::query!(
             "UPDATE telegram_sessions SET state='authorized', authentication_required_at=NULL,
                 telegram_account_id={account_id}, verified_phone_tag={tag}, verified_home_dc={home_dc},
+                account_display_name=COALESCE({display_name}, account_display_name),
+                account_username=COALESCE({username}, account_username),
+                masked_phone=CASE WHEN {is_bot} THEN NULL ELSE COALESCE({masked_phone}, masked_phone) END,
+                first_connected_at=COALESCE(first_connected_at, clock_timestamp()),
+                last_authorized_at=clock_timestamp(),
+                disconnected_at=NULL, disconnect_reason_code=NULL, disconnect_reason_detail=NULL,
                 updated_at=clock_timestamp()
              WHERE id={id} AND user_id={user} AND fence={fence} AND owner_token::text={token}
                AND last_heartbeat_at>clock_timestamp()-interval '90 seconds'
@@ -458,8 +525,19 @@ pub(crate) async fn authorize_verified(
         .await
         {
             Ok(changed) => changed,
-            Err(err) if err.to_string().contains("telegram_sessions_authorized_account_idx") => {
-                return Err(SessionError::AccountAlreadyLinked.into());
+            Err(err)
+                if err
+                    .to_string()
+                    .contains("telegram_sessions_user_authorized_account_idx")
+                    || err.to_string().contains("telegram_sessions_authorized_account_idx") =>
+            {
+                return Err(SessionError::AccountAlreadyLinkedTo {
+                    account_id,
+                    actual_name: display_name,
+                    actual_username: username,
+                    own_connection: None,
+                }
+                .into());
             }
             Err(err) => return Err(err),
         };
@@ -481,12 +559,23 @@ pub(crate) async fn authorize_verified(
 
 /// Reconnect verification is not interactive authentication. Never clear a
 /// provider restriction recorded while the replacement handshake was in flight.
-#[cfg(feature = "grammers-client")]
+#[cfg(all(test, feature = "grammers-client"))]
 pub(crate) async fn confirm_reconnect(
     lease: &SessionLease,
     account_id: i64,
     is_bot: bool,
     home_dc: i32,
+) -> laravel::Result<()> {
+    confirm_reconnect_with_profile(lease, account_id, is_bot, home_dc, VerifiedAccountProfile::default()).await
+}
+
+#[cfg(feature = "grammers-client")]
+pub(crate) async fn confirm_reconnect_with_profile(
+    lease: &SessionLease,
+    account_id: i64,
+    is_bot: bool,
+    home_dc: i32,
+    profile: VerifiedAccountProfile<'_>,
 ) -> laravel::Result<()> {
     if account_id <= 0
         || !(1..=5).contains(&home_dc)
@@ -499,10 +588,20 @@ pub(crate) async fn confirm_reconnect(
     let user = lease.user_id;
     let fence = lease.fence;
     let token = lease.token.as_str();
+    let display_name = super::events::sanitize_display_name(profile.display_name);
+    let username = super::events::sanitize_username(profile.username);
+    let masked_phone = profile
+        .phone
+        .filter(|v| !is_bot && !v.is_empty())
+        .and_then(super::events::mask_phone);
     // Row-level predicate is authoritative even if a restriction is committed
-    // after the preceding readiness read. Do not write identity or restrictions.
+    // after the preceding readiness read. Never clear restrictions on reconnect.
     let changed = db::query!(
-        "UPDATE telegram_sessions SET updated_at=clock_timestamp()
+        "UPDATE telegram_sessions
+         SET account_display_name=COALESCE({display_name}, account_display_name),
+             account_username=COALESCE({username}, account_username),
+             masked_phone=CASE WHEN {is_bot} THEN masked_phone ELSE COALESCE({masked_phone}, masked_phone) END,
+             updated_at=clock_timestamp()
         WHERE id={id} AND user_id={user} AND fence={fence} AND owner_token::text={token}
         AND last_heartbeat_at>clock_timestamp()-interval '90 seconds'
         AND state='authorized' AND encrypted_snapshot IS NOT NULL

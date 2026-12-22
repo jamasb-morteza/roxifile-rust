@@ -128,6 +128,7 @@ async fn authorized_identity_is_unique_and_requires_checkpoint(_app: Application
     let b = user().await?;
     let first = registry::create(a, ConnectionKind::Personal).await?;
     let second = registry::create(b, ConnectionKind::Personal).await?;
+    let third = registry::create(a, ConnectionKind::Personal).await?;
     let result =
         db::query!("UPDATE telegram_sessions SET state='authorized',telegram_account_id=12345 WHERE id={first}")
             .update()
@@ -135,9 +136,13 @@ async fn authorized_identity_is_unique_and_requires_checkpoint(_app: Application
     assert!(db::is_check_violation(&result.unwrap_err()));
     // Synthetic database constraint fixture only; no real Telegram identity or secret.
     db::query!("UPDATE telegram_sessions SET state='authorized',telegram_account_id=12345,encrypted_snapshot='fixture' WHERE id={first}").update().await?;
-    let result=db::query!("UPDATE telegram_sessions SET state='authorized',telegram_account_id=12345,encrypted_snapshot='fixture' WHERE id={second}").update().await;
-    assert!(result.is_err());
-    assert_eq!(registry::info(b, second).await?.state, SessionState::Pending);
+    // Two distinct Roxi users may authorize the same Telegram account concurrently.
+    db::query!("UPDATE telegram_sessions SET state='authorized',telegram_account_id=12345,encrypted_snapshot='fixture' WHERE id={second}").update().await?;
+    assert_eq!(registry::info(b, second).await?.state, SessionState::Authorized);
+    // A single Roxi user may not hold two authorized sessions for the same Telegram account.
+    let dup = db::query!("UPDATE telegram_sessions SET state='authorized',telegram_account_id=12345,encrypted_snapshot='fixture' WHERE id={third}").update().await;
+    assert!(dup.is_err());
+    assert_eq!(registry::info(a, third).await?.state, SessionState::Pending);
     Ok(())
 }
 

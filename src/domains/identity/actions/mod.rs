@@ -6,6 +6,7 @@ pub(super) mod connections;
 pub(super) mod legacy_import;
 pub(crate) mod owner;
 pub(super) mod passkeys;
+pub(crate) mod plans;
 pub(crate) mod security;
 pub mod system_messaging;
 pub(super) mod totp;

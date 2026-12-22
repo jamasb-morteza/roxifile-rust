@@ -50,17 +50,14 @@ async fn check_target(owner: i64, id: i64, tag: Option<String>, intent: PhoneLog
                  OR (s.verified_phone_tag IS NULL AND s.telegram_account_id IS NOT DISTINCT FROM {expected}))
             AND NOT EXISTS (
                 SELECT 1 FROM telegram_sessions other
-                LEFT JOIN account_telegram_identities a ON a.telegram_user_id=other.telegram_account_id
-                WHERE other.id<>s.id AND (
-                    ((other.user_id<>s.user_id OR other.state='authorized' OR a.user_id<>s.user_id)
-                     AND (other.verified_phone_tag={tag} OR (NOT {changing} AND other.telegram_account_id=s.telegram_account_id)))
-                    OR (NOT {changing} AND s.telegram_account_id IS NOT NULL AND other.verified_phone_tag={tag}
-                        AND other.telegram_account_id<>s.telegram_account_id)
+                WHERE other.user_id = s.user_id AND other.id <> s.id AND (
+                    (other.state = 'authorized'
+                     AND (other.verified_phone_tag = {tag}
+                          OR (NOT {changing} AND other.telegram_account_id = s.telegram_account_id)))
+                    OR (NOT {changing} AND s.telegram_account_id IS NOT NULL
+                        AND other.verified_phone_tag = {tag}
+                        AND other.telegram_account_id <> s.telegram_account_id)
                 )
-            )
-            AND NOT EXISTS (
-                SELECT 1 FROM account_telegram_identities a
-                WHERE a.telegram_user_id=s.telegram_account_id AND a.user_id<>s.user_id
             )
          FROM telegram_sessions s
          WHERE s.id={id} AND s.user_id={owner} AND s.kind='personal'
@@ -153,15 +150,18 @@ mod tests {
             .unwrap();
         assert!(!tag.contains("12025550101"));
         assert_eq!(tag, phone_tag("+12025550101")?);
+        // Another Roxi user can independently connect the same Telegram phone number.
+        check_phone(other, fresh, "+12025550101", PhoneLoginIntent::SignIn).await?;
+        check_phone(other, fresh, "+12025550102", PhoneLoginIntent::SignIn).await?;
+        let own_second = registry::create(owner, ConnectionKind::Personal).await?;
         assert_eq!(
-            check_phone(other, fresh, "+12025550101", PhoneLoginIntent::SignIn)
+            check_phone(owner, own_second, "+12025550101", PhoneLoginIntent::SignIn)
                 .await
                 .unwrap_err()
                 .status()
                 .as_u16(),
             409
         );
-        check_phone(other, fresh, "+12025550102", PhoneLoginIntent::SignIn).await?;
         db::query!(
             "UPDATE telegram_sessions SET state='pending', encrypted_snapshot=NULL, verified_home_dc=NULL WHERE id={id}"
         )
@@ -177,18 +177,10 @@ mod tests {
                 .as_u16(),
             409
         );
-        assert!(
-            check_phone(other, fresh, "+12025550101", PhoneLoginIntent::SignIn)
-                .await
-                .is_err()
-        );
+        check_phone(other, fresh, "+12025550101", PhoneLoginIntent::SignIn).await?;
         db::query!("INSERT INTO account_telegram_identities(user_id, telegram_user_id, first_name) VALUES ({other}, 910001, 'Test')").insert().await?;
-        assert!(
-            check_phone(owner, id, "+12025550101", PhoneLoginIntent::SignIn)
-                .await
-                .is_err()
-        );
-        assert!(check_qr(owner, id).await.is_err());
+        check_phone(owner, id, "+12025550101", PhoneLoginIntent::SignIn).await?;
+        check_qr(owner, id).await?;
         Ok(())
     }
 
@@ -231,11 +223,13 @@ mod tests {
         )
         .update()
         .await?;
-        assert!(
-            check_phone(owner, id, phone, PhoneLoginIntent::ChangeAccount(910098))
-                .await
-                .is_err()
-        );
+        db::query!(
+            "UPDATE telegram_sessions SET telegram_account_id=910098, verified_phone_tag=NULL WHERE id={duplicate}"
+        )
+        .update()
+        .await?;
+        // Another Roxi user's verified phone tag must not block owner's account change.
+        check_phone(owner, id, phone, PhoneLoginIntent::ChangeAccount(910098)).await?;
         Ok(())
     }
 
@@ -286,19 +280,26 @@ mod tests {
         let lease = registry::acquire(owner, id).await?;
         registry::save(&lease, &"test").await?;
         require_replaceable(owner, id, 910030).await?;
-        db::query!("INSERT INTO account_telegram_identities(user_id, telegram_user_id, first_name) VALUES ({other}, 910031, 'Test')").insert().await?;
+        let own_other = registry::create(owner, ConnectionKind::Personal).await?;
+        db::query!(
+            "UPDATE telegram_sessions SET state='authorized', telegram_account_id=910031, verified_home_dc=2, encrypted_snapshot='fixture'
+             WHERE id={own_other}"
+        )
+        .update()
+        .await?;
         assert!(
             registry::authorize_verified(&lease, 910031, false, 2, None, Some(910030))
                 .await
                 .is_err()
         );
+        db::query!("INSERT INTO account_telegram_identities(user_id, telegram_user_id, first_name) VALUES ({other}, 910033, 'Test')").insert().await?;
         db::query!(
             "INSERT INTO storage_provider_preferences(user_id,default_telegram_session_id) VALUES ({owner},{id})"
         )
         .insert()
         .await?;
         assert!(
-            registry::authorize_verified(&lease, 910032, false, 2, None, Some(910030))
+            registry::authorize_verified(&lease, 910033, false, 2, None, Some(910030))
                 .await
                 .is_err()
         );

@@ -1,3 +1,4 @@
+pub mod connection_details;
 pub mod connections;
 pub mod discovery;
 pub mod drives;

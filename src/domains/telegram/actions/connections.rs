@@ -26,8 +26,21 @@ use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
-const MAX_CONNECTIONS_PER_USER: i64 = 10;
+use super::events;
+
 const INVITE_TTL_DAYS: i32 = 7;
+
+pub(crate) async fn count_user_channel_drives(owner: i64) -> laravel::Result<i64> {
+    Ok(db::query!(
+        "SELECT (
+            (SELECT count(*)::bigint FROM telegram_drives WHERE user_id={owner} AND destination_kind='channel')
+            + (SELECT count(*)::bigint FROM managed_telegram_drives WHERE user_id={owner} AND destination_kind='channel' AND state IN ('active','permission_lost'))
+        ) AS total"
+    )
+    .scalar::<i64>()
+    .await?
+    .unwrap_or(0))
+}
 
 fn random_invite_token() -> laravel::Result<String> {
     let mut bytes = [0u8; 24];
@@ -131,8 +144,16 @@ fn map_connection_row(row: &laravel::db::Row) -> laravel::Result<TelegramConnect
         account_id: row
             .try_get::<Option<i64>>("telegram_account_id")?
             .map(|id| id.to_string()),
+        account_display_name: row.try_get("account_display_name")?,
+        account_username: row.try_get("account_username")?,
+        masked_phone: row.try_get("masked_phone")?,
         home_dc: row.try_get("verified_home_dc")?,
         has_verified_phone: row.try_get("has_verified_phone")?,
+        first_connected_at: row.try_get("first_connected_at")?,
+        last_authorized_at: row.try_get("last_authorized_at")?,
+        disconnected_at: row.try_get("disconnected_at")?,
+        disconnect_reason_code: row.try_get("disconnect_reason_code")?,
+        disconnect_reason_detail: row.try_get("disconnect_reason_detail")?,
         in_use: row.try_get("in_use")?,
         is_default: row.try_get("is_default")?,
         destination_kind: row.try_get("destination_kind")?,
@@ -162,13 +183,19 @@ fn map_connection_row(row: &laravel::db::Row) -> laravel::Result<TelegramConnect
     })
 }
 
-async fn load_connection_item(owner: i64, session_id: i64) -> laravel::Result<TelegramConnectionItem> {
+pub(crate) async fn load_connection_item(owner: i64, session_id: i64) -> laravel::Result<TelegramConnectionItem> {
     let row = db::query!(
         "SELECT s.id, s.kind, s.label,
             EXISTS(SELECT 1 FROM managed_telegram_accounts m WHERE m.session_id=s.id) AS managed,
             CASE WHEN s.invalid_session_at IS NOT NULL AND s.state <> 'invalidated' THEN 'invalid_session' ELSE s.state END AS state,
-            s.telegram_account_id, s.verified_phone_tag IS NOT NULL AS has_verified_phone,
-            s.verified_home_dc, (s.owner_token IS NOT NULL) AS in_use,
+            s.telegram_account_id, s.account_display_name, s.account_username, s.masked_phone,
+            s.verified_phone_tag IS NOT NULL AS has_verified_phone,
+            s.verified_home_dc,
+            to_char(s.first_connected_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS first_connected_at,
+            to_char(s.last_authorized_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS last_authorized_at,
+            to_char(s.disconnected_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS disconnected_at,
+            s.disconnect_reason_code, s.disconnect_reason_detail,
+            (s.owner_token IS NOT NULL) AS in_use,
             s.is_default, s.destination_kind, s.destination_chat_id, s.destination_title,
             s.quota_bytes, s.max_upload_bytes, s.shared_enabled, s.proxy_id, s.proxy_failure_limit,
             COALESCE((SELECT string_agg(x.proxy_id::text, ',' ORDER BY x.position)
@@ -253,8 +280,14 @@ pub async fn list_connections(actor: &User) -> laravel::Result<TelegramConnectio
         "SELECT s.id, s.kind, s.label,
             EXISTS(SELECT 1 FROM managed_telegram_accounts m WHERE m.session_id=s.id) AS managed,
             CASE WHEN s.invalid_session_at IS NOT NULL AND s.state <> 'invalidated' THEN 'invalid_session' ELSE s.state END AS state,
-            s.telegram_account_id, s.verified_phone_tag IS NOT NULL AS has_verified_phone,
-            s.verified_home_dc, (s.owner_token IS NOT NULL) AS in_use,
+            s.telegram_account_id, s.account_display_name, s.account_username, s.masked_phone,
+            s.verified_phone_tag IS NOT NULL AS has_verified_phone,
+            s.verified_home_dc,
+            to_char(s.first_connected_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS first_connected_at,
+            to_char(s.last_authorized_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS last_authorized_at,
+            to_char(s.disconnected_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS disconnected_at,
+            s.disconnect_reason_code, s.disconnect_reason_detail,
+            (s.owner_token IS NOT NULL) AS in_use,
             s.is_default, s.destination_kind, s.destination_chat_id, s.destination_title,
             s.quota_bytes, s.max_upload_bytes, s.shared_enabled, s.proxy_id, s.proxy_failure_limit,
             COALESCE((SELECT string_agg(x.proxy_id::text, ',' ORDER BY x.position)
@@ -386,6 +419,7 @@ pub async fn list_connections(actor: &User) -> laravel::Result<TelegramConnectio
         .collect::<laravel::Result<Vec<_>>>()?;
 
     let drives = drives::list_owner_drives(owner).await?;
+    let limits = identity::user_limits_and_usage(actor).await?;
 
     Ok(TelegramConnectionsPayload {
         live_auth_enabled: browser_auth::is_live_engine_enabled(),
@@ -398,6 +432,7 @@ pub async fn list_connections(actor: &User) -> laravel::Result<TelegramConnectio
         shared_with_me,
         invites,
         grants,
+        limits: Some(limits),
     })
 }
 
@@ -437,13 +472,31 @@ pub async fn create_connection(
             .scalar::<i64>()
             .await?
             .ok_or_else(|| laravel::abort(403))?;
+        let limits = identity::effective_limits(owner).await?;
         let count =
             db::query!("SELECT count(*) FROM telegram_sessions WHERE user_id={owner} AND state <> 'invalidated'")
                 .scalar::<i64>()
                 .await?
                 .unwrap_or(0);
-        if count >= MAX_CONNECTIONS_PER_USER {
-            return Err(laravel::abort_with(409, "Connection limit reached."));
+        if count >= i64::from(limits.max_telegram_connections) {
+            return Err(laravel::abort_with(409, "Connection limit reached for your plan."));
+        }
+        if kind == ConnectionKind::Bot {
+            let bot_count = db::query!(
+                "SELECT count(*) FROM telegram_sessions WHERE user_id={owner} AND kind='bot' AND state <> 'invalidated'"
+            )
+            .scalar::<i64>()
+            .await?
+            .unwrap_or(0);
+            if bot_count >= i64::from(limits.max_bot_connections) {
+                return Err(laravel::abort_with(409, "Bot connection limit reached for your plan."));
+            }
+        }
+        if dest_kind == "channel" && count_user_channel_drives(owner).await? >= i64::from(limits.max_channel_drives) {
+            return Err(laravel::abort_with(
+                409,
+                "Dedicated channel limit reached for your plan.",
+            ));
         }
         let id = registry::create(owner, kind).await?;
         if let Some(proxies) = &dto.proxy_ids {
@@ -511,6 +564,16 @@ pub async fn create_connection(
             }),
         )
         .await?;
+        events::record(
+            owner,
+            id,
+            "connection_created",
+            "info",
+            None,
+            "Telegram storage connection created.",
+            json!({ "kind": kind_str, "destination_kind": dest_kind }),
+        )
+        .await;
         Ok(id)
     })
     .await?;
@@ -554,9 +617,10 @@ pub async fn update_connection(
             ));
         }
         let kind: String = row.try_get("kind")?;
+        let old_label: String = row.try_get("label")?;
         let label = match dto.label {
             Some(ref raw) => validate_label(raw)?,
-            None => row.try_get("label")?,
+            None => old_label.clone(),
         };
         let next_quota = match dto.quota_bytes {
             Some(opt) => validate_positive_opt(opt, "Quota bytes")?,
@@ -652,6 +716,19 @@ pub async fn update_connection(
         )
         .update()
         .await?;
+
+        if label != old_label {
+            events::record(
+                owner,
+                session_id,
+                "connection_renamed",
+                "info",
+                None,
+                "Connection renamed.",
+                json!({}),
+            )
+            .await;
+        }
 
         Ok(())
     })
@@ -757,6 +834,9 @@ pub async fn disconnect_connection(actor: &User, session_id: i64, password: &Pas
              SET state='invalidated', encrypted_snapshot=NULL, verified_home_dc=NULL,
                  is_default=FALSE, shared_enabled=FALSE, owner_token=NULL, route_mode=NULL, active_proxy_ids=NULL,
                  owner_guard_identity=NULL, acquired_at=NULL, last_heartbeat_at=NULL,
+                 disconnected_at=clock_timestamp(),
+                 disconnect_reason_code='user_disconnected',
+                 disconnect_reason_detail='Disconnected by account owner.',
                  fence=fence+1, updated_at=clock_timestamp()
              WHERE id={session_id} AND user_id={owner}"
         )
@@ -787,6 +867,16 @@ pub async fn disconnect_connection(actor: &User, session_id: i64, password: &Pas
             json!({ "session_id": session_id }),
         )
         .await?;
+        events::record(
+            owner,
+            session_id,
+            "disconnected",
+            "warning",
+            Some("user_disconnected"),
+            "Disconnected by account owner.",
+            json!({}),
+        )
+        .await;
         Ok(())
     })
     .await?;
@@ -819,13 +909,14 @@ pub async fn reconnect_connection(actor: &User, session_id: i64) -> laravel::Res
             .await?
             .ok_or_else(|| laravel::abort(403))?;
         let row = db::query!(
-            "SELECT state, (authentication_required_at IS NOT NULL OR invalid_session_at IS NOT NULL) AS needs_reauth,
+            "SELECT kind, state, (authentication_required_at IS NOT NULL OR invalid_session_at IS NOT NULL) AS needs_reauth,
                     owner_token IS NOT NULL AS in_use
              FROM telegram_sessions WHERE id={session_id} AND user_id={owner} FOR UPDATE"
         )
         .select_one()
         .await?
         .ok_or_else(|| laravel::abort(404))?;
+        let kind: String = row.try_get("kind")?;
         let state: String = row.try_get("state")?;
         let needs_reauth: bool = row.try_get("needs_reauth")?;
         let in_use: bool = row.try_get("in_use")?;
@@ -836,13 +927,25 @@ pub async fn reconnect_connection(actor: &User, session_id: i64) -> laravel::Res
             ));
         }
         if state == "invalidated" {
+            let limits = identity::effective_limits(owner).await?;
             let active_count =
                 db::query!("SELECT count(*) FROM telegram_sessions WHERE user_id={owner} AND state <> 'invalidated'")
                     .scalar::<i64>()
                     .await?
                     .unwrap_or(0);
-            if active_count >= MAX_CONNECTIONS_PER_USER {
-                return Err(laravel::abort_with(409, "Connection limit reached."));
+            if active_count >= i64::from(limits.max_telegram_connections) {
+                return Err(laravel::abort_with(409, "Connection limit reached for your plan."));
+            }
+            if kind == "bot" {
+                let bot_count = db::query!(
+                    "SELECT count(*) FROM telegram_sessions WHERE user_id={owner} AND kind='bot' AND state <> 'invalidated'"
+                )
+                .scalar::<i64>()
+                .await?
+                .unwrap_or(0);
+                if bot_count >= i64::from(limits.max_bot_connections) {
+                    return Err(laravel::abort_with(409, "Bot connection limit reached for your plan."));
+                }
             }
         }
         if in_use && !reclaim_stale_session_lock(owner, session_id).await? {
@@ -861,6 +964,8 @@ pub async fn reconnect_connection(actor: &User, session_id: i64) -> laravel::Res
                  cooldown_until=NULL, cooldown_reason=NULL, circuit_probe_token=NULL,
                  flood_until=NULL, owner_token=NULL, owner_guard_identity=NULL, route_mode=NULL, active_proxy_ids=NULL,
                  acquired_at=NULL, last_heartbeat_at=NULL,
+                 disconnect_reason_code='reset_for_reconnect',
+                 disconnect_reason_detail='Connection reset for re-authentication.',
                  fence=fence+1, updated_at=clock_timestamp()
              WHERE id={session_id} AND user_id={owner}"
         )
@@ -874,6 +979,16 @@ pub async fn reconnect_connection(actor: &User, session_id: i64) -> laravel::Res
             json!({ "session_id": session_id }),
         )
         .await?;
+        events::record(
+            owner,
+            session_id,
+            "reconnect_started",
+            "info",
+            Some("reset_for_reconnect"),
+            "Connection reset for re-authentication.",
+            json!({}),
+        )
+        .await;
         Ok(())
     })
     .await?;
@@ -938,6 +1053,15 @@ pub async fn create_destination_with_creator<C: TelegramDestinationCreator>(
             "Authorize this Telegram connection before creating a channel or group.",
         ));
     }
+    if clean_kind == "channel" {
+        let limits = identity::effective_limits(owner).await?;
+        if count_user_channel_drives(owner).await? >= i64::from(limits.max_channel_drives) {
+            return Err(laravel::abort_with(
+                409,
+                "Dedicated channel limit reached for your plan.",
+            ));
+        }
+    }
     if row.try_get::<bool>("in_use")? {
         #[cfg(feature = "grammers-client")]
         let shared = super::super::services::session_manager::is_shared(owner, session_id).await?;
@@ -975,6 +1099,15 @@ pub async fn create_destination_with_creator<C: TelegramDestinationCreator>(
     let bind = dto.bind_as_destination;
 
     let drive_id = db::transaction(async |_| {
+        if dest_kind == "channel" {
+            let limits = identity::effective_limits(owner).await?;
+            if count_user_channel_drives(owner).await? >= i64::from(limits.max_channel_drives) {
+                return Err(laravel::abort_with(
+                    409,
+                    "Dedicated channel limit reached for your plan.",
+                ));
+            }
+        }
         if bind {
             let updated = db::query!(
                 "UPDATE telegram_sessions
@@ -1040,6 +1173,14 @@ pub async fn create_destination_with_creator<C: TelegramDestinationCreator>(
 }
 
 pub async fn delete_connection(actor: &User, session_id: i64) -> laravel::Result<()> {
+    delete_connection_with_options(actor, session_id, false).await
+}
+
+pub async fn delete_connection_with_options(
+    actor: &User,
+    session_id: i64,
+    purge_synced_index: bool,
+) -> laravel::Result<()> {
     let owner = require_verified_owner(actor).await?;
     if session_id <= 0 {
         return Err(laravel::abort_with(422, "Invalid connection identifier."));
@@ -1111,6 +1252,65 @@ pub async fn delete_connection(actor: &User, session_id: i64) -> laravel::Result
             ));
         }
 
+        let has_vault = db::query!(
+            "SELECT EXISTS(SELECT 1 FROM protection_vault_envelopes WHERE connection_id={session_id} AND user_id={owner})"
+        )
+        .scalar::<bool>()
+        .await?
+        .unwrap_or(false);
+        if has_vault {
+            return Err(laravel::abort_with(
+                409,
+                "Cannot delete a connection that still has protected vault envelopes. Transfer its data first.",
+            ));
+        }
+
+        let has_docs = db::query!(
+            "SELECT EXISTS(SELECT 1 FROM telegram_chat_documents WHERE session_id={session_id} AND user_id={owner})"
+        )
+        .scalar::<bool>()
+        .await?
+        .unwrap_or(false);
+        if has_docs && !purge_synced_index {
+            return Err(laravel::abort_with(
+                409,
+                "Cannot delete a connection that still has indexed Telegram files. Transfer its data to your active connection first.",
+            ));
+        }
+
+        let has_media_chats = db::query!(
+            "SELECT EXISTS(SELECT 1 FROM media_chats WHERE session_id={session_id} AND user_id={owner})"
+        )
+        .scalar::<bool>()
+        .await?
+        .unwrap_or(false);
+        if has_media_chats && !purge_synced_index {
+            return Err(laravel::abort_with(
+                409,
+                "Cannot delete a connection linked to music chats. Transfer its data to your active connection first.",
+            ));
+        }
+
+        let service_id = laravel::config()
+            .section::<crate::config::TelegramSystemMessaging>()
+            .admin_session_id;
+        let has_system_messaging = service_id == session_id
+            || db::query!(
+                "SELECT EXISTS(
+                    SELECT 1 FROM app_telegram_messaging_settings WHERE admin_telegram_session_id={session_id}
+                    UNION ALL SELECT 1 FROM telegram_system_messages WHERE admin_telegram_session_id={session_id}
+                )"
+            )
+            .scalar::<bool>()
+            .await?
+            .unwrap_or(false);
+        if has_system_messaging {
+            return Err(laravel::abort_with(
+                409,
+                "Cannot delete a connection used for system messaging.",
+            ));
+        }
+
         db::query!("DELETE FROM telegram_sessions WHERE id={session_id} AND user_id={owner}")
             .delete()
             .await?;
@@ -1119,7 +1319,7 @@ pub async fn delete_connection(actor: &User, session_id: i64) -> laravel::Result
             Some(owner),
             "telegram_connection_deleted",
             "Disconnected Telegram storage connection deleted",
-            json!({ "session_id": session_id }),
+            json!({ "session_id": session_id, "purge_synced_index": purge_synced_index }),
         )
         .await?;
         Ok(())
@@ -1214,9 +1414,121 @@ async fn record_auth_outcome(owner: i64, session_id: i64, step: &BrowserAuthStep
             json!({ "session_id": session_id, "account_id": step.account_id }),
         )
         .await?;
+        events::record(
+            owner,
+            session_id,
+            "auth_succeeded",
+            "info",
+            None,
+            "Telegram account signed in successfully.",
+            json!({}),
+        )
+        .await;
         crate::observability::cache::invalidate_storage_capabilities(owner).await;
     }
     Ok(())
+}
+
+fn format_telegram_actor(account_id: i64, name: Option<&str>, username: Option<&str>) -> String {
+    match (name.filter(|s| !s.is_empty()), username.filter(|s| !s.is_empty())) {
+        (Some(n), Some(u)) => format!("{n} (@{u}, ID {account_id})"),
+        (Some(n), None) => format!("{n} (ID {account_id})"),
+        (None, Some(u)) => format!("@{u} (ID {account_id})"),
+        (None, None) => format!("ID {account_id}"),
+    }
+}
+
+async fn record_auth_failure(owner: i64, session_id: i64, method: &str, err: &laravel::Error) {
+    let mut metadata = json!({ "method": method });
+    let (reason_code, summary) = if err.downcast_ref::<DcMigrationRequired>().is_some()
+        || matches!(
+            err.downcast_ref::<registry::SessionError>(),
+            Some(registry::SessionError::DcMigration)
+        ) {
+        (
+            "dc_migration",
+            "Sign-in requires a Telegram data center change.".to_owned(),
+        )
+    } else if let Some(session_err) = err.downcast_ref::<registry::SessionError>() {
+        match session_err {
+            registry::SessionError::Identity => (
+                "identity_mismatch",
+                "Sign-in rejected because the Telegram account did not match.".to_owned(),
+            ),
+            registry::SessionError::IdentityMismatch {
+                expected_id, actual_id, ..
+            } => {
+                metadata = json!({
+                    "method": method,
+                    "expected_account_id": expected_id.to_string(),
+                    "actual_account_id": actual_id.to_string(),
+                });
+                (
+                    "identity_mismatch",
+                    format!("Sign-in rejected: authenticated Telegram ID {actual_id}, expected {expected_id}."),
+                )
+            }
+            registry::SessionError::AccountAlreadyLinked => (
+                "account_already_linked",
+                "Sign-in rejected because this Telegram account is already linked elsewhere.".to_owned(),
+            ),
+            registry::SessionError::AccountAlreadyLinkedTo {
+                account_id,
+                own_connection,
+                ..
+            } => {
+                let scope = if own_connection.is_some() {
+                    "own_connection"
+                } else {
+                    "unknown"
+                };
+                metadata = json!({
+                    "method": method,
+                    "actual_account_id": account_id.to_string(),
+                    "conflict_scope": scope,
+                });
+                (
+                    "account_already_linked",
+                    "Sign-in rejected because this Telegram account is already linked elsewhere.".to_owned(),
+                )
+            }
+            registry::SessionError::ProxyBeforeDispatch => (
+                "proxy_failed",
+                "Could not reach Telegram through the assigned proxy route.".to_owned(),
+            ),
+            registry::SessionError::Remote => (
+                "remote_timeout",
+                "Telegram did not respond in time during sign-in.".to_owned(),
+            ),
+            _ => ("auth_failed", "Telegram sign-in failed.".to_owned()),
+        }
+    } else {
+        match err.status().as_u16() {
+            409 => (
+                "conflict",
+                "Telegram sign-in was blocked by a connection conflict.".to_owned(),
+            ),
+            502 => (
+                "proxy_failed",
+                "Could not reach Telegram through the assigned proxy route.".to_owned(),
+            ),
+            504 => (
+                "remote_timeout",
+                "Telegram did not respond in time during sign-in.".to_owned(),
+            ),
+            _ => ("auth_failed", "Telegram sign-in failed.".to_owned()),
+        }
+    };
+    events::record(
+        owner,
+        session_id,
+        "auth_failed",
+        "error",
+        Some(reason_code),
+        &summary,
+        metadata,
+    )
+    .await;
 }
 
 fn map_auth_error(err: laravel::Error) -> laravel::Error {
@@ -1239,10 +1551,52 @@ fn map_auth_error(err: laravel::Error) -> laravel::Error {
                     "This connection belongs to a different Telegram account. Sign in with the original account or choose Change account.",
                 );
             }
+            registry::SessionError::IdentityMismatch {
+                expected_id,
+                actual_id,
+                actual_name,
+                actual_username,
+            } => {
+                let actor = format_telegram_actor(*actual_id, actual_name.as_deref(), actual_username.as_deref());
+                return laravel::abort_with(
+                    409,
+                    format!(
+                        "You signed in with Telegram account {actor}, but this connection belongs to Telegram ID {expected_id}. Sign in with ID {expected_id} or create a separate connection."
+                    ),
+                );
+            }
             registry::SessionError::AccountAlreadyLinked => {
                 return laravel::abort_with(
                     409,
-                    "This Telegram account is already linked to another active connection. Disconnect the other connection first.",
+                    "This Telegram account is already linked to another active connection on your account. Disconnect the other connection first.",
+                );
+            }
+            registry::SessionError::AccountAlreadyLinkedTo {
+                account_id,
+                actual_name,
+                actual_username,
+                own_connection: Some((other_id, other_label)),
+            } => {
+                let actor = format_telegram_actor(*account_id, actual_name.as_deref(), actual_username.as_deref());
+                return laravel::abort_with(
+                    409,
+                    format!(
+                        "Telegram account {actor} is already active on your connection \"{other_label}\" (#{other_id}). Use that connection or disconnect it first."
+                    ),
+                );
+            }
+            registry::SessionError::AccountAlreadyLinkedTo {
+                account_id,
+                actual_name,
+                actual_username,
+                own_connection: None,
+            } => {
+                let actor = format_telegram_actor(*account_id, actual_name.as_deref(), actual_username.as_deref());
+                return laravel::abort_with(
+                    409,
+                    format!(
+                        "Telegram account {actor} is already linked to another active connection on your account. Disconnect the other connection first."
+                    ),
                 );
             }
             registry::SessionError::ProxyBeforeDispatch => {
@@ -1272,9 +1626,13 @@ pub async fn start_phone_auth(
     let owner = require_verified_owner(actor).await?;
     require_pending_auth_session(owner, session_id, "personal", None).await?;
     let intent = confirmed.map_or(PhoneLoginIntent::SignIn, PhoneLoginIntent::ConfirmOriginal);
-    let step = browser_auth::start_phone_login(owner, session_id, phone, intent)
-        .await
-        .map_err(map_auth_error)?;
+    let step = match browser_auth::start_phone_login(owner, session_id, phone, intent).await {
+        Ok(step) => step,
+        Err(err) => {
+            record_auth_failure(owner, session_id, "phone", &err).await;
+            return Err(map_auth_error(err));
+        }
+    };
     record_auth_outcome(owner, session_id, &step).await?;
     Ok(step)
 }
@@ -1287,9 +1645,13 @@ pub async fn submit_phone_code(
 ) -> laravel::Result<BrowserAuthStep> {
     let owner = require_verified_owner(actor).await?;
     require_pending_auth_session(owner, session_id, "personal", Some(&challenge_id)).await?;
-    let step = browser_auth::submit_code(owner, session_id, &challenge_id, code)
-        .await
-        .map_err(map_auth_error)?;
+    let step = match browser_auth::submit_code(owner, session_id, &challenge_id, code).await {
+        Ok(step) => step,
+        Err(err) => {
+            record_auth_failure(owner, session_id, "code", &err).await;
+            return Err(map_auth_error(err));
+        }
+    };
     record_auth_outcome(owner, session_id, &step).await?;
     Ok(step)
 }
@@ -1302,9 +1664,13 @@ pub async fn submit_2fa_password(
 ) -> laravel::Result<BrowserAuthStep> {
     let owner = require_verified_owner(actor).await?;
     require_pending_auth_session(owner, session_id, "personal", Some(&challenge_id)).await?;
-    let step = browser_auth::submit_password(owner, session_id, &challenge_id, password)
-        .await
-        .map_err(map_auth_error)?;
+    let step = match browser_auth::submit_password(owner, session_id, &challenge_id, password).await {
+        Ok(step) => step,
+        Err(err) => {
+            record_auth_failure(owner, session_id, "password", &err).await;
+            return Err(map_auth_error(err));
+        }
+    };
     record_auth_outcome(owner, session_id, &step).await?;
     Ok(step)
 }
@@ -1312,9 +1678,13 @@ pub async fn submit_2fa_password(
 pub async fn start_qr_auth(actor: &User, session_id: i64) -> laravel::Result<BrowserAuthStep> {
     let owner = require_verified_owner(actor).await?;
     require_pending_auth_session(owner, session_id, "personal", None).await?;
-    let step = browser_auth::start_qr_login(owner, session_id, None)
-        .await
-        .map_err(map_auth_error)?;
+    let step = match browser_auth::start_qr_login(owner, session_id, None).await {
+        Ok(step) => step,
+        Err(err) => {
+            record_auth_failure(owner, session_id, "qr", &err).await;
+            return Err(map_auth_error(err));
+        }
+    };
     record_auth_outcome(owner, session_id, &step).await?;
     Ok(step)
 }
@@ -1327,7 +1697,8 @@ pub async fn start_account_change(
 ) -> laravel::Result<BrowserAuthStep> {
     let owner = require_verified_owner(actor).await?;
     require_pending_auth_session(owner, session_id, "personal", None).await?;
-    let step = match phone {
+    let method = if phone.is_some() { "change_phone" } else { "change_qr" };
+    let res = match phone {
         Some(phone) => {
             browser_auth::start_phone_login(owner, session_id, phone, PhoneLoginIntent::ChangeAccount(previous)).await
         }
@@ -1335,8 +1706,14 @@ pub async fn start_account_change(
             super::account_login::require_replaceable(owner, session_id, previous).await?;
             browser_auth::start_qr_login(owner, session_id, Some(previous)).await
         }
-    }
-    .map_err(map_auth_error)?;
+    };
+    let step = match res {
+        Ok(step) => step,
+        Err(err) => {
+            record_auth_failure(owner, session_id, method, &err).await;
+            return Err(map_auth_error(err));
+        }
+    };
     record_auth_outcome(owner, session_id, &step).await?;
     Ok(step)
 }
@@ -1344,9 +1721,13 @@ pub async fn start_account_change(
 pub async fn poll_qr_auth(actor: &User, session_id: i64, challenge_id: String) -> laravel::Result<BrowserAuthStep> {
     let owner = require_verified_owner(actor).await?;
     require_pending_auth_session(owner, session_id, "personal", Some(&challenge_id)).await?;
-    let step = browser_auth::poll_qr_login(owner, session_id, &challenge_id)
-        .await
-        .map_err(map_auth_error)?;
+    let step = match browser_auth::poll_qr_login(owner, session_id, &challenge_id).await {
+        Ok(step) => step,
+        Err(err) => {
+            record_auth_failure(owner, session_id, "qr_poll", &err).await;
+            return Err(map_auth_error(err));
+        }
+    };
     record_auth_outcome(owner, session_id, &step).await?;
     Ok(step)
 }
@@ -1354,9 +1735,13 @@ pub async fn poll_qr_auth(actor: &User, session_id: i64, challenge_id: String) -
 pub async fn sign_in_bot(actor: &User, session_id: i64, bot_token: String) -> laravel::Result<BrowserAuthStep> {
     let owner = require_verified_owner(actor).await?;
     require_pending_auth_session(owner, session_id, "bot", None).await?;
-    let step = browser_auth::sign_in_bot(owner, session_id, bot_token)
-        .await
-        .map_err(map_auth_error)?;
+    let step = match browser_auth::sign_in_bot(owner, session_id, bot_token).await {
+        Ok(step) => step,
+        Err(err) => {
+            record_auth_failure(owner, session_id, "bot", &err).await;
+            return Err(map_auth_error(err));
+        }
+    };
     record_auth_outcome(owner, session_id, &step).await?;
     Ok(step)
 }
@@ -1747,6 +2132,16 @@ pub async fn release_session_lock(actor: &User, session_id: i64) -> laravel::Res
             json!({ "session_id": session_id }),
         )
         .await?;
+        events::record(
+            owner,
+            session_id,
+            "lock_released",
+            "warning",
+            Some("manual_release"),
+            "Session lock was manually released.",
+            json!({}),
+        )
+        .await;
         Ok(())
     })
     .await?;
@@ -2170,18 +2565,115 @@ mod tests {
 
         let lease = registry::acquire(second_id, challenger_id).await?;
         registry::save(&lease, &"snap".to_owned()).await?;
-        let err = registry::authorize(&lease, 99112233, false, 2)
-            .await
-            .expect_err("duplicate telegram account must fail");
+        // A different Roxi user can independently authorize the same Telegram account.
+        registry::authorize(&lease, 99112233, false, 2).await?;
         registry::release(&lease).await?;
 
-        assert!(
-            err.downcast_ref::<registry::SessionError>()
-                .is_some_and(|e| matches!(e, registry::SessionError::AccountAlreadyLinked))
-        );
+        // Same owner attempting a second active session with the same Telegram account must fail.
+        let own_duplicate = create_connection(
+            &first_owner,
+            CreateTelegramConnectionDto {
+                kind: "personal".to_owned(),
+                label: "Duplicate".to_owned(),
+                destination_kind: "saved_messages".to_owned(),
+                destination_chat_id: None,
+                destination_title: None,
+                quota_bytes: None,
+                max_upload_bytes: None,
+                is_default: false,
+                proxy_ids: None,
+                proxy_failure_limit: 3,
+            },
+        )
+        .await?;
+        let own_dup_id: i64 = own_duplicate.id.parse().unwrap();
+        let dup_lease = registry::acquire(first_id, own_dup_id).await?;
+        registry::save(&dup_lease, &"snap".to_owned()).await?;
+        let err = registry::authorize_verified_with_profile(
+            &dup_lease,
+            99112233,
+            false,
+            2,
+            registry::VerifiedAccountProfile {
+                display_name: Some("Morteza"),
+                username: Some("m_jamasb"),
+                phone: None,
+            },
+            None,
+        )
+        .await
+        .expect_err("same-owner duplicate telegram account must fail");
+        registry::release(&dup_lease).await?;
+
+        assert!(err.downcast_ref::<registry::SessionError>().is_some_and(|e| matches!(
+            e,
+            registry::SessionError::AccountAlreadyLinkedTo {
+                own_connection: Some((id, label)),
+                ..
+            } if *id == existing_id && label == "First"
+        )));
         let mapped = map_auth_error(err);
         assert_eq!(mapped.status().as_u16(), 409);
+        let message = mapped.to_string();
+        assert!(
+            message.contains(&format!("\"First\" (#{existing_id})")),
+            "got: {message}"
+        );
+        assert!(message.contains("Morteza (@m_jamasb, ID 99112233)"), "got: {message}");
 
+        Ok(())
+    }
+
+    #[laravel::test(app = test_app)]
+    async fn identity_mismatch_reports_exact_actual_and_expected_accounts(_app: Application) -> laravel::Result<()> {
+        let owner = User::factory().create().await?;
+        let owner_id = i64::try_from(owner.id)?;
+
+        let pending = create_connection(
+            &owner,
+            CreateTelegramConnectionDto {
+                kind: "personal".to_owned(),
+                label: "Main 8977".to_owned(),
+                destination_kind: "saved_messages".to_owned(),
+                destination_chat_id: None,
+                destination_title: None,
+                quota_bytes: None,
+                max_upload_bytes: None,
+                is_default: false,
+                proxy_ids: None,
+                proxy_failure_limit: 3,
+            },
+        )
+        .await?;
+        let pending_id: i64 = pending.id.parse().unwrap();
+        db::query!(
+            "UPDATE telegram_sessions SET telegram_account_id=258696319 WHERE id={pending_id} AND user_id={owner_id}"
+        )
+        .update()
+        .await?;
+
+        let lease = registry::acquire(owner_id, pending_id).await?;
+        registry::save(&lease, &"snap".to_owned()).await?;
+        let mismatch = registry::authorize_verified_with_profile(
+            &lease,
+            353112509,
+            false,
+            4,
+            registry::VerifiedAccountProfile {
+                display_name: Some("Morteza"),
+                username: Some("m_jamasb"),
+                phone: None,
+            },
+            None,
+        )
+        .await
+        .expect_err("wrong Telegram ID must fail");
+        registry::release(&lease).await?;
+        let mapped = map_auth_error(mismatch);
+        assert_eq!(mapped.status().as_u16(), 409);
+        let msg = mapped.to_string();
+        assert!(msg.contains("Morteza (@m_jamasb, ID 353112509)"), "got: {msg}");
+        assert!(msg.contains("258696319"), "got: {msg}");
         Ok(())
     }
 }

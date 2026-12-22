@@ -498,6 +498,21 @@ pub fn routes(route: &mut Router) {
         "/account/telegram-connections/routes",
         crate::domains::telegram::http::handlers::connection_routes::index,
     );
+    route.get(
+        "/account/telegram-connections/{id}/details",
+        crate::domains::telegram::http::handlers::connection_details::show,
+    );
+    route.get(
+        "/account/telegram-connections/{id}/consolidation-preview",
+        crate::domains::telegram::http::handlers::connection_details::consolidation_preview,
+    );
+    route
+        .post(
+            "/account/telegram-connections/{id}/transfer-dependencies",
+            crate::domains::telegram::http::handlers::connection_details::transfer_dependencies,
+        )
+        .middleware(Throttle::per_minute(10).bucket("telegram-conn-consolidate"))
+        .middleware(LimitBody::bytes(1024));
     route
         .post(
             "/account/telegram-connections",

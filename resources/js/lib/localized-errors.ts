@@ -229,6 +229,42 @@ const MESSAGE_MAP_FA: ReadonlyArray<readonly [RegExp, string]> = [
         /telegram session data is invalid; please reconnect/i,
         'اطلاعات این نشست تلگرام نامعتبر شده است. روی اتصال مجدد بزنید و دوباره وارد شوید.',
     ],
+    [/connection limit reached for your plan/i, 'به سقف مجاز تعداد اتصال‌های تلگرام در پلن فعلی خود رسیده‌اید.'],
+    [/bot connection limit reached for your plan/i, 'به سقف مجاز اتصال ربات در پلن فعلی خود رسیده‌اید.'],
+    [/dedicated channel limit reached for your plan/i, 'به سقف مجاز کانال‌های اختصاصی در پلن فعلی خود رسیده‌اید.'],
+    [
+        /maximum number of telegram drives reached for this connection/i,
+        'به سقف مجاز تعداد درایو برای این اتصال رسیده‌اید.',
+    ],
+    [
+        /concurrent upload limit reached for your plan/i,
+        'به سقف مجاز آپلود هم‌زمان در پلن فعلی خود رسیده‌اید. منتظر پایان آپلودهای فعال بمانید.',
+    ],
+    [
+        /cannot delete a connection that still has indexed telegram files/i,
+        'این اتصال هنوز فایل فهرست‌شدهٔ تلگرام دارد. ابتدا داده‌هایش را به اتصال فعال منتقل کنید.',
+    ],
+    [
+        /cannot delete a connection linked to music chats/i,
+        'این اتصال به گفت‌وگوهای موسیقی متصل است. ابتدا داده‌هایش را به اتصال فعال منتقل کنید.',
+    ],
+    [
+        /cannot delete a connection used for system messaging/i,
+        'این اتصال برای پیام‌رسانی سیستمی استفاده می‌شود و قابل حذف نیست.',
+    ],
+    [
+        /explicit owner confirmation is required to transfer dependencies/i,
+        'برای انتقال وابستگی‌ها باید تأیید صریح مالک را علامت بزنید.',
+    ],
+    [
+        /both connections must belong to the same verified telegram account id/i,
+        'هر دو اتصال باید متعلق به یک شناسهٔ تأییدشدهٔ تلگرام باشند.',
+    ],
+    [
+        /the destination connection must be authorized and healthy before consolidating/i,
+        'اتصال مقصد باید فعال و سالم باشد تا انتقال وابستگی‌ها انجام شود.',
+    ],
+    [/cannot modify another administrator's plan or limits/i, 'امکان تغییر پلن یا محدودیت‌های مدیر دیگر وجود ندارد.'],
     [
         /connection limit reached/i,
         'به سقف مجاز تعداد اتصال‌های تلگرام رسیده‌اید. برای افزودن اتصال جدید، یکی از اتصال‌های قبلی را قطع کنید.',
@@ -354,6 +390,23 @@ export function localizeValidationMessage(raw: string, locale: Locale): string {
     match = trimmed.match(/^The ([a-z0-9_ ]+?) (?:field )?is invalid\.?$/i);
     if (match) return `مقدار فیلد «${fieldLabelFa(match[1])}» نامعتبر است.`;
 
+    match = trimmed.match(
+        /^You signed in with Telegram account (.+?), but this connection belongs to Telegram ID (\d+)\./i,
+    );
+    if (match) {
+        return `شما با حساب تلگرام ${match[1]} وارد شدید، اما این اتصال به شناسهٔ تلگرام ${match[2]} متعلق است. با حساب ${match[2]} وارد شوید یا یک اتصال جداگانه بسازید.`;
+    }
+
+    match = trimmed.match(/^Telegram account (.+?) is already active on your connection "(.+?)" \(#(\d+)\)\./i);
+    if (match) {
+        return `حساب تلگرام ${match[1]} هم‌اکنون روی اتصال «${match[2]}» (#${match[3]}) شما فعال است. از همان اتصال استفاده کنید یا ابتدا آن را قطع کنید.`;
+    }
+
+    match = trimmed.match(/^Telegram account (.+?) is already linked to another active connection/i);
+    if (match) {
+        return `حساب تلگرام ${match[1]} هم‌اکنون روی اتصال فعال دیگری در حساب شما متصل است. ابتدا آن اتصال را قطع کنید.`;
+    }
+
     for (const [pattern, translation] of MESSAGE_MAP_FA) {
         if (pattern.test(trimmed)) return translation;
     }
@@ -375,7 +428,7 @@ export function localizeServerError(
             if (localized !== cleaned || PERSIAN_SCRIPT.test(localized)) {
                 return localized;
             }
-        } else if (cleaned.length <= 240) {
+        } else if (cleaned.length <= 360) {
             return cleaned;
         }
     }

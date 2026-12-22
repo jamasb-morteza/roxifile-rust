@@ -475,6 +475,15 @@ pub async fn create(
     let (public_id, expires_at) = match reserved {
         Ok(reservation) => reservation,
         Err(error) => {
+            if error
+                .downcast_ref::<crate::domains::transfers::actions::ConcurrentUploadLimitExceeded>()
+                .is_some()
+            {
+                return Ok(response(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "Concurrent upload limit reached for your plan. Wait for active uploads to finish.",
+                ));
+            }
             if let Some(cause) = error.downcast_ref::<ProviderError>() {
                 return Ok(match cause {
                     ProviderError::Unavailable => {

@@ -138,13 +138,24 @@ pub async fn store(
             .with_header("Location", format!("/tus/{public}"))
             .with_header("Upload-Offset", "0")
             .with_header("Upload-Expires", tus::http_date(expires))),
-        Err(e) => Ok(match e.downcast_ref::<ProviderError>() {
-            Some(ProviderError::Unavailable) => {
-                tus::response(StatusCode::NOT_FOUND, "Storage destination unavailable.")
-            }
-            Some(_) => tus::response(StatusCode::CONFLICT, "Storage destination unsupported."),
-            None => tus::storage_error(&e),
-        }),
+        Err(e) => Ok(
+            if e.downcast_ref::<crate::domains::transfers::actions::ConcurrentUploadLimitExceeded>()
+                .is_some()
+            {
+                tus::response(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "Concurrent upload limit reached for your plan. Wait for active uploads to finish.",
+                )
+            } else {
+                match e.downcast_ref::<ProviderError>() {
+                    Some(ProviderError::Unavailable) => {
+                        tus::response(StatusCode::NOT_FOUND, "Storage destination unavailable.")
+                    }
+                    Some(_) => tus::response(StatusCode::CONFLICT, "Storage destination unsupported."),
+                    None => tus::storage_error(&e),
+                }
+            },
+        ),
     }
 }
 

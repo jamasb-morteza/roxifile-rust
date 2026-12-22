@@ -1278,7 +1278,13 @@ impl Runtime {
         };
         let account = user.id().bare_id().ok_or(SessionError::Identity)?;
         let home_dc = grammers_client::session::Session::home_dc_id(self.session.as_ref())?;
-        self.finish_identity(expected, account, user.is_bot(), home_dc, user.phone())
+        let full_name = user.full_name();
+        let profile = registry::VerifiedAccountProfile {
+            display_name: Some(full_name.as_str()),
+            username: user.username(),
+            phone: user.phone(),
+        };
+        self.finish_identity(expected, account, user.is_bot(), home_dc, profile)
             .await
     }
 
@@ -1288,7 +1294,7 @@ impl Runtime {
         account: i64,
         is_bot: bool,
         home_dc: i32,
-        phone: Option<&str>,
+        profile: registry::VerifiedAccountProfile<'_>,
     ) -> laravel::Result<AuthOutcome> {
         self.challenge = Challenge::Blocked;
         if let Some(identity) = expected {
@@ -1297,14 +1303,14 @@ impl Runtime {
             }
             self.check_ownership().await?;
             super::rpc::ensure_ready(self.session.lease().user_id(), self.session.lease().id()).await?;
-            registry::confirm_reconnect(self.session.lease(), account, is_bot, home_dc).await?;
+            registry::confirm_reconnect_with_profile(self.session.lease(), account, is_bot, home_dc, profile).await?;
         } else {
-            registry::authorize_verified(
+            registry::authorize_verified_with_profile(
                 self.session.lease(),
                 account,
                 is_bot,
                 home_dc,
-                phone,
+                profile,
                 self.replacing_account,
             )
             .await?;
@@ -4326,11 +4332,15 @@ mod tests {
         let mismatch = registry::authorize(session.lease(), 987654321, false, 2)
             .await
             .unwrap_err();
-        assert!(
-            mismatch
-                .downcast_ref::<SessionError>()
-                .is_some_and(|e| matches!(e, SessionError::Identity))
-        );
+        assert!(mismatch.downcast_ref::<SessionError>().is_some_and(|e| matches!(
+            e,
+            SessionError::Identity
+                | SessionError::IdentityMismatch {
+                    expected_id: 123456789,
+                    actual_id: 987654321,
+                    ..
+                }
+        )));
         registry::authorize(session.lease(), 123456789, false, 2).await?;
         session.close().await?;
         Ok(())
@@ -4468,12 +4478,25 @@ mod tests {
         // Exercise the post-get_me boundary directly; no remote authentication
         // is simulated as successful. The real registry and guard are used.
         for (account, bot, dc) in [(123456790, false, 2), (123456789, true, 2), (123456789, false, 4)] {
-            assert!(runtime.finish_identity(expected, account, bot, dc, None).await.is_err());
+            assert!(
+                runtime
+                    .finish_identity(expected, account, bot, dc, registry::VerifiedAccountProfile::default())
+                    .await
+                    .is_err()
+            );
             assert!(runtime.forwarding_dc().is_err());
             assert_eq!(registry::info(owner, id).await?.fence, fence);
         }
         assert_eq!(
-            runtime.finish_identity(expected, 123456789, false, 2, None).await?,
+            runtime
+                .finish_identity(
+                    expected,
+                    123456789,
+                    false,
+                    2,
+                    registry::VerifiedAccountProfile::default()
+                )
+                .await?,
             AuthOutcome::Authorized(123456789)
         );
         assert_eq!(runtime.forwarding_dc()?, 2);
@@ -4491,7 +4514,13 @@ mod tests {
         );
         assert!(
             runtime
-                .finish_identity(expected, 123456789, false, 2, None)
+                .finish_identity(
+                    expected,
+                    123456789,
+                    false,
+                    2,
+                    registry::VerifiedAccountProfile::default()
+                )
                 .await
                 .is_err()
         );
@@ -4516,7 +4545,13 @@ mod tests {
         );
         assert!(
             runtime
-                .finish_identity(expected, 123456789, false, 2, None)
+                .finish_identity(
+                    expected,
+                    123456789,
+                    false,
+                    2,
+                    registry::VerifiedAccountProfile::default()
+                )
                 .await
                 .is_err()
         );
@@ -4530,7 +4565,15 @@ mod tests {
             .update()
             .await?;
         assert_eq!(
-            runtime.finish_identity(expected, 123456789, false, 2, None).await?,
+            runtime
+                .finish_identity(
+                    expected,
+                    123456789,
+                    false,
+                    2,
+                    registry::VerifiedAccountProfile::default()
+                )
+                .await?,
             AuthOutcome::Authorized(123456789)
         );
         assert_eq!(

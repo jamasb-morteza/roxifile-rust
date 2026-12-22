@@ -1,9 +1,12 @@
 use super::rpc;
 pub(crate) mod account_login;
+pub mod connection_details;
 pub mod connections;
+pub mod consolidation;
 pub mod deletion;
 pub mod discovery;
 pub mod drives;
+pub(crate) mod events;
 pub mod managed_accounts;
 pub mod managed_channels;
 pub mod managed_inbox;

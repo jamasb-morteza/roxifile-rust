@@ -120,6 +120,24 @@ pub fn routes(route: &mut Router) {
             .middleware(Throttle::per_minute(10).bucket("mesh-qos-update"))
             .middleware(LimitBody::bytes(2048));
         route.get("/admin/audit-logs", super::administrators::audit_logs);
+        route.get("/account/limits", super::plans::my_limits);
+        route.get("/admin/plans", super::plans::index);
+        route
+            .post("/admin/plans", super::plans::store)
+            .middleware(Throttle::per_minute(10).bucket("admin-plans"))
+            .middleware(LimitBody::bytes(4096));
+        route
+            .patch("/admin/plans/{id}", super::plans::update)
+            .middleware(Throttle::per_minute(10).bucket("admin-plans"))
+            .middleware(LimitBody::bytes(4096));
+        route
+            .post("/admin/plans/{id}/default", super::plans::set_default)
+            .middleware(Throttle::per_minute(10).bucket("admin-plans"))
+            .middleware(LimitBody::bytes(1024));
+        route
+            .patch("/admin/users/{id}/limits", super::plans::update_user_limits)
+            .middleware(Throttle::per_minute(10).bucket("admin-user-limits"))
+            .middleware(LimitBody::bytes(4096));
         route
             .patch("/admin/users/{id}", super::administrators::update)
             .middleware(Throttle::per_minute(5).bucket("administrator-update"))

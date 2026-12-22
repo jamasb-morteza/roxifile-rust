@@ -291,8 +291,18 @@ pub async fn reconnect(actor: Authenticated<User>, Params(id): Params<String>) -
     json_response(item, StatusCode::OK)
 }
 
-pub async fn destroy(actor: Authenticated<User>, Params(id): Params<String>) -> laravel::Result<Response> {
-    connections::delete_connection(&actor, parse_id(&id)?).await?;
+#[laravel::query]
+pub struct DeleteConnectionQuery {
+    pub purge_synced_index: Option<bool>,
+}
+
+pub async fn destroy(
+    actor: Authenticated<User>,
+    Params(id): Params<String>,
+    Query(query): Query<DeleteConnectionQuery>,
+) -> laravel::Result<Response> {
+    connections::delete_connection_with_options(&actor, parse_id(&id)?, query.purge_synced_index.unwrap_or(false))
+        .await?;
     json_response(serde_json::json!({ "deleted": true }), StatusCode::OK)
 }
 
