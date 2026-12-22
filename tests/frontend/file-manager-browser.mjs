@@ -602,6 +602,10 @@ let newDrivePhone = null;
 let changeRequests = 0;
 let changedAccount = false;
 let changeCancellations = 0;
+let qrRotations = 0;
+const cancelledPhoneChallenges = [];
+let legacyPhoneRequest;
+let replacementPhoneRequest;
 let musicStreamReads = 0;
 let musicStreamChecks = 0;
 const syncRequests = [];
@@ -1986,6 +1990,10 @@ const server = createServer(async (req, res) => {
         if (req.method === 'POST' && u.pathname === '/account/telegram-connections/42/auth/change-account') {
             let raw = '';
             for await (const chunk of req) raw += chunk;
+            if (JSON.parse(raw).phone) {
+                replacementPhoneRequest = JSON.parse(raw);
+                return send(res, 200, { status: 'code_required', challenge_id: 'replacement_phone' });
+            }
             assert.deepEqual(JSON.parse(raw), { current_account_id: '12345' });
             changeRequests++;
             if (changeRequests === 1) {
@@ -2000,21 +2008,41 @@ const server = createServer(async (req, res) => {
                 status: 'qr_required',
                 challenge_id: 'change_fixture',
                 qr_login_url: 'tg://login?token=synthetic',
+                qr_expires_at: Math.floor(Date.now() / 1000) + (changeRequests === 2 ? 3 : 30),
             });
         }
         if (req.method === 'POST' && u.pathname === '/account/telegram-connections/42/auth/cancel') {
-            changeCancellations++;
+            let raw = '';
+            for await (const chunk of req) raw += chunk;
+            const cancelled = JSON.parse(raw).challenge_id;
+            if (cancelled === 'change_fixture') changeCancellations++;
+            else cancelledPhoneChallenges.push(cancelled);
             return send(res, 200, {});
         }
         if (req.method === 'POST' && u.pathname === '/account/telegram-connections/42/auth/qr/poll') {
             let raw = '';
             for await (const chunk of req) raw += chunk;
             assert.deepEqual(JSON.parse(raw), { challenge_id: 'change_fixture' });
+            if (changeRequests === 2) {
+                qrRotations++;
+                return send(res, 200, {
+                    status: 'qr_required',
+                    challenge_id: 'change_fixture',
+                    qr_login_url: 'tg://login?token=rotated',
+                    qr_expires_at: Math.floor(Date.now() / 1000) + 30,
+                });
+            }
             changedAccount = true;
             musicStreamState = 'ready';
             return send(res, 200, { status: 'authorized', challenge_id: null, account_id: '12349' });
         }
         if (req.method === 'POST' && u.pathname === '/account/telegram-connections/42/auth/phone') {
+            if (legacyTelegramAccount) {
+                let raw = '';
+                for await (const chunk of req) raw += chunk;
+                legacyPhoneRequest = JSON.parse(raw);
+                return send(res, 200, { status: 'code_required', challenge_id: 'legacy_phone' });
+            }
             loginCodesRequested++;
             return send(res, 200, { status: 'code_required', challenge_id: 'rxtg_auth_fixture' });
         }
@@ -4667,6 +4695,23 @@ try {
     await wait('!!' + accountElement('[data-inline-change-account]'));
     assert.equal(await evaluate('!!' + accountElement('#inline-phone-42')), false);
     assert.equal(await evaluate(accountElement(driveModal) + '.innerText.includes("12345")'), true);
+    await accountClick('[data-inline-method-phone]');
+    await wait('!!' + accountElement('#inline-phone-42'));
+    await input('#inline-phone-42', '+12025550197');
+    const sendInlineCode = '[data-telegram-inline-auth-form="42"] button[type="submit"]';
+    assert.equal(await evaluate(accountElement(sendInlineCode) + '.disabled'), true);
+    await accountClick('[data-confirm-telegram-phone]');
+    await wait('!' + accountElement(sendInlineCode) + '.disabled');
+    await input('#inline-phone-42', '2025550198');
+    assert.equal(await evaluate(accountElement(sendInlineCode) + '.disabled'), true);
+    await accountClick('[data-confirm-telegram-phone]');
+    await accountClick(sendInlineCode);
+    await wait('!!' + accountElement('#inline-code-42'));
+    assert.deepEqual(legacyPhoneRequest, { phone: '+12025550198', confirmed_account_id: '12345' });
+    await input('#inline-code-42', '۱۲۳٤٥');
+    await wait(accountElement('#inline-code-42') + '.value === "12345"');
+    await closeAccountDialog(driveModal);
+    await accountClick('[data-telegram-drive-connect="42"]');
     await accountClick('[data-inline-change-account]');
     assert.equal(changeRequests, 0);
     await accountClick('[data-inline-start-qr]');
@@ -4681,7 +4726,40 @@ try {
     await accountClick('[data-inline-start-qr]');
     await wait('!!' + accountElement(driveModal + ' canvas[role="img"]'));
     assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true);
+    const qrLink = accountElement('[data-telegram-login-qr] a');
+    const qrCanvas = accountElement('[data-telegram-login-qr] canvas');
+    const originalQr = await evaluate(qrCanvas + '.toDataURL()');
+    await evaluate(
+        `Object.defineProperty(navigator, 'clipboard', {configurable: true, value: {writeText: async (value) => {window.fixtureCopied = value;}}}); true`,
+    );
+    await accountClick('[data-copy-telegram-login]');
+    await wait('window.fixtureCopied === "tg://login?token=synthetic"');
+    await wait(qrLink + '?.getAttribute("href") === "tg://login?token=rotated"');
+    assert.equal(qrRotations, 1);
+    assert.equal(await evaluate('window.fixtureCopied'), 'tg://login?token=synthetic');
+    assert.notEqual(await evaluate(qrCanvas + '.toDataURL()'), originalQr);
+    await accountClick('[data-copy-telegram-login]');
+    await wait('window.fixtureCopied === "tg://login?token=rotated"');
+    await evaluate(`navigator.clipboard.writeText = async () => {throw new Error('fixture permission denied')}; true`);
+    await accountClick('[data-copy-telegram-login]');
+    await wait(
+        'document.querySelector("[data-telegram-login-qr] input[readonly]")?.value === "tg://login?token=rotated"',
+    );
+    await evaluate('delete navigator.clipboard; delete window.fixtureCopied');
+    await accountClick('[data-qr-use-phone]');
+    await wait('!!' + accountElement('#inline-phone-42'));
+    assert.equal(changeCancellations, 1);
+    assert.equal(replacementPhoneRequest, undefined);
+    assert.equal(await evaluate('!!' + qrLink), false);
+    await input('#inline-phone-42', '+12025550199');
+    await accountClick('[data-confirm-telegram-phone]');
+    await accountClick(sendInlineCode);
+    await wait('!!' + accountElement('#inline-code-42'));
+    assert.deepEqual(replacementPhoneRequest, { phone: '+12025550199', current_account_id: '12345' });
     await closeAccountDialog(driveModal);
+    console.log(
+        'PASS: Telegram QR expiry rotates the canvas and copy target. Code sign-in cancels QR and requires explicit phone confirmation.',
+    );
     await wait('!!' + accountElement('[data-telegram-drive-connect="42"]'));
     assert.equal(changedAccount, false);
     await accountClick('[data-telegram-drive-connect="42"]');
@@ -4690,9 +4768,10 @@ try {
     await accountClick('[data-inline-poll-qr]');
     await wait('!!' + accountElement('[data-selected-connection="42"]'));
     assert.equal(changedAccount, true);
+    assert.deepEqual(cancelledPhoneChallenges, ['legacy_phone', 'replacement_phone']);
     assert.equal(changeCancellations, 1);
     assert.equal(changeRequests, 3);
-    assert.equal(loginCodesRequested, 0, 'an account change must not send a phone code');
+    assert.equal(loginCodesRequested, 0, 'a QR refresh must not send a phone code');
     await closeAccountDialog(driveModal);
     changedAccount = false;
     duplicateTelegramAccount = true;
@@ -4712,7 +4791,7 @@ try {
     legacyTelegramAccount = false;
     await evaluate('window.dispatchEvent(new Event("roxifile:telegram-connections-changed"))');
     console.log(
-        'PASS: existing Telegram account switches inline after approval, cancels safely, offers a separate connection, and sends no phone codes.',
+        'PASS: existing Telegram account switches inline after approval, cancels safely, offers a separate connection and never sends unsolicited phone codes.',
     );
     await openDrivePicker();
     assert.equal(await evaluate('document.querySelectorAll("[data-choose-connection]").length'), 3);

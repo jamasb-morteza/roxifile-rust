@@ -9,7 +9,7 @@ use crate::domains::{
         dto::connections::{
             BrowserAuthStep, ConnectionRoute, CreateInviteDto, CreateTelegramConnectionDto,
             CreateTelegramDestinationDto, CreateTelegramDestinationResult, CreatedTelegramDestination,
-            CreatedTelegramInvite, SharedTelegramConnectionItem, TelegramConnectionGrantItem,
+            CreatedTelegramInvite, PhoneLoginIntent, SharedTelegramConnectionItem, TelegramConnectionGrantItem,
             TelegramConnectionInviteItem, TelegramConnectionItem, TelegramConnectionsPayload,
             UpdateTelegramConnectionDto,
         },
@@ -1263,10 +1263,16 @@ fn map_auth_error(err: laravel::Error) -> laravel::Error {
     err
 }
 
-pub async fn start_phone_auth(actor: &User, session_id: i64, phone: String) -> laravel::Result<BrowserAuthStep> {
+pub async fn start_phone_auth(
+    actor: &User,
+    session_id: i64,
+    phone: String,
+    confirmed: Option<i64>,
+) -> laravel::Result<BrowserAuthStep> {
     let owner = require_verified_owner(actor).await?;
     require_pending_auth_session(owner, session_id, "personal", None).await?;
-    let step = browser_auth::start_phone_login(owner, session_id, phone)
+    let intent = confirmed.map_or(PhoneLoginIntent::SignIn, PhoneLoginIntent::ConfirmOriginal);
+    let step = browser_auth::start_phone_login(owner, session_id, phone, intent)
         .await
         .map_err(map_auth_error)?;
     record_auth_outcome(owner, session_id, &step).await?;
@@ -1313,13 +1319,24 @@ pub async fn start_qr_auth(actor: &User, session_id: i64) -> laravel::Result<Bro
     Ok(step)
 }
 
-pub async fn start_account_change(actor: &User, session_id: i64, previous: i64) -> laravel::Result<BrowserAuthStep> {
+pub async fn start_account_change(
+    actor: &User,
+    session_id: i64,
+    previous: i64,
+    phone: Option<String>,
+) -> laravel::Result<BrowserAuthStep> {
     let owner = require_verified_owner(actor).await?;
     require_pending_auth_session(owner, session_id, "personal", None).await?;
-    super::account_login::require_replaceable(owner, session_id, previous).await?;
-    let step = browser_auth::start_qr_login(owner, session_id, Some(previous))
-        .await
-        .map_err(map_auth_error)?;
+    let step = match phone {
+        Some(phone) => {
+            browser_auth::start_phone_login(owner, session_id, phone, PhoneLoginIntent::ChangeAccount(previous)).await
+        }
+        None => {
+            super::account_login::require_replaceable(owner, session_id, previous).await?;
+            browser_auth::start_qr_login(owner, session_id, Some(previous)).await
+        }
+    }
+    .map_err(map_auth_error)?;
     record_auth_outcome(owner, session_id, &step).await?;
     Ok(step)
 }
@@ -1841,7 +1858,7 @@ mod tests {
         .await?;
 
         // Starting a brand-new flow or using an unknown challenge ID while in_use is still blocked with 409.
-        let err = start_phone_auth(&user, session_id, "+989121234567".to_owned())
+        let err = start_phone_auth(&user, session_id, "+989121234567".to_owned(), None)
             .await
             .unwrap_err();
         assert_eq!(err.status().as_u16(), 409);

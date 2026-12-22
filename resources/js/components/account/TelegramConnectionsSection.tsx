@@ -29,11 +29,12 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Badge } from '@/components/ui/badge';
 import { TelegramInlineAuthForm } from '@/components/telegram/TelegramInlineAuthForm';
 import { activeTelegramConnection } from '@/components/telegram/telegram-warning-helpers';
-import { TelegramLoginQr } from '@/components/telegram/TelegramLoginQr';
+import { TelegramLoginQr, telegramQrToken, type TelegramQrToken } from '@/components/telegram/TelegramLoginQr';
 import { Button } from '@/components/ui/button';
 import { ChoiceCard, ChoiceCardGroup } from '@/components/ui/choice-card';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { IconBadge } from '@/components/ui/icon-badge';
+import { normalizeTelegramDigits } from '@/lib/telegram-phone';
 import { TelegramPhoneInput } from '@/components/telegram/TelegramPhoneInput';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -184,7 +185,7 @@ interface PhoneAuthWizardState {
     phone: string;
     code: string;
     password: string;
-    qrUrl: string | null;
+    qrToken: TelegramQrToken | null;
     hint: string | null;
 }
 
@@ -534,7 +535,7 @@ export function TelegramConnectionsSection({
                 phone: '',
                 code: '',
                 password: '',
-                qrUrl: null,
+                qrToken: null,
                 hint: null,
             }
         );
@@ -551,7 +552,7 @@ export function TelegramConnectionsSection({
                     phone: '',
                     code: '',
                     password: '',
-                    qrUrl: null,
+                    qrToken: null,
                     hint: null,
                 }),
                 ...patch,
@@ -577,16 +578,27 @@ export function TelegramConnectionsSection({
         setDriveMakeDefault(true);
     }
 
-    function clearCredentials(id: string) {
+    function clearCredentials(id: string, cancelPending = false) {
+        const challenge = wizards[id]?.challengeId;
+        if (cancelPending && challenge) {
+            void mutate(`/account/telegram-connections/${id}/auth/cancel`, 'POST', { challenge_id: challenge }).catch(
+                () => {},
+            );
+        }
         setBotTokens((prev) => ({ ...prev, [id]: '' }));
         setCliVisible((prev) => ({ ...prev, [id]: false }));
-        setWizards((prev) => (prev[id] ? { ...prev, [id]: { ...prev[id], code: '', password: '' } } : prev));
+        setWizards((prev) => {
+            if (!prev[id]) return prev;
+            const next = { ...prev };
+            delete next[id];
+            return next;
+        });
     }
 
     function dismissPanel() {
         if (busyKey || inlineBusy) return;
         setChangingId(null);
-        if (panel?.view === 'sign-in') clearCredentials(panel.id);
+        if (panel?.view === 'sign-in') clearCredentials(panel.id, true);
         setDisconnectPassword('');
         setPanel(null);
         setActionError(null);
@@ -612,7 +624,7 @@ export function TelegramConnectionsSection({
 
     function closeCreateForm() {
         if (busyKey) return;
-        if (createdConnId) clearCredentials(createdConnId);
+        if (createdConnId) clearCredentials(createdConnId, true);
         setShowCreateForm(false);
         setCreatedConnId(null);
         setCreateStep(1);
@@ -945,7 +957,7 @@ export function TelegramConnectionsSection({
                 phone: '',
                 code: '',
                 password: '',
-                qrUrl: null,
+                qrToken: null,
                 hint: null,
             });
 
@@ -997,7 +1009,7 @@ export function TelegramConnectionsSection({
             patchWizard(id, {
                 step: 'phone',
                 challengeId: null,
-                qrUrl: null,
+                qrToken: null,
                 code: '',
                 password: '',
                 hint: t(
@@ -1168,18 +1180,15 @@ export function TelegramConnectionsSection({
                     method: 'qr',
                     step: 'qr',
                     challengeId: res.challenge_id,
-                    qrUrl: res.qr_login_url ?? null,
-                    hint: t(
-                        'Open the tg://login link in Telegram, then click "Check scan status".',
-                        'لینک زیر را در تلگرام باز کنید و سپس روی «بررسی تایید» بزنید.',
-                    ),
+                    qrToken: telegramQrToken(res),
+                    hint: null,
                 });
             } else if (res.status === 'password_required') {
                 patchWizard(id, {
                     method: 'qr',
                     step: 'password',
                     challengeId: res.challenge_id,
-                    qrUrl: null,
+                    qrToken: null,
                     hint: t(
                         'Two-step verification is enabled. Enter your password.',
                         'تایید دو مرحله‌ای فعال است. رمز خود را وارد کنید.',
@@ -1195,7 +1204,7 @@ export function TelegramConnectionsSection({
 
     async function handlePollQrAuth(id: string) {
         const w = wizardFor(id);
-        if (!w.challengeId) return;
+        if (!w.challengeId || busyKey) return;
         setActionError(null);
         setStatusMessage(null);
         setBusyKey(`auth-${id}`);
@@ -1210,7 +1219,7 @@ export function TelegramConnectionsSection({
                     phone: '',
                     code: '',
                     password: '',
-                    qrUrl: null,
+                    qrToken: null,
                     challengeId: null,
                     hint: null,
                 });
@@ -1222,7 +1231,7 @@ export function TelegramConnectionsSection({
                 patchWizard(id, {
                     step: 'password',
                     challengeId: res.challenge_id,
-                    qrUrl: null,
+                    qrToken: null,
                     hint: t(
                         'Two-step verification is required. Enter your Telegram password.',
                         'تایید دو مرحله‌ای لازم است. رمز تلگرام خود را وارد کنید.',
@@ -1232,7 +1241,7 @@ export function TelegramConnectionsSection({
                 patchWizard(id, {
                     step: 'qr',
                     challengeId: res.challenge_id,
-                    qrUrl: res.qr_login_url ?? w.qrUrl,
+                    qrToken: telegramQrToken(res),
                 });
             }
         } catch (err) {
@@ -1258,7 +1267,7 @@ export function TelegramConnectionsSection({
                 phone: '',
                 code: '',
                 password: '',
-                qrUrl: null,
+                qrToken: null,
                 challengeId: null,
                 hint: null,
             });
@@ -1528,7 +1537,12 @@ export function TelegramConnectionsSection({
 
                         {w.step === 'qr' && (
                             <div className="flex flex-wrap items-end gap-2">
-                                <TelegramLoginQr url={w.qrUrl} />
+                                <TelegramLoginQr
+                                    token={w.qrToken}
+                                    busy={!!busyKey}
+                                    onRefresh={() => handlePollQrAuth(connId)}
+                                    onUsePhone={() => void handleCancelAuth(connId)}
+                                />
                                 <Button
                                     type="button"
                                     size="sm"
@@ -1542,6 +1556,7 @@ export function TelegramConnectionsSection({
                                     type="button"
                                     variant="outline"
                                     size="sm"
+                                    disabled={!!busyKey}
                                     onClick={() => void handleCancelAuth(connId)}
                                 >
                                     {t('Cancel', 'انصراف')}
@@ -1560,9 +1575,13 @@ export function TelegramConnectionsSection({
                                     </Label>
                                     <Input
                                         id={`tg-${prefix}-code-${connId}`}
+                                        inputMode="numeric"
+                                        autoComplete="one-time-code"
                                         dir="ltr"
                                         value={w.code}
-                                        onChange={(e) => patchWizard(connId, { code: e.target.value })}
+                                        onChange={(e) =>
+                                            patchWizard(connId, { code: normalizeTelegramDigits(e.target.value) })
+                                        }
                                         placeholder="12345"
                                         required
                                     />
@@ -1576,6 +1595,7 @@ export function TelegramConnectionsSection({
                                     type="button"
                                     variant="outline"
                                     size="sm"
+                                    disabled={!!busyKey}
                                     onClick={() => void handleCancelAuth(connId)}
                                 >
                                     {t('Cancel', 'انصراف')}
@@ -1607,6 +1627,7 @@ export function TelegramConnectionsSection({
                                     type="button"
                                     variant="outline"
                                     size="sm"
+                                    disabled={!!busyKey}
                                     onClick={() => void handleCancelAuth(connId)}
                                 >
                                     {t('Cancel', 'انصراف')}

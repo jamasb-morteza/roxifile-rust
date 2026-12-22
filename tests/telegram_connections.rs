@@ -1223,6 +1223,18 @@ async fn pinned_connection_without_verified_phone_stops_before_requesting_a_code
         .json(json!({ "phone": "+12025550199" }))
         .await
         .assert_status(409);
+    let path = format!("/account/telegram-connections/{sid}/auth/phone");
+    app.post(&path)
+        .acting_as(&owner)
+        .json(json!({ "phone": "+12025550199", "confirmed_account_id": "600002" }))
+        .await
+        .assert_status(409);
+    #[cfg(not(feature = "grammers-client"))]
+    app.post(&path)
+        .acting_as(&owner)
+        .json(json!({ "phone": "+12025550199", "confirmed_account_id": "600001" }))
+        .await
+        .assert_status(503);
     Ok(())
 }
 
@@ -1261,6 +1273,12 @@ async fn changing_accounts_is_owner_scoped_and_cannot_retarget_a_channel(app: Ap
     app.post(&path)
         .acting_as(&owner)
         .json(params)
+        .await
+        .assert_status(409)
+        .assert_header("x-roxi-telegram-login", "separate-connection");
+    app.post(&path)
+        .acting_as(&owner)
+        .json(json!({ "current_account_id": "600002", "phone": "+12025550197" }))
         .await
         .assert_status(409)
         .assert_header("x-roxi-telegram-login", "separate-connection");

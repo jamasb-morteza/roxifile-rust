@@ -29,10 +29,12 @@ export function countryFlag(country: CountryCode) {
     return String.fromCodePoint(...Array.from(country, (letter) => 0x1f1e6 + letter.charCodeAt(0) - 65));
 }
 
+export function normalizeTelegramDigits(value: string) {
+    return value.replace(/[۰-۹٠-٩]/g, (digit) => String(digit.charCodeAt(0) % 16));
+}
+
 function compactPhone(value: string) {
-    return value
-        .replace(/[۰-۹٠-٩]/g, (digit) => String(digit.charCodeAt(0) % 16))
-        .replace(/[\s().\-\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '');
+    return normalizeTelegramDigits(value).replace(/[\s().\-\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '');
 }
 
 export function editPhone(fields: PhoneFields, field: keyof PhoneFields, input: string): PhoneFields {

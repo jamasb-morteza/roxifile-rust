@@ -18,6 +18,7 @@ import {
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { normalizeTelegramDigits } from '@/lib/telegram-phone';
 import { TelegramPhoneInput } from '@/components/telegram/TelegramPhoneInput';
 import { Input } from '@/components/ui/input';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
@@ -36,7 +37,7 @@ import {
     type WarningConnectionsPayload,
     type WarningRouteStatus,
 } from './telegram-warning-helpers';
-import { TelegramLoginQr } from './TelegramLoginQr';
+import { TelegramLoginQr, telegramQrToken, type TelegramQrToken } from './TelegramLoginQr';
 
 type BrowserAuthStep = {
     status: string;
@@ -107,7 +108,7 @@ export function TelegramWarningPopover({
     const [code, setCode] = useState('');
     const [password, setPassword] = useState('');
     const [botToken, setBotToken] = useState('');
-    const [qrUrl, setQrUrl] = useState<string | null>(null);
+    const [qrToken, setQrToken] = useState<TelegramQrToken | null>(null);
 
     useEffect(() => {
         mountedRef.current = true;
@@ -116,8 +117,12 @@ export function TelegramWarningPopover({
         };
     }, []);
 
+    const authInProgress = useRef(false);
     useEffect(() => {
-        if (targetConnectionId) setSelectedId(targetConnectionId);
+        authInProgress.current = !!challengeId || busy;
+    }, [challengeId, busy]);
+    useEffect(() => {
+        if (targetConnectionId && !authInProgress.current) setSelectedId(targetConnectionId);
     }, [targetConnectionId]);
 
     useEffect(() => {
@@ -131,7 +136,7 @@ export function TelegramWarningPopover({
         setCode('');
         setPassword('');
         setBotToken('');
-        setQrUrl(null);
+        setQrToken(null);
     }, []);
 
     const fetchState = useCallback(
@@ -177,7 +182,7 @@ export function TelegramWarningPopover({
         };
         const onAttention = (event: Event) => {
             const detail = (event as CustomEvent<{ connectionId?: string | null; state?: string | null }>).detail;
-            if (detail?.connectionId) setSelectedId(detail.connectionId);
+            if (detail?.connectionId && !authInProgress.current) setSelectedId(detail.connectionId);
             if (detail?.state) setHintPlaybackState(detail.state);
             void fetchState(open);
         };
@@ -240,7 +245,7 @@ export function TelegramWarningPopover({
         }
         if (res.status === 'qr_required') {
             setChallengeId(res.challenge_id);
-            setQrUrl(res.qr_login_url ?? null);
+            setQrToken(telegramQrToken(res));
             setStep('qr');
             if (options?.isPoll) {
                 setActionNotice(t('Still waiting for approval in Telegram.', 'هنوز در انتظار تأیید در تلگرام هستیم.'));
@@ -248,6 +253,7 @@ export function TelegramWarningPopover({
             return;
         }
         if (res.status === 'password_required') {
+            setQrToken(null);
             setChallengeId(res.challenge_id);
             setCode('');
             setPassword('');
@@ -367,6 +373,7 @@ export function TelegramWarningPopover({
         try {
             const res = await mutate<BrowserAuthStep>(`/account/telegram-connections/${conn.id}/auth/phone`, 'POST', {
                 phone: phone.trim(),
+                ...(conn.account_id && !conn.has_verified_phone ? { confirmed_account_id: conn.account_id } : {}),
             });
             await applyAuthStep(res, 'phone');
         } catch (err) {
@@ -420,6 +427,7 @@ export function TelegramWarningPopover({
 
     async function handleStartQr(conn: WarningConnection) {
         if (busy) return;
+        setSelectedId(conn.id);
         setBusy(true);
         setActionError(null);
         setActionNotice(null);
@@ -450,13 +458,16 @@ export function TelegramWarningPopover({
         }
     }
 
-    async function handleCancelChallenge(conn: WarningConnection) {
+    async function handleCancelChallenge(conn: WarningConnection, nextMethod: 'phone' | 'qr' = method) {
+        if (busy) return;
+        setBusy(true);
         if (challengeId) {
             await mutate(`/account/telegram-connections/${conn.id}/auth/cancel`, 'POST', {
                 challenge_id: challengeId,
             }).catch(() => {});
         }
-        resetWizard(method);
+        resetWizard(nextMethod);
+        setBusy(false);
         setActionError(null);
         setActionNotice(null);
     }
@@ -489,7 +500,6 @@ export function TelegramWarningPopover({
           })
         : null;
 
-    const qrOnly = Boolean(activeConnection?.account_id && !activeConnection.has_verified_phone);
     const activeMatch =
         activeConnection?.state === 'pending' ? activeTelegramConnection(connections, activeConnection) : undefined;
     const showInlineSignIn = Boolean(
@@ -512,6 +522,8 @@ export function TelegramWarningPopover({
             open={open}
             onOpenChange={(next) => {
                 if (!next) {
+                    if (busy) return;
+                    if (challengeId && activeConnection) void handleCancelChallenge(activeConnection);
                     setCode('');
                     setPassword('');
                     setBotToken('');
@@ -591,6 +603,9 @@ export function TelegramWarningPopover({
                                 variant={activeConnection?.id === conn.id ? 'secondary' : 'outline'}
                                 className="h-7 px-2 text-xs"
                                 onClick={() => {
+                                    if (busy || conn.id === activeConnection?.id) return;
+                                    if (challengeId && activeConnection)
+                                        void handleCancelChallenge(activeConnection, 'phone');
                                     setSelectedId(conn.id);
                                     resetWizard('phone');
                                     setActionError(null);
@@ -730,11 +745,13 @@ export function TelegramWarningPopover({
                                     </form>
                                 ) : (
                                     <>
-                                        {!qrOnly && step !== 'password' && step !== 'code' && (
+                                        {!challengeId && (
                                             <SegmentedControl
                                                 value={method}
+                                                aria-label={t('Sign-in method', 'روش ورود')}
                                                 onValueChange={(val) => {
-                                                    const next = val as 'phone' | 'qr';
+                                                    if (busy || (val !== 'phone' && val !== 'qr')) return;
+                                                    const next = val;
                                                     setMethod(next);
                                                     setStep(next === 'qr' ? 'qr' : 'phone');
                                                     setActionError(null);
@@ -752,7 +769,7 @@ export function TelegramWarningPopover({
                                             </SegmentedControl>
                                         )}
 
-                                        {!qrOnly && step === 'phone' && (
+                                        {step === 'phone' && (
                                             <form
                                                 className="space-y-2"
                                                 onSubmit={(e) => void handleSendPhone(activeConnection, e)}
@@ -761,6 +778,11 @@ export function TelegramWarningPopover({
                                                     key={activeConnection.id}
                                                     id={`warning-phone-${activeConnection.id}`}
                                                     data-warning-phone
+                                                    confirmAccount={
+                                                        !activeConnection.has_verified_phone
+                                                            ? activeConnection.account_id
+                                                            : null
+                                                    }
                                                     value={phone}
                                                     onChange={(number) =>
                                                         setPhoneDraft({ connectionId: activeConnection.id, number })
@@ -792,9 +814,10 @@ export function TelegramWarningPopover({
                                                     inputMode="numeric"
                                                     disabled={busy}
                                                     data-warning-code
+                                                    autoComplete="one-time-code"
                                                     placeholder={t('Telegram code', 'کد ارسال‌شده در تلگرام')}
                                                     value={code}
-                                                    onChange={(e) => setCode(e.target.value)}
+                                                    onChange={(e) => setCode(normalizeTelegramDigits(e.target.value))}
                                                 />
                                                 <div className="flex gap-1.5">
                                                     <Button
@@ -861,9 +884,9 @@ export function TelegramWarningPopover({
                                             </form>
                                         )}
 
-                                        {(step === 'qr' || (qrOnly && step === 'phone')) && (
+                                        {step === 'qr' && (
                                             <div className="space-y-2">
-                                                {!qrUrl ? (
+                                                {!challengeId ? (
                                                     <Button
                                                         type="button"
                                                         size="sm"
@@ -878,7 +901,14 @@ export function TelegramWarningPopover({
                                                     </Button>
                                                 ) : (
                                                     <>
-                                                        <TelegramLoginQr url={qrUrl} />
+                                                        <TelegramLoginQr
+                                                            token={qrToken}
+                                                            busy={busy || !open}
+                                                            onRefresh={() => handlePollQr(activeConnection)}
+                                                            onUsePhone={() =>
+                                                                void handleCancelChallenge(activeConnection, 'phone')
+                                                            }
+                                                        />
                                                         <Button
                                                             type="button"
                                                             size="sm"
@@ -889,6 +919,16 @@ export function TelegramWarningPopover({
                                                             onClick={() => void handlePollQr(activeConnection)}
                                                         >
                                                             {t('I approved it, check now', 'تأیید کردم، بررسی کن')}
+                                                        </Button>
+                                                        <Button
+                                                            type="button"
+                                                            variant="ghost"
+                                                            size="sm"
+                                                            className="w-full"
+                                                            disabled={busy}
+                                                            onClick={() => void handleCancelChallenge(activeConnection)}
+                                                        >
+                                                            {t('Cancel', 'انصراف')}
                                                         </Button>
                                                     </>
                                                 )}

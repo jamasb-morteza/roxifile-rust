@@ -100,6 +100,13 @@ pub struct TelegramConnectionGrantItem {
     pub created_at: String,
 }
 
+#[derive(Clone, Copy)]
+pub enum PhoneLoginIntent {
+    SignIn,
+    ConfirmOriginal(i64),
+    ChangeAccount(i64),
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct BrowserAuthStep {
     pub status: &'static str,

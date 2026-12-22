@@ -129,6 +129,8 @@ pub struct DisconnectConnectionInput {
 pub struct ChangeAccountInput {
     #[validate(required, max_length(20))]
     current_account_id: String,
+    #[validate(max_length(24))]
+    phone: Option<String>,
 }
 
 #[laravel::input]
@@ -136,6 +138,8 @@ pub struct ChangeAccountInput {
 pub struct PhoneAuthInput {
     #[validate(required, max_length(24))]
     phone: String,
+    #[validate(max_length(20))]
+    confirmed_account_id: Option<String>,
 }
 
 #[laravel::input]
@@ -297,7 +301,13 @@ pub async fn auth_phone(
     Params(id): Params<String>,
     Valid(form): Valid<PhoneAuthInput>,
 ) -> laravel::Result<Response> {
-    let step = connections::start_phone_auth(&actor, parse_id(&id)?, form.phone).await?;
+    let step = connections::start_phone_auth(
+        &actor,
+        parse_id(&id)?,
+        form.phone,
+        form.confirmed_account_id.as_deref().map(parse_id).transpose()?,
+    )
+    .await?;
     json_response(step, StatusCode::OK)
 }
 
@@ -339,7 +349,9 @@ pub async fn change_account(
     Params(id): Params<String>,
     Valid(form): Valid<ChangeAccountInput>,
 ) -> laravel::Result<Response> {
-    let step = connections::start_account_change(&actor, parse_id(&id)?, parse_id(&form.current_account_id)?).await?;
+    let step =
+        connections::start_account_change(&actor, parse_id(&id)?, parse_id(&form.current_account_id)?, form.phone)
+            .await?;
     json_response(step, StatusCode::OK)
 }
 

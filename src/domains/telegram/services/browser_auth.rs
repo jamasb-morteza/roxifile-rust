@@ -1,8 +1,8 @@
-use crate::domains::telegram::dto::connections::BrowserAuthStep;
+use crate::domains::telegram::dto::connections::{BrowserAuthStep, PhoneLoginIntent};
 
 #[cfg(feature = "grammers-client")]
 mod live {
-    use super::BrowserAuthStep;
+    use super::{BrowserAuthStep, PhoneLoginIntent};
     use crate::config::{TelegramLogin, TelegramSystemMessaging};
     use crate::domains::networking::{proxy::ProxyRoute, proxy_registry};
     use crate::domains::telegram::services::runtime::{AuthOutcome, QrLoginOutcome, Runtime};
@@ -213,7 +213,12 @@ mod live {
         }
     }
 
-    pub async fn start_phone_login(owner: i64, session_id: i64, phone: String) -> laravel::Result<BrowserAuthStep> {
+    pub async fn start_phone_login(
+        owner: i64,
+        session_id: i64,
+        phone: String,
+        intent: PhoneLoginIntent,
+    ) -> laravel::Result<BrowserAuthStep> {
         reserve_flow_slot(owner)?;
 
         let (api_id, api_hash, proxy_url, allow_direct) = resolve_runtime_params(owner, session_id).await?;
@@ -260,10 +265,22 @@ mod live {
                     }
                 };
             let mut runtime_slot = Some(runtime);
+            let changing = matches!(intent, PhoneLoginIntent::ChangeAccount(_));
 
             let initial_fut = async {
                 let has_checkpoint = runtime_slot.as_ref().is_some_and(Runtime::has_persisted_checkpoint);
-                if has_checkpoint {
+                if changing && has_checkpoint {
+                    replace_rejected_pending_runtime(
+                        &mut runtime_slot,
+                        owner,
+                        session_id,
+                        api_id,
+                        proxy_url.clone(),
+                        allow_direct,
+                    )
+                    .await?;
+                }
+                if has_checkpoint && !changing {
                     if let Some(rt) = runtime_slot.as_ref() {
                         rt.prepare_pending_login().await?;
                     }
@@ -274,7 +291,7 @@ mod live {
                     match restore_res {
                         Ok(AuthOutcome::Authorized(account)) => Ok(AuthOutcome::Authorized(account)),
                         Ok(AuthOutcome::NotAuthorized) => match runtime_slot.as_mut() {
-                            Some(rt) => rt.request_code(&phone, &api_hash).await,
+                            Some(rt) => rt.request_code_for(&phone, &api_hash, intent).await,
                             None => Err(laravel::abort_with(500, "Telegram auth runtime unavailable.")),
                         },
                         Ok(other) => Ok(other),
@@ -293,7 +310,7 @@ mod live {
                             )
                             .await?;
                             match runtime_slot.as_mut() {
-                                Some(rt) => rt.request_code(&phone, &api_hash).await,
+                                Some(rt) => rt.request_code_for(&phone, &api_hash, intent).await,
                                 None => Err(laravel::abort_with(500, "Telegram auth runtime unavailable.")),
                             }
                         }
@@ -301,7 +318,7 @@ mod live {
                     }
                 } else {
                     match runtime_slot.as_mut() {
-                        Some(rt) => rt.request_code(&phone, &api_hash).await,
+                        Some(rt) => rt.request_code_for(&phone, &api_hash, intent).await,
                         None => Err(laravel::abort_with(500, "Telegram auth runtime unavailable.")),
                     }
                 }
@@ -311,7 +328,7 @@ mod live {
                 res = initial_fut => Some(res),
             };
             let mut init_tx = Some(init_tx);
-            let mut discard_pending = false;
+            let mut discard_pending = changing;
             let mut deferred_reply: Option<(
                 oneshot::Sender<laravel::Result<AuthOutcome>>,
                 laravel::Result<AuthOutcome>,
@@ -325,7 +342,7 @@ mod live {
                     }
                 }
                 Some(res) => {
-                    discard_pending = res.as_ref().is_err_and(is_rejected_account_error);
+                    discard_pending = res.as_ref().is_err_and(|e| changing || is_rejected_account_error(e));
                     initial_to_send = Some(res);
                 }
                 None => {}
@@ -349,7 +366,7 @@ mod live {
                                         Ok(AuthOutcome::PasswordRequired | AuthOutcome::InvalidCode)
                                     );
                                     if terminal {
-                                        discard_pending = outcome.as_ref().is_err_and(is_rejected_account_error);
+                                        discard_pending = (changing && !matches!(outcome, Ok(AuthOutcome::Authorized(_)))) || outcome.as_ref().is_err_and(is_rejected_account_error);
                                         deferred_reply = Some((reply, outcome));
                                         break;
                                     }
@@ -362,7 +379,7 @@ mod live {
                                     };
                                     let terminal = !matches!(outcome, Ok(AuthOutcome::InvalidPassword));
                                     if terminal {
-                                        discard_pending = outcome.as_ref().is_err_and(is_rejected_account_error);
+                                        discard_pending = (changing && !matches!(outcome, Ok(AuthOutcome::Authorized(_)))) || outcome.as_ref().is_err_and(is_rejected_account_error);
                                         deferred_reply = Some((reply, outcome));
                                         break;
                                     }
@@ -1048,17 +1065,22 @@ pub fn valid_bot_token_format(value: &str) -> bool {
     !trimmed.is_empty() && trimmed.len() <= 512 && trimmed.contains(':') && !trimmed.chars().any(char::is_whitespace)
 }
 
-pub async fn start_phone_login(owner: i64, session_id: i64, phone: String) -> laravel::Result<BrowserAuthStep> {
+pub async fn start_phone_login(
+    owner: i64,
+    session_id: i64,
+    phone: String,
+    intent: PhoneLoginIntent,
+) -> laravel::Result<BrowserAuthStep> {
     if !valid_phone_format(&phone) {
         return Err(laravel::abort_with(
             422,
             "Phone number must use international E.164 format (e.g. +989121234567).",
         ));
     }
-    crate::domains::telegram::actions::account_login::check_phone(owner, session_id, &phone).await?;
+    crate::domains::telegram::actions::account_login::check_phone(owner, session_id, &phone, intent).await?;
     #[cfg(feature = "grammers-client")]
     {
-        live::start_phone_login(owner, session_id, phone).await
+        live::start_phone_login(owner, session_id, phone, intent).await
     }
     #[cfg(not(feature = "grammers-client"))]
     {
@@ -1128,7 +1150,7 @@ pub async fn sign_in_bot(owner: i64, session_id: i64, token: String) -> laravel:
 
 pub async fn start_qr_login(owner: i64, session_id: i64, previous: Option<i64>) -> laravel::Result<BrowserAuthStep> {
     if previous.is_none() {
-        crate::domains::telegram::actions::account_login::check_target(owner, session_id, None).await?;
+        crate::domains::telegram::actions::account_login::check_qr(owner, session_id).await?;
     }
     #[cfg(feature = "grammers-client")]
     {

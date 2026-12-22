@@ -10,6 +10,7 @@ use crate::domains::networking::services::{
     http_connect_bridge::HttpConnectBridge,
     tunnel_activity::{ActivitySender, TunnelActivity},
 };
+use crate::domains::telegram::dto::connections::PhoneLoginIntent;
 use crate::domains::telegram::dto::{
     discovery::{DialogListPage, DiscoveredDialog, DiscoveredDocument, RawDiscoveredMessage, RawDocumentLocator},
     managed_inbox::{IncomingInboxMessage, UpdateCursor},
@@ -1022,6 +1023,15 @@ impl Runtime {
     }
 
     pub async fn request_code(&mut self, phone: &str, api_hash: &str) -> laravel::Result<AuthOutcome> {
+        self.request_code_for(phone, api_hash, PhoneLoginIntent::SignIn).await
+    }
+
+    pub(super) async fn request_code_for(
+        &mut self,
+        phone: &str,
+        api_hash: &str,
+        intent: PhoneLoginIntent,
+    ) -> laravel::Result<AuthOutcome> {
         self.check_ownership().await?;
         if self.session.lease().kind() != ConnectionKind::Personal
             || self.session.lease().state() != SessionState::Pending
@@ -1031,8 +1041,12 @@ impl Runtime {
         {
             return Err(SessionError::Unavailable.into());
         }
+        if let PhoneLoginIntent::ChangeAccount(previous) = intent {
+            self.begin_account_change(previous).await?;
+        }
         let lease = self.session.lease();
-        crate::domains::telegram::actions::account_login::check_phone(lease.user_id(), lease.id(), phone).await?;
+        crate::domains::telegram::actions::account_login::check_phone(lease.user_id(), lease.id(), phone, intent)
+            .await?;
         self.check_flood().await?;
         self.challenge = Challenge::Blocked;
         let authorized = match tokio::time::timeout(RPC_DEADLINE, self.client.is_authorized())

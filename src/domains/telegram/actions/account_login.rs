@@ -2,7 +2,7 @@ use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use laravel::db;
 use ring::hmac;
 
-use crate::domains::telegram::services::browser_auth::valid_phone_format;
+use crate::domains::telegram::{dto::connections::PhoneLoginIntent, services::browser_auth::valid_phone_format};
 
 // Only the phone returned by Telegram's authenticated get_me can establish this tag.
 pub(super) fn phone_tag(phone: &str) -> laravel::Result<String> {
@@ -24,18 +24,39 @@ pub(super) fn phone_tag(phone: &str) -> laravel::Result<String> {
     Ok(URL_SAFE_NO_PAD.encode(mac.sign().as_ref()))
 }
 
-pub(crate) async fn check_phone(owner: i64, id: i64, phone: &str) -> laravel::Result<()> {
-    check_target(owner, id, Some(phone_tag(phone)?)).await
+pub(crate) async fn check_phone(owner: i64, id: i64, phone: &str, intent: PhoneLoginIntent) -> laravel::Result<()> {
+    let tag = phone_tag(phone)?;
+    if let PhoneLoginIntent::ChangeAccount(previous) = intent {
+        require_replaceable(owner, id, previous).await?;
+    }
+    check_target(owner, id, Some(tag), intent).await
 }
 
-pub(crate) async fn check_target(owner: i64, id: i64, tag: Option<String>) -> laravel::Result<()> {
+pub(crate) async fn check_qr(owner: i64, id: i64) -> laravel::Result<()> {
+    check_target(owner, id, None, PhoneLoginIntent::SignIn).await
+}
+
+async fn check_target(owner: i64, id: i64, tag: Option<String>, intent: PhoneLoginIntent) -> laravel::Result<()> {
+    let (expected, changing) = match intent {
+        PhoneLoginIntent::SignIn => (None, false),
+        PhoneLoginIntent::ConfirmOriginal(account) => (Some(account), false),
+        PhoneLoginIntent::ChangeAccount(account) => (Some(account), true),
+    };
+    // A legacy confirmation is tied to the displayed ID. Only Telegram can verify the resulting identity.
     let allowed = db::query!(
-        "SELECT (CAST({tag} AS text) IS NULL OR s.telegram_account_id IS NULL OR s.verified_phone_tag IS NOT DISTINCT FROM {tag})
+        "SELECT (CAST({expected} AS bigint) IS NULL OR s.telegram_account_id IS NOT DISTINCT FROM {expected})
+            AND (CAST({tag} AS text) IS NULL OR s.telegram_account_id IS NULL OR {changing}
+                 OR s.verified_phone_tag IS NOT DISTINCT FROM {tag}
+                 OR (s.verified_phone_tag IS NULL AND s.telegram_account_id IS NOT DISTINCT FROM {expected}))
             AND NOT EXISTS (
                 SELECT 1 FROM telegram_sessions other
                 LEFT JOIN account_telegram_identities a ON a.telegram_user_id=other.telegram_account_id
-                WHERE other.id<>s.id AND (other.user_id<>s.user_id OR other.state='authorized' OR a.user_id<>s.user_id)
-                  AND (other.verified_phone_tag={tag} OR other.telegram_account_id=s.telegram_account_id)
+                WHERE other.id<>s.id AND (
+                    ((other.user_id<>s.user_id OR other.state='authorized' OR a.user_id<>s.user_id)
+                     AND (other.verified_phone_tag={tag} OR (NOT {changing} AND other.telegram_account_id=s.telegram_account_id)))
+                    OR (NOT {changing} AND s.telegram_account_id IS NOT NULL AND other.verified_phone_tag={tag}
+                        AND other.telegram_account_id<>s.telegram_account_id)
+                )
             )
             AND NOT EXISTS (
                 SELECT 1 FROM account_telegram_identities a
@@ -133,33 +154,88 @@ mod tests {
         assert!(!tag.contains("12025550101"));
         assert_eq!(tag, phone_tag("+12025550101")?);
         assert_eq!(
-            check_phone(other, fresh, "+12025550101")
+            check_phone(other, fresh, "+12025550101", PhoneLoginIntent::SignIn)
                 .await
                 .unwrap_err()
                 .status()
                 .as_u16(),
             409
         );
-        check_phone(other, fresh, "+12025550102").await?;
+        check_phone(other, fresh, "+12025550102", PhoneLoginIntent::SignIn).await?;
         db::query!(
             "UPDATE telegram_sessions SET state='pending', encrypted_snapshot=NULL, verified_home_dc=NULL WHERE id={id}"
         )
         .update()
         .await?;
-        check_phone(owner, id, "+12025550101").await?;
-        check_target(owner, id, None).await?;
+        check_phone(owner, id, "+12025550101", PhoneLoginIntent::SignIn).await?;
+        check_qr(owner, id).await?;
         assert_eq!(
-            check_phone(owner, id, "+12025550102")
+            check_phone(owner, id, "+12025550102", PhoneLoginIntent::SignIn)
                 .await
                 .unwrap_err()
                 .status()
                 .as_u16(),
             409
         );
-        assert!(check_phone(other, fresh, "+12025550101").await.is_err());
+        assert!(
+            check_phone(other, fresh, "+12025550101", PhoneLoginIntent::SignIn)
+                .await
+                .is_err()
+        );
         db::query!("INSERT INTO account_telegram_identities(user_id, telegram_user_id, first_name) VALUES ({other}, 910001, 'Test')").insert().await?;
-        assert!(check_phone(owner, id, "+12025550101").await.is_err());
-        assert!(check_target(owner, id, None).await.is_err());
+        assert!(
+            check_phone(owner, id, "+12025550101", PhoneLoginIntent::SignIn)
+                .await
+                .is_err()
+        );
+        assert!(check_qr(owner, id).await.is_err());
+        Ok(())
+    }
+
+    #[laravel::test(app = crate::testing::create)]
+    async fn legacy_code_confirmation_requires_the_current_id_and_does_not_override_conflicts(
+        _app: laravel::Application,
+    ) -> laravel::Result<()> {
+        let owner = i64::try_from(User::factory().create().await?.id)?;
+        let other = i64::try_from(User::factory().create().await?.id)?;
+        let id = registry::create(owner, ConnectionKind::Personal).await?;
+        let duplicate = registry::create(owner, ConnectionKind::Personal).await?;
+        db::query!("UPDATE telegram_sessions SET telegram_account_id=910098 WHERE id={id}")
+            .update()
+            .await?;
+        let phone = "+12025550198";
+        let original = PhoneLoginIntent::ConfirmOriginal(910098);
+        assert!(check_phone(owner, id, phone, PhoneLoginIntent::SignIn).await.is_err());
+        assert!(
+            check_phone(owner, id, phone, PhoneLoginIntent::ConfirmOriginal(910099))
+                .await
+                .is_err()
+        );
+        assert!(check_phone(other, id, phone, original).await.is_err());
+        check_phone(owner, id, phone, original).await?;
+        let tag = phone_tag(phone)?;
+        db::query!(
+            "UPDATE telegram_sessions SET telegram_account_id=910099, verified_phone_tag={tag} WHERE id={duplicate}"
+        )
+        .update()
+        .await?;
+        assert!(check_phone(owner, id, phone, original).await.is_err());
+        db::query!("UPDATE telegram_sessions SET verified_phone_tag={tag} WHERE id={id}")
+            .update()
+            .await?;
+        assert!(check_phone(owner, id, "+12025550197", original).await.is_err());
+        check_phone(owner, id, "+12025550197", PhoneLoginIntent::ChangeAccount(910098)).await?;
+        let other_id = registry::create(other, ConnectionKind::Personal).await?;
+        db::query!(
+            "UPDATE telegram_sessions SET telegram_account_id=910097, verified_phone_tag={tag} WHERE id={other_id}"
+        )
+        .update()
+        .await?;
+        assert!(
+            check_phone(owner, id, phone, PhoneLoginIntent::ChangeAccount(910098))
+                .await
+                .is_err()
+        );
         Ok(())
     }
 

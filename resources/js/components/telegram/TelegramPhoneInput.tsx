@@ -1,6 +1,7 @@
 import { ChevronDown, Globe } from 'lucide-react';
 import type { CountryCode } from 'libphonenumber-js/min';
 import { useMemo, useState } from 'react';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import {
     countryFlag,
@@ -18,17 +19,26 @@ interface TelegramPhoneInputProps {
     value: string;
     onChange: (value: string) => void;
     disabled?: boolean;
+    confirmAccount?: string | null;
     'data-warning-phone'?: boolean;
 }
 
-export function TelegramPhoneInput({ id, value, onChange, disabled, ...props }: TelegramPhoneInputProps) {
+export function TelegramPhoneInput({
+    id,
+    value,
+    onChange,
+    disabled,
+    confirmAccount,
+    ...props
+}: TelegramPhoneInputProps) {
     const locale = useLocale();
     const t = (en: string, fa: string) => (locale === 'fa' ? fa : en);
     const [fields, setFields] = useState(() => initialPhone(value));
     const [selected, setSelected] = useState<CountryCode>();
     const [touched, setTouched] = useState(false);
     const country = phoneCountry(fields, selected);
-    const invalid = touched && !value && Boolean(fields.national || !country);
+    const number = telegramPhone(fields);
+    const invalid = touched && !number && Boolean(fields.national || !country);
     const countries = useMemo(() => {
         const names = new Intl.DisplayNames([locale], { type: 'region' });
         const collator = new Intl.Collator(locale);
@@ -45,7 +55,7 @@ export function TelegramPhoneInput({ id, value, onChange, disabled, ...props }: 
         const phone = telegramPhone(next);
         setSelected(choice);
         setFields(phone && next.callingCode === '98' ? initialPhone(phone) : next);
-        onChange(phone);
+        onChange(confirmAccount ? '' : phone);
     }
 
     function edit(field: keyof PhoneFields, input: string) {
@@ -71,7 +81,7 @@ export function TelegramPhoneInput({ id, value, onChange, disabled, ...props }: 
                 onBlur={(event) => {
                     if (event.currentTarget.contains(event.relatedTarget)) return;
                     setTouched(true);
-                    if (value) setFields(initialPhone(value));
+                    if (number) setFields(initialPhone(number));
                 }}
             >
                 <div className="relative flex h-full shrink-0 items-center gap-1 rounded-l-md border-r bg-muted/40 px-2 focus-within:ring-2 focus-within:ring-inset focus-within:ring-ring">
@@ -141,6 +151,34 @@ export function TelegramPhoneInput({ id, value, onChange, disabled, ...props }: 
                     onChange={(event) => edit('national', event.target.value)}
                 />
             </div>
+            {confirmAccount && number && (
+                <label className="flex items-start gap-2 py-1.5 text-xs leading-5">
+                    <Checkbox
+                        data-confirm-telegram-phone
+                        className="mt-0.5"
+                        checked={value === number}
+                        disabled={disabled}
+                        onCheckedChange={(checked) => onChange(checked ? number : '')}
+                    />
+                    <span>
+                        {confirmAccount === 'new' ? (
+                            t(
+                                'I own this number and want to use its Telegram account on this connection.',
+                                'این شماره متعلق به من است و می‌خواهم حساب تلگرام این اتصال را تغییر دهم.',
+                            )
+                        ) : (
+                            <>
+                                {t(
+                                    'I confirm this is the number for Telegram ID ',
+                                    'تأیید می‌کنم این شماره متعلق به شناسهٔ تلگرام ',
+                                )}
+                                <bdi dir="ltr">{confirmAccount}</bdi>
+                                {t('.', ' است.')}
+                            </>
+                        )}
+                    </span>
+                </label>
+            )}
             {invalid && (
                 <p id={`${id}-error`} role="alert" className="text-xs text-danger-text">
                     {t('Check the country code and phone number.', 'پیش‌شمارهٔ کشور و شماره تلفن را بررسی کنید.')}

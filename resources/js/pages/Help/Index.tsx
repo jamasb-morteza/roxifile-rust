@@ -811,14 +811,14 @@ export default function HelpIndex() {
                                             </li>
                                             <li>
                                                 {t(
-                                                    '2. Open the link in Telegram and approve sign-in.',
-                                                    '۲. لینک را در تلگرام باز کنید و ورود را تأیید کنید.',
+                                                    '2. Scan the QR or open the link in Telegram to approve sign-in. Keep the link private.',
+                                                    '۲. برای تأیید ورود، QR را اسکن کنید یا لینک را در تلگرام باز کنید. لینک را به کسی ندهید.',
                                                 )}
                                             </li>
                                             <li>
                                                 {t(
-                                                    '3. Return here and press "I approved it" to finish.',
-                                                    '۳. به این صفحه برگردید و دکمه «تأیید کردم» را بزنید.',
+                                                    '3. Select "Check approval" to finish. The QR and link refresh automatically when they expire. Copy the new link if needed.',
+                                                    '۳. «بررسی تأیید» را بزنید. بعد از انقضا، QR و لینک خودکار تازه می‌شوند. در صورت نیاز لینک تازه را دوباره کپی کنید.',
                                                 )}
                                             </li>
                                         </>

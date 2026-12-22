@@ -22,11 +22,13 @@ import { Button } from '@/components/ui/button';
 import { ChoiceCard, ChoiceCardGroup } from '@/components/ui/choice-card';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { IconBadge } from '@/components/ui/icon-badge';
+import { TelegramLoginQr, telegramQrToken, type TelegramQrToken } from '@/components/telegram/TelegramLoginQr';
+import { normalizeTelegramDigits } from '@/lib/telegram-phone';
 import { TelegramPhoneInput } from '@/components/telegram/TelegramPhoneInput';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
-import { errorLabel, json, mutate } from '@/lib/catalog-ui';
+import { errorLabel, json, mutate, RequestError } from '@/lib/catalog-ui';
 import { useLocale } from '@/lib/ui-preferences';
 import {
     OPEN_ONBOARDING_EVENT,
@@ -55,6 +57,7 @@ type ConnectionSummary = {
     label: string;
     state: string;
     account_id: string | null;
+    has_verified_phone?: boolean;
     is_default: boolean;
     drives?: ConnectionDrive[];
 };
@@ -81,6 +84,7 @@ type BrowserAuthStep = {
         | 'sign_up_required';
     challenge_id: string | null;
     qr_login_url?: string | null;
+    qr_expires_at?: number | null;
 };
 
 type StepDef = { id: Exclude<OnboardingStep, 'done'>; en: string; fa: string; icon: typeof Send };
@@ -119,8 +123,15 @@ export function OnboardingGuide({
     const [code, setCode] = useState('');
     const [twoFactorPassword, setTwoFactorPassword] = useState('');
     const [challengeId, setChallengeId] = useState<string | null>(null);
-    const [qrUrl, setQrUrl] = useState<string | null>(null);
+    const [qrToken, setQrToken] = useState<TelegramQrToken | null>(null);
     const [activeConnId, setActiveConnId] = useState<string | null>(null);
+    const [pendingAccount, setPendingAccount] = useState<ConnectionSummary | null>(null);
+    const confirmAccount =
+        pendingAccount &&
+        pendingAccount.id === (activeConnId ?? progress.pendingPersonalId) &&
+        !pendingAccount.has_verified_phone
+            ? pendingAccount.account_id
+            : null;
 
     const [driveChoice, setDriveChoice] = useState<'channel' | 'saved'>('channel');
     const [driveTitle, setDriveTitle] = useState('RoxiFile Drive');
@@ -141,7 +152,7 @@ export function OnboardingGuide({
         setCode('');
         setTwoFactorPassword('');
         setChallengeId(null);
-        setQrUrl(null);
+        setQrToken(null);
         setAuthStage('input');
     }, []);
 
@@ -205,6 +216,7 @@ export function OnboardingGuide({
                     firstEnabledProxyId,
                     liveAuthEnabled: Boolean(connRes.live_auth_enabled),
                 };
+                setPendingAccount(pendingPersonal);
                 setProgress(next);
                 setLoaded(true);
                 summaryCallbackRef.current?.({
@@ -277,7 +289,10 @@ export function OnboardingGuide({
 
     async function ensurePersonalConnection(): Promise<string> {
         const existing = activeConnId ?? progress.pendingPersonalId;
-        if (existing) return existing;
+        if (existing) {
+            setActiveConnId(existing);
+            return existing;
+        }
         const proxyIds = progress.directLoginAllowed
             ? []
             : progress.firstEnabledProxyId
@@ -315,11 +330,12 @@ export function OnboardingGuide({
         }
         if (res.status === 'qr_required') {
             setChallengeId(res.challenge_id);
-            setQrUrl(res.qr_login_url ?? null);
+            setQrToken(telegramQrToken(res));
             setAuthStage('qr');
             return;
         }
         if (res.status === 'password_required') {
+            setQrToken(null);
             setChallengeId(res.challenge_id);
             setAuthStage('password');
             return;
@@ -355,6 +371,7 @@ export function OnboardingGuide({
             const connId = await ensurePersonalConnection();
             const res = await mutate<BrowserAuthStep>(`/account/telegram-connections/${connId}/auth/phone`, 'POST', {
                 phone: phone.trim(),
+                ...(confirmAccount ? { confirmed_account_id: confirmAccount } : {}),
             });
             await handleAuthStep(res, connId);
         } catch (err) {
@@ -417,6 +434,21 @@ export function OnboardingGuide({
         }
     }
 
+    async function cancelSignIn(nextMethod: 'phone' | 'qr' = authMethod) {
+        const connId = activeConnId ?? progress.pendingPersonalId;
+        if (busy) return;
+        if (connId && challengeId) {
+            setBusy('cancel-auth');
+            await mutate(`/account/telegram-connections/${connId}/auth/cancel`, 'POST', {
+                challenge_id: challengeId,
+            }).catch(() => {});
+            setBusy(null);
+        }
+        setAuthMethod(nextMethod);
+        clearSecrets();
+        setError(null);
+    }
+
     async function handlePollQr() {
         const connId = activeConnId ?? progress.pendingPersonalId;
         if (!connId || !challengeId || busy) return;
@@ -428,6 +460,7 @@ export function OnboardingGuide({
             });
             await handleAuthStep(res, connId);
         } catch (err) {
+            if (err instanceof RequestError && (err.status === 410 || err.status === 409)) clearSecrets();
             setError(errorLabel(err, locale));
         } finally {
             setBusy(null);
@@ -491,7 +524,7 @@ export function OnboardingGuide({
 
     function handleSkipForNow() {
         setOnboardingDismissed(owner, true);
-        clearSecrets();
+        void cancelSignIn();
         setOpen(false);
     }
 
@@ -511,8 +544,7 @@ export function OnboardingGuide({
             open={open}
             onOpenChange={(next) => {
                 if (!next && !busy) {
-                    clearSecrets();
-                    setError(null);
+                    void cancelSignIn();
                     setOpen(false);
                 }
             }}
@@ -555,6 +587,7 @@ export function OnboardingGuide({
                                 disabled={Boolean(busy)}
                                 onClick={() => {
                                     userPickedStepRef.current = true;
+                                    if (challengeId && step !== item.id) void cancelSignIn();
                                     setError(null);
                                     setStep(item.id);
                                 }}
@@ -631,9 +664,7 @@ export function OnboardingGuide({
                                     className="w-full"
                                     onValueChange={(next) => {
                                         if ((next === 'phone' || next === 'qr') && !busy) {
-                                            setAuthMethod(next);
-                                            setError(null);
-                                            clearSecrets();
+                                            if (next !== authMethod) void cancelSignIn(next);
                                         }
                                     }}
                                 >
@@ -686,7 +717,7 @@ export function OnboardingGuide({
                                                     dir="ltr"
                                                     inputMode="numeric"
                                                     value={code}
-                                                    onChange={(e) => setCode(e.target.value)}
+                                                    onChange={(e) => setCode(normalizeTelegramDigits(e.target.value))}
                                                     placeholder="12345"
                                                     autoComplete="one-time-code"
                                                     required
@@ -709,8 +740,7 @@ export function OnboardingGuide({
                                                     variant="ghost"
                                                     disabled={Boolean(busy)}
                                                     onClick={() => {
-                                                        clearSecrets();
-                                                        setError(null);
+                                                        void cancelSignIn();
                                                     }}
                                                 >
                                                     {t('Change number', 'تغییر شماره')}
@@ -725,6 +755,7 @@ export function OnboardingGuide({
                                                 </Label>
                                                 <TelegramPhoneInput
                                                     id="onboard-tg-phone"
+                                                    confirmAccount={confirmAccount}
                                                     value={phone}
                                                     onChange={setPhone}
                                                     disabled={Boolean(busy)}
@@ -743,21 +774,13 @@ export function OnboardingGuide({
                                             </Button>
                                         </form>
                                     )
-                                ) : authStage === 'qr' && qrUrl ? (
+                                ) : authStage === 'qr' ? (
                                     <div className="space-y-3">
-                                        <p className="text-xs leading-6 text-muted-foreground">
-                                            {t(
-                                                'Open this link inside Telegram to approve sign-in, then press "I approved it".',
-                                                'این لینک را در تلگرام باز کنید تا ورود تأیید شود، سپس روی «تأیید کردم» بزنید.',
-                                            )}
-                                        </p>
-                                        <a
-                                            href={qrUrl}
-                                            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-primary/40 bg-primary/10 px-3 text-xs font-medium text-primary hover:bg-primary/15"
-                                        >
-                                            <QrCode className="size-3.5" aria-hidden="true" />
-                                            {t('Open in Telegram', 'باز کردن در تلگرام')}
-                                        </a>
+                                        <TelegramLoginQr
+                                            token={qrToken}
+                                            busy={Boolean(busy) || !open}
+                                            onRefresh={handlePollQr}
+                                        />
                                         <div>
                                             <Button
                                                 type="button"
@@ -767,7 +790,7 @@ export function OnboardingGuide({
                                                 onClick={() => void handlePollQr()}
                                             >
                                                 <RefreshCw className="size-3.5" aria-hidden="true" />
-                                                {t('I approved it', 'تأیید کردم')}
+                                                {t('Check approval', 'بررسی تأیید')}
                                             </Button>
                                         </div>
                                     </div>
