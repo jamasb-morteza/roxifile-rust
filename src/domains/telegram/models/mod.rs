@@ -2,10 +2,15 @@ pub mod managed;
 pub mod session;
 
 pub use managed::{
-    ManagedTelegramAccount, ManagedTelegramChannelChallenge, ManagedTelegramDrive, ManagedTelegramInboxReceipt,
-    ManagedTelegramPairing, ManagedTelegramUpdateCursor, ManagedTelegramUpload,
+    ManagedTelegramAccount, ManagedTelegramAccountState, ManagedTelegramChannelChallenge,
+    ManagedTelegramDestinationKind, ManagedTelegramDrive, ManagedTelegramDriveState, ManagedTelegramInboxReceipt,
+    ManagedTelegramInboxReceiptState, ManagedTelegramPairing, ManagedTelegramPairingState, ManagedTelegramUpdateCursor,
+    ManagedTelegramUpload, ManagedTelegramUploadOrigin,
 };
 pub use session::{
-    TelegramChatDocument, TelegramConnectionEvent, TelegramConnectionGrant, TelegramConnectionInvite, TelegramDrive,
-    TelegramDrivePolicy, TelegramSession, TelegramSessionPolicy, TelegramSessionProxyFallback, TelegramUploadBinding,
+    TelegramChatDocument, TelegramCircuitState, TelegramConnectionEvent, TelegramConnectionGrant,
+    TelegramConnectionInvite, TelegramDestinationKind, TelegramDrive, TelegramDriveFactory, TelegramDrivePolicy,
+    TelegramEventSeverity, TelegramGrantKind, TelegramRouteMode, TelegramSession, TelegramSessionFactory,
+    TelegramSessionKind, TelegramSessionPolicy, TelegramSessionProxyFallback, TelegramSessionState,
+    TelegramUploadBinding,
 };

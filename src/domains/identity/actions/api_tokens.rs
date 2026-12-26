@@ -100,10 +100,7 @@ pub(crate) async fn revoke_api_token(user: &User, token_id: i64) -> laravel::Res
     Ok(())
 }
 
-pub(crate) async fn authenticate_bearer_token(
-    auth_header: Option<&str>,
-    required_scope: &str,
-) -> laravel::Result<User> {
+pub(crate) async fn resolve_bearer_token(auth_header: Option<&str>) -> laravel::Result<(User, Vec<String>)> {
     let header = auth_header.unwrap_or("").trim();
     let raw_token = header
         .strip_prefix("Bearer ")
@@ -129,15 +126,11 @@ pub(crate) async fn authenticate_bearer_token(
     }
 
     let scopes: Vec<String> = serde_json::from_value(token.scopes.clone())?;
-    if !scopes.iter().any(|s| s == required_scope) {
-        return Err(laravel::abort_with(403, "API token lacks required scope."));
-    }
-
     let owner_user = (*token.user).clone();
     update!(token {
         last_used_at: laravel::now(),
     })
     .await?;
 
-    Ok(owner_user)
+    Ok((owner_user, scopes))
 }

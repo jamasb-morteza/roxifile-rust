@@ -221,23 +221,18 @@ async fn cached_jwks(jwks_url: &str) -> Option<JwksDocument> {
 }
 
 async fn fetch_jwks(jwks_url: &str) -> laravel::Result<JwksDocument> {
-    let client = super::http_client::json_client(jwks_url)
-        .map_err(|_| laravel::abort_with(502, "Failed to initialize HTTP client for Google verification."))?;
+    let client = super::http_client::json_client(jwks_url);
     let response = client
         .get(jwks_url)
-        .send()
         .await
         .map_err(|_| laravel::abort_with(502, "Failed to reach Google verification keys endpoint."))?;
-    if !response.status().is_success() {
+    if !response.successful() {
         return Err(laravel::abort_with(
             502,
             "Google verification keys endpoint returned an error.",
         ));
     }
-    let body = response
-        .bytes()
-        .await
-        .map_err(|_| laravel::abort_with(502, "Failed to read Google verification keys response."))?;
-    serde_json::from_slice(&body)
+    response
+        .json()
         .map_err(|_| laravel::abort_with(502, "Google verification keys response is malformed."))
 }

@@ -25,6 +25,7 @@ import { Input } from '@/components/ui/input';
 import { AppSelect } from '@/components/ui/select';
 import { useNavigationGuard } from '@/layouts/navigation-guard';
 import { errorLabel, json, mutate, type FileEntry, type Page as CatalogPage } from '@/lib/catalog-ui';
+import { RealtimeSubscriptionClient, readBrowserCsrfToken, readBrowserReverbConfig } from '@/lib/realtime';
 import { useLocale } from '@/lib/ui-preferences';
 
 export type WorkspaceSummary = {
@@ -179,6 +180,27 @@ export default function WorkspacesIndex() {
     useEffect(() => {
         void loadWorkspaces();
     }, [loadWorkspaces]);
+
+    useEffect(() => {
+        if (!selectedId) return;
+        const config = readBrowserReverbConfig();
+        if (!config) return;
+        const client = new RealtimeSubscriptionClient({
+            config,
+            channelName: `presence-workspaces.${selectedId}`,
+            csrfToken: readBrowserCsrfToken,
+            onEvent: (eventName) => {
+                if (eventName === 'WorkspaceActivityCreated') {
+                    void loadDetail(selectedId);
+                }
+            },
+            onSnapshotResync: () => {
+                void loadDetail(selectedId);
+            },
+        });
+        client.start();
+        return () => client.stop();
+    }, [selectedId, loadDetail]);
 
     function roleLabel(role: string): string {
         const map: Record<string, [string, string]> = {

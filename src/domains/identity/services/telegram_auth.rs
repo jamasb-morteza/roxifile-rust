@@ -75,23 +75,18 @@ pub(crate) async fn send_telegram_bot_message(
     }
 
     let target_url = format!("{base_url}/bot{token}/sendMessage");
-    let client = super::http_client::json_client(&target_url)
-        .map_err(|_| laravel::abort_with(502, "Failed to initialize Telegram HTTP client."))?;
-    let body = serde_json::to_string(&serde_json::json!({
-        "chat_id": chat_id,
-        "text": text,
-    }))
-    .map_err(|_| laravel::abort_with(500, "Failed to serialize Telegram message payload."))?;
+    let client = super::http_client::json_client(&target_url);
 
     let response = client
         .post(target_url)
-        .header("content-type", "application/json")
-        .body(body)
-        .send()
+        .json(serde_json::json!({
+            "chat_id": chat_id,
+            "text": text,
+        }))
         .await
         .map_err(|_| laravel::abort_with(502, "Failed to deliver Telegram verification code."))?;
 
-    if !response.status().is_success() {
+    if !response.successful() {
         return Err(laravel::abort_with(
             502,
             "Telegram Bot API rejected the verification message.",
@@ -131,23 +126,18 @@ pub async fn set_telegram_bot_webhook(
     }
 
     let endpoint = format!("{base_url}/bot{token}/setWebhook");
-    let client = super::http_client::json_client(&endpoint)
-        .map_err(|_| laravel::abort_with(502, "Failed to initialize Telegram HTTP client."))?;
-    let body = serde_json::to_string(&serde_json::json!({
-        "url": target_webhook,
-        "secret_token": secret,
-        "allowed_updates": ["message"],
-    }))
-    .map_err(|_| laravel::abort_with(500, "Failed to serialize Telegram webhook payload."))?;
+    let client = super::http_client::json_client(&endpoint);
 
     let response = client
         .post(endpoint)
-        .header("content-type", "application/json")
-        .body(body)
-        .send()
+        .json(serde_json::json!({
+            "url": target_webhook,
+            "secret_token": secret,
+            "allowed_updates": ["message"],
+        }))
         .await
         .map_err(|_| laravel::abort_with(502, "Failed to register Telegram bot webhook."))?;
-    if !response.status().is_success() {
+    if !response.successful() {
         return Err(laravel::abort_with(
             502,
             "Telegram Bot API rejected webhook registration.",
@@ -155,7 +145,6 @@ pub async fn set_telegram_bot_webhook(
     }
     let payload: serde_json::Value = response
         .json()
-        .await
         .map_err(|_| laravel::abort_with(502, "Telegram Bot API returned an invalid webhook response."))?;
     if payload.get("ok").and_then(serde_json::Value::as_bool) != Some(true) {
         return Err(laravel::abort_with(
@@ -180,21 +169,17 @@ pub async fn delete_telegram_bot_webhook(bot_api_url: &str, bot_token: &str) -> 
     }
 
     let endpoint = format!("{base_url}/bot{token}/deleteWebhook");
-    let client = super::http_client::json_client(&endpoint)
-        .map_err(|_| laravel::abort_with(502, "Failed to initialize Telegram HTTP client."))?;
+    let client = super::http_client::json_client(&endpoint);
     let response = client
         .post(endpoint)
-        .header("content-type", "application/json")
-        .body("{}")
-        .send()
+        .body("{}", "application/json")
         .await
         .map_err(|_| laravel::abort_with(502, "Failed to remove Telegram bot webhook."))?;
-    if !response.status().is_success() {
+    if !response.successful() {
         return Err(laravel::abort_with(502, "Telegram Bot API rejected webhook removal."));
     }
     let payload: serde_json::Value = response
         .json()
-        .await
         .map_err(|_| laravel::abort_with(502, "Telegram Bot API returned an invalid webhook response."))?;
     if payload.get("ok").and_then(serde_json::Value::as_bool) != Some(true) {
         return Err(laravel::abort_with(502, "Telegram Bot API rejected webhook removal."));

@@ -1,4 +1,4 @@
-import { Head, Link, router } from '@inertiajs/react';
+import { Head, Link, router, usePage } from '@inertiajs/react';
 import { toast } from '@ui-sdk/react/toast';
 import {
     ArrowRightLeft,
@@ -58,6 +58,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { errorLabel, json, mutate } from '@/lib/catalog-ui';
 import { type MeshSignalEnvelope, MeshWebRtcSession, type WebRtcConnectionState } from '@/lib/mesh-webrtc';
 import type { ClientDownloadsCatalog } from '@/lib/pairing-link';
+import { RealtimeSubscriptionClient, readBrowserCsrfToken, readBrowserReverbConfig } from '@/lib/realtime';
 import { storageSize } from '@/lib/storage-usage';
 import { useLocale } from '@/lib/ui-preferences';
 
@@ -193,6 +194,29 @@ export default function StorageNetworkIndex({
 }) {
     const t = useAccountText();
     const locale = useLocale();
+    const playbackOwner = usePage<{ playbackOwner?: string | null }>().props.playbackOwner ?? null;
+
+    useEffect(() => {
+        if (!playbackOwner) return;
+        const config = readBrowserReverbConfig();
+        if (!config) return;
+        const reloadNetwork = () => {
+            router.reload({ only: ['network'] });
+        };
+        const client = new RealtimeSubscriptionClient({
+            config,
+            channelName: `private-users.${playbackOwner}`,
+            csrfToken: readBrowserCsrfToken,
+            onEvent: (eventName) => {
+                if (eventName === 'StorageNetworkUpdated') {
+                    reloadNetwork();
+                }
+            },
+            onSnapshotResync: reloadNetwork,
+        });
+        client.start();
+        return () => client.stop();
+    }, [playbackOwner]);
 
     const [label, setLabel] = useState('');
     const [platform, setPlatform] = useState('linux');

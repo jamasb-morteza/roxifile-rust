@@ -301,7 +301,7 @@ pub(crate) async fn run_forward_session(
             };
             tokio::select! {
                 _=shutdown.wait()=>break,
-                _=tokio::time::sleep(idle)=>{},
+                _=laravel::task::sleep(idle)=>{},
             }
         }
         Ok::<(), laravel::Error>(())
@@ -506,7 +506,7 @@ pub(crate) async fn supervise_transfers(
                     }
                     cooldown.insert(session_id, Instant::now() + Duration::from_secs(delay));
                 }
-                _ = tokio::time::sleep(Duration::from_millis(250)) => {}
+                _ = laravel::task::sleep(Duration::from_millis(250)) => {}
             }
         }
         Ok::<(), laravel::Error>(())

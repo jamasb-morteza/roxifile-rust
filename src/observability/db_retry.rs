@@ -39,7 +39,7 @@ where
                     max_attempts = attempts,
                     "Retryable PostgreSQL deadlock/serialization conflict"
                 );
-                tokio::time::sleep(Duration::from_millis((attempt as u64) * 15)).await;
+                laravel::task::sleep(Duration::from_millis((attempt as u64) * 15)).await;
             }
             Err(err) => return Err(err),
         }

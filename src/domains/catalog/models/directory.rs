@@ -1,6 +1,6 @@
 use laravel::auth::policy;
 use laravel::db::Condition;
-use laravel::model::{BelongsTo, HasMany, model};
+use laravel::model::{BelongsTo, Faker, HasMany, IntoCreate, create, factory, model};
 use laravel::time::Timestamp;
 
 use crate::domains::catalog::models::file::File;
@@ -69,5 +69,21 @@ impl DirectoryPolicy {
 
     pub fn force_delete(user: &User, directory: &Directory) -> bool {
         user.id == directory.user_id
+    }
+}
+
+#[factory(Directory)]
+pub struct DirectoryFactory;
+
+impl DirectoryFactory {
+    fn definition(fake: &mut Faker) -> impl IntoCreate<Directory> {
+        create!(Directory {
+            user: User::factory(),
+            name: format!("folder-{}", fake.unique().number::<u32>(1..999_999)),
+        })
+    }
+
+    pub fn trashed(self) -> Self {
+        self.state(|dir, _| dir.deleted_at(laravel::now()))
     }
 }

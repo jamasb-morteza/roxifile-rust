@@ -11,7 +11,7 @@ use crate::domains::discovery::dto::ai::{
 use crate::domains::discovery::dto::tags::{BulkTagInput, CreateTagInput, TagTarget};
 use crate::domains::discovery::services::ai as ai_service;
 use crate::domains::identity;
-use crate::models::{AiUserPreference, DiscoveryTag, User};
+use crate::models::{AiUserPreference, DiscoveryTag, UploadTransfer, UploadTransferState, User};
 use laravel::cache;
 use laravel::db;
 use laravel::model::{create, update};
@@ -165,17 +165,15 @@ async fn upsert_file_index(
     Ok((computed.provider, computed.model_name, computed.ollama_used))
 }
 
-async fn count_active_encrypted_files(owner: i64) -> laravel::Result<usize> {
-    let count = db::query!(
-        "SELECT count(*)::bigint
-         FROM upload_transfers
-         WHERE user_id = {owner}
-           AND state <> 'cancelled'
-           AND (protected_header IS NOT NULL OR protected_metadata IS NOT NULL)"
-    )
-    .scalar::<i64>()
-    .await?
-    .unwrap_or(0);
+async fn count_active_encrypted_files(user: &User) -> laravel::Result<usize> {
+    let count = UploadTransfer::query()
+        .filter(
+            UploadTransfer::user_id.eq(user.id)
+                & UploadTransfer::state.ne(UploadTransferState::Cancelled)
+                & (UploadTransfer::protected_header.is_not_null() | UploadTransfer::protected_metadata.is_not_null()),
+        )
+        .count()
+        .await?;
     Ok(usize::try_from(count).unwrap_or(0))
 }
 
@@ -203,16 +201,15 @@ pub async fn index_files(user: &User, input: IndexFilesInput) -> laravel::Result
         let row = match row {
             Some(r) => r,
             None => {
-                let is_protected_transfer = db::query!(
-                    "SELECT EXISTS(
-                        SELECT 1 FROM upload_transfers
-                        WHERE id = {file_id} AND user_id = {owner}
-                          AND (protected_header IS NOT NULL OR protected_metadata IS NOT NULL)
-                    )"
-                )
-                .scalar::<bool>()
-                .await?
-                .unwrap_or(false);
+                let is_protected_transfer = UploadTransfer::query()
+                    .filter(
+                        UploadTransfer::id.eq(file_id)
+                            & UploadTransfer::user_id.eq(user.id)
+                            & (UploadTransfer::protected_header.is_not_null()
+                                | UploadTransfer::protected_metadata.is_not_null()),
+                    )
+                    .exists()
+                    .await?;
                 if is_protected_transfer {
                     return Err(laravel::abort_with(
                         403,
@@ -261,7 +258,7 @@ pub async fn index_files(user: &User, input: IndexFilesInput) -> laravel::Result
         });
     }
 
-    let skipped_encrypted = count_active_encrypted_files(owner).await?;
+    let skipped_encrypted = count_active_encrypted_files(user).await?;
     let rows = db::query!(
         "SELECT f.id, f.name, o.original_name, o.mime_type, f.custom_metadata::text AS metadata_text
          FROM files f
@@ -439,7 +436,7 @@ pub async fn auto_tag_files(user: &User, input: AutoTagInput) -> laravel::Result
         return Err(laravel::abort_with(422, "At most 50 files can be auto-tagged at once."));
     }
 
-    let mut skipped_encrypted = count_active_encrypted_files(owner).await?;
+    let mut skipped_encrypted = count_active_encrypted_files(user).await?;
     let rows = if filter_ids.is_empty() {
         db::query!(
             "SELECT f.id, f.name, o.original_name, o.mime_type, f.custom_metadata::text AS metadata_text,
@@ -460,16 +457,15 @@ pub async fn auto_tag_files(user: &User, input: AutoTagInput) -> laravel::Result
         .await?
     } else {
         let ids_json = serde_json::to_string(&filter_ids)?;
-        let enc_in_selection = db::query!(
-            "SELECT count(*)::bigint
-             FROM upload_transfers
-             WHERE user_id = {owner}
-               AND id IN (SELECT value::bigint FROM jsonb_array_elements_text(CAST({ids_json} AS jsonb)))
-               AND (protected_header IS NOT NULL OR protected_metadata IS NOT NULL)"
-        )
-        .scalar::<i64>()
-        .await?
-        .unwrap_or(0);
+        let enc_in_selection = UploadTransfer::query()
+            .filter(
+                UploadTransfer::user_id.eq(user.id)
+                    & UploadTransfer::id.is_in(filter_ids.iter().copied())
+                    & (UploadTransfer::protected_header.is_not_null()
+                        | UploadTransfer::protected_metadata.is_not_null()),
+            )
+            .count()
+            .await?;
         skipped_encrypted = usize::try_from(enc_in_selection).unwrap_or(0);
 
         db::query!(
@@ -732,10 +728,11 @@ pub async fn media_recommendations(user: &User, limit: Option<i64>) -> laravel::
 }
 
 async fn compute_org_plan(
+    user: &User,
     owner: i64,
     filter_file_ids: Option<&[i64]>,
 ) -> laravel::Result<(Vec<SmartOrgPlanItem>, usize)> {
-    let skipped_encrypted = count_active_encrypted_files(owner).await?;
+    let skipped_encrypted = count_active_encrypted_files(user).await?;
     let rows = db::query!(
         "SELECT f.id, f.name, f.directory_id, o.mime_type, f.custom_metadata::text AS metadata_text,
             COALESCE(to_jsonb(idx.keywords), '[]'::jsonb)::text AS keywords_json
@@ -799,7 +796,7 @@ async fn compute_org_plan(
 pub async fn smart_organization_plan(user: &User) -> laravel::Result<SmartOrganizationPlanResult> {
     let owner = identity::owner(user)?;
     let _prefs = require_ai_opt_in(user).await?;
-    let (items, skipped_encrypted) = compute_org_plan(owner, None).await?;
+    let (items, skipped_encrypted) = compute_org_plan(user, owner, None).await?;
 
     for item in &items {
         let fid = item.file_id.parse::<i64>()?;
@@ -828,7 +825,7 @@ pub async fn apply_smart_organization(user: &User, file_ids: Vec<i64>) -> larave
         }
     }
 
-    let (items, skipped_encrypted) = compute_org_plan(owner, Some(&file_ids)).await?;
+    let (items, skipped_encrypted) = compute_org_plan(user, owner, Some(&file_ids)).await?;
     if items.is_empty() {
         return Ok(SmartOrgApplyResult {
             moved_count: 0,

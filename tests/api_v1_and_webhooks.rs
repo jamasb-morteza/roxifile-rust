@@ -444,3 +444,75 @@ async fn webhook_worker_dispatches_signed_http_retries_and_fails_terminally(app:
 
     Ok(())
 }
+
+#[laravel::test]
+async fn bearer_api_v1_enforces_dynamic_per_plan_and_override_rate_limits(app: Application) -> laravel::Result<()> {
+    let free_user = User::factory().create().await?;
+    let override_user = User::factory().create().await?;
+    let pro_user = User::factory().create().await?;
+
+    let free_uid = i64::try_from(free_user.id)?;
+    let override_uid = i64::try_from(override_user.id)?;
+    let pro_uid = i64::try_from(pro_user.id)?;
+
+    db::query!("UPDATE users SET plan_id = (SELECT id FROM user_plans WHERE slug = 'free') WHERE id = {free_uid}")
+        .update()
+        .await?;
+    db::query!("UPDATE users SET plan_id = (SELECT id FROM user_plans WHERE slug = 'pro') WHERE id = {pro_uid}")
+        .update()
+        .await?;
+    db::query!("INSERT INTO user_limit_overrides (user_id, max_concurrent_uploads) VALUES ({override_uid}, 1)")
+        .insert()
+        .await?;
+
+    let issue_token = |user: &User| {
+        let app = app.clone();
+        let user = user.clone();
+        async move {
+            let res = app
+                .post("/account/api-tokens")
+                .acting_as(&user)
+                .json(json!({ "name": "Throttle Token", "scopes": ["files:read"] }))
+                .await;
+            res.assert_created();
+            format!("Bearer {}", res.json()["plain_text_token"].as_str().unwrap())
+        }
+    };
+
+    let free_bearer = issue_token(&free_user).await;
+    let override_bearer = issue_token(&override_user).await;
+    let pro_bearer = issue_token(&pro_user).await;
+
+    // Pro plan gets 120 requests/min.
+    let pro_res = app.get("/api/v1/files").header("authorization", &pro_bearer).await;
+    pro_res.assert_ok();
+    assert_eq!(pro_res.header("x-ratelimit-limit"), Some("120"));
+
+    // Override with max_concurrent_uploads = 1 gets 10 requests/min and rejects the 11th with 429.
+    for i in 0..10 {
+        let res = app.get("/api/v1/files").header("authorization", &override_bearer).await;
+        res.assert_ok();
+        if i == 0 {
+            assert_eq!(res.header("x-ratelimit-limit"), Some("10"));
+        }
+    }
+    app.get("/api/v1/files")
+        .header("authorization", &override_bearer)
+        .await
+        .assert_status(429);
+
+    // Free plan gets 30 requests/min and rejects the 31st with 429 without being blocked by override_user's bucket.
+    for i in 0..30 {
+        let res = app.get("/api/v1/files").header("authorization", &free_bearer).await;
+        res.assert_ok();
+        if i == 0 {
+            assert_eq!(res.header("x-ratelimit-limit"), Some("30"));
+        }
+    }
+    app.get("/api/v1/files")
+        .header("authorization", &free_bearer)
+        .await
+        .assert_status(429);
+
+    Ok(())
+}

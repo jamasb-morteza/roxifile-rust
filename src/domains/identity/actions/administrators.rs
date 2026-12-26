@@ -311,7 +311,7 @@ async fn probe_redis_health() -> (bool, bool, Option<u64>) {
     let port = parsed.port().unwrap_or(6379);
     let addr = format!("{host}:{port}");
     let start = Instant::now();
-    let probe = tokio::time::timeout(Duration::from_millis(500), async move {
+    let probe = laravel::task::timeout(Duration::from_millis(500), async move {
         let mut stream = TcpStream::connect(&addr).await?;
         stream.write_all(b"PING\r\n").await?;
         let mut buf = [0u8; 32];
@@ -330,7 +330,7 @@ async fn probe_redis_health() -> (bool, bool, Option<u64>) {
 
 async fn probe_spool_disk(path: &str) -> (Option<i64>, Option<i64>) {
     let owned = path.to_owned();
-    tokio::task::spawn_blocking(move || {
+    laravel::task::spawn_blocking(move || {
         let Ok(file) = std::fs::File::open(&owned) else {
             return (None, None);
         };
@@ -369,7 +369,7 @@ fn parse_proc_meminfo(contents: &str) -> (Option<i64>, Option<i64>) {
 }
 
 async fn probe_host_telemetry() -> (Option<f64>, Option<i64>, Option<i64>) {
-    tokio::task::spawn_blocking(|| {
+    laravel::task::spawn_blocking(|| {
         let load_1m = std::fs::read_to_string("/proc/loadavg")
             .ok()
             .and_then(|s| parse_proc_loadavg(&s));
@@ -400,6 +400,14 @@ pub(crate) async fn record_audit_event(
         metadata,
     })
     .await?;
+    let _ = crate::events::SecurityAuditRecorded {
+        actor_user_id,
+        target_user_id,
+        event_type: event_type.to_owned(),
+        summary: summary.to_owned(),
+    }
+    .dispatch()
+    .await;
     Ok(())
 }
 
@@ -554,7 +562,7 @@ pub(in crate::domains::identity) async fn update_user(
         event = "administrator_user_updated",
         "Account security event"
     );
-    crate::observability::cache::bump_admin_dashboard_epoch();
+    crate::observability::cache::request_invalidation(crate::events::CacheInvalidationScope::AdminDashboard).await;
     Ok(())
 }
 
@@ -634,7 +642,7 @@ pub(in crate::domains::identity) async fn set_user_suspension(
         Ok::<_, laravel::Error>(())
     })
     .await?;
-    crate::observability::cache::bump_admin_dashboard_epoch();
+    crate::observability::cache::request_invalidation(crate::events::CacheInvalidationScope::AdminDashboard).await;
     Ok(suspend)
 }
 
@@ -804,11 +812,12 @@ pub(in crate::domains::identity) async fn admin_dashboard_overview(actor: &User)
     let database_latency_ms = u64::try_from(db_start.elapsed().as_millis()).unwrap_or(u64::MAX);
 
     let fp = admin_dashboard_fingerprint().await?;
-    let epoch = crate::observability::cache::admin_dashboard_epoch();
+    let epoch = crate::observability::cache::admin_dashboard_epoch_async().await;
     let cache_key = crate::observability::cache::admin_dashboard_stats_key(epoch, &fp);
-    let stats = crate::observability::cache::get_or_load(
+    let stats = crate::observability::cache::get_or_load_locked(
         &cache_key,
         crate::observability::cache::admin_dashboard_ttl(),
+        laravel::time::ToSpan::seconds(5),
         load_admin_dashboard_db_stats,
     )
     .await?;
@@ -825,7 +834,7 @@ pub(in crate::domains::identity) async fn admin_dashboard_overview(actor: &User)
         (spool_disk_total_bytes, spool_disk_free_bytes),
         (host_load_1m, host_mem_total_bytes, host_mem_available_bytes),
         recent_security_events,
-    ) = tokio::join!(
+    ) = laravel::task::join!(
         probe_redis_health(),
         crate::observability::reverb::probe_reverb_health(),
         probe_spool_disk(&spool_path),

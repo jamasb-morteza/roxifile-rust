@@ -1,5 +1,6 @@
 use laravel::auth::policy;
-use laravel::model::{BelongsTo, HasMany, model};
+use laravel::db::Condition;
+use laravel::model::{BelongsTo, Faker, HasMany, IntoCreate, create, factory, model};
 use laravel::time::Timestamp;
 
 use crate::domains::catalog::models::file::File;
@@ -36,6 +37,12 @@ pub struct S3StorageConnection {
     pub replicas: HasMany<S3ObjectReplica>,
 }
 
+impl S3StorageConnection {
+    pub fn active() -> Condition {
+        S3StorageConnection::enabled.eq(true)
+    }
+}
+
 pub struct S3StorageConnectionPolicy;
 
 #[policy]
@@ -50,6 +57,27 @@ impl S3StorageConnectionPolicy {
 
     pub fn delete(user: &User, connection: &S3StorageConnection) -> bool {
         user.id == connection.user_id
+    }
+}
+
+#[factory(S3StorageConnection)]
+pub struct S3StorageConnectionFactory;
+
+impl S3StorageConnectionFactory {
+    fn definition(fake: &mut Faker) -> impl IntoCreate<S3StorageConnection> {
+        let n = fake.unique().number::<u32>(1..999_999);
+        create!(S3StorageConnection {
+            user: User::factory(),
+            label: format!("S3 Connection {n}"),
+            endpoint_url: "https://s3.example.com",
+            bucket: format!("roxi-bucket-{n}"),
+            access_key_id: "AKIAFACTORYTESTKEY",
+            secret_access_key: "factory-secret-access-key",
+        })
+    }
+
+    pub fn disabled(self) -> Self {
+        self.state(|conn, _| conn.enabled(false))
     }
 }
 

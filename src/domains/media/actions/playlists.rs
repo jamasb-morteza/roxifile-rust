@@ -10,8 +10,8 @@ use crate::domains::media::dto::playlists::{
 };
 use crate::domains::{catalog, identity};
 use crate::models::{
-    File, MediaPlaylist, MediaPlaylistFolder, MediaPlaylistFolderPolicy, MediaPlaylistSnapshot, ProtectionDevice,
-    ProtectionDeviceStatus, User,
+    DiscoveryTag, File, MediaPlaylist, MediaPlaylistFolder, MediaPlaylistFolderPolicy, MediaPlaylistPolicy,
+    ProtectionDevice, ProtectionDeviceStatus, User,
 };
 use laravel::auth::Authorizable;
 use laravel::db;
@@ -179,46 +179,43 @@ pub async fn create_folder(user: &User, name: &str, parent_id: Option<i64>) -> l
             if pid <= 0 {
                 return Err(laravel::abort_with(422, "Invalid parent folder identifier."));
             }
-            let exists = db::query!(
-                "SELECT EXISTS(SELECT 1 FROM media_playlist_folders WHERE id = {pid} AND user_id = {owner})"
-            )
-            .scalar::<bool>()
-            .await?;
-            if exists != Some(true) {
+            let exists = MediaPlaylistFolder::query()
+                .filter(MediaPlaylistFolder::id.eq(pid) & MediaPlaylistFolder::user_id.eq(user.id))
+                .exists()
+                .await?;
+            if !exists {
                 return Err(laravel::abort_with(404, "Playlist folder unavailable."));
             }
         }
 
-        let dup = db::query!(
-            "SELECT EXISTS(SELECT 1 FROM media_playlist_folders WHERE user_id = {owner} AND name = {valid_name})"
-        )
-        .scalar::<bool>()
-        .await?;
-        if dup == Some(true) {
+        let dup = MediaPlaylistFolder::query()
+            .filter(MediaPlaylistFolder::user_id.eq(user.id) & MediaPlaylistFolder::name.eq(&valid_name))
+            .exists()
+            .await?;
+        if dup {
             return Err(laravel::abort_with(409, "Playlist folder already exists."));
         }
 
-        let row = db::query!(
-            "INSERT INTO media_playlist_folders (user_id, parent_id, name)
-             VALUES ({owner}, {parent_id}, {valid_name})
-             RETURNING id, parent_id, name"
-        )
-        .insert_returning()
-        .await?
-        .ok_or_else(|| laravel::abort_with(500, "Playlist folder creation failed."))?;
-        map_folder(&row)
+        let folder = create!(MediaPlaylistFolder {
+            user,
+            parent_id,
+            name: valid_name,
+        })
+        .await?;
+        Ok(map_folder_model(folder))
     })
     .await
 }
 
 pub async fn list_folders(user: &User) -> laravel::Result<Vec<PlaylistFolderSummary>> {
-    let owner = identity::owner(user)?;
-    let rows = db::query!(
-        "SELECT id, parent_id, name FROM media_playlist_folders WHERE user_id = {owner} ORDER BY name ASC, id ASC"
-    )
-    .select()
-    .await?;
-    rows.iter().map(map_folder).collect()
+    let _owner = identity::owner(user)?;
+    let folders = MediaPlaylistFolder::query()
+        .filter(MediaPlaylistFolder::user_id.eq(user.id))
+        .order_by(MediaPlaylistFolder::name.asc())
+        .order_by(MediaPlaylistFolder::id.asc())
+        .get()
+        .await?;
+    Ok(folders.into_iter().map(map_folder_model).collect())
 }
 
 pub async fn delete_folder(user: &User, folder_id: i64) -> laravel::Result<()> {
@@ -228,12 +225,13 @@ pub async fn delete_folder(user: &User, folder_id: i64) -> laravel::Result<()> {
     }
     db::transaction(async |_| {
         catalog::lock_owner(owner).await?;
-        let deleted = db::query!("DELETE FROM media_playlist_folders WHERE id = {folder_id} AND user_id = {owner}")
-            .delete()
-            .await?;
-        if deleted == 0 {
+        let Some(folder) = MediaPlaylistFolder::find(folder_id).await? else {
+            return Err(laravel::abort_with(404, "Playlist folder unavailable."));
+        };
+        if !user.can(MediaPlaylistFolderPolicy::delete, &folder).await? {
             return Err(laravel::abort_with(404, "Playlist folder unavailable."));
         }
+        folder.delete().await?;
         Ok(())
     })
     .await
@@ -270,12 +268,11 @@ pub async fn create_playlist(user: &User, input: CreatePlaylistInput) -> laravel
             if fid <= 0 {
                 return Err(laravel::abort_with(422, "Invalid folder identifier."));
             }
-            let ok = db::query!(
-                "SELECT EXISTS(SELECT 1 FROM media_playlist_folders WHERE id = {fid} AND user_id = {owner})"
-            )
-            .scalar::<bool>()
-            .await?;
-            if ok != Some(true) {
+            let ok = MediaPlaylistFolder::query()
+                .filter(MediaPlaylistFolder::id.eq(fid) & MediaPlaylistFolder::user_id.eq(user.id))
+                .exists()
+                .await?;
+            if !ok {
                 return Err(laravel::abort_with(404, "Playlist folder unavailable."));
             }
         }
@@ -284,12 +281,11 @@ pub async fn create_playlist(user: &User, input: CreatePlaylistInput) -> laravel
             if cover_id <= 0 {
                 return Err(laravel::abort_with(422, "Invalid cover file identifier."));
             }
-            let ok = db::query!(
-                "SELECT EXISTS(SELECT 1 FROM files WHERE id = {cover_id} AND user_id = {owner} AND deleted_at IS NULL)"
-            )
-            .scalar::<bool>()
-            .await?;
-            if ok != Some(true) {
+            let ok = File::query()
+                .filter(File::id.eq(cover_id) & File::user_id.eq(user.id) & File::active())
+                .exists()
+                .await?;
+            if !ok {
                 return Err(laravel::abort_with(404, "Cover file unavailable."));
             }
         }
@@ -743,11 +739,13 @@ pub async fn delete_playlist(user: &User, playlist_id: i64) -> laravel::Result<(
     }
     db::transaction(async |_| {
         catalog::lock_owner(actor).await?;
-        let owner_id = db::query!("SELECT owner_id FROM media_playlists WHERE id = {playlist_id} FOR UPDATE")
-            .scalar::<i64>()
+        let playlist = MediaPlaylist::query()
+            .filter(MediaPlaylist::id.eq(playlist_id))
+            .lock_for_update()
+            .first()
             .await?
             .ok_or_else(|| laravel::abort_with(404, "Playlist unavailable."))?;
-        if owner_id != actor {
+        if !user.can(MediaPlaylistPolicy::delete, &playlist).await? {
             return Err(laravel::abort_with(403, "Only playlist owners can delete playlists."));
         }
         db::query!(
@@ -756,9 +754,7 @@ pub async fn delete_playlist(user: &User, playlist_id: i64) -> laravel::Result<(
         )
         .delete()
         .await?;
-        db::query!("DELETE FROM media_playlists WHERE id = {playlist_id} AND owner_id = {actor}")
-            .delete()
-            .await?;
+        playlist.delete().await?;
         Ok(())
     })
     .await
@@ -1234,24 +1230,19 @@ pub async fn assign_playlist_tags(
 
     db::transaction(async |_| {
         catalog::lock_owner(owner).await?;
-        let ok =
-            db::query!("SELECT EXISTS(SELECT 1 FROM media_playlists WHERE id = {playlist_id} AND owner_id = {owner})")
-                .scalar::<bool>()
-                .await?;
-        if ok != Some(true) {
+        let ok = MediaPlaylist::query()
+            .filter(MediaPlaylist::id.eq(playlist_id) & MediaPlaylist::owner_id.eq(user.id))
+            .exists()
+            .await?;
+        if !ok {
             return Err(laravel::abort_with(404, "Playlist unavailable."));
         }
 
-        let tags_json = serde_json::to_string(&unique_tags)?;
-        let owned_tags = db::query!(
-            "SELECT count(*)::bigint FROM discovery_tags
-             WHERE user_id = {owner}
-               AND id IN (SELECT value::bigint FROM jsonb_array_elements_text(CAST({tags_json} AS jsonb)))"
-        )
-        .scalar::<i64>()
-        .await?
-        .unwrap_or(0);
-        if owned_tags != i64::try_from(unique_tags.len()).unwrap_or(0) {
+        let owned_tags = DiscoveryTag::query()
+            .filter(DiscoveryTag::user_id.eq(user.id) & DiscoveryTag::id.is_in(unique_tags.iter().copied()))
+            .count()
+            .await?;
+        if usize::try_from(owned_tags).unwrap_or(0) != unique_tags.len() {
             return Err(laravel::abort_with(404, "Tag unavailable."));
         }
 
@@ -1282,11 +1273,11 @@ pub async fn unassign_playlist_tags(
 
     db::transaction(async |_| {
         catalog::lock_owner(owner).await?;
-        let ok =
-            db::query!("SELECT EXISTS(SELECT 1 FROM media_playlists WHERE id = {playlist_id} AND owner_id = {owner})")
-                .scalar::<bool>()
-                .await?;
-        if ok != Some(true) {
+        let ok = MediaPlaylist::query()
+            .filter(MediaPlaylist::id.eq(playlist_id) & MediaPlaylist::owner_id.eq(user.id))
+            .exists()
+            .await?;
+        if !ok {
             return Err(laravel::abort_with(404, "Playlist unavailable."));
         }
         let tags_json = serde_json::to_string(&unique_tags)?;

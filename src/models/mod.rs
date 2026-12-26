@@ -6,27 +6,39 @@ pub use crate::domains::identity::models::{
     WebhookSubscriptionPolicy,
 };
 
-pub use crate::domains::catalog::models::{Directory, DirectoryPolicy, File, FilePolicy};
+pub use crate::domains::catalog::models::{Directory, DirectoryFactory, DirectoryPolicy, File, FilePolicy};
 pub use crate::domains::storage::models::{
-    MeshClipboardItem, MeshDevice, MeshDevicePolicy, MeshIndexedEntry, MeshMobileBackupPolicy, MeshPairingToken,
-    MeshQosPolicy, MeshSharedRoot, MeshSharedRootPolicy, MeshSignal, MeshTransfer, S3ObjectReplica,
-    S3StorageConnection, S3StorageConnectionPolicy, StorageAuditIncident, StorageAuditRun, StorageObject,
-    StorageObjectDeletionRequest, StorageObjectPolicy, StoragePool, StoragePoolMember, StoragePoolPolicy,
-    StorageProviderPreference, StorageProviderTransfer, StorageQuotaLimit,
+    MeshClipboardContentKind, MeshClipboardItem, MeshConnectionType, MeshDevice, MeshDeviceFactory, MeshDevicePolicy,
+    MeshIndexedEntry, MeshMobileBackupPolicy, MeshPairingToken, MeshPlatform, MeshQosPolicy, MeshSharedRoot,
+    MeshSharedRootPolicy, MeshSignal, MeshTransfer, MeshTransferPriority, MeshTransferStatus, S3ObjectReplica,
+    S3StorageConnection, S3StorageConnectionFactory, S3StorageConnectionPolicy, StorageAuditIncident,
+    StorageAuditIncidentState, StorageAuditRun, StorageAuditRunState, StorageDeletionState, StorageObject,
+    StorageObjectDeletionRequest, StorageObjectPolicy, StoragePool, StoragePoolFactory, StoragePoolMember,
+    StoragePoolMemberRole, StoragePoolPlacementPolicy, StoragePoolPolicy, StorageProviderKind,
+    StorageProviderPreference, StorageProviderTransfer, StorageProviderTransferOperation,
+    StorageProviderTransferStatus, StorageQuotaLimit,
 };
 
 pub use crate::domains::networking::models::{
-    TelegramProxy, TelegramProxyPolicy, TelegramProxyProbe, TelegramProxyProbeRun,
+    ProxyProbeMode, ProxyProbeOutcome, ProxyProbeResult, ProxyProbeRunState, ProxyProbeSource, TelegramProxy,
+    TelegramProxyFactory, TelegramProxyPolicy, TelegramProxyProbe, TelegramProxyProbeRun,
 };
 
 pub use crate::domains::telegram::models::{
-    ManagedTelegramAccount, ManagedTelegramChannelChallenge, ManagedTelegramDrive, ManagedTelegramInboxReceipt,
-    ManagedTelegramPairing, ManagedTelegramUpdateCursor, ManagedTelegramUpload, TelegramChatDocument,
-    TelegramConnectionEvent, TelegramConnectionGrant, TelegramConnectionInvite, TelegramDrive, TelegramDrivePolicy,
-    TelegramSession, TelegramSessionPolicy, TelegramSessionProxyFallback, TelegramUploadBinding,
+    ManagedTelegramAccount, ManagedTelegramAccountState, ManagedTelegramChannelChallenge,
+    ManagedTelegramDestinationKind, ManagedTelegramDrive, ManagedTelegramDriveState, ManagedTelegramInboxReceipt,
+    ManagedTelegramInboxReceiptState, ManagedTelegramPairing, ManagedTelegramPairingState, ManagedTelegramUpdateCursor,
+    ManagedTelegramUpload, ManagedTelegramUploadOrigin, TelegramChatDocument, TelegramCircuitState,
+    TelegramConnectionEvent, TelegramConnectionGrant, TelegramConnectionInvite, TelegramDestinationKind, TelegramDrive,
+    TelegramDriveFactory, TelegramDrivePolicy, TelegramEventSeverity, TelegramGrantKind, TelegramRouteMode,
+    TelegramSession, TelegramSessionFactory, TelegramSessionKind, TelegramSessionPolicy, TelegramSessionProxyFallback,
+    TelegramSessionState, TelegramUploadBinding,
 };
 
-pub use crate::domains::transfers::models::{DownloadCache, UploadTransfer, UploadTransferPolicy};
+pub use crate::domains::transfers::models::{
+    DownloadCache, DownloadCacheState, UploadIngressIntegrity, UploadSpoolState, UploadTransfer, UploadTransferFactory,
+    UploadTransferPolicy, UploadTransferState,
+};
 
 pub use crate::domains::discovery::models::{
     AiUserPreference, DiscoveryTag, DiscoveryTagAlias, DiscoveryTagPolicy, FileAiSuggestion, SavedFileSearch,

@@ -45,14 +45,24 @@ async fn record_activity(
     summary: &str,
 ) -> laravel::Result<SharingWorkspaceActivity> {
     let clean_summary: String = summary.chars().take(255).collect();
-    create!(SharingWorkspaceActivity {
+    let activity = create!(SharingWorkspaceActivity {
         workspace_id,
         actor_user_id: actor_uid,
         action: action.to_owned(),
         summary: clean_summary,
         created_at: laravel::now().timestamp(),
     })
-    .await
+    .await?;
+    let _ = crate::events::WorkspaceActivityCreated {
+        workspace_id: activity.workspace_id,
+        activity_id: activity.id,
+        actor_user_id: activity.actor_user_id,
+        action: activity.action.clone(),
+        summary: activity.summary.clone(),
+    }
+    .dispatch()
+    .await;
+    Ok(activity)
 }
 
 async fn require_member_role(workspace_id: i64, actor: i64) -> laravel::Result<String> {
@@ -77,8 +87,7 @@ pub async fn create_workspace(
         if encrypted {
             let active_dev = ProtectionDevice::query()
                 .filter(
-                    ProtectionDevice::user_id.eq(user.id)
-                        & ProtectionDevice::status.eq(ProtectionDeviceStatus::Active),
+                    ProtectionDevice::user_id.eq(user.id) & ProtectionDevice::status.eq(ProtectionDeviceStatus::Active),
                 )
                 .exists()
                 .await?;
@@ -301,10 +310,13 @@ pub async fn invite_member(
     let clean_email = validate_email(email)?;
     let (token, token_hash) = generate_opaque_token()?;
 
-    db::transaction(async |_| {
+    let created = db::transaction(async |_| {
         let actor_role = require_member_role(workspace_id, actor).await?;
         if !permits(&actor_role, "manager") || !can_assign_role(&actor_role, target_role) {
-            return Err(laravel::abort_with(403, "Insufficient workspace role to invite member."));
+            return Err(laravel::abort_with(
+                403,
+                "Insufficient workspace role to invite member.",
+            ));
         }
         let parsed_role = parse_workspace_role(target_role)?;
         let now = laravel::now();
@@ -331,7 +343,7 @@ pub async fn invite_member(
         Ok(CreatedWorkspaceInvitation {
             invitation: WorkspaceInvitationSummary {
                 id: inv.id.to_string(),
-                email: clean_email,
+                email: clean_email.clone(),
                 role: target_role.to_owned(),
                 state: inv.state,
                 expires_at_unix: inv.expires_at.as_second().to_string(),
@@ -339,7 +351,38 @@ pub async fn invite_member(
             token,
         })
     })
-    .await
+    .await?;
+
+    if let Ok(Some(recipient)) = User::query()
+        .filter(db::raw!("lower(email) = {clean_email}"))
+        .first()
+        .await
+    {
+        let workspace_name = SharingWorkspace::find(workspace_id)
+            .await
+            .ok()
+            .flatten()
+            .map(|ws| ws.name)
+            .unwrap_or_else(|| format!("Workspace #{workspace_id}"));
+        if let Err(error) = laravel::notification::to(&recipient)
+            .queue(crate::notifications::SharingAlertNotification {
+                workspace_id,
+                workspace_name,
+                role: target_role.to_owned(),
+                invited_by_name: user.name.clone(),
+            })
+            .await
+        {
+            tracing::warn!(
+                workspace_id,
+                recipient_id = recipient.id,
+                error = %error,
+                "Failed to queue workspace invitation notification"
+            );
+        }
+    }
+
+    Ok(created)
 }
 
 pub async fn accept_invitation(user: &User, token: &str) -> laravel::Result<WorkspaceSummary> {
@@ -351,7 +394,10 @@ pub async fn accept_invitation(user: &User, token: &str) -> laravel::Result<Work
             .await?
             .ok_or_else(|| laravel::abort_with(401, "Account unavailable."))?;
         if account.email_verified_at.is_none() {
-            return Err(laravel::abort_with(422, "Verify your email before accepting invitations."));
+            return Err(laravel::abort_with(
+                422,
+                "Verify your email before accepting invitations.",
+            ));
         }
         let actor_email = account.email.trim().to_ascii_lowercase();
 
@@ -379,11 +425,9 @@ pub async fn accept_invitation(user: &User, token: &str) -> laravel::Result<Work
         let workspace_id: i64 = inv.try_get("workspace_id")?;
         let role: String = inv.try_get("role")?;
 
-        db::query!(
-            "UPDATE sharing_workspace_invitations SET state = 'accepted' WHERE id = {inv_id}"
-        )
-        .update()
-        .await?;
+        db::query!("UPDATE sharing_workspace_invitations SET state = 'accepted' WHERE id = {inv_id}")
+            .update()
+            .await?;
 
         db::query!(
             "INSERT INTO sharing_workspace_members(workspace_id, user_id, role, last_read_activity_id)
@@ -547,14 +591,11 @@ pub async fn attach_workspace_file(
             return Err(laravel::abort_with(403, "Uploader role required to attach files."));
         }
 
-        let ws_encrypted = SharingWorkspace::find(workspace_id)
-            .await?
-            .is_some_and(|w| w.encrypted);
+        let ws_encrypted = SharingWorkspace::find(workspace_id).await?.is_some_and(|w| w.encrypted);
         if ws_encrypted {
             let has_device = ProtectionDevice::query()
                 .filter(
-                    ProtectionDevice::user_id.eq(user.id)
-                        & ProtectionDevice::status.eq(ProtectionDeviceStatus::Active),
+                    ProtectionDevice::user_id.eq(user.id) & ProtectionDevice::status.eq(ProtectionDeviceStatus::Active),
                 )
                 .exists()
                 .await?;
@@ -685,12 +726,12 @@ pub async fn mark_workspace_read(user: &User, workspace_id: i64) -> laravel::Res
 
     db::transaction(async |_| {
         let _role = require_member_role(workspace_id, actor).await?;
-        let latest = db::query!(
-            "SELECT COALESCE(max(id), 0) FROM sharing_workspace_activities WHERE workspace_id = {workspace_id}"
-        )
-        .scalar::<i64>()
-        .await?
-        .unwrap_or(0);
+        let latest = SharingWorkspaceActivity::query()
+            .filter(SharingWorkspaceActivity::workspace_id.eq(workspace_id))
+            .order_by(SharingWorkspaceActivity::id.desc())
+            .first()
+            .await?
+            .map_or(0, |a| a.id);
 
         db::query!(
             "UPDATE sharing_workspace_members

@@ -4,9 +4,9 @@ use super::super::super::dto::{
     account::{GetAccountDetailsDto, UpdateProfileDto},
     auth::{LoginDto, RegisterUserDto, ResetPasswordDto, SendPasswordResetLinkDto},
 };
-use crate::http::middleware::recent_password;
+use crate::http::middleware::{admin, authenticated, recent_password};
 use crate::models::User;
-use laravel::auth::{Auth, Authenticate, EmailVerification, Passwords, RedirectIfAuthenticated};
+use laravel::auth::{Auth, EmailVerification, Passwords, RedirectIfAuthenticated};
 use laravel::hash::Password;
 use laravel::http::middleware::{LimitBody, Throttle};
 use laravel::inertia::{self, Inertia, Page, props};
@@ -80,7 +80,7 @@ pub fn routes(route: &mut Router) {
             .middleware(Throttle::per_minute(5).bucket("account-reset"))
             .middleware(LimitBody::bytes(8192));
     });
-    route.middleware(Authenticate).group(|route| {
+    route.middleware(authenticated()).group(|route| {
         route.post("/logout", logout);
         route.get("/verify-account", verification_page);
         route
@@ -102,64 +102,7 @@ pub fn routes(route: &mut Router) {
             .middleware(Throttle::per_minute(6).bucket("account-verify"));
         route.get("/verify-email", async || Redirect::to("/verify-account"));
         route.get("/account", account_page);
-        route.get("/admin", super::administrators::dashboard);
-        route.get("/admin/users", super::administrators::index);
-        route.get("/admin/overview", super::administrators::overview);
-        route.get("/admin/metrics", super::administrators::metrics);
-        route
-            .get(
-                "/admin/mesh-qos",
-                crate::domains::storage::http::handlers::mesh_qos::show,
-            )
-            .middleware(Throttle::per_minute(30).bucket("mesh-qos-monitor"));
-        route
-            .patch(
-                "/admin/mesh-qos",
-                crate::domains::storage::http::handlers::mesh_qos::update,
-            )
-            .middleware(Throttle::per_minute(10).bucket("mesh-qos-update"))
-            .middleware(LimitBody::bytes(2048));
-        route.get("/admin/audit-logs", super::administrators::audit_logs);
         route.get("/account/limits", super::plans::my_limits);
-        route.get("/admin/plans", super::plans::index);
-        route
-            .post("/admin/plans", super::plans::store)
-            .middleware(Throttle::per_minute(10).bucket("admin-plans"))
-            .middleware(LimitBody::bytes(4096));
-        route
-            .patch("/admin/plans/{id}", super::plans::update)
-            .middleware(Throttle::per_minute(10).bucket("admin-plans"))
-            .middleware(LimitBody::bytes(4096));
-        route
-            .post("/admin/plans/{id}/default", super::plans::set_default)
-            .middleware(Throttle::per_minute(10).bucket("admin-plans"))
-            .middleware(LimitBody::bytes(1024));
-        route
-            .patch("/admin/users/{id}/limits", super::plans::update_user_limits)
-            .middleware(Throttle::per_minute(10).bucket("admin-user-limits"))
-            .middleware(LimitBody::bytes(4096));
-        route
-            .patch("/admin/users/{id}", super::administrators::update)
-            .middleware(Throttle::per_minute(5).bucket("administrator-update"))
-            .middleware(LimitBody::bytes(8192));
-        route
-            .patch("/admin/users/{id}/suspension", super::administrators::update_suspension)
-            .middleware(Throttle::per_minute(5).bucket("administrator-suspend"))
-            .middleware(LimitBody::bytes(2048));
-        route
-            .patch(
-                "/admin/telegram-messaging",
-                super::administrators::update_telegram_messaging,
-            )
-            .middleware(Throttle::per_minute(10).bucket("admin-telegram-messaging"))
-            .middleware(LimitBody::bytes(2048));
-        route
-            .post(
-                "/admin/telegram-messaging/test",
-                super::administrators::send_test_telegram_message,
-            )
-            .middleware(Throttle::per_minute(5).bucket("admin-telegram-messaging-test"))
-            .middleware(LimitBody::bytes(2048));
         route.get("/account/api-tokens", super::api_tokens::index);
         route
             .post("/account/api-tokens", super::api_tokens::store)
@@ -234,6 +177,66 @@ pub fn routes(route: &mut Router) {
             .post("/account/revoke-other-sessions", revoke)
             .middleware(Throttle::per_minute(5).bucket("account-revoke"))
             .middleware(LimitBody::bytes(8192));
+    });
+    route.middleware(admin()).group(|route| {
+        route.get("/admin", super::administrators::dashboard);
+        route.get("/admin/users", super::administrators::index);
+        route.get("/admin/overview", super::administrators::overview);
+        route.get("/admin/metrics", super::administrators::metrics);
+        route
+            .get(
+                "/admin/mesh-qos",
+                crate::domains::storage::http::handlers::mesh_qos::show,
+            )
+            .middleware(Throttle::per_minute(30).bucket("mesh-qos-monitor"));
+        route
+            .patch(
+                "/admin/mesh-qos",
+                crate::domains::storage::http::handlers::mesh_qos::update,
+            )
+            .middleware(Throttle::per_minute(10).bucket("mesh-qos-update"))
+            .middleware(LimitBody::bytes(2048));
+        route.get("/admin/audit-logs", super::administrators::audit_logs);
+        route.get("/admin/plans", super::plans::index);
+        route
+            .middleware(crate::http::middleware::admin_plans_throttle())
+            .group(|route| {
+                route
+                    .post("/admin/plans", super::plans::store)
+                    .middleware(LimitBody::bytes(4096));
+                route
+                    .patch("/admin/plans/{id}", super::plans::update)
+                    .middleware(LimitBody::bytes(4096));
+                route
+                    .post("/admin/plans/{id}/default", super::plans::set_default)
+                    .middleware(LimitBody::bytes(1024));
+            });
+        route
+            .patch("/admin/users/{id}/limits", super::plans::update_user_limits)
+            .middleware(Throttle::per_minute(10).bucket("admin-user-limits"))
+            .middleware(LimitBody::bytes(4096));
+        route
+            .patch("/admin/users/{id}", super::administrators::update)
+            .middleware(Throttle::per_minute(5).bucket("administrator-update"))
+            .middleware(LimitBody::bytes(8192));
+        route
+            .patch("/admin/users/{id}/suspension", super::administrators::update_suspension)
+            .middleware(Throttle::per_minute(5).bucket("administrator-suspend"))
+            .middleware(LimitBody::bytes(2048));
+        route
+            .patch(
+                "/admin/telegram-messaging",
+                super::administrators::update_telegram_messaging,
+            )
+            .middleware(Throttle::per_minute(10).bucket("admin-telegram-messaging"))
+            .middleware(LimitBody::bytes(2048));
+        route
+            .post(
+                "/admin/telegram-messaging/test",
+                super::administrators::send_test_telegram_message,
+            )
+            .middleware(Throttle::per_minute(5).bucket("admin-telegram-messaging-test"))
+            .middleware(LimitBody::bytes(2048));
     });
 }
 

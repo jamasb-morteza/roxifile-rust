@@ -1,12 +1,13 @@
-use std::time::Duration;
+use laravel::http::client::Client;
+use laravel::time::ToSpan;
 
-pub(crate) fn json_client(target_url: &str) -> Result<reqwest::Client, reqwest::Error> {
+pub(crate) fn json_client(target_url: &str) -> Client {
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let mut builder = reqwest::Client::builder().timeout(Duration::from_secs(10));
+    let client = Client::new().timeout(10.seconds());
     if let Ok(parsed) = url::Url::parse(target_url)
         && matches!(parsed.host_str(), Some("127.0.0.1" | "localhost" | "::1" | "[::1]"))
     {
-        builder = builder.no_proxy();
+        return client.configure_transport(|transport| transport.no_proxy());
     }
-    builder.build()
+    client
 }

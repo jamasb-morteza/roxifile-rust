@@ -5,9 +5,7 @@ use crate::domains::sharing::dto::requests::{
     SubmitFileRequestInput, validate_create_request, validate_submission,
 };
 use crate::domains::{catalog, identity};
-use crate::models::{
-    Directory, SharingFileRequest, SharingFileRequestPolicy, SharingFileRequestSubmission, User,
-};
+use crate::models::{Directory, SharingFileRequest, SharingFileRequestPolicy, SharingFileRequestSubmission, User};
 use laravel::auth::Authorizable;
 use laravel::db;
 use laravel::model::{create, update};

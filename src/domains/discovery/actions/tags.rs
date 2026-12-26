@@ -6,10 +6,11 @@ use crate::domains::discovery::dto::tags::{
     validate_category, validate_color, validate_positive, validate_tag_name,
 };
 use crate::domains::{catalog, identity};
-use crate::models::{Directory, DiscoveryTag, DiscoveryTagPolicy, File, User};
+use crate::models::{Directory, DiscoveryTag, DiscoveryTagAlias, DiscoveryTagPolicy, File, User};
 use crate::observability::cache::{get_or_load, invalidate_tags, metadata_ttl, tags_key};
 use laravel::auth::Authorizable;
 use laravel::db;
+use laravel::model::update;
 
 const MAX_TAG_DEPTH: i32 = 8;
 
@@ -176,8 +177,7 @@ pub async fn list_tags(user: &User) -> laravel::Result<Vec<TagSummary>> {
         Ok(tags
             .into_iter()
             .map(|tag| {
-                let mut aliases: Vec<(String, i64)> =
-                    tag.aliases.iter().map(|a| (a.alias.clone(), a.id)).collect();
+                let mut aliases: Vec<(String, i64)> = tag.aliases.iter().map(|a| (a.alias.clone(), a.id)).collect();
                 aliases.sort();
                 let item_count = count_map.get(&tag.id).copied().unwrap_or(0);
                 TagSummary {
@@ -381,20 +381,21 @@ async fn merge_tag_locked(owner: i64, source_id: i64, target_id: i64) -> laravel
     if source_id == target_id {
         return Err(laravel::abort_with(422, "Cannot merge a tag into itself."));
     }
+    let owner_id = u64::try_from(owner).map_err(|_| laravel::abort_with(400, "Invalid owner."))?;
 
-    let source_row =
-        db::query!("SELECT name, normalized_name FROM discovery_tags WHERE user_id = {owner} AND id = {source_id}")
-            .select_one()
-            .await?
-            .ok_or_else(|| laravel::abort_with(404, "Source tag unavailable."))?;
-    let source_name: String = source_row.try_get("name")?;
-    let source_normalized: String = source_row.try_get("normalized_name")?;
+    let source_tag = DiscoveryTag::query()
+        .filter(DiscoveryTag::user_id.eq(owner_id) & DiscoveryTag::id.eq(source_id))
+        .first()
+        .await?
+        .ok_or_else(|| laravel::abort_with(404, "Source tag unavailable."))?;
+    let source_name = source_tag.name.clone();
+    let source_normalized = source_tag.normalized_name.clone();
 
-    let target_exists =
-        db::query!("SELECT EXISTS(SELECT 1 FROM discovery_tags WHERE user_id = {owner} AND id = {target_id})")
-            .scalar::<bool>()
-            .await?;
-    if target_exists != Some(true) {
+    let target_exists = DiscoveryTag::query()
+        .filter(DiscoveryTag::user_id.eq(owner_id) & DiscoveryTag::id.eq(target_id))
+        .exists()
+        .await?;
+    if !target_exists {
         return Err(laravel::abort_with(404, "Target tag unavailable."));
     }
 
@@ -441,25 +442,22 @@ async fn merge_tag_locked(owner: i64, source_id: i64, target_id: i64) -> laravel
         .delete()
         .await?;
 
-    db::query!(
-        "UPDATE discovery_tag_aliases
-         SET tag_id = {target_id}
-         WHERE user_id = {owner} AND tag_id = {source_id}"
-    )
-    .update()
+    update!(DiscoveryTagAlias::query().filter(
+        DiscoveryTagAlias::user_id.eq(owner_id) & DiscoveryTagAlias::tag_id.eq(source_id)
+    ) {
+        tag_id: target_id,
+    })
     .await?;
 
-    db::query!(
-        "UPDATE discovery_tags
-         SET parent_id = {target_id}, updated_at = clock_timestamp()
-         WHERE user_id = {owner} AND parent_id = {source_id}"
-    )
-    .update()
+    update!(DiscoveryTag::query().filter(
+        DiscoveryTag::user_id.eq(owner_id) & DiscoveryTag::parent_id.eq(source_id)
+    ) {
+        parent_id: Some(target_id),
+        updated_at: laravel::now(),
+    })
     .await?;
 
-    db::query!("DELETE FROM discovery_tags WHERE user_id = {owner} AND id = {source_id}")
-        .delete()
-        .await?;
+    source_tag.delete().await?;
 
     db::query!(
         "INSERT INTO discovery_tag_aliases (user_id, tag_id, alias, normalized_alias)
@@ -503,16 +501,11 @@ pub async fn assign_tags(user: &User, input: BulkTagInput) -> laravel::Result<i6
     let inserted = db::transaction(async |_| {
         catalog::lock_owner(owner).await?;
 
-        let tags_json = serde_json::to_string(&unique_tags)?;
-        let owned_tags = db::query!(
-            "SELECT count(*)::bigint FROM discovery_tags
-             WHERE user_id = {owner}
-               AND id IN (SELECT value::bigint FROM jsonb_array_elements_text(CAST({tags_json} AS jsonb)))"
-        )
-        .scalar::<i64>()
-        .await?
-        .unwrap_or(0);
-        if owned_tags != unique_tags.len() as i64 {
+        let owned_tags = DiscoveryTag::query()
+            .filter(DiscoveryTag::user_id.eq(user.id) & DiscoveryTag::id.is_in(unique_tags.iter().copied()))
+            .count()
+            .await?;
+        if usize::try_from(owned_tags).unwrap_or(0) != unique_tags.len() {
             return Err(laravel::abort_with(404, "Tag unavailable."));
         }
 
@@ -571,16 +564,11 @@ pub async fn unassign_tags(user: &User, input: BulkTagInput) -> laravel::Result<
     let deleted = db::transaction(async |_| {
         catalog::lock_owner(owner).await?;
 
-        let tags_json = serde_json::to_string(&unique_tags)?;
-        let owned_tags = db::query!(
-            "SELECT count(*)::bigint FROM discovery_tags
-             WHERE user_id = {owner}
-               AND id IN (SELECT value::bigint FROM jsonb_array_elements_text(CAST({tags_json} AS jsonb)))"
-        )
-        .scalar::<i64>()
-        .await?
-        .unwrap_or(0);
-        if owned_tags != unique_tags.len() as i64 {
+        let owned_tags = DiscoveryTag::query()
+            .filter(DiscoveryTag::user_id.eq(user.id) & DiscoveryTag::id.is_in(unique_tags.iter().copied()))
+            .count()
+            .await?;
+        if usize::try_from(owned_tags).unwrap_or(0) != unique_tags.len() {
             return Err(laravel::abort_with(404, "Tag unavailable."));
         }
 
@@ -670,11 +658,12 @@ pub async fn cleanup_duplicate_tags(user: &User) -> laravel::Result<DuplicateCle
             .scalar::<bool>()
             .await?;
             if source_is_ancestor == Some(true) {
-                db::query!(
-                    "UPDATE discovery_tags SET parent_id = NULL, updated_at = clock_timestamp()
-                     WHERE user_id = {owner} AND id = {target_id}"
-                )
-                .update()
+                update!(DiscoveryTag::query().filter(
+                    DiscoveryTag::user_id.eq(user.id) & DiscoveryTag::id.eq(target_id)
+                ) {
+                    parent_id: None::<i64>,
+                    updated_at: laravel::now(),
+                })
                 .await?;
             }
 

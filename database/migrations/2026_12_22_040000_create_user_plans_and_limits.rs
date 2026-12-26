@@ -1,4 +1,4 @@
-use laravel::db::Transaction;
+use laravel::db::{self, Transaction};
 
 pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     tx.query(
@@ -28,28 +28,66 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     .statement()
     .await?;
 
-    tx.query(
-        "CREATE TABLE user_limit_overrides (
-            user_id BIGINT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-            max_telegram_connections INTEGER CHECK (max_telegram_connections IS NULL OR max_telegram_connections BETWEEN 0 AND 1000),
-            max_drives_per_connection INTEGER CHECK (max_drives_per_connection IS NULL OR max_drives_per_connection BETWEEN 0 AND 1000),
-            max_channel_drives INTEGER CHECK (max_channel_drives IS NULL OR max_channel_drives BETWEEN 0 AND 1000),
-            max_bot_connections INTEGER CHECK (max_bot_connections IS NULL OR max_bot_connections BETWEEN 0 AND 1000),
-            max_concurrent_uploads INTEGER CHECK (max_concurrent_uploads IS NULL OR max_concurrent_uploads BETWEEN 1 AND 1000),
-            updated_by_user_id BIGINT REFERENCES users(id) ON DELETE SET NULL,
-            created_at TIMESTAMPTZ(6) NOT NULL DEFAULT clock_timestamp(),
-            updated_at TIMESTAMPTZ(6) NOT NULL DEFAULT clock_timestamp()
-        )",
-    )
-    .statement()
-    .await?;
+    tx.schema()
+        .create("user_limit_overrides", |table| {
+            table.big_integer("user_id").primary();
+            table.integer("max_telegram_connections").nullable();
+            table.integer("max_drives_per_connection").nullable();
+            table.integer("max_channel_drives").nullable();
+            table.integer("max_bot_connections").nullable();
+            table.integer("max_concurrent_uploads").nullable();
+            table.big_integer("updated_by_user_id").nullable();
+            table
+                .timestamp_tz("created_at")
+                .default(db::raw!("clock_timestamp()"));
+            table
+                .timestamp_tz("updated_at")
+                .default(db::raw!("clock_timestamp()"));
 
-    tx.query(
-        "ALTER TABLE users
-         ADD COLUMN plan_id BIGINT REFERENCES user_plans(id) ON DELETE SET NULL",
-    )
-    .statement()
-    .await?;
+            table.check(
+                "user_limit_overrides_max_telegram_connections_check",
+                db::raw!("max_telegram_connections IS NULL OR max_telegram_connections BETWEEN 0 AND 1000"),
+            );
+            table.check(
+                "user_limit_overrides_max_drives_per_connection_check",
+                db::raw!("max_drives_per_connection IS NULL OR max_drives_per_connection BETWEEN 0 AND 1000"),
+            );
+            table.check(
+                "user_limit_overrides_max_channel_drives_check",
+                db::raw!("max_channel_drives IS NULL OR max_channel_drives BETWEEN 0 AND 1000"),
+            );
+            table.check(
+                "user_limit_overrides_max_bot_connections_check",
+                db::raw!("max_bot_connections IS NULL OR max_bot_connections BETWEEN 0 AND 1000"),
+            );
+            table.check(
+                "user_limit_overrides_max_concurrent_uploads_check",
+                db::raw!("max_concurrent_uploads IS NULL OR max_concurrent_uploads BETWEEN 1 AND 1000"),
+            );
+
+            table
+                .foreign("user_id")
+                .references("users", "id")
+                .name("user_limit_overrides_user_id_fkey")
+                .cascade_on_delete();
+            table
+                .foreign("updated_by_user_id")
+                .references("users", "id")
+                .name("user_limit_overrides_updated_by_user_id_fkey")
+                .null_on_delete();
+        })
+        .await?;
+
+    tx.schema()
+        .alter("users", |table| {
+            table.big_integer("plan_id").nullable();
+            table
+                .foreign("plan_id")
+                .references("user_plans", "id")
+                .name("users_plan_id_fkey")
+                .null_on_delete();
+        })
+        .await?;
 
     tx.query(
         "CREATE INDEX users_plan_id_idx

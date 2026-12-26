@@ -144,8 +144,7 @@ pub async fn list_encrypted_grants(user: &User) -> laravel::Result<EncryptedGran
         incoming: in_grants
             .iter()
             .filter(|g| {
-                g.expires_at.is_none_or(|exp| exp > now)
-                    && g.recipient_device.status == ProtectionDeviceStatus::Active
+                g.expires_at.is_none_or(|exp| exp > now) && g.recipient_device.status == ProtectionDeviceStatus::Active
             })
             .map(map_grant)
             .collect::<laravel::Result<_>>()?,

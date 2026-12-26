@@ -601,3 +601,59 @@ async fn reverb_connectivity_probe_and_error_classification_and_correlation_work
 
     Ok(())
 }
+
+#[laravel::test]
+async fn native_atomic_epochs_and_locked_read_through_fail_open(_app: Application) -> laravel::Result<()> {
+    use laravel::time::ToSpan;
+
+    cache::reset_metrics();
+
+    // 1. Atomic catalog_epoch increments via cache::increment_or_add and stays owner-isolated.
+    assert_eq!(cache::catalog_epoch(701).await, 0);
+    cache::bump_catalog_epoch(701).await;
+    let e1 = cache::catalog_epoch(701).await;
+    cache::bump_catalog_epoch(701).await;
+    let e2 = cache::catalog_epoch(701).await;
+    assert_eq!(e1, 1);
+    assert_eq!(e2, 2);
+    assert_eq!(cache::catalog_epoch(702).await, 0);
+
+    // 2. Admin dashboard async epoch advances monotonically in both cache store and local counter.
+    let admin_before = cache::admin_dashboard_epoch_async().await;
+    let admin_after = cache::bump_admin_dashboard_epoch_async().await;
+    assert!(admin_after > admin_before);
+    assert!(cache::admin_dashboard_epoch_async().await >= admin_after);
+
+    // 3. get_or_load_locked caches on first miss and serves subsequent hits without re-running loader.
+    let key = "roxi:v1:test:locked-singleflight";
+    let mut calls = 0_u32;
+    let first: String = cache::get_or_load_locked(key, 30.seconds(), 5.seconds(), || async {
+        calls += 1;
+        Ok("computed-once".to_owned())
+    })
+    .await?;
+    let second: String = cache::get_or_load_locked(key, 30.seconds(), 5.seconds(), || async {
+        calls += 1;
+        Ok("should-not-run".to_owned())
+    })
+    .await?;
+    assert_eq!(first, "computed-once");
+    assert_eq!(second, "computed-once");
+    assert_eq!(calls, 1);
+
+    // 4. When the underlying cache::lock is held past its wait budget, get_or_load_locked fails open
+    // and still returns fresh data from the loader without returning 503.
+    let busy_key = "roxi:v1:test:locked-busy-fail-open";
+    let held = laravel::cache::lock(&format!("{busy_key}:lock"), 10.seconds())?;
+    assert!(held.acquire().await?);
+    let errors_before = cache::snapshot().errors;
+    let fallback: String = cache::get_or_load_locked(busy_key, 30.seconds(), 5.seconds(), || async {
+        Ok("fail-open-value".to_owned())
+    })
+    .await?;
+    let _ = held.release().await;
+    assert_eq!(fallback, "fail-open-value");
+    assert!(cache::snapshot().errors > errors_before);
+
+    Ok(())
+}

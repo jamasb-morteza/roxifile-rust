@@ -46,6 +46,7 @@ import {
 } from '../../lib/tus-client';
 import { TransferStagingController } from '../../lib/transfer-staging';
 import type { TusRecoveryRecord } from '../../lib/tus-offline-recovery';
+import { RealtimeSubscriptionClient, readBrowserCsrfToken, readBrowserReverbConfig } from '../../lib/realtime';
 import { UploadDialog } from './UploadDialog';
 
 const button = buttonVariants({
@@ -987,6 +988,29 @@ export default memo(function TransferManager({
             window.removeEventListener('roxifile:transfer-refresh', wake);
         };
     }, [expanded, revision]);
+
+    const snapshotOwner = snapshot?.owner ?? null;
+    useEffect(() => {
+        if (!snapshotOwner) return;
+        const config = readBrowserReverbConfig();
+        if (!config) return;
+        const triggerRefresh = () => {
+            window.dispatchEvent(new Event('roxifile:transfer-refresh'));
+        };
+        const client = new RealtimeSubscriptionClient({
+            config,
+            channelName: `private-users.${snapshotOwner}`,
+            csrfToken: readBrowserCsrfToken,
+            onEvent: (eventName) => {
+                if (eventName === 'TransferUpdated') {
+                    triggerRefresh();
+                }
+            },
+            onSnapshotResync: triggerRefresh,
+        });
+        client.start();
+        return () => client.stop();
+    }, [snapshotOwner]);
 
     useEffect(() => {
         function openUpload() {

@@ -6,7 +6,8 @@ use super::super::services::telegram_auth;
 use super::administrators;
 use crate::config::{TelegramAuth, TelegramSystemMessaging};
 use crate::models::{
-    AppTelegramMessagingSetting, ManagedTelegramAccount, TelegramSession, TelegramSystemMessage, User,
+    AppTelegramMessagingSetting, ManagedTelegramAccount, TelegramSession, TelegramSessionState, TelegramSystemMessage,
+    User,
 };
 use laravel::{
     db,
@@ -466,7 +467,7 @@ pub async fn admin_session_owner(session_id: i64) -> laravel::Result<Option<i64>
     TelegramSession::query()
         .filter(
             TelegramSession::id.eq(session_id)
-                & TelegramSession::state.eq("authorized")
+                & TelegramSession::authorized()
                 & TelegramSession::invalid_session_at.is_null(),
         )
         .doesnt_have(TelegramSession::managed_account)
@@ -516,15 +517,15 @@ async fn load_admin_settings_snapshot() -> laravel::Result<TelegramSystemMessagi
     let admin_sessions = session_rows
         .into_iter()
         .map(|s| {
-            let state = if s.invalid_session_at.is_some() && s.state != "invalidated" {
+            let state = if s.invalid_session_at.is_some() && s.state != TelegramSessionState::Invalidated {
                 "invalid_session".to_owned()
             } else {
-                s.state
+                s.state.as_str().to_owned()
             };
             AdminTelegramSessionOption {
                 id: s.id.to_string(),
                 user_id: s.user_id.to_string(),
-                kind: s.kind,
+                kind: s.kind.as_str().to_owned(),
                 state,
                 account_id: s.telegram_account_id.map(|id| id.to_string()),
             }

@@ -305,7 +305,25 @@ pub(crate) async fn commit_verification_with_content(
     ensure_one(changed)?;
         crate::domains::catalog::materialize_verified(user,id,content).await?;
         crate::domains::storage::actions::telegram_handoff::verified(user,id).await
-    }).await
+    }).await?;
+    let _ = crate::events::TransferLifecycleTransitioned {
+        transfer_id: id,
+        user_id: user,
+        stage: crate::events::TransferLifecycleStage::Completed,
+        bytes: Some(size),
+    }
+    .dispatch()
+    .await;
+    let _ = crate::events::TransferUpdated {
+        transfer_id: id,
+        user_id: user,
+        stage: crate::events::TransferLifecycleStage::Completed.as_str().to_owned(),
+        bytes: Some(size),
+        revision: fence.saturating_add(1),
+    }
+    .dispatch()
+    .await;
+    Ok(())
 }
 
 /// Only a trusted settlement worker may call after all in-flight operations are
@@ -317,7 +335,25 @@ pub async fn settle_cancellation(lease: &UploadLease) -> laravel::Result<()> {
     let generation = lease.generation.get() as i64;
     let owner = lease.owner.as_str();
     let changed=db::query!("UPDATE upload_transfers SET state='cancelled',cancellation_settled_at=clock_timestamp(),fence=fence+1,lease_owner=NULL,lease_expires_at=NULL,updated_at=clock_timestamp() WHERE id={id} AND user_id={user} AND generation={generation} AND fence={fence} AND lease_owner={owner} AND lease_expires_at>clock_timestamp() AND state='cancellation_requested' AND publication_key IS NULL AND (spool_key IS NULL OR NOT EXISTS(SELECT 1 FROM upload_transfer_parts p WHERE p.transfer_id={id} AND p.acknowledged_at IS NULL))").update().await?;
-    ensure_one(changed)
+    ensure_one(changed)?;
+    let _ = crate::events::TransferLifecycleTransitioned {
+        transfer_id: id,
+        user_id: user,
+        stage: crate::events::TransferLifecycleStage::Cancelled,
+        bytes: None,
+    }
+    .dispatch()
+    .await;
+    let _ = crate::events::TransferUpdated {
+        transfer_id: id,
+        user_id: user,
+        stage: crate::events::TransferLifecycleStage::Cancelled.as_str().to_owned(),
+        bytes: None,
+        revision: fence.saturating_add(1),
+    }
+    .dispatch()
+    .await;
+    Ok(())
 }
 
 /// Persist cleanup intent; no file is deleted here. Failed transfers retain their

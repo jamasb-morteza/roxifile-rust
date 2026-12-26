@@ -2,7 +2,7 @@ use crate::domains::catalog::{
     self,
     dto::{SyncChangeEntry, SyncChangesPage},
 };
-use crate::models::User;
+use crate::models::{ProtectionDevice, ProtectionDeviceStatus, User};
 use laravel::db;
 
 pub async fn delta_changes(
@@ -50,11 +50,14 @@ pub async fn delta_changes(
         .select()
         .await?;
 
-        let active_devices =
-            db::query!("SELECT count(*)::bigint FROM protection_devices WHERE user_id = {owner} AND status = 'active'")
-                .scalar::<i64>()
-                .await?
-                .unwrap_or(0);
+        let active_devices = i64::try_from(
+            ProtectionDevice::query()
+                .filter(
+                    ProtectionDevice::user_id.eq(user.id) & ProtectionDevice::status.eq(ProtectionDeviceStatus::Active),
+                )
+                .count()
+                .await?,
+        )?;
 
         let mut changes = Vec::with_capacity(dir_rows.len() + file_rows.len());
         let mut next_cursor_unix = since_unix;

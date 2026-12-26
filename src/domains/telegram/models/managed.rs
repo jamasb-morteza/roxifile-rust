@@ -1,9 +1,65 @@
+use laravel::db::Condition;
 use laravel::model::{BelongsTo, HasMany, HasOne, model};
+use laravel::prelude::Enum;
 use laravel::time::Timestamp;
+use serde::{Deserialize, Serialize};
 
 use crate::domains::identity::models::user::User;
 use crate::domains::telegram::models::session::TelegramSession;
 use crate::domains::transfers::models::transfer::UploadTransfer;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum ManagedTelegramAccountState {
+    Paused,
+    Pairing,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum ManagedTelegramPairingState {
+    Issued,
+    Observed,
+    Paired,
+    Canceled,
+    Expired,
+    Revoked,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum ManagedTelegramDriveState {
+    Active,
+    PermissionLost,
+    Revoked,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum ManagedTelegramDestinationKind {
+    DirectUser,
+    Channel,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum ManagedTelegramUploadOrigin {
+    TusUpload,
+    InboxReference,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum ManagedTelegramInboxReceiptState {
+    Pending,
+    Imported,
+    SourceMissing,
+    QuotaExceeded,
+    SkippedOversize,
+    SkippedProtected,
+    SkippedEcho,
+    Failed,
+}
 
 #[model(table = "managed_telegram_accounts")]
 pub struct ManagedTelegramAccount {
@@ -12,7 +68,7 @@ pub struct ManagedTelegramAccount {
     pub owner_user_id: u64,
     pub telegram_account_id: i64,
     #[default]
-    pub state: String,
+    pub state: ManagedTelegramAccountState,
     #[default]
     pub label: String,
     #[default]
@@ -43,6 +99,12 @@ pub struct ManagedTelegramAccount {
     pub update_cursor: HasOne<Option<ManagedTelegramUpdateCursor>>,
 }
 
+impl ManagedTelegramAccount {
+    pub fn pairing() -> Condition {
+        ManagedTelegramAccount::state.eq(ManagedTelegramAccountState::Pairing)
+    }
+}
+
 #[model(table = "managed_telegram_pairings")]
 pub struct ManagedTelegramPairing {
     pub id: i64,
@@ -52,7 +114,7 @@ pub struct ManagedTelegramPairing {
     #[serde(skip)]
     pub code_digest: String,
     #[default]
-    pub state: String,
+    pub state: ManagedTelegramPairingState,
     pub peer_id: Option<i64>,
     pub expires_at: Timestamp,
     pub observed_at: Option<Timestamp>,
@@ -82,9 +144,9 @@ pub struct ManagedTelegramDrive {
     pub quota_bytes: i64,
     pub max_file_bytes: i64,
     #[default]
-    pub state: String,
+    pub state: ManagedTelegramDriveState,
     #[default]
-    pub destination_kind: String,
+    pub destination_kind: ManagedTelegramDestinationKind,
     pub destination_chat_id: Option<i64>,
     pub effective_target_id: i64,
     pub destination_title: Option<String>,
@@ -112,6 +174,23 @@ pub struct ManagedTelegramDrive {
     pub inbox_receipts: HasMany<ManagedTelegramInboxReceipt>,
     #[has_many(foreign_key = "drive_id")]
     pub uploads: HasMany<ManagedTelegramUpload>,
+}
+
+impl ManagedTelegramDrive {
+    pub fn active() -> Condition {
+        ManagedTelegramDrive::state.eq(ManagedTelegramDriveState::Active)
+    }
+
+    pub fn usable() -> Condition {
+        ManagedTelegramDrive::state.is_in([
+            ManagedTelegramDriveState::Active,
+            ManagedTelegramDriveState::PermissionLost,
+        ])
+    }
+
+    pub fn channels() -> Condition {
+        ManagedTelegramDrive::destination_kind.eq(ManagedTelegramDestinationKind::Channel)
+    }
 }
 
 #[model(table = "managed_telegram_channel_challenges")]
@@ -157,7 +236,7 @@ pub struct ManagedTelegramInboxReceipt {
     pub drive_id: i64,
     pub drive_generation: i64,
     pub user_id: u64,
-    pub peer_kind: String,
+    pub peer_kind: ManagedTelegramDestinationKind,
     pub peer_id: i64,
     pub message_id: i32,
     pub document_id: Option<i64>,
@@ -172,7 +251,7 @@ pub struct ManagedTelegramInboxReceipt {
     #[default]
     pub is_protected_payload: bool,
     #[default]
-    pub state: String,
+    pub state: ManagedTelegramInboxReceiptState,
     pub transfer_id: Option<i64>,
     pub file_id: Option<i64>,
     pub failure_reason: Option<String>,
@@ -221,11 +300,11 @@ pub struct ManagedTelegramUpload {
     pub peer_id: i64,
     pub dc_id: i32,
     #[default]
-    pub destination_kind: String,
+    pub destination_kind: ManagedTelegramDestinationKind,
     pub destination_chat_id: Option<i64>,
     pub effective_target_id: i64,
     #[default]
-    pub origin: String,
+    pub origin: ManagedTelegramUploadOrigin,
     pub created_at: Timestamp,
 
     #[belongs_to(foreign_key = "transfer_id")]

@@ -75,15 +75,20 @@ pub async fn append(user: &User, id: i64, expected: i32, source: Source) -> lara
         let current=db::query!("SELECT current_version FROM files WHERE id={id} AND user_id={owner} FOR UPDATE").scalar::<i32>().await?.ok_or_else(||laravel::abort(404))?;
         if expected!=current || current>=100{return Err(laravel::abort_with(409,"Version changed or history limit reached."));}
         let object=match source{
-            Source::File(source,expected_source)=>{
-                if source==id{return Err(laravel::abort_with(422,"Choose another verified file."));}
-                let f=file(user,source).await?;
-                require_visible(owner,f.directory_id).await?;
-                if f.deleted_at.is_some(){return Err(laravel::abort(404));}
-                let version=db::query!("SELECT current_version FROM files WHERE id={source} AND user_id={owner}").scalar::<i32>().await?.ok_or_else(||laravel::abort(404))?;
-                if version!=expected_source{return Err(laravel::abort_with(409,"Source version changed."));}
+            Source::File(source, expected_source) => {
+                if source == id {
+                    return Err(laravel::abort_with(422, "Choose another verified file."));
+                }
+                let f = file(user, source).await?;
+                require_visible(owner, f.directory_id).await?;
+                if f.deleted_at.is_some() {
+                    return Err(laravel::abort(404));
+                }
+                if f.current_version != expected_source {
+                    return Err(laravel::abort_with(409, "Source version changed."));
+                }
                 f.object_id
-            },
+            }
             Source::Version(number)=>{
                 if number<=0||number>=current{return Err(laravel::abort_with(422,"Choose an earlier version."));}
                 db::query!("SELECT object_id FROM file_versions WHERE file_id={id} AND user_id={owner} AND version_number={number}").scalar::<i64>().await?.ok_or_else(||laravel::abort(404))?

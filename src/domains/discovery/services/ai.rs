@@ -1,7 +1,8 @@
 use crate::domains::discovery::dto::ai::{AiPreferences, EMBEDDING_DIM};
+use laravel::http::client::Client;
+use laravel::time::ToSpan;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Duration;
 
 #[derive(Clone, Debug)]
 pub struct ComputedEmbedding {
@@ -163,35 +164,33 @@ pub async fn compute_embedding(prefs: &AiPreferences, text: &str) -> ComputedEmb
 }
 
 async fn request_ollama_embedding(base_url: &str, model: &str, prompt: &str) -> Result<Vec<f64>, ()> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(5))
-        .build()
-        .map_err(|_| ())?;
-
     let url = format!("{}/api/embeddings", base_url.trim_end_matches('/'));
-    let body = serde_json::to_vec(&serde_json::json!({
-        "model": model,
-        "prompt": prompt,
-    }))
-    .map_err(|_| ())?;
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let mut client = Client::new().timeout(5.seconds());
+    if let Ok(parsed) = url::Url::parse(&url)
+        && matches!(parsed.host_str(), Some("127.0.0.1" | "localhost" | "::1" | "[::1]"))
+    {
+        client = client.configure_transport(|transport| transport.no_proxy());
+    }
 
     let resp = client
         .post(url)
-        .header("Content-Type", "application/json")
-        .body(body)
-        .send()
+        .json(serde_json::json!({
+            "model": model,
+            "prompt": prompt,
+        }))
         .await
         .map_err(|_| ())?;
 
-    if !resp.status().is_success() {
+    if !resp.successful() {
         return Err(());
     }
 
-    let bytes = resp.bytes().await.map_err(|_| ())?;
+    let bytes = resp.bytes();
     if bytes.len() > 2 * 1024 * 1024 {
         return Err(());
     }
-    let parsed: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| ())?;
+    let parsed: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| ())?;
     let arr = parsed.get("embedding").and_then(|v| v.as_array()).ok_or(())?;
 
     let mut out = Vec::with_capacity(arr.len());

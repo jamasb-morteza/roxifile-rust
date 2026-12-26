@@ -11,25 +11,27 @@ use crate::http::handlers::welcome;
 
 pub fn routes(route: &mut Router) {
     crate::domains::identity::http::handlers::account::routes(route);
-    route.get(
-        "/admin/managed-telegram-accounts",
-        crate::domains::telegram::http::handlers::managed_accounts::index,
-    );
-    route
-        .put(
-            "/admin/managed-telegram-accounts/{id}",
-            crate::domains::telegram::http::handlers::managed_accounts::store,
-        )
-        .middleware(Throttle::per_minute(5).bucket("managed-telegram-register"))
-        .middleware(LimitBody::bytes(0));
-    route
-        .patch(
-            "/admin/managed-telegram-accounts/{id}",
-            crate::domains::telegram::http::handlers::managed_accounts::update,
-        )
-        .precognitive()
-        .middleware(Throttle::per_minute(40).bucket("managed-telegram-policy"))
-        .middleware(LimitBody::bytes(4096));
+    route.middleware(crate::http::middleware::admin()).group(|route| {
+        route.get(
+            "/admin/managed-telegram-accounts",
+            crate::domains::telegram::http::handlers::managed_accounts::index,
+        );
+        route
+            .put(
+                "/admin/managed-telegram-accounts/{id}",
+                crate::domains::telegram::http::handlers::managed_accounts::store,
+            )
+            .middleware(Throttle::per_minute(5).bucket("managed-telegram-register"))
+            .middleware(LimitBody::bytes(0));
+        route
+            .patch(
+                "/admin/managed-telegram-accounts/{id}",
+                crate::domains::telegram::http::handlers::managed_accounts::update,
+            )
+            .precognitive()
+            .middleware(Throttle::per_minute(40).bucket("managed-telegram-policy"))
+            .middleware(LimitBody::bytes(4096));
+    });
     use crate::domains::telegram::http::handlers::pairings;
     route.get("/account/telegram-pairings", pairings::status);
     route
@@ -101,41 +103,31 @@ pub fn routes(route: &mut Router) {
     );
     route.get("/storage-network", crate::domains::storage::http::handlers::mesh::page);
     route
-        .get(
-            "/clients/manifest.json",
-            crate::domains::storage::http::handlers::clients::manifest,
-        )
-        .middleware(Throttle::per_minute(60).bucket("client-downloads"))
-        .middleware(LimitBody::bytes(0));
-    route
-        .get(
-            "/clients/{platform}/install.sh",
-            crate::domains::storage::http::handlers::clients::install_sh,
-        )
-        .middleware(Throttle::per_minute(60).bucket("client-downloads"))
-        .middleware(LimitBody::bytes(0));
-    route
-        .get(
-            "/clients/{platform}/install.ps1",
-            crate::domains::storage::http::handlers::clients::install_ps1,
-        )
-        .middleware(Throttle::per_minute(60).bucket("client-downloads"))
-        .middleware(LimitBody::bytes(0));
-    route
-        .on(
-            &[Method::GET, Method::HEAD],
-            "/clients/{platform}/download",
-            crate::domains::storage::http::handlers::clients::download,
-        )
-        .middleware(Throttle::per_minute(60).bucket("client-downloads"))
-        .middleware(LimitBody::bytes(0));
-    route
-        .get(
-            "/clients/{platform}/download.sha256",
-            crate::domains::storage::http::handlers::clients::checksum,
-        )
-        .middleware(Throttle::per_minute(60).bucket("client-downloads"))
-        .middleware(LimitBody::bytes(0));
+        .middleware(crate::http::middleware::client_downloads_throttle())
+        .middleware(LimitBody::bytes(0))
+        .group(|route| {
+            route.get(
+                "/clients/manifest.json",
+                crate::domains::storage::http::handlers::clients::manifest,
+            );
+            route.get(
+                "/clients/{platform}/install.sh",
+                crate::domains::storage::http::handlers::clients::install_sh,
+            );
+            route.get(
+                "/clients/{platform}/install.ps1",
+                crate::domains::storage::http::handlers::clients::install_ps1,
+            );
+            route.on(
+                &[Method::GET, Method::HEAD],
+                "/clients/{platform}/download",
+                crate::domains::storage::http::handlers::clients::download,
+            );
+            route.get(
+                "/clients/{platform}/download.sha256",
+                crate::domains::storage::http::handlers::clients::checksum,
+            );
+        });
     route.get(
         "/storage-network/overview",
         crate::domains::storage::http::handlers::mesh::overview,

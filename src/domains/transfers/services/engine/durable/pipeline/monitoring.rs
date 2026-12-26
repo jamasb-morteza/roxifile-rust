@@ -122,7 +122,7 @@ pub(super) async fn checkpoint(user: i64, id: UploadId) -> Option<(i64, i64)> {
         return None;
     }
     let id = id.get();
-    let row = tokio::time::timeout(OBSERVATION_TIMEOUT, async {
+    let row = laravel::task::timeout(OBSERVATION_TIMEOUT, async {
         db::query!("SELECT generation,fence FROM upload_transfers WHERE id={id} AND user_id={user}")
             .select_one()
             .await
@@ -144,7 +144,7 @@ pub(super) async fn waiting(user: i64, id: UploadId, checkpoint: Option<(i64, i6
     let Ok(payload) = serde_json::to_string(value) else {
         return;
     };
-    let result = tokio::time::timeout(OBSERVATION_TIMEOUT, async {
+    let result = laravel::task::timeout(OBSERVATION_TIMEOUT, async {
         db::query!(
             "UPDATE upload_transfers SET concurrency_observation=CAST({payload} AS jsonb),
         concurrency_observed_at=clock_timestamp(),concurrency_generation={generation},concurrency_fence={fence}
@@ -172,7 +172,7 @@ pub(super) async fn leased(lease: &UploadLease, value: &Observation) {
     let Ok(payload) = serde_json::to_string(value) else {
         return;
     };
-    let result = tokio::time::timeout(OBSERVATION_TIMEOUT, async {
+    let result = laravel::task::timeout(OBSERVATION_TIMEOUT, async {
         db::query!(
             "UPDATE upload_transfers SET concurrency_observation=CAST({payload} AS jsonb),
         concurrency_observed_at=clock_timestamp(),concurrency_generation={generation},concurrency_fence={fence}

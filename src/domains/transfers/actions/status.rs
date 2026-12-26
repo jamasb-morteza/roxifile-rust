@@ -1,5 +1,8 @@
 use super::super::dto::status::{DownloadStatus, TransferDriveOption, TransferStatus, UploadStatus};
-use crate::{domains::catalog, models::User};
+use crate::{
+    domains::catalog,
+    models::{TelegramDestinationKind, TelegramSession, User},
+};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use laravel::db;
 
@@ -33,11 +36,27 @@ fn client_id(metadata: &str) -> Option<String> {
 
 pub(crate) async fn get_transfer_status(user: &User) -> laravel::Result<TransferStatus> {
     let owner = catalog::owner(user)?;
-    let sessions = db::query!("SELECT id FROM telegram_sessions WHERE user_id={owner} AND state='authorized' AND (kind='personal' OR (kind='bot' AND destination_kind IN ('channel','group') AND destination_chat_id IS NOT NULL)) AND invalid_session_at IS NULL AND authentication_required_at IS NULL AND dc_migration_required_at IS NULL AND verified_home_dc IS NOT NULL AND protected_upload_mode IS NULL AND NOT EXISTS (SELECT 1 FROM managed_telegram_accounts m WHERE m.session_id=telegram_sessions.id) ORDER BY id LIMIT 100").select().await?;
-    let connections = sessions
-        .into_iter()
-        .map(|row| row.try_get::<i64>("id").map(|id| id.to_string()))
-        .collect::<Result<Vec<_>, _>>()?;
+    let sessions = TelegramSession::query()
+        .filter(
+            TelegramSession::user_id.eq(user.id)
+                & TelegramSession::authorized()
+                & (TelegramSession::personal()
+                    | (TelegramSession::bot()
+                        & TelegramSession::destination_kind
+                            .is_in([TelegramDestinationKind::Channel, TelegramDestinationKind::Group])
+                        & TelegramSession::destination_chat_id.is_not_null()))
+                & TelegramSession::invalid_session_at.is_null()
+                & TelegramSession::authentication_required_at.is_null()
+                & TelegramSession::dc_migration_required_at.is_null()
+                & TelegramSession::verified_home_dc.is_not_null()
+                & TelegramSession::protected_upload_mode.is_null(),
+        )
+        .doesnt_have(TelegramSession::managed_account)
+        .order_by(TelegramSession::id.asc())
+        .limit(100)
+        .get()
+        .await?;
+    let connections = sessions.into_iter().map(|s| s.id.to_string()).collect::<Vec<_>>();
     let drive_rows = db::query!(
         "SELECT d.id, d.session_id, d.label, s.label AS account_label, d.destination_kind, d.destination_title, d.is_default,
                 CASE WHEN d.confirmed_sender_id IS NOT NULL THEN d.destination_chat_id END AS recipient_id

@@ -349,3 +349,126 @@ async fn workspaces_page_requires_auth_and_renders_inertia(app: Application) -> 
 
     Ok(())
 }
+
+fn broadcasting_app() -> laravel::Application {
+    app::testing::configure()
+        .with_envs([
+            ("BROADCAST_CONNECTION", "reverb"),
+            ("REVERB_APP_ID", "roxi-test-app"),
+            ("REVERB_APP_KEY", "roxi-test-key"),
+            ("REVERB_APP_SECRET", "roxi-test-secret"),
+        ])
+        .create()
+}
+
+#[laravel::test(app = broadcasting_app)]
+async fn broadcast_channels_authorize_users_transfers_and_workspace_presence(app: Application) -> laravel::Result<()> {
+    use app::models::UploadTransfer;
+
+    let _broadcasts = laravel::broadcast::fake();
+
+    let owner = User::factory().create().await?;
+    let member = User::factory().create().await?;
+    let stranger = User::factory().create().await?;
+
+    let transfer = UploadTransfer::factory()
+        .for_(UploadTransfer::user, &owner)
+        .create()
+        .await?;
+
+    let ws_res = app
+        .post("/workspaces")
+        .acting_as(&owner)
+        .json(json!({ "name": "Realtime Team", "description": "Presence test" }))
+        .await;
+    ws_res.assert_created();
+    let ws_id: i64 = ws_res.json()["id"].as_str().unwrap().parse().unwrap();
+
+    let invite = app
+        .post(format!("/workspaces/{ws_id}/invitations"))
+        .acting_as(&owner)
+        .json(json!({ "email": member.email, "role": "viewer" }))
+        .await;
+    invite.assert_created();
+    let invite_token = invite.json()["token"].as_str().unwrap().to_owned();
+    app.post(format!("/workspaces/invitations/{invite_token}/accept"))
+        .acting_as(&member)
+        .await
+        .assert_ok();
+
+    let socket_id = "12345.67890";
+
+    // Retired starter channel is denied.
+    app.post("/broadcasting/auth")
+        .acting_as(&owner)
+        .json(json!({ "socket_id": socket_id, "channel_name": "private-example-channel" }))
+        .await
+        .assert_status(403);
+
+    // Guest cannot subscribe to any private or presence channel.
+    app.post("/broadcasting/auth")
+        .json(json!({ "socket_id": socket_id, "channel_name": format!("private-users.{}", owner.id) }))
+        .await
+        .assert_status(403);
+
+    // Private user channel: owner allowed, stranger denied.
+    let user_auth = app
+        .post("/broadcasting/auth")
+        .acting_as(&owner)
+        .json(json!({ "socket_id": socket_id, "channel_name": format!("private-users.{}", owner.id) }))
+        .await;
+    user_auth.assert_ok();
+    assert!(user_auth.json()["auth"].as_str().unwrap().starts_with("roxi-test-key:"));
+
+    app.post("/broadcasting/auth")
+        .acting_as(&stranger)
+        .json(json!({ "socket_id": socket_id, "channel_name": format!("private-users.{}", owner.id) }))
+        .await
+        .assert_status(403);
+
+    // Private transfer channel: owner allowed, stranger and nonexistent transfer denied.
+    let transfer_auth = app
+        .post("/broadcasting/auth")
+        .acting_as(&owner)
+        .json(json!({ "socket_id": socket_id, "channel_name": format!("private-transfers.{}", transfer.id) }))
+        .await;
+    transfer_auth.assert_ok();
+    assert!(
+        transfer_auth.json()["auth"]
+            .as_str()
+            .unwrap()
+            .starts_with("roxi-test-key:")
+    );
+
+    app.post("/broadcasting/auth")
+        .acting_as(&stranger)
+        .json(json!({ "socket_id": socket_id, "channel_name": format!("private-transfers.{}", transfer.id) }))
+        .await
+        .assert_status(403);
+
+    app.post("/broadcasting/auth")
+        .acting_as(&owner)
+        .json(json!({ "socket_id": socket_id, "channel_name": "private-transfers.999999999" }))
+        .await
+        .assert_status(403);
+
+    // Presence workspace channel: owner & member allowed with signed channel_data; stranger denied.
+    let member_presence = app
+        .post("/broadcasting/auth")
+        .acting_as(&member)
+        .json(json!({ "socket_id": socket_id, "channel_name": format!("presence-workspaces.{ws_id}") }))
+        .await;
+    member_presence.assert_ok();
+    let channel_data: serde_json::Value =
+        serde_json::from_str(member_presence.json()["channel_data"].as_str().unwrap())?;
+    assert_eq!(channel_data["user_id"].as_str(), Some(member.id.to_string().as_str()));
+    assert_eq!(channel_data["user_info"]["name"].as_str(), Some(member.name.as_str()));
+
+    app.post("/broadcasting/auth")
+        .acting_as(&stranger)
+        .json(json!({ "socket_id": socket_id, "channel_name": format!("presence-workspaces.{ws_id}") }))
+        .await
+        .assert_status(403);
+
+    Ok(())
+}

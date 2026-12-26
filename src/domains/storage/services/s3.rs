@@ -1,6 +1,10 @@
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use reqwest::Client;
+use laravel::http::{
+    Method, StatusCode,
+    client::{Client, Response},
+};
+use laravel::time::ToSpan;
 use ring::hmac;
 use sha2::{Digest, Sha256};
 use url::Url;
@@ -167,27 +171,27 @@ pub fn sign_v4_headers(
     }
 }
 
-fn s3_http_client(url: &Url) -> laravel::Result<Client> {
+fn s3_http_client(url: &Url) -> Client {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let is_loopback = url
         .host_str()
         .map(str::to_ascii_lowercase)
         .is_some_and(|h| h == "127.0.0.1" || h == "localhost" || h == "[::1]");
-    let mut builder = Client::builder().timeout(Duration::from_secs(10));
+    let client = Client::new().timeout(10.seconds());
     if is_loopback {
-        builder = builder.no_proxy();
+        return client.configure_transport(|transport| transport.no_proxy());
     }
-    Ok(builder.build()?)
+    client
 }
 
 async fn signed_request(
     cfg: &S3ClientConfig,
-    method: reqwest::Method,
+    method: Method,
     object_key: Option<&str>,
     query: &[(&str, &str)],
     range: Option<&str>,
     body: Vec<u8>,
-) -> laravel::Result<reqwest::Response> {
+) -> laravel::Result<Response> {
     let mut url = build_target_url(cfg, object_key)?;
     if !query.is_empty() {
         let mut sorted: Vec<(&str, &str)> = query.to_vec();
@@ -206,46 +210,46 @@ async fn signed_request(
         &body,
         SystemTime::now(),
     );
-    let client = s3_http_client(&url)?;
+    let client = s3_http_client(&url);
     let mut req = client
-        .request(method, url)
+        .request(method, url.as_str())
         .header("Authorization", sig.authorization)
         .header("x-amz-date", sig.amz_date)
         .header("x-amz-content-sha256", sig.content_sha256);
     if let Some(range_header) = range {
         req = req.header("Range", range_header);
     }
-    let resp = req.body(body).send().await?;
-    Ok(resp)
+    if !body.is_empty() {
+        req = req.body(body, "application/octet-stream");
+    }
+    Ok(req.await?)
 }
 
 pub async fn probe_bucket(cfg: &S3ClientConfig) -> bool {
-    match signed_request(cfg, reqwest::Method::HEAD, None, &[], None, Vec::new()).await {
-        Ok(resp) => resp.status().is_success(),
+    match signed_request(cfg, Method::HEAD, None, &[], None, Vec::new()).await {
+        Ok(resp) => resp.successful(),
         Err(_) => false,
     }
 }
 
 pub async fn head_object(cfg: &S3ClientConfig, object_key: &str) -> laravel::Result<Option<u64>> {
-    let resp = signed_request(cfg, reqwest::Method::HEAD, Some(object_key), &[], None, Vec::new()).await?;
-    if resp.status() == reqwest::StatusCode::NOT_FOUND {
+    let resp = signed_request(cfg, Method::HEAD, Some(object_key), &[], None, Vec::new()).await?;
+    if resp.status() == StatusCode::NOT_FOUND {
         return Ok(None);
     }
-    if !resp.status().is_success() {
+    if !resp.successful() {
         return Err(laravel::abort_with(502, "S3 HeadObject failed."));
     }
     let len = resp
-        .headers()
-        .get(reqwest::header::CONTENT_LENGTH)
-        .and_then(|v| v.to_str().ok())
+        .header("content-length")
         .and_then(|s| s.parse::<u64>().ok())
         .unwrap_or(0);
     Ok(Some(len))
 }
 
 pub async fn put_object(cfg: &S3ClientConfig, object_key: &str, bytes: Vec<u8>) -> laravel::Result<()> {
-    let resp = signed_request(cfg, reqwest::Method::PUT, Some(object_key), &[], None, bytes).await?;
-    if !resp.status().is_success() {
+    let resp = signed_request(cfg, Method::PUT, Some(object_key), &[], None, bytes).await?;
+    if !resp.successful() {
         return Err(laravel::abort_with(502, "S3 PutObject failed."));
     }
     Ok(())
@@ -254,17 +258,17 @@ pub async fn put_object(cfg: &S3ClientConfig, object_key: &str, bytes: Vec<u8>) 
 pub async fn create_multipart_upload(cfg: &S3ClientConfig, object_key: &str) -> laravel::Result<String> {
     let resp = signed_request(
         cfg,
-        reqwest::Method::POST,
+        Method::POST,
         Some(object_key),
         &[("uploads", "")],
         None,
         Vec::new(),
     )
     .await?;
-    if !resp.status().is_success() {
+    if !resp.successful() {
         return Err(laravel::abort_with(502, "S3 CreateMultipartUpload failed."));
     }
-    let xml = resp.text().await?;
+    let xml = resp.text();
     parse_upload_id_xml(&xml).ok_or_else(|| laravel::abort_with(502, "S3 CreateMultipartUpload missing UploadId."))
 }
 
@@ -278,20 +282,18 @@ pub async fn upload_part(
     let part_str = part_number.to_string();
     let resp = signed_request(
         cfg,
-        reqwest::Method::PUT,
+        Method::PUT,
         Some(object_key),
         &[("partNumber", part_str.as_str()), ("uploadId", upload_id)],
         None,
         bytes,
     )
     .await?;
-    if !resp.status().is_success() {
+    if !resp.successful() {
         return Err(laravel::abort_with(502, "S3 UploadPart failed."));
     }
     let etag = resp
-        .headers()
-        .get(reqwest::header::ETAG)
-        .and_then(|v| v.to_str().ok())
+        .header("etag")
         .map(|s| s.trim().trim_matches('"').to_owned())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| format!("part-{part_number}"));
@@ -315,14 +317,14 @@ pub async fn complete_multipart_upload(
     xml.push_str("</CompleteMultipartUpload>");
     let resp = signed_request(
         cfg,
-        reqwest::Method::POST,
+        Method::POST,
         Some(object_key),
         &[("uploadId", upload_id)],
         None,
         xml.into_bytes(),
     )
     .await?;
-    if !resp.status().is_success() {
+    if !resp.successful() {
         return Err(laravel::abort_with(502, "S3 CompleteMultipartUpload failed."));
     }
     Ok(())
@@ -331,14 +333,14 @@ pub async fn complete_multipart_upload(
 pub async fn abort_multipart_upload(cfg: &S3ClientConfig, object_key: &str, upload_id: &str) -> laravel::Result<()> {
     let resp = signed_request(
         cfg,
-        reqwest::Method::DELETE,
+        Method::DELETE,
         Some(object_key),
         &[("uploadId", upload_id)],
         None,
         Vec::new(),
     )
     .await?;
-    if !resp.status().is_success() {
+    if !resp.successful() {
         return Err(laravel::abort_with(502, "S3 AbortMultipartUpload failed."));
     }
     Ok(())
@@ -346,11 +348,11 @@ pub async fn abort_multipart_upload(cfg: &S3ClientConfig, object_key: &str, uplo
 
 #[allow(dead_code)]
 pub async fn get_object(cfg: &S3ClientConfig, object_key: &str) -> laravel::Result<Vec<u8>> {
-    let resp = signed_request(cfg, reqwest::Method::GET, Some(object_key), &[], None, Vec::new()).await?;
-    if !resp.status().is_success() {
+    let resp = signed_request(cfg, Method::GET, Some(object_key), &[], None, Vec::new()).await?;
+    if !resp.successful() {
         return Err(laravel::abort_with(502, "S3 GetObject failed."));
     }
-    Ok(resp.bytes().await?.to_vec())
+    Ok(resp.bytes().to_vec())
 }
 
 pub async fn get_object_range(
@@ -363,20 +365,12 @@ pub async fn get_object_range(
         return Err(laravel::abort_with(422, "Invalid S3 range bounds."));
     }
     let range_hdr = format!("bytes={start}-{end_inclusive}");
-    let resp = signed_request(
-        cfg,
-        reqwest::Method::GET,
-        Some(object_key),
-        &[],
-        Some(&range_hdr),
-        Vec::new(),
-    )
-    .await?;
-    if resp.status() != reqwest::StatusCode::PARTIAL_CONTENT && resp.status() != reqwest::StatusCode::OK {
+    let resp = signed_request(cfg, Method::GET, Some(object_key), &[], Some(&range_hdr), Vec::new()).await?;
+    if resp.status() != StatusCode::PARTIAL_CONTENT && resp.status() != StatusCode::OK {
         return Err(laravel::abort_with(502, "S3 ranged GetObject failed."));
     }
     let expected = usize::try_from(end_inclusive - start + 1)?;
-    let bytes = resp.bytes().await?.to_vec();
+    let bytes = resp.bytes().to_vec();
     if bytes.len() != expected {
         return Err(laravel::abort_with(502, "S3 ranged GetObject length mismatch."));
     }
@@ -384,8 +378,8 @@ pub async fn get_object_range(
 }
 
 pub async fn delete_object(cfg: &S3ClientConfig, object_key: &str) -> laravel::Result<()> {
-    let resp = signed_request(cfg, reqwest::Method::DELETE, Some(object_key), &[], None, Vec::new()).await?;
-    if !resp.status().is_success() {
+    let resp = signed_request(cfg, Method::DELETE, Some(object_key), &[], None, Vec::new()).await?;
+    if !resp.successful() {
         return Err(laravel::abort_with(502, "S3 DeleteObject failed."));
     }
     Ok(())
@@ -404,6 +398,7 @@ fn parse_upload_id_xml(xml: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
@@ -430,6 +425,22 @@ mod tests {
         );
         assert_eq!(headers.amz_date, "20231114T221320Z");
         assert_ne!(headers.content_sha256, EMPTY_SHA256_HEX);
+    }
+
+    fn unit_http_app() -> laravel::Application {
+        laravel::Application::configure()
+            .replace_env(laravel::config::Env::default())
+            .with_envs([
+                ("APP_ENV", "testing"),
+                ("DB_CONNECTION", "postgres"),
+                (
+                    "DATABASE_URL",
+                    "postgresql://roxifile_rust_test@127.0.0.1:5432/roxi_storage_test",
+                ),
+                ("DB_TIME_PRECISION", "6"),
+                ("DB_MAX_CONNECTIONS", "10"),
+            ])
+            .create()
     }
 
     #[tokio::test]
@@ -472,10 +483,47 @@ mod tests {
             path_style: true,
         };
 
-        assert!(probe_bucket(&cfg).await);
-        put_object(&cfg, "hello.txt", b"s3-payload".to_vec()).await.unwrap();
-        assert_eq!(get_object(&cfg, "hello.txt").await.unwrap(), b"s3-payload");
-        delete_object(&cfg, "hello.txt").await.unwrap();
+        let app = unit_http_app();
+        app.scope(async || {
+            assert!(probe_bucket(&cfg).await);
+            put_object(&cfg, "hello.txt", b"s3-payload".to_vec()).await.unwrap();
+            assert_eq!(get_object(&cfg, "hello.txt").await.unwrap(), b"s3-payload");
+            delete_object(&cfg, "hello.txt").await.unwrap();
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn s3_client_supports_laravel_http_fake() {
+        let cfg = S3ClientConfig {
+            endpoint_url: "https://s3.example.test".to_owned(),
+            region: "us-east-1".to_owned(),
+            bucket: "demo-bucket".to_owned(),
+            key_prefix: "users/1".to_owned(),
+            access_key_id: "AKIA_TEST".to_owned(),
+            secret_access_key: "SECRET_TEST".to_owned(),
+            path_style: true,
+        };
+
+        let app = unit_http_app();
+        app.scope(async || {
+            let http = laravel::http::client::fake()
+                .with(
+                    "s3.example.test/*",
+                    laravel::http::client::response().body("faked-bytes"),
+                )
+                .prevent_stray_requests();
+
+            assert!(probe_bucket(&cfg).await);
+            assert_eq!(get_object(&cfg, "hello.txt").await.unwrap(), b"faked-bytes");
+            http.assert_sent(|req| {
+                req.url() == "https://s3.example.test/demo-bucket/users/1/hello.txt"
+                    && req
+                        .header("authorization")
+                        .is_some_and(|v| v.starts_with("AWS4-HMAC-SHA256 "))
+            });
+        })
+        .await;
     }
 
     #[test]

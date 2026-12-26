@@ -1101,8 +1101,8 @@ async fn bench_trial(
         forward_started = Instant::now();
         // Keep the worker's first part RPC in flight while an independent
         // ingress lease writes and commits the rest. No shared transaction.
-        let (report, ingress_result) = tokio::join!(runtime.forward(spool, binding, nz(width)), async {
-            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        let (report, ingress_result) = laravel::task::join!(runtime.forward(spool, binding, nz(width)), async {
+            laravel::task::sleep(std::time::Duration::from_millis(250)).await;
             bench_append(spool, user_id, id, 524288, &data[524288..1572864]).await?;
             bench_append(spool, user_id, id, 1572864, &data[1572864..]).await?;
             Ok::<f64, laravel::Error>(ingress_started.elapsed().as_secs_f64())
@@ -1292,7 +1292,7 @@ pub async fn system_messages_worker(
         }
         tokio::select! {
             _ = shutdown.wait() => break,
-            _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+            _ = laravel::task::sleep(Duration::from_secs(2)) => {}
         }
     }
     Ok(())

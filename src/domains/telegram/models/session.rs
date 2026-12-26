@@ -1,7 +1,10 @@
 use laravel::auth::policy;
-use laravel::model::{BelongsTo, BelongsToMany, HasMany, HasOne, join_row, model};
+use laravel::db::Condition;
+use laravel::model::{BelongsTo, BelongsToMany, Faker, HasMany, HasOne, IntoCreate, create, factory, join_row, model};
+use laravel::prelude::Enum;
 use laravel::str::Uuid;
 use laravel::time::Timestamp;
+use serde::{Deserialize, Serialize};
 
 use crate::domains::catalog::models::file::File;
 use crate::domains::identity::models::user::User;
@@ -9,13 +12,111 @@ use crate::domains::networking::models::proxy::TelegramProxy;
 use crate::domains::telegram::models::managed::ManagedTelegramAccount;
 use crate::domains::transfers::models::transfer::UploadTransfer;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum TelegramSessionKind {
+    Personal,
+    Bot,
+}
+
+impl TelegramSessionKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Personal => "personal",
+            Self::Bot => "bot",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum TelegramSessionState {
+    Pending,
+    Authorized,
+    Invalidated,
+}
+
+impl TelegramSessionState {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Authorized => "authorized",
+            Self::Invalidated => "invalidated",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum TelegramCircuitState {
+    Closed,
+    Open,
+    HalfOpen,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum TelegramRouteMode {
+    Proxy,
+    Direct,
+    External,
+    Idle,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum TelegramDestinationKind {
+    SavedMessages,
+    Channel,
+    Group,
+    PrivateChat,
+    BotChat,
+}
+
+impl TelegramDestinationKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::SavedMessages => "saved_messages",
+            Self::Channel => "channel",
+            Self::Group => "group",
+            Self::PrivateChat => "private_chat",
+            Self::BotChat => "bot_chat",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum TelegramEventSeverity {
+    Info,
+    Warning,
+    Error,
+}
+
+impl TelegramEventSeverity {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Info => "info",
+            Self::Warning => "warning",
+            Self::Error => "error",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum TelegramGrantKind {
+    Shared,
+    Invite,
+}
+
 #[model(table = "telegram_sessions")]
 pub struct TelegramSession {
     pub id: i64,
     pub user_id: u64,
-    pub kind: String,
+    pub kind: TelegramSessionKind,
     #[default]
-    pub state: String,
+    pub state: TelegramSessionState,
     pub telegram_account_id: Option<i64>,
     #[serde(skip)]
     pub encrypted_snapshot: Option<String>,
@@ -40,7 +141,7 @@ pub struct TelegramSession {
     #[default]
     pub is_default: bool,
     #[default]
-    pub destination_kind: String,
+    pub destination_kind: TelegramDestinationKind,
     pub destination_chat_id: Option<i64>,
     pub destination_title: Option<String>,
     pub quota_bytes: Option<i64>,
@@ -48,7 +149,7 @@ pub struct TelegramSession {
     #[default]
     pub shared_enabled: bool,
     #[default]
-    pub circuit_state: String,
+    pub circuit_state: TelegramCircuitState,
     #[default]
     pub circuit_failure_count: i32,
     pub circuit_opened_at: Option<Timestamp>,
@@ -61,7 +162,7 @@ pub struct TelegramSession {
     pub circuit_transitions_total: i64,
     #[default]
     pub proxy_failure_limit: i16,
-    pub route_mode: Option<String>,
+    pub route_mode: Option<TelegramRouteMode>,
     // `active_proxy_ids` is a PostgreSQL ARRAY column, unsupported by laravel-rust 0.4.0 Decode.
     #[serde(skip)]
     pub verified_phone_tag: Option<String>,
@@ -98,6 +199,24 @@ pub struct TelegramSession {
     pub fallback_proxies: BelongsToMany<TelegramProxy, TelegramSessionProxyFallback>,
 }
 
+impl TelegramSession {
+    pub fn active() -> Condition {
+        TelegramSession::state.ne(TelegramSessionState::Invalidated)
+    }
+
+    pub fn authorized() -> Condition {
+        TelegramSession::state.eq(TelegramSessionState::Authorized)
+    }
+
+    pub fn personal() -> Condition {
+        TelegramSession::kind.eq(TelegramSessionKind::Personal)
+    }
+
+    pub fn bot() -> Condition {
+        TelegramSession::kind.eq(TelegramSessionKind::Bot)
+    }
+}
+
 #[join_row(table = "telegram_session_proxy_fallbacks")]
 pub struct TelegramSessionProxyFallback {
     pub user_id: u64,
@@ -121,6 +240,36 @@ impl TelegramSessionPolicy {
     }
 }
 
+#[factory(TelegramSession)]
+pub struct TelegramSessionFactory;
+
+impl TelegramSessionFactory {
+    fn definition(fake: &mut Faker) -> impl IntoCreate<TelegramSession> {
+        create!(TelegramSession {
+            user: User::factory(),
+            kind: TelegramSessionKind::Personal,
+            label: format!("Telegram {}", fake.unique().number::<u32>(1..999_999)),
+        })
+    }
+
+    pub fn authorized(self) -> Self {
+        self.state(|session, fake| {
+            let account_id = i64::from(fake.unique().number::<u32>(10_000..999_999));
+            session
+                .state(TelegramSessionState::Authorized)
+                .telegram_account_id(account_id)
+                .encrypted_snapshot("enc-factory-snapshot")
+                .verified_home_dc(4)
+                .first_connected_at(laravel::now())
+                .last_authorized_at(laravel::now())
+        })
+    }
+
+    pub fn bot(self) -> Self {
+        self.state(|session, _| session.kind(TelegramSessionKind::Bot))
+    }
+}
+
 #[model(table = "telegram_drives")]
 pub struct TelegramDrive {
     pub id: i64,
@@ -128,7 +277,7 @@ pub struct TelegramDrive {
     pub user_id: u64,
     #[default]
     pub label: String,
-    pub destination_kind: String,
+    pub destination_kind: TelegramDestinationKind,
     pub destination_chat_id: Option<i64>,
     pub destination_title: Option<String>,
     pub quota_bytes: Option<i64>,
@@ -143,6 +292,16 @@ pub struct TelegramDrive {
     pub session: BelongsTo<TelegramSession>,
     #[belongs_to]
     pub user: BelongsTo<User>,
+}
+
+impl TelegramDrive {
+    pub fn defaults() -> Condition {
+        TelegramDrive::is_default.eq(true)
+    }
+
+    pub fn channels() -> Condition {
+        TelegramDrive::destination_kind.eq(TelegramDestinationKind::Channel)
+    }
 }
 
 pub struct TelegramDrivePolicy;
@@ -162,6 +321,20 @@ impl TelegramDrivePolicy {
     }
 }
 
+#[factory(TelegramDrive)]
+pub struct TelegramDriveFactory;
+
+impl TelegramDriveFactory {
+    fn definition(fake: &mut Faker) -> impl IntoCreate<TelegramDrive> {
+        create!(TelegramDrive {
+            session: TelegramSession::factory(),
+            user: User::factory(),
+            label: format!("Drive {}", fake.unique().number::<u32>(1..999_999)),
+            destination_kind: TelegramDestinationKind::SavedMessages,
+        })
+    }
+}
+
 #[model(table = "telegram_connection_events")]
 pub struct TelegramConnectionEvent {
     pub id: i64,
@@ -169,7 +342,7 @@ pub struct TelegramConnectionEvent {
     pub user_id: u64,
     pub event_kind: String,
     #[default]
-    pub severity: String,
+    pub severity: TelegramEventSeverity,
     pub reason_code: Option<String>,
     pub summary: String,
     #[default]
@@ -188,7 +361,7 @@ pub struct TelegramConnectionGrant {
     pub session_id: i64,
     pub owner_user_id: u64,
     pub grantee_user_id: u64,
-    pub grant_kind: String,
+    pub grant_kind: TelegramGrantKind,
     pub quota_bytes: Option<i64>,
     pub revoked_at: Option<Timestamp>,
     pub created_at: Timestamp,
@@ -199,6 +372,12 @@ pub struct TelegramConnectionGrant {
     pub owner: BelongsTo<User>,
     #[belongs_to(foreign_key = "grantee_user_id")]
     pub grantee: BelongsTo<User>,
+}
+
+impl TelegramConnectionGrant {
+    pub fn active() -> Condition {
+        TelegramConnectionGrant::revoked_at.is_null()
+    }
 }
 
 #[model(table = "telegram_connection_invites")]
@@ -222,6 +401,14 @@ pub struct TelegramConnectionInvite {
     pub owner: BelongsTo<User>,
     #[belongs_to(foreign_key = "accepted_by_user_id")]
     pub accepted_by: BelongsTo<Option<User>>,
+}
+
+impl TelegramConnectionInvite {
+    pub fn active() -> Condition {
+        TelegramConnectionInvite::revoked_at.is_null()
+            & TelegramConnectionInvite::accepted_at.is_null()
+            & TelegramConnectionInvite::expires_at.is_future()
+    }
 }
 
 #[model(table = "telegram_chat_documents")]

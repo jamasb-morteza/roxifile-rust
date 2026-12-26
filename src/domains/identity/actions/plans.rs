@@ -198,21 +198,21 @@ pub(crate) async fn user_limits_and_usage(actor: &User) -> laravel::Result<UserL
     let active_telegram_connections = i64::try_from(
         actor
             .telegram_sessions()
-            .filter(TelegramSession::state.ne("invalidated"))
+            .filter(TelegramSession::active())
             .count()
             .await?,
     )?;
     let active_bot_connections = i64::try_from(
         actor
             .telegram_sessions()
-            .filter(TelegramSession::kind.eq("bot") & TelegramSession::state.ne("invalidated"))
+            .filter(TelegramSession::bot() & TelegramSession::active())
             .count()
             .await?,
     )?;
     let personal_channel_drives = i64::try_from(
         actor
             .telegram_drives()
-            .filter(TelegramDrive::destination_kind.eq("channel"))
+            .filter(TelegramDrive::channels())
             .count()
             .await?,
     )?;
@@ -220,8 +220,8 @@ pub(crate) async fn user_limits_and_usage(actor: &User) -> laravel::Result<UserL
         ManagedTelegramDrive::query()
             .filter(
                 ManagedTelegramDrive::user_id.eq(actor.id)
-                    & ManagedTelegramDrive::destination_kind.eq("channel")
-                    & ManagedTelegramDrive::state.is_in(["active", "permission_lost"]),
+                    & ManagedTelegramDrive::channels()
+                    & ManagedTelegramDrive::usable(),
             )
             .count()
             .await?,
@@ -229,18 +229,7 @@ pub(crate) async fn user_limits_and_usage(actor: &User) -> laravel::Result<UserL
     let active_concurrent_uploads = i64::try_from(
         actor
             .upload_transfers()
-            .filter(
-                UploadTransfer::tus_terminated_at.is_null()
-                    & (UploadTransfer::tus_expires_at.is_null() | UploadTransfer::tus_expires_at.is_future())
-                    & UploadTransfer::state.is_in([
-                        "queued",
-                        "transferring",
-                        "retry_waiting",
-                        "ready_to_publish",
-                        "publishing",
-                        "verifying",
-                    ]),
-            )
+            .filter(UploadTransfer::in_flight())
             .count()
             .await?,
     )?;
@@ -327,7 +316,7 @@ pub(in crate::domains::identity) async fn create_plan(
     })
     .await?;
 
-    crate::observability::cache::bump_admin_dashboard_epoch();
+    crate::observability::cache::request_invalidation(crate::events::CacheInvalidationScope::AdminDashboard).await;
     load_plan_item(plan_id).await
 }
 
@@ -401,7 +390,7 @@ pub(in crate::domains::identity) async fn update_plan(
     })
     .await?;
 
-    crate::observability::cache::bump_admin_dashboard_epoch();
+    crate::observability::cache::request_invalidation(crate::events::CacheInvalidationScope::AdminDashboard).await;
     load_plan_item(plan_id).await
 }
 
@@ -438,7 +427,7 @@ pub(in crate::domains::identity) async fn set_default_plan(
     })
     .await?;
 
-    crate::observability::cache::bump_admin_dashboard_epoch();
+    crate::observability::cache::request_invalidation(crate::events::CacheInvalidationScope::AdminDashboard).await;
     list_plans_internal().await
 }
 
@@ -544,7 +533,7 @@ pub(in crate::domains::identity) async fn assign_user_limits(
     })
     .await?;
 
-    crate::observability::cache::bump_admin_dashboard_epoch();
+    crate::observability::cache::request_invalidation(crate::events::CacheInvalidationScope::AdminDashboard).await;
     let effective = effective_limits(target_user_id).await?;
     Ok((
         effective,

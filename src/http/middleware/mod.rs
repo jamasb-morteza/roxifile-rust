@@ -1,9 +1,15 @@
+mod groups;
 mod handle_inertia_requests;
+pub mod throttle;
 
 use laravel::http::{Next, middleware};
 use laravel::prelude::*;
 
+pub use groups::{
+    ApiTokenScopes, ApiTokens, admin, api_bearer, authenticated, require_api_scope, require_verified_admin, verified,
+};
 pub use handle_inertia_requests::HandleInertiaRequests;
+pub use throttle::{admin_plans_throttle, api_rate_limit_for_plan, client_downloads_throttle, throttle_api_by_plan};
 
 fn valid_correlation_id(raw: &str) -> Option<&str> {
     let trimmed = raw.trim();
@@ -47,11 +53,6 @@ pub async fn request_correlation_id(request: Request, next: Next) -> Response {
         "HTTP request correlated"
     );
     response.with_header("x-request-id", &request_id)
-}
-
-#[middleware]
-pub async fn example_middleware(request: Request, next: Next) -> Response {
-    next.run(request).await
 }
 
 pub mod recent_password;

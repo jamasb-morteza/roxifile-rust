@@ -70,7 +70,10 @@ pub async fn register_device(user: &User, input: RegisterDeviceInput) -> laravel
             .exists()
             .await?;
         if exists {
-            return Err(laravel::abort_with(409, "Device key fingerprint is already registered."));
+            return Err(laravel::abort_with(
+                409,
+                "Device key fingerprint is already registered.",
+            ));
         }
 
         let device = create!(ProtectionDevice {
@@ -107,7 +110,10 @@ pub async fn verify_device_proof(user: &User, device_id: i64, proof_digest: &str
         }
 
         if device.status != ProtectionDeviceStatus::PendingProof {
-            return Err(laravel::abort_with(409, "Device challenge is no longer pending verification."));
+            return Err(laravel::abort_with(
+                409,
+                "Device challenge is no longer pending verification.",
+            ));
         }
         let now = laravel::now().timestamp();
         let unexpired = device.challenge_expires_at.is_some_and(|exp| exp > now);
@@ -166,7 +172,10 @@ pub async fn rotate_device(
             .exists()
             .await?;
         if exists {
-            return Err(laravel::abort_with(409, "Replacement device fingerprint is already registered."));
+            return Err(laravel::abort_with(
+                409,
+                "Replacement device fingerprint is already registered.",
+            ));
         }
 
         update!(old_device {
@@ -219,12 +228,12 @@ pub async fn revoke_device(user: &User, device_id: i64) -> laravel::Result<Devic
             })
             .await?;
 
-            db::query!(
-                "UPDATE protection_trusted_recipients
-                 SET revoked_at = clock_timestamp()
-                 WHERE recipient_device_id = {device_id} AND revoked_at IS NULL"
-            )
-            .update()
+            update!(ProtectionTrustedRecipient::query().filter(
+                ProtectionTrustedRecipient::recipient_device_id.eq(device_id)
+                    & ProtectionTrustedRecipient::revoked_at.is_null(),
+            ) {
+                revoked_at: Some(revoked_now),
+            })
             .await?;
         }
 
@@ -286,7 +295,10 @@ pub async fn trust_recipient_device(
             return Err(laravel::abort_with(409, "Recipient device is not verified and active."));
         }
         if !constant_time_eq(target.fingerprint.trim().as_bytes(), verified_fp.as_bytes()) {
-            return Err(laravel::abort_with(409, "Verified fingerprint does not match recipient device."));
+            return Err(laravel::abort_with(
+                409,
+                "Verified fingerprint does not match recipient device.",
+            ));
         }
 
         let trust = if let Some(mut existing) = ProtectionTrustedRecipient::query()

@@ -1,9 +1,56 @@
 use laravel::auth::policy;
-use laravel::model::{BelongsTo, HasMany, model};
+use laravel::db::Condition;
+use laravel::model::{BelongsTo, Faker, HasMany, IntoCreate, create, factory, model};
+use laravel::prelude::Enum;
 use laravel::str::Uuid;
 use laravel::time::Timestamp;
+use serde::{Deserialize, Serialize};
 
 use crate::domains::identity::models::user::User;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum ProxyProbeSource {
+    Manual,
+    Scheduled,
+    Legacy,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum ProxyProbeMode {
+    Basic,
+    Extended,
+    Legacy,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum ProxyProbeRunState {
+    Running,
+    Completed,
+    Interrupted,
+    Superseded,
+    ConfigurationError,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum ProxyProbeResult {
+    Reachable,
+    Unreachable,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum ProxyProbeOutcome {
+    Ok,
+    Failed,
+    Timeout,
+    Skipped,
+    AuthRejected,
+}
 
 #[model(table = "telegram_proxies")]
 pub struct TelegramProxy {
@@ -30,6 +77,16 @@ pub struct TelegramProxy {
     pub probes: HasMany<TelegramProxyProbe>,
 }
 
+impl TelegramProxy {
+    pub fn active() -> Condition {
+        TelegramProxy::enabled.eq(true)
+    }
+
+    pub fn scheduled_active() -> Condition {
+        TelegramProxy::enabled.eq(true) & TelegramProxy::scheduled.eq(true)
+    }
+}
+
 pub struct TelegramProxyPolicy;
 
 #[policy]
@@ -47,6 +104,23 @@ impl TelegramProxyPolicy {
     }
 }
 
+#[factory(TelegramProxy)]
+pub struct TelegramProxyFactory;
+
+impl TelegramProxyFactory {
+    fn definition(fake: &mut Faker) -> impl IntoCreate<TelegramProxy> {
+        create!(TelegramProxy {
+            user: User::factory(),
+            name: format!("Proxy {}", fake.unique().number::<u32>(1..999_999)),
+            encrypted_route: "enc-socks5-factory-route",
+        })
+    }
+
+    pub fn disabled(self) -> Self {
+        self.state(|proxy, _| proxy.enabled(false))
+    }
+}
+
 #[model(table = "telegram_proxy_probe_runs")]
 pub struct TelegramProxyProbeRun {
     #[key]
@@ -54,10 +128,10 @@ pub struct TelegramProxyProbeRun {
     pub proxy_id: i64,
     pub user_id: u64,
     pub revision: i64,
-    pub source: String,
-    pub mode: String,
-    pub state: String,
-    pub result: Option<String>,
+    pub source: ProxyProbeSource,
+    pub mode: ProxyProbeMode,
+    pub state: ProxyProbeRunState,
+    pub result: Option<ProxyProbeResult>,
     pub failure_layer: Option<String>,
     pub failure_code: Option<String>,
     pub started_at: Timestamp,
@@ -83,7 +157,7 @@ pub struct TelegramProxyProbe {
     pub finished_at: Timestamp,
     pub duration_ms: i64,
     pub layer: String,
-    pub outcome: String,
+    pub outcome: ProxyProbeOutcome,
     pub http_status: Option<i16>,
     pub answer_count: Option<i32>,
     pub out_segments: Option<i64>,

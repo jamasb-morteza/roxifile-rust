@@ -12,7 +12,6 @@ static CACHE_ERRORS: AtomicU64 = AtomicU64::new(0);
 static CACHE_INVALIDATIONS: AtomicU64 = AtomicU64::new(0);
 static CACHE_OVERSIZED_SKIPS: AtomicU64 = AtomicU64::new(0);
 static CACHE_ESTIMATED_ENTRIES: AtomicU64 = AtomicU64::new(0);
-static CATALOG_EPOCH_SEQ: AtomicU64 = AtomicU64::new(1);
 static ADMIN_DASHBOARD_EPOCH_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -126,8 +125,24 @@ pub fn max_cache_value_bytes() -> u64 {
         .unwrap_or_else(|| crate::config::ResourceBudgets::default().max_cache_value_bytes)
 }
 
+pub fn admin_dashboard_epoch_key() -> &'static str {
+    "roxi:v1:admin:dashboard:epoch"
+}
+
 pub fn admin_dashboard_epoch() -> u64 {
     ADMIN_DASHBOARD_EPOCH_SEQ.load(Ordering::Relaxed)
+}
+
+pub async fn admin_dashboard_epoch_async() -> u64 {
+    let local = ADMIN_DASHBOARD_EPOCH_SEQ.load(Ordering::Relaxed);
+    match cache::get::<i64>(admin_dashboard_epoch_key()).await {
+        Ok(Some(v)) => u64::try_from(v).unwrap_or(0).max(local),
+        Ok(None) => local,
+        Err(_) => {
+            CACHE_ERRORS.fetch_add(1, Ordering::Relaxed);
+            local
+        }
+    }
 }
 
 pub fn bump_admin_dashboard_epoch() -> u64 {
@@ -135,8 +150,79 @@ pub fn bump_admin_dashboard_epoch() -> u64 {
     ADMIN_DASHBOARD_EPOCH_SEQ.fetch_add(1, Ordering::Relaxed) + 1
 }
 
+pub async fn bump_admin_dashboard_epoch_async() -> u64 {
+    let local = ADMIN_DASHBOARD_EPOCH_SEQ.fetch_add(1, Ordering::Relaxed) + 1;
+    CACHE_INVALIDATIONS.fetch_add(1, Ordering::Relaxed);
+    match cache::increment_or_add(admin_dashboard_epoch_key(), 1, 3600.seconds()).await {
+        Ok(v) => u64::try_from(v).unwrap_or(local).max(local),
+        Err(_) => {
+            CACHE_ERRORS.fetch_add(1, Ordering::Relaxed);
+            local
+        }
+    }
+}
+
 pub fn admin_dashboard_stats_key(epoch: u64, fp: &str) -> String {
     format!("roxi:v1:admin:dashboard:e{epoch}:fp{fp}")
+}
+
+/// Fail-open single-flight read-through loader backed by `laravel::cache::lock`
+/// to prevent cache stampedes on expensive aggregate queries while preserving
+/// bounded-size enforcement and hit/miss/error metrics.
+pub async fn get_or_load_locked<T, F, Fut>(
+    key: &str,
+    ttl: laravel::time::Span,
+    lock_ttl: laravel::time::Span,
+    loader: F,
+) -> laravel::Result<T>
+where
+    T: Serialize + DeserializeOwned,
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = laravel::Result<T>>,
+{
+    match cache::get::<T>(key).await {
+        Ok(Some(value)) => {
+            CACHE_HITS.fetch_add(1, Ordering::Relaxed);
+            return Ok(value);
+        }
+        Ok(None) => {}
+        Err(_) => {
+            CACHE_ERRORS.fetch_add(1, Ordering::Relaxed);
+            return loader().await;
+        }
+    }
+
+    let lock_name = format!("{key}:lock");
+    let lock = match cache::lock(&lock_name, lock_ttl) {
+        Ok(lock) => lock,
+        Err(_) => {
+            CACHE_ERRORS.fetch_add(1, Ordering::Relaxed);
+            return get_or_load(key, ttl, loader).await;
+        }
+    };
+
+    let mut loader = Some(loader);
+    match lock
+        .block(2.seconds())
+        .get(|| async {
+            let loader = loader.take().expect("lock callback runs at most once");
+            get_or_load(key, ttl, loader).await
+        })
+        .await
+    {
+        Ok(value) => Ok(value),
+        Err(err) => {
+            if let Some(loader) = loader.take() {
+                CACHE_ERRORS.fetch_add(1, Ordering::Relaxed);
+                if let Ok(Some(value)) = cache::get::<T>(key).await {
+                    CACHE_HITS.fetch_add(1, Ordering::Relaxed);
+                    return Ok(value);
+                }
+                return loader().await;
+            }
+            Err(err)
+        }
+    }
 }
 
 pub async fn get_or_load<T, F, Fut>(key: &str, ttl: laravel::time::Span, loader: F) -> laravel::Result<T>
@@ -227,8 +313,8 @@ pub async fn invalidate_storage_capabilities(owner: i64) {
 }
 
 pub async fn catalog_epoch(owner: i64) -> u64 {
-    match cache::get::<u64>(&catalog_epoch_key(owner)).await {
-        Ok(Some(v)) => v,
+    match cache::get::<i64>(&catalog_epoch_key(owner)).await {
+        Ok(Some(v)) => u64::try_from(v).unwrap_or(0),
         Ok(None) => 0,
         Err(_) => {
             CACHE_ERRORS.fetch_add(1, Ordering::Relaxed);
@@ -238,13 +324,37 @@ pub async fn catalog_epoch(owner: i64) -> u64 {
 }
 
 pub async fn bump_catalog_epoch(owner: i64) {
-    let next = CATALOG_EPOCH_SEQ.fetch_add(1, Ordering::Relaxed);
-    match cache::put(&catalog_epoch_key(owner), &next, 3600.seconds()).await {
+    match cache::increment_or_add(&catalog_epoch_key(owner), 1, 3600.seconds()).await {
         Ok(_) => {
             CACHE_INVALIDATIONS.fetch_add(1, Ordering::Relaxed);
         }
         Err(_) => {
             CACHE_ERRORS.fetch_add(1, Ordering::Relaxed);
         }
+    }
+}
+
+pub async fn apply_invalidation(scope: crate::events::CacheInvalidationScope) {
+    use crate::events::CacheInvalidationScope;
+    match scope {
+        CacheInvalidationScope::Tags { owner } => invalidate_tags(owner).await,
+        CacheInvalidationScope::SavedSearches { owner } => invalidate_saved_searches(owner).await,
+        CacheInvalidationScope::MediaChats { owner } => invalidate_media_chats(owner).await,
+        CacheInvalidationScope::MusicStats { owner } => invalidate_music_stats(owner).await,
+        CacheInvalidationScope::StorageCapabilities { owner } => invalidate_storage_capabilities(owner).await,
+        CacheInvalidationScope::CatalogEpoch { owner } => bump_catalog_epoch(owner).await,
+        CacheInvalidationScope::AdminDashboard => {
+            let _ = bump_admin_dashboard_epoch_async().await;
+        }
+    }
+}
+
+pub async fn request_invalidation(scope: crate::events::CacheInvalidationScope) {
+    if (crate::events::CacheInvalidationRequested { scope })
+        .dispatch()
+        .await
+        .is_err()
+    {
+        apply_invalidation(scope).await;
     }
 }

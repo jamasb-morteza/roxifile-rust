@@ -1,19 +1,39 @@
-use laravel::db::Transaction;
+use laravel::db::{self, Transaction};
 
 pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
-    tx.query(
-        "ALTER TABLE telegram_sessions
-            ADD COLUMN account_display_name TEXT CHECK (account_display_name IS NULL OR char_length(account_display_name) <= 200),
-            ADD COLUMN account_username TEXT CHECK (account_username IS NULL OR char_length(account_username) <= 64),
-            ADD COLUMN masked_phone TEXT CHECK (masked_phone IS NULL OR (kind = 'personal' AND telegram_account_id IS NOT NULL AND char_length(masked_phone) <= 32)),
-            ADD COLUMN first_connected_at TIMESTAMPTZ(6),
-            ADD COLUMN last_authorized_at TIMESTAMPTZ(6),
-            ADD COLUMN disconnected_at TIMESTAMPTZ(6),
-            ADD COLUMN disconnect_reason_code TEXT CHECK (disconnect_reason_code IS NULL OR char_length(disconnect_reason_code) <= 64),
-            ADD COLUMN disconnect_reason_detail TEXT CHECK (disconnect_reason_detail IS NULL OR char_length(disconnect_reason_detail) <= 255)",
-    )
-    .statement()
-    .await?;
+    tx.schema()
+        .alter("telegram_sessions", |table| {
+            table.text("account_display_name").nullable();
+            table.text("account_username").nullable();
+            table.text("masked_phone").nullable();
+            table.timestamp_tz("first_connected_at").nullable();
+            table.timestamp_tz("last_authorized_at").nullable();
+            table.timestamp_tz("disconnected_at").nullable();
+            table.text("disconnect_reason_code").nullable();
+            table.text("disconnect_reason_detail").nullable();
+
+            table.check(
+                "telegram_sessions_account_display_name_check",
+                db::raw!("account_display_name IS NULL OR char_length(account_display_name) <= 200"),
+            );
+            table.check(
+                "telegram_sessions_account_username_check",
+                db::raw!("account_username IS NULL OR char_length(account_username) <= 64"),
+            );
+            table.check(
+                "telegram_sessions_check6",
+                db::raw!("masked_phone IS NULL OR (kind = 'personal' AND telegram_account_id IS NOT NULL AND char_length(masked_phone) <= 32)"),
+            );
+            table.check(
+                "telegram_sessions_disconnect_reason_code_check",
+                db::raw!("disconnect_reason_code IS NULL OR char_length(disconnect_reason_code) <= 64"),
+            );
+            table.check(
+                "telegram_sessions_disconnect_reason_detail_check",
+                db::raw!("disconnect_reason_detail IS NULL OR char_length(disconnect_reason_detail) <= 255"),
+            );
+        })
+        .await?;
 
     tx.query(
         "UPDATE telegram_sessions

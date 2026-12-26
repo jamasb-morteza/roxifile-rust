@@ -1,6 +1,7 @@
 mod actions;
 mod dto;
 pub(crate) mod http;
+pub mod jobs;
 pub mod models;
 pub(crate) mod services;
 
@@ -14,4 +15,4 @@ pub use services::telegram_auth;
 pub use services::totp;
 mod console;
 pub(crate) use actions::administrators::{is_administrator, record_audit_event};
-pub(crate) use actions::api_tokens::authenticate_bearer_token;
+pub(crate) use actions::api_tokens::resolve_bearer_token;

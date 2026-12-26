@@ -2,24 +2,28 @@ use app::models::{
     AccountAdministrator, AccountGoogleIdentity, AccountPasskey, AccountPasskeyChallenge, AccountPasskeyPolicy,
     AccountSecurityAuditLog, AccountTelegramBotVerification, AccountTelegramIdentity, AccountTelegramLoginCode,
     AccountTotpFactor, AiUserPreference, ApiPersonalToken, ApiPersonalTokenPolicy, Directory, DirectoryPolicy,
-    DiscoveryTag, DiscoveryTagAlias, DiscoveryTagPolicy, DownloadCache, File, FileAiSuggestion, FilePolicy,
-    ManagedTelegramAccount, ManagedTelegramChannelChallenge, ManagedTelegramDrive, ManagedTelegramInboxReceipt,
-    ManagedTelegramPairing, ManagedTelegramUpdateCursor, ManagedTelegramUpload, MediaChat, MediaChatPolicy,
+    DiscoveryTag, DiscoveryTagAlias, DiscoveryTagPolicy, DownloadCache, DownloadCacheState, File, FileAiSuggestion,
+    FilePolicy, ManagedTelegramAccount, ManagedTelegramAccountState, ManagedTelegramChannelChallenge,
+    ManagedTelegramDestinationKind, ManagedTelegramDrive, ManagedTelegramInboxReceipt, ManagedTelegramPairing,
+    ManagedTelegramPairingState, ManagedTelegramUpdateCursor, ManagedTelegramUpload, MediaChat, MediaChatPolicy,
     MediaListeningEvent, MediaPlaylist, MediaPlaylistFolder, MediaPlaylistFolderPolicy, MediaPlaylistMember,
     MediaPlaylistPolicy, MediaPlaylistSnapshot, MediaPlaylistTrack, MediaTrack, MediaTrackPolicy, MeshClipboardItem,
-    MeshDevice, MeshDevicePolicy, MeshIndexedEntry, MeshMobileBackupPolicy, MeshPairingToken, MeshQosPolicy,
-    MeshSharedRoot, MeshSharedRootPolicy, MeshSignal, MeshTransfer, PlaylistMemberRole, ProtectionDevice,
-    ProtectionDevicePolicy, ProtectionDeviceStatus, ProtectionTrustedRecipient, ProtectionTrustedRecipientPolicy,
-    S3ObjectReplica, S3StorageConnection, S3StorageConnectionPolicy, SavedFileSearch, SavedFileSearchPolicy,
-    SharingEncryptedGrant, SharingEncryptedGrantPolicy, SharingFileRequest, SharingFileRequestPolicy,
-    SharingFileRequestSubmission, SharingLink, SharingLinkPolicy, SharingSaveRequest, SharingWorkspace,
-    SharingWorkspaceActivity, SharingWorkspaceComment, SharingWorkspaceInvitation, SharingWorkspaceItem,
-    SharingWorkspaceMember, SharingWorkspacePolicy, StorageAuditIncident, StorageAuditRun, StorageObject,
-    StorageObjectDeletionRequest, StorageObjectPolicy, StoragePool, StoragePoolMember, StoragePoolPolicy,
-    StorageProviderPreference, StorageProviderTransfer, StorageQuotaLimit, TelegramChatDocument,
-    TelegramConnectionEvent, TelegramConnectionGrant, TelegramConnectionInvite, TelegramDrive, TelegramDrivePolicy,
-    TelegramProxy, TelegramProxyPolicy, TelegramProxyProbe, TelegramProxyProbeRun, TelegramSession,
-    TelegramSessionPolicy, TelegramSessionProxyFallback, TelegramUploadBinding, UploadTransfer, UploadTransferPolicy,
+    MeshDevice, MeshDevicePolicy, MeshIndexedEntry, MeshMobileBackupPolicy, MeshPairingToken, MeshPlatform,
+    MeshQosPolicy, MeshSharedRoot, MeshSharedRootPolicy, MeshSignal, MeshTransfer, PlaylistMemberRole,
+    ProtectionDevice, ProtectionDevicePolicy, ProtectionDeviceStatus, ProtectionTrustedRecipient,
+    ProtectionTrustedRecipientPolicy, ProxyProbeMode, ProxyProbeOutcome, ProxyProbeResult, ProxyProbeRunState,
+    ProxyProbeSource, S3ObjectReplica, S3StorageConnection, S3StorageConnectionPolicy, SavedFileSearch,
+    SavedFileSearchPolicy, SharingEncryptedGrant, SharingEncryptedGrantPolicy, SharingFileRequest,
+    SharingFileRequestPolicy, SharingFileRequestSubmission, SharingLink, SharingLinkPolicy, SharingSaveRequest,
+    SharingWorkspace, SharingWorkspaceActivity, SharingWorkspaceComment, SharingWorkspaceInvitation,
+    SharingWorkspaceItem, SharingWorkspaceMember, SharingWorkspacePolicy, StorageAuditIncident,
+    StorageAuditIncidentState, StorageAuditRun, StorageObject, StorageObjectDeletionRequest, StorageObjectPolicy,
+    StoragePool, StoragePoolMember, StoragePoolPolicy, StorageProviderKind, StorageProviderPreference,
+    StorageProviderTransfer, StorageProviderTransferOperation, StorageProviderTransferStatus, StorageQuotaLimit,
+    TelegramChatDocument, TelegramConnectionEvent, TelegramConnectionGrant, TelegramConnectionInvite,
+    TelegramDestinationKind, TelegramDrive, TelegramDrivePolicy, TelegramGrantKind, TelegramProxy, TelegramProxyPolicy,
+    TelegramProxyProbe, TelegramProxyProbeRun, TelegramSession, TelegramSessionKind, TelegramSessionPolicy,
+    TelegramSessionProxyFallback, TelegramSessionState, TelegramUploadBinding, UploadTransfer, UploadTransferPolicy,
     User, UserLimitOverride, UserPlan, UserPolicy, WebhookDelivery, WebhookSubscription, WebhookSubscriptionPolicy,
     WorkspaceRole,
 };
@@ -740,10 +744,10 @@ async fn networking_telegram_and_transfers_models_and_secret_redaction(_app: App
         proxy: &proxy,
         user: &owner,
         revision: 1,
-        source: "manual",
-        mode: "basic",
-        state: "completed",
-        result: "reachable",
+        source: ProxyProbeSource::Manual,
+        mode: ProxyProbeMode::Basic,
+        state: ProxyProbeRunState::Completed,
+        result: ProxyProbeResult::Reachable,
         started_at: laravel::now(),
         deadline_at: laravel::now().plus(30.seconds()),
         finished_at: laravel::now(),
@@ -758,7 +762,7 @@ async fn networking_telegram_and_transfers_models_and_secret_redaction(_app: App
         started_at: laravel::now(),
         duration_ms: 42,
         layer: "tcp",
-        outcome: "ok",
+        outcome: ProxyProbeOutcome::Ok,
     })
     .await?;
 
@@ -775,8 +779,8 @@ async fn networking_telegram_and_transfers_models_and_secret_redaction(_app: App
     let session = create!(TelegramSession {
         user: &owner,
         proxy: &proxy,
-        kind: "personal",
-        state: "authorized",
+        kind: TelegramSessionKind::Personal,
+        state: TelegramSessionState::Authorized,
         telegram_account_id: 424242,
         encrypted_snapshot: "enc-session-snap",
         owner_token: laravel::str::Uuid::from_bytes([1u8; 16]),
@@ -798,7 +802,7 @@ async fn networking_telegram_and_transfers_models_and_secret_redaction(_app: App
         session: &session,
         user: &owner,
         label: "Saved",
-        destination_kind: "saved_messages",
+        destination_kind: TelegramDestinationKind::SavedMessages,
         is_default: true,
     })
     .await?;
@@ -823,7 +827,7 @@ async fn networking_telegram_and_transfers_models_and_secret_redaction(_app: App
         session: &session,
         owner: &owner,
         grantee: &grantee,
-        grant_kind: "shared",
+        grant_kind: TelegramGrantKind::Shared,
     })
     .await?;
     let invite = create!(TelegramConnectionInvite {
@@ -851,7 +855,7 @@ async fn networking_telegram_and_transfers_models_and_secret_redaction(_app: App
         session: &session,
         owner: &owner,
         telegram_account_id: 424242,
-        state: "pairing",
+        state: ManagedTelegramAccountState::Pairing,
     })
     .await?;
     create!(ManagedTelegramUpdateCursor {
@@ -866,7 +870,7 @@ async fn networking_telegram_and_transfers_models_and_secret_redaction(_app: App
         service_session_id: session.id,
         user: &grantee,
         code_digest: hex64('5'),
-        state: "paired",
+        state: ManagedTelegramPairingState::Paired,
         peer_id: 777,
         expires_at: laravel::now().plus(1.hours()),
         confirmed_at: laravel::now(),
@@ -901,7 +905,7 @@ async fn networking_telegram_and_transfers_models_and_secret_redaction(_app: App
         drive: &managed_drive,
         drive_generation: 1,
         user: &grantee,
-        peer_kind: "direct_user",
+        peer_kind: ManagedTelegramDestinationKind::DirectUser,
         peer_id: 777,
         message_id: 1,
         filename: "inbox.bin",
@@ -1055,7 +1059,7 @@ async fn storage_s3_mesh_pool_and_audit_models(_app: Application) -> laravel::Re
         transfer_id: object.id,
         check_kind: "catalog",
         code: "mismatch",
-        state: "open",
+        state: StorageAuditIncidentState::Open,
         occurrences: 1,
         first_run_id: run.id,
         run: &run,
@@ -1064,13 +1068,13 @@ async fn storage_s3_mesh_pool_and_audit_models(_app: Application) -> laravel::Re
     let prov_tx = create!(StorageProviderTransfer {
         user: &owner,
         request_id: laravel::str::Uuid::from_bytes([7u8; 16]),
-        operation: "copy",
-        source_kind: "telegram",
+        operation: StorageProviderTransferOperation::Copy,
+        source_kind: StorageProviderKind::Telegram,
         source_ref: "telegram:1",
-        destination_kind: "s3",
+        destination_kind: StorageProviderKind::S3,
         destination_ref: "s3:1",
         destination_file: &file,
-        status: "pending",
+        status: StorageProviderTransferStatus::Pending,
     })
     .await?;
     let s3 = create!(S3StorageConnection {
@@ -1099,7 +1103,7 @@ async fn storage_s3_mesh_pool_and_audit_models(_app: Application) -> laravel::Re
     create!(StoragePoolMember {
         pool: &pool,
         user: &owner,
-        provider_kind: "s3",
+        provider_kind: StorageProviderKind::S3,
         s3_connection_id: s3.id,
     })
     .await?;
@@ -1107,7 +1111,7 @@ async fn storage_s3_mesh_pool_and_audit_models(_app: Application) -> laravel::Re
     let device = create!(MeshDevice {
         user: &owner,
         name: "Linux Box",
-        platform: "linux",
+        platform: MeshPlatform::Linux,
         auth_token_hash: hex64('a'),
         lan_public_key: hex64('e'),
         control_session_required: true,
@@ -1118,7 +1122,7 @@ async fn storage_s3_mesh_pool_and_audit_models(_app: Application) -> laravel::Re
     let pairing_tok = create!(MeshPairingToken {
         user: &owner,
         label: "Box Pairing",
-        platform: "linux",
+        platform: MeshPlatform::Linux,
         code_hash: hex64('b'),
         expires_at: laravel::now().plus(15.minutes()),
     })
@@ -1229,6 +1233,145 @@ async fn storage_s3_mesh_pool_and_audit_models(_app: Application) -> laravel::Re
     assert!(owner.can(MeshDevicePolicy::view, &device).await?);
     assert!(!other.can(MeshDevicePolicy::delete, &device).await?);
     assert!(owner.can(MeshSharedRootPolicy::update, &root).await?);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn wave_1b_enums_scopes_and_factories(_app: Application) -> laravel::Result<()> {
+    let owner = User::factory().create().await?;
+
+    let active_dir = Directory::factory().for_(Directory::user, &owner).create().await?;
+    let _trashed_dir = Directory::factory()
+        .for_(Directory::user, &owner)
+        .trashed()
+        .create()
+        .await?;
+    assert_eq!(owner.directories().filter(Directory::active()).count().await?, 1);
+    assert_eq!(owner.directories().filter(Directory::trashed()).count().await?, 1);
+    assert_eq!(active_dir.user_id, owner.id);
+
+    let _enabled_proxy = TelegramProxy::factory()
+        .for_(TelegramProxy::user, &owner)
+        .create()
+        .await?;
+    let _disabled_proxy = TelegramProxy::factory()
+        .for_(TelegramProxy::user, &owner)
+        .disabled()
+        .create()
+        .await?;
+    assert_eq!(owner.proxies().filter(TelegramProxy::active()).count().await?, 1);
+
+    let auth_session = TelegramSession::factory()
+        .for_(TelegramSession::user, &owner)
+        .authorized()
+        .create()
+        .await?;
+    let _bot_session = TelegramSession::factory()
+        .for_(TelegramSession::user, &owner)
+        .bot()
+        .create()
+        .await?;
+    assert_eq!(
+        owner
+            .telegram_sessions()
+            .filter(TelegramSession::authorized())
+            .count()
+            .await?,
+        1
+    );
+    assert_eq!(
+        owner.telegram_sessions().filter(TelegramSession::bot()).count().await?,
+        1
+    );
+    assert_eq!(
+        owner
+            .telegram_sessions()
+            .filter(TelegramSession::active())
+            .count()
+            .await?,
+        2
+    );
+
+    let drive = TelegramDrive::factory()
+        .for_(TelegramDrive::session, &auth_session)
+        .for_(TelegramDrive::user, &owner)
+        .create()
+        .await?;
+    assert_eq!(drive.destination_kind, TelegramDestinationKind::SavedMessages);
+
+    let _enabled_s3 = S3StorageConnection::factory()
+        .for_(S3StorageConnection::user, &owner)
+        .create()
+        .await?;
+    let _disabled_s3 = S3StorageConnection::factory()
+        .for_(S3StorageConnection::user, &owner)
+        .disabled()
+        .create()
+        .await?;
+    assert_eq!(
+        owner
+            .s3_connections()
+            .filter(S3StorageConnection::active())
+            .count()
+            .await?,
+        1
+    );
+
+    let _active_device = MeshDevice::factory().for_(MeshDevice::user, &owner).create().await?;
+    let _revoked_device = MeshDevice::factory()
+        .for_(MeshDevice::user, &owner)
+        .revoked()
+        .create()
+        .await?;
+    assert_eq!(owner.mesh_devices().filter(MeshDevice::active()).count().await?, 1);
+
+    let pool = StoragePool::factory().for_(StoragePool::user, &owner).create().await?;
+    assert_eq!(pool.user_id, owner.id);
+
+    let _queued_tx = UploadTransfer::factory()
+        .for_(UploadTransfer::user, &owner)
+        .create()
+        .await?;
+    let completed_tx = UploadTransfer::factory()
+        .for_(UploadTransfer::user, &owner)
+        .completed()
+        .create()
+        .await?;
+    assert_eq!(
+        owner
+            .upload_transfers()
+            .filter(UploadTransfer::in_flight())
+            .count()
+            .await?,
+        1
+    );
+    assert_eq!(
+        owner
+            .upload_transfers()
+            .filter(UploadTransfer::completed())
+            .count()
+            .await?,
+        1
+    );
+    assert_eq!(completed_tx.user_id, owner.id);
+
+    let obj = insert_verified_object(&owner, "ready.bin", "scope-ready").await?;
+    create!(DownloadCache {
+        storage_object: &obj,
+        user: &owner,
+        total_bytes: 16,
+        confirmed_bytes: 16,
+        state: DownloadCacheState::Ready,
+    })
+    .await?;
+    assert_eq!(
+        DownloadCache::query()
+            .filter(DownloadCache::user_id.eq(owner.id) & DownloadCache::ready())
+            .count()
+            .await?,
+        1
+    );
 
     Ok(())
 }

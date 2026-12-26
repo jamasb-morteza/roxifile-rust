@@ -54,3 +54,70 @@ async fn roxifile_start_rejects_invalid_preset(app: Application) -> laravel::Res
 
     Ok(())
 }
+
+#[laravel::test]
+async fn roxifile_start_executes_preflight_and_services_via_laravel_process(app: Application) -> laravel::Result<()> {
+    let processes = laravel::process::fake()
+        .with("cargo build", "Compiling...\n")
+        .with("target/debug/roxifile-rust migrate", "Migrated.\n")
+        .with("target/debug/roxifile-rust serve *", "Listening\n")
+        .with("npm run dev:vite", "VITE ready\n")
+        .with("target/debug/roxifile-rust queue:work *", "Queue ready\n")
+        .with("target/debug/roxifile-rust schedule:work", "Schedule ready\n")
+        .prevent_stray_processes();
+
+    app.command("roxifile:start --preset lite --no-interaction")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("All RoxiFile services stopped cleanly.");
+
+    processes.assert_ran("cargo build");
+    processes.assert_ran("target/debug/roxifile-rust migrate");
+    processes.assert_ran("target/debug/roxifile-rust serve --host 127.0.0.1 --port 8000");
+    processes.assert_ran("npm run dev:vite");
+    processes.assert_ran("target/debug/roxifile-rust queue:work --concurrency 1 --sleep 5");
+    processes.assert_ran("target/debug/roxifile-rust schedule:work");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn roxifile_start_aborts_before_launching_services_when_preflight_fails(app: Application) -> laravel::Result<()> {
+    let processes = laravel::process::fake()
+        .with("cargo build", laravel::process::result().exit_code(101))
+        .prevent_stray_processes();
+
+    app.command("roxifile:start --preset lite --no-interaction")
+        .await
+        .assert_exit_code(1)
+        .assert_error_output_contains("exit code 101");
+
+    processes.assert_ran("cargo build");
+    processes.assert_not_ran("target/debug/roxifile-rust migrate");
+    processes.assert_not_ran("npm run dev:vite");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn roxifile_start_returns_error_when_critical_service_fails(app: Application) -> laravel::Result<()> {
+    let processes = laravel::process::fake()
+        .with(
+            "target/debug/roxifile-rust serve *",
+            laravel::process::result().exit_code(2).error_output("bind failed\n"),
+        )
+        .with("npm run dev:vite", "")
+        .with("target/debug/roxifile-rust queue:work *", "")
+        .with("target/debug/roxifile-rust schedule:work", "")
+        .prevent_stray_processes();
+
+    app.command("roxifile:start --preset lite --no-interaction --skip-build --no-migrate")
+        .await
+        .assert_exit_code(1)
+        .assert_error_output_contains("A critical RoxiFile service exited unexpectedly");
+
+    processes.assert_not_ran("cargo build");
+    processes.assert_ran("target/debug/roxifile-rust serve --host 127.0.0.1 --port 8000");
+
+    Ok(())
+}

@@ -43,7 +43,7 @@ async fn require_owned_connection(user: &User, connection_id: i64) -> laravel::R
         .filter(
             TelegramSession::id.eq(connection_id)
                 & TelegramSession::user_id.eq(user.id)
-                & TelegramSession::state.eq("authorized"),
+                & TelegramSession::authorized(),
         )
         .exists()
         .await?;

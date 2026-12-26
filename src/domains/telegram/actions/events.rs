@@ -1,5 +1,7 @@
 use crate::domains::telegram::dto::connection_details::TelegramConnectionEventItem;
+use crate::models::TelegramConnectionEvent;
 use laravel::db;
+use laravel::time::Timestamp;
 use serde_json::Value;
 
 #[cfg_attr(not(any(test, feature = "grammers-client")), allow(dead_code))]
@@ -84,33 +86,32 @@ pub(crate) async fn list_for_session(
     session_id: i64,
     limit: i64,
 ) -> laravel::Result<Vec<TelegramConnectionEventItem>> {
-    let bounded = limit.clamp(1, 100);
-    let rows = db::query!(
-        "SELECT id, event_kind, severity, reason_code, summary, metadata::text AS metadata,
-                to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS created_at
-         FROM telegram_connection_events
-         WHERE user_id = {user_id} AND session_id = {session_id}
-         ORDER BY id DESC
-         LIMIT {bounded}"
-    )
-    .select()
-    .await?;
+    let uid = u64::try_from(user_id).map_err(|_| laravel::abort_with(400, "Invalid owner."))?;
+    let bounded = u64::try_from(limit.clamp(1, 100)).unwrap_or(100);
+    let rows = TelegramConnectionEvent::query()
+        .filter(TelegramConnectionEvent::user_id.eq(uid) & TelegramConnectionEvent::session_id.eq(session_id))
+        .order_by(TelegramConnectionEvent::id.desc())
+        .limit(bounded)
+        .get()
+        .await?;
 
-    rows.into_iter()
+    Ok(rows
+        .into_iter()
         .map(|row| {
-            let meta_raw: String = row.try_get("metadata")?;
-            let metadata = serde_json::from_str(&meta_raw).unwrap_or_else(|_| serde_json::json!({}));
-            Ok(TelegramConnectionEventItem {
-                id: row.try_get::<i64>("id")?.to_string(),
-                event_kind: row.try_get("event_kind")?,
-                severity: row.try_get("severity")?,
-                reason_code: row.try_get("reason_code")?,
-                summary: row.try_get("summary")?,
-                metadata,
-                created_at: row.try_get("created_at")?,
-            })
+            let created_at = Timestamp::from_second(row.created_at.as_second())
+                .map(|ts| ts.to_string())
+                .unwrap_or_else(|_| row.created_at.to_string());
+            TelegramConnectionEventItem {
+                id: row.id.to_string(),
+                event_kind: row.event_kind,
+                severity: row.severity.as_str().to_owned(),
+                reason_code: row.reason_code,
+                summary: row.summary,
+                metadata: row.metadata,
+                created_at,
+            }
         })
-        .collect()
+        .collect())
 }
 
 #[cfg(test)]

@@ -3,7 +3,7 @@ use crate::{
         networking::{proxy::ProxyRoute, proxy_registry},
         telegram::registry::{self, ConnectionKind},
     },
-    models::{TelegramSession, User},
+    models::{TelegramSession, TelegramSessionState, User},
 };
 use laravel::db;
 
@@ -19,7 +19,7 @@ pub(in crate::domains::identity) async fn create_pending(actor: &User) -> larave
             .ok_or_else(|| laravel::abort(403))?;
         if let Some(pending) = actor
             .telegram_sessions()
-            .filter(TelegramSession::kind.eq("personal") & TelegramSession::state.eq("pending"))
+            .filter(TelegramSession::personal() & TelegramSession::state.eq(TelegramSessionState::Pending))
             .order_by(TelegramSession::id)
             .first()
             .await?
@@ -28,7 +28,7 @@ pub(in crate::domains::identity) async fn create_pending(actor: &User) -> larave
         }
         let count = actor
             .telegram_sessions()
-            .filter(TelegramSession::state.ne("invalidated"))
+            .filter(TelegramSession::active())
             .count()
             .await?;
         if count >= 10 {

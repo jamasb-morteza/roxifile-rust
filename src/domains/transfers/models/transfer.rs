@@ -1,13 +1,58 @@
 use laravel::auth::policy;
-use laravel::model::{BelongsTo, HasOne, model};
+use laravel::db::Condition;
+use laravel::model::{BelongsTo, Faker, HasOne, IntoCreate, create, factory, model};
+use laravel::prelude::Enum;
 use laravel::str::Uuid;
 use laravel::time::Timestamp;
+use serde::{Deserialize, Serialize};
 
 use crate::domains::catalog::models::directory::Directory;
 use crate::domains::identity::models::user::User;
 use crate::domains::storage::models::storage_object::StorageObject;
 use crate::domains::telegram::models::managed::ManagedTelegramUpload;
 use crate::domains::telegram::models::session::TelegramUploadBinding;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum UploadTransferState {
+    Queued,
+    Transferring,
+    Paused,
+    RetryWaiting,
+    ReadyToPublish,
+    Publishing,
+    Verifying,
+    NeedsReview,
+    CancellationRequested,
+    Completed,
+    Cancelled,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum UploadSpoolState {
+    Retained,
+    CleanupPending,
+    Cleaned,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum UploadIngressIntegrity {
+    Legacy,
+    Verified,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum DownloadCacheState {
+    Queued,
+    RetryWaiting,
+    Paused,
+    Ready,
+    Failed,
+}
 
 #[model(table = "upload_transfers")]
 pub struct UploadTransfer {
@@ -28,7 +73,7 @@ pub struct UploadTransfer {
     pub lease_owner: Option<String>,
     pub lease_expires_at: Option<Timestamp>,
     #[default]
-    pub state: String,
+    pub state: UploadTransferState,
     pub provider_upload_id: Option<String>,
     pub file_identifier: Option<String>,
     #[default]
@@ -37,7 +82,7 @@ pub struct UploadTransfer {
     pub retry_class: Option<String>,
     pub destination_verified_at: Option<Timestamp>,
     #[default]
-    pub spool_state: String,
+    pub spool_state: UploadSpoolState,
     pub publication_key: Option<String>,
     pub destination_key: Option<String>,
     #[serde(skip)]
@@ -64,7 +109,7 @@ pub struct UploadTransfer {
     pub target_directory_id: Option<i64>,
     pub telegram_message_id: Option<i32>,
     #[default]
-    pub ingress_integrity: String,
+    pub ingress_integrity: UploadIngressIntegrity,
     pub manual_retry_fence: Option<i64>,
     #[serde(skip)]
     pub protected_header: Option<Vec<u8>>,
@@ -105,6 +150,25 @@ pub struct UploadTransfer {
     pub managed_upload: HasOne<Option<ManagedTelegramUpload>>,
 }
 
+impl UploadTransfer {
+    pub fn in_flight() -> Condition {
+        UploadTransfer::tus_terminated_at.is_null()
+            & (UploadTransfer::tus_expires_at.is_null() | UploadTransfer::tus_expires_at.is_future())
+            & UploadTransfer::state.is_in([
+                UploadTransferState::Queued,
+                UploadTransferState::Transferring,
+                UploadTransferState::RetryWaiting,
+                UploadTransferState::ReadyToPublish,
+                UploadTransferState::Publishing,
+                UploadTransferState::Verifying,
+            ])
+    }
+
+    pub fn completed() -> Condition {
+        UploadTransfer::state.eq(UploadTransferState::Completed)
+    }
+}
+
 pub struct UploadTransferPolicy;
 
 #[policy]
@@ -122,6 +186,38 @@ impl UploadTransferPolicy {
     }
 }
 
+#[factory(UploadTransfer)]
+pub struct UploadTransferFactory;
+
+impl UploadTransferFactory {
+    fn definition(_fake: &mut Faker) -> impl IntoCreate<UploadTransfer> {
+        create!(UploadTransfer {
+            user: User::factory(),
+            total_bytes: 16,
+            part_size: 16,
+            part_count: 1,
+            window_width: 1,
+        })
+    }
+
+    pub fn completed(self) -> Self {
+        self.state(|tx, fake| {
+            let n = fake.unique().number::<u32>(1..999_999);
+            let digest = vec![0xAAu8; 32];
+            tx.ingress_bytes(16)
+                .confirmed_bytes(16)
+                .state(UploadTransferState::Completed)
+                .publication_key(format!("pub-factory-{n}"))
+                .destination_key("saved_messages")
+                .source_digest(digest.clone())
+                .verified_digest(digest)
+                .verified_bytes(16)
+                .destination_verified_at(laravel::now())
+                .file_identifier(format!("tg:factory-{n}"))
+        })
+    }
+}
+
 #[model(table = "download_cache")]
 pub struct DownloadCache {
     #[key]
@@ -131,7 +227,7 @@ pub struct DownloadCache {
     #[default]
     pub confirmed_bytes: i64,
     #[default]
-    pub state: String,
+    pub state: DownloadCacheState,
     #[default]
     pub fence: i64,
     #[default]
@@ -150,4 +246,10 @@ pub struct DownloadCache {
     pub storage_object: BelongsTo<StorageObject>,
     #[belongs_to]
     pub user: BelongsTo<User>,
+}
+
+impl DownloadCache {
+    pub fn ready() -> Condition {
+        DownloadCache::state.eq(DownloadCacheState::Ready) & DownloadCache::removal_requested.eq(false)
+    }
 }

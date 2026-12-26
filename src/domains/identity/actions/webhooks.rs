@@ -148,6 +148,15 @@ pub(crate) async fn enqueue_delivery(
     })
     .await?;
 
+    let _ = crate::events::WebhookDeliveryEnqueued {
+        delivery_id: delivery.id,
+        subscription_id: delivery.subscription_id,
+        user_id: user.id,
+        event_type: delivery.event_type.clone(),
+    }
+    .dispatch()
+    .await;
+
     Ok(map_delivery(delivery))
 }
 
@@ -254,23 +263,21 @@ pub async fn deliver_http(delivery: &ClaimedWebhookDelivery) -> Result<u16, Opti
     }
 
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let Ok(client) = reqwest::Client::builder()
+    let client = laravel::http::client::Client::new()
         .timeout(Duration::from_secs(10))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-    else {
-        return Err(None);
-    };
+        .configure_transport(|transport| transport.redirect(laravel::http::client::reqwest::redirect::Policy::none()));
 
-    let mut request = client.post(validated_url).body(delivery.payload_json.clone());
+    let mut request = client
+        .post(validated_url)
+        .body(delivery.payload_json.clone(), "application/json");
     for (name, value) in webhook_request_headers(delivery) {
         request = request.header(name, value);
     }
 
-    match request.send().await {
+    match request.await {
         Ok(response) => {
             let status = response.status().as_u16();
-            if (200..=299).contains(&status) {
+            if response.successful() {
                 Ok(status)
             } else {
                 Err(Some(status))

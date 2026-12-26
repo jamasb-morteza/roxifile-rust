@@ -287,7 +287,7 @@ pub async fn stream_document(
         && started.elapsed() < std::time::Duration::from_millis(750)
         && result.as_ref().is_err_and(stream_is_busy)
     {
-        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        laravel::task::sleep(std::time::Duration::from_millis(150)).await;
         result = discovery::stream_document_range(&user, document, header, false).await;
     }
     let (output, remaining) = result.map_err(|error| {

@@ -1,4 +1,4 @@
-use crate::models::{Directory, DirectoryPolicy, File, FilePolicy, User};
+use crate::models::{Directory, DirectoryPolicy, File, FilePolicy, UploadTransfer, UploadTransferState, User};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use laravel::model::{create, update};
 use laravel::{db, prelude::*};
@@ -340,9 +340,20 @@ pub(crate) async fn set_upload_directory(user: i64, id: i64, directory: Option<i
     if directory.is_none() {
         return Ok(());
     }
+    let owner_id = u64::try_from(user).map_err(|_| laravel::abort_with(400, "Invalid owner."))?;
     lock_owner(user).await?;
     require_visible(user, directory).await?;
-    let count=db::query!("UPDATE upload_transfers SET target_directory_id={directory} WHERE id={id} AND user_id={user} AND state='queued' AND ingress_bytes=0 AND provider_upload_id IS NULL AND target_directory_id IS NULL").update().await?;
+    let count = update!(UploadTransfer::query().filter(
+        UploadTransfer::id.eq(id)
+            & UploadTransfer::user_id.eq(owner_id)
+            & UploadTransfer::state.eq(UploadTransferState::Queued)
+            & UploadTransfer::ingress_bytes.eq(0)
+            & UploadTransfer::provider_upload_id.is_null()
+            & UploadTransfer::target_directory_id.is_null(),
+    ) {
+        target_directory_id: directory,
+    })
+    .await?;
     if count != 1 {
         return Err(laravel::abort_with(409, "Upload placement unavailable."));
     }

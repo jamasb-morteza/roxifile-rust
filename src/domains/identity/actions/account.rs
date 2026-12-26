@@ -2,7 +2,7 @@ use super::super::dto::account::{
     AccountDetails, GetAccountDetailsDto, TelegramConnectionSummary, TelegramIdentitySummary, UpdateProfileDto,
     WebSession,
 };
-use crate::models::{AccountTelegramIdentity, TelegramSession};
+use crate::models::{AccountTelegramIdentity, TelegramSession, TelegramSessionState};
 use laravel::config::session::Driver as SessionDriver;
 use laravel::db;
 use laravel::model::update;
@@ -62,21 +62,21 @@ pub(crate) async fn list_connections_for_user(
     Ok(sessions
         .into_iter()
         .map(|s| {
-            let state = if s.invalid_session_at.is_some() && s.state != "invalidated" {
+            let state = if s.invalid_session_at.is_some() && s.state != TelegramSessionState::Invalidated {
                 "invalid_session".to_owned()
             } else {
-                s.state
+                s.state.as_str().to_owned()
             };
             TelegramConnectionSummary {
                 id: s.id.to_string(),
-                kind: s.kind,
+                kind: s.kind.as_str().to_owned(),
                 label: s.label,
                 state,
                 account_id: s.telegram_account_id.map(|id| id.to_string()),
                 home_dc: s.verified_home_dc,
                 in_use: s.owner_token.is_some(),
                 is_default: s.is_default,
-                destination_kind: s.destination_kind,
+                destination_kind: s.destination_kind.as_str().to_owned(),
                 destination_title: s.destination_title,
                 quota_bytes: s.quota_bytes.map(|b| b.to_string()),
                 shared_enabled: s.shared_enabled,

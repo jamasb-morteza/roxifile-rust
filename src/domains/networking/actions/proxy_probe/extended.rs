@@ -216,8 +216,30 @@ fn default_gateway(routes: &str) -> Option<Ipv4Addr> {
         .map(|(_, ip)| ip)
 }
 
-async fn gateway() -> Sample {
+pub async fn probe_gateway_ip(ip: Ipv4Addr) -> Sample {
     let start = Instant::now();
+    let ip_str = ip.to_string();
+    // No shell, no request-supplied target, no privilege escalation.
+    let result =
+        laravel::process::Process::new(["/usr/bin/ping", "-n", "-q", "-c", "2", "-W", "1", "-w", "3", &ip_str])
+            .without_inheriting_env()
+            .env("LC_ALL", "C")
+            .quietly()
+            .timeout(LIMIT)
+            .run()
+            .await;
+    match result {
+        Ok(output) if output.successful() => sample("gateway", "ok", start),
+        Ok(output) if output.exit_code() == Some(1) => sample("gateway", "failed", start),
+        Ok(_) => skipped("gateway"),
+        Err(err) if err.downcast_ref::<laravel::process::ProcessTimedOut>().is_some() => {
+            sample("gateway", "timeout", start)
+        }
+        Err(_) => skipped("gateway"),
+    }
+}
+
+async fn gateway() -> Sample {
     let Some(ip) = tokio::fs::read_to_string("/proc/net/route")
         .await
         .ok()
@@ -225,23 +247,7 @@ async fn gateway() -> Sample {
     else {
         return skipped("gateway");
     };
-    // No shell, no request-supplied target, no privilege escalation.
-    let mut command = tokio::process::Command::new("/usr/bin/ping");
-    command
-        .args(["-n", "-q", "-c", "2", "-W", "1", "-w", "3"])
-        .arg(ip.to_string())
-        .env_clear()
-        .env("LC_ALL", "C")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true);
-    match timeout(LIMIT, command.status()).await {
-        Ok(Ok(status)) if status.success() => sample("gateway", "ok", start),
-        Ok(Ok(status)) if status.code() == Some(1) => sample("gateway", "failed", start),
-        Ok(_) => skipped("gateway"),
-        Err(_) => sample("gateway", "timeout", start),
-    }
+    probe_gateway_ip(ip).await
 }
 
 fn counters(text: &str) -> Option<(u64, u64)> {

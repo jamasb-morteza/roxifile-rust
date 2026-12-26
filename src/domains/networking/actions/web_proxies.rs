@@ -8,7 +8,8 @@ use super::super::{
     proxy_registry,
 };
 use crate::domains::identity;
-use crate::models::User;
+use crate::models::{TelegramProxy, TelegramProxyPolicy, User};
+use laravel::auth::Authorizable;
 use laravel::db;
 
 fn sample_to_summary(s: &Sample) -> ProbeSampleSummary {
@@ -25,18 +26,17 @@ fn sample_to_summary(s: &Sample) -> ProbeSampleSummary {
     }
 }
 
-async fn ensure_owned_proxy(owner: i64, proxy_id: i64) -> laravel::Result<()> {
+async fn load_owned_proxy(user: &User, proxy_id: i64) -> laravel::Result<TelegramProxy> {
     if proxy_id <= 0 {
         return Err(laravel::abort_with(422, "Invalid proxy identifier."));
     }
-    let exists =
-        db::query!("SELECT EXISTS(SELECT 1 FROM telegram_proxies WHERE id = {proxy_id} AND user_id = {owner})")
-            .scalar::<bool>()
-            .await?;
-    if exists != Some(true) {
+    let Some(proxy) = TelegramProxy::find(proxy_id).await? else {
+        return Err(laravel::abort(404));
+    };
+    if !user.can(TelegramProxyPolicy::view, &proxy).await? {
         return Err(laravel::abort(404));
     }
-    Ok(())
+    Ok(proxy)
 }
 
 async fn load_proxy_summary(owner: i64, proxy_id: i64) -> laravel::Result<ProxySummary> {
@@ -142,18 +142,14 @@ pub async fn create_proxy(user: &User, dto: CreateProxyDto) -> laravel::Result<P
 
 pub async fn update_proxy(user: &User, proxy_id: i64, dto: UpdateProxyDto) -> laravel::Result<ProxySummary> {
     let owner = identity::owner(user)?;
-    ensure_owned_proxy(owner, proxy_id).await?;
+    let proxy = load_owned_proxy(user, proxy_id).await?;
     let current = proxy_registry::route_any_state(owner, proxy_id).await?;
-    let current_name = db::query!("SELECT name FROM telegram_proxies WHERE id = {proxy_id} AND user_id = {owner}")
-        .scalar::<String>()
-        .await?
-        .ok_or_else(|| laravel::abort(404))?;
     let next_name = dto
         .name
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or(&current_name);
+        .unwrap_or(&proxy.name);
     let next_route = match dto.url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(raw) => ProxyRoute::parse(raw)
             .map_err(|_| laravel::abort_with(422, "Invalid proxy URL (use socks5:// or http:// with valid port)."))?,
@@ -172,14 +168,14 @@ pub async fn configure_proxy(
     scheduled: bool,
 ) -> laravel::Result<ProxySummary> {
     let owner = identity::owner(user)?;
-    ensure_owned_proxy(owner, proxy_id).await?;
+    let _ = load_owned_proxy(user, proxy_id).await?;
     proxy_registry::configure(owner, proxy_id, enabled, scheduled).await?;
     load_proxy_summary(owner, proxy_id).await
 }
 
 pub async fn delete_proxy(user: &User, proxy_id: i64) -> laravel::Result<()> {
     let owner = identity::owner(user)?;
-    ensure_owned_proxy(owner, proxy_id).await?;
+    let _ = load_owned_proxy(user, proxy_id).await?;
     proxy_registry::delete(owner, proxy_id).await.map_err(|_| {
         laravel::abort_with(
             409,
@@ -202,7 +198,7 @@ pub async fn assign_proxies_to_session(
 
 pub async fn get_proxy_diagnostics(user: &User, proxy_id: i64) -> laravel::Result<ProxyDetailResponse> {
     let owner = identity::owner(user)?;
-    ensure_owned_proxy(owner, proxy_id).await?;
+    let _ = load_owned_proxy(user, proxy_id).await?;
     build_diagnostics_detail(owner, proxy_id).await
 }
 
@@ -254,11 +250,8 @@ async fn build_diagnostics_detail(owner: i64, proxy_id: i64) -> laravel::Result<
 
 pub async fn run_manual_probe(user: &User, proxy_id: i64, extended: bool) -> laravel::Result<RunProbeResponse> {
     let owner = identity::owner(user)?;
-    ensure_owned_proxy(owner, proxy_id).await?;
-    let enabled = db::query!("SELECT enabled FROM telegram_proxies WHERE id = {proxy_id} AND user_id = {owner}")
-        .scalar::<bool>()
-        .await?;
-    if enabled != Some(true) {
+    let proxy = load_owned_proxy(user, proxy_id).await?;
+    if !proxy.enabled {
         return Err(laravel::abort_with(409, "Enable the proxy before running diagnostics."));
     }
     let samples = if extended {

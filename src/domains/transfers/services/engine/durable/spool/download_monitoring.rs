@@ -43,7 +43,7 @@ pub(super) async fn record(user: i64, object: i64, fence: i64, observation: &Dow
     let Ok(payload) = serde_json::to_string(observation) else {
         return;
     };
-    let result = tokio::time::timeout(Duration::from_millis(250), async {
+    let result = laravel::task::timeout(Duration::from_millis(250), async {
         db::query!(
             "UPDATE download_cache SET concurrency_observation=CAST({payload} AS jsonb),
             concurrency_observed_at=clock_timestamp(),concurrency_fence={fence}

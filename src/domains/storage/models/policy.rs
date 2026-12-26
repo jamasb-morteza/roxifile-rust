@@ -1,11 +1,83 @@
 use laravel::auth::policy;
-use laravel::model::{BelongsTo, HasMany, model};
+use laravel::db::Condition;
+use laravel::model::{BelongsTo, Faker, HasMany, IntoCreate, create, factory, model};
+use laravel::prelude::Enum;
 use laravel::str::Uuid;
 use laravel::time::Timestamp;
+use serde::{Deserialize, Serialize};
 
 use crate::domains::catalog::models::file::File;
 use crate::domains::identity::models::user::User;
 use crate::domains::storage::models::storage_object::StorageObject;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum StorageProviderKind {
+    Telegram,
+    S3,
+    Mesh,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum StorageDeletionState {
+    Pending,
+    NeedsReview,
+    Verified,
+    Reclaimed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum StorageAuditRunState {
+    Running,
+    Completed,
+    Superseded,
+    Interrupted,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum StorageAuditIncidentState {
+    Open,
+    Acknowledged,
+    Resolved,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum StorageProviderTransferOperation {
+    Copy,
+    Move,
+    Migrate,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum StorageProviderTransferStatus {
+    Pending,
+    InProgress,
+    Verified,
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum StoragePoolPlacementPolicy {
+    PrimaryWithFailover,
+    MostFreeSpace,
+    RedundantMirror,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum StoragePoolMemberRole {
+    Primary,
+    Replica,
+    Failover,
+}
 
 #[model(table = "storage_quota_limits")]
 pub struct StorageQuotaLimit {
@@ -22,7 +94,7 @@ pub struct StorageProviderPreference {
     #[key]
     pub user_id: u64,
     #[default]
-    pub default_provider: String,
+    pub default_provider: StorageProviderKind,
     pub default_telegram_session_id: Option<i64>,
     pub default_s3_connection_id: Option<i64>,
     pub default_mesh_device_id: Option<i64>,
@@ -41,7 +113,7 @@ pub struct StorageObjectDeletionRequest {
     #[default]
     pub requested_at: Timestamp,
     #[default]
-    pub state: String,
+    pub state: StorageDeletionState,
     #[serde(skip)]
     pub lease_token: Option<Uuid>,
     pub lease_expires_at: Option<Timestamp>,
@@ -66,7 +138,7 @@ pub struct StorageAuditRun {
     #[default]
     pub full_hash: bool,
     #[default]
-    pub state: String,
+    pub state: StorageAuditRunState,
     #[default]
     pub started_at: Timestamp,
     pub finished_at: Option<Timestamp>,
@@ -85,7 +157,7 @@ pub struct StorageAuditIncident {
     pub transfer_id: i64,
     pub check_kind: String,
     pub code: String,
-    pub state: String,
+    pub state: StorageAuditIncidentState,
     pub occurrences: i64,
     pub first_run_id: i64,
     pub last_run_id: i64,
@@ -98,16 +170,22 @@ pub struct StorageAuditIncident {
     pub user: BelongsTo<User>,
 }
 
+impl StorageAuditIncident {
+    pub fn open() -> Condition {
+        StorageAuditIncident::state.eq(StorageAuditIncidentState::Open)
+    }
+}
+
 #[model(table = "storage_provider_transfers")]
 pub struct StorageProviderTransfer {
     pub id: i64,
     pub user_id: u64,
     pub request_id: Uuid,
-    pub operation: String,
-    pub source_kind: String,
+    pub operation: StorageProviderTransferOperation,
+    pub source_kind: StorageProviderKind,
     pub source_ref: String,
     pub source_file_id: Option<i64>,
-    pub destination_kind: String,
+    pub destination_kind: StorageProviderKind,
     pub destination_ref: String,
     pub destination_object_key: Option<String>,
     pub destination_file_id: Option<i64>,
@@ -119,7 +197,7 @@ pub struct StorageProviderTransfer {
     pub destination_sha256: Option<String>,
     #[default]
     pub verified: bool,
-    pub status: String,
+    pub status: StorageProviderTransferStatus,
     pub error_message: Option<String>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
@@ -131,13 +209,27 @@ pub struct StorageProviderTransfer {
     pub destination_file: BelongsTo<Option<File>>,
 }
 
+impl StorageProviderTransfer {
+    pub fn in_flight() -> Condition {
+        StorageProviderTransfer::status.is_in([
+            StorageProviderTransferStatus::Pending,
+            StorageProviderTransferStatus::InProgress,
+            StorageProviderTransferStatus::Verified,
+        ])
+    }
+
+    pub fn completed() -> Condition {
+        StorageProviderTransfer::status.eq(StorageProviderTransferStatus::Completed)
+    }
+}
+
 #[model(table = "storage_pools")]
 pub struct StoragePool {
     pub id: i64,
     pub user_id: u64,
     pub name: String,
     #[default]
-    pub placement_policy: String,
+    pub placement_policy: StoragePoolPlacementPolicy,
     #[default]
     pub min_verified_replicas: i16,
     #[default]
@@ -168,12 +260,24 @@ impl StoragePoolPolicy {
     }
 }
 
+#[factory(StoragePool)]
+pub struct StoragePoolFactory;
+
+impl StoragePoolFactory {
+    fn definition(fake: &mut Faker) -> impl IntoCreate<StoragePool> {
+        create!(StoragePool {
+            user: User::factory(),
+            name: format!("Pool {}", fake.unique().number::<u32>(1..999_999)),
+        })
+    }
+}
+
 #[model(table = "storage_pool_members")]
 pub struct StoragePoolMember {
     pub id: i64,
     pub pool_id: i64,
     pub user_id: u64,
-    pub provider_kind: String,
+    pub provider_kind: StorageProviderKind,
     pub telegram_session_id: Option<i64>,
     pub s3_connection_id: Option<i64>,
     pub mesh_device_id: Option<i64>,
@@ -181,7 +285,7 @@ pub struct StoragePoolMember {
     #[default]
     pub priority: i16,
     #[default]
-    pub role: String,
+    pub role: StoragePoolMemberRole,
     #[default]
     pub enabled: bool,
     pub created_at: Timestamp,
@@ -190,4 +294,10 @@ pub struct StoragePoolMember {
     pub pool: BelongsTo<StoragePool>,
     #[belongs_to]
     pub user: BelongsTo<User>,
+}
+
+impl StoragePoolMember {
+    pub fn active() -> Condition {
+        StoragePoolMember::enabled.eq(true)
+    }
 }

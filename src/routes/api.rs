@@ -23,7 +23,9 @@ pub fn routes(route: &mut Router) {
     route.get("/v1/openapi.json", api_v1::openapi);
 
     route
-        .middleware(Throttle::per_minute(60).bucket("api-v1"))
+        .middleware(Throttle::per_minute(600).bucket(crate::http::middleware::throttle::BUCKET_API_V1_EDGE))
+        .middleware(crate::http::middleware::api_bearer())
+        .middleware(crate::http::middleware::throttle_api_by_plan)
         .group(|route| {
             route.get("/v1/files", api_v1::files);
             route.get("/v1/directories", api_v1::directories);
@@ -49,51 +51,53 @@ pub fn routes(route: &mut Router) {
                 .middleware(LimitBody::bytes(0));
             route
                 .post("/v1/tts", ai_api::tts_synthesize)
-                .middleware(Throttle::per_minute(30).bucket("api-v1-tts"))
+                .middleware(Throttle::per_minute(30).bucket(crate::http::middleware::throttle::BUCKET_API_V1_TTS))
                 .middleware(LimitBody::bytes(8192));
+        });
+
+    route
+        .middleware(Throttle::per_minute(60).bucket(crate::http::middleware::throttle::BUCKET_API_V1_MESH))
+        .middleware(crate::domains::storage::http::middleware::mesh_https::require_mesh_https)
+        .group(|route| {
             route
-                .middleware(crate::domains::storage::http::middleware::mesh_https::require_mesh_https)
-                .group(|route| {
-                    route
-                        .post("/v1/mesh/pair", mesh_api::agent_pair)
-                        .middleware(Throttle::per_minute(5).bucket("mesh-pair"))
-                        .middleware(LimitBody::bytes(4096));
-                    route
-                        .post("/v1/mesh/heartbeat", mesh_api::agent_heartbeat)
-                        .middleware(LimitBody::bytes(16384));
-                    route
-                        .post("/v1/mesh/roots", mesh_api::agent_create_root)
-                        .middleware(Throttle::per_minute(15).bucket("mesh-roots"))
-                        .middleware(LimitBody::bytes(4096));
-                    route.get("/v1/mesh/telegram-transfers", mesh_telegram::index);
-                    route.get("/v1/mesh/identity", mesh_api::agent_identity);
-                    route.get("/v1/mesh/manifest", mesh_api::agent_manifest);
-                    route.get("/v1/mesh/transfers/pending", mesh_api::agent_pending_transfers);
-                    route
-                        .post("/v1/mesh/transfers/{id}/progress", mesh_api::agent_transfer_progress)
-                        .middleware(LimitBody::bytes(4096));
-                    route
-                        .post("/v1/mesh/transfers/{id}/receipt", mesh_api::agent_publication_receipt)
-                        .middleware(LimitBody::bytes(2048));
-                    route.get("/v1/mesh/signals", mesh_api::agent_poll_signals);
-                    route
-                        .post("/v1/mesh/signals", mesh_api::agent_send_signal)
-                        .middleware(LimitBody::bytes(18432));
-                    route.get("/v1/mesh/clipboard", mesh_api::agent_list_clipboard);
-                    route
-                        .post("/v1/mesh/clipboard", mesh_api::agent_create_clipboard)
-                        .middleware(LimitBody::bytes(70000));
-                    route
-                        .post(
-                            "/v1/mesh/index",
-                            crate::domains::storage::http::handlers::mesh_index::agent_sync_index,
-                        )
-                        .middleware(LimitBody::bytes(131072));
-                    route.get(
-                        "/v1/mesh/photo-backup-policy",
-                        crate::domains::storage::http::handlers::mesh_index::agent_photo_backup_policy,
-                    );
-                });
+                .post("/v1/mesh/pair", mesh_api::agent_pair)
+                .middleware(Throttle::per_minute(5).bucket("mesh-pair"))
+                .middleware(LimitBody::bytes(4096));
+            route
+                .post("/v1/mesh/heartbeat", mesh_api::agent_heartbeat)
+                .middleware(LimitBody::bytes(16384));
+            route
+                .post("/v1/mesh/roots", mesh_api::agent_create_root)
+                .middleware(Throttle::per_minute(15).bucket("mesh-roots"))
+                .middleware(LimitBody::bytes(4096));
+            route.get("/v1/mesh/telegram-transfers", mesh_telegram::index);
+            route.get("/v1/mesh/identity", mesh_api::agent_identity);
+            route.get("/v1/mesh/manifest", mesh_api::agent_manifest);
+            route.get("/v1/mesh/transfers/pending", mesh_api::agent_pending_transfers);
+            route
+                .post("/v1/mesh/transfers/{id}/progress", mesh_api::agent_transfer_progress)
+                .middleware(LimitBody::bytes(4096));
+            route
+                .post("/v1/mesh/transfers/{id}/receipt", mesh_api::agent_publication_receipt)
+                .middleware(LimitBody::bytes(2048));
+            route.get("/v1/mesh/signals", mesh_api::agent_poll_signals);
+            route
+                .post("/v1/mesh/signals", mesh_api::agent_send_signal)
+                .middleware(LimitBody::bytes(18432));
+            route.get("/v1/mesh/clipboard", mesh_api::agent_list_clipboard);
+            route
+                .post("/v1/mesh/clipboard", mesh_api::agent_create_clipboard)
+                .middleware(LimitBody::bytes(70000));
+            route
+                .post(
+                    "/v1/mesh/index",
+                    crate::domains::storage::http::handlers::mesh_index::agent_sync_index,
+                )
+                .middleware(LimitBody::bytes(131072));
+            route.get(
+                "/v1/mesh/photo-backup-policy",
+                crate::domains::storage::http::handlers::mesh_index::agent_photo_backup_policy,
+            );
         });
 
     route

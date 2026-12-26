@@ -9,7 +9,7 @@ pub async fn probe_reverb_endpoint(host: &str, port: u16) -> (bool, Option<u64>)
     }
     let addr = format!("{clean_host}:{port}");
     let start = Instant::now();
-    match tokio::time::timeout(Duration::from_millis(500), TcpStream::connect(&addr)).await {
+    match laravel::task::timeout(Duration::from_millis(500), TcpStream::connect(&addr)).await {
         Ok(Ok(_stream)) => {
             let ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
             (true, Some(ms))

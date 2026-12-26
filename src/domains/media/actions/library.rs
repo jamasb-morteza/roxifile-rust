@@ -101,18 +101,30 @@ pub(crate) async fn load_track_for_owner(owner: i64, track_id: i64) -> laravel::
 
 pub async fn list_chats(user: &User) -> laravel::Result<Vec<MediaChatSummary>> {
     let owner = identity::owner(user)?;
+    let user_id = user.id;
     get_or_load(&media_chats_key(owner), media_ttl(), || async move {
-        let rows = db::query!(
-            "SELECT id, session_id, peer_kind, external_chat_id, title, username, last_synced_message_id, synced_track_count, history_through_id, history_before_id,
-                extract(epoch from last_synced_at)::bigint::text AS last_synced_at_unix
-             FROM media_chats
-             WHERE user_id = {owner}
-             ORDER BY id DESC"
-        )
-        .select()
-        .await?;
+        let chats = MediaChat::query()
+            .filter(MediaChat::user_id.eq(user_id))
+            .order_by(MediaChat::id.desc())
+            .get()
+            .await?;
 
-        rows.iter().map(map_chat).collect()
+        Ok(chats
+            .into_iter()
+            .map(|c| MediaChatSummary {
+                id: c.id.to_string(),
+                session_id: c.session_id.map(|v| v.to_string()),
+                peer_kind: c.peer_kind,
+                external_chat_id: c.external_chat_id,
+                title: c.title,
+                username: c.username,
+                last_synced_message_id: c.last_synced_message_id,
+                history_complete: c.history_through_id.is_some() && c.history_before_id.is_none(),
+                history_in_progress: c.history_before_id.is_some(),
+                synced_track_count: c.synced_track_count,
+                last_synced_at_unix: c.last_synced_at.map(|ts| ts.as_second().to_string()),
+            })
+            .collect())
     })
     .await
 }
@@ -131,10 +143,11 @@ pub async fn upsert_chat(user: &User, input: UpsertMediaChatInput) -> laravel::R
         if sid <= 0 {
             return Err(laravel::abort_with(422, "Invalid Telegram connection identifier."));
         }
-        let owned = db::query!("SELECT EXISTS(SELECT 1 FROM telegram_sessions WHERE id = {sid} AND user_id = {owner})")
-            .scalar::<bool>()
+        let owned = TelegramSession::query()
+            .filter(TelegramSession::id.eq(sid) & TelegramSession::user_id.eq(user.id))
+            .exists()
             .await?;
-        if owned != Some(true) {
+        if !owned {
             return Err(laravel::abort(404));
         }
     }
@@ -1050,18 +1063,20 @@ pub async fn update_track_preferences(
 
     let track = db::transaction(async |_| {
         catalog::lock_owner(owner).await?;
-        let affected = db::query!(
-            "UPDATE media_tracks
-             SET favorite = COALESCE({fav_val}::boolean, favorite),
-                 rating = CASE WHEN {set_rating} THEN {rating_val}::smallint ELSE rating END,
-                 updated_at = clock_timestamp()
-             WHERE user_id = {owner} AND id = {track_id}"
-        )
-        .update()
-        .await?;
-        if affected == 0 {
+        let Some(mut target) = MediaTrack::find(track_id).await? else {
+            return Err(laravel::abort_with(404, "Track unavailable."));
+        };
+        if !user.can(MediaTrackPolicy::update, &target).await? {
             return Err(laravel::abort_with(404, "Track unavailable."));
         }
+        let next_favorite = fav_val.unwrap_or(target.favorite);
+        let next_rating = if set_rating { rating_val } else { target.rating };
+        update!(target {
+            favorite: next_favorite,
+            rating: next_rating,
+            updated_at: laravel::now(),
+        })
+        .await?;
         load_track_for_owner(owner, track_id).await
     })
     .await?;
@@ -1078,24 +1093,19 @@ pub async fn assign_track_tags(user: &User, track_id: i64, tag_ids: Vec<i64>) ->
 
     let track = db::transaction(async |_| {
         catalog::lock_owner(owner).await?;
-        let track_ok =
-            db::query!("SELECT EXISTS(SELECT 1 FROM media_tracks WHERE user_id = {owner} AND id = {track_id})")
-                .scalar::<bool>()
-                .await?;
-        if track_ok != Some(true) {
+        let track_ok = MediaTrack::query()
+            .filter(MediaTrack::user_id.eq(user.id) & MediaTrack::id.eq(track_id))
+            .exists()
+            .await?;
+        if !track_ok {
             return Err(laravel::abort_with(404, "Track unavailable."));
         }
 
-        let tags_json = serde_json::to_string(&unique_tags)?;
-        let owned_tags = db::query!(
-            "SELECT count(*)::bigint FROM discovery_tags
-             WHERE user_id = {owner}
-               AND id IN (SELECT value::bigint FROM jsonb_array_elements_text(CAST({tags_json} AS jsonb)))"
-        )
-        .scalar::<i64>()
-        .await?
-        .unwrap_or(0);
-        if owned_tags != i64::try_from(unique_tags.len()).unwrap_or(0) {
+        let owned_tags = DiscoveryTag::query()
+            .filter(DiscoveryTag::user_id.eq(user.id) & DiscoveryTag::id.is_in(unique_tags.iter().copied()))
+            .count()
+            .await?;
+        if usize::try_from(owned_tags).unwrap_or(0) != unique_tags.len() {
             return Err(laravel::abort_with(404, "Tag unavailable."));
         }
 
@@ -1125,11 +1135,11 @@ pub async fn unassign_track_tags(user: &User, track_id: i64, tag_ids: Vec<i64>) 
 
     let track = db::transaction(async |_| {
         catalog::lock_owner(owner).await?;
-        let track_ok =
-            db::query!("SELECT EXISTS(SELECT 1 FROM media_tracks WHERE user_id = {owner} AND id = {track_id})")
-                .scalar::<bool>()
-                .await?;
-        if track_ok != Some(true) {
+        let track_ok = MediaTrack::query()
+            .filter(MediaTrack::user_id.eq(user.id) & MediaTrack::id.eq(track_id))
+            .exists()
+            .await?;
+        if !track_ok {
             return Err(laravel::abort_with(404, "Track unavailable."));
         }
 

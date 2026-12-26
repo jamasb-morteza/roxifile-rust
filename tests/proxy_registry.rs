@@ -639,3 +639,34 @@ async fn supervisor_admits_unproxied_session_only_without_configured_proxy(app: 
     assert!(!orchestration::is_ready(candidate, true).await?);
     Ok(())
 }
+
+#[laravel::test]
+async fn gateway_probe_uses_laravel_process_for_ok_failed_timeout_and_skipped(
+    _app: Application,
+) -> laravel::Result<()> {
+    use app::domains::networking::proxy_probe::probe_gateway_ip;
+    use std::net::Ipv4Addr;
+
+    let ip = Ipv4Addr::new(10, 0, 0, 1);
+    let processes = laravel::process::fake()
+        .with(
+            "/usr/bin/ping *",
+            laravel::process::sequence([
+                laravel::process::result().exit_code(0),
+                laravel::process::result().exit_code(1),
+                laravel::process::result().timed_out(),
+                laravel::process::result().exit_code(2),
+                laravel::process::result().failed_to_start(std::io::ErrorKind::NotFound),
+            ]),
+        )
+        .prevent_stray_processes();
+
+    assert_eq!(probe_gateway_ip(ip).await.outcome, "ok");
+    assert_eq!(probe_gateway_ip(ip).await.outcome, "failed");
+    assert_eq!(probe_gateway_ip(ip).await.outcome, "timeout");
+    assert_eq!(probe_gateway_ip(ip).await.outcome, "skipped");
+    assert_eq!(probe_gateway_ip(ip).await.outcome, "skipped");
+
+    processes.assert_ran_times("/usr/bin/ping -n -q -c 2 -W 1 -w 3 10.0.0.1", 5);
+    Ok(())
+}

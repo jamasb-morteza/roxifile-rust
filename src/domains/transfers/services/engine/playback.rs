@@ -44,7 +44,7 @@ pub async fn record(owner: i64, pressure: Pressure) -> laravel::Result<()> {
     let (active, risk) = keys(owner);
     // Healthy activity never clears a concurrent tab's pressure.
     let key = if pressure == Pressure::AtRisk { risk } else { active };
-    tokio::time::timeout(TIMEOUT, async {
+    laravel::task::timeout(TIMEOUT, async {
         let _: String = redis::connection("cache")?
             .command("SET")
             .arg(key)
@@ -63,7 +63,7 @@ pub async fn read(owner: i64) -> Pressure {
         return Pressure::Idle;
     }
     let (active, risk) = keys(owner);
-    let result = tokio::time::timeout(TIMEOUT, async {
+    let result = laravel::task::timeout(TIMEOUT, async {
         let values: Vec<Option<String>> = redis::connection("cache")?
             .command("MGET")
             .arg(active)

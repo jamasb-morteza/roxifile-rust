@@ -1,10 +1,10 @@
 use crate::domains::catalog::{self, dto::Listing};
 use crate::domains::discovery::{self, Definition};
-use crate::domains::identity::actions::{
-    account as account_actions, api_tokens::authenticate_bearer_token, webhooks as webhook_actions,
-};
+use crate::domains::identity::actions::{account as account_actions, webhooks as webhook_actions};
 use crate::domains::sharing::actions::{links as sharing_links, workspaces as sharing_workspaces};
 use crate::domains::transfers::actions::status as transfer_status;
+use crate::http::middleware::require_api_scope;
+use crate::models::User;
 use laravel::prelude::*;
 use laravel::validation::ValidRequest;
 use serde::Serialize;
@@ -112,24 +112,35 @@ pub async fn openapi() -> laravel::Result<Response> {
     json_api(spec, StatusCode::OK)
 }
 
-pub async fn files(Query(q): Query<FilesQuery>, request: Request) -> laravel::Result<Response> {
-    let user = authenticate_bearer_token(request.header("authorization"), "files:read").await?;
+pub async fn files(
+    user: Authenticated<User>,
+    Query(q): Query<FilesQuery>,
+    request: Request,
+) -> laravel::Result<Response> {
+    require_api_scope(&request, "files:read")?;
     let page =
         catalog::actions::list_files(&user, Listing::for_api(q.before, q.directory, q.trash.unwrap_or(false))).await?;
     json_api(page, StatusCode::OK)
 }
 
-pub async fn directories(Query(q): Query<FilesQuery>, request: Request) -> laravel::Result<Response> {
-    let user = authenticate_bearer_token(request.header("authorization"), "files:read").await?;
+pub async fn directories(
+    user: Authenticated<User>,
+    Query(q): Query<FilesQuery>,
+    request: Request,
+) -> laravel::Result<Response> {
+    require_api_scope(&request, "files:read")?;
     let page =
         catalog::actions::list_directories(&user, Listing::for_api(q.before, q.directory, q.trash.unwrap_or(false)))
             .await?;
     json_api(page, StatusCode::OK)
 }
 
-pub async fn create_directory(form: ValidRequest<CreateDirectoryPayload>) -> laravel::Result<Response> {
+pub async fn create_directory(
+    user: Authenticated<User>,
+    form: ValidRequest<CreateDirectoryPayload>,
+) -> laravel::Result<Response> {
     let (input, request) = form.into_parts();
-    let user = authenticate_bearer_token(request.header("authorization"), "files:write").await?;
+    require_api_scope(&request, "files:write")?;
     if let Some(pid) = input.parent_id
         && pid <= 0
     {
@@ -142,54 +153,65 @@ pub async fn create_directory(form: ValidRequest<CreateDirectoryPayload>) -> lar
     )
 }
 
-pub async fn connections(request: Request) -> laravel::Result<Response> {
-    let user = authenticate_bearer_token(request.header("authorization"), "files:read").await?;
+pub async fn connections(user: Authenticated<User>, request: Request) -> laravel::Result<Response> {
+    require_api_scope(&request, "files:read")?;
     let data = account_actions::list_connections_for_user(&user).await?;
     json_api(serde_json::json!({ "data": data }), StatusCode::OK)
 }
 
-pub async fn transfers(request: Request) -> laravel::Result<Response> {
-    let user = authenticate_bearer_token(request.header("authorization"), "transfers:read").await?;
+pub async fn transfers(user: Authenticated<User>, request: Request) -> laravel::Result<Response> {
+    require_api_scope(&request, "transfers:read")?;
     let status = transfer_status::get_transfer_status(&user).await?;
     json_api(status, StatusCode::OK)
 }
 
-pub async fn search(Query(q): Query<SearchQuery>, request: Request) -> laravel::Result<Response> {
-    let user = authenticate_bearer_token(request.header("authorization"), "search:read").await?;
+pub async fn search(
+    user: Authenticated<User>,
+    Query(q): Query<SearchQuery>,
+    request: Request,
+) -> laravel::Result<Response> {
+    require_api_scope(&request, "search:read")?;
     let definition = Definition::parse(q.spec.as_deref().unwrap_or("{}"))?;
     let page = discovery::search(&user, definition, q.cursor.as_deref()).await?;
     json_api(page, StatusCode::OK)
 }
 
-pub async fn sharing_links(request: Request) -> laravel::Result<Response> {
-    let user = authenticate_bearer_token(request.header("authorization"), "sharing:read").await?;
+pub async fn sharing_links(user: Authenticated<User>, request: Request) -> laravel::Result<Response> {
+    require_api_scope(&request, "sharing:read")?;
     let data = sharing_links::list_outgoing_shares(&user).await?;
     json_api(serde_json::json!({ "data": data }), StatusCode::OK)
 }
 
-pub async fn workspaces(request: Request) -> laravel::Result<Response> {
-    let user = authenticate_bearer_token(request.header("authorization"), "workspaces:read").await?;
+pub async fn workspaces(user: Authenticated<User>, request: Request) -> laravel::Result<Response> {
+    require_api_scope(&request, "workspaces:read")?;
     let data = sharing_workspaces::list_workspaces(&user).await?;
     json_api(serde_json::json!({ "data": data }), StatusCode::OK)
 }
 
-pub async fn sync_changes(Query(q): Query<SyncQuery>, request: Request) -> laravel::Result<Response> {
-    let user = authenticate_bearer_token(request.header("authorization"), "sync:read").await?;
+pub async fn sync_changes(
+    user: Authenticated<User>,
+    Query(q): Query<SyncQuery>,
+    request: Request,
+) -> laravel::Result<Response> {
+    require_api_scope(&request, "sync:read")?;
     let page =
         catalog::actions::sync::delta_changes(&user, q.since.unwrap_or(0), q.directory_id, q.limit.unwrap_or(50))
             .await?;
     json_api(page, StatusCode::OK)
 }
 
-pub async fn list_webhooks(request: Request) -> laravel::Result<Response> {
-    let user = authenticate_bearer_token(request.header("authorization"), "webhooks:write").await?;
+pub async fn list_webhooks(user: Authenticated<User>, request: Request) -> laravel::Result<Response> {
+    require_api_scope(&request, "webhooks:write")?;
     let data = webhook_actions::list_webhooks(&user).await?;
     json_api(serde_json::json!({ "data": data }), StatusCode::OK)
 }
 
-pub async fn create_webhook(form: ValidRequest<CreateWebhookPayload>) -> laravel::Result<Response> {
+pub async fn create_webhook(
+    user: Authenticated<User>,
+    form: ValidRequest<CreateWebhookPayload>,
+) -> laravel::Result<Response> {
     let (input, request) = form.into_parts();
-    let user = authenticate_bearer_token(request.header("authorization"), "webhooks:write").await?;
+    require_api_scope(&request, "webhooks:write")?;
     let created = webhook_actions::create_webhook(
         &user,
         &input.name,
@@ -202,11 +224,12 @@ pub async fn create_webhook(form: ValidRequest<CreateWebhookPayload>) -> laravel
 }
 
 pub async fn test_webhook(
+    user: Authenticated<User>,
     Params(id): Params<String>,
     form: ValidRequest<TestWebhookPayload>,
 ) -> laravel::Result<Response> {
     let (input, request) = form.into_parts();
-    let user = authenticate_bearer_token(request.header("authorization"), "webhooks:write").await?;
+    require_api_scope(&request, "webhooks:write")?;
     let delivery = webhook_actions::enqueue_delivery(
         &user,
         parse_id(&id)?,
@@ -217,14 +240,22 @@ pub async fn test_webhook(
     json_api(delivery, StatusCode::ACCEPTED)
 }
 
-pub async fn list_deliveries(Params(id): Params<String>, request: Request) -> laravel::Result<Response> {
-    let user = authenticate_bearer_token(request.header("authorization"), "webhooks:write").await?;
+pub async fn list_deliveries(
+    user: Authenticated<User>,
+    Params(id): Params<String>,
+    request: Request,
+) -> laravel::Result<Response> {
+    require_api_scope(&request, "webhooks:write")?;
     let data = webhook_actions::list_deliveries(&user, parse_id(&id)?).await?;
     json_api(serde_json::json!({ "data": data }), StatusCode::OK)
 }
 
-pub async fn delete_webhook(Params(id): Params<String>, request: Request) -> laravel::Result<Response> {
-    let user = authenticate_bearer_token(request.header("authorization"), "webhooks:write").await?;
+pub async fn delete_webhook(
+    user: Authenticated<User>,
+    Params(id): Params<String>,
+    request: Request,
+) -> laravel::Result<Response> {
+    require_api_scope(&request, "webhooks:write")?;
     webhook_actions::delete_webhook(&user, parse_id(&id)?).await?;
     json_api(serde_json::json!({ "deleted": true }), StatusCode::OK)
 }

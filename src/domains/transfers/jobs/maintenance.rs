@@ -19,7 +19,7 @@ impl TransferMaintenance {
 /// Never apply this policy to provider RPCs, catalog workflows or other jobs.
 pub async fn dispatch_maintenance(config: &SpoolStorage, queued: bool) -> laravel::Result<()> {
     if queued {
-        match tokio::time::timeout(std::time::Duration::from_secs(8), TransferMaintenance {}.dispatch()).await {
+        match laravel::task::timeout(std::time::Duration::from_secs(8), TransferMaintenance {}.dispatch()).await {
             Ok(Ok(_)) => return Ok(()),
             _ => tracing::warn!("Maintenance queue dispatch unconfirmed; attempting fenced local maintenance"),
         }

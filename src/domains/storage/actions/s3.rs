@@ -5,42 +5,36 @@ use crate::domains::storage::dto::s3::{
     validate_optional_quota, validate_region,
 };
 use crate::domains::storage::services::s3 as svc;
-use crate::models::User;
-use laravel::db;
+use crate::models::{S3StorageConnection, S3StorageConnectionPolicy, User};
+use laravel::auth::Authorizable;
+use laravel::model::{create, update};
 
-fn map_s3_row(row: &laravel::db::Row) -> laravel::Result<S3ConnectionSummary> {
-    let raw_key: String = row.try_get("access_key_id")?;
-    Ok(S3ConnectionSummary {
-        id: row.try_get::<i64>("id")?.to_string(),
-        label: row.try_get("label")?,
-        endpoint_url: row.try_get("endpoint_url")?,
-        region: row.try_get("region")?,
-        bucket: row.try_get("bucket")?,
-        key_prefix: row.try_get("key_prefix")?,
-        access_key_id_masked: mask_access_key(&raw_key),
-        path_style: row.try_get("path_style")?,
-        enabled: row.try_get("enabled")?,
-        quota_bytes: row.try_get::<Option<i64>>("quota_bytes")?.map(|q| q.to_string()),
-        last_probe_ok: row.try_get("last_probe_ok")?,
-        last_probe_at_unix: row
-            .try_get::<Option<i64>>("last_probe_at_unix")?
-            .map(|ts| ts.to_string()),
-    })
+fn map_s3_model(conn: S3StorageConnection) -> S3ConnectionSummary {
+    S3ConnectionSummary {
+        id: conn.id.to_string(),
+        label: conn.label,
+        endpoint_url: conn.endpoint_url,
+        region: conn.region,
+        bucket: conn.bucket,
+        key_prefix: conn.key_prefix,
+        access_key_id_masked: mask_access_key(&conn.access_key_id),
+        path_style: conn.path_style,
+        enabled: conn.enabled,
+        quota_bytes: conn.quota_bytes.map(|q| q.to_string()),
+        last_probe_ok: conn.last_probe_ok,
+        last_probe_at_unix: conn.last_probe_at.map(|ts| ts.as_second().to_string()),
+    }
 }
 
 pub(crate) async fn list_s3_for_owner(owner_id: i64) -> laravel::Result<Vec<S3ConnectionSummary>> {
-    let rows = db::query!(
-        "SELECT id, label, endpoint_url, region, bucket, key_prefix, access_key_id,
-                path_style, enabled, quota_bytes, last_probe_ok,
-                floor(extract(epoch FROM last_probe_at))::bigint AS last_probe_at_unix
-         FROM s3_storage_connections
-         WHERE user_id = {owner_id}
-         ORDER BY id DESC
-         LIMIT 20"
-    )
-    .select()
-    .await?;
-    rows.iter().map(map_s3_row).collect()
+    let uid = u64::try_from(owner_id).map_err(|_| laravel::abort_with(400, "Invalid owner."))?;
+    let rows = S3StorageConnection::query()
+        .filter(S3StorageConnection::user_id.eq(uid))
+        .order_by(S3StorageConnection::id.desc())
+        .limit(20)
+        .get()
+        .await?;
+    Ok(rows.into_iter().map(map_s3_model).collect())
 }
 
 pub(crate) async fn list_s3_connections(user: &User) -> laravel::Result<Vec<S3ConnectionSummary>> {
@@ -69,20 +63,33 @@ pub(crate) async fn create_s3_connection(
     }
     let quota_bytes = validate_optional_quota(dto.quota_bytes)?;
 
-    let row = db::query!(
-        "INSERT INTO s3_storage_connections
-         (user_id, label, endpoint_url, region, bucket, key_prefix, access_key_id, secret_access_key, path_style, quota_bytes)
-         VALUES ({owner}, {label}, {endpoint_str}, {region}, {bucket}, {prefix}, {access_key}, {secret_key}, {dto.path_style}, {quota_bytes})
-         RETURNING id, label, endpoint_url, region, bucket, key_prefix, access_key_id,
-                   path_style, enabled, quota_bytes, last_probe_ok,
-                   floor(extract(epoch FROM last_probe_at))::bigint AS last_probe_at_unix"
-    )
-    .insert_returning()
-    .await?
-    .ok_or_else(|| laravel::abort_with(500, "Failed to save S3 connection."))?;
+    let created = create!(S3StorageConnection {
+        user,
+        label,
+        endpoint_url: endpoint_str,
+        region,
+        bucket,
+        key_prefix: prefix,
+        access_key_id: access_key.to_owned(),
+        secret_access_key: secret_key.to_owned(),
+        path_style: dto.path_style,
+        quota_bytes,
+    })
+    .await?;
 
-    crate::observability::cache::invalidate_storage_capabilities(owner).await;
-    map_s3_row(&row)
+    crate::observability::cache::request_invalidation(crate::events::CacheInvalidationScope::StorageCapabilities {
+        owner,
+    })
+    .await;
+    let _ = crate::events::StorageNetworkUpdated {
+        user_id: owner,
+        provider: "s3".to_owned(),
+        action: "created".to_owned(),
+        resource_id: created.id,
+    }
+    .dispatch()
+    .await;
+    Ok(map_s3_model(created))
 }
 
 pub(crate) async fn probe_s3_connection(user: &User, conn_id: i64) -> laravel::Result<S3ConnectionSummary> {
@@ -90,43 +97,45 @@ pub(crate) async fn probe_s3_connection(user: &User, conn_id: i64) -> laravel::R
     if conn_id <= 0 {
         return Err(laravel::abort_with(422, "Invalid S3 connection identifier."));
     }
-    let row = db::query!(
-        "SELECT endpoint_url, region, bucket, key_prefix, access_key_id, secret_access_key, path_style
-         FROM s3_storage_connections
-         WHERE id = {conn_id} AND user_id = {owner}
-         LIMIT 1"
-    )
-    .select_one()
-    .await?
-    .ok_or_else(|| laravel::abort_with(404, "S3 connection not found."))?;
+    let Some(mut conn) = S3StorageConnection::find(conn_id).await? else {
+        return Err(laravel::abort_with(404, "S3 connection not found."));
+    };
+    if !user.can(S3StorageConnectionPolicy::update, &conn).await? {
+        return Err(laravel::abort_with(404, "S3 connection not found."));
+    }
 
     let cfg = svc::S3ClientConfig {
-        endpoint_url: row.try_get("endpoint_url")?,
-        region: row.try_get("region")?,
-        bucket: row.try_get("bucket")?,
-        key_prefix: row.try_get("key_prefix")?,
-        access_key_id: row.try_get("access_key_id")?,
-        secret_access_key: row.try_get("secret_access_key")?,
-        path_style: row.try_get("path_style")?,
+        endpoint_url: conn.endpoint_url.clone(),
+        region: conn.region.clone(),
+        bucket: conn.bucket.clone(),
+        key_prefix: conn.key_prefix.clone(),
+        access_key_id: conn.access_key_id.clone(),
+        secret_access_key: conn.secret_access_key.clone(),
+        path_style: conn.path_style,
     };
     let ok = svc::probe_bucket(&cfg).await;
 
-    let updated = db::query!(
-        "UPDATE s3_storage_connections
-         SET last_probe_ok = {ok},
-             last_probe_at = clock_timestamp(),
-             updated_at = clock_timestamp()
-         WHERE id = {conn_id} AND user_id = {owner}
-         RETURNING id, label, endpoint_url, region, bucket, key_prefix, access_key_id,
-                   path_style, enabled, quota_bytes, last_probe_ok,
-                   floor(extract(epoch FROM last_probe_at))::bigint AS last_probe_at_unix"
-    )
-    .select_one()
-    .await?
-    .ok_or_else(|| laravel::abort_with(404, "S3 connection not found."))?;
+    let now = laravel::now().timestamp();
+    update!(conn {
+        last_probe_ok: Some(ok),
+        last_probe_at: Some(now),
+        updated_at: now,
+    })
+    .await?;
 
-    crate::observability::cache::invalidate_storage_capabilities(owner).await;
-    map_s3_row(&updated)
+    crate::observability::cache::request_invalidation(crate::events::CacheInvalidationScope::StorageCapabilities {
+        owner,
+    })
+    .await;
+    let _ = crate::events::StorageNetworkUpdated {
+        user_id: owner,
+        provider: "s3".to_owned(),
+        action: "probed".to_owned(),
+        resource_id: conn.id,
+    }
+    .dispatch()
+    .await;
+    Ok(map_s3_model(conn))
 }
 
 pub(crate) async fn update_s3_connection_policy(
@@ -139,27 +148,41 @@ pub(crate) async fn update_s3_connection_policy(
         return Err(laravel::abort_with(422, "Invalid S3 connection identifier."));
     }
     let quota_bytes = validate_optional_quota(dto.quota_bytes)?;
+    let Some(mut conn) = S3StorageConnection::find(conn_id).await? else {
+        return Err(laravel::abort_with(404, "S3 connection not found."));
+    };
+    if !user.can(S3StorageConnectionPolicy::update, &conn).await? {
+        return Err(laravel::abort_with(404, "S3 connection not found."));
+    }
 
-    let updated = db::query!(
-        "UPDATE s3_storage_connections
-         SET enabled = COALESCE({dto.enabled}, enabled),
-             quota_bytes = CASE
-                 WHEN {dto.clear_quota} THEN NULL
-                 WHEN CAST({quota_bytes} AS bigint) IS NOT NULL THEN CAST({quota_bytes} AS bigint)
-                 ELSE quota_bytes
-             END,
-             updated_at = clock_timestamp()
-         WHERE id = {conn_id} AND user_id = {owner}
-         RETURNING id, label, endpoint_url, region, bucket, key_prefix, access_key_id,
-                   path_style, enabled, quota_bytes, last_probe_ok,
-                   floor(extract(epoch FROM last_probe_at))::bigint AS last_probe_at_unix"
-    )
-    .select_one()
-    .await?
-    .ok_or_else(|| laravel::abort_with(404, "S3 connection not found."))?;
+    let next_enabled = dto.enabled.unwrap_or(conn.enabled);
+    let next_quota = if dto.clear_quota {
+        None
+    } else if quota_bytes.is_some() {
+        quota_bytes
+    } else {
+        conn.quota_bytes
+    };
+    update!(conn {
+        enabled: next_enabled,
+        quota_bytes: next_quota,
+        updated_at: laravel::now(),
+    })
+    .await?;
 
-    crate::observability::cache::invalidate_storage_capabilities(owner).await;
-    map_s3_row(&updated)
+    crate::observability::cache::request_invalidation(crate::events::CacheInvalidationScope::StorageCapabilities {
+        owner,
+    })
+    .await;
+    let _ = crate::events::StorageNetworkUpdated {
+        user_id: owner,
+        provider: "s3".to_owned(),
+        action: "updated".to_owned(),
+        resource_id: conn.id,
+    }
+    .dispatch()
+    .await;
+    Ok(map_s3_model(conn))
 }
 
 pub(crate) async fn delete_s3_connection(user: &User, conn_id: i64) -> laravel::Result<()> {
@@ -167,12 +190,25 @@ pub(crate) async fn delete_s3_connection(user: &User, conn_id: i64) -> laravel::
     if conn_id <= 0 {
         return Err(laravel::abort_with(422, "Invalid S3 connection identifier."));
     }
-    let deleted = db::query!("DELETE FROM s3_storage_connections WHERE id = {conn_id} AND user_id = {owner}")
-        .delete()
-        .await?;
-    if deleted == 0 {
+    let Some(conn) = S3StorageConnection::find(conn_id).await? else {
+        return Err(laravel::abort_with(404, "S3 connection not found."));
+    };
+    if !user.can(S3StorageConnectionPolicy::delete, &conn).await? {
         return Err(laravel::abort_with(404, "S3 connection not found."));
     }
-    crate::observability::cache::invalidate_storage_capabilities(owner).await;
+    let deleted_id = conn.id;
+    conn.delete().await?;
+    crate::observability::cache::request_invalidation(crate::events::CacheInvalidationScope::StorageCapabilities {
+        owner,
+    })
+    .await;
+    let _ = crate::events::StorageNetworkUpdated {
+        user_id: owner,
+        provider: "s3".to_owned(),
+        action: "deleted".to_owned(),
+        resource_id: deleted_id,
+    }
+    .dispatch()
+    .await;
     Ok(())
 }

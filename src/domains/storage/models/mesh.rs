@@ -1,20 +1,70 @@
 use laravel::auth::policy;
-use laravel::model::{BelongsTo, HasMany, model};
+use laravel::db::Condition;
+use laravel::model::{BelongsTo, Faker, HasMany, IntoCreate, create, factory, model};
+use laravel::prelude::Enum;
 use laravel::time::Timestamp;
+use serde::{Deserialize, Serialize};
 
 use crate::domains::identity::models::user::User;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum MeshPlatform {
+    Linux,
+    Windows,
+    Macos,
+    Android,
+    Ios,
+    Nas,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum MeshConnectionType {
+    Offline,
+    Lan,
+    Direct,
+    Relay,
+    HttpsWss,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum MeshTransferStatus {
+    Pending,
+    InProgress,
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum MeshTransferPriority {
+    Low,
+    Normal,
+    High,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum MeshClipboardContentKind {
+    Text,
+    Link,
+    EncryptedBlob,
+}
 
 #[model(table = "mesh_devices")]
 pub struct MeshDevice {
     pub id: i64,
     pub user_id: u64,
     pub name: String,
-    pub platform: String,
+    pub platform: MeshPlatform,
     pub agent_version: Option<String>,
     pub iroh_node_id: Option<String>,
     pub relay_url: Option<String>,
     #[default]
-    pub connection_type: String,
+    pub connection_type: MeshConnectionType,
     #[serde(skip)]
     pub auth_token_hash: String,
     #[serde(skip)]
@@ -52,6 +102,12 @@ pub struct MeshDevice {
     pub mobile_backup_policies: HasMany<MeshMobileBackupPolicy>,
 }
 
+impl MeshDevice {
+    pub fn active() -> Condition {
+        MeshDevice::revoked_at.is_null()
+    }
+}
+
 pub struct MeshDevicePolicy;
 
 #[policy]
@@ -69,12 +125,31 @@ impl MeshDevicePolicy {
     }
 }
 
+#[factory(MeshDevice)]
+pub struct MeshDeviceFactory;
+
+impl MeshDeviceFactory {
+    fn definition(fake: &mut Faker) -> impl IntoCreate<MeshDevice> {
+        let n = fake.unique().number::<u32>(1..999_999);
+        create!(MeshDevice {
+            user: User::factory(),
+            name: format!("Mesh Device {n}"),
+            platform: MeshPlatform::Linux,
+            auth_token_hash: format!("{n:064x}"),
+        })
+    }
+
+    pub fn revoked(self) -> Self {
+        self.state(|device, _| device.revoked_at(laravel::now()))
+    }
+}
+
 #[model(table = "mesh_pairing_tokens")]
 pub struct MeshPairingToken {
     pub id: i64,
     pub user_id: u64,
     pub label: String,
-    pub platform: String,
+    pub platform: MeshPlatform,
     #[serde(skip)]
     pub code_hash: String,
     pub expires_at: Timestamp,
@@ -116,6 +191,12 @@ pub struct MeshSharedRoot {
     pub user: BelongsTo<User>,
 }
 
+impl MeshSharedRoot {
+    pub fn ready() -> Condition {
+        MeshSharedRoot::available.eq(true)
+    }
+}
+
 pub struct MeshSharedRootPolicy;
 
 #[policy]
@@ -155,7 +236,7 @@ pub struct MeshTransfer {
     #[default]
     pub transport_mode: String,
     #[default]
-    pub status: String,
+    pub status: MeshTransferStatus,
     pub error_message: Option<String>,
     pub expires_at: Timestamp,
     pub completed_at: Option<Timestamp>,
@@ -165,7 +246,7 @@ pub struct MeshTransfer {
     pub reserved_root_identity: Option<String>,
     pub reserved_at: Option<Timestamp>,
     #[default]
-    pub priority: String,
+    pub priority: MeshTransferPriority,
     #[default]
     pub lan_scoped: bool,
     #[serde(skip)]
@@ -181,6 +262,16 @@ pub struct MeshTransfer {
     pub source_device: BelongsTo<MeshDevice>,
     #[belongs_to(foreign_key = "dest_device_id")]
     pub destination_device: BelongsTo<MeshDevice>,
+}
+
+impl MeshTransfer {
+    pub fn in_flight() -> Condition {
+        MeshTransfer::status.is_in([MeshTransferStatus::Pending, MeshTransferStatus::InProgress])
+    }
+
+    pub fn completed() -> Condition {
+        MeshTransfer::status.eq(MeshTransferStatus::Completed)
+    }
 }
 
 #[model(table = "mesh_signals")]
@@ -211,7 +302,7 @@ pub struct MeshClipboardItem {
     pub source_device_id: Option<i64>,
     pub target_device_id: Option<i64>,
     #[default]
-    pub content_kind: String,
+    pub content_kind: MeshClipboardContentKind,
     #[serde(skip)]
     pub body: String,
     pub expires_at: Timestamp,

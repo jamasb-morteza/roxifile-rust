@@ -5,6 +5,7 @@ use super::{
     proxy_registry::RouteSnapshot,
 };
 use crate::domains::networking::services::proxy_tunnel::{negotiate, tunnel};
+pub use extended::probe_gateway_ip;
 use laravel::db;
 pub use runs::{Availability, RunEvidence, availability, history as run_history, recover_expired};
 use std::{

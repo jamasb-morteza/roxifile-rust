@@ -148,6 +148,25 @@ impl From<&User> for laravel::mail::Address {
     }
 }
 
+impl laravel::notification::ReceivesMail for User {
+    fn mail_address(&self) -> Option<laravel::mail::Address> {
+        let email = self.email.trim();
+        (!email.is_empty()).then(|| laravel::mail::Address::new(email).with_name(&self.name))
+    }
+}
+
+impl laravel::notification::Receives<crate::notifications::TelegramSystemChannel> for User {
+    fn route(&self) -> Option<u64> {
+        Some(self.id)
+    }
+}
+
+impl laravel::notification::Receives<crate::notifications::DatabaseAlertChannel> for User {
+    fn route(&self) -> Option<u64> {
+        Some(self.id)
+    }
+}
+
 pub struct UserPolicy;
 
 #[policy]

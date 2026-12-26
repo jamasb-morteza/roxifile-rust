@@ -1,13 +1,12 @@
 use std::io::{self, Write};
 use std::path::Path;
-use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use futures_util::StreamExt;
 use laravel::console::{Choice, Console, command};
-use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::process::Command;
+use laravel::process::{OutputKind, Process};
 use tokio::sync::Notify;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -691,16 +690,30 @@ pub async fn start(
 
 async fn run_preflight(program: &str, args: &[&str], label: &str, console: &mut Console) -> laravel::Result<bool> {
     console.step(label);
-    let status = Command::new(program)
-        .args(args)
-        .stdin(Stdio::inherit())
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit())
-        .status()
+    let command = std::iter::once(program).chain(args.iter().copied());
+    let result = Process::new(command)
+        .forever()
+        .quietly()
+        .on_output(|output| match output.kind() {
+            OutputKind::Stdout => {
+                let mut stdout = io::stdout().lock();
+                let _ = stdout.write_all(output.bytes());
+                let _ = stdout.flush();
+            }
+            OutputKind::Stderr => {
+                let mut stderr = io::stderr().lock();
+                let _ = stderr.write_all(output.bytes());
+                let _ = stderr.flush();
+            }
+        })
+        .run()
         .await
         .map_err(|err| laravel::abort_with(500, format!("Failed to launch `{program}`: {err}")))?;
-    if !status.success() {
-        console.error(format!("Step failed ({label}) with exit status {status}."));
+    if !result.successful() {
+        let code = result
+            .exit_code()
+            .map_or_else(|| "signal".to_owned(), |code| format!("exit code {code}"));
+        console.error(format!("Step failed ({label}) with {code}."));
         return Ok(false);
     }
     Ok(true)
@@ -787,7 +800,7 @@ async fn execute_launch_plan(cfg: &LaunchConfig, plan: &LaunchPlan, console: &mu
         let crit_flag = Arc::clone(&critical_failed);
         let notify = Arc::clone(&notify_stop);
 
-        handles.push(tokio::spawn(async move {
+        handles.push(laravel::task::spawn(async move {
             supervise_child(spec, sh, stop_flag, crit_flag, notify).await;
         }));
     }
@@ -810,18 +823,22 @@ fn emit_prefixed(name: &str, color: &str, stream_tag: &str, line: &str) {
     let _ = writeln!(stdout, "{color}[{name}{stream_tag}]\x1b[0m {line}");
 }
 
-#[cfg(unix)]
-fn terminate_child_gracefully(child: &tokio::process::Child) {
-    if let Some(raw_pid) = child.id()
-        && let Ok(raw_i32) = i32::try_from(raw_pid)
-        && let Some(pid) = rustix::process::Pid::from_raw(raw_i32)
-    {
-        let _ = rustix::process::kill_process(pid, rustix::process::Signal::TERM);
+fn emit_chunk_lines(name: &str, color: &str, stream_tag: &str, buffer: &mut String, chunk: &str) {
+    buffer.push_str(chunk);
+    while let Some(newline) = buffer.find('\n') {
+        let line = buffer[..newline].trim_end_matches('\r');
+        emit_prefixed(name, color, stream_tag, line);
+        buffer.drain(..=newline);
     }
 }
 
-#[cfg(not(unix))]
-fn terminate_child_gracefully(_child: &tokio::process::Child) {}
+fn flush_partial_line(name: &str, color: &str, stream_tag: &str, buffer: &mut String) {
+    let line = buffer.trim_end_matches('\r');
+    if !line.is_empty() {
+        emit_prefixed(name, color, stream_tag, line);
+    }
+    buffer.clear();
+}
 
 async fn supervise_child(
     spec: ProcessSpec,
@@ -837,14 +854,8 @@ async fn supervise_child(
             break;
         }
 
-        let mut cmd = Command::new(&spec.program);
-        cmd.args(&spec.args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-
-        let mut child = match cmd.spawn() {
+        let command = std::iter::once(spec.program.as_str()).chain(spec.args.iter().map(String::as_str));
+        let mut child = match Process::new(command).forever().quietly().start() {
             Ok(c) => c,
             Err(err) => {
                 emit_prefixed(spec.name, spec.color_ansi, "!err", &format!("failed to start: {err}"));
@@ -857,68 +868,51 @@ async fn supervise_child(
             }
         };
 
-        let out_task = child.stdout.take().map(|out| {
-            let name = spec.name;
-            let color = spec.color_ansi;
-            tokio::spawn(async move {
-                let mut lines = BufReader::new(out).lines();
-                while let Ok(Some(line)) = lines.next_line().await {
-                    emit_prefixed(name, color, "", &line);
-                }
-            })
-        });
+        let mut chunks = child.chunks();
+        let mut stdout_buf = String::new();
+        let mut stderr_buf = String::new();
 
-        let err_task = child.stderr.take().map(|err| {
-            let name = spec.name;
-            let color = spec.color_ansi;
-            tokio::spawn(async move {
-                let mut lines = BufReader::new(err).lines();
-                while let Ok(Some(line)) = lines.next_line().await {
-                    emit_prefixed(name, color, ":err", &line);
-                }
-            })
-        });
-
-        let status = tokio::select! {
-            res = child.wait() => res,
-            _ = shutdown.wait() => {
-                terminate_child_gracefully(&child);
-                if tokio::time::timeout(Duration::from_secs(5), child.wait()).await.is_err() {
-                    let _ = child.kill().await;
-                }
-                if let Some(t) = out_task { let _ = t.await; }
-                if let Some(t) = err_task { let _ = t.await; }
-                break;
-            }
-            _ = notify_stop.notified() => {
-                terminate_child_gracefully(&child);
-                if tokio::time::timeout(Duration::from_secs(5), child.wait()).await.is_err() {
-                    let _ = child.kill().await;
-                }
-                if let Some(t) = out_task { let _ = t.await; }
-                if let Some(t) = err_task { let _ = t.await; }
-                break;
+        let stopped_by_signal = loop {
+            tokio::select! {
+                chunk = chunks.next() => match chunk {
+                    Some(output) => {
+                        let (buf, tag) = match output.kind() {
+                            OutputKind::Stdout => (&mut stdout_buf, ""),
+                            OutputKind::Stderr => (&mut stderr_buf, ":err"),
+                        };
+                        emit_chunk_lines(spec.name, spec.color_ansi, tag, buf, &output.text());
+                    }
+                    None => break false,
+                },
+                _ = shutdown.wait() => break true,
+                _ = notify_stop.notified() => break true,
             }
         };
 
-        if let Some(t) = out_task {
-            let _ = t.await;
+        flush_partial_line(spec.name, spec.color_ansi, "", &mut stdout_buf);
+        flush_partial_line(spec.name, spec.color_ansi, ":err", &mut stderr_buf);
+
+        if stopped_by_signal {
+            let _ = child.stop(Duration::from_secs(5)).await;
+            break;
         }
-        if let Some(t) = err_task {
-            let _ = t.await;
-        }
+
+        let status = child.wait().await;
 
         if shutdown.is_requested() || stop_all.load(Ordering::Relaxed) {
             break;
         }
 
         match status {
-            Ok(s) if s.success() => {
+            Ok(res) if res.successful() => {
                 emit_prefixed(spec.name, spec.color_ansi, "", "exited cleanly (status 0).");
                 break;
             }
-            Ok(s) => {
-                emit_prefixed(spec.name, spec.color_ansi, "!exit", &format!("exited with status {s}"));
+            Ok(res) => {
+                let detail = res
+                    .exit_code()
+                    .map_or_else(|| "signal".to_owned(), |code| format!("code {code}"));
+                emit_prefixed(spec.name, spec.color_ansi, "!exit", &format!("exited with {detail}"));
             }
             Err(err) => {
                 emit_prefixed(spec.name, spec.color_ansi, "!err", &format!("wait error: {err}"));
@@ -951,7 +945,7 @@ async fn supervise_child(
             &format!("restarting in {}s (attempt {restarts}/5)...", backoff.as_secs()),
         );
         tokio::select! {
-            _ = tokio::time::sleep(backoff) => {}
+            _ = laravel::task::sleep(backoff) => {}
             _ = shutdown.wait() => break,
             _ = notify_stop.notified() => break,
         }

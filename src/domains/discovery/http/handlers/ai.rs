@@ -1,6 +1,6 @@
 use crate::domains::discovery::actions::ai as actions;
 use crate::domains::discovery::dto::ai::{AutoTagInput, IndexFilesInput, TtsInput, UpdateAiPreferencesInput};
-use crate::domains::identity::authenticate_bearer_token;
+use crate::http::middleware::require_api_scope;
 use crate::models::User;
 use laravel::prelude::*;
 use laravel::validation::ValidRequest;
@@ -150,11 +150,12 @@ pub async fn smart_org_apply(
 }
 
 pub async fn tts_synthesize(
+    user: Authenticated<User>,
     Query(query): Query<TtsQuery>,
     form: ValidRequest<TtsPayload>,
 ) -> laravel::Result<Response> {
     let (input, request) = form.into_parts();
-    let user = authenticate_bearer_token(request.header("authorization"), "tts:synthesize").await?;
+    require_api_scope(&request, "tts:synthesize")?;
     let wants_json = query.metadata.unwrap_or(false);
 
     let out = actions::synthesize_tts(

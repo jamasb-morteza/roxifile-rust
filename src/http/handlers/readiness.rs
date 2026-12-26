@@ -1,9 +1,9 @@
 use std::time::Duration;
 
 use laravel::prelude::*;
+use laravel::task::{join, timeout};
 use laravel::{db, redis};
 use serde::Serialize;
-use tokio::time::timeout;
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -13,7 +13,7 @@ pub struct Readiness {
 }
 
 pub async fn show() -> (StatusCode, Json<Readiness>) {
-    let (postgres, queue_redis, cache_redis) = tokio::join!(
+    let (postgres, queue_redis, cache_redis) = join!(
         timeout(PROBE_TIMEOUT, db::query!("SELECT 1").select_one()),
         timeout(PROBE_TIMEOUT, redis_ping("default")),
         timeout(PROBE_TIMEOUT, redis_ping("cache")),

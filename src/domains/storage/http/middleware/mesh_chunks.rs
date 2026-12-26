@@ -6,7 +6,7 @@ use laravel::{
 
 #[middleware]
 pub async fn admit_mesh_chunk(mut request: Request, next: Next) -> laravel::Result<Response> {
-    let failures = format!("mesh-chunk-auth:{}", request.ip());
+    let failures = format!("mesh-chunk-auth:{}", request.ip_network());
     let limit = Limit::per_minute(60);
     rate_limit::check(&failures, limit).await??;
     let device = match authenticate_mesh_device(

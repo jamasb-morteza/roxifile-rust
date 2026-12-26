@@ -5,7 +5,7 @@ use crate::config::{
     ClientDownloads, GoogleOneTapConfig, MaintenanceQueue, MeshSecurity, ResourceBudgets, SpoolStorage, StorageQuota,
     TelegramAuth, TelegramLogin, TelegramSystemMessaging, TusProtocol,
 };
-use crate::http::middleware::{HandleInertiaRequests, example_middleware, request_correlation_id};
+use crate::http::middleware::{HandleInertiaRequests, request_correlation_id};
 use crate::models::User;
 use crate::routes;
 
@@ -64,8 +64,7 @@ pub fn configure() -> ApplicationBuilder {
             middleware
                 .web(|web| {
                     web.append(request_correlation_id)
-                        .append(inertia::middleware(HandleInertiaRequests))
-                        .append(example_middleware);
+                        .append(inertia::middleware(HandleInertiaRequests));
                 })
                 .api(|api| {
                     api.append(request_correlation_id);
