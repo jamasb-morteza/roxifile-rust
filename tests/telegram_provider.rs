@@ -1157,6 +1157,10 @@ async fn flood_scheduler_skips_future_waits_across_keyset_page_and_rechecks_cand
     };
     let user = User::factory().create().await?;
     let owner = i64::try_from(user.id)?;
+    // Allow 34 concurrent fixture uploads for this user to exceed a single keyset discovery page.
+    db::query!("INSERT INTO user_limit_overrides (user_id, max_concurrent_uploads) VALUES ({owner}, 50)")
+        .insert()
+        .await?;
     let other = User::factory().create().await?;
     let foreign = i64::try_from(other.id)?;
     let proxy = proxy_registry::create(

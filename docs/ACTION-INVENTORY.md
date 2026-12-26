@@ -1,5 +1,15 @@
 # Handler / DTO / Action inventory
 
+## Laravel-native modernization (`ROXI-NATIVE-01`–`07`) · 2026-12-26
+
+| Entry point | Domain action / module | Authorization and effects |
+| --- | --- | --- |
+| Middleware groups & API guard | `http/middleware/groups.rs` (`authenticated`, `verified`, `admin`, `api_bearer` via `ApiTokens`) + `http/middleware/throttle.rs` (`throttle_api_by_plan`) | Centralized session, email-verification, verified-admin, and bearer-token scope enforcement (`require_api_scope`); per-user REST API v1 throttling backed by `UserPlan` / `UserLimitOverride` (`free: 30/min`, `standard: 60/min`, `pro: 120/min`, override-scaled `10..600/min`). |
+| `POST /broadcasting/auth` | `routes/channels.rs` (`private-users.{user}`, `private-transfers.{transfer}`, `presence-workspaces.{workspace}`) | Route model binding + `Authenticated<User>` + `UploadTransferPolicy::view` / `SharingWorkspacePolicy::view`; denies guests, missing targets, and retired `private-example-channel` with `403`. |
+| Scheduled `#[job]` maintenance | `identity/jobs/webhooks::DispatchDueWebhooks`, `storage/jobs/maintenance::{ExpireDueMeshTransfers, ProcessPendingCrossTransfers}` | Native queueable jobs (`unique_for`, `retry_for`, `max_errors`) scheduled every minute with `.name(...)` and `.without_overlapping()`. |
+| Typed events, listeners & broadcasts | `events/mod.rs` (`SecurityAuditRecorded`, `CacheInvalidationRequested`, `WebhookDeliveryEnqueued`, `TransferLifecycleTransitioned`, `TransferUpdated`, `WorkspaceActivityCreated`, `StorageNetworkUpdated`) & `listeners/mod.rs` | Structured audit/transfer/webhook observability, event-driven atomic cache invalidation (`cache::increment_or_add`, `cache::lock`), and authenticated Reverb broadcasts with `resources/js/lib/realtime.ts` snapshot resync fallback. |
+| Notifications & feature flags | `notifications/mod.rs` (`SecurityAlertNotification`, `SharingAlertNotification`, `TransferAlertNotification`, `TelegramSystemChannel`, `DatabaseAlertChannel`) & `features.rs` (`music-aware-adaptive`, `managed-telegram-transfers`) | Multi-channel user alerts (mail, Telegram system messaging, database audit alerts) and per-user `laravel::feature` flags testable with `notification::fake()` and `feature::fake()`. |
+
 ## Telegram and Mesh transfer engine · 2026-12-20
 
 | Entry point | Domain action | Authorization and effects |

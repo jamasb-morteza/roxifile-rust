@@ -2232,8 +2232,13 @@ mod disk_tests {
         let owner = i64::try_from(User::factory().create().await?.id)?;
         let _id = spool.reserve(owner, FileSize::new(8)?, nz(4), nz(16), nz(1)).await?;
 
-        // Simulate a legacy row persisted on an anonymous mount (major == 0) whose minor device shifted (e.g. 54 -> current).
-        let legacy_dev = (spool.root_dev & !0xff) | ((spool.root_dev + 1) & 0xff);
+        // Simulate a legacy row persisted on an anonymous mount (major == 0) whose minor device shifted
+        // (e.g. 54 -> current), or an exact legacy dev:ino row on a block-backed mount (major != 0).
+        let legacy_dev = if linux_dev_major(spool.root_dev) == 0 {
+            (spool.root_dev & !0xff) | ((spool.root_dev + 1) & 0xff)
+        } else {
+            spool.root_dev
+        };
         let legacy_identity = format!("{legacy_dev}:{}", spool.root_ino);
         db::query!("UPDATE upload_spool_budget SET root_identity={legacy_identity} WHERE singleton")
             .update()

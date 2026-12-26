@@ -7441,7 +7441,7 @@ async fn audit_history_recovers_interrupted_runs_and_bounds_history_pages(_app: 
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = isolated_tus_app)]
 async fn file_version_history_preserves_objects_purge_fences_and_stale_streams(
     _app: Application,
 ) -> laravel::Result<()> {

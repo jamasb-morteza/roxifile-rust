@@ -2,6 +2,10 @@
 
 > [Delivery order, 2026-12-20](ROADMAP.md#current-delivery-order). Telegram and Mesh are the current focus. All other planned features precede S3-specific work, including S3 transfers and recovery. Historical mock tests do not establish that S3-to-Telegram Move safely preserves the file.
 
+## 2026-12-26 Laravel-native modernization (`laravel-rust 0.5.0`)
+
+Completed `ROXI-NATIVE-01` through `ROXI-NATIVE-07` on `laravel-rust 0.5.0` while preserving all existing HTTP/API contracts, PostgreSQL fencing/locking invariants, and folder-first domain boundaries (`scripts/check-domain-layout.sh`). Native `#[model]`/`#[join_row]` models, 35 typed enums, policies, factories, 95/120 `tx.schema()` migrations (zero `pg_dump --schema-only` diff), reusable `MiddlewareGroup`s (`ApiTokens` guard and per-plan dynamic `throttle_api_by_plan`), scheduled `#[job]` tasks, typed domain events/listeners, `laravel::task`/`laravel::process::Process`/`laravel::http::client`/atomic `laravel::cache`, authenticated private/presence broadcast channels with `RealtimeSubscriptionClient` snapshot resync fallback, `laravel::notification` channels, and `laravel::feature` flags are all active and verified locally. See [LARAVEL-NATIVE-ROADMAP.md](LARAVEL-NATIVE-ROADMAP.md) and [LARAVEL-CAPABILITIES.md](LARAVEL-CAPABILITIES.md#050-modernization--2026-12-26).
+
 ## 2026-12-22 Telegram connections and drive destinations
 
 ROXI-TG-DRIVES.09–.11 covers compact drive cards with explicit connection status, connection selection and inline sign-in. Personal connections support Saved Messages, groups, channels and owner-confirmed private or bot conversations. Direct recipient drives require a manual choice for each upload batch. Managed service storage and bot connections retain separate rules. Local tests use synthetic dialogs and transport. Roxi received `0a126e0`. Live recipient delivery remains unverified. See the [product flow](PRODUCT-UX.md#connect-first-telegram-accounts--multi-drive-ux-roxi-tg-drives) and [validation record](ROADMAP.md#roxi-tg-drives--telegram-accounts-vs-multi-drive-architecture--connect-first-ux).
