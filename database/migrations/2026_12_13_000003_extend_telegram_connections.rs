@@ -1,29 +1,50 @@
-use laravel::db::Transaction;
+use laravel::db::{self, Transaction};
 
 pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
-    tx.query(
-        "ALTER TABLE telegram_sessions
-            ADD COLUMN label TEXT NOT NULL DEFAULT '',
-            ADD COLUMN is_default BOOLEAN NOT NULL DEFAULT FALSE,
-            ADD COLUMN destination_kind TEXT NOT NULL DEFAULT 'saved_messages',
-            ADD COLUMN destination_chat_id BIGINT,
-            ADD COLUMN destination_title TEXT,
-            ADD COLUMN quota_bytes BIGINT,
-            ADD COLUMN max_upload_bytes BIGINT,
-            ADD COLUMN shared_enabled BOOLEAN NOT NULL DEFAULT FALSE,
-            ADD CONSTRAINT telegram_sessions_label_len_check CHECK (char_length(label) <= 120),
-            ADD CONSTRAINT telegram_sessions_destination_kind_check CHECK (destination_kind IN ('saved_messages','channel','group')),
-            ADD CONSTRAINT telegram_sessions_destination_chat_nonzero_check CHECK (destination_chat_id IS NULL OR destination_chat_id <> 0),
-            ADD CONSTRAINT telegram_sessions_destination_title_len_check CHECK (destination_title IS NULL OR char_length(destination_title) <= 200),
-            ADD CONSTRAINT telegram_sessions_quota_bytes_positive_check CHECK (quota_bytes IS NULL OR quota_bytes > 0),
-            ADD CONSTRAINT telegram_sessions_max_upload_positive_check CHECK (max_upload_bytes IS NULL OR max_upload_bytes > 0),
-            ADD CONSTRAINT telegram_sessions_destination_binding_check CHECK (
-                (destination_kind = 'saved_messages' AND destination_chat_id IS NULL)
-                OR (destination_kind IN ('channel','group') AND destination_chat_id IS NOT NULL)
-            )",
-    )
-    .statement()
-    .await?;
+    tx.schema()
+        .alter("telegram_sessions", |table| {
+            table.text("label").default("");
+            table.boolean("is_default").default(false);
+            table.text("destination_kind").default("saved_messages");
+            table.big_integer("destination_chat_id").nullable();
+            table.text("destination_title").nullable();
+            table.big_integer("quota_bytes").nullable();
+            table.big_integer("max_upload_bytes").nullable();
+            table.boolean("shared_enabled").default(false);
+
+            table.check(
+                "telegram_sessions_label_len_check",
+                db::raw!("char_length(label) <= 120"),
+            );
+            table.check(
+                "telegram_sessions_destination_kind_check",
+                db::raw!("destination_kind IN ('saved_messages','channel','group')"),
+            );
+            table.check(
+                "telegram_sessions_destination_chat_nonzero_check",
+                db::raw!("destination_chat_id IS NULL OR destination_chat_id <> 0"),
+            );
+            table.check(
+                "telegram_sessions_destination_title_len_check",
+                db::raw!("destination_title IS NULL OR char_length(destination_title) <= 200"),
+            );
+            table.check(
+                "telegram_sessions_quota_bytes_positive_check",
+                db::raw!("quota_bytes IS NULL OR quota_bytes > 0"),
+            );
+            table.check(
+                "telegram_sessions_max_upload_positive_check",
+                db::raw!("max_upload_bytes IS NULL OR max_upload_bytes > 0"),
+            );
+            table.check(
+                "telegram_sessions_destination_binding_check",
+                db::raw!(
+                    "(destination_kind = 'saved_messages' AND destination_chat_id IS NULL) \
+                    OR (destination_kind IN ('channel','group') AND destination_chat_id IS NOT NULL)"
+                ),
+            );
+        })
+        .await?;
 
     tx.query(
         "CREATE UNIQUE INDEX telegram_sessions_default_user_idx

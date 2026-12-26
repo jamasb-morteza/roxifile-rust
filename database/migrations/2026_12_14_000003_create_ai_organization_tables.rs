@@ -1,20 +1,40 @@
-use laravel::db::Transaction;
+use laravel::db::{self, Transaction};
 
 pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
-    tx.query(
-        "CREATE TABLE ai_user_preferences (
-            user_id BIGINT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-            enabled BOOLEAN NOT NULL DEFAULT FALSE,
-            provider VARCHAR(32) NOT NULL DEFAULT 'ollama' CHECK (provider IN ('ollama', 'local_lexical')),
-            base_url VARCHAR(255) NOT NULL DEFAULT 'http://127.0.0.1:11434',
-            embedding_model VARCHAR(128) NOT NULL DEFAULT 'nomic-embed-text',
-            chat_model VARCHAR(128) NOT NULL DEFAULT 'llama3.2:3b',
-            auto_tag_enabled BOOLEAN NOT NULL DEFAULT FALSE,
-            updated_at TIMESTAMPTZ(6) NOT NULL DEFAULT clock_timestamp()
-        )",
-    )
-    .statement()
-    .await?;
+    tx.schema()
+        .create("ai_user_preferences", |table| {
+            table.big_integer("user_id").primary();
+            table.boolean("enabled").default(false);
+            table.string("provider").length(32).default("ollama");
+            table
+                .string("base_url")
+                .length(255)
+                .default("http://127.0.0.1:11434");
+            table
+                .string("embedding_model")
+                .length(128)
+                .default("nomic-embed-text");
+            table
+                .string("chat_model")
+                .length(128)
+                .default("llama3.2:3b");
+            table.boolean("auto_tag_enabled").default(false);
+            table
+                .timestamp_tz("updated_at")
+                .precision(6)
+                .default(db::raw!("clock_timestamp()"));
+
+            table.check(
+                "ai_user_preferences_provider_check",
+                db::raw!("provider IN ('ollama', 'local_lexical')"),
+            );
+            table
+                .foreign("user_id")
+                .references("users", "id")
+                .name("ai_user_preferences_user_id_fkey")
+                .cascade_on_delete();
+        })
+        .await?;
 
     tx.query(
         "CREATE TABLE file_content_indexes (

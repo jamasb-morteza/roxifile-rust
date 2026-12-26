@@ -1,18 +1,45 @@
-use laravel::db::Transaction;
+use laravel::db::{self, Transaction};
 
 pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
-    tx.query(
-        "ALTER TABLE managed_telegram_accounts
-         DROP CONSTRAINT managed_telegram_accounts_state_check,
-         ADD CONSTRAINT managed_telegram_accounts_state_check CHECK (state IN ('paused','pairing')),
-         ADD COLUMN label TEXT NOT NULL DEFAULT 'RoxiFile Storage' CHECK (char_length(label) BETWEEN 1 AND 120),
-         ADD COLUMN username TEXT NOT NULL DEFAULT '' CHECK (char_length(username) <= 64),
-         ADD COLUMN username_verified_at TIMESTAMPTZ(6),
-         ADD COLUMN quota_mib BIGINT NOT NULL DEFAULT 1024 CHECK (quota_mib BETWEEN 1 AND 1048576),
-         ADD COLUMN max_file_mib BIGINT NOT NULL DEFAULT 100 CHECK (max_file_mib BETWEEN 1 AND quota_mib),
-         ADD COLUMN max_users BIGINT NOT NULL DEFAULT 1000 CHECK (max_users BETWEEN 1 AND 100000)",
-    )
-    .statement()
-    .await?;
+    tx.schema()
+        .alter("managed_telegram_accounts", |table| {
+            table.drop_check("managed_telegram_accounts_state_check");
+            table.check(
+                "managed_telegram_accounts_state_check",
+                db::raw!("state IN ('paused','pairing')"),
+            );
+            table.text("label").default("RoxiFile Storage");
+            table.text("username").default("");
+            table
+                .timestamp_tz("username_verified_at")
+                .precision(6)
+                .nullable();
+            table.big_integer("quota_mib").default(1024);
+            table.big_integer("max_file_mib").default(100);
+            table.big_integer("max_users").default(1000);
+
+            table.check(
+                "managed_telegram_accounts_label_check",
+                db::raw!("char_length(label) BETWEEN 1 AND 120"),
+            );
+            table.check(
+                "managed_telegram_accounts_username_check",
+                db::raw!("char_length(username) <= 64"),
+            );
+            table.check(
+                "managed_telegram_accounts_quota_mib_check",
+                db::raw!("quota_mib BETWEEN 1 AND 1048576"),
+            );
+            table.check(
+                "managed_telegram_accounts_check",
+                db::raw!("max_file_mib BETWEEN 1 AND quota_mib"),
+            );
+            table.check(
+                "managed_telegram_accounts_max_users_check",
+                db::raw!("max_users BETWEEN 1 AND 100000"),
+            );
+        })
+        .await?;
+
     Ok(())
 }

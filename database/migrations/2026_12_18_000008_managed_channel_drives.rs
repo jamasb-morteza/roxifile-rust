@@ -1,12 +1,11 @@
-use laravel::db::Transaction;
+use laravel::db::{self, Transaction};
 
 pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
-    tx.query(
-        "ALTER TABLE managed_telegram_accounts
-         ADD COLUMN allow_channel_drives BOOLEAN NOT NULL DEFAULT FALSE",
-    )
-    .statement()
-    .await?;
+    tx.schema()
+        .alter("managed_telegram_accounts", |table| {
+            table.boolean("allow_channel_drives").default(false);
+        })
+        .await?;
 
     tx.query(
         "ALTER TABLE managed_telegram_drives
@@ -22,39 +21,68 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
         .statement()
         .await?;
 
-    tx.query(
-        "ALTER TABLE managed_telegram_drives
-         ADD COLUMN destination_kind TEXT NOT NULL DEFAULT 'direct_user',
-         ADD COLUMN destination_chat_id BIGINT,
-         ADD COLUMN effective_target_id BIGINT,
-         ADD COLUMN destination_title TEXT,
-         ADD COLUMN rights_verified_at TIMESTAMPTZ(6),
-         ADD COLUMN permission_lost_at TIMESTAMPTZ(6),
-         ADD COLUMN permission_loss_reason TEXT,
-         ADD COLUMN recovery_requested_at TIMESTAMPTZ(6)",
-    )
-    .statement()
-    .await?;
+    tx.schema()
+        .alter("managed_telegram_drives", |table| {
+            table.text("destination_kind").default("direct_user");
+            table.big_integer("destination_chat_id").nullable();
+            table.big_integer("effective_target_id").nullable();
+            table.text("destination_title").nullable();
+            table.timestamp_tz("rights_verified_at").precision(6).nullable();
+            table.timestamp_tz("permission_lost_at").precision(6).nullable();
+            table.text("permission_loss_reason").nullable();
+            table
+                .timestamp_tz("recovery_requested_at")
+                .precision(6)
+                .nullable();
+        })
+        .await?;
+
     tx.query("UPDATE managed_telegram_drives SET effective_target_id = peer_id WHERE effective_target_id IS NULL")
         .statement()
         .await?;
     tx.query("ALTER TABLE managed_telegram_drives ALTER COLUMN effective_target_id SET NOT NULL")
         .statement()
         .await?;
-    tx.query(
-        "ALTER TABLE managed_telegram_drives
-         ADD CONSTRAINT managed_telegram_drives_state_check CHECK (state IN ('active','permission_lost','revoked')),
-         ADD CONSTRAINT managed_telegram_drives_dest_kind_check CHECK (destination_kind IN ('direct_user','channel')),
-         ADD CONSTRAINT managed_telegram_drives_dest_title_check CHECK (destination_title IS NULL OR char_length(destination_title) BETWEEN 1 AND 255),
-         ADD CONSTRAINT managed_telegram_drives_loss_reason_check CHECK (permission_loss_reason IS NULL OR char_length(permission_loss_reason) BETWEEN 1 AND 64),
-         ADD CONSTRAINT managed_telegram_drives_dest_consistency_check CHECK (
-             (destination_kind = 'direct_user' AND destination_chat_id IS NULL AND effective_target_id = peer_id)
-             OR (destination_kind = 'channel' AND destination_chat_id IS NOT NULL AND destination_chat_id <= -1000000000001 AND effective_target_id = destination_chat_id)
-         ),
-         ADD CONSTRAINT managed_telegram_drives_route_identity_key UNIQUE (id, user_id, managed_account_id, service_session_id, peer_id, destination_kind, effective_target_id)",
-    )
-    .statement()
-    .await?;
+
+    tx.schema()
+        .alter("managed_telegram_drives", |table| {
+            table.check(
+                "managed_telegram_drives_state_check",
+                db::raw!("state IN ('active','permission_lost','revoked')"),
+            );
+            table.check(
+                "managed_telegram_drives_dest_kind_check",
+                db::raw!("destination_kind IN ('direct_user','channel')"),
+            );
+            table.check(
+                "managed_telegram_drives_dest_title_check",
+                db::raw!("destination_title IS NULL OR char_length(destination_title) BETWEEN 1 AND 255"),
+            );
+            table.check(
+                "managed_telegram_drives_loss_reason_check",
+                db::raw!("permission_loss_reason IS NULL OR char_length(permission_loss_reason) BETWEEN 1 AND 64"),
+            );
+            table.check(
+                "managed_telegram_drives_dest_consistency_check",
+                db::raw!(
+                    "(destination_kind = 'direct_user' AND destination_chat_id IS NULL AND effective_target_id = peer_id) \
+                    OR (destination_kind = 'channel' AND destination_chat_id IS NOT NULL AND destination_chat_id <= -1000000000001 AND effective_target_id = destination_chat_id)"
+                ),
+            );
+            table
+                .unique([
+                    "id",
+                    "user_id",
+                    "managed_account_id",
+                    "service_session_id",
+                    "peer_id",
+                    "destination_kind",
+                    "effective_target_id",
+                ])
+                .name("managed_telegram_drives_route_identity_key");
+        })
+        .await?;
+
     tx.query(
         "CREATE UNIQUE INDEX managed_quick_drive_pairing_unique ON managed_telegram_drives (pairing_id) WHERE destination_kind = 'direct_user'",
     )
@@ -76,32 +104,59 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     .statement()
     .await?;
 
-    tx.query(
-        "ALTER TABLE managed_telegram_uploads
-         ADD COLUMN destination_kind TEXT NOT NULL DEFAULT 'direct_user',
-         ADD COLUMN destination_chat_id BIGINT,
-         ADD COLUMN effective_target_id BIGINT",
-    )
-    .statement()
-    .await?;
+    tx.schema()
+        .alter("managed_telegram_uploads", |table| {
+            table.text("destination_kind").default("direct_user");
+            table.big_integer("destination_chat_id").nullable();
+            table.big_integer("effective_target_id").nullable();
+        })
+        .await?;
+
     tx.query("UPDATE managed_telegram_uploads SET effective_target_id = peer_id WHERE effective_target_id IS NULL")
         .statement()
         .await?;
     tx.query("ALTER TABLE managed_telegram_uploads ALTER COLUMN effective_target_id SET NOT NULL")
         .statement()
         .await?;
-    tx.query(
-        "ALTER TABLE managed_telegram_uploads
-         ADD CONSTRAINT managed_telegram_uploads_dest_kind_check CHECK (destination_kind IN ('direct_user','channel')),
-         ADD CONSTRAINT managed_telegram_uploads_dest_consistency_check CHECK (
-             (destination_kind = 'direct_user' AND destination_chat_id IS NULL AND effective_target_id = peer_id)
-             OR (destination_kind = 'channel' AND destination_chat_id IS NOT NULL AND destination_chat_id <= -1000000000001 AND effective_target_id = destination_chat_id)
-         ),
-         ADD CONSTRAINT managed_telegram_uploads_drive_dest_fk FOREIGN KEY (drive_id, user_id, managed_account_id, session_id, peer_id, destination_kind, effective_target_id)
-         REFERENCES managed_telegram_drives(id, user_id, managed_account_id, service_session_id, peer_id, destination_kind, effective_target_id)",
-    )
-    .statement()
-    .await?;
+
+    tx.schema()
+        .alter("managed_telegram_uploads", |table| {
+            table.check(
+                "managed_telegram_uploads_dest_kind_check",
+                db::raw!("destination_kind IN ('direct_user','channel')"),
+            );
+            table.check(
+                "managed_telegram_uploads_dest_consistency_check",
+                db::raw!(
+                    "(destination_kind = 'direct_user' AND destination_chat_id IS NULL AND effective_target_id = peer_id) \
+                    OR (destination_kind = 'channel' AND destination_chat_id IS NOT NULL AND destination_chat_id <= -1000000000001 AND effective_target_id = destination_chat_id)"
+                ),
+            );
+            table
+                .foreign([
+                    "drive_id",
+                    "user_id",
+                    "managed_account_id",
+                    "session_id",
+                    "peer_id",
+                    "destination_kind",
+                    "effective_target_id",
+                ])
+                .references(
+                    "managed_telegram_drives",
+                    [
+                        "id",
+                        "user_id",
+                        "managed_account_id",
+                        "service_session_id",
+                        "peer_id",
+                        "destination_kind",
+                        "effective_target_id",
+                    ],
+                )
+                .name("managed_telegram_uploads_drive_dest_fk");
+        })
+        .await?;
 
     tx.query(
         "CREATE TABLE managed_telegram_channel_challenges (

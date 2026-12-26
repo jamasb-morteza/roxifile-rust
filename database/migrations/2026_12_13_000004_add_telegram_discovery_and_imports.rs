@@ -1,4 +1,4 @@
-use laravel::db::Transaction;
+use laravel::db::{self, Transaction};
 
 pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     tx.query(
@@ -51,21 +51,32 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     .statement()
     .await?;
 
-    tx.query(
-        "ALTER TABLE media_chats
-            ADD COLUMN session_id BIGINT REFERENCES telegram_sessions(id) ON DELETE SET NULL,
-            DROP CONSTRAINT media_chats_peer_kind_check,
-            ADD CONSTRAINT media_chats_peer_kind_check CHECK (peer_kind IN ('chat', 'channel', 'saved_messages'))",
-    )
-    .statement()
-    .await?;
+    tx.schema()
+        .alter("media_chats", |table| {
+            table.big_integer("session_id").nullable();
+            table
+                .foreign("session_id")
+                .references("telegram_sessions", "id")
+                .name("media_chats_session_id_fkey")
+                .null_on_delete();
+            table.drop_check("media_chats_peer_kind_check");
+            table.check(
+                "media_chats_peer_kind_check",
+                db::raw!("peer_kind IN ('chat', 'channel', 'saved_messages')"),
+            );
+        })
+        .await?;
 
-    tx.query(
-        "ALTER TABLE media_tracks
-            ADD COLUMN telegram_document_id BIGINT REFERENCES telegram_chat_documents(id) ON DELETE SET NULL",
-    )
-    .statement()
-    .await?;
+    tx.schema()
+        .alter("media_tracks", |table| {
+            table.big_integer("telegram_document_id").nullable();
+            table
+                .foreign("telegram_document_id")
+                .references("telegram_chat_documents", "id")
+                .name("media_tracks_telegram_document_id_fkey")
+                .null_on_delete();
+        })
+        .await?;
 
     tx.query(
         "CREATE INDEX media_tracks_telegram_doc_idx
@@ -75,14 +86,15 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     .statement()
     .await?;
 
-    tx.query(
-        "ALTER TABLE telegram_upload_bindings
-            DROP CONSTRAINT telegram_upload_bindings_destination_check,
-            ADD CONSTRAINT telegram_upload_bindings_destination_check
-                CHECK (destination IN ('saved_messages', 'chat_import'))",
-    )
-    .statement()
-    .await?;
+    tx.schema()
+        .alter("telegram_upload_bindings", |table| {
+            table.drop_check("telegram_upload_bindings_destination_check");
+            table.check(
+                "telegram_upload_bindings_destination_check",
+                db::raw!("destination IN ('saved_messages', 'chat_import')"),
+            );
+        })
+        .await?;
 
     Ok(())
 }

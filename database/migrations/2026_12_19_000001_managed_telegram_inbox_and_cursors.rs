@@ -1,50 +1,93 @@
-use laravel::db::Transaction;
+use laravel::db::{self, Transaction};
 
 pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
-    tx.query(
-        "ALTER TABLE managed_telegram_accounts
-         ADD COLUMN allow_inbox BOOLEAN NOT NULL DEFAULT FALSE",
-    )
-    .statement()
-    .await?;
+    tx.schema()
+        .alter("managed_telegram_accounts", |table| {
+            table.boolean("allow_inbox").default(false);
+        })
+        .await?;
 
-    tx.query(
-        "CREATE TABLE managed_telegram_update_cursors (
-            managed_account_id BIGINT PRIMARY KEY REFERENCES managed_telegram_accounts(id) ON DELETE CASCADE,
-            service_session_id BIGINT NOT NULL REFERENCES telegram_sessions(id) ON DELETE CASCADE,
-            pts INTEGER NOT NULL CHECK (pts >= 0),
-            qts INTEGER NOT NULL DEFAULT 0 CHECK (qts >= 0),
-            date INTEGER NOT NULL CHECK (date >= 0),
-            seq INTEGER NOT NULL DEFAULT 0 CHECK (seq >= 0),
-            resync_required BOOLEAN NOT NULL DEFAULT FALSE,
-            last_polled_at TIMESTAMPTZ(6),
-            updated_at TIMESTAMPTZ(6) NOT NULL DEFAULT clock_timestamp()
-        )",
-    )
-    .statement()
-    .await?;
+    tx.schema()
+        .create("managed_telegram_update_cursors", |table| {
+            table.big_integer("managed_account_id").primary();
+            table.big_integer("service_session_id");
+            table.integer("pts");
+            table.integer("qts").default(0);
+            table.integer("date");
+            table.integer("seq").default(0);
+            table.boolean("resync_required").default(false);
+            table.timestamp_tz("last_polled_at").precision(6).nullable();
+            table
+                .timestamp_tz("updated_at")
+                .precision(6)
+                .default(db::raw!("clock_timestamp()"));
+
+            table.check("managed_telegram_update_cursors_pts_check", db::raw!("pts >= 0"));
+            table.check("managed_telegram_update_cursors_qts_check", db::raw!("qts >= 0"));
+            table.check("managed_telegram_update_cursors_date_check", db::raw!("date >= 0"));
+            table.check("managed_telegram_update_cursors_seq_check", db::raw!("seq >= 0"));
+            table
+                .foreign("managed_account_id")
+                .references("managed_telegram_accounts", "id")
+                .name("managed_telegram_update_cursors_managed_account_id_fkey")
+                .cascade_on_delete();
+            table
+                .foreign("service_session_id")
+                .references("telegram_sessions", "id")
+                .name("managed_telegram_update_cursors_service_session_id_fkey")
+                .cascade_on_delete();
+        })
+        .await?;
+
+    tx.schema()
+        .alter("managed_telegram_drives", |table| {
+            table.boolean("inbox_enabled").default(false);
+            table.big_integer("inbox_directory_id").nullable();
+            table.integer("inbox_cursor_message_id").default(0);
+            table
+                .timestamp_tz("inbox_last_drained_at")
+                .precision(6)
+                .nullable();
+            table.text("inbox_last_error").nullable();
+
+            table.check(
+                "managed_telegram_drives_inbox_cursor_message_id_check",
+                db::raw!("inbox_cursor_message_id >= 0"),
+            );
+            table.check(
+                "managed_telegram_drives_inbox_last_error_check",
+                db::raw!("inbox_last_error IS NULL OR char_length(inbox_last_error) BETWEEN 1 AND 128"),
+            );
+            table
+                .unique([
+                    "id",
+                    "user_id",
+                    "managed_account_id",
+                    "service_session_id",
+                    "destination_kind",
+                    "effective_target_id",
+                ])
+                .name("managed_telegram_drives_inbox_target_key");
+        })
+        .await?;
 
     tx.query(
         "ALTER TABLE managed_telegram_drives
-         ADD COLUMN inbox_enabled BOOLEAN NOT NULL DEFAULT FALSE,
-         ADD COLUMN inbox_directory_id BIGINT,
-         ADD COLUMN inbox_cursor_message_id INTEGER NOT NULL DEFAULT 0 CHECK (inbox_cursor_message_id >= 0),
-         ADD COLUMN inbox_last_drained_at TIMESTAMPTZ(6),
-         ADD COLUMN inbox_last_error TEXT CHECK (inbox_last_error IS NULL OR char_length(inbox_last_error) BETWEEN 1 AND 128),
          ADD CONSTRAINT managed_telegram_drives_inbox_dir_fk
-             FOREIGN KEY (inbox_directory_id, user_id) REFERENCES directories(id, user_id) ON DELETE SET NULL (inbox_directory_id),
-         ADD CONSTRAINT managed_telegram_drives_inbox_target_key
-             UNIQUE (id, user_id, managed_account_id, service_session_id, destination_kind, effective_target_id)",
+             FOREIGN KEY (inbox_directory_id, user_id) REFERENCES directories(id, user_id) ON DELETE SET NULL (inbox_directory_id)",
     )
     .statement()
     .await?;
 
-    tx.query(
-        "ALTER TABLE managed_telegram_uploads
-         ADD COLUMN origin TEXT NOT NULL DEFAULT 'tus_upload' CHECK (origin IN ('tus_upload','inbox_reference'))",
-    )
-    .statement()
-    .await?;
+    tx.schema()
+        .alter("managed_telegram_uploads", |table| {
+            table.text("origin").default("tus_upload");
+            table.check(
+                "managed_telegram_uploads_origin_check",
+                db::raw!("origin IN ('tus_upload','inbox_reference')"),
+            );
+        })
+        .await?;
 
     tx.query(
         "CREATE TABLE managed_telegram_inbox_receipts (
@@ -104,12 +147,15 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     )
     .statement()
     .await?;
-    tx.query(
-        "CREATE INDEX managed_inbox_receipts_drive_state_idx
-         ON managed_telegram_inbox_receipts (drive_id, state, message_id)",
-    )
-    .statement()
-    .await?;
+
+    tx.schema()
+        .alter("managed_telegram_inbox_receipts", |table| {
+            table
+                .index(["drive_id", "state", "message_id"])
+                .name("managed_inbox_receipts_drive_state_idx");
+        })
+        .await?;
+
     tx.query(
         "CREATE INDEX managed_inbox_receipts_user_recent_idx
          ON managed_telegram_inbox_receipts (user_id, created_at DESC, id DESC)",

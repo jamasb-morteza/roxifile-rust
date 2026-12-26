@@ -14,13 +14,14 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     tx.schema()
         .create("storage_provider_preferences", |table| {
             table.big_integer("user_id").primary();
-            table.string("default_provider", 16).default("telegram");
+            table.string("default_provider").length(16).default("telegram");
             table.big_integer("default_telegram_session_id").nullable();
             table.big_integer("default_s3_connection_id").nullable();
             table.big_integer("default_mesh_device_id").nullable();
             table.big_integer("default_mesh_root_id").nullable();
             table
-                .timestamp_tz("updated_at", 6)
+                .timestamp_tz("updated_at")
+                .precision(6)
                 .default(db::raw!("clock_timestamp()"));
             table.check(
                 "storage_provider_preferences_default_provider_check",

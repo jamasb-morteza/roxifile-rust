@@ -1,11 +1,22 @@
-use laravel::db::Transaction;
+use laravel::db::{self, Transaction};
 
 pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
-    for sql in [
-        "ALTER TABLE mesh_devices ADD COLUMN control_session_required BOOLEAN NOT NULL DEFAULT FALSE, ADD COLUMN control_session_hash TEXT, ADD COLUMN control_session_expires_at TIMESTAMPTZ(6)",
-        "ALTER TABLE mesh_devices ADD CONSTRAINT mesh_control_session_valid CHECK ((control_session_hash IS NULL AND control_session_expires_at IS NULL) OR (control_session_required AND control_session_hash IS NOT NULL AND control_session_expires_at IS NOT NULL AND length(control_session_hash)=64 AND control_session_hash ~ '^[0-9a-f]+$'))",
-    ] {
-        tx.query(sql).statement().await?;
-    }
+    tx.schema()
+        .alter("mesh_devices", |table| {
+            table.boolean("control_session_required").default(false);
+            table.text("control_session_hash").nullable();
+            table
+                .timestamp_tz("control_session_expires_at")
+                .precision(6)
+                .nullable();
+            table.check(
+                "mesh_control_session_valid",
+                db::raw!(
+                    "(control_session_hash IS NULL AND control_session_expires_at IS NULL) OR (control_session_required AND control_session_hash IS NOT NULL AND control_session_expires_at IS NOT NULL AND length(control_session_hash)=64 AND control_session_hash ~ '^[0-9a-f]+$')"
+                ),
+            );
+        })
+        .await?;
+
     Ok(())
 }

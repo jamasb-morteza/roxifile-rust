@@ -1,7 +1,15 @@
-use laravel::db::Transaction;
+use laravel::db::{self, Transaction};
 
 pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
-    tx.query("ALTER TABLE upload_transfers DROP CONSTRAINT upload_transfers_retry_class_check,
-        ADD CONSTRAINT upload_transfers_retry_class_check CHECK(retry_class IN ('network','proxy','rate_limited','temporary_provider'))").statement().await?;
+    tx.schema()
+        .alter("upload_transfers", |table| {
+            table.drop_check("upload_transfers_retry_class_check");
+            table.check(
+                "upload_transfers_retry_class_check",
+                db::raw!("retry_class IN ('network','proxy','rate_limited','temporary_provider')"),
+            );
+        })
+        .await?;
+
     Ok(())
 }

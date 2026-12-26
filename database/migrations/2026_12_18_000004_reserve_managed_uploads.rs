@@ -1,8 +1,28 @@
 use laravel::db::Transaction;
 
 pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
-    tx.query("ALTER TABLE managed_telegram_drives ADD UNIQUE (id,user_id,managed_account_id,service_session_id,peer_id)").statement().await?;
-    tx.query("ALTER TABLE managed_telegram_accounts ADD UNIQUE (id,session_id,telegram_account_id)").statement().await?;
+    tx.schema()
+        .alter("managed_telegram_drives", |table| {
+            table
+                .unique([
+                    "id",
+                    "user_id",
+                    "managed_account_id",
+                    "service_session_id",
+                    "peer_id",
+                ])
+                .name("managed_telegram_drives_id_user_id_managed_account_id_servi_key");
+        })
+        .await?;
+
+    tx.schema()
+        .alter("managed_telegram_accounts", |table| {
+            table
+                .unique(["id", "session_id", "telegram_account_id"])
+                .name("managed_telegram_accounts_id_session_id_telegram_account_id_key");
+        })
+        .await?;
+
     tx.query("CREATE TABLE managed_telegram_uploads (
         transfer_id BIGINT PRIMARY KEY,
         user_id BIGINT NOT NULL,
@@ -19,10 +39,24 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
           REFERENCES managed_telegram_drives(id,user_id,managed_account_id,service_session_id,peer_id),
         FOREIGN KEY (managed_account_id,session_id,telegram_account_id)
           REFERENCES managed_telegram_accounts(id,session_id,telegram_account_id)
-    )").statement().await?;
-    tx.query("CREATE INDEX managed_upload_drive ON managed_telegram_uploads(drive_id,transfer_id)").statement().await?;
-    tx.query("CREATE INDEX managed_upload_owner ON managed_telegram_uploads(user_id,transfer_id)").statement().await?;
-    tx.query("ALTER VIEW storage_quota_charges RENAME TO personal_storage_quota_charges").statement().await?;
+    )")
+        .statement()
+        .await?;
+
+    tx.schema()
+        .alter("managed_telegram_uploads", |table| {
+            table
+                .index(["drive_id", "transfer_id"])
+                .name("managed_upload_drive");
+            table
+                .index(["user_id", "transfer_id"])
+                .name("managed_upload_owner");
+        })
+        .await?;
+
+    tx.query("ALTER VIEW storage_quota_charges RENAME TO personal_storage_quota_charges")
+        .statement()
+        .await?;
     tx.query("CREATE VIEW storage_quota_charges AS
         SELECT * FROM personal_storage_quota_charges
         UNION ALL
@@ -37,6 +71,9 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
         WHERE r.state IS DISTINCT FROM 'reclaimed'
           AND NOT (t.state='cancelled' AND t.spool_state='cleaned'
             AND t.publication_key IS NULL AND t.file_identifier IS NULL AND o.id IS NULL
-            AND NOT EXISTS(SELECT 1 FROM upload_transfer_parts p WHERE p.transfer_id=t.id AND p.acknowledged_at IS NULL))").statement().await?;
+            AND NOT EXISTS(SELECT 1 FROM upload_transfer_parts p WHERE p.transfer_id=t.id AND p.acknowledged_at IS NULL))")
+        .statement()
+        .await?;
+
     Ok(())
 }

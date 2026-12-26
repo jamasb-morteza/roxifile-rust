@@ -1,9 +1,30 @@
-use laravel::db::Transaction;
+use laravel::db::{self, Transaction};
 
 pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
-    tx.query("ALTER TABLE telegram_sessions ADD COLUMN invalid_session_at TIMESTAMPTZ(6),
-        ADD CONSTRAINT telegram_sessions_invalid_session_guard CHECK(invalid_session_at IS NULL OR state='invalidated' OR owner_token IS NOT NULL)").statement().await?;
-    tx.query("ALTER TABLE upload_transfers DROP CONSTRAINT upload_transfers_retry_class_check,
-        ADD CONSTRAINT upload_transfers_retry_class_check CHECK(retry_class IN ('network','proxy','rate_limited','temporary_provider','authentication','invalid_session'))").statement().await?;
+    tx.schema()
+        .alter("telegram_sessions", |table| {
+            table
+                .timestamp_tz("invalid_session_at")
+                .precision(6)
+                .nullable();
+            table.check(
+                "telegram_sessions_invalid_session_guard",
+                db::raw!("invalid_session_at IS NULL OR state='invalidated' OR owner_token IS NOT NULL"),
+            );
+        })
+        .await?;
+
+    tx.schema()
+        .alter("upload_transfers", |table| {
+            table.drop_check("upload_transfers_retry_class_check");
+            table.check(
+                "upload_transfers_retry_class_check",
+                db::raw!(
+                    "retry_class IN ('network','proxy','rate_limited','temporary_provider','authentication','invalid_session')"
+                ),
+            );
+        })
+        .await?;
+
     Ok(())
 }

@@ -1,10 +1,22 @@
 use laravel::db::Transaction;
 
 pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
+    tx.schema()
+        .alter("files", |table| {
+            table.boolean("favorite").default(false);
+        })
+        .await?;
+
+    tx.schema()
+        .alter("storage_objects", |table| {
+            table
+                .index(["user_id", "sha256", "size_bytes"])
+                .name("storage_objects_owner_digest_idx");
+        })
+        .await?;
+
     for sql in [
-        "ALTER TABLE files ADD COLUMN favorite boolean NOT NULL DEFAULT false",
         "CREATE INDEX files_owner_favorites_idx ON files(user_id,id DESC) WHERE favorite AND deleted_at IS NULL",
-        "CREATE INDEX storage_objects_owner_digest_idx ON storage_objects(user_id,sha256,size_bytes)",
         "CREATE FUNCTION roxi_guard_storage_identity() RETURNS trigger LANGUAGE plpgsql AS $$
          BEGIN
             IF (NEW.id,NEW.user_id,NEW.original_name,NEW.size_bytes,NEW.sha256,NEW.verified_at,NEW.mime_type,NEW.mime_source)
@@ -27,6 +39,9 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
             RETURN NEW;
          END $$",
         "CREATE TRIGGER roxi_guard_directory_identity BEFORE UPDATE OF id,user_id ON directories FOR EACH ROW EXECUTE FUNCTION roxi_guard_directory_identity()",
-    ] { tx.query(sql).statement().await?; }
+    ] {
+        tx.query(sql).statement().await?;
+    }
+
     Ok(())
 }

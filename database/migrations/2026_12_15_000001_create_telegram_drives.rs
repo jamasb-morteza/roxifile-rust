@@ -48,12 +48,13 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     .statement()
     .await?;
 
-    tx.query(
-        "CREATE INDEX telegram_drives_user_session_idx
-         ON telegram_drives (user_id, session_id, id)",
-    )
-    .statement()
-    .await?;
+    tx.schema()
+        .alter("telegram_drives", |table| {
+            table
+                .index(["user_id", "session_id", "id"])
+                .name("telegram_drives_user_session_idx");
+        })
+        .await?;
 
     tx.query(
         "INSERT INTO telegram_drives
@@ -87,12 +88,16 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     .statement()
     .await?;
 
-    tx.query(
-        "ALTER TABLE telegram_upload_bindings
-         ADD COLUMN drive_id BIGINT REFERENCES telegram_drives(id) ON DELETE SET NULL",
-    )
-    .statement()
-    .await?;
+    tx.schema()
+        .alter("telegram_upload_bindings", |table| {
+            table.big_integer("drive_id").nullable();
+            table
+                .foreign("drive_id")
+                .references("telegram_drives", "id")
+                .name("telegram_upload_bindings_drive_id_fkey")
+                .null_on_delete();
+        })
+        .await?;
 
     tx.query(
         "CREATE INDEX telegram_upload_bindings_drive_idx

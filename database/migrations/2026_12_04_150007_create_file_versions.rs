@@ -1,17 +1,54 @@
-use laravel::db::Transaction;
+use laravel::db::{self, Transaction};
 
-pub async fn migrate(tx:&mut Transaction<'_>)->laravel::Result<()>{
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
+    tx.schema()
+        .alter("files", |table| {
+            table.unique(["id", "user_id"]).name("files_id_owner_unique");
+            table.integer("current_version").default(1);
+            table.check(
+                "files_current_version_check",
+                db::raw!("current_version BETWEEN 1 AND 100"),
+            );
+        })
+        .await?;
+
+    tx.schema()
+        .create("file_versions", |table| {
+            table.big_integer("file_id");
+            table.big_integer("user_id");
+            table.integer("version_number");
+            table.big_integer("object_id");
+            table
+                .timestamp_tz("created_at")
+                .precision(6)
+                .default(db::raw!("clock_timestamp()"));
+
+            table.primary(["file_id", "version_number"]);
+            table
+                .unique(["file_id", "user_id", "version_number", "object_id"])
+                .name("file_versions_file_id_user_id_version_number_object_id_key");
+            table.check(
+                "file_versions_version_number_check",
+                db::raw!("version_number BETWEEN 1 AND 100"),
+            );
+            table
+                .foreign(["file_id", "user_id"])
+                .references("files", ["id", "user_id"])
+                .name("file_versions_file_id_user_id_fkey")
+                .cascade_on_delete();
+            table
+                .foreign(["object_id", "user_id"])
+                .references("storage_objects", ["id", "user_id"])
+                .name("file_versions_object_id_user_id_fkey")
+                .restrict_on_delete();
+            table
+                .index(["object_id", "user_id"])
+                .name("file_versions_object_owner_idx");
+        })
+        .await?;
+
     for sql in [
-        "ALTER TABLE files ADD CONSTRAINT files_id_owner_unique UNIQUE(id,user_id), ADD COLUMN current_version INTEGER NOT NULL DEFAULT 1 CHECK(current_version BETWEEN 1 AND 100)",
-        "CREATE TABLE file_versions (
-            file_id BIGINT NOT NULL,user_id BIGINT NOT NULL,version_number INTEGER NOT NULL CHECK(version_number BETWEEN 1 AND 100),
-            object_id BIGINT NOT NULL,created_at TIMESTAMPTZ(6) NOT NULL DEFAULT clock_timestamp(),
-            PRIMARY KEY(file_id,version_number),UNIQUE(file_id,user_id,version_number,object_id),
-            FOREIGN KEY(file_id,user_id) REFERENCES files(id,user_id) ON DELETE CASCADE,
-            FOREIGN KEY(object_id,user_id) REFERENCES storage_objects(id,user_id) ON DELETE RESTRICT
-        )",
         "INSERT INTO file_versions(file_id,user_id,version_number,object_id,created_at) SELECT id,user_id,1,object_id,created_at FROM files",
-        "CREATE INDEX file_versions_object_owner_idx ON file_versions(object_id,user_id)",
         "ALTER TABLE files ADD CONSTRAINT files_current_version_fk FOREIGN KEY(id,user_id,current_version,object_id)
             REFERENCES file_versions(file_id,user_id,version_number,object_id) DEFERRABLE INITIALLY DEFERRED",
         "CREATE TRIGGER roxi_guard_version_object BEFORE INSERT ON file_versions FOR EACH ROW EXECUTE FUNCTION roxi_guard_object_reference()",
@@ -31,7 +68,6 @@ pub async fn migrate(tx:&mut Transaction<'_>)->laravel::Result<()>{
             RETURN NEW;
          END $$",
         "CREATE CONSTRAINT TRIGGER roxi_guard_committed_version AFTER INSERT ON file_versions DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION roxi_guard_committed_version()",
-
         "CREATE OR REPLACE FUNCTION roxi_guard_deletion_request() RETURNS trigger LANGUAGE plpgsql AS $$
          BEGIN
             PERFORM id FROM storage_objects WHERE id=NEW.object_id AND user_id=NEW.user_id FOR UPDATE;
@@ -66,6 +102,9 @@ pub async fn migrate(tx:&mut Transaction<'_>)->laravel::Result<()>{
             RETURN OLD;
          END $$",
         "CREATE TRIGGER roxi_guard_version_immutability BEFORE UPDATE OR DELETE ON file_versions FOR EACH ROW EXECUTE FUNCTION roxi_guard_version_immutability()",
-    ]{tx.query(sql).statement().await?;}
+    ] {
+        tx.query(sql).statement().await?;
+    }
+
     Ok(())
 }

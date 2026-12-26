@@ -4,7 +4,9 @@ use crate::domains::identity::models::user::User;
 
 #[flag(name = "music-aware-adaptive")]
 pub fn music_aware_adaptive(_user: &User) -> bool {
-    crate::config::TusProtocol::from_env(laravel::config().env()).music_aware_adaptive
+    laravel::config()
+        .section::<crate::config::TusProtocol>()
+        .music_aware_adaptive
 }
 
 #[flag(name = "managed-telegram-transfers")]

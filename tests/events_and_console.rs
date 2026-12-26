@@ -335,9 +335,8 @@ async fn feature_flags_evaluate_per_user_and_support_fakes(app: Application) -> 
         .await?;
     assert!(!default_managed);
 
-    let features = laravel::feature::fake();
-    features.activate_for(&user, app::features::music_aware_adaptive, true);
-    user.features().assert_active(app::features::music_aware_adaptive).await;
+    laravel::feature::fake(app::features::music_aware_adaptive, true);
+    assert!(user.features().active(app::features::music_aware_adaptive).await?);
 
     Ok(())
 }

@@ -1,4 +1,4 @@
-use laravel::db::Transaction;
+use laravel::db::{self, Transaction};
 
 pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     tx.query(
@@ -54,14 +54,15 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     .statement()
     .await?;
 
-    tx.query(
-        "ALTER TABLE telegram_upload_bindings
-            DROP CONSTRAINT telegram_upload_bindings_destination_check,
-            ADD CONSTRAINT telegram_upload_bindings_destination_check
-                CHECK (destination IN ('saved_messages', 'chat_import', 's3_import'))",
-    )
-    .statement()
-    .await?;
+    tx.schema()
+        .alter("telegram_upload_bindings", |table| {
+            table.drop_check("telegram_upload_bindings_destination_check");
+            table.check(
+                "telegram_upload_bindings_destination_check",
+                db::raw!("destination IN ('saved_messages', 'chat_import', 's3_import')"),
+            );
+        })
+        .await?;
 
     Ok(())
 }

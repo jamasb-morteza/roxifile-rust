@@ -1,4 +1,4 @@
-use laravel::db::Transaction;
+use laravel::db::{self, Transaction};
 
 pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     // PostgreSQL-specific constraints are the final defense against invalid durable cursors.
@@ -35,23 +35,71 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
             CHECK (spool_state = 'retained' OR state IN ('completed','cancelled','failed')),
             CHECK (state <> 'retry_waiting' OR (retry_at IS NOT NULL AND retry_class IS NOT NULL))
         )"
-    ).statement().await?;
-    tx.query("CREATE INDEX upload_transfers_user_state_idx ON upload_transfers (user_id, state, id)").statement().await?;
-    tx.query("CREATE INDEX upload_transfers_lease_idx ON upload_transfers (lease_expires_at) WHERE lease_expires_at IS NOT NULL").statement().await?;
-    tx.query(
-        "CREATE TABLE upload_transfer_parts (
-            transfer_id BIGINT NOT NULL REFERENCES upload_transfers(id) ON DELETE RESTRICT,
-            generation BIGINT NOT NULL CHECK (generation > 0),
-            part_index BIGINT NOT NULL CHECK (part_index BETWEEN 0 AND 4294967295),
-            start_byte BIGINT NOT NULL CHECK (start_byte >= 0),
-            end_byte BIGINT NOT NULL CHECK (end_byte > start_byte),
-            digest BYTEA NOT NULL CHECK (octet_length(digest) = 32),
-            attempt BIGINT NOT NULL CHECK (attempt > 0),
-            claim_fence BIGINT NOT NULL CHECK (claim_fence > 0),
-            acknowledged_at TIMESTAMPTZ(6),
-            PRIMARY KEY (transfer_id, generation, part_index)
-        )"
-    ).statement().await?;
-    tx.query("CREATE INDEX upload_transfer_parts_source_idx ON upload_transfer_parts (transfer_id, part_index, generation DESC)").statement().await?;
+    )
+    .statement()
+    .await?;
+
+    tx.schema()
+        .alter("upload_transfers", |table| {
+            table
+                .index(["user_id", "state", "id"])
+                .name("upload_transfers_user_state_idx");
+        })
+        .await?;
+
+    tx.query("CREATE INDEX upload_transfers_lease_idx ON upload_transfers (lease_expires_at) WHERE lease_expires_at IS NOT NULL")
+        .statement()
+        .await?;
+
+    tx.schema()
+        .create("upload_transfer_parts", |table| {
+            table.big_integer("transfer_id");
+            table.big_integer("generation");
+            table.big_integer("part_index");
+            table.big_integer("start_byte");
+            table.big_integer("end_byte");
+            table.binary("digest");
+            table.big_integer("attempt");
+            table.big_integer("claim_fence");
+            table.timestamp_tz("acknowledged_at").precision(6).nullable();
+
+            table.primary(["transfer_id", "generation", "part_index"]);
+            table.check(
+                "upload_transfer_parts_generation_check",
+                db::raw!("generation > 0"),
+            );
+            table.check(
+                "upload_transfer_parts_part_index_check",
+                db::raw!("part_index BETWEEN 0 AND 4294967295"),
+            );
+            table.check(
+                "upload_transfer_parts_start_byte_check",
+                db::raw!("start_byte >= 0"),
+            );
+            table.check(
+                "upload_transfer_parts_check",
+                db::raw!("end_byte > start_byte"),
+            );
+            table.check(
+                "upload_transfer_parts_digest_check",
+                db::raw!("octet_length(digest) = 32"),
+            );
+            table.check("upload_transfer_parts_attempt_check", db::raw!("attempt > 0"));
+            table.check(
+                "upload_transfer_parts_claim_fence_check",
+                db::raw!("claim_fence > 0"),
+            );
+            table
+                .foreign("transfer_id")
+                .references("upload_transfers", "id")
+                .name("upload_transfer_parts_transfer_id_fkey")
+                .restrict_on_delete();
+        })
+        .await?;
+
+    tx.query("CREATE INDEX upload_transfer_parts_source_idx ON upload_transfer_parts (transfer_id, part_index, generation DESC)")
+        .statement()
+        .await?;
+
     Ok(())
 }

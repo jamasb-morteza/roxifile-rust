@@ -1,31 +1,50 @@
-use laravel::db::Transaction;
+use laravel::db::{self, Transaction};
 
 pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
-    tx.query(
-        "ALTER TABLE telegram_sessions ADD CONSTRAINT telegram_sessions_id_owner_unique UNIQUE (id,user_id),
-        ADD COLUMN proxy_failure_limit SMALLINT NOT NULL DEFAULT 3 CHECK (proxy_failure_limit BETWEEN 1 AND 10)",
-    )
-    .statement()
-    .await?;
-    tx.query(
-        "CREATE TABLE telegram_session_proxy_fallbacks (
-        user_id BIGINT NOT NULL,
-        session_id BIGINT NOT NULL,
-        proxy_id BIGINT NOT NULL,
-        position SMALLINT NOT NULL CHECK (position BETWEEN 1 AND 9),
-        PRIMARY KEY (session_id, position),
-        UNIQUE (session_id, proxy_id),
-        FOREIGN KEY (session_id, user_id) REFERENCES telegram_sessions(id, user_id) ON DELETE CASCADE,
-        FOREIGN KEY (proxy_id, user_id) REFERENCES telegram_proxies(id, user_id) ON DELETE RESTRICT
-    )",
-    )
-    .statement()
-    .await?;
-    tx.query(
-        "CREATE INDEX telegram_session_proxy_fallback_proxy_idx ON telegram_session_proxy_fallbacks(proxy_id,user_id)",
-    )
-    .statement()
-    .await?;
+    tx.schema()
+        .alter("telegram_sessions", |table| {
+            table
+                .unique(["id", "user_id"])
+                .name("telegram_sessions_id_owner_unique");
+            table.small_integer("proxy_failure_limit").default(3);
+            table.check(
+                "telegram_sessions_proxy_failure_limit_check",
+                db::raw!("proxy_failure_limit BETWEEN 1 AND 10"),
+            );
+        })
+        .await?;
+
+    tx.schema()
+        .create("telegram_session_proxy_fallbacks", |table| {
+            table.big_integer("user_id");
+            table.big_integer("session_id");
+            table.big_integer("proxy_id");
+            table.small_integer("position");
+
+            table.primary(["session_id", "position"]);
+            table
+                .unique(["session_id", "proxy_id"])
+                .name("telegram_session_proxy_fallbacks_session_id_proxy_id_key");
+            table.check(
+                "telegram_session_proxy_fallbacks_position_check",
+                db::raw!("position BETWEEN 1 AND 9"),
+            );
+            table
+                .foreign(["session_id", "user_id"])
+                .references("telegram_sessions", ["id", "user_id"])
+                .name("telegram_session_proxy_fallbacks_session_id_user_id_fkey")
+                .cascade_on_delete();
+            table
+                .foreign(["proxy_id", "user_id"])
+                .references("telegram_proxies", ["id", "user_id"])
+                .name("telegram_session_proxy_fallbacks_proxy_id_user_id_fkey")
+                .restrict_on_delete();
+            table
+                .index(["proxy_id", "user_id"])
+                .name("telegram_session_proxy_fallback_proxy_idx");
+        })
+        .await?;
+
     tx.query(
         "CREATE VIEW telegram_session_proxy_routes AS
         SELECT s.id AS session_id,s.user_id,s.proxy_id,0::smallint AS position
@@ -37,6 +56,7 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     )
     .statement()
     .await?;
+
     tx.query(
         "CREATE VIEW telegram_session_enabled_proxies AS
         SELECT r.session_id,r.user_id,r.proxy_id,r.position FROM telegram_session_proxy_routes r
@@ -44,5 +64,6 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     )
     .statement()
     .await?;
+
     Ok(())
 }
