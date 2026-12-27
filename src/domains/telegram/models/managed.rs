@@ -450,3 +450,137 @@ pub struct ManagedTelegramUpload {
     #[belongs_to]
     pub user: BelongsTo<User>,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum ManagedTelegramOutboxEventType {
+    PairingObserved,
+    DriveActivated,
+    AccessRevoked,
+    InboxImported,
+    TransferVerified,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum ManagedTelegramOutboxState {
+    Pending,
+    Processed,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum ManagedTelegramAlertSeverity {
+    Info,
+    Warning,
+    Critical,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum ManagedTelegramAlertCategory {
+    Capacity,
+    Health,
+    Permissions,
+    Reconciliation,
+    Hooks,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum ManagedTelegramAlertState {
+    Open,
+    Acknowledged,
+    Resolved,
+}
+
+#[model(table = "managed_telegram_outbox_events")]
+pub struct ManagedTelegramOutboxEvent {
+    pub id: i64,
+    pub event_key: String,
+    pub event_type: ManagedTelegramOutboxEventType,
+    pub user_id: u64,
+    pub managed_account_id: Option<i64>,
+    pub drive_id: Option<i64>,
+    pub resource_id: i64,
+    pub payload_json: String,
+    #[default]
+    pub state: ManagedTelegramOutboxState,
+    #[default]
+    pub attempts: i16,
+    #[default]
+    pub available_at: Timestamp,
+    pub processed_at: Option<Timestamp>,
+    pub last_error: Option<String>,
+    #[default]
+    pub audit_done: bool,
+    #[default]
+    pub cache_done: bool,
+    #[default]
+    pub broadcast_done: bool,
+    #[default]
+    pub webhooks_done: bool,
+    #[default]
+    pub created_at: Timestamp,
+    #[default]
+    pub updated_at: Timestamp,
+
+    #[belongs_to]
+    pub user: BelongsTo<User>,
+    #[belongs_to(foreign_key = "managed_account_id")]
+    pub managed_account: BelongsTo<Option<ManagedTelegramAccount>>,
+    #[belongs_to(foreign_key = "drive_id")]
+    pub drive: BelongsTo<Option<ManagedTelegramDrive>>,
+}
+
+#[model(table = "managed_telegram_reconciliation_runs")]
+pub struct ManagedTelegramReconciliationRun {
+    pub id: i64,
+    pub triggered_by_user_id: Option<u64>,
+    #[default]
+    pub accounts_checked: i32,
+    #[default]
+    pub drives_checked: i32,
+    #[default]
+    pub stale_workspace_grants_revoked: i32,
+    #[default]
+    pub expired_challenges_swept: i32,
+    #[default]
+    pub permission_lost_drives: i32,
+    #[default]
+    pub quota_drift_accounts: i32,
+    #[default]
+    pub alerts_raised: i32,
+    pub summary_json: String,
+    #[default]
+    pub created_at: Timestamp,
+
+    #[belongs_to(foreign_key = "triggered_by_user_id")]
+    pub triggered_by: BelongsTo<Option<User>>,
+}
+
+#[model(table = "managed_telegram_operational_alerts")]
+pub struct ManagedTelegramOperationalAlert {
+    pub id: i64,
+    pub managed_account_id: i64,
+    pub owner_user_id: u64,
+    pub alert_key: String,
+    pub severity: ManagedTelegramAlertSeverity,
+    pub category: ManagedTelegramAlertCategory,
+    pub message: String,
+    #[default]
+    pub state: ManagedTelegramAlertState,
+    pub notified_at: Option<Timestamp>,
+    pub acknowledged_at: Option<Timestamp>,
+    pub resolved_at: Option<Timestamp>,
+    #[default]
+    pub created_at: Timestamp,
+    #[default]
+    pub updated_at: Timestamp,
+
+    #[belongs_to(foreign_key = "managed_account_id")]
+    pub managed_account: BelongsTo<ManagedTelegramAccount>,
+    #[belongs_to(foreign_key = "owner_user_id")]
+    pub owner: BelongsTo<User>,
+}

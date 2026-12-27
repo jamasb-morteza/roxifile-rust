@@ -304,7 +304,8 @@ pub(crate) async fn commit_verification_with_content(
         OR (telegram_message_id IS NOT NULL AND split_part(file_identifier,':',4)=telegram_message_id::text))").update().await?;
     ensure_one(changed)?;
         crate::domains::catalog::materialize_verified(user,id,content).await?;
-        crate::domains::storage::actions::telegram_handoff::verified(user,id).await
+        crate::domains::storage::actions::telegram_handoff::verified(user,id).await?;
+        crate::domains::telegram::actions::managed_ops::record_transfer_verified_if_managed(user,id,size).await
     }).await?;
     let _ = crate::events::TransferLifecycleTransitioned {
         transfer_id: id,

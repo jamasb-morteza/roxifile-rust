@@ -907,6 +907,21 @@ pub async fn drain_drive(
             .update()
             .await?;
 
+            super::managed_ops::record_outbox_event(
+                &format!("inbox_imported:{receipt_id}"),
+                crate::domains::telegram::dto::managed_ops::ManagedHookKind::InboxImported,
+                user_id,
+                Some(managed_account_id),
+                Some(drive_id),
+                receipt_id,
+                serde_json::json!({
+                    "file_id": file_id.to_string(),
+                    "bytes": size_bytes,
+                    "destination_kind": destination_kind,
+                }),
+            )
+            .await?;
+
             Ok(Some(DrainOutcome::Imported {
                 music: music_track_id.is_some(),
                 gallery: gallery_projected,

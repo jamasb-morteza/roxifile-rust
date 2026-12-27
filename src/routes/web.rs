@@ -31,6 +31,24 @@ pub fn routes(route: &mut Router) {
             .precognitive()
             .middleware(Throttle::per_minute(40).bucket("managed-telegram-policy"))
             .middleware(LimitBody::bytes(4096));
+        route.get(
+            "/admin/managed-telegram-accounts/ops",
+            crate::domains::telegram::http::handlers::managed_ops::admin_overview,
+        );
+        route
+            .post(
+                "/admin/managed-telegram-accounts/reconcile",
+                crate::domains::telegram::http::handlers::managed_ops::admin_reconcile,
+            )
+            .middleware(Throttle::per_minute(6).bucket("managed-telegram-reconcile"))
+            .middleware(LimitBody::bytes(0));
+        route
+            .post(
+                "/admin/managed-telegram-accounts/alerts/{id}/acknowledge",
+                crate::domains::telegram::http::handlers::managed_ops::admin_acknowledge_alert,
+            )
+            .middleware(Throttle::per_minute(30).bucket("managed-telegram-alert-ack"))
+            .middleware(LimitBody::bytes(0));
     });
     use crate::domains::telegram::http::handlers::pairings;
     route.get("/account/telegram-pairings", pairings::status);
@@ -45,6 +63,12 @@ pub fn routes(route: &mut Router) {
     route
         .delete("/account/telegram-pairings/{id}", pairings::cancel)
         .middleware(LimitBody::bytes(0));
+    route
+        .get(
+            "/account/telegram-managed-export",
+            crate::domains::telegram::http::handlers::managed_ops::beneficiary_export,
+        )
+        .middleware(Throttle::per_minute(12).bucket("managed-telegram-export"));
     use crate::domains::telegram::http::handlers::managed_channels;
     route.get("/account/telegram-channel-drives", managed_channels::index);
     route

@@ -546,6 +546,19 @@ pub async fn confirm_challenge(
         .ok_or_else(|| laravel::abort_with(409, "This Telegram channel is already connected."))?;
 
         let drive_id: i64 = inserted.try_get("id")?;
+        super::managed_ops::record_outbox_event(
+            &format!("drive_activated:{drive_id}:1"),
+            crate::domains::telegram::dto::managed_ops::ManagedHookKind::DriveActivated,
+            user_id,
+            Some(managed_account_id),
+            Some(drive_id),
+            drive_id,
+            serde_json::json!({
+                "generation": 1,
+                "destination_kind": "channel",
+            }),
+        )
+        .await?;
         let summary_row = db::query!(
             "SELECT d.id, d.label, d.destination_chat_id, d.destination_title, d.state,
                     d.permission_loss_reason, (d.recovery_requested_at IS NOT NULL) AS recovery_requested,
@@ -679,25 +692,49 @@ pub async fn record_rights_restored(
     }
     let title: String = title.trim().chars().take(255).collect();
     let title_opt = (!title.is_empty()).then_some(title);
-    let changed = db::query!(
-        "UPDATE managed_telegram_drives d
-         SET state='active',
-             generation=d.generation+1,
-             permission_lost_at=NULL,
-             permission_loss_reason=NULL,
-             recovery_requested_at=NULL,
-             rights_verified_at=clock_timestamp(),
-             destination_title=COALESCE({title_opt}, d.destination_title),
-             updated_at=clock_timestamp()
-         FROM managed_telegram_accounts a, managed_telegram_pairings p
-         WHERE d.id={drive_id} AND d.service_session_id={service_session_id}
-           AND d.destination_kind='channel' AND d.state='permission_lost'
-           AND a.id=d.managed_account_id AND a.state='pairing' AND a.allow_channel_drives=TRUE
-           AND p.id=d.pairing_id AND p.state='paired'"
-    )
-    .update()
+    let changed = db::transaction(async |_| {
+        let restored = db::query!(
+            "UPDATE managed_telegram_drives d
+             SET state='active',
+                 generation=d.generation+1,
+                 permission_lost_at=NULL,
+                 permission_loss_reason=NULL,
+                 recovery_requested_at=NULL,
+                 rights_verified_at=clock_timestamp(),
+                 destination_title=COALESCE({title_opt}, d.destination_title),
+                 updated_at=clock_timestamp()
+             FROM managed_telegram_accounts a, managed_telegram_pairings p
+             WHERE d.id={drive_id} AND d.service_session_id={service_session_id}
+               AND d.destination_kind='channel' AND d.state='permission_lost'
+               AND a.id=d.managed_account_id AND a.state='pairing' AND a.allow_channel_drives=TRUE
+               AND p.id=d.pairing_id AND p.state='paired'
+             RETURNING d.user_id, d.managed_account_id, d.generation"
+        )
+        .select_one()
+        .await?;
+        let Some(row) = restored else {
+            return Ok(false);
+        };
+        let user_id: i64 = row.try_get("user_id")?;
+        let managed_account_id: i64 = row.try_get("managed_account_id")?;
+        let generation: i64 = row.try_get("generation")?;
+        super::managed_ops::record_outbox_event(
+            &format!("drive_activated:{drive_id}:{generation}"),
+            crate::domains::telegram::dto::managed_ops::ManagedHookKind::DriveActivated,
+            user_id,
+            Some(managed_account_id),
+            Some(drive_id),
+            drive_id,
+            serde_json::json!({
+                "generation": generation,
+                "destination_kind": "channel",
+            }),
+        )
+        .await?;
+        Ok(true)
+    })
     .await?;
-    Ok(changed == 1)
+    Ok(changed)
 }
 
 pub async fn revoke_drive(actor: &User, drive_id: i64) -> laravel::Result<()> {
@@ -705,19 +742,37 @@ pub async fn revoke_drive(actor: &User, drive_id: i64) -> laravel::Result<()> {
     if drive_id <= 0 {
         return Err(laravel::abort_with(422, "Invalid Private Channel Drive identifier."));
     }
-    let updated = db::query!(
-        "UPDATE managed_telegram_drives
-         SET state='revoked', generation=generation+1, updated_at=clock_timestamp()
-         WHERE id={drive_id} AND user_id={user_id}
-           AND destination_kind='channel' AND state IN ('active','permission_lost')
-         RETURNING id"
-    )
-    .update_returning()
-    .await?;
-    if updated.is_none() {
-        return Err(laravel::abort(404));
-    }
-    Ok(())
+    db::transaction(async |_| {
+        let updated = db::query!(
+            "UPDATE managed_telegram_drives
+             SET state='revoked', generation=generation+1, updated_at=clock_timestamp()
+             WHERE id={drive_id} AND user_id={user_id}
+               AND destination_kind='channel' AND state IN ('active','permission_lost')
+             RETURNING id, managed_account_id, generation"
+        )
+        .update_returning()
+        .await?;
+        let Some(row) = updated else {
+            return Err(laravel::abort(404));
+        };
+        let managed_account_id: i64 = row.try_get("managed_account_id")?;
+        let generation: i64 = row.try_get("generation")?;
+        super::managed_ops::record_outbox_event(
+            &format!("access_revoked:drive:{drive_id}:{generation}"),
+            crate::domains::telegram::dto::managed_ops::ManagedHookKind::AccessRevoked,
+            user_id,
+            Some(managed_account_id),
+            Some(drive_id),
+            drive_id,
+            serde_json::json!({
+                "generation": generation,
+                "destination_kind": "channel",
+            }),
+        )
+        .await?;
+        Ok(())
+    })
+    .await
 }
 
 #[cfg(feature = "grammers-client")]

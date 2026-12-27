@@ -356,3 +356,72 @@ where
     }
     Ok(report)
 }
+
+/// Idempotently enqueues a signed webhook delivery for every enabled subscription
+/// owned by `user_id` that listens to `event_type`. Callers must supply sanitized
+/// scoped payloads only (no secrets, peer IDs, chat titles, or session IDs).
+pub(crate) async fn enqueue_for_user_event(
+    user_id: i64,
+    event_type: &str,
+    event_key: &str,
+    payload: Value,
+) -> laravel::Result<usize> {
+    if user_id <= 0 {
+        return Ok(0);
+    }
+    let validated = validate_webhook_events(&[event_type.to_owned()])?;
+    let event = validated[0].as_str();
+    let uid = u64::try_from(user_id)?;
+    let subs = WebhookSubscription::query()
+        .filter(WebhookSubscription::user_id.eq(uid) & WebhookSubscription::enabled.eq(true))
+        .order_by(WebhookSubscription::id.asc())
+        .get()
+        .await?;
+    let mut enqueued = 0usize;
+    let payload_json = serde_json::to_string(&payload)?;
+    for sub in subs {
+        let subscribed_events: Vec<String> = serde_json::from_value(sub.events.clone())?;
+        if !subscribed_events.iter().any(|e| e == event) {
+            continue;
+        }
+        let sub_id = sub.id;
+        let already = db::query!(
+            "SELECT EXISTS(
+                SELECT 1 FROM webhook_deliveries
+                WHERE subscription_id = {sub_id}
+                  AND event_type = {event}
+                  AND payload->>'event_id' = {event_key}
+            )"
+        )
+        .scalar::<bool>()
+        .await?
+        .unwrap_or(false);
+        if already {
+            continue;
+        }
+        let ts = laravel::now().timestamp().as_second();
+        let signature = hmac_sha256_hex(&sub.signing_secret, &format!("{ts}.{payload_json}"));
+        let delivery = create!(WebhookDelivery {
+            subscription: &sub,
+            user_id: uid,
+            event_type: event,
+            payload: payload.clone(),
+            payload_raw: payload_json.clone(),
+            signature,
+            timestamp_unix: ts,
+            status: "queued",
+            attempts: 1i16,
+        })
+        .await?;
+        let _ = crate::events::WebhookDeliveryEnqueued {
+            delivery_id: delivery.id,
+            subscription_id: delivery.subscription_id,
+            user_id: uid,
+            event_type: delivery.event_type.clone(),
+        }
+        .dispatch()
+        .await;
+        enqueued += 1;
+    }
+    Ok(enqueued)
+}

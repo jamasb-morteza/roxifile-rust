@@ -262,3 +262,58 @@ impl TransferAlertNotification {
         }
     }
 }
+
+#[derive(Clone, Debug)]
+pub struct ManagedOpsAlertNotification {
+    pub managed_account_id: i64,
+    pub account_label: String,
+    pub severity: String,
+    pub category: String,
+    pub message: String,
+}
+
+#[notification]
+impl ManagedOpsAlertNotification {
+    fn mail(&self, user: &User) -> MailMessage {
+        MailMessage::new()
+            .subject(format!(
+                "RoxiFile Managed Telegram Alert [{}]: {}",
+                self.severity.to_ascii_uppercase(),
+                self.account_label
+            ))
+            .text(format!(
+                "Hello {},\n\nOperational alert for managed account \"{}\" (#{}, category: {}, severity: {}):\n{}\n",
+                user.name, self.account_label, self.managed_account_id, self.category, self.severity, self.message
+            ))
+    }
+
+    #[via(TelegramSystemChannel)]
+    fn telegram(&self, _user: &User) -> TelegramAlertMessage {
+        TelegramAlertMessage {
+            purpose: "managed_ops_alert".to_owned(),
+            body: format!(
+                "RoxiFile managed alert [{}] ({}): {}",
+                self.severity, self.account_label, self.message
+            ),
+        }
+    }
+
+    #[via(DatabaseAlertChannel)]
+    fn database(&self, _user: &User) -> DatabaseAlertMessage {
+        let summary: String = format!("[{}] {}: {}", self.severity, self.account_label, self.message)
+            .chars()
+            .take(255)
+            .collect();
+        DatabaseAlertMessage {
+            category: "managed_ops".to_owned(),
+            event_type: format!("managed_ops.{}", self.category),
+            summary,
+            metadata: json!({
+                "category": "managed_ops",
+                "managed_account_id": self.managed_account_id,
+                "severity": self.severity,
+                "alert_category": self.category,
+            }),
+        }
+    }
+}

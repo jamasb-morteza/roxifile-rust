@@ -2,12 +2,14 @@ pub mod managed;
 pub mod session;
 
 pub use managed::{
-    ManagedTelegramAccount, ManagedTelegramAccountState, ManagedTelegramChannelChallenge,
-    ManagedTelegramDeletionPolicy, ManagedTelegramDestinationKind, ManagedTelegramDrive, ManagedTelegramDriveState,
-    ManagedTelegramGroupChallenge, ManagedTelegramGroupGrant, ManagedTelegramGroupGrantRole,
-    ManagedTelegramGroupGrantScope, ManagedTelegramGroupGrantState, ManagedTelegramInboxDuplicatePolicy,
-    ManagedTelegramInboxReceipt, ManagedTelegramInboxReceiptState, ManagedTelegramPairing, ManagedTelegramPairingState,
-    ManagedTelegramUpdateCursor, ManagedTelegramUpload, ManagedTelegramUploadOrigin,
+    ManagedTelegramAccount, ManagedTelegramAccountState, ManagedTelegramAlertCategory, ManagedTelegramAlertSeverity,
+    ManagedTelegramAlertState, ManagedTelegramChannelChallenge, ManagedTelegramDeletionPolicy,
+    ManagedTelegramDestinationKind, ManagedTelegramDrive, ManagedTelegramDriveState, ManagedTelegramGroupChallenge,
+    ManagedTelegramGroupGrant, ManagedTelegramGroupGrantRole, ManagedTelegramGroupGrantScope,
+    ManagedTelegramGroupGrantState, ManagedTelegramInboxDuplicatePolicy, ManagedTelegramInboxReceipt,
+    ManagedTelegramInboxReceiptState, ManagedTelegramOperationalAlert, ManagedTelegramOutboxEvent,
+    ManagedTelegramOutboxEventType, ManagedTelegramOutboxState, ManagedTelegramPairing, ManagedTelegramPairingState,
+    ManagedTelegramReconciliationRun, ManagedTelegramUpdateCursor, ManagedTelegramUpload, ManagedTelegramUploadOrigin,
 };
 pub use session::{
     TelegramChatDocument, TelegramCircuitState, TelegramConnectionEvent, TelegramConnectionGrant,

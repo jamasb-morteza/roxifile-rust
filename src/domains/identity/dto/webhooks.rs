@@ -3,12 +3,17 @@ use sha2::{Digest, Sha256};
 use std::net::IpAddr;
 use url::Url;
 
-pub const ALLOWED_WEBHOOK_EVENTS: [&str; 5] = [
+pub const ALLOWED_WEBHOOK_EVENTS: [&str; 10] = [
     "transfer.completed",
     "file.created",
     "file.deleted",
     "sharing.created",
     "storage.reconciled",
+    "managed.pairing.observed",
+    "managed.drive.activated",
+    "managed.access.revoked",
+    "managed.inbox.imported",
+    "managed.transfer.verified",
 ];
 
 #[derive(Clone, Debug, Serialize)]
@@ -119,7 +124,10 @@ pub fn validate_webhook_events(raw: &[String]) -> laravel::Result<Vec<String>> {
     if raw.is_empty() || raw.len() > ALLOWED_WEBHOOK_EVENTS.len() {
         return Err(laravel::abort_with(
             422,
-            "Provide between 1 and 5 valid webhook events.",
+            format!(
+                "Provide between 1 and {} valid webhook events.",
+                ALLOWED_WEBHOOK_EVENTS.len()
+            ),
         ));
     }
     let mut out = Vec::with_capacity(raw.len());

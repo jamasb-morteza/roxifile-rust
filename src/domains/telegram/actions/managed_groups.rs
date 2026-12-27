@@ -691,7 +691,21 @@ pub async fn confirm_challenge(
         .await?
         .ok_or_else(|| laravel::abort_with(409, "This Telegram group is already connected."))?;
 
-        inserted.try_get::<i64>("id")
+        let drive_id = inserted.try_get::<i64>("id")?;
+        super::managed_ops::record_outbox_event(
+            &format!("drive_activated:{drive_id}:1"),
+            crate::domains::telegram::dto::managed_ops::ManagedHookKind::DriveActivated,
+            user_id,
+            Some(managed_account_id),
+            Some(drive_id),
+            drive_id,
+            serde_json::json!({
+                "generation": 1,
+                "destination_kind": "group",
+            }),
+        )
+        .await?;
+        Ok(drive_id)
     })
     .await?;
 
@@ -948,7 +962,7 @@ pub async fn revoke_grant(actor: &User, drive_id: i64, grant_id: i64) -> laravel
     }
     db::transaction(async |_| {
         let row = db::query!(
-            "SELECT g.owner_user_id, g.grantee_user_id, g.role
+            "SELECT g.owner_user_id, g.grantee_user_id, g.role, d.managed_account_id
              FROM managed_telegram_group_grants g
              JOIN managed_telegram_drives d ON d.id=g.drive_id AND d.destination_kind='group'
              WHERE g.id={grant_id} AND g.drive_id={drive_id} AND g.state='active'
@@ -960,6 +974,7 @@ pub async fn revoke_grant(actor: &User, drive_id: i64, grant_id: i64) -> laravel
         let owner_id: i64 = row.try_get("owner_user_id")?;
         let grantee_id: i64 = row.try_get("grantee_user_id")?;
         let target_role: String = row.try_get("role")?;
+        let managed_account_id: i64 = row.try_get("managed_account_id")?;
 
         if actor_id != owner_id && actor_id != grantee_id {
             let actor_role = db::query!(
@@ -987,6 +1002,19 @@ pub async fn revoke_grant(actor: &User, drive_id: i64, grant_id: i64) -> laravel
              WHERE id={grant_id} AND drive_id={drive_id} AND state='active'"
         )
         .update()
+        .await?;
+        super::managed_ops::record_outbox_event(
+            &format!("access_revoked:grant:{grant_id}:{drive_id}"),
+            crate::domains::telegram::dto::managed_ops::ManagedHookKind::AccessRevoked,
+            grantee_id,
+            Some(managed_account_id),
+            Some(drive_id),
+            grant_id,
+            serde_json::json!({
+                "destination_kind": "group",
+                "grant_role": target_role,
+            }),
+        )
         .await?;
         Ok(())
     })
@@ -1064,25 +1092,49 @@ pub async fn record_rights_restored(
     }
     let title: String = title.trim().chars().take(255).collect();
     let title_opt = (!title.is_empty()).then_some(title);
-    let changed = db::query!(
-        "UPDATE managed_telegram_drives d
-         SET state='active',
-             generation=d.generation+1,
-             permission_lost_at=NULL,
-             permission_loss_reason=NULL,
-             recovery_requested_at=NULL,
-             rights_verified_at=clock_timestamp(),
-             destination_title=COALESCE({title_opt}, d.destination_title),
-             updated_at=clock_timestamp()
-         FROM managed_telegram_accounts a, managed_telegram_pairings p
-         WHERE d.id={drive_id} AND d.service_session_id={service_session_id}
-           AND d.destination_kind='group' AND d.state='permission_lost'
-           AND a.id=d.managed_account_id AND a.state='pairing' AND a.allow_group_drives=TRUE
-           AND p.id=d.pairing_id AND p.state='paired'"
-    )
-    .update()
+    let changed = db::transaction(async |_| {
+        let restored = db::query!(
+            "UPDATE managed_telegram_drives d
+             SET state='active',
+                 generation=d.generation+1,
+                 permission_lost_at=NULL,
+                 permission_loss_reason=NULL,
+                 recovery_requested_at=NULL,
+                 rights_verified_at=clock_timestamp(),
+                 destination_title=COALESCE({title_opt}, d.destination_title),
+                 updated_at=clock_timestamp()
+             FROM managed_telegram_accounts a, managed_telegram_pairings p
+             WHERE d.id={drive_id} AND d.service_session_id={service_session_id}
+               AND d.destination_kind='group' AND d.state='permission_lost'
+               AND a.id=d.managed_account_id AND a.state='pairing' AND a.allow_group_drives=TRUE
+               AND p.id=d.pairing_id AND p.state='paired'
+             RETURNING d.user_id, d.managed_account_id, d.generation"
+        )
+        .select_one()
+        .await?;
+        let Some(row) = restored else {
+            return Ok(false);
+        };
+        let user_id: i64 = row.try_get("user_id")?;
+        let managed_account_id: i64 = row.try_get("managed_account_id")?;
+        let generation: i64 = row.try_get("generation")?;
+        super::managed_ops::record_outbox_event(
+            &format!("drive_activated:{drive_id}:{generation}"),
+            crate::domains::telegram::dto::managed_ops::ManagedHookKind::DriveActivated,
+            user_id,
+            Some(managed_account_id),
+            Some(drive_id),
+            drive_id,
+            serde_json::json!({
+                "generation": generation,
+                "destination_kind": "group",
+            }),
+        )
+        .await?;
+        Ok(true)
+    })
     .await?;
-    Ok(changed == 1)
+    Ok(changed)
 }
 
 pub async fn revoke_drive(actor: &User, drive_id: i64) -> laravel::Result<()> {
@@ -1119,13 +1171,31 @@ pub async fn revoke_drive(actor: &User, drive_id: i64) -> laravel::Result<()> {
             };
         }
 
-        db::query!(
+        let revoked = db::query!(
             "UPDATE managed_telegram_drives
              SET state='revoked', generation=generation+1, updated_at=clock_timestamp()
-             WHERE id={drive_id} AND user_id={user_id} AND destination_kind='group'"
+             WHERE id={drive_id} AND user_id={user_id} AND destination_kind='group'
+             RETURNING managed_account_id, generation"
         )
-        .update()
+        .update_returning()
         .await?;
+        if let Some(row) = revoked {
+            let managed_account_id: i64 = row.try_get("managed_account_id")?;
+            let generation: i64 = row.try_get("generation")?;
+            super::managed_ops::record_outbox_event(
+                &format!("access_revoked:drive:{drive_id}:{generation}"),
+                crate::domains::telegram::dto::managed_ops::ManagedHookKind::AccessRevoked,
+                user_id,
+                Some(managed_account_id),
+                Some(drive_id),
+                drive_id,
+                serde_json::json!({
+                    "generation": generation,
+                    "destination_kind": "group",
+                }),
+            )
+            .await?;
+        }
         db::query!(
             "UPDATE managed_telegram_group_grants
              SET state='revoked', revoked_by_user_id={user_id}, revoked_at=clock_timestamp(), updated_at=clock_timestamp()

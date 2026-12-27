@@ -1,4 +1,4 @@
-import { LoaderCircle, Plus, RefreshCw, Save, ShieldCheck } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, LoaderCircle, Plus, RefreshCw, Save, ShieldCheck } from 'lucide-react';
 import { useCallback, useEffect, useId, useState } from 'react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -16,6 +16,7 @@ import { Label } from '@/components/ui/label';
 import { AppSelect } from '@/components/ui/select';
 import { errorLabel, json, mutate, RequestError } from '@/lib/catalog-ui';
 import type { Locale } from '@/lib/catalog-ui';
+import { storageSize } from '@/lib/storage-usage';
 
 type Account = {
     id: string;
@@ -58,11 +59,69 @@ const draftOf = (account: Account): Draft => ({
     allow_inbox: Boolean(account.allow_inbox),
 });
 
+type AccountCapacity = {
+    id: string;
+    label: string;
+    state: string;
+    healthy: boolean;
+    username_verified: boolean;
+    used_bytes: string;
+    pending_bytes: string;
+    fleet_ceiling_bytes: string;
+    storage_utilization_percent: number;
+    active_beneficiaries: number;
+    max_users: number;
+    permission_lost_drives: number;
+    drive_quota_overages: number;
+    outbox_pending: number;
+    outbox_failed: number;
+};
+
+type OperationalAlert = {
+    id: string;
+    managed_account_id: string;
+    alert_key: string;
+    severity: 'info' | 'warning' | 'critical';
+    category: string;
+    message: string;
+    state: 'open' | 'acknowledged' | 'resolved';
+};
+
+type ReconciliationRun = {
+    id: string;
+    accounts_checked: number;
+    drives_checked: number;
+    stale_workspace_grants_revoked: number;
+    expired_challenges_swept: number;
+    permission_lost_drives: number;
+    quota_drift_accounts: number;
+    alerts_raised: number;
+    created_at_unix: string;
+};
+
+type OpsOverview = {
+    accounts: AccountCapacity[];
+    alerts: OperationalAlert[];
+    recent_runs: ReconciliationRun[];
+    outbox_pending: number;
+    outbox_failed: number;
+};
+
+function fmtBytes(raw: string): string {
+    try {
+        const val = BigInt(raw);
+        return storageSize(val < 0n ? 0n : val);
+    } catch {
+        return raw;
+    }
+}
+
 export function ManagedTelegramAccountsPanel({ locale, connections }: { locale: Locale; connections: Candidate[] }) {
     const fa = locale === 'fa';
     const t = (en: string, faText: string) => (fa ? faText : en);
     const [accounts, setAccounts] = useState<Account[]>([]);
     const [drafts, setDrafts] = useState<Record<string, Draft>>({});
+    const [ops, setOps] = useState<OpsOverview | null>(null);
     const [sessionId, setSessionId] = useState('');
     const [busy, setBusy] = useState<string | null>(null);
     const [loading, setLoading] = useState(false);
@@ -78,6 +137,11 @@ export function ManagedTelegramAccountsPanel({ locale, connections }: { locale: 
             setAccounts(rows);
             setDrafts(Object.fromEntries(rows.map((row) => [row.id, draftOf(row)])));
             setError(null);
+            try {
+                setOps(await json<OpsOverview>('/admin/managed-telegram-accounts/ops'));
+            } catch {
+                setOps(null);
+            }
         } catch (err) {
             setError(errorLabel(err, locale));
         } finally {
@@ -87,6 +151,41 @@ export function ManagedTelegramAccountsPanel({ locale, connections }: { locale: 
     useEffect(() => {
         void load();
     }, [load]);
+
+    const runReconcile = async () => {
+        setBusy('reconcile');
+        setError(null);
+        setNotice(null);
+        try {
+            const run = await mutate<ReconciliationRun>('/admin/managed-telegram-accounts/reconcile', 'POST');
+            setNotice(
+                t(
+                    `Reconciliation #${run.id} completed: ${run.stale_workspace_grants_revoked} stale grant(s) revoked, ${run.expired_challenges_swept} challenge(s) swept, ${run.alerts_raised} alert(s) raised.`,
+                    `تطبیق #${run.id} انجام شد: ${run.stale_workspace_grants_revoked} مجوز منقضی‌شده لغو شد، ${run.expired_challenges_swept} چالش پاک‌سازی شد، ${run.alerts_raised} هشدار ثبت شد.`,
+                ),
+            );
+            await load();
+        } catch (err) {
+            setError(errorLabel(err, locale));
+        } finally {
+            setBusy(null);
+        }
+    };
+
+    const acknowledgeAlert = async (alertId: string) => {
+        setBusy(`ack:${alertId}`);
+        setError(null);
+        setNotice(null);
+        try {
+            await mutate<OperationalAlert>(`/admin/managed-telegram-accounts/alerts/${alertId}/acknowledge`, 'POST');
+            setNotice(t('Operational alert acknowledged.', 'هشدار عملیاتی تأیید شد.'));
+            await load();
+        } catch (err) {
+            setError(errorLabel(err, locale));
+        } finally {
+            setBusy(null);
+        }
+    };
 
     const patchDraft = (id: string, patch: Partial<Draft>) => {
         setDrafts((current) => ({ ...current, [id]: { ...current[id], ...patch } }));
@@ -521,6 +620,136 @@ export function ManagedTelegramAccountsPanel({ locale, connections }: { locale: 
                     );
                 })}
             </ul>
+            {ops && (ops.accounts.length > 0 || ops.alerts.length > 0) && (
+                <div data-managed-ops-panel className="space-y-3 rounded-xl border border-border/75 bg-muted/20 p-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="min-w-0">
+                            <h4 className="text-sm font-semibold">
+                                {t('Capacity, reconciliation & alerts', 'ظرفیت، تطبیق و هشدارها')}
+                            </h4>
+                            <p className="text-xs text-muted-foreground">
+                                {t(
+                                    `Outbox queue: ${ops.outbox_pending} pending, ${ops.outbox_failed} failed.`,
+                                    `صف رویدادها: ${ops.outbox_pending} در انتظار، ${ops.outbox_failed} ناموفق.`,
+                                )}
+                            </p>
+                        </div>
+                        <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            data-managed-reconcile
+                            disabled={busy !== null}
+                            onClick={() => void runReconcile()}
+                        >
+                            <RefreshCw
+                                className={'size-3.5' + (busy === 'reconcile' ? ' animate-spin' : '')}
+                                aria-hidden="true"
+                            />
+                            {t('Run reconciliation', 'اجرای تطبیق')}
+                        </Button>
+                    </div>
+                    {ops.accounts.length > 0 && (
+                        <ul className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                            {ops.accounts.map((cap) => (
+                                <li
+                                    key={cap.id}
+                                    data-managed-capacity={cap.id}
+                                    className="space-y-1.5 rounded-lg border bg-card p-3 text-xs"
+                                >
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <span className="font-medium">{cap.label}</span>
+                                        <Badge variant={cap.healthy ? 'secondary' : 'destructive'}>
+                                            {cap.storage_utilization_percent}%
+                                        </Badge>
+                                    </div>
+                                    <p className="text-muted-foreground tabular-nums">
+                                        {t('Storage', 'فضا')}:{' '}
+                                        <bdi dir="ltr">
+                                            {fmtBytes(cap.used_bytes)} + {fmtBytes(cap.pending_bytes)} /{' '}
+                                            {fmtBytes(cap.fleet_ceiling_bytes)}
+                                        </bdi>
+                                    </p>
+                                    <p className="text-muted-foreground tabular-nums">
+                                        {t('Users', 'کاربران')}:{' '}
+                                        <bdi dir="ltr">
+                                            {cap.active_beneficiaries}/{cap.max_users}
+                                        </bdi>
+                                        {' · '}
+                                        {t('Permission lost', 'قطع دسترسی')}: {cap.permission_lost_drives}
+                                    </p>
+                                </li>
+                            ))}
+                        </ul>
+                    )}
+                    {ops.recent_runs.length > 0 && (
+                        <p className="text-xs text-muted-foreground">
+                            {t(
+                                `Latest reconciliation #${ops.recent_runs[0].id}: ${ops.recent_runs[0].accounts_checked} accounts, ${ops.recent_runs[0].drives_checked} drives, ${ops.recent_runs[0].stale_workspace_grants_revoked} stale grants revoked, ${ops.recent_runs[0].quota_drift_accounts} quota drift.`,
+                                `آخرین تطبیق #${ops.recent_runs[0].id}: ${ops.recent_runs[0].accounts_checked} حساب، ${ops.recent_runs[0].drives_checked} درایو، ${ops.recent_runs[0].stale_workspace_grants_revoked} مجوز منقضی‌شده لغو شد، ${ops.recent_runs[0].quota_drift_accounts} مغایرت سهمیه.`,
+                            )}
+                        </p>
+                    )}
+                    {ops.alerts.filter((a) => a.state !== 'resolved').length > 0 ? (
+                        <ul className="space-y-2">
+                            {ops.alerts
+                                .filter((a) => a.state !== 'resolved')
+                                .map((alert) => (
+                                    <li
+                                        key={alert.id}
+                                        data-managed-alert={alert.id}
+                                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 p-2.5 text-xs"
+                                    >
+                                        <div className="flex min-w-0 flex-1 items-start gap-2">
+                                            <AlertTriangle
+                                                className="mt-0.5 size-3.5 shrink-0 text-amber-600 dark:text-amber-400"
+                                                aria-hidden="true"
+                                            />
+                                            <div className="min-w-0 space-y-0.5">
+                                                <div className="flex flex-wrap items-center gap-1.5">
+                                                    <Badge
+                                                        variant={
+                                                            alert.severity === 'critical' ? 'destructive' : 'outline'
+                                                        }
+                                                    >
+                                                        {alert.severity}
+                                                    </Badge>
+                                                    <span className="font-medium">{alert.category}</span>
+                                                </div>
+                                                <p className="text-foreground">{alert.message}</p>
+                                            </div>
+                                        </div>
+                                        {alert.state === 'open' ? (
+                                            <Button
+                                                type="button"
+                                                size="sm"
+                                                variant="outline"
+                                                data-managed-alert-ack={alert.id}
+                                                disabled={busy !== null}
+                                                onClick={() => void acknowledgeAlert(alert.id)}
+                                            >
+                                                <CheckCircle2 className="size-3.5" aria-hidden="true" />
+                                                {t('Acknowledge', 'تأیید')}
+                                            </Button>
+                                        ) : (
+                                            <Badge variant="secondary">{t('Acknowledged', 'تأییدشده')}</Badge>
+                                        )}
+                                    </li>
+                                ))}
+                        </ul>
+                    ) : (
+                        <p className="text-xs text-muted-foreground">
+                            {t('No active operational alerts.', 'هیچ هشدار عملیاتی فعالی وجود ندارد.')}
+                        </p>
+                    )}
+                    <p className="text-[11px] text-muted-foreground">
+                        {t(
+                            'Independent backup checklist: maintain scheduled off-host pg_dump backups, remind users to store Private Vault recovery kits offline, and point users to their catalog export in Storage Network.',
+                            'چک‌لیست بکاپ مستقل: بکاپ‌های دوره‌ای pg_dump خارج از سرور را حفظ کنید، به کاربران ذخیره آفلاین کیت بازیابی Vault را یادآوری کنید و امکان خروجی فهرست فایل‌ها در شبکه ذخیره‌سازی را معرفی کنید.',
+                        )}
+                    </p>
+                </div>
+            )}
         </section>
     );
 }

@@ -206,24 +206,45 @@ pub async fn observe(
         return Ok(false);
     }
     let code_digest = digest(code);
-    let changed = db::query!(
-        "UPDATE managed_telegram_pairings p
-         SET state='observed', peer_id={peer_id}, observed_at=clock_timestamp(), updated_at=clock_timestamp()
-         FROM managed_telegram_accounts a, telegram_sessions s, users admin_user, account_administrators admins
-         WHERE p.service_session_id={service_session_id} AND p.code_digest={code_digest}
-           AND p.state='issued' AND p.expires_at > clock_timestamp()
-           AND a.id=p.managed_account_id AND a.state='pairing'
-           AND a.username_verified_at > clock_timestamp()-interval '15 minutes'
-           AND s.id=a.session_id AND s.id=p.service_session_id AND s.user_id=a.owner_user_id AND s.kind='personal' AND NOT s.shared_enabled
-           AND s.state='authorized' AND s.invalid_session_at IS NULL
-           AND s.authentication_required_at IS NULL AND s.dc_migration_required_at IS NULL
-           AND s.telegram_account_id=a.telegram_account_id AND s.telegram_account_id={telegram_account_id}
-           AND admin_user.id=a.owner_user_id AND admin_user.email_verified_at IS NOT NULL
-           AND admin_user.suspended_at IS NULL AND admins.user_id=admin_user.id"
-    )
-    .update()
+    let changed = db::transaction(async |_| {
+        let observed = db::query!(
+            "UPDATE managed_telegram_pairings p
+             SET state='observed', peer_id={peer_id}, observed_at=clock_timestamp(), updated_at=clock_timestamp()
+             FROM managed_telegram_accounts a, telegram_sessions s, users admin_user, account_administrators admins
+             WHERE p.service_session_id={service_session_id} AND p.code_digest={code_digest}
+               AND p.state='issued' AND p.expires_at > clock_timestamp()
+               AND a.id=p.managed_account_id AND a.state='pairing'
+               AND a.username_verified_at > clock_timestamp()-interval '15 minutes'
+               AND s.id=a.session_id AND s.id=p.service_session_id AND s.user_id=a.owner_user_id AND s.kind='personal' AND NOT s.shared_enabled
+               AND s.state='authorized' AND s.invalid_session_at IS NULL
+               AND s.authentication_required_at IS NULL AND s.dc_migration_required_at IS NULL
+               AND s.telegram_account_id=a.telegram_account_id AND s.telegram_account_id={telegram_account_id}
+               AND admin_user.id=a.owner_user_id AND admin_user.email_verified_at IS NOT NULL
+               AND admin_user.suspended_at IS NULL AND admins.user_id=admin_user.id
+             RETURNING p.id, p.user_id, p.managed_account_id"
+        )
+        .select_one()
+        .await?;
+        let Some(row) = observed else {
+            return Ok(false);
+        };
+        let pairing_id: i64 = row.try_get("id")?;
+        let user_id: i64 = row.try_get("user_id")?;
+        let managed_account_id: i64 = row.try_get("managed_account_id")?;
+        super::managed_ops::record_outbox_event(
+            &format!("pairing_observed:{pairing_id}"),
+            crate::domains::telegram::dto::managed_ops::ManagedHookKind::PairingObserved,
+            user_id,
+            Some(managed_account_id),
+            None,
+            pairing_id,
+            serde_json::json!({}),
+        )
+        .await?;
+        Ok(true)
+    })
     .await?;
-    Ok(changed == 1)
+    Ok(changed)
 }
 
 pub async fn confirm(actor: &User, pairing_id: i64, peer_id: i64) -> laravel::Result<PairingStatus> {
@@ -298,6 +319,19 @@ pub async fn confirm(actor: &User, pairing_id: i64, peer_id: i64) -> laravel::Re
         .await?
         .ok_or_else(|| laravel::abort_with(409, "This Telegram account is already connected to another RoxiFile user."))?;
         let drive_id: i64 = drive.try_get("id")?;
+        super::managed_ops::record_outbox_event(
+            &format!("drive_activated:{drive_id}:1"),
+            crate::domains::telegram::dto::managed_ops::ManagedHookKind::DriveActivated,
+            user_id,
+            Some(managed_account_id),
+            Some(drive_id),
+            drive_id,
+            serde_json::json!({
+                "generation": 1,
+                "destination_kind": "direct_user",
+            }),
+        )
+        .await?;
         Ok(PairingStatus {
             id: Some(pairing_id.to_string()), state: Some("paired".to_owned()),
             peer_id: Some(peer_id.to_string()), username: Some(row.try_get("username")?), drive_id: Some(drive_id.to_string()),transfers_enabled:super::managed_uploads::enabled(),
@@ -318,17 +352,53 @@ pub async fn cancel(actor: &User, pairing_id: i64) -> laravel::Result<()> {
         if state == "paired" {
             let drive = db::query!(
                 "UPDATE managed_telegram_drives SET state='revoked', generation=generation+1, updated_at=clock_timestamp()
-                 WHERE pairing_id={pairing_id} AND user_id={user_id} AND destination_kind='direct_user' AND state='active' RETURNING id"
+                 WHERE pairing_id={pairing_id} AND user_id={user_id} AND destination_kind='direct_user' AND state='active'
+                 RETURNING id, managed_account_id, generation"
             ).update_returning().await?;
-            if drive.is_none() {
+            let Some(drive) = drive else {
                 return Err(laravel::abort(404));
-            }
-            db::query!(
-                "UPDATE managed_telegram_drives SET state='revoked', generation=generation+1, updated_at=clock_timestamp()
-                 WHERE pairing_id={pairing_id} AND user_id={user_id} AND destination_kind IN ('channel','group') AND state IN ('active','permission_lost')"
+            };
+            let direct_drive_id: i64 = drive.try_get("id")?;
+            let managed_account_id: i64 = drive.try_get("managed_account_id")?;
+            let direct_gen: i64 = drive.try_get("generation")?;
+            super::managed_ops::record_outbox_event(
+                &format!("access_revoked:pairing:{pairing_id}:{direct_drive_id}"),
+                crate::domains::telegram::dto::managed_ops::ManagedHookKind::AccessRevoked,
+                user_id,
+                Some(managed_account_id),
+                Some(direct_drive_id),
+                direct_drive_id,
+                serde_json::json!({
+                    "generation": direct_gen,
+                    "destination_kind": "direct_user",
+                }),
             )
-            .update()
             .await?;
+            let cascaded = db::query!(
+                "UPDATE managed_telegram_drives SET state='revoked', generation=generation+1, updated_at=clock_timestamp()
+                 WHERE pairing_id={pairing_id} AND user_id={user_id} AND destination_kind IN ('channel','group') AND state IN ('active','permission_lost')
+                 RETURNING id, generation, destination_kind"
+            )
+            .select()
+            .await?;
+            for row in &cascaded {
+                let d_id: i64 = row.try_get("id")?;
+                let d_gen: i64 = row.try_get("generation")?;
+                let d_kind: String = row.try_get("destination_kind")?;
+                super::managed_ops::record_outbox_event(
+                    &format!("access_revoked:pairing:{pairing_id}:{d_id}"),
+                    crate::domains::telegram::dto::managed_ops::ManagedHookKind::AccessRevoked,
+                    user_id,
+                    Some(managed_account_id),
+                    Some(d_id),
+                    d_id,
+                    serde_json::json!({
+                        "generation": d_gen,
+                        "destination_kind": d_kind,
+                    }),
+                )
+                .await?;
+            }
             db::query!(
                 "UPDATE managed_telegram_group_grants g
                  SET state='revoked', revoked_by_user_id={user_id}, revoked_at=clock_timestamp(), updated_at=clock_timestamp()

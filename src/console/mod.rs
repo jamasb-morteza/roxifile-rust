@@ -1,4 +1,5 @@
 mod catalog;
+mod managed_telegram;
 mod proxy;
 mod spool;
 mod webhooks;
@@ -47,6 +48,16 @@ fn schedule(schedule: &mut Schedule) {
         .job(crate::domains::storage::jobs::maintenance::ProcessPendingCrossTransfers {})
         .name("cross-provider-transfers")
         .every_minute()
+        .without_overlapping();
+    schedule
+        .job(crate::domains::telegram::jobs::managed_ops::ProcessManagedOutbox {})
+        .name("managed-telegram-outbox")
+        .every_minute()
+        .without_overlapping();
+    schedule
+        .job(crate::domains::telegram::jobs::managed_ops::ReconcileManagedTelegram {})
+        .name("managed-telegram-reconcile")
+        .daily()
         .without_overlapping();
 }
 

@@ -692,6 +692,33 @@ const proxyFixture = {
 };
 let managedAllowChannelDrives = false;
 let managedAllowGroupDrives = false;
+let managedOpsAlerts = [
+    {
+        id: '801',
+        managed_account_id: '47',
+        alert_key: 'capacity_warn:47',
+        severity: 'warning',
+        category: 'capacity',
+        message: 'Managed account #47 approaching limit (82% storage, 4/5 users).',
+        state: 'open',
+        created_at_unix: '1765110000',
+        acknowledged_at_unix: null,
+        resolved_at_unix: null,
+    },
+];
+let managedOpsRuns = [
+    {
+        id: '12',
+        accounts_checked: 1,
+        drives_checked: 3,
+        stale_workspace_grants_revoked: 0,
+        expired_challenges_swept: 1,
+        permission_lost_drives: 0,
+        quota_drift_accounts: 0,
+        alerts_raised: 1,
+        created_at_unix: '1765110000',
+    },
+];
 let managedAllowInbox = false;
 let inboxDrives = [];
 let inboxReceipts = [];
@@ -1882,6 +1909,79 @@ const server = createServer(async (req, res) => {
             if (q) rows = rows.filter((x) => x.name.toLowerCase().includes(q));
             send(res, 200, { data: rows, total: rows.length, page: 1, per_page: 48, has_more: false });
             return;
+        }
+        if (u.pathname === '/admin/managed-telegram-accounts/ops' && req.method === 'GET') {
+            return send(res, 200, {
+                accounts: [
+                    {
+                        id: '47',
+                        label: 'RoxiFile Quick Drive',
+                        state: managedMode,
+                        healthy: true,
+                        username_verified: true,
+                        used_bytes: '41943040',
+                        pending_bytes: '1048576',
+                        per_user_quota_bytes: '8589934592',
+                        service_quota_bytes: null,
+                        fleet_ceiling_bytes: '52428800',
+                        storage_utilization_percent: 82,
+                        active_beneficiaries: 4,
+                        max_users: 5,
+                        permission_lost_drives: 0,
+                        drive_quota_overages: 0,
+                        outbox_pending: 0,
+                        outbox_failed: 0,
+                    },
+                ],
+                alerts: managedOpsAlerts,
+                recent_runs: managedOpsRuns,
+                outbox_pending: 0,
+                outbox_failed: 0,
+                backup_checklist: [],
+            });
+        }
+        if (u.pathname === '/admin/managed-telegram-accounts/reconcile' && req.method === 'POST') {
+            assert.equal(req.headers['x-csrf-token'], 'fixture-token');
+            const run = {
+                id: String(managedOpsRuns.length + 12),
+                accounts_checked: 1,
+                drives_checked: 3,
+                stale_workspace_grants_revoked: 1,
+                expired_challenges_swept: 2,
+                permission_lost_drives: 0,
+                quota_drift_accounts: 0,
+                alerts_raised: 0,
+                created_at_unix: '1765110500',
+            };
+            managedOpsRuns.unshift(run);
+            return send(res, 200, run);
+        }
+        if (u.pathname === '/admin/managed-telegram-accounts/alerts/801/acknowledge' && req.method === 'POST') {
+            assert.equal(req.headers['x-csrf-token'], 'fixture-token');
+            managedOpsAlerts[0].state = 'acknowledged';
+            managedOpsAlerts[0].acknowledged_at_unix = '1765110600';
+            return send(res, 200, managedOpsAlerts[0]);
+        }
+        if (u.pathname === '/account/telegram-managed-export' && req.method === 'GET') {
+            const payload = {
+                format: 'roxifile-managed-export-v1',
+                exported_at_unix: '1765110700',
+                availability_notice: 'Telegram availability is not guaranteed.',
+                summary: {
+                    drive_count: 1,
+                    file_count: 2,
+                    total_bytes: '20480',
+                    protected_file_count: 1,
+                    vault_count: 1,
+                },
+                drives: [],
+                files: [],
+            };
+            const headers =
+                u.searchParams.get('download') === '1'
+                    ? { 'Content-Disposition': 'attachment; filename="roxifile-managed-export.json"' }
+                    : {};
+            return send(res, 200, payload, headers);
         }
         if (u.pathname === '/admin/managed-telegram-accounts' && req.method === 'GET') {
             return send(res, 200, [
@@ -4060,7 +4160,14 @@ try {
     assert.equal(managedAllowChannelDrives, true);
     assert.equal(managedAllowGroupDrives, true);
     assert.equal(managedAllowInbox, true);
-    console.log('PASS: administrator policy preview and pairing opt-in in a modal.');
+    await wait('!!document.querySelector("[data-managed-ops-panel]")');
+    assert.ok(await evaluate('!!document.querySelector("[data-managed-alert=\\"801\\"]")'));
+    await evaluate('document.querySelector("[data-managed-alert-ack=\\"801\\"]").click()');
+    await wait('document.querySelector("[data-managed-alert=\\"801\\"]")?.innerText.includes("Acknowledged")');
+    assert.equal(managedOpsAlerts[0].state, 'acknowledged');
+    await evaluate('document.querySelector("[data-managed-reconcile]").click()');
+    await wait('document.querySelector("[data-managed-ops-panel]")?.innerText.includes("#13")');
+    console.log('PASS: administrator policy preview, pairing opt-in, capacity ops, alert ack, and reconciliation.');
     telegramRouteStatus = { mode: 'proxy', active_proxies: [{ id: '71', name: proxyFixture.name }] };
     await accountClick('[data-account-tab="accounts"]');
     await button('فارسی');
@@ -5801,6 +5908,17 @@ try {
     console.log(
         'PASS: Opt-in Telegram Inbox toggle, rules, projections, plaintext disclosure, receipt statuses, retry, and 390px RTL containment.',
     );
+    await wait('!!document.querySelector("[data-managed-backup-export]")');
+    assert.ok(
+        await evaluate(
+            'document.querySelector("[data-managed-backup-export]")?.innerText.includes("فهرست فایل‌های درایو مدیریت‌شده")',
+        ),
+    );
+    assert.ok(
+        await evaluate('!!document.querySelector("[data-managed-backup-export] a[href=\\"/account?section=vault\\"]")'),
+    );
+    assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true);
+    console.log('PASS: Managed backup & catalog export card and 390px RTL containment.');
     await cdp('Page.navigate', { url: base + '/music' });
     await wait(
         'location.pathname === "/music" && !!document.body && document.body.innerText.includes("Midnight Prelude")',

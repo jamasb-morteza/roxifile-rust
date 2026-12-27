@@ -44,6 +44,7 @@ import { errorLabel, json, mutate } from '@/lib/catalog-ui';
 import { storageSize } from '@/lib/storage-usage';
 import { useLocale } from '@/lib/ui-preferences';
 import type { StorageProviderDescriptor } from '@/pages/StorageNetwork/Index';
+import { ManagedBackupExport } from './ManagedBackupExport';
 import { ManagedChannelDrives } from './ManagedChannelDrives';
 import { ManagedGroupDrives } from './ManagedGroupDrives';
 import { ManagedTelegramInbox } from './ManagedTelegramInbox';
@@ -829,6 +830,7 @@ export function TelegramDrivesTab({
                 <ManagedChannelDrives />
                 <ManagedGroupDrives />
                 <ManagedTelegramInbox />
+                <ManagedBackupExport />
             </section>
             {detailsConnection && (
                 <TelegramConnectionDetailsDialog
