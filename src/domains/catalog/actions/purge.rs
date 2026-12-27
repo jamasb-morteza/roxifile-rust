@@ -117,10 +117,34 @@ pub async fn purge(user: &User, items: &[BulkItem]) -> laravel::Result<PurgeRepo
         }
         let mut pending=0usize;
         for object in objects{
-            let result=db::query!("INSERT INTO storage_object_deletion_requests(object_id,user_id)
-                SELECT {object},{owner} WHERE NOT EXISTS(SELECT 1 FROM files WHERE object_id={object} AND user_id={owner}) AND NOT EXISTS(SELECT 1 FROM file_versions WHERE object_id={object} AND user_id={owner})
-                ON CONFLICT(object_id) DO NOTHING").insert().await?;
-            pending+=result.rows_affected() as usize;
+            let still_referenced=db::query!("SELECT EXISTS(SELECT 1 FROM files WHERE object_id={object} AND user_id={owner})
+                OR EXISTS(SELECT 1 FROM file_versions WHERE object_id={object} AND user_id={owner})")
+                .scalar::<bool>().await? == Some(true);
+            if still_referenced {
+                continue;
+            }
+            let retain_telegram=db::query!("SELECT EXISTS(
+                SELECT 1 FROM managed_telegram_uploads mu
+                JOIN managed_telegram_drives md ON md.id=mu.drive_id
+                WHERE mu.transfer_id={object} AND mu.user_id={owner}
+                  AND md.deletion_policy='retain_telegram'
+            )").scalar::<bool>().await? == Some(true);
+            if retain_telegram {
+                let inserted=db::query!("INSERT INTO storage_object_deletion_requests
+                    (object_id,user_id,state,dispatched_at,dispatched_locator,verified_at)
+                    VALUES ({object},{owner},'verified',clock_timestamp(),'retained:telegram_policy',clock_timestamp())
+                    ON CONFLICT(object_id) DO NOTHING").insert().await?;
+                if inserted.rows_affected() > 0 {
+                    db::query!("UPDATE upload_transfers SET spool_state='cleanup_pending',cleanup_requested_at=COALESCE(cleanup_requested_at,clock_timestamp()),updated_at=clock_timestamp()
+                        WHERE id={object} AND user_id={owner} AND state='completed' AND spool_state='retained' AND lease_owner IS NULL").update().await?;
+                    db::query!("UPDATE download_cache SET removal_requested=true,updated_at=clock_timestamp() WHERE object_id={object} AND user_id={owner}").update().await?;
+                }
+            } else {
+                let result=db::query!("INSERT INTO storage_object_deletion_requests(object_id,user_id)
+                    VALUES ({object},{owner})
+                    ON CONFLICT(object_id) DO NOTHING").insert().await?;
+                pending+=result.rows_affected() as usize;
+            }
         }
         Ok(PurgeReport{files:files.len(),directories:dirs.len(),objects_pending:pending})
     }).await?;

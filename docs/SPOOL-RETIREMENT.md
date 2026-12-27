@@ -46,7 +46,11 @@ expiry the next pass may try again. A blocked settlement is rotated to
 the back of the candidate order. No transaction spans Telegram RPCs.
 
 The database root identity and configured budget must match the opened
-private directory. The cleanup path obtains the same stable flock as
+private directory (except read-only `spool:audit-orphans` prior to the
+first spool reservation, which verifies the opened root via `check_root()`,
+scans without creating/anchoring `upload_spool_budget`, reports
+`budget_initialized: false`, and still fails closed if any spool-backed
+`upload_transfers`, `download_cache`, or `source_repairs` row exists). The cleanup path obtains the same stable flock as
 ingress, forwarding reads and HTTP downloads. It rechecks current fenced
 ownership and terminal state, validates the generated private filename,
 unlinks only the source .data file without following links, fsyncs the

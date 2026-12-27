@@ -64,6 +64,7 @@ pub async fn expire_pending() -> laravel::Result<()> {
     .update()
     .await?;
     super::managed_channels::expire_pending_challenges().await?;
+    super::managed_groups::expire_pending_challenges().await?;
     Ok(())
 }
 
@@ -324,12 +325,27 @@ pub async fn cancel(actor: &User, pairing_id: i64) -> laravel::Result<()> {
             }
             db::query!(
                 "UPDATE managed_telegram_drives SET state='revoked', generation=generation+1, updated_at=clock_timestamp()
-                 WHERE pairing_id={pairing_id} AND user_id={user_id} AND destination_kind='channel' AND state IN ('active','permission_lost')"
+                 WHERE pairing_id={pairing_id} AND user_id={user_id} AND destination_kind IN ('channel','group') AND state IN ('active','permission_lost')"
+            )
+            .update()
+            .await?;
+            db::query!(
+                "UPDATE managed_telegram_group_grants g
+                 SET state='revoked', revoked_by_user_id={user_id}, revoked_at=clock_timestamp(), updated_at=clock_timestamp()
+                 FROM managed_telegram_drives d
+                 WHERE g.drive_id=d.id AND d.pairing_id={pairing_id} AND d.user_id={user_id}
+                   AND d.destination_kind='group' AND g.state='active'"
             )
             .update()
             .await?;
             db::query!(
                 "UPDATE managed_telegram_channel_challenges SET state='canceled', updated_at=clock_timestamp()
+                 WHERE pairing_id={pairing_id} AND user_id={user_id} AND state IN ('issued','observed')"
+            )
+            .update()
+            .await?;
+            db::query!(
+                "UPDATE managed_telegram_group_challenges SET state='canceled', updated_at=clock_timestamp()
                  WHERE pairing_id={pairing_id} AND user_id={user_id} AND state IN ('issued','observed')"
             )
             .update()

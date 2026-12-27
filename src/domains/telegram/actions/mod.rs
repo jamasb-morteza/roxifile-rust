@@ -9,6 +9,7 @@ pub mod drives;
 pub(crate) mod events;
 pub mod managed_accounts;
 pub mod managed_channels;
+pub mod managed_groups;
 pub mod managed_inbox;
 pub mod managed_uploads;
 pub mod orchestration;

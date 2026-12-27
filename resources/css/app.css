@@ -324,6 +324,11 @@
         @apply bg-background text-foreground antialiased selection:bg-primary/18;
     }
 
+    html:has([data-app-shell]),
+    body:has([data-app-shell]) {
+        overflow: hidden;
+    }
+
     [data-shell-content],
     [data-shell-breadcrumb],
     aside {

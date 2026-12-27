@@ -24,6 +24,9 @@ pub struct IncomingInboxMessage {
     pub message_date_unix: Option<i64>,
     pub outgoing: bool,
     pub sender_is_bot: bool,
+    pub audio_title: Option<String>,
+    pub audio_artist: Option<String>,
+    pub audio_duration_seconds: i32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -38,8 +41,25 @@ pub struct DrainBatchResult {
     pub skipped_echo: usize,
     pub skipped_protected: usize,
     pub skipped_oversize: usize,
+    pub skipped_duplicate: usize,
+    pub skipped_rule: usize,
     pub quota_exceeded: usize,
     pub source_missing: usize,
+    pub music_projected: usize,
+    pub gallery_projected: usize,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct InboxDriveRulesPatch {
+    pub inbox_enabled: bool,
+    pub inbox_directory_id: Option<i64>,
+    pub inbox_import_documents: Option<bool>,
+    pub inbox_import_audio: Option<bool>,
+    pub inbox_import_video: Option<bool>,
+    pub inbox_import_photos: Option<bool>,
+    pub inbox_project_music: Option<bool>,
+    pub inbox_project_gallery: Option<bool>,
+    pub inbox_duplicate_policy: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -63,6 +83,13 @@ pub struct InboxDriveSummary {
     pub inbox_cursor_message_id: i32,
     pub inbox_last_drained_at_unix: Option<String>,
     pub inbox_last_error: Option<String>,
+    pub inbox_import_documents: bool,
+    pub inbox_import_audio: bool,
+    pub inbox_import_video: bool,
+    pub inbox_import_photos: bool,
+    pub inbox_project_music: bool,
+    pub inbox_project_gallery: bool,
+    pub inbox_duplicate_policy: String,
     pub pending_count: i64,
     pub imported_count: i64,
     pub missing_count: i64,
@@ -79,8 +106,14 @@ pub struct InboxReceiptSummary {
     pub size_bytes: String,
     pub media_kind: String,
     pub is_protected_payload: bool,
+    pub audio_title: Option<String>,
+    pub audio_artist: Option<String>,
+    pub audio_duration_seconds: i32,
     pub state: String,
     pub file_id: Option<String>,
+    pub music_track_id: Option<String>,
+    pub gallery_projected: bool,
+    pub duplicate_of_file_id: Option<String>,
     pub failure_reason: Option<String>,
     pub message_date_unix: Option<String>,
 }

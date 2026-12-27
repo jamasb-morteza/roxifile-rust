@@ -39,6 +39,36 @@ pub enum ManagedTelegramDriveState {
 pub enum ManagedTelegramDestinationKind {
     DirectUser,
     Channel,
+    Group,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum ManagedTelegramDeletionPolicy {
+    RetainTelegram,
+    DeleteTelegram,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum ManagedTelegramGroupGrantScope {
+    Family,
+    Workspace,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum ManagedTelegramGroupGrantRole {
+    Viewer,
+    Uploader,
+    Manager,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum ManagedTelegramGroupGrantState {
+    Active,
+    Revoked,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
@@ -46,6 +76,13 @@ pub enum ManagedTelegramDestinationKind {
 pub enum ManagedTelegramUploadOrigin {
     TusUpload,
     InboxReference,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum ManagedTelegramInboxDuplicatePolicy {
+    Skip,
+    KeepBoth,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
@@ -58,6 +95,8 @@ pub enum ManagedTelegramInboxReceiptState {
     SkippedOversize,
     SkippedProtected,
     SkippedEcho,
+    SkippedDuplicate,
+    SkippedRule,
     Failed,
 }
 
@@ -82,6 +121,8 @@ pub struct ManagedTelegramAccount {
     pub max_users: i64,
     #[default]
     pub allow_channel_drives: bool,
+    #[default]
+    pub allow_group_drives: bool,
     #[default]
     pub allow_inbox: bool,
     pub created_at: Timestamp,
@@ -147,6 +188,9 @@ pub struct ManagedTelegramDrive {
     pub state: ManagedTelegramDriveState,
     #[default]
     pub destination_kind: ManagedTelegramDestinationKind,
+    #[default]
+    pub deletion_policy: ManagedTelegramDeletionPolicy,
+    pub workspace_id: Option<i64>,
     pub destination_chat_id: Option<i64>,
     pub effective_target_id: i64,
     pub destination_title: Option<String>,
@@ -161,6 +205,20 @@ pub struct ManagedTelegramDrive {
     pub inbox_cursor_message_id: i32,
     pub inbox_last_drained_at: Option<Timestamp>,
     pub inbox_last_error: Option<String>,
+    #[default]
+    pub inbox_import_documents: bool,
+    #[default]
+    pub inbox_import_audio: bool,
+    #[default]
+    pub inbox_import_video: bool,
+    #[default]
+    pub inbox_import_photos: bool,
+    #[default]
+    pub inbox_project_music: bool,
+    #[default]
+    pub inbox_project_gallery: bool,
+    #[default]
+    pub inbox_duplicate_policy: ManagedTelegramInboxDuplicatePolicy,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 
@@ -172,6 +230,8 @@ pub struct ManagedTelegramDrive {
     pub user: BelongsTo<User>,
     #[has_many(foreign_key = "drive_id")]
     pub inbox_receipts: HasMany<ManagedTelegramInboxReceipt>,
+    #[has_many(foreign_key = "drive_id")]
+    pub group_grants: HasMany<ManagedTelegramGroupGrant>,
     #[has_many(foreign_key = "drive_id")]
     pub uploads: HasMany<ManagedTelegramUpload>,
 }
@@ -228,6 +288,69 @@ pub struct ManagedTelegramChannelChallenge {
     pub user: BelongsTo<User>,
 }
 
+#[model(table = "managed_telegram_group_challenges")]
+pub struct ManagedTelegramGroupChallenge {
+    pub id: i64,
+    pub pairing_id: i64,
+    pub managed_account_id: i64,
+    pub service_session_id: i64,
+    pub user_id: u64,
+    pub peer_id: i64,
+    pub label: String,
+    #[default]
+    pub deletion_policy: ManagedTelegramDeletionPolicy,
+    pub workspace_id: Option<i64>,
+    #[serde(skip)]
+    pub code_digest: String,
+    #[default]
+    pub state: String,
+    pub group_chat_id: Option<i64>,
+    pub group_title: Option<String>,
+    #[default]
+    pub owner_verified: bool,
+    #[default]
+    pub service_rights_verified: bool,
+    #[default]
+    pub group_private_verified: bool,
+    pub expires_at: Timestamp,
+    pub observed_at: Option<Timestamp>,
+    pub confirmed_at: Option<Timestamp>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+
+    #[belongs_to(foreign_key = "pairing_id")]
+    pub pairing: BelongsTo<ManagedTelegramPairing>,
+    #[belongs_to(foreign_key = "managed_account_id")]
+    pub managed_account: BelongsTo<ManagedTelegramAccount>,
+    #[belongs_to]
+    pub user: BelongsTo<User>,
+}
+
+#[model(table = "managed_telegram_group_grants")]
+pub struct ManagedTelegramGroupGrant {
+    pub id: i64,
+    pub drive_id: i64,
+    pub owner_user_id: u64,
+    pub grantee_user_id: u64,
+    pub scope: ManagedTelegramGroupGrantScope,
+    pub workspace_id: Option<i64>,
+    pub role: ManagedTelegramGroupGrantRole,
+    #[default]
+    pub state: ManagedTelegramGroupGrantState,
+    pub granted_by_user_id: u64,
+    pub revoked_by_user_id: Option<u64>,
+    pub revoked_at: Option<Timestamp>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+
+    #[belongs_to(foreign_key = "drive_id")]
+    pub drive: BelongsTo<ManagedTelegramDrive>,
+    #[belongs_to(foreign_key = "owner_user_id")]
+    pub owner: BelongsTo<User>,
+    #[belongs_to(foreign_key = "grantee_user_id")]
+    pub grantee: BelongsTo<User>,
+}
+
 #[model(table = "managed_telegram_inbox_receipts")]
 pub struct ManagedTelegramInboxReceipt {
     pub id: i64,
@@ -250,10 +373,18 @@ pub struct ManagedTelegramInboxReceipt {
     pub media_kind: String,
     #[default]
     pub is_protected_payload: bool,
+    pub audio_title: Option<String>,
+    pub audio_artist: Option<String>,
+    #[default]
+    pub audio_duration_seconds: i32,
     #[default]
     pub state: ManagedTelegramInboxReceiptState,
     pub transfer_id: Option<i64>,
     pub file_id: Option<i64>,
+    pub music_track_id: Option<i64>,
+    #[default]
+    pub gallery_projected: bool,
+    pub duplicate_of_file_id: Option<i64>,
     pub failure_reason: Option<String>,
     pub message_date: Option<Timestamp>,
     pub created_at: Timestamp,
@@ -305,6 +436,7 @@ pub struct ManagedTelegramUpload {
     pub effective_target_id: i64,
     #[default]
     pub origin: ManagedTelegramUploadOrigin,
+    pub grant_id: Option<i64>,
     pub created_at: Timestamp,
 
     #[belongs_to(foreign_key = "transfer_id")]

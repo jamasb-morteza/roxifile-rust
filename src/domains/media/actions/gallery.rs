@@ -61,6 +61,10 @@ pub async fn list_gallery_items(user: &User, query: GalleryListQuery) -> laravel
            AND t.protected_header IS NULL
            AND t.protected_metadata IS NULL
            AND NOT EXISTS(SELECT 1 FROM storage_object_deletion_requests r WHERE r.object_id = o.id AND r.user_id = o.user_id)
+           AND NOT EXISTS(
+                SELECT 1 FROM managed_telegram_inbox_receipts r
+                WHERE r.file_id = f.id AND r.user_id = f.user_id AND NOT r.gallery_projected
+           )
            AND (f.directory_id IS NULL OR EXISTS(SELECT 1 FROM visible v WHERE v.id = f.directory_id))
            AND (o.mime_type LIKE 'image/%' OR o.mime_type LIKE 'video/%')
            AND ({kind}::text IS NULL
@@ -101,6 +105,10 @@ pub async fn list_gallery_items(user: &User, query: GalleryListQuery) -> laravel
            AND t.protected_header IS NULL
            AND t.protected_metadata IS NULL
            AND NOT EXISTS(SELECT 1 FROM storage_object_deletion_requests r WHERE r.object_id = o.id AND r.user_id = o.user_id)
+           AND NOT EXISTS(
+                SELECT 1 FROM managed_telegram_inbox_receipts r
+                WHERE r.file_id = f.id AND r.user_id = f.user_id AND NOT r.gallery_projected
+           )
            AND (f.directory_id IS NULL OR EXISTS(SELECT 1 FROM visible v WHERE v.id = f.directory_id))
            AND (o.mime_type LIKE 'image/%' OR o.mime_type LIKE 'video/%')
            AND ({kind}::text IS NULL

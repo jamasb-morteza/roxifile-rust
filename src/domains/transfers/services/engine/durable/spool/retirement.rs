@@ -17,6 +17,7 @@ pub struct OrphanAudit {
     pub candidates: Vec<String>,
     pub next_after: Option<String>,
     pub unrecognized: u64,
+    pub budget_initialized: bool,
 }
 
 impl Spool {
@@ -160,8 +161,20 @@ impl Spool {
     /// restored DB evidence; never infer permission to unlink them.
     /// Stable lock inodes are intentionally retained, even for cleaned rows.
     pub async fn audit_orphans(&self, after: Option<String>) -> laravel::Result<OrphanAudit> {
-        if !self.retirement_root_matches().await? {
-            return Err(SpoolError::Quota.into());
+        self.check_root()?;
+        let budget_initialized = self.retirement_root_matches().await?;
+        if !budget_initialized {
+            let has_spool_rows = db::query!(
+                "SELECT EXISTS(SELECT 1 FROM upload_transfers WHERE spool_key IS NOT NULL)
+                 OR EXISTS(SELECT 1 FROM download_cache)
+                 OR EXISTS(SELECT 1 FROM source_repairs)"
+            )
+            .scalar::<bool>()
+            .await?
+            .unwrap_or(false);
+            if has_spool_rows {
+                return Err(SpoolError::Quota.into());
+            }
         }
         let root = self.root.clone();
         let (names, unrecognized) = tokio::task::spawn_blocking(move || -> laravel::Result<_> {
@@ -258,6 +271,7 @@ impl Spool {
         let more = names.len() > AUDIT_PAGE;
         let mut report = OrphanAudit {
             unrecognized,
+            budget_initialized,
             ..Default::default()
         };
         for name in names.into_iter().take(AUDIT_PAGE) {

@@ -115,6 +115,9 @@ fn doc_msg(peer_kind: &str, peer_id: i64, message_id: i32, doc_id: i64, name: &s
         message_date_unix: Some(1_765_000_000 + i64::from(message_id)),
         outgoing: false,
         sender_is_bot: false,
+        audio_title: None,
+        audio_artist: None,
+        audio_duration_seconds: 0,
     }
 }
 
@@ -419,6 +422,367 @@ async fn inbox_http_routes_enforce_admin_opt_in_owner_isolation_and_channel_righ
 
     managed_channels::record_permission_loss(ch_drive_id, session_id, "service_missing_post_rights").await?;
     assert!(managed_inbox::due_inbox_channel_drives(managed_id).await?.is_empty());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn inbox_classifies_media_projects_music_and_gallery_and_excludes_svg_and_protected(
+    app: Application,
+) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let alice = User::factory().create().await?;
+    let bob = User::factory().create().await?;
+    let (managed_id, session_id) = setup_service(&app, &admin, 960_004, false, true).await?;
+    let (_, alice_drive) = pair_user(&app, &alice, session_id, 960_004, 740_001).await?;
+
+    app.patch(format!("/account/telegram-inbox/drives/{alice_drive}"))
+        .acting_as(&alice)
+        .json(json!({ "inbox_enabled": true }))
+        .await
+        .assert_ok();
+
+    let mut mp3 = doc_msg("direct_user", 740_001, 301, 7001, "01-intro.mp3", 1024);
+    mp3.mime_type = "audio/mpeg".to_owned();
+    mp3.media_kind = "audio".to_owned();
+    mp3.audio_title = Some("Morning Light".to_owned());
+    mp3.audio_artist = Some("Roxi Artist".to_owned());
+    mp3.audio_duration_seconds = 214;
+
+    let mut flac = doc_msg("direct_user", 740_001, 302, 7002, "studio-mix.flac", 2048);
+    flac.mime_type = "application/octet-stream".to_owned();
+    flac.media_kind = "document".to_owned();
+
+    let mut jpg = doc_msg("direct_user", 740_001, 303, 7003, "sunset.jpg", 1024);
+    jpg.mime_type = "application/octet-stream".to_owned();
+    jpg.media_kind = "document".to_owned();
+
+    let mut png = doc_msg("direct_user", 740_001, 304, 7004, "diagram.png", 1024);
+    png.mime_type = "image/png".to_owned();
+    png.media_kind = "document".to_owned();
+
+    let mut mp4 = doc_msg("direct_user", 740_001, 305, 7005, "clip.mp4", 4096);
+    mp4.mime_type = "video/mp4".to_owned();
+    mp4.media_kind = "video".to_owned();
+
+    let mut svg = doc_msg("direct_user", 740_001, 306, 7006, "vector.svg", 512);
+    svg.mime_type = "image/svg+xml".to_owned();
+    svg.media_kind = "photo".to_owned();
+
+    let mut protected_audio = doc_msg("direct_user", 740_001, 307, 7007, "secret-song.mp3", 1024);
+    protected_audio.mime_type = "audio/mpeg".to_owned();
+    protected_audio.media_kind = "audio".to_owned();
+    protected_audio.caption = "ROXIF001 encrypted backup".to_owned();
+    protected_audio.audio_title = Some("Leak".to_owned());
+    protected_audio.audio_artist = Some("Leak Artist".to_owned());
+    protected_audio.audio_duration_seconds = 99;
+
+    let mut protected_roxif = doc_msg("direct_user", 740_001, 308, 7008, "vault.roxif", 1024);
+    protected_roxif.mime_type = "application/x-roxifile-encrypted".to_owned();
+    protected_roxif.media_kind = "document".to_owned();
+
+    let messages = vec![mp3, flac, jpg, png, mp4, svg, protected_audio, protected_roxif];
+    let persisted = managed_inbox::persist_cursor_and_receipts(managed_id, session_id, None, &messages).await?;
+    assert_eq!(persisted.inserted_receipts, 8);
+
+    // Protected receipt stores no extracted audio metadata.
+    let prot_row = db::query!(
+        "SELECT media_kind, audio_title, audio_artist, audio_duration_seconds
+         FROM managed_telegram_inbox_receipts
+         WHERE drive_id={alice_drive} AND message_id=307"
+    )
+    .select_one()
+    .await?
+    .unwrap();
+    assert_eq!(prot_row.try_get::<String>("media_kind")?, "document");
+    assert_eq!(prot_row.try_get::<Option<String>>("audio_title")?, None);
+    assert_eq!(prot_row.try_get::<Option<String>>("audio_artist")?, None);
+    assert_eq!(prot_row.try_get::<i32>("audio_duration_seconds")?, 0);
+
+    let drained = managed_inbox::drain_drive(alice_drive, 1, 50).await?;
+    assert_eq!(drained.imported, 6);
+    assert_eq!(drained.skipped_protected, 2);
+    assert_eq!(drained.music_projected, 2);
+    assert_eq!(drained.gallery_projected, 3);
+
+    // Storage objects preserve mime_source='unknown' while holding normalized MIME types.
+    let mime_rows = db::query!(
+        "SELECT r.message_id, r.media_kind, r.mime_type, r.gallery_projected, r.music_track_id, o.mime_source, o.mime_type AS obj_mime
+         FROM managed_telegram_inbox_receipts r
+         JOIN files f ON f.id=r.file_id
+         JOIN storage_objects o ON o.id=f.object_id
+         WHERE r.drive_id={alice_drive}
+         ORDER BY r.message_id"
+    )
+    .select()
+    .await?;
+    assert_eq!(mime_rows.len(), 6);
+    assert_eq!(mime_rows[0].try_get::<String>("obj_mime")?, "audio/mpeg");
+    assert_eq!(mime_rows[0].try_get::<String>("mime_source")?, "unknown");
+    assert_eq!(mime_rows[1].try_get::<String>("obj_mime")?, "audio/flac");
+    assert_eq!(mime_rows[1].try_get::<String>("media_kind")?, "audio");
+    assert_eq!(mime_rows[2].try_get::<String>("obj_mime")?, "image/jpeg");
+    assert_eq!(mime_rows[2].try_get::<String>("media_kind")?, "photo");
+    assert_eq!(mime_rows[3].try_get::<String>("obj_mime")?, "image/png");
+    assert_eq!(mime_rows[4].try_get::<String>("obj_mime")?, "video/mp4");
+    assert_eq!(mime_rows[5].try_get::<String>("obj_mime")?, "image/svg+xml");
+    assert_eq!(mime_rows[5].try_get::<String>("media_kind")?, "document");
+    assert!(!mime_rows[5].try_get::<bool>("gallery_projected")?);
+
+    // Music tracks are visible to Alice (never Bob), with no session_id leak.
+    let tracks_res = app.get("/media/tracks").acting_as(&alice).await;
+    tracks_res.assert_ok();
+    let tracks = tracks_res.json()["data"].as_array().unwrap().clone();
+    assert_eq!(tracks.len(), 2);
+    let intro = tracks.iter().find(|t| t["title"] == "Morning Light").unwrap();
+    assert_eq!(intro["artist"], json!("Roxi Artist"));
+    assert_eq!(intro["duration_seconds"], json!(214));
+    assert_eq!(intro["source_kind"], json!("storage"));
+    assert!(intro["file_id"].is_string());
+    assert!(intro.get("session_id").is_none());
+    let mix = tracks.iter().find(|t| t["title"] == "studio-mix").unwrap();
+    assert_eq!(mix["mime_type"], json!("audio/flac"));
+
+    let bob_tracks = app.get("/media/tracks").acting_as(&bob).await;
+    bob_tracks.assert_ok();
+    assert_eq!(bob_tracks.json()["data"].as_array().unwrap().len(), 0);
+
+    // Gallery shows raster photos + video and excludes SVG + protected payloads.
+    let gallery_all = app.get("/media/gallery").acting_as(&alice).await;
+    gallery_all.assert_ok();
+    assert_eq!(gallery_all.json()["total"], json!(3));
+
+    let gallery_images = app.get("/media/gallery?kind=image").acting_as(&alice).await;
+    gallery_images.assert_ok();
+    assert_eq!(gallery_images.json()["total"], json!(2));
+
+    let gallery_videos = app.get("/media/gallery?kind=video").acting_as(&alice).await;
+    gallery_videos.assert_ok();
+    assert_eq!(gallery_videos.json()["total"], json!(1));
+
+    let bob_gallery = app.get("/media/gallery").acting_as(&bob).await;
+    bob_gallery.assert_ok();
+    assert_eq!(bob_gallery.json()["total"], json!(0));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn inbox_rules_projection_opt_outs_and_retry_work_end_to_end(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let alice = User::factory().create().await?;
+    let (managed_id, session_id) = setup_service(&app, &admin, 960_005, false, true).await?;
+    let (_, alice_drive) = pair_user(&app, &alice, session_id, 960_005, 750_001).await?;
+
+    // Invalid duplicate policy -> 422.
+    app.patch(format!("/account/telegram-inbox/drives/{alice_drive}"))
+        .acting_as(&alice)
+        .json(json!({ "inbox_enabled": true, "inbox_duplicate_policy": "overwrite" }))
+        .await
+        .assert_status(422);
+
+    // Precognition validates rules without persisting.
+    app.patch(format!("/account/telegram-inbox/drives/{alice_drive}"))
+        .acting_as(&alice)
+        .precognitive()
+        .json(json!({
+            "inbox_enabled": true,
+            "inbox_import_video": false,
+            "inbox_project_music": false,
+            "inbox_project_gallery": false,
+            "inbox_duplicate_policy": "keep_both"
+        }))
+        .await
+        .assert_successful_precognition();
+    let before = app.get("/account/telegram-inbox").acting_as(&alice).await;
+    before.assert_ok();
+    assert_eq!(before.json()["drives"][0]["inbox_import_video"], json!(true));
+    assert_eq!(before.json()["drives"][0]["inbox_duplicate_policy"], json!("skip"));
+
+    // Apply rules: block video imports, disable music & gallery projections.
+    app.patch(format!("/account/telegram-inbox/drives/{alice_drive}"))
+        .acting_as(&alice)
+        .json(json!({
+            "inbox_enabled": true,
+            "inbox_import_video": false,
+            "inbox_project_music": false,
+            "inbox_project_gallery": false
+        }))
+        .await
+        .assert_ok()
+        .assert_json_path("inbox_import_video", json!(false))
+        .assert_json_path("inbox_project_music", json!(false))
+        .assert_json_path("inbox_project_gallery", json!(false));
+
+    let mut video = doc_msg("direct_user", 750_001, 401, 8001, "blocked.mp4", 4096);
+    video.mime_type = "video/mp4".to_owned();
+    video.media_kind = "video".to_owned();
+
+    let mut photo = doc_msg("direct_user", 750_001, 402, 8002, "private-pic.jpg", 2048);
+    photo.mime_type = "image/jpeg".to_owned();
+    photo.media_kind = "photo".to_owned();
+
+    let mut audio = doc_msg("direct_user", 750_001, 403, 8003, "voice-note.mp3", 1024);
+    audio.mime_type = "audio/mpeg".to_owned();
+    audio.media_kind = "audio".to_owned();
+
+    managed_inbox::persist_cursor_and_receipts(managed_id, session_id, None, &[video, photo, audio]).await?;
+    let drained = managed_inbox::drain_drive(alice_drive, 1, 50).await?;
+    assert_eq!(drained.imported, 2);
+    assert_eq!(drained.skipped_rule, 1);
+    assert_eq!(drained.music_projected, 0);
+    assert_eq!(drained.gallery_projected, 0);
+
+    let video_receipt = db::query!(
+        "SELECT id, state, failure_reason FROM managed_telegram_inbox_receipts
+         WHERE drive_id={alice_drive} AND message_id=401"
+    )
+    .select_one()
+    .await?
+    .unwrap();
+    let video_receipt_id: i64 = video_receipt.try_get("id")?;
+    assert_eq!(video_receipt.try_get::<String>("state")?, "skipped_rule");
+    assert_eq!(
+        video_receipt.try_get::<Option<String>>("failure_reason")?.as_deref(),
+        Some("media_kind_excluded:video")
+    );
+
+    // Excluded projections do not appear in Music or Gallery even though files exist.
+    assert_eq!(
+        app.get("/media/gallery").acting_as(&alice).await.json()["total"],
+        json!(0)
+    );
+    assert_eq!(
+        app.get("/media/tracks").acting_as(&alice).await.json()["data"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+
+    // Re-enable video imports and retry the skipped_rule receipt.
+    app.patch(format!("/account/telegram-inbox/drives/{alice_drive}"))
+        .acting_as(&alice)
+        .json(json!({ "inbox_enabled": true, "inbox_import_video": true }))
+        .await
+        .assert_ok();
+    app.post(format!("/account/telegram-inbox/receipts/{video_receipt_id}/retry"))
+        .acting_as(&alice)
+        .await
+        .assert_ok()
+        .assert_json_path("state", json!("pending"));
+    let retried_state = db::query!("SELECT state FROM managed_telegram_inbox_receipts WHERE id={video_receipt_id}")
+        .scalar::<String>()
+        .await?;
+    assert_eq!(retried_state.as_deref(), Some("imported"));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn inbox_duplicate_policy_skip_keep_both_and_deleted_reimport(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let alice = User::factory().create().await?;
+    let (managed_id, session_id) = setup_service(&app, &admin, 960_006, false, true).await?;
+    let (_, alice_drive) = pair_user(&app, &alice, session_id, 960_006, 760_001).await?;
+
+    app.patch(format!("/account/telegram-inbox/drives/{alice_drive}"))
+        .acting_as(&alice)
+        .json(json!({ "inbox_enabled": true }))
+        .await
+        .assert_ok();
+
+    let mut first = doc_msg("direct_user", 760_001, 501, 9001, "theme.mp3", 1024);
+    first.mime_type = "audio/mpeg".to_owned();
+    first.media_kind = "audio".to_owned();
+    let mut second = first.clone();
+    second.message_id = 502;
+
+    managed_inbox::persist_cursor_and_receipts(managed_id, session_id, None, &[first, second]).await?;
+    let drained = managed_inbox::drain_drive(alice_drive, 1, 50).await?;
+    assert_eq!(drained.imported, 1);
+    assert_eq!(drained.skipped_duplicate, 1);
+    assert_eq!(drained.music_projected, 1);
+
+    let first_file_id = db::query!(
+        "SELECT file_id FROM managed_telegram_inbox_receipts WHERE drive_id={alice_drive} AND message_id=501"
+    )
+    .scalar::<i64>()
+    .await?
+    .unwrap();
+    let dup_row = db::query!(
+        "SELECT id, state, duplicate_of_file_id, file_id, failure_reason
+         FROM managed_telegram_inbox_receipts
+         WHERE drive_id={alice_drive} AND message_id=502"
+    )
+    .select_one()
+    .await?
+    .unwrap();
+    let dup_receipt_id: i64 = dup_row.try_get("id")?;
+    assert_eq!(dup_row.try_get::<String>("state")?, "skipped_duplicate");
+    assert_eq!(
+        dup_row.try_get::<Option<i64>>("duplicate_of_file_id")?,
+        Some(first_file_id)
+    );
+    assert_eq!(dup_row.try_get::<Option<i64>>("file_id")?, None);
+    assert_eq!(
+        dup_row.try_get::<Option<String>>("failure_reason")?.as_deref(),
+        Some("duplicate_document_skipped")
+    );
+
+    // Switch to keep_both and retry duplicate receipt -> distinct file & track.
+    app.patch(format!("/account/telegram-inbox/drives/{alice_drive}"))
+        .acting_as(&alice)
+        .json(json!({ "inbox_enabled": true, "inbox_duplicate_policy": "keep_both" }))
+        .await
+        .assert_ok()
+        .assert_json_path("inbox_duplicate_policy", json!("keep_both"));
+
+    app.post(format!("/account/telegram-inbox/receipts/{dup_receipt_id}/retry"))
+        .acting_as(&alice)
+        .await
+        .assert_ok()
+        .assert_json_path("state", json!("pending"));
+    let second_file_row = db::query!(
+        "SELECT state, file_id, music_track_id, duplicate_of_file_id
+         FROM managed_telegram_inbox_receipts WHERE id={dup_receipt_id}"
+    )
+    .select_one()
+    .await?
+    .unwrap();
+    assert_eq!(second_file_row.try_get::<String>("state")?, "imported");
+    let second_file_id = second_file_row.try_get::<Option<i64>>("file_id")?.unwrap();
+    assert_ne!(second_file_id, first_file_id);
+    assert!(second_file_row.try_get::<Option<i64>>("music_track_id")?.is_some());
+    assert_eq!(
+        second_file_row.try_get::<Option<i64>>("duplicate_of_file_id")?,
+        Some(first_file_id)
+    );
+    assert_eq!(
+        app.get("/media/tracks").acting_as(&alice).await.json()["data"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+
+    // Switch back to skip, soft-delete both imported files, and verify re-import succeeds.
+    app.patch(format!("/account/telegram-inbox/drives/{alice_drive}"))
+        .acting_as(&alice)
+        .json(json!({ "inbox_enabled": true, "inbox_duplicate_policy": "skip" }))
+        .await
+        .assert_ok();
+    db::query!("UPDATE files SET deleted_at=clock_timestamp() WHERE id IN ({first_file_id}, {second_file_id})")
+        .update()
+        .await?;
+
+    let mut third = doc_msg("direct_user", 760_001, 503, 9001, "theme.mp3", 1024);
+    third.mime_type = "audio/mpeg".to_owned();
+    third.media_kind = "audio".to_owned();
+    managed_inbox::persist_cursor_and_receipts(managed_id, session_id, None, &[third]).await?;
+    let after_delete = managed_inbox::drain_drive(alice_drive, 1, 50).await?;
+    assert_eq!(after_delete.imported, 1);
+    assert_eq!(after_delete.skipped_duplicate, 0);
 
     Ok(())
 }

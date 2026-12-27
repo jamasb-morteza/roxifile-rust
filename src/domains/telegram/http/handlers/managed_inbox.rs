@@ -1,4 +1,7 @@
-use crate::{domains::telegram::actions::managed_inbox, models::User};
+use crate::{
+    domains::telegram::{actions::managed_inbox, dto::managed_inbox::InboxDriveRulesPatch},
+    models::User,
+};
 use laravel::prelude::*;
 
 fn response(value: impl serde::Serialize, status: StatusCode) -> laravel::Result<Response> {
@@ -14,6 +17,14 @@ pub struct UpdateDriveInboxInput {
     inbox_enabled: bool,
     #[validate(max_length(24))]
     inbox_directory_id: Option<String>,
+    inbox_import_documents: Option<bool>,
+    inbox_import_audio: Option<bool>,
+    inbox_import_video: Option<bool>,
+    inbox_import_photos: Option<bool>,
+    inbox_project_music: Option<bool>,
+    inbox_project_gallery: Option<bool>,
+    #[validate(one_of(["skip", "keep_both"]))]
+    inbox_duplicate_policy: Option<String>,
 }
 
 pub async fn index(actor: Authenticated<User>) -> laravel::Result<Response> {
@@ -30,8 +41,19 @@ pub async fn update_drive(
         None | Some("") => None,
         Some(raw) => Some(parse_positive_id(raw, "Invalid target folder identifier.")?),
     };
+    let patch = InboxDriveRulesPatch {
+        inbox_enabled: form.inbox_enabled,
+        inbox_directory_id: directory_id,
+        inbox_import_documents: form.inbox_import_documents,
+        inbox_import_audio: form.inbox_import_audio,
+        inbox_import_video: form.inbox_import_video,
+        inbox_import_photos: form.inbox_import_photos,
+        inbox_project_music: form.inbox_project_music,
+        inbox_project_gallery: form.inbox_project_gallery,
+        inbox_duplicate_policy: form.inbox_duplicate_policy,
+    };
     response(
-        managed_inbox::update_drive_inbox(&actor, drive_id, form.inbox_enabled, directory_id).await?,
+        managed_inbox::update_drive_inbox(&actor, drive_id, patch).await?,
         StatusCode::OK,
     )
 }

@@ -6,5 +6,6 @@ pub struct ManagedPolicy {
     pub max_users: i64,
     pub state: String,
     pub allow_channel_drives: Option<bool>,
+    pub allow_group_drives: Option<bool>,
     pub allow_inbox: Option<bool>,
 }

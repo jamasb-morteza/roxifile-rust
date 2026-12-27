@@ -28,6 +28,11 @@ async fn audit(
     console: &mut Console,
 ) -> laravel::Result<()> {
     let report = config.open()?.audit_orphans(after).await?;
+    if !report.budget_initialized {
+        console.line(
+            "Spool budget not yet initialized (no spool reservations recorded); read-only directory scan completed without anchoring root identity.",
+        );
+    }
     for candidate in report.candidates {
         console.line(format!("Review candidate: {candidate}"));
     }

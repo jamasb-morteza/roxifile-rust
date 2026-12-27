@@ -78,6 +78,58 @@ pub fn routes(route: &mut Router) {
     route
         .delete("/account/telegram-channel-drives/{id}", managed_channels::destroy)
         .middleware(LimitBody::bytes(0));
+    use crate::domains::telegram::http::handlers::managed_groups;
+    route.get("/account/telegram-group-drives", managed_groups::index);
+    route
+        .post(
+            "/account/telegram-group-drives/challenges",
+            managed_groups::store_challenge,
+        )
+        .precognitive()
+        .middleware(Throttle::per_minute(5).bucket("managed-group-start"))
+        .middleware(LimitBody::bytes(1024));
+    route
+        .post(
+            "/account/telegram-group-drives/challenges/{id}/confirm",
+            managed_groups::confirm_challenge,
+        )
+        .middleware(Throttle::per_minute(8).bucket("managed-group-confirm"))
+        .middleware(LimitBody::bytes(512));
+    route
+        .delete(
+            "/account/telegram-group-drives/challenges/{id}",
+            managed_groups::destroy_challenge,
+        )
+        .middleware(LimitBody::bytes(0));
+    route
+        .patch(
+            "/account/telegram-group-drives/{id}/policy",
+            managed_groups::update_policy,
+        )
+        .precognitive()
+        .middleware(Throttle::per_minute(15).bucket("managed-group-policy"))
+        .middleware(LimitBody::bytes(512));
+    route
+        .post(
+            "/account/telegram-group-drives/{id}/grants",
+            managed_groups::store_grant,
+        )
+        .precognitive()
+        .middleware(Throttle::per_minute(15).bucket("managed-group-grant"))
+        .middleware(LimitBody::bytes(1024));
+    route
+        .delete(
+            "/account/telegram-group-drives/{id}/grants/{grant_id}",
+            managed_groups::destroy_grant,
+        )
+        .middleware(LimitBody::bytes(0));
+    route
+        .post("/account/telegram-group-drives/{id}/recover", managed_groups::recover)
+        .middleware(Throttle::per_minute(5).bucket("managed-group-recover"))
+        .middleware(LimitBody::bytes(0));
+    route
+        .delete("/account/telegram-group-drives/{id}", managed_groups::destroy)
+        .middleware(LimitBody::bytes(0));
     use crate::domains::telegram::http::handlers::managed_inbox;
     route.get("/account/telegram-inbox", managed_inbox::index);
     route

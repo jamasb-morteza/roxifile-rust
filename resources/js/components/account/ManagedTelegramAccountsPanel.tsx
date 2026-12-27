@@ -28,6 +28,7 @@ type Account = {
     max_file_mib: number;
     max_users: number;
     allow_channel_drives: boolean;
+    allow_group_drives: boolean;
     allow_inbox: boolean;
     healthy: boolean;
     username_verified: boolean;
@@ -35,7 +36,15 @@ type Account = {
 type Candidate = { id: string; kind: string; label: string; state: string; shared_enabled: boolean };
 type Draft = Pick<
     Account,
-    'label' | 'username' | 'quota_mib' | 'max_file_mib' | 'max_users' | 'state' | 'allow_channel_drives' | 'allow_inbox'
+    | 'label'
+    | 'username'
+    | 'quota_mib'
+    | 'max_file_mib'
+    | 'max_users'
+    | 'state'
+    | 'allow_channel_drives'
+    | 'allow_group_drives'
+    | 'allow_inbox'
 >;
 const draftOf = (account: Account): Draft => ({
     label: account.label,
@@ -45,6 +54,7 @@ const draftOf = (account: Account): Draft => ({
     max_users: account.max_users,
     state: account.state,
     allow_channel_drives: Boolean(account.allow_channel_drives),
+    allow_group_drives: Boolean(account.allow_group_drives),
     allow_inbox: Boolean(account.allow_inbox),
 });
 
@@ -433,6 +443,19 @@ export function ManagedTelegramAccountsPanel({ locale, connections }: { locale: 
                                                         }
                                                     />
                                                     {t('Allow Private Channel Drives', 'اجازه درایو کانال خصوصی')}
+                                                </label>
+                                                <label className="flex items-center gap-2 text-sm">
+                                                    <input
+                                                        data-allow-group-drives
+                                                        type="checkbox"
+                                                        checked={draft.allow_group_drives}
+                                                        onChange={(event) =>
+                                                            patchDraft(account.id, {
+                                                                allow_group_drives: event.target.checked,
+                                                            })
+                                                        }
+                                                    />
+                                                    {t('Allow Private Group Drives', 'اجازه درایو گروه خصوصی')}
                                                 </label>
                                                 <label className="flex items-center gap-2 text-sm">
                                                     <input

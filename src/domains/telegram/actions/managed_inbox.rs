@@ -1,14 +1,16 @@
 //! Opt-in managed Telegram Inbox with durable MTProto cursor tracking,
-//! deduplicated PostgreSQL receipts, and zero-reupload reference imports.
-//! Never exposes administrator session identifiers to beneficiaries.
+//! deduplicated PostgreSQL receipts, media classification, Music/Gallery
+//! projections, per-drive import rules, duplicate handling, and zero-reupload
+//! reference imports. Never exposes administrator session identifiers to
+//! beneficiaries.
 use super::{connections::require_verified_owner, provider::UploadDestination};
 use crate::{
     domains::{
         catalog,
         storage::quota,
         telegram::dto::managed_inbox::{
-            DrainBatchResult, DueChannelInboxDrive, InboxDriveSummary, InboxReceiptSummary, IncomingInboxMessage,
-            ManagedInboxOverview, PersistBatchResult, UpdateCursor,
+            DrainBatchResult, DueChannelInboxDrive, InboxDriveRulesPatch, InboxDriveSummary, InboxReceiptSummary,
+            IncomingInboxMessage, ManagedInboxOverview, PersistBatchResult, UpdateCursor,
         },
     },
     models::User,
@@ -18,6 +20,23 @@ use sha2::{Digest, Sha256};
 
 const PART_SIZE: i64 = 524_288;
 const MAX_RECEIPTS_LIST: i64 = 50;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ClassifiedInboxMedia {
+    media_kind: &'static str,
+    mime_type: String,
+}
+
+enum DrainOutcome {
+    Imported { music: bool, gallery: bool },
+    SkippedEcho,
+    SkippedProtected,
+    SkippedOversize,
+    SkippedDuplicate,
+    SkippedRule,
+    QuotaExceeded,
+    Failed,
+}
 
 pub fn is_protected_payload(filename: &str, mime_type: &str, caption: &str) -> bool {
     let lower_name = filename.trim().to_ascii_lowercase();
@@ -70,6 +89,172 @@ fn sanitize_media_kind(raw: &str) -> &'static str {
         "video" => "video",
         "photo" => "photo",
         _ => "document",
+    }
+}
+
+fn sanitize_optional_meta(raw: Option<&str>, max_chars: usize) -> Option<String> {
+    let cleaned: String = raw?
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(max_chars)
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_owned())
+    }
+}
+
+fn derive_track_title(audio_title: Option<&str>, target_name: &str) -> String {
+    let source = audio_title
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            target_name
+                .rsplit_once('.')
+                .map(|(stem, _)| stem.trim())
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or(target_name);
+    let cleaned: String = source.chars().filter(|c| !c.is_control()).take(255).collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        "Untitled Track".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn mime_from_extension(filename: &str) -> Option<(&'static str, &'static str)> {
+    let ext = filename.rsplit_once('.')?.1.trim().to_ascii_lowercase();
+    match ext.as_str() {
+        "mp3" => Some(("audio", "audio/mpeg")),
+        "flac" => Some(("audio", "audio/flac")),
+        "wav" => Some(("audio", "audio/wav")),
+        "ogg" | "opus" | "oga" => Some(("audio", "audio/ogg")),
+        "m4a" | "aac" => Some(("audio", "audio/mp4")),
+        "aiff" | "aif" => Some(("audio", "audio/aiff")),
+        "wma" => Some(("audio", "audio/x-ms-wma")),
+        "mp4" | "m4v" => Some(("video", "video/mp4")),
+        "webm" => Some(("video", "video/webm")),
+        "mov" => Some(("video", "video/quicktime")),
+        "mkv" => Some(("video", "video/x-matroska")),
+        "avi" => Some(("video", "video/x-msvideo")),
+        "jpg" | "jpeg" => Some(("photo", "image/jpeg")),
+        "png" => Some(("photo", "image/png")),
+        "webp" => Some(("photo", "image/webp")),
+        "gif" => Some(("photo", "image/gif")),
+        "avif" => Some(("photo", "image/avif")),
+        "heic" | "heif" => Some(("photo", "image/heic")),
+        "bmp" => Some(("photo", "image/bmp")),
+        _ => None,
+    }
+}
+
+fn classify_inbox_media(raw_media_kind: &str, raw_mime_type: &str, filename: &str) -> ClassifiedInboxMedia {
+    let lower = sanitize_mime(raw_mime_type).to_ascii_lowercase();
+    let raw_kind = sanitize_media_kind(raw_media_kind);
+    let generic = matches!(lower.as_str(), "application/octet-stream" | "binary/octet-stream");
+    let ext_match = mime_from_extension(filename);
+
+    if lower == "image/svg+xml" {
+        return ClassifiedInboxMedia {
+            media_kind: "document",
+            mime_type: lower,
+        };
+    }
+    if lower.starts_with("audio/") {
+        return ClassifiedInboxMedia {
+            media_kind: "audio",
+            mime_type: lower,
+        };
+    }
+    if lower.starts_with("video/") {
+        return ClassifiedInboxMedia {
+            media_kind: "video",
+            mime_type: lower,
+        };
+    }
+    if lower.starts_with("image/") {
+        return ClassifiedInboxMedia {
+            media_kind: "photo",
+            mime_type: lower,
+        };
+    }
+
+    match raw_kind {
+        "audio" => {
+            let mime = match ext_match {
+                Some(("audio", ext_mime)) => ext_mime.to_owned(),
+                _ if generic => "audio/mpeg".to_owned(),
+                _ => lower,
+            };
+            ClassifiedInboxMedia {
+                media_kind: "audio",
+                mime_type: mime,
+            }
+        }
+        "video" => {
+            let mime = match ext_match {
+                Some(("video", ext_mime)) => ext_mime.to_owned(),
+                _ if generic => "video/mp4".to_owned(),
+                _ => lower,
+            };
+            ClassifiedInboxMedia {
+                media_kind: "video",
+                mime_type: mime,
+            }
+        }
+        "photo" => {
+            let mime = match ext_match {
+                Some(("photo", ext_mime)) => ext_mime.to_owned(),
+                _ if generic => "image/jpeg".to_owned(),
+                _ => lower,
+            };
+            ClassifiedInboxMedia {
+                media_kind: "photo",
+                mime_type: mime,
+            }
+        }
+        _ => {
+            if generic && let Some((kind, ext_mime)) = ext_match {
+                ClassifiedInboxMedia {
+                    media_kind: kind,
+                    mime_type: ext_mime.to_owned(),
+                }
+            } else {
+                ClassifiedInboxMedia {
+                    media_kind: "document",
+                    mime_type: lower,
+                }
+            }
+        }
+    }
+}
+
+fn rule_allows_media_kind(
+    media_kind: &str,
+    import_documents: bool,
+    import_audio: bool,
+    import_video: bool,
+    import_photos: bool,
+) -> bool {
+    match media_kind {
+        "audio" => import_audio,
+        "video" => import_video,
+        "photo" => import_photos,
+        _ => import_documents,
+    }
+}
+
+fn validate_duplicate_policy(raw: Option<&str>) -> laravel::Result<Option<&'static str>> {
+    match raw.map(str::trim).filter(|s| !s.is_empty()) {
+        None => Ok(None),
+        Some("skip") => Ok(Some("skip")),
+        Some("keep_both") => Ok(Some("keep_both")),
+        Some(_) => Err(laravel::abort_with(422, "Invalid inbox duplicate policy.")),
     }
 }
 
@@ -186,6 +371,7 @@ pub async fn persist_cursor_and_receipts(
             let peer_kind = match msg.peer_kind.as_str() {
                 "direct_user" if msg.peer_id > 0 => "direct_user",
                 "channel" if msg.peer_id <= -1_000_000_000_001 => "channel",
+                "group" if msg.peer_id <= -1_000_000_000_001 => "group",
                 _ => continue,
             };
 
@@ -202,9 +388,11 @@ pub async fn persist_cursor_and_receipts(
                    AND d.state='active' AND d.inbox_enabled=TRUE
                    AND p.state='paired'
                    AND beneficiary.email_verified_at IS NOT NULL AND beneficiary.suspended_at IS NULL
-                   AND (d.destination_kind='direct_user' OR (
-                       a.allow_channel_drives AND d.permission_lost_at IS NULL AND d.rights_verified_at IS NOT NULL
-                   ))
+                   AND (
+                       d.destination_kind='direct_user'
+                       OR (d.destination_kind='channel' AND a.allow_channel_drives AND d.permission_lost_at IS NULL AND d.rights_verified_at IS NOT NULL)
+                       OR (d.destination_kind='group' AND a.allow_group_drives AND d.permission_lost_at IS NULL AND d.rights_verified_at IS NOT NULL)
+                   )
                  FOR UPDATE OF d"
             )
             .select_one()
@@ -217,9 +405,20 @@ pub async fn persist_cursor_and_receipts(
             let generation: i64 = drive_row.try_get("generation")?;
             let dc_id = if (1..=5).contains(&msg.dc_id) { msg.dc_id } else { 0 };
             let filename = sanitize_filename(&msg.filename, doc_id);
-            let mime_type = sanitize_mime(&msg.mime_type);
-            let media_kind = sanitize_media_kind(&msg.media_kind);
-            let protected = is_protected_payload(&filename, &mime_type, &msg.caption);
+            let raw_mime = sanitize_mime(&msg.mime_type);
+            let protected = is_protected_payload(&filename, &raw_mime, &msg.caption);
+            let (mime_type, media_kind, audio_title, audio_artist, audio_duration_seconds) = if protected {
+                (raw_mime, "document", None, None, 0)
+            } else {
+                let classified = classify_inbox_media(&msg.media_kind, &raw_mime, &filename);
+                (
+                    classified.mime_type,
+                    classified.media_kind,
+                    sanitize_optional_meta(msg.audio_title.as_deref(), 255),
+                    sanitize_optional_meta(msg.audio_artist.as_deref(), 255),
+                    msg.audio_duration_seconds.max(0),
+                )
+            };
             let msg_date = msg.message_date_unix.filter(|ts| *ts > 0);
 
             let inserted = db::query!(
@@ -227,12 +426,14 @@ pub async fn persist_cursor_and_receipts(
                     managed_account_id, service_session_id, drive_id, drive_generation,
                     user_id, peer_kind, peer_id, message_id, document_id, dc_id,
                     filename, mime_type, size_bytes, media_kind, is_protected_payload,
+                    audio_title, audio_artist, audio_duration_seconds,
                     state, message_date
                  )
                  VALUES (
                     {managed_account_id}, {service_session_id}, {drive_id}, {generation},
                     {user_id}, {peer_kind}, {msg.peer_id}, {msg.message_id}, {doc_id}, {dc_id},
                     {filename}, {mime_type}, {msg.size_bytes}, {media_kind}, {protected},
+                    {audio_title}, {audio_artist}, {audio_duration_seconds},
                     'pending', CASE WHEN {msg_date}::bigint IS NULL THEN NULL ELSE to_timestamp({msg_date}::bigint) END
                  )
                  ON CONFLICT (managed_account_id, peer_kind, peer_id, message_id) DO NOTHING
@@ -302,9 +503,11 @@ pub async fn due_drain_drives() -> laravel::Result<Vec<(i64, i64)>> {
          JOIN managed_telegram_accounts a ON a.id=d.managed_account_id
          WHERE r.state='pending' AND d.state='active' AND d.inbox_enabled=TRUE
            AND a.state='pairing' AND a.allow_inbox=TRUE
-           AND (d.destination_kind='direct_user' OR (
-               a.allow_channel_drives AND d.permission_lost_at IS NULL AND d.rights_verified_at IS NOT NULL
-           ))
+           AND (
+               d.destination_kind='direct_user'
+               OR (d.destination_kind='channel' AND a.allow_channel_drives AND d.permission_lost_at IS NULL AND d.rights_verified_at IS NOT NULL)
+               OR (d.destination_kind='group' AND a.allow_group_drives AND d.permission_lost_at IS NULL AND d.rights_verified_at IS NOT NULL)
+           )
          ORDER BY r.drive_id
          LIMIT 100"
     )
@@ -336,17 +539,20 @@ pub async fn drain_drive(
 
     let mut summary = DrainBatchResult::default();
     let mut bumped_owner: Option<i64> = None;
+    let mut music_owner_dirty: Option<i64> = None;
 
     for receipt_meta in receipt_rows {
         let receipt_id: i64 = receipt_meta.try_get("id")?;
         let owner_hint: i64 = receipt_meta.try_get("user_id")?;
 
-        let outcome = db::transaction(async |_| -> laravel::Result<Option<&'static str>> {
+        let outcome = db::transaction(async |_| -> laravel::Result<Option<DrainOutcome>> {
             catalog::lock_owner(owner_hint).await?;
             let target = db::query!(
                 "SELECT d.id, d.user_id, d.managed_account_id, d.service_session_id, d.peer_id,
                         d.destination_kind, d.destination_chat_id, d.effective_target_id, d.generation,
                         d.inbox_directory_id,
+                        d.inbox_import_documents, d.inbox_import_audio, d.inbox_import_video, d.inbox_import_photos,
+                        d.inbox_project_music, d.inbox_project_gallery, d.inbox_duplicate_policy,
                         LEAST(d.quota_bytes, a.quota_mib * 1048576) AS drive_limit,
                         LEAST(d.max_file_bytes, a.max_file_mib * 1048576, s.max_upload_bytes) AS max_file_limit,
                         a.telegram_account_id, s.verified_home_dc, s.quota_bytes AS service_limit
@@ -361,9 +567,11 @@ pub async fn drain_drive(
                  WHERE d.id={drive_id} AND d.user_id={owner_hint} AND d.generation={expected_generation}
                    AND d.state='active' AND d.inbox_enabled=TRUE
                    AND a.state='pairing' AND a.allow_inbox=TRUE
-                   AND (d.destination_kind='direct_user' OR (
-                       a.allow_channel_drives AND d.permission_lost_at IS NULL AND d.rights_verified_at IS NOT NULL
-                   ))
+                   AND (
+                       d.destination_kind='direct_user'
+                       OR (d.destination_kind='channel' AND a.allow_channel_drives AND d.permission_lost_at IS NULL AND d.rights_verified_at IS NOT NULL)
+                       OR (d.destination_kind='group' AND a.allow_group_drives AND d.permission_lost_at IS NULL AND d.rights_verified_at IS NOT NULL)
+                   )
                    AND p.state='paired'
                    AND adm_user.email_verified_at IS NOT NULL AND adm_user.suspended_at IS NULL
                    AND beneficiary.email_verified_at IS NOT NULL AND beneficiary.suspended_at IS NULL
@@ -381,7 +589,8 @@ pub async fn drain_drive(
 
             let receipt = db::query!(
                 "SELECT id, peer_kind, peer_id, message_id, document_id, dc_id,
-                        filename, mime_type, size_bytes, is_protected_payload
+                        filename, mime_type, size_bytes, media_kind, is_protected_payload,
+                        audio_title, audio_artist, audio_duration_seconds
                  FROM managed_telegram_inbox_receipts
                  WHERE id={receipt_id} AND drive_id={drive_id} AND user_id={owner_hint}
                    AND drive_generation={expected_generation} AND state='pending'
@@ -406,6 +615,13 @@ pub async fn drain_drive(
             let destination_chat_id: Option<i64> = target.try_get("destination_chat_id")?;
             let effective_target_id: i64 = target.try_get("effective_target_id")?;
             let configured_dir: Option<i64> = target.try_get("inbox_directory_id")?;
+            let import_documents: bool = target.try_get("inbox_import_documents")?;
+            let import_audio: bool = target.try_get("inbox_import_audio")?;
+            let import_video: bool = target.try_get("inbox_import_video")?;
+            let import_photos: bool = target.try_get("inbox_import_photos")?;
+            let project_music: bool = target.try_get("inbox_project_music")?;
+            let project_gallery: bool = target.try_get("inbox_project_gallery")?;
+            let duplicate_policy: String = target.try_get("inbox_duplicate_policy")?;
 
             let peer_kind: String = receipt.try_get("peer_kind")?;
             let peer_id: i64 = receipt.try_get("peer_id")?;
@@ -415,7 +631,11 @@ pub async fn drain_drive(
             let filename_raw: String = receipt.try_get("filename")?;
             let mime_raw: String = receipt.try_get("mime_type")?;
             let size_bytes: i64 = receipt.try_get("size_bytes")?;
+            let media_kind_raw: String = receipt.try_get("media_kind")?;
             let is_protected: bool = receipt.try_get("is_protected_payload")?;
+            let audio_title: Option<String> = receipt.try_get("audio_title")?;
+            let audio_artist: Option<String> = receipt.try_get("audio_artist")?;
+            let audio_duration_seconds: i32 = receipt.try_get("audio_duration_seconds")?;
 
             if is_protected {
                 db::query!(
@@ -425,7 +645,7 @@ pub async fn drain_drive(
                 )
                 .update()
                 .await?;
-                return Ok(Some("skipped_protected"));
+                return Ok(Some(DrainOutcome::SkippedProtected));
             }
 
             let Some(doc_id) = document_id.filter(|v| *v > 0) else {
@@ -436,7 +656,7 @@ pub async fn drain_drive(
                 )
                 .update()
                 .await?;
-                return Ok(Some("failed"));
+                return Ok(Some(DrainOutcome::Failed));
             };
 
             if size_bytes <= 0 {
@@ -447,18 +667,7 @@ pub async fn drain_drive(
                 )
                 .update()
                 .await?;
-                return Ok(Some("failed"));
-            }
-
-            if size_bytes > max_file_limit {
-                db::query!(
-                    "UPDATE managed_telegram_inbox_receipts
-                     SET state='skipped_oversize', failure_reason='file_exceeds_drive_limit', updated_at=clock_timestamp()
-                     WHERE id={receipt_id}"
-                )
-                .update()
-                .await?;
-                return Ok(Some("skipped_oversize"));
+                return Ok(Some(DrainOutcome::Failed));
             }
 
             let destination = UploadDestination::from_db(&peer_kind, Some(peer_id))?;
@@ -480,7 +689,64 @@ pub async fn drain_drive(
                 )
                 .update()
                 .await?;
-                return Ok(Some("skipped_echo"));
+                return Ok(Some(DrainOutcome::SkippedEcho));
+            }
+
+            let classified = classify_inbox_media(&media_kind_raw, &mime_raw, &filename_raw);
+            let classified_kind = classified.media_kind;
+            let classified_mime = classified.mime_type;
+
+            if !rule_allows_media_kind(classified_kind, import_documents, import_audio, import_video, import_photos) {
+                let reason = format!("media_kind_excluded:{classified_kind}");
+                db::query!(
+                    "UPDATE managed_telegram_inbox_receipts
+                     SET media_kind={classified_kind}, mime_type={classified_mime},
+                         state='skipped_rule', failure_reason={reason}, updated_at=clock_timestamp()
+                     WHERE id={receipt_id}"
+                )
+                .update()
+                .await?;
+                return Ok(Some(DrainOutcome::SkippedRule));
+            }
+
+            if size_bytes > max_file_limit {
+                db::query!(
+                    "UPDATE managed_telegram_inbox_receipts
+                     SET media_kind={classified_kind}, mime_type={classified_mime},
+                         state='skipped_oversize', failure_reason='file_exceeds_drive_limit', updated_at=clock_timestamp()
+                     WHERE id={receipt_id}"
+                )
+                .update()
+                .await?;
+                return Ok(Some(DrainOutcome::SkippedOversize));
+            }
+
+            let duplicate_of_file_id = db::query!(
+                "SELECT r2.file_id
+                 FROM managed_telegram_inbox_receipts r2
+                 JOIN files f ON f.id=r2.file_id AND f.user_id=r2.user_id AND f.deleted_at IS NULL
+                 WHERE r2.drive_id={drive_id} AND r2.user_id={user_id}
+                   AND r2.document_id={doc_id} AND r2.id<>{receipt_id}
+                   AND r2.state='imported'
+                 ORDER BY r2.id ASC
+                 LIMIT 1"
+            )
+            .scalar::<i64>()
+            .await?;
+
+            if let Some(dup_file_id) = duplicate_of_file_id
+                && duplicate_policy == "skip"
+            {
+                db::query!(
+                    "UPDATE managed_telegram_inbox_receipts
+                     SET media_kind={classified_kind}, mime_type={classified_mime},
+                         state='skipped_duplicate', duplicate_of_file_id={dup_file_id},
+                         failure_reason='duplicate_document_skipped', updated_at=clock_timestamp()
+                     WHERE id={receipt_id}"
+                )
+                .update()
+                .await?;
+                return Ok(Some(DrainOutcome::SkippedDuplicate));
             }
 
             let fits_managed = db::query!(
@@ -495,7 +761,8 @@ pub async fn drain_drive(
             if fits_managed != Some(true) || quota::admit(user_id, size_bytes).await.is_err() {
                 db::query!(
                     "UPDATE managed_telegram_inbox_receipts
-                     SET state='quota_exceeded', failure_reason='quota_exceeded', updated_at=clock_timestamp()
+                     SET media_kind={classified_kind}, mime_type={classified_mime},
+                         state='quota_exceeded', failure_reason='quota_exceeded', updated_at=clock_timestamp()
                      WHERE id={receipt_id}"
                 )
                 .update()
@@ -507,7 +774,7 @@ pub async fn drain_drive(
                 )
                 .update()
                 .await?;
-                return Ok(Some("quota_exceeded"));
+                return Ok(Some(DrainOutcome::QuotaExceeded));
             }
 
             let target_dir = if let Some(dir_id) = configured_dir {
@@ -521,7 +788,6 @@ pub async fn drain_drive(
             };
 
             let target_name = sanitize_filename(&filename_raw, doc_id);
-            let mime_type = sanitize_mime(&mime_raw);
             let effective_doc_dc = if (1..=5).contains(&doc_dc_id) {
                 doc_dc_id
             } else {
@@ -575,7 +841,7 @@ pub async fn drain_drive(
 
             db::query!(
                 "INSERT INTO storage_objects (id, user_id, original_name, size_bytes, sha256, mime_type, mime_source, verified_at)
-                 SELECT id, user_id, {target_name}, total_bytes, verified_digest, {mime_type}, 'unknown', destination_verified_at
+                 SELECT id, user_id, {target_name}, total_bytes, verified_digest, {classified_mime}, 'unknown', destination_verified_at
                  FROM upload_transfers
                  WHERE id={transfer_id} AND user_id={user_id} AND state='completed'"
             )
@@ -591,9 +857,42 @@ pub async fn drain_drive(
             .await?
             .ok_or_else(|| laravel::abort_with(500, "Failed to create catalog file from inbox."))?;
 
+            let mut music_track_id: Option<i64> = None;
+            if classified_kind == "audio" && project_music {
+                let track_identity = format!("storage:{file_id}");
+                let track_title = derive_track_title(audio_title.as_deref(), &target_name);
+                let track_artist = sanitize_optional_meta(audio_artist.as_deref(), 255).unwrap_or_default();
+                let duration_seconds = audio_duration_seconds.max(0);
+                music_track_id = db::query!(
+                    "INSERT INTO media_tracks (
+                        user_id, source_kind, file_id, track_identity,
+                        title, artist, album, genre, duration_seconds, size_bytes, mime_type
+                     )
+                     VALUES (
+                        {user_id}, 'storage', {file_id}, {track_identity},
+                        {track_title}, {track_artist}, '', '', {duration_seconds}, {size_bytes}, {classified_mime}
+                     )
+                     ON CONFLICT (user_id, track_identity) DO UPDATE
+                       SET title=EXCLUDED.title,
+                           artist=EXCLUDED.artist,
+                           duration_seconds=EXCLUDED.duration_seconds,
+                           mime_type=EXCLUDED.mime_type,
+                           updated_at=clock_timestamp()
+                     RETURNING id"
+                )
+                .scalar::<i64>()
+                .await?;
+            }
+
+            let gallery_projected =
+                matches!(classified_kind, "photo" | "video") && project_gallery && classified_mime != "image/svg+xml";
+
             db::query!(
                 "UPDATE managed_telegram_inbox_receipts
-                 SET state='imported', transfer_id={transfer_id}, file_id={file_id},
+                 SET media_kind={classified_kind}, mime_type={classified_mime},
+                     state='imported', transfer_id={transfer_id}, file_id={file_id},
+                     music_track_id={music_track_id}, gallery_projected={gallery_projected},
+                     duplicate_of_file_id={duplicate_of_file_id},
                      failure_reason=NULL, updated_at=clock_timestamp()
                  WHERE id={receipt_id}"
             )
@@ -608,27 +907,41 @@ pub async fn drain_drive(
             .update()
             .await?;
 
-            Ok(Some("imported"))
+            Ok(Some(DrainOutcome::Imported {
+                music: music_track_id.is_some(),
+                gallery: gallery_projected,
+            }))
         })
         .await?;
 
         match outcome {
-            Some("imported") => {
+            Some(DrainOutcome::Imported { music, gallery }) => {
                 summary.imported += 1;
                 bumped_owner = Some(owner_hint);
+                if music {
+                    summary.music_projected += 1;
+                    music_owner_dirty = Some(owner_hint);
+                }
+                if gallery {
+                    summary.gallery_projected += 1;
+                }
             }
-            Some("skipped_echo") => summary.skipped_echo += 1,
-            Some("skipped_protected") => summary.skipped_protected += 1,
-            Some("skipped_oversize") => summary.skipped_oversize += 1,
-            Some("quota_exceeded") => summary.quota_exceeded += 1,
-            Some("source_missing") => summary.source_missing += 1,
+            Some(DrainOutcome::SkippedEcho) => summary.skipped_echo += 1,
+            Some(DrainOutcome::SkippedProtected) => summary.skipped_protected += 1,
+            Some(DrainOutcome::SkippedOversize) => summary.skipped_oversize += 1,
+            Some(DrainOutcome::SkippedDuplicate) => summary.skipped_duplicate += 1,
+            Some(DrainOutcome::SkippedRule) => summary.skipped_rule += 1,
+            Some(DrainOutcome::QuotaExceeded) => summary.quota_exceeded += 1,
+            Some(DrainOutcome::Failed) => {}
             None => break,
-            _ => {}
         }
     }
 
     if let Some(owner_id) = bumped_owner {
         crate::observability::cache::bump_catalog_epoch(owner_id).await;
+    }
+    if let Some(owner_id) = music_owner_dirty {
+        crate::observability::cache::invalidate_music_stats(owner_id).await;
     }
 
     Ok(summary)
@@ -669,6 +982,13 @@ fn map_drive_summary(row: &db::Row) -> laravel::Result<InboxDriveSummary> {
             .try_get::<Option<i64>>("inbox_last_drained_at_unix")?
             .map(|ts| ts.to_string()),
         inbox_last_error: row.try_get("inbox_last_error")?,
+        inbox_import_documents: row.try_get("inbox_import_documents")?,
+        inbox_import_audio: row.try_get("inbox_import_audio")?,
+        inbox_import_video: row.try_get("inbox_import_video")?,
+        inbox_import_photos: row.try_get("inbox_import_photos")?,
+        inbox_project_music: row.try_get("inbox_project_music")?,
+        inbox_project_gallery: row.try_get("inbox_project_gallery")?,
+        inbox_duplicate_policy: row.try_get("inbox_duplicate_policy")?,
         pending_count: row.try_get("pending_count")?,
         imported_count: row.try_get("imported_count")?,
         missing_count: row.try_get("missing_count")?,
@@ -686,8 +1006,16 @@ fn map_receipt_summary(row: &db::Row) -> laravel::Result<InboxReceiptSummary> {
         size_bytes: row.try_get::<i64>("size_bytes")?.to_string(),
         media_kind: row.try_get("media_kind")?,
         is_protected_payload: row.try_get("is_protected_payload")?,
+        audio_title: row.try_get("audio_title")?,
+        audio_artist: row.try_get("audio_artist")?,
+        audio_duration_seconds: row.try_get("audio_duration_seconds")?,
         state: row.try_get("state")?,
         file_id: row.try_get::<Option<i64>>("file_id")?.map(|id| id.to_string()),
+        music_track_id: row.try_get::<Option<i64>>("music_track_id")?.map(|id| id.to_string()),
+        gallery_projected: row.try_get("gallery_projected")?,
+        duplicate_of_file_id: row
+            .try_get::<Option<i64>>("duplicate_of_file_id")?
+            .map(|id| id.to_string()),
         failure_reason: row.try_get("failure_reason")?,
         message_date_unix: row
             .try_get::<Option<i64>>("message_date_unix")?
@@ -699,10 +1027,16 @@ pub async fn overview(actor: &User) -> laravel::Result<ManagedInboxOverview> {
     let user_id = require_verified(actor).await?;
     let drive_rows = db::query!(
         "SELECT d.id, d.label, d.destination_kind, d.destination_title, d.state,
-                (a.state='pairing' AND a.allow_inbox AND (d.destination_kind='direct_user' OR a.allow_channel_drives)) AS inbox_allowed,
+                (a.state='pairing' AND a.allow_inbox AND (
+                    d.destination_kind='direct_user'
+                    OR (d.destination_kind='channel' AND a.allow_channel_drives)
+                    OR (d.destination_kind='group' AND a.allow_group_drives)
+                )) AS inbox_allowed,
                 d.inbox_enabled, d.inbox_directory_id, d.inbox_cursor_message_id,
                 floor(extract(epoch FROM d.inbox_last_drained_at))::bigint AS inbox_last_drained_at_unix,
                 d.inbox_last_error,
+                d.inbox_import_documents, d.inbox_import_audio, d.inbox_import_video, d.inbox_import_photos,
+                d.inbox_project_music, d.inbox_project_gallery, d.inbox_duplicate_policy,
                 (SELECT COUNT(*) FROM managed_telegram_inbox_receipts r WHERE r.drive_id=d.id AND r.state='pending')::bigint AS pending_count,
                 (SELECT COUNT(*) FROM managed_telegram_inbox_receipts r WHERE r.drive_id=d.id AND r.state='imported')::bigint AS imported_count,
                 (SELECT COUNT(*) FROM managed_telegram_inbox_receipts r WHERE r.drive_id=d.id AND r.state='source_missing')::bigint AS missing_count
@@ -722,7 +1056,8 @@ pub async fn overview(actor: &User) -> laravel::Result<ManagedInboxOverview> {
 
     let receipt_rows = db::query!(
         "SELECT id, drive_id, peer_kind, message_id, filename, mime_type, size_bytes,
-                media_kind, is_protected_payload, state, file_id, failure_reason,
+                media_kind, is_protected_payload, audio_title, audio_artist, audio_duration_seconds,
+                state, file_id, music_track_id, gallery_projected, duplicate_of_file_id, failure_reason,
                 floor(extract(epoch FROM message_date))::bigint AS message_date_unix
          FROM managed_telegram_inbox_receipts
          WHERE user_id={user_id}
@@ -746,10 +1081,19 @@ pub async fn overview(actor: &User) -> laravel::Result<ManagedInboxOverview> {
 pub async fn update_drive_inbox(
     actor: &User,
     drive_id: i64,
-    inbox_enabled: bool,
-    inbox_directory_id: Option<i64>,
+    patch: InboxDriveRulesPatch,
 ) -> laravel::Result<InboxDriveSummary> {
     let user_id = require_verified(actor).await?;
+    let duplicate_policy = validate_duplicate_policy(patch.inbox_duplicate_policy.as_deref())?;
+    let inbox_enabled = patch.inbox_enabled;
+    let inbox_directory_id = patch.inbox_directory_id;
+    let import_documents = patch.inbox_import_documents;
+    let import_audio = patch.inbox_import_audio;
+    let import_video = patch.inbox_import_video;
+    let import_photos = patch.inbox_import_photos;
+    let project_music = patch.inbox_project_music;
+    let project_gallery = patch.inbox_project_gallery;
+
     let (summary, generation) = db::transaction(async |_| {
         catalog::lock_owner(user_id).await?;
         if let Some(dir_id) = inbox_directory_id {
@@ -758,7 +1102,7 @@ pub async fn update_drive_inbox(
 
         let current = db::query!(
             "SELECT d.id, d.generation, d.destination_kind, d.state,
-                    a.state AS account_state, a.allow_inbox, a.allow_channel_drives
+                    a.state AS account_state, a.allow_inbox, a.allow_channel_drives, a.allow_group_drives
              FROM managed_telegram_drives d
              JOIN managed_telegram_accounts a ON a.id=d.managed_account_id
              WHERE d.id={drive_id} AND d.user_id={user_id} AND d.state IN ('active','permission_lost')
@@ -773,11 +1117,13 @@ pub async fn update_drive_inbox(
         let account_state: String = current.try_get("account_state")?;
         let allow_inbox: bool = current.try_get("allow_inbox")?;
         let allow_channel_drives: bool = current.try_get("allow_channel_drives")?;
+        let allow_group_drives: bool = current.try_get("allow_group_drives")?;
 
         if inbox_enabled
             && (account_state != "pairing"
                 || !allow_inbox
-                || (destination_kind == "channel" && !allow_channel_drives))
+                || (destination_kind == "channel" && !allow_channel_drives)
+                || (destination_kind == "group" && !allow_group_drives))
         {
             return Err(laravel::abort_with(
                 403,
@@ -789,15 +1135,28 @@ pub async fn update_drive_inbox(
             "UPDATE managed_telegram_drives d
              SET inbox_enabled={inbox_enabled},
                  inbox_directory_id={inbox_directory_id},
+                 inbox_import_documents=COALESCE({import_documents}::boolean, d.inbox_import_documents),
+                 inbox_import_audio=COALESCE({import_audio}::boolean, d.inbox_import_audio),
+                 inbox_import_video=COALESCE({import_video}::boolean, d.inbox_import_video),
+                 inbox_import_photos=COALESCE({import_photos}::boolean, d.inbox_import_photos),
+                 inbox_project_music=COALESCE({project_music}::boolean, d.inbox_project_music),
+                 inbox_project_gallery=COALESCE({project_gallery}::boolean, d.inbox_project_gallery),
+                 inbox_duplicate_policy=COALESCE({duplicate_policy}::text, d.inbox_duplicate_policy),
                  inbox_last_error=CASE WHEN {inbox_enabled} THEN d.inbox_last_error ELSE NULL END,
                  updated_at=clock_timestamp()
              FROM managed_telegram_accounts a
              WHERE d.id={drive_id} AND d.user_id={user_id} AND a.id=d.managed_account_id
              RETURNING d.id, d.label, d.destination_kind, d.destination_title, d.state,
-                       (a.state='pairing' AND a.allow_inbox AND (d.destination_kind='direct_user' OR a.allow_channel_drives)) AS inbox_allowed,
+                       (a.state='pairing' AND a.allow_inbox AND (
+                           d.destination_kind='direct_user'
+                           OR (d.destination_kind='channel' AND a.allow_channel_drives)
+                           OR (d.destination_kind='group' AND a.allow_group_drives)
+                       )) AS inbox_allowed,
                        d.inbox_enabled, d.inbox_directory_id, d.inbox_cursor_message_id,
                        floor(extract(epoch FROM d.inbox_last_drained_at))::bigint AS inbox_last_drained_at_unix,
                        d.inbox_last_error,
+                       d.inbox_import_documents, d.inbox_import_audio, d.inbox_import_video, d.inbox_import_photos,
+                       d.inbox_project_music, d.inbox_project_gallery, d.inbox_duplicate_policy,
                        (SELECT COUNT(*) FROM managed_telegram_inbox_receipts r WHERE r.drive_id=d.id AND r.state='pending')::bigint AS pending_count,
                        (SELECT COUNT(*) FROM managed_telegram_inbox_receipts r WHERE r.drive_id=d.id AND r.state='imported')::bigint AS imported_count,
                        (SELECT COUNT(*) FROM managed_telegram_inbox_receipts r WHERE r.drive_id=d.id AND r.state='source_missing')::bigint AS missing_count"
@@ -822,17 +1181,20 @@ pub async fn retry_receipt(actor: &User, receipt_id: i64) -> laravel::Result<Inb
     let (receipt, drive_id, generation) = db::transaction(async |_| {
         let row = db::query!(
             "UPDATE managed_telegram_inbox_receipts r
-             SET state='pending', drive_generation=d.generation, failure_reason=NULL, updated_at=clock_timestamp()
+             SET state='pending', drive_generation=d.generation,
+                 duplicate_of_file_id=NULL, failure_reason=NULL, updated_at=clock_timestamp()
              FROM managed_telegram_drives d
              JOIN managed_telegram_accounts a ON a.id=d.managed_account_id
              WHERE r.id={receipt_id} AND r.user_id={user_id}
-               AND r.state IN ('quota_exceeded','failed')
+               AND r.state IN ('quota_exceeded','failed','skipped_rule','skipped_duplicate')
                AND d.id=r.drive_id AND d.user_id=r.user_id
                AND d.state='active' AND d.inbox_enabled=TRUE
                AND a.state='pairing' AND a.allow_inbox=TRUE
              RETURNING r.id, r.drive_id, r.peer_kind, r.message_id, r.filename, r.mime_type,
-                       r.size_bytes, r.media_kind, r.is_protected_payload, r.state,
-                       r.file_id, r.failure_reason,
+                       r.size_bytes, r.media_kind, r.is_protected_payload,
+                       r.audio_title, r.audio_artist, r.audio_duration_seconds,
+                       r.state, r.file_id, r.music_track_id, r.gallery_projected,
+                       r.duplicate_of_file_id, r.failure_reason,
                        floor(extract(epoch FROM r.message_date))::bigint AS message_date_unix,
                        d.generation"
         )

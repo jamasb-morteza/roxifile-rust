@@ -512,7 +512,7 @@ export default function AppShell({
                 data-offline-shell
                 dir={direction}
                 lang={locale}
-                className="flex h-dvh min-h-0 flex-col overflow-hidden bg-background text-foreground"
+                className="relative flex h-dvh min-h-0 flex-col overflow-hidden bg-background text-foreground"
             >
                 <header className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border/75 bg-background page-gutter">
                     <span className="inline-flex items-center gap-2 text-sm font-semibold tracking-tight">
@@ -537,7 +537,7 @@ export default function AppShell({
                     id="shell-content"
                     data-shell-content
                     tabIndex={-1}
-                    className="min-h-0 flex-1 overflow-auto [scrollbar-gutter:stable]"
+                    className="relative min-h-0 flex-1 overflow-auto [scrollbar-gutter:stable]"
                 >
                     {children}
                 </div>
@@ -551,7 +551,7 @@ export default function AppShell({
             data-app-shell
             dir={direction}
             lang={locale}
-            className="flex h-dvh min-h-0 overflow-hidden bg-background text-foreground"
+            className="relative flex h-dvh min-h-0 overflow-hidden bg-background text-foreground"
         >
             <a
                 href="#shell-content"
@@ -581,7 +581,7 @@ export default function AppShell({
                         <span className="truncate">RoxiFile</span>
                     </Link>
                 </div>
-                <div className="min-h-0 flex-1 overflow-auto p-2">{navigation()}</div>
+                <div className="relative min-h-0 flex-1 overflow-auto p-2">{navigation()}</div>
                 <div className="px-2 pb-2">
                     {Boolean(page.props.playbackOwner) &&
                         !(onboardingSummary.loaded && onboardingSummary.completed >= onboardingSummary.total) && (
@@ -793,7 +793,7 @@ export default function AppShell({
                         id="shell-content"
                         data-shell-content
                         tabIndex={-1}
-                        className="min-h-0 flex-1 overflow-auto [scrollbar-gutter:stable]"
+                        className="relative min-h-0 flex-1 overflow-auto [scrollbar-gutter:stable]"
                         scroll-region=""
                     >
                         <NavigationGuard.Provider value={setNavigationBlocked}>
@@ -926,7 +926,7 @@ export default function AppShell({
                         </Button>
                     </div>
                     <div className="flex min-h-0 flex-1 flex-col gap-2">
-                        <div className="min-h-0 flex-1 overflow-auto">{navigation(true)}</div>
+                        <div className="relative min-h-0 flex-1 overflow-auto">{navigation(true)}</div>
                         {Boolean(page.props.playbackOwner) &&
                             !(onboardingSummary.loaded && onboardingSummary.completed >= onboardingSummary.total) && (
                                 <Button

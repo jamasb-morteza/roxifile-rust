@@ -60,6 +60,7 @@ async fn claim(b: UploadBinding, mode: Mode) -> laravel::Result<Claim> {
             AND t.telegram_message_id>0 AND t.total_bytes=o.size_bytes AND t.verified_bytes=o.size_bytes
             AND t.verified_digest=o.sha256 AND t.source_digest=o.sha256 AND t.destination_verified_at=o.verified_at
             AND NOT EXISTS(SELECT 1 FROM files f WHERE f.object_id=o.id AND f.user_id=o.user_id) AND NOT EXISTS(SELECT 1 FROM file_versions v WHERE v.object_id=o.id AND v.user_id=o.user_id)
+            AND NOT EXISTS(SELECT 1 FROM managed_telegram_uploads mu JOIN managed_telegram_drives md ON md.id=mu.drive_id WHERE mu.transfer_id=o.id AND md.deletion_policy='retain_telegram')
             FOR UPDATE OF r").select_one().await?.ok_or(ProviderError::Unavailable)?;
         let message=row.try_get::<i32>("telegram_message_id")?;
         let key=row.try_get::<String>("file_identifier")?;
@@ -97,6 +98,7 @@ async fn before_dispatch(b: UploadBinding, c: &Claim) -> laravel::Result<()> {
         WHERE object_id={id} AND user_id={user} AND state='pending' AND lease_token::text={token}
         AND lease_expires_at>clock_timestamp() AND dispatched_at IS NULL
         AND NOT EXISTS(SELECT 1 FROM files f WHERE f.object_id=r.object_id AND f.user_id=r.user_id) AND NOT EXISTS(SELECT 1 FROM file_versions v WHERE v.object_id=r.object_id AND v.user_id=r.user_id)
+        AND NOT EXISTS(SELECT 1 FROM managed_telegram_uploads mu JOIN managed_telegram_drives md ON md.id=mu.drive_id WHERE mu.transfer_id=r.object_id AND md.deletion_policy='retain_telegram')
         AND EXISTS(SELECT 1 FROM upload_transfers t JOIN telegram_transfer_routes b ON b.transfer_id=t.id AND b.user_id=t.user_id
             JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.service_owner_id AND b.available AND s.telegram_account_id=b.account_id
             WHERE t.id=r.object_id AND t.user_id=r.user_id AND t.state='completed' AND t.telegram_message_id={message} AND t.file_identifier={locator}

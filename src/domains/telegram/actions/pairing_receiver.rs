@@ -1,8 +1,9 @@
 use crate::domains::telegram::{
     actions::{
         managed_channels::{self, ChannelProof},
-        managed_inbox, pairings,
+        managed_groups, managed_inbox, pairings,
     },
+    dto::managed_groups::GroupProof,
     jobs::inbox as inbox_jobs,
     services::{
         session_broker::{self, Command},
@@ -32,6 +33,15 @@ pub async fn due_accounts() -> laravel::Result<Vec<i64>> {
                     (d.state='permission_lost' AND d.recovery_requested_at IS NOT NULL)
                     OR (d.state='active' AND (d.rights_verified_at IS NULL OR d.rights_verified_at < clock_timestamp()-interval '15 minutes'))
                   ))
+            ))
+            OR (a.allow_group_drives AND (
+                EXISTS (SELECT 1 FROM managed_telegram_group_challenges c WHERE c.managed_account_id=a.id
+                  AND c.state='issued' AND c.expires_at>clock_timestamp())
+                OR EXISTS (SELECT 1 FROM managed_telegram_drives d WHERE d.managed_account_id=a.id
+                  AND d.destination_kind='group' AND (
+                    (d.state='permission_lost' AND d.recovery_requested_at IS NOT NULL)
+                    OR (d.state='active' AND (d.rights_verified_at IS NULL OR d.rights_verified_at < clock_timestamp()-interval '15 minutes'))
+                  ))
             )))
          ORDER BY a.id"
     )
@@ -46,7 +56,7 @@ pub async fn receive(id: i64) -> laravel::Result<()> {
 
 pub(crate) async fn receive_for_owner(id: i64, expected_owner: Option<i64>) -> laravel::Result<()> {
     let Some(row) = db::query!(
-        "SELECT a.session_id,a.owner_user_id,a.telegram_account_id,a.username,a.allow_channel_drives,a.allow_inbox,
+        "SELECT a.session_id,a.owner_user_id,a.telegram_account_id,a.username,a.allow_channel_drives,a.allow_group_drives,a.allow_inbox,
             EXISTS (SELECT 1 FROM managed_telegram_pairings p WHERE p.managed_account_id=a.id
               AND p.state='issued' AND p.expires_at>clock_timestamp()) AS pending
          FROM managed_telegram_accounts a
@@ -79,7 +89,7 @@ pub(crate) async fn receive_for_owner(id: i64, expected_owner: Option<i64>) -> l
         }
         runtime.check_shared_ownership().await?;
         let Some(current) = db::query!(
-            "SELECT a.username, a.allow_channel_drives, a.allow_inbox,
+            "SELECT a.username, a.allow_channel_drives, a.allow_group_drives, a.allow_inbox,
                 EXISTS (SELECT 1 FROM managed_telegram_pairings p
                     WHERE p.managed_account_id=a.id AND p.state='issued' AND p.expires_at>clock_timestamp()) AS pending
              FROM managed_telegram_accounts a
@@ -101,6 +111,7 @@ pub(crate) async fn receive_for_owner(id: i64, expected_owner: Option<i64>) -> l
         };
         let current_username: String = current.try_get("username")?;
         let allow_channel_drives: bool = current.try_get("allow_channel_drives")?;
+        let allow_group_drives: bool = current.try_get("allow_group_drives")?;
         let allow_inbox: bool = current.try_get("allow_inbox")?;
         let pending: bool = current.try_get("pending")?;
         if current_username != username {
@@ -123,7 +134,15 @@ pub(crate) async fn receive_for_owner(id: i64, expected_owner: Option<i64>) -> l
         } else {
             None
         };
+        let group_work = if allow_group_drives {
+            Some(managed_groups::due_group_checks(id).await?)
+        } else {
+            None
+        };
         let pending_channel_peers: &[i64] = channel_work
+            .as_ref()
+            .map_or(&[], |work| work.pending_challenge_peers.as_slice());
+        let pending_group_peers: &[i64] = group_work
             .as_ref()
             .map_or(&[], |work| work.pending_challenge_peers.as_slice());
 
@@ -185,6 +204,25 @@ pub(crate) async fn receive_for_owner(id: i64, expected_owner: Option<i64>) -> l
                         }
                     }
                 }
+                if allow_group_drives && !pending_group_peers.is_empty() {
+                    for (group_chat_id, sender_user_id, code) in batch.group_proof_candidates {
+                        if pending_group_peers.contains(&sender_user_id) {
+                            runtime.check_shared_ownership().await?;
+                            if let Ok(title) = runtime.verify_managed_group_rights(group_chat_id, sender_user_id).await? {
+                                managed_groups::observe(
+                                    session,
+                                    account,
+                                    group_chat_id,
+                                    &title,
+                                    sender_user_id,
+                                    &code,
+                                    GroupProof::complete(),
+                                )
+                                .await?;
+                            }
+                        }
+                    }
+                }
                 runtime.check_shared_ownership().await?;
                 let persisted = managed_inbox::persist_cursor_and_receipts(
                     id,
@@ -222,6 +260,23 @@ pub(crate) async fn receive_for_owner(id: i64, expected_owner: Option<i64>) -> l
                         creator_peer_id,
                         &code,
                         ChannelProof::complete(),
+                    )
+                    .await?;
+                }
+            }
+            if allow_group_drives && !pending_group_peers.is_empty() {
+                for (group_chat_id, title, creator_peer_id, code) in
+                    runtime.recent_group_proofs(pending_group_peers).await?
+                {
+                    runtime.check_shared_ownership().await?;
+                    managed_groups::observe(
+                        session,
+                        account,
+                        group_chat_id,
+                        &title,
+                        creator_peer_id,
+                        &code,
+                        GroupProof::complete(),
                     )
                     .await?;
                 }
@@ -264,6 +319,34 @@ pub(crate) async fn receive_for_owner(id: i64, expected_owner: Option<i64>) -> l
                     Err(reason) => {
                         if !check.permission_lost {
                             managed_channels::record_permission_loss(check.drive_id, session, reason).await?;
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(group_work) = group_work {
+            for check in group_work.drive_checks {
+                runtime.check_shared_ownership().await?;
+                match runtime
+                    .verify_managed_group_rights(check.group_chat_id, check.beneficiary_peer_id)
+                    .await?
+                {
+                    Ok(title) => {
+                        if check.permission_lost {
+                            managed_groups::record_rights_restored(
+                                check.drive_id,
+                                session,
+                                &title,
+                                GroupProof::complete(),
+                            )
+                            .await?;
+                        } else {
+                            managed_groups::record_rights_verified(check.drive_id, session, &title).await?;
+                        }
+                    }
+                    Err(reason) => {
+                        if !check.permission_lost {
+                            managed_groups::record_permission_loss(check.drive_id, session, reason).await?;
                         }
                     }
                 }

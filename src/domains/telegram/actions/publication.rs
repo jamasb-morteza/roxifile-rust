@@ -595,6 +595,7 @@ pub(crate) mod telegram {
         pub(crate) service_session_id: i64,
         pub(crate) beneficiary_user_id: i64,
         pub(crate) beneficiary_access_hash: i64,
+        pub(crate) is_group: bool,
     }
 
     pub(crate) fn check_managed_channel_rights(
@@ -623,6 +624,50 @@ pub(crate) mod telegram {
                 "service_not_admin"
             } else {
                 "service_missing_post_rights"
+            });
+        }
+        if !matches!(
+            participant,
+            Some(tl::enums::ChannelParticipant::Creator(c)) if c.user_id == expected_creator_id
+        ) {
+            return Err("owner_not_creator");
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_managed_group_rights(
+        channel: &tl::types::Channel,
+        participant: Option<&tl::enums::ChannelParticipant>,
+        expected_creator_id: i64,
+    ) -> Result<(), &'static str> {
+        if channel.left {
+            return Err("service_left");
+        }
+        if channel.restricted || !channel.megagroup || channel.broadcast || channel.gigagroup {
+            return Err("group_inaccessible");
+        }
+        if channel.username.as_deref().is_some_and(|u| !u.is_empty())
+            || channel.usernames.as_ref().is_some_and(|list| !list.is_empty())
+        {
+            return Err("group_not_private");
+        }
+        let banned_send = matches!(
+            channel.banned_rights,
+            Some(tl::enums::ChatBannedRights::Rights(ref b)) if b.send_messages || b.send_media || b.send_docs
+        );
+        if banned_send {
+            return Err("service_send_restricted");
+        }
+        let service_has_rights = channel.creator
+            || matches!(
+                channel.admin_rights,
+                Some(tl::enums::ChatAdminRights::Rights(ref r)) if r.delete_messages
+            );
+        if !service_has_rights {
+            return Err(if channel.admin_rights.is_none() {
+                "service_not_admin"
+            } else {
+                "service_missing_delete_rights"
             });
         }
         if !matches!(
@@ -844,22 +889,45 @@ pub(crate) mod telegram {
                             }
                             Err(error) => return Err(read_error(error)),
                         };
-                        match check_managed_channel_rights(ch, participant.as_ref(), guard.beneficiary_user_id) {
+                        let rights_check = if guard.is_group {
+                            check_managed_group_rights(ch, participant.as_ref(), guard.beneficiary_user_id)
+                        } else {
+                            check_managed_channel_rights(ch, participant.as_ref(), guard.beneficiary_user_id)
+                        };
+                        match rights_check {
                             Ok(()) => {
-                                super::super::managed_channels::record_rights_verified(
-                                    guard.drive_id,
-                                    guard.service_session_id,
-                                    &ch.title,
-                                )
-                                .await?;
+                                if guard.is_group {
+                                    super::super::managed_groups::record_rights_verified(
+                                        guard.drive_id,
+                                        guard.service_session_id,
+                                        &ch.title,
+                                    )
+                                    .await?;
+                                } else {
+                                    super::super::managed_channels::record_rights_verified(
+                                        guard.drive_id,
+                                        guard.service_session_id,
+                                        &ch.title,
+                                    )
+                                    .await?;
+                                }
                             }
                             Err(reason) => {
-                                let _ = super::super::managed_channels::record_permission_loss(
-                                    guard.drive_id,
-                                    guard.service_session_id,
-                                    reason,
-                                )
-                                .await;
+                                if guard.is_group {
+                                    let _ = super::super::managed_groups::record_permission_loss(
+                                        guard.drive_id,
+                                        guard.service_session_id,
+                                        reason,
+                                    )
+                                    .await;
+                                } else {
+                                    let _ = super::super::managed_channels::record_permission_loss(
+                                        guard.drive_id,
+                                        guard.service_session_id,
+                                        reason,
+                                    )
+                                    .await;
+                                }
                                 return Err(ProviderError::Unavailable.into());
                             }
                         }
@@ -1694,6 +1762,184 @@ pub(crate) mod telegram {
             assert_eq!(
                 check_managed_channel_rights(&missing_delete, Some(&creator(7001)), 7001),
                 Err("service_missing_post_rights")
+            );
+        }
+
+        #[test]
+        fn managed_group_rights_enforce_private_supergroup_creator_and_service_rights() {
+            let rights = |delete_messages: bool| {
+                tl::enums::ChatAdminRights::Rights(tl::types::ChatAdminRights {
+                    change_info: false,
+                    post_messages: false,
+                    edit_messages: false,
+                    delete_messages,
+                    ban_users: false,
+                    invite_users: false,
+                    pin_messages: false,
+                    add_admins: false,
+                    anonymous: false,
+                    manage_call: false,
+                    other: false,
+                    manage_topics: false,
+                    post_stories: false,
+                    edit_stories: false,
+                    delete_stories: false,
+                    manage_direct_messages: false,
+                    manage_ranks: false,
+                    manage_linked_peers: false,
+                    manage_welcome_messages: false,
+                })
+            };
+            let banned = |send_messages: bool, send_media: bool| {
+                tl::enums::ChatBannedRights::Rights(tl::types::ChatBannedRights {
+                    view_messages: false,
+                    send_messages,
+                    send_media,
+                    send_stickers: false,
+                    send_gifs: false,
+                    send_games: false,
+                    send_inline: false,
+                    embed_links: false,
+                    send_polls: false,
+                    change_info: false,
+                    invite_users: false,
+                    pin_messages: false,
+                    manage_topics: false,
+                    send_photos: false,
+                    send_videos: false,
+                    send_roundvideos: false,
+                    send_audios: false,
+                    send_voices: false,
+                    send_docs: false,
+                    send_plain: false,
+                    edit_rank: false,
+                    send_reactions: false,
+                    manage_linked_peers: false,
+                    until_date: 0,
+                })
+            };
+            let base_group = || tl::types::Channel {
+                creator: false,
+                left: false,
+                broadcast: false,
+                verified: false,
+                megagroup: true,
+                restricted: false,
+                signatures: false,
+                min: false,
+                scam: false,
+                has_link: false,
+                has_geo: false,
+                slowmode_enabled: false,
+                call_active: false,
+                call_not_empty: false,
+                fake: false,
+                gigagroup: false,
+                noforwards: false,
+                join_to_send: false,
+                join_request: false,
+                forum: false,
+                stories_hidden: false,
+                stories_hidden_min: false,
+                stories_unavailable: true,
+                signature_profiles: false,
+                autotranslation: false,
+                broadcast_messages_allowed: false,
+                monoforum: false,
+                forum_tabs: false,
+                in_news: false,
+                forum_sidebar: false,
+                id: 666_001,
+                access_hash: Some(555),
+                title: "Family Storage".to_owned(),
+                username: None,
+                photo: tl::enums::ChatPhoto::Empty,
+                date: 0,
+                restriction_reason: None,
+                admin_rights: Some(rights(true)),
+                banned_rights: None,
+                default_banned_rights: None,
+                participants_count: None,
+                usernames: None,
+                stories_max_id: None,
+                color: None,
+                profile_color: None,
+                emoji_status: None,
+                level: None,
+                subscription_until_date: None,
+                bot_verification_icon: None,
+                send_paid_messages_stars: None,
+                linked_monoforum_id: None,
+                linked_community_id: None,
+                pinned_msg_id: None,
+            };
+            let creator = |user_id: i64| {
+                tl::enums::ChannelParticipant::Creator(tl::types::ChannelParticipantCreator {
+                    user_id,
+                    admin_rights: rights(true),
+                    rank: None,
+                })
+            };
+            let admin_only = |user_id: i64| {
+                tl::enums::ChannelParticipant::Admin(tl::types::ChannelParticipantAdmin {
+                    can_edit: false,
+                    is_self: false,
+                    user_id,
+                    inviter_id: None,
+                    promoted_by: 1,
+                    date: 0,
+                    admin_rights: rights(true),
+                    rank: None,
+                })
+            };
+
+            assert_eq!(
+                check_managed_group_rights(&base_group(), Some(&creator(7001)), 7001),
+                Ok(())
+            );
+            assert_eq!(
+                check_managed_group_rights(&base_group(), Some(&creator(7002)), 7001),
+                Err("owner_not_creator")
+            );
+            assert_eq!(
+                check_managed_group_rights(&base_group(), Some(&admin_only(7001)), 7001),
+                Err("owner_not_creator")
+            );
+
+            let mut broadcast = base_group();
+            broadcast.broadcast = true;
+            broadcast.megagroup = false;
+            assert_eq!(
+                check_managed_group_rights(&broadcast, Some(&creator(7001)), 7001),
+                Err("group_inaccessible")
+            );
+
+            let mut public = base_group();
+            public.username = Some("public_family".to_owned());
+            assert_eq!(
+                check_managed_group_rights(&public, Some(&creator(7001)), 7001),
+                Err("group_not_private")
+            );
+
+            let mut left = base_group();
+            left.left = true;
+            assert_eq!(
+                check_managed_group_rights(&left, Some(&creator(7001)), 7001),
+                Err("service_left")
+            );
+
+            let mut no_delete = base_group();
+            no_delete.admin_rights = Some(rights(false));
+            assert_eq!(
+                check_managed_group_rights(&no_delete, Some(&creator(7001)), 7001),
+                Err("service_missing_delete_rights")
+            );
+
+            let mut send_banned = base_group();
+            send_banned.banned_rights = Some(banned(true, false));
+            assert_eq!(
+                check_managed_group_rights(&send_banned, Some(&creator(7001)), 7001),
+                Err("service_send_restricted")
             );
         }
     }

@@ -3,9 +3,11 @@ pub mod session;
 
 pub use managed::{
     ManagedTelegramAccount, ManagedTelegramAccountState, ManagedTelegramChannelChallenge,
-    ManagedTelegramDestinationKind, ManagedTelegramDrive, ManagedTelegramDriveState, ManagedTelegramInboxReceipt,
-    ManagedTelegramInboxReceiptState, ManagedTelegramPairing, ManagedTelegramPairingState, ManagedTelegramUpdateCursor,
-    ManagedTelegramUpload, ManagedTelegramUploadOrigin,
+    ManagedTelegramDeletionPolicy, ManagedTelegramDestinationKind, ManagedTelegramDrive, ManagedTelegramDriveState,
+    ManagedTelegramGroupChallenge, ManagedTelegramGroupGrant, ManagedTelegramGroupGrantRole,
+    ManagedTelegramGroupGrantScope, ManagedTelegramGroupGrantState, ManagedTelegramInboxDuplicatePolicy,
+    ManagedTelegramInboxReceipt, ManagedTelegramInboxReceiptState, ManagedTelegramPairing, ManagedTelegramPairingState,
+    ManagedTelegramUpdateCursor, ManagedTelegramUpload, ManagedTelegramUploadOrigin,
 };
 pub use session::{
     TelegramChatDocument, TelegramCircuitState, TelegramConnectionEvent, TelegramConnectionGrant,

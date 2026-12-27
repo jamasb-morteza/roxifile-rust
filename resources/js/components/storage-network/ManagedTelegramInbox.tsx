@@ -1,4 +1,4 @@
-import { Inbox, RefreshCw, ShieldAlert } from 'lucide-react';
+import { Inbox, RefreshCw, ShieldAlert, SlidersHorizontal } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useAccountText } from '@/components/account/AccountFields';
 import { Badge } from '@/components/ui/badge';
@@ -8,6 +8,8 @@ import { storageSize } from '@/lib/storage-usage';
 import { useLocale } from '@/lib/ui-preferences';
 
 const endpoint = '/account/telegram-inbox';
+
+type DuplicatePolicy = 'skip' | 'keep_both';
 
 type InboxDrive = {
     id: string;
@@ -21,6 +23,13 @@ type InboxDrive = {
     inbox_cursor_message_id: number;
     inbox_last_drained_at_unix: string | null;
     inbox_last_error: string | null;
+    inbox_import_documents: boolean;
+    inbox_import_audio: boolean;
+    inbox_import_video: boolean;
+    inbox_import_photos: boolean;
+    inbox_project_music: boolean;
+    inbox_project_gallery: boolean;
+    inbox_duplicate_policy: DuplicatePolicy;
     pending_count: number;
     imported_count: number;
     missing_count: number;
@@ -34,6 +43,8 @@ type ReceiptState =
     | 'skipped_oversize'
     | 'skipped_protected'
     | 'skipped_echo'
+    | 'skipped_duplicate'
+    | 'skipped_rule'
     | 'failed';
 
 type InboxReceipt = {
@@ -46,8 +57,14 @@ type InboxReceipt = {
     size_bytes: string;
     media_kind: string;
     is_protected_payload: boolean;
+    audio_title: string | null;
+    audio_artist: string | null;
+    audio_duration_seconds: number;
     state: ReceiptState;
     file_id: string | null;
+    music_track_id: string | null;
+    gallery_projected: boolean;
+    duplicate_of_file_id: string | null;
     failure_reason: string | null;
     message_date_unix: string | null;
 };
@@ -57,6 +74,21 @@ type InboxOverview = {
     drives: InboxDrive[];
     receipts: InboxReceipt[];
 };
+
+type DriveRulesPayload = Partial<
+    Pick<
+        InboxDrive,
+        | 'inbox_enabled'
+        | 'inbox_directory_id'
+        | 'inbox_import_documents'
+        | 'inbox_import_audio'
+        | 'inbox_import_video'
+        | 'inbox_import_photos'
+        | 'inbox_project_music'
+        | 'inbox_project_gallery'
+        | 'inbox_duplicate_policy'
+    >
+>;
 
 function formatBytes(raw: string): string {
     try {
@@ -72,6 +104,7 @@ export function ManagedTelegramInbox() {
     const locale = useLocale();
     const [overview, setOverview] = useState<InboxOverview>();
     const [busyId, setBusyId] = useState<string | null>(null);
+    const [openRulesId, setOpenRulesId] = useState<string | null>(null);
     const [error, setError] = useState('');
     const [notice, setNotice] = useState('');
     const [refresh, setRefresh] = useState(0);
@@ -113,8 +146,25 @@ export function ManagedTelegramInbox() {
                 return t('Protected (excluded)', 'رمزنگاری‌شده (ردشده)');
             case 'skipped_echo':
                 return t('Service echo', 'بازتاب سرویس');
+            case 'skipped_duplicate':
+                return t('Duplicate skipped', 'تکراری (ردشده)');
+            case 'skipped_rule':
+                return t('Filtered by rule', 'فیلترشده با قانون');
             case 'failed':
                 return t('Failed', 'ناموفق');
+        }
+    }
+
+    function mediaKindLabel(kind: string): string {
+        switch (kind) {
+            case 'audio':
+                return t('Audio', 'صوت');
+            case 'photo':
+                return t('Photo', 'تصویر');
+            case 'video':
+                return t('Video', 'ویدیو');
+            default:
+                return t('Document', 'سند');
         }
     }
 
@@ -133,17 +183,26 @@ export function ManagedTelegramInbox() {
         }
     }
 
-    async function toggleDrive(drive: InboxDrive) {
+    function canRetry(state: ReceiptState): boolean {
+        return (
+            state === 'quota_exceeded' ||
+            state === 'failed' ||
+            state === 'skipped_rule' ||
+            state === 'skipped_duplicate'
+        );
+    }
+
+    async function patchDrive(drive: InboxDrive, changes: DriveRulesPayload, statusMessage: string) {
         if (busyId !== null) return;
         generation.current += 1;
         setBusyId(`drive-${drive.id}`);
         setError('');
         setNotice('');
-        const nextEnabled = !drive.inbox_enabled;
         try {
             const updated = await mutate<InboxDrive>(`${endpoint}/drives/${drive.id}`, 'PATCH', {
-                inbox_enabled: nextEnabled,
+                inbox_enabled: drive.inbox_enabled,
                 inbox_directory_id: drive.inbox_directory_id,
+                ...changes,
             });
             setOverview((current) =>
                 current
@@ -153,17 +212,24 @@ export function ManagedTelegramInbox() {
                       }
                     : current,
             );
-            setNotice(
-                nextEnabled
-                    ? t('Telegram Inbox enabled for this drive.', 'صندوق ورودی تلگرام برای این درایو فعال شد.')
-                    : t('Telegram Inbox paused for this drive.', 'صندوق ورودی تلگرام برای این درایو متوقف شد.'),
-            );
+            setNotice(statusMessage);
         } catch (err) {
             setError(errorLabel(err, locale));
         } finally {
             setBusyId(null);
             setRefresh((value) => value + 1);
         }
+    }
+
+    async function toggleDrive(drive: InboxDrive) {
+        const nextEnabled = !drive.inbox_enabled;
+        await patchDrive(
+            drive,
+            { inbox_enabled: nextEnabled },
+            nextEnabled
+                ? t('Telegram Inbox enabled for this drive.', 'صندوق ورودی تلگرام برای این درایو فعال شد.')
+                : t('Telegram Inbox paused for this drive.', 'صندوق ورودی تلگرام برای این درایو متوقف شد.'),
+        );
     }
 
     async function retryReceipt(receipt: InboxReceipt) {
@@ -243,68 +309,250 @@ export function ManagedTelegramInbox() {
 
             {overview.drives.length > 0 && (
                 <ul className="space-y-2">
-                    {overview.drives.map((drive) => (
-                        <li
-                            key={drive.id}
-                            data-inbox-drive={drive.id}
-                            className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/20 p-3 text-sm"
-                        >
-                            <div className="min-w-0 space-y-0.5">
-                                <div className="flex flex-wrap items-center gap-2">
-                                    <span className="truncate font-medium">
-                                        {drive.destination_title || drive.label}
-                                    </span>
-                                    <Badge variant="outline">
-                                        {drive.destination_kind === 'channel'
-                                            ? t('Channel', 'کانال')
-                                            : t('Quick Drive', 'درایو سریع')}
-                                    </Badge>
-                                    {drive.inbox_enabled && (
-                                        <Badge variant="secondary">{t('Inbox active', 'صندوق فعال')}</Badge>
-                                    )}
-                                </div>
-                                <div className="flex flex-wrap gap-3 text-xs text-muted-foreground">
-                                    <span>
-                                        {t(
-                                            `Cursor #${drive.inbox_cursor_message_id}`,
-                                            `نشانگر #${drive.inbox_cursor_message_id}`,
-                                        )}
-                                    </span>
-                                    <span>
-                                        {t(`Imported: ${drive.imported_count}`, `واردشده: ${drive.imported_count}`)}
-                                    </span>
-                                    <span>
-                                        {t(`Pending: ${drive.pending_count}`, `در انتظار: ${drive.pending_count}`)}
-                                    </span>
-                                    {drive.missing_count > 0 && (
-                                        <span className="text-destructive">
-                                            {t(
-                                                `Source missing: ${drive.missing_count}`,
-                                                `منبع حذف‌شده: ${drive.missing_count}`,
-                                            )}
-                                        </span>
-                                    )}
-                                </div>
-                            </div>
-                            <Button
-                                type="button"
-                                size="sm"
-                                variant={drive.inbox_enabled ? 'outline' : 'default'}
-                                disabled={
-                                    busyId !== null ||
-                                    (!drive.inbox_enabled && !drive.inbox_allowed) ||
-                                    drive.state !== 'active'
-                                }
-                                onClick={() => void toggleDrive(drive)}
+                    {overview.drives.map((drive) => {
+                        const rulesOpen = openRulesId === drive.id;
+                        const driveDisabled = busyId !== null || drive.state !== 'active';
+                        const classRules: Array<{
+                            key:
+                                | 'inbox_import_documents'
+                                | 'inbox_import_audio'
+                                | 'inbox_import_photos'
+                                | 'inbox_import_video';
+                            label: string;
+                            enabled: boolean;
+                        }> = [
+                            {
+                                key: 'inbox_import_documents',
+                                label: t('Documents', 'اسناد'),
+                                enabled: drive.inbox_import_documents,
+                            },
+                            {
+                                key: 'inbox_import_audio',
+                                label: t('Audio', 'صوت'),
+                                enabled: drive.inbox_import_audio,
+                            },
+                            {
+                                key: 'inbox_import_photos',
+                                label: t('Photos', 'تصاویر'),
+                                enabled: drive.inbox_import_photos,
+                            },
+                            {
+                                key: 'inbox_import_video',
+                                label: t('Video', 'ویدیو'),
+                                enabled: drive.inbox_import_video,
+                            },
+                        ];
+
+                        return (
+                            <li
+                                key={drive.id}
+                                data-inbox-drive={drive.id}
+                                className="space-y-2 rounded-md border bg-muted/20 p-3 text-sm"
                             >
-                                {drive.inbox_enabled
-                                    ? t('Pause Inbox', 'توقف صندوق')
-                                    : drive.inbox_allowed
-                                      ? t('Enable Inbox', 'فعال‌سازی صندوق')
-                                      : t('Unavailable', 'غیرفعال')}
-                            </Button>
-                        </li>
-                    ))}
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <div className="min-w-0 space-y-0.5">
+                                        <div className="flex flex-wrap items-center gap-2">
+                                            <span className="truncate font-medium">
+                                                {drive.destination_title || drive.label}
+                                            </span>
+                                            <Badge variant="outline">
+                                                {drive.destination_kind === 'channel'
+                                                    ? t('Channel', 'کانال')
+                                                    : t('Quick Drive', 'درایو سریع')}
+                                            </Badge>
+                                            {drive.inbox_enabled && (
+                                                <Badge variant="secondary">{t('Inbox active', 'صندوق فعال')}</Badge>
+                                            )}
+                                        </div>
+                                        <div className="flex flex-wrap gap-3 text-xs text-muted-foreground">
+                                            <span>
+                                                {t(
+                                                    `Cursor #${drive.inbox_cursor_message_id}`,
+                                                    `نشانگر #${drive.inbox_cursor_message_id}`,
+                                                )}
+                                            </span>
+                                            <span>
+                                                {t(
+                                                    `Imported: ${drive.imported_count}`,
+                                                    `واردشده: ${drive.imported_count}`,
+                                                )}
+                                            </span>
+                                            <span>
+                                                {t(
+                                                    `Pending: ${drive.pending_count}`,
+                                                    `در انتظار: ${drive.pending_count}`,
+                                                )}
+                                            </span>
+                                            {drive.missing_count > 0 && (
+                                                <span className="text-destructive">
+                                                    {t(
+                                                        `Source missing: ${drive.missing_count}`,
+                                                        `منبع حذف‌شده: ${drive.missing_count}`,
+                                                    )}
+                                                </span>
+                                            )}
+                                        </div>
+                                    </div>
+                                    <div className="flex flex-wrap items-center gap-2">
+                                        <Button
+                                            type="button"
+                                            size="sm"
+                                            variant="ghost"
+                                            data-inbox-rules-toggle={drive.id}
+                                            aria-expanded={rulesOpen}
+                                            aria-controls={`inbox-rules-${drive.id}`}
+                                            disabled={driveDisabled}
+                                            onClick={() => setOpenRulesId(rulesOpen ? null : drive.id)}
+                                        >
+                                            <SlidersHorizontal className="size-3.5" aria-hidden="true" />
+                                            {t('Import rules', 'قوانین واردسازی')}
+                                        </Button>
+                                        <Button
+                                            type="button"
+                                            size="sm"
+                                            variant={drive.inbox_enabled ? 'outline' : 'default'}
+                                            disabled={driveDisabled || (!drive.inbox_enabled && !drive.inbox_allowed)}
+                                            onClick={() => void toggleDrive(drive)}
+                                        >
+                                            {drive.inbox_enabled
+                                                ? t('Pause Inbox', 'توقف صندوق')
+                                                : drive.inbox_allowed
+                                                  ? t('Enable Inbox', 'فعال‌سازی صندوق')
+                                                  : t('Unavailable', 'غیرفعال')}
+                                        </Button>
+                                    </div>
+                                </div>
+
+                                {rulesOpen && (
+                                    <div
+                                        id={`inbox-rules-${drive.id}`}
+                                        data-inbox-rules={drive.id}
+                                        className="space-y-3 border-t border-border/60 pt-2.5 text-xs"
+                                    >
+                                        <div className="space-y-1.5">
+                                            <p className="font-medium text-muted-foreground">
+                                                {t('Allowed media types', 'انواع رسانه مجاز')}
+                                            </p>
+                                            <div className="flex flex-wrap gap-1.5">
+                                                {classRules.map((rule) => (
+                                                    <Button
+                                                        key={rule.key}
+                                                        type="button"
+                                                        size="sm"
+                                                        variant={rule.enabled ? 'secondary' : 'outline'}
+                                                        aria-pressed={rule.enabled}
+                                                        data-inbox-rule={rule.key}
+                                                        disabled={driveDisabled}
+                                                        onClick={() =>
+                                                            void patchDrive(
+                                                                drive,
+                                                                { [rule.key]: !rule.enabled },
+                                                                t('Import rules updated.', 'قوانین واردسازی ذخیره شد.'),
+                                                            )
+                                                        }
+                                                    >
+                                                        {rule.label}
+                                                    </Button>
+                                                ))}
+                                            </div>
+                                        </div>
+
+                                        <div className="space-y-1.5">
+                                            <p className="font-medium text-muted-foreground">
+                                                {t('Library projections', 'افزودن خودکار به کتابخانه‌ها')}
+                                            </p>
+                                            <div className="flex flex-wrap gap-1.5">
+                                                <Button
+                                                    type="button"
+                                                    size="sm"
+                                                    variant={drive.inbox_project_music ? 'secondary' : 'outline'}
+                                                    aria-pressed={drive.inbox_project_music}
+                                                    data-inbox-rule="inbox_project_music"
+                                                    disabled={driveDisabled}
+                                                    onClick={() =>
+                                                        void patchDrive(
+                                                            drive,
+                                                            { inbox_project_music: !drive.inbox_project_music },
+                                                            t('Import rules updated.', 'قوانین واردسازی ذخیره شد.'),
+                                                        )
+                                                    }
+                                                >
+                                                    {t('Add audio to Music', 'افزودن صوت به موسیقی')}
+                                                </Button>
+                                                <Button
+                                                    type="button"
+                                                    size="sm"
+                                                    variant={drive.inbox_project_gallery ? 'secondary' : 'outline'}
+                                                    aria-pressed={drive.inbox_project_gallery}
+                                                    data-inbox-rule="inbox_project_gallery"
+                                                    disabled={driveDisabled}
+                                                    onClick={() =>
+                                                        void patchDrive(
+                                                            drive,
+                                                            { inbox_project_gallery: !drive.inbox_project_gallery },
+                                                            t('Import rules updated.', 'قوانین واردسازی ذخیره شد.'),
+                                                        )
+                                                    }
+                                                >
+                                                    {t('Show photos & videos in Gallery', 'نمایش در گالری')}
+                                                </Button>
+                                            </div>
+                                        </div>
+
+                                        <div className="space-y-1.5">
+                                            <p className="font-medium text-muted-foreground">
+                                                {t('Duplicate files', 'مدیریت فایل‌های تکراری')}
+                                            </p>
+                                            <div className="flex flex-wrap gap-1.5">
+                                                <Button
+                                                    type="button"
+                                                    size="sm"
+                                                    variant={
+                                                        drive.inbox_duplicate_policy === 'skip'
+                                                            ? 'secondary'
+                                                            : 'outline'
+                                                    }
+                                                    aria-pressed={drive.inbox_duplicate_policy === 'skip'}
+                                                    data-inbox-duplicate-policy="skip"
+                                                    disabled={driveDisabled}
+                                                    onClick={() =>
+                                                        void patchDrive(
+                                                            drive,
+                                                            { inbox_duplicate_policy: 'skip' },
+                                                            t('Import rules updated.', 'قوانین واردسازی ذخیره شد.'),
+                                                        )
+                                                    }
+                                                >
+                                                    {t('Skip duplicates', 'رد کردن تکراری')}
+                                                </Button>
+                                                <Button
+                                                    type="button"
+                                                    size="sm"
+                                                    variant={
+                                                        drive.inbox_duplicate_policy === 'keep_both'
+                                                            ? 'secondary'
+                                                            : 'outline'
+                                                    }
+                                                    aria-pressed={drive.inbox_duplicate_policy === 'keep_both'}
+                                                    data-inbox-duplicate-policy="keep_both"
+                                                    disabled={driveDisabled}
+                                                    onClick={() =>
+                                                        void patchDrive(
+                                                            drive,
+                                                            { inbox_duplicate_policy: 'keep_both' },
+                                                            t('Import rules updated.', 'قوانین واردسازی ذخیره شد.'),
+                                                        )
+                                                    }
+                                                >
+                                                    {t('Keep both', 'نگهداری هر دو')}
+                                                </Button>
+                                            </div>
+                                        </div>
+                                    </div>
+                                )}
+                            </li>
+                        );
+                    })}
                 </ul>
             )}
 
@@ -321,17 +569,30 @@ export function ManagedTelegramInbox() {
                                 className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
                             >
                                 <div className="min-w-0 space-y-0.5">
-                                    <div className="flex flex-wrap items-center gap-2">
+                                    <div className="flex flex-wrap items-center gap-1.5">
                                         <span className="truncate font-medium">
                                             <bdi>{receipt.filename}</bdi>
                                         </span>
+                                        <Badge variant="outline">{mediaKindLabel(receipt.media_kind)}</Badge>
                                         <Badge variant={stateVariant(receipt.state)}>{stateLabel(receipt.state)}</Badge>
+                                        {receipt.music_track_id && (
+                                            <Badge variant="secondary">{t('Music', 'موسیقی')}</Badge>
+                                        )}
+                                        {receipt.gallery_projected && (
+                                            <Badge variant="secondary">{t('Gallery', 'گالری')}</Badge>
+                                        )}
                                     </div>
                                     <div className="text-muted-foreground">
-                                        <bdi>{formatBytes(receipt.size_bytes)}</bdi> ·{' '}
+                                        <bdi dir="ltr">{formatBytes(receipt.size_bytes)}</bdi> ·{' '}
                                         {t(`Msg #${receipt.message_id}`, `پیام #${receipt.message_id}`)}
                                         {receipt.file_id
                                             ? ` · ${t(`File #${receipt.file_id}`, `فایل #${receipt.file_id}`)}`
+                                            : ''}
+                                        {receipt.state === 'skipped_duplicate' && receipt.duplicate_of_file_id
+                                            ? ` · ${t(
+                                                  `Existing file #${receipt.duplicate_of_file_id}`,
+                                                  `فایل موجود #${receipt.duplicate_of_file_id}`,
+                                              )}`
                                             : ''}
                                         {receipt.state === 'source_missing'
                                             ? ` · ${t(
@@ -341,7 +602,7 @@ export function ManagedTelegramInbox() {
                                             : ''}
                                     </div>
                                 </div>
-                                {(receipt.state === 'quota_exceeded' || receipt.state === 'failed') && (
+                                {canRetry(receipt.state) && (
                                     <Button
                                         type="button"
                                         size="sm"

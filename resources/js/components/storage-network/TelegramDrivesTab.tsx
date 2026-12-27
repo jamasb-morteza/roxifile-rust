@@ -45,6 +45,7 @@ import { storageSize } from '@/lib/storage-usage';
 import { useLocale } from '@/lib/ui-preferences';
 import type { StorageProviderDescriptor } from '@/pages/StorageNetwork/Index';
 import { ManagedChannelDrives } from './ManagedChannelDrives';
+import { ManagedGroupDrives } from './ManagedGroupDrives';
 import { ManagedTelegramInbox } from './ManagedTelegramInbox';
 import { NewTelegramConnection } from './NewTelegramConnection';
 import { QuickDrivePairing } from './QuickDrivePairing';
@@ -826,6 +827,7 @@ export function TelegramDrivesTab({
                 )}
                 <QuickDrivePairing />
                 <ManagedChannelDrives />
+                <ManagedGroupDrives />
                 <ManagedTelegramInbox />
             </section>
             {detailsConnection && (

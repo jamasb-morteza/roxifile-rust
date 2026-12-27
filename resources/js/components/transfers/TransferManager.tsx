@@ -5,6 +5,7 @@ import ConcurrencyDetails, { type ConcurrencyObservation } from './ConcurrencyDe
 import { useMeasuredDownloads, type BrowserDownload } from './useMeasuredDownloads';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
+import { IconBadge } from '@/components/ui/icon-badge';
 import { IconButton } from '@/components/ui/icon-button';
 import { AppSelect } from '@/components/ui/select';
 import {
@@ -17,7 +18,12 @@ import {
     ArrowDownToLine,
     ArrowUpFromLine,
     ArrowLeftRight,
+    Check,
+    ChevronDown,
     ChevronUp,
+    CircleCheck,
+    Copy,
+    HardDriveDownload,
     History,
     CloudOff,
     Plus,
@@ -452,6 +458,8 @@ export default memo(function TransferManager({
     const [historyLoaded, setHistoryLoaded] = useState(false);
     const [historyLoading, setHistoryLoading] = useState(false);
     const [historyError, setHistoryError] = useState('');
+    const [copiedHistoryId, setCopiedHistoryId] = useState<string | null>(null);
+    const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const [busyAction, setBusyAction] = useState<string | null>(null);
     const [stagedByTusUrl, setStagedByTusUrl] = useState<Record<string, TusRecoveryRecord>>({});
     const stagingRef = useRef<TransferStagingController | null>(null);
@@ -1026,8 +1034,32 @@ export default memo(function TransferManager({
     }, [trash]);
 
     useEffect(() => {
-        if (expanded && view === 'history' && historyDetails.current) historyDetails.current.open = true;
-    }, [expanded, view]);
+        if (!expanded || view !== 'history') return;
+        if (historyDetails.current) historyDetails.current.open = true;
+        if (!historyLoaded && !historyLoading && snapshot?.owner && !stale) {
+            void loadHistory();
+        }
+    }, [expanded, view, historyLoaded, historyLoading, snapshot?.owner, stale]);
+
+    useEffect(
+        () => () => {
+            if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
+        },
+        [],
+    );
+
+    async function copyTransferId(id: string) {
+        try {
+            await navigator.clipboard?.writeText(id);
+            setCopiedHistoryId(id);
+            if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
+            copiedTimerRef.current = setTimeout(() => {
+                setCopiedHistoryId((current) => (current === id ? null : current));
+            }, 1800);
+        } catch {
+            /* Clipboard access is optional; full ID stays on button title. */
+        }
+    }
 
     function add(selected: DroppedFile[], fromComposer = false): boolean {
         if (
@@ -1534,6 +1566,14 @@ export default memo(function TransferManager({
     const activeDownloadCount =
         activeDownloads.length +
         browserRecords.filter((record) => ['choosing', 'receiving', 'saving'].includes(record.state)).length;
+    const hasAnyActiveOrRecent =
+        uploads.length > 0 ||
+        queue.length > 0 ||
+        downloads.length > 0 ||
+        detachedDownloads.length > 0 ||
+        retryCache.length > 0;
+    const fileInputClass =
+        'mt-1 block w-full cursor-pointer text-xs text-muted-foreground file:me-2 file:cursor-pointer file:rounded-md file:border file:border-border file:bg-background file:px-2.5 file:py-1 file:text-xs file:font-medium file:text-foreground hover:file:bg-accent';
     return (
         <aside
             dir={locale === 'fa' ? 'rtl' : 'ltr'}
@@ -1620,7 +1660,7 @@ export default memo(function TransferManager({
                 aria-hidden={!expanded}
             >
                 <div className="min-h-0 overflow-hidden">
-                    <div className="max-h-[34dvh] min-w-0 overflow-auto border-t border-border/75 bg-muted/15 p-2.5">
+                    <div className="max-h-[38dvh] min-w-0 overflow-auto border-t border-border/75 bg-muted/15 p-2.5">
                         <div className="mx-auto w-full max-w-5xl space-y-2.5">
                             <div className="flex items-center justify-between gap-2">
                                 <nav
@@ -1712,149 +1752,184 @@ export default memo(function TransferManager({
                                 </p>
                             )}
                             {notices.length > 0 && (
-                                <details data-transfer-notices className="space-y-2 border-b pb-2 text-sm">
-                                    <summary className="cursor-pointer text-xs text-muted-foreground">
-                                        {t('Transfer notifications', 'اعلان انتقال‌ها')} · {notices.length}
+                                <details
+                                    data-transfer-notices
+                                    className="group space-y-2 rounded-xl border border-border/75 bg-card px-3 py-2 text-xs shadow-2xs"
+                                >
+                                    <summary className="flex cursor-pointer list-none items-center justify-between gap-2 font-medium text-muted-foreground select-none hover:text-foreground [&::-webkit-details-marker]:hidden">
+                                        <span>
+                                            {t('Transfer notifications', 'اعلان انتقال‌ها')} · {notices.length}
+                                        </span>
+                                        <ChevronDown
+                                            className="size-3.5 shrink-0 transition-transform duration-200 group-open:rotate-180"
+                                            aria-hidden="true"
+                                        />
                                     </summary>
-                                    <div className="flex items-center justify-between gap-2">
-                                        <h3 className="font-semibold">
-                                            {t('Transfer notifications', 'اعلان انتقال‌ها')}
-                                        </h3>
-                                        <button className={button} onClick={() => setNotices([])}>
-                                            {t('Dismiss', 'بستن')}
-                                        </button>
+                                    <div className="space-y-2 border-t border-border/60 pt-2">
+                                        <div className="flex items-center justify-between gap-2">
+                                            <h3 className="text-xs font-semibold">
+                                                {t('Transfer notifications', 'اعلان انتقال‌ها')}
+                                            </h3>
+                                            <Button
+                                                type="button"
+                                                size="sm"
+                                                variant="outline"
+                                                className="h-7 px-2 text-xs"
+                                                onClick={() => setNotices([])}
+                                            >
+                                                {t('Dismiss', 'بستن')}
+                                            </Button>
+                                        </div>
+                                        {notices.map((n) => (
+                                            <p key={n.key} className="break-all text-xs text-muted-foreground">
+                                                {n.name}: {stateLabel(n.state, locale)}
+                                            </p>
+                                        ))}
                                     </div>
-                                    {notices.map((n) => (
-                                        <p key={n.key} className="break-all text-xs">
-                                            {n.name}: {stateLabel(n.state, locale)}
-                                        </p>
-                                    ))}
                                 </details>
                             )}
                             <div hidden={!showUploads} className="space-y-3">
                                 {queue.length > 0 && (
                                     <section className="space-y-2">
-                                        <h3 className="font-semibold">{t('Browser queue', 'صف مرورگر')}</h3>
+                                        <h3 className="text-xs font-medium text-muted-foreground">
+                                            {t('Browser queue', 'صف مرورگر')}
+                                        </h3>
                                         {queue.map((q) => (
                                             <div
                                                 key={q.key}
-                                                className="min-w-0 space-y-2 rounded-xl border border-border/75 bg-card p-3 shadow-2xs"
+                                                className="min-w-0 space-y-2.5 rounded-xl border border-border/75 bg-card p-3 shadow-2xs"
                                             >
-                                                <p className="break-all text-sm font-medium">
-                                                    {q.name} · {count(q.size)}
-                                                </p>
-                                                <p className="text-xs">
+                                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                                    <p className="min-w-0 break-all text-sm font-medium">{q.name}</p>
+                                                    <Badge variant="outline" className="shrink-0 tabular-nums">
+                                                        {count(q.size)}
+                                                    </Badge>
+                                                </div>
+                                                <p className="text-xs text-muted-foreground">
                                                     {active?.key === q.key
                                                         ? stateLabel(active.phase, locale) +
                                                           (active.retry ? ' · ' + active.retry + 's' : '')
                                                         : stateLabel(q.state, locale)}{' '}
                                                     {q.error}
                                                 </p>
-                                                {active?.key === q.key ? (
-                                                    <button
-                                                        className={button}
-                                                        disabled={active.phase === 'create'}
-                                                        onClick={() => running.current?.controller.abort()}
-                                                    >
-                                                        {t('Pause browser', 'توقف مرورگر')}
-                                                    </button>
-                                                ) : (
-                                                    <>
-                                                        {q.state === 'failed' &&
-                                                            q.retryable &&
-                                                            q.path !== null &&
-                                                            uploads.some(
-                                                                (u) =>
-                                                                    '/tus/' + u.id === q.path &&
-                                                                    !terminal.has(u.state) &&
-                                                                    !u.terminated &&
-                                                                    !u.expired,
-                                                            ) &&
-                                                            files.current.has(q.key) && (
-                                                                <button
-                                                                    className={button}
-                                                                    onClick={() =>
-                                                                        change(q.key, {
-                                                                            state: 'queued',
-                                                                            error: undefined,
-                                                                            retryable: false,
-                                                                        })
-                                                                    }
-                                                                >
-                                                                    {t('Retry upload', 'تلاش مجدد آپلود')}
-                                                                </button>
-                                                            )}
-                                                        {q.state !== 'review' &&
-                                                            q.state !== 'failed' &&
-                                                            files.current.has(q.key) &&
-                                                            q.state !== 'queued' && (
-                                                                <button
-                                                                    className={button}
-                                                                    onClick={() => change(q.key, { state: 'queued' })}
-                                                                >
-                                                                    {t('Resume', 'ادامه')}
-                                                                </button>
-                                                            )}
-                                                        {q.state !== 'review' &&
-                                                            (q.state !== 'failed' ||
-                                                                q.error ===
-                                                                    'Selected file does not match the original source') && (
-                                                                <label className="block text-xs">
-                                                                    {t('Reselect exact source', 'انتخاب همان فایل')}
-                                                                    <input
-                                                                        type="file"
-                                                                        onChange={(e) =>
-                                                                            reselect(q, e.target.files?.[0])
-                                                                        }
-                                                                        className="block w-full"
-                                                                    />
-                                                                </label>
-                                                            )}
-                                                        {q.state === 'queued' && (
-                                                            <button
-                                                                className={button}
-                                                                onClick={() => change(q.key, { state: 'paused' })}
-                                                            >
-                                                                {t('Pause queue item', 'توقف آیتم صف')}
-                                                            </button>
-                                                        )}
-                                                        <button
-                                                            className={button}
-                                                            onClick={() => {
-                                                                if (
-                                                                    (!q.path && q.state !== 'review') ||
-                                                                    confirm(
-                                                                        t(
-                                                                            'Remove only this local queue entry?',
-                                                                            'فقط این آیتم محلی حذف شود؟',
-                                                                        ),
-                                                                    )
-                                                                )
-                                                                    remove(q.key);
-                                                            }}
+                                                <div className="flex flex-wrap items-center gap-2">
+                                                    {active?.key === q.key ? (
+                                                        <Button
+                                                            type="button"
+                                                            size="sm"
+                                                            variant="outline"
+                                                            disabled={active.phase === 'create'}
+                                                            onClick={() => running.current?.controller.abort()}
                                                         >
-                                                            {t('Remove local entry', 'حذف آیتم محلی')}
-                                                        </button>
-                                                    </>
-                                                )}
+                                                            {t('Pause browser', 'توقف مرورگر')}
+                                                        </Button>
+                                                    ) : (
+                                                        <>
+                                                            {q.state === 'failed' &&
+                                                                q.retryable &&
+                                                                q.path !== null &&
+                                                                uploads.some(
+                                                                    (u) =>
+                                                                        '/tus/' + u.id === q.path &&
+                                                                        !terminal.has(u.state) &&
+                                                                        !u.terminated &&
+                                                                        !u.expired,
+                                                                ) &&
+                                                                files.current.has(q.key) && (
+                                                                    <Button
+                                                                        type="button"
+                                                                        size="sm"
+                                                                        variant="outline"
+                                                                        onClick={() =>
+                                                                            change(q.key, {
+                                                                                state: 'queued',
+                                                                                error: undefined,
+                                                                                retryable: false,
+                                                                            })
+                                                                        }
+                                                                    >
+                                                                        {t('Retry upload', 'تلاش مجدد آپلود')}
+                                                                    </Button>
+                                                                )}
+                                                            {q.state !== 'review' &&
+                                                                q.state !== 'failed' &&
+                                                                files.current.has(q.key) &&
+                                                                q.state !== 'queued' && (
+                                                                    <Button
+                                                                        type="button"
+                                                                        size="sm"
+                                                                        variant="outline"
+                                                                        onClick={() =>
+                                                                            change(q.key, { state: 'queued' })
+                                                                        }
+                                                                    >
+                                                                        {t('Resume', 'ادامه')}
+                                                                    </Button>
+                                                                )}
+                                                            {q.state !== 'review' &&
+                                                                (q.state !== 'failed' ||
+                                                                    q.error ===
+                                                                        'Selected file does not match the original source') && (
+                                                                    <label className="block w-full text-xs text-muted-foreground">
+                                                                        {t('Reselect exact source', 'انتخاب همان فایل')}
+                                                                        <input
+                                                                            type="file"
+                                                                            onChange={(e) =>
+                                                                                reselect(q, e.target.files?.[0])
+                                                                            }
+                                                                            className={fileInputClass}
+                                                                        />
+                                                                    </label>
+                                                                )}
+                                                            {q.state === 'queued' && (
+                                                                <Button
+                                                                    type="button"
+                                                                    size="sm"
+                                                                    variant="outline"
+                                                                    onClick={() => change(q.key, { state: 'paused' })}
+                                                                >
+                                                                    {t('Pause queue item', 'توقف آیتم صف')}
+                                                                </Button>
+                                                            )}
+                                                            <Button
+                                                                type="button"
+                                                                size="sm"
+                                                                variant="outline"
+                                                                onClick={() => {
+                                                                    if (
+                                                                        (!q.path && q.state !== 'review') ||
+                                                                        confirm(
+                                                                            t(
+                                                                                'Remove only this local queue entry?',
+                                                                                'فقط این آیتم محلی حذف شود؟',
+                                                                            ),
+                                                                        )
+                                                                    )
+                                                                        remove(q.key);
+                                                                }}
+                                                            >
+                                                                {t('Remove local entry', 'حذف آیتم محلی')}
+                                                            </Button>
+                                                        </>
+                                                    )}
+                                                </div>
                                             </div>
                                         ))}
                                     </section>
                                 )}
-                                {(uploads.length > 0 || pending.length > 0) && (
-                                    <div className="text-xs">
-                                        <p>
-                                            {t(
-                                                'Shown uploads and browser queue (verified completion only)',
-                                                'مجموع آپلودها و صف مرورگر (تکمیل تأییدشده)',
-                                            )}
-                                            : {aggregate}%
-                                        </p>
+                                {activeUploadCount > 0 && (
+                                    <div className="space-y-1.5 rounded-xl border border-border/75 bg-card px-3 py-2 text-xs shadow-2xs">
+                                        <div className="flex items-center justify-between gap-2">
+                                            <span className="font-medium text-foreground">
+                                                {t('Overall upload progress', 'پیشرفت کلی آپلودها')}
+                                            </span>
+                                            <span className="tabular-nums text-muted-foreground">{aggregate}%</span>
+                                        </div>
                                         <progress className="h-1.5 w-full" max={100} value={aggregate} />
                                     </div>
                                 )}
                                 {uploads.length > 0 && (
-                                    <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+                                    <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                                         <span>{t('Upload status', 'وضعیت آپلود')}</span>
                                         <AppSelect
                                             data-upload-filter-select
@@ -1889,8 +1964,8 @@ export default memo(function TransferManager({
                                                 <h3
                                                     className={
                                                         group.failed
-                                                            ? 'font-semibold text-red-700 dark:text-red-300'
-                                                            : 'font-semibold'
+                                                            ? 'text-xs font-semibold text-red-700 dark:text-red-300'
+                                                            : 'text-xs font-medium text-muted-foreground'
                                                     }
                                                 >
                                                     {group.name}
@@ -1920,14 +1995,35 @@ export default memo(function TransferManager({
                                                         backlog > 0n
                                                             ? (backlog + rate.telegram - 1n) / rate.telegram
                                                             : null;
+                                                    const timingParts = [
+                                                        ...(backlog > 0n && !done
+                                                            ? [t('Backlog', 'بافر') + ': ' + bytes(backlog)]
+                                                            : []),
+                                                        ...(ingressEta !== null
+                                                            ? [
+                                                                  t('Ingress ETA', 'زمان تقریبی آپلود') +
+                                                                      ': ' +
+                                                                      ingressEta +
+                                                                      's',
+                                                              ]
+                                                            : []),
+                                                        ...(eta !== null
+                                                            ? [
+                                                                  t('Forwarding ETA', 'زمان تقریبی ارسال') +
+                                                                      ': ' +
+                                                                      eta +
+                                                                      's',
+                                                              ]
+                                                            : []),
+                                                    ];
                                                     return (
                                                         <article
                                                             key={u.id}
-                                                            className="min-w-0 space-y-2 rounded-xl border border-border/75 bg-card p-3 shadow-2xs"
+                                                            className="min-w-0 space-y-2.5 rounded-xl border border-border/75 bg-card p-3 shadow-2xs"
                                                         >
                                                             <p className="flex flex-wrap items-center justify-between gap-2 text-sm font-medium">
                                                                 <span className="min-w-0 wrap-anywhere">{u.name}</span>
-                                                                <Badge variant="outline">
+                                                                <Badge variant="outline" className="tabular-nums">
                                                                     {progress(u.confirmed_bytes, u.total_bytes, done)}%
                                                                 </Badge>
                                                             </p>
@@ -1935,7 +2031,7 @@ export default memo(function TransferManager({
                                                                 className={
                                                                     u.state === 'failed'
                                                                         ? 'text-xs font-medium text-red-700 dark:text-red-300'
-                                                                        : 'text-xs'
+                                                                        : 'text-xs text-muted-foreground'
                                                                 }
                                                             >
                                                                 {stateLabel(
@@ -1982,23 +2078,11 @@ export default memo(function TransferManager({
                                                                 total={u.total_bytes}
                                                                 verified={done}
                                                             />
-                                                            <p className="text-xs">
-                                                                {t('Backlog', 'بافر')}: {bytes(backlog)}
-                                                                {ingressEta !== null
-                                                                    ? ' · ' +
-                                                                      t('Ingress ETA', 'زمان تقریبی آپلود') +
-                                                                      ': ' +
-                                                                      ingressEta +
-                                                                      's'
-                                                                    : ''}
-                                                                {eta !== null
-                                                                    ? ' · ' +
-                                                                      t('Forwarding ETA', 'زمان تقریبی ارسال') +
-                                                                      ': ' +
-                                                                      eta +
-                                                                      's'
-                                                                    : ''}
-                                                            </p>
+                                                            {timingParts.length > 0 && (
+                                                                <p className="text-xs text-muted-foreground tabular-nums">
+                                                                    {timingParts.join(' · ')}
+                                                                </p>
+                                                            )}
                                                             {u.invalid_session && (
                                                                 <p
                                                                     role="status"
@@ -2032,9 +2116,15 @@ export default memo(function TransferManager({
                                                                     )}
                                                                 </p>
                                                             )}
-                                                            <details className="rounded border border-border p-2 text-xs">
-                                                                <summary className="cursor-pointer font-medium">
-                                                                    {t('Transfer details', 'جزئیات انتقال')}
+                                                            <details className="group rounded-lg bg-muted/30 px-2.5 py-1.5 text-xs">
+                                                                <summary className="flex cursor-pointer list-none items-center gap-1.5 font-medium text-muted-foreground select-none hover:text-foreground [&::-webkit-details-marker]:hidden">
+                                                                    <ChevronDown
+                                                                        className="size-3.5 shrink-0 transition-transform duration-200 group-open:rotate-180"
+                                                                        aria-hidden="true"
+                                                                    />
+                                                                    <span>
+                                                                        {t('Transfer details', 'جزئیات فنی انتقال')}
+                                                                    </span>
                                                                 </summary>
                                                                 <ConcurrencyDetails
                                                                     configured={u.configured_concurrency}
@@ -2043,18 +2133,18 @@ export default memo(function TransferManager({
                                                                     age={u.concurrency_age_seconds}
                                                                     t={t}
                                                                 />
-                                                                <dl className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1">
+                                                                <dl className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-muted-foreground">
                                                                     <dt>{t('Transfer ID', 'شناسه انتقال')}</dt>
-                                                                    <dd className="break-all" dir="ltr">
+                                                                    <dd className="break-all font-mono" dir="ltr">
                                                                         {u.id}
                                                                     </dd>
                                                                     <dt>{t('Browser client ID', 'شناسه مرورگر')}</dt>
-                                                                    <dd className="break-all" dir="ltr">
+                                                                    <dd className="break-all font-mono" dir="ltr">
                                                                         {u.client_id ??
                                                                             t('Unavailable', 'در دسترس نیست')}
                                                                     </dd>
                                                                     <dt>{t('Source fingerprint', 'اثر انگشت منبع')}</dt>
-                                                                    <dd className="break-all" dir="ltr">
+                                                                    <dd className="break-all font-mono" dir="ltr">
                                                                         {u.fingerprint ??
                                                                             t('Unavailable', 'در دسترس نیست')}
                                                                     </dd>
@@ -2076,7 +2166,7 @@ export default memo(function TransferManager({
                                                                 </dl>
                                                             </details>
                                                             {!terminal.has(u.state) && !u.terminated && !u.expired && (
-                                                                <div className="flex flex-wrap gap-2">
+                                                                <div className="flex flex-wrap items-center gap-2">
                                                                     {u.manual_retry_token && u.state === 'paused' && (
                                                                         <Button
                                                                             type="button"
@@ -2124,7 +2214,7 @@ export default memo(function TransferManager({
                                                                                         )}
                                                                                     </Button>
                                                                                 )}
-                                                                                <label className="block text-xs">
+                                                                                <label className="block w-full text-xs text-muted-foreground">
                                                                                     {t(
                                                                                         'Resume with exact file',
                                                                                         'ادامه با همان فایل',
@@ -2138,7 +2228,7 @@ export default memo(function TransferManager({
                                                                                                 e.target.files?.[0],
                                                                                             )
                                                                                         }
-                                                                                        className="block w-full"
+                                                                                        className={fileInputClass}
                                                                                     />
                                                                                 </label>
                                                                             </>
@@ -2161,15 +2251,28 @@ export default memo(function TransferManager({
                                         )
                                     );
                                 })}
-                                {snapshot && !uploads.length && !queue.length && (
-                                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed border-border/75 bg-card/60 px-3.5 py-2.5 text-xs text-muted-foreground">
-                                        <span>{t('No uploads yet.', 'آپلودی در حال انجام نیست.')}</span>
+                                {view === 'uploads' && snapshot && !uploads.length && !queue.length && (
+                                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dashed border-border/75 bg-card/70 px-4 py-3.5 text-xs">
+                                        <div className="flex min-w-0 items-center gap-2.5">
+                                            <IconBadge icon={ArrowUpFromLine} tone="sky" size="sm" />
+                                            <div className="min-w-0 space-y-0.5">
+                                                <p className="font-medium text-foreground">
+                                                    {t('No uploads yet.', 'آپلودی در حال انجام نیست.')}
+                                                </p>
+                                                <p className="text-muted-foreground">
+                                                    {t(
+                                                        'Drop files here or pick files to start uploading.',
+                                                        'فایل‌ها را اینجا رها کنید یا برای شروع آپلود انتخاب کنید.',
+                                                    )}
+                                                </p>
+                                            </div>
+                                        </div>
                                         {!trash && (
                                             <Button
                                                 type="button"
                                                 size="sm"
                                                 variant="outline"
-                                                className="h-7 gap-1.5 text-xs"
+                                                className="h-8 gap-1.5 text-xs"
                                                 onClick={() => {
                                                     setError('');
                                                     setUploadComposerOpen(true);
@@ -2182,92 +2285,221 @@ export default memo(function TransferManager({
                                     </div>
                                 )}
                             </div>
+                            {view === 'all' && snapshot && !hasAnyActiveOrRecent && (
+                                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dashed border-border/75 bg-card/70 px-4 py-4 text-xs">
+                                    <div className="flex min-w-0 items-center gap-3">
+                                        <IconBadge icon={ArrowLeftRight} tone="sky" size="sm" />
+                                        <div className="min-w-0 space-y-0.5">
+                                            <p className="text-sm font-medium text-foreground">
+                                                {t('No active transfers', 'انتقالی در حال انجام نیست')}
+                                            </p>
+                                            <p className="text-muted-foreground">
+                                                {t(
+                                                    'Drop files here or start an upload — progress stays quietly in this bar.',
+                                                    'فایل‌ها را اینجا رها کنید یا آپلود جدید بزنید — پیشرفت به‌آرامی در همین نوار نمایش داده می‌شود.',
+                                                )}
+                                            </p>
+                                        </div>
+                                    </div>
+                                    {!trash && (
+                                        <Button
+                                            type="button"
+                                            size="sm"
+                                            variant="outline"
+                                            className="h-8 gap-1.5 text-xs"
+                                            onClick={() => {
+                                                setError('');
+                                                setUploadComposerOpen(true);
+                                            }}
+                                        >
+                                            <Upload className="size-3.5" aria-hidden="true" />
+                                            {t('Upload files', 'بارگذاری فایل')}
+                                        </Button>
+                                    )}
+                                </div>
+                            )}
                             <div hidden={!showHistory}>
                                 <details
                                     ref={historyDetails}
-                                    className="rounded-lg border border-border p-3"
+                                    className="group rounded-xl border border-border/75 bg-card shadow-2xs"
                                     onToggle={(event) => {
                                         if (event.currentTarget.open && !historyLoaded && !historyLoading)
                                             void loadHistory();
                                     }}
                                 >
-                                    <summary className="cursor-pointer font-semibold">
-                                        {t('Completed transfer history', 'تاریخچه انتقال‌های تکمیل‌شده')}
+                                    <summary className="flex cursor-pointer list-none items-center justify-between gap-2 rounded-xl px-3.5 py-2.5 text-xs font-medium text-foreground select-none hover:bg-muted/35 group-open:rounded-b-none [&::-webkit-details-marker]:hidden">
+                                        <span className="inline-flex min-w-0 items-center gap-2">
+                                            <IconBadge icon={History} tone="indigo" size="xs" />
+                                            <span className="truncate">
+                                                {t('Completed transfer history', 'تاریخچه انتقال‌های تکمیل‌شده')}
+                                            </span>
+                                            {historyLoaded && history.data.length > 0 && (
+                                                <Badge
+                                                    variant="secondary"
+                                                    dir="ltr"
+                                                    className="h-5 px-1.5 text-[11px] tabular-nums"
+                                                >
+                                                    {history.data.length}
+                                                    {history.next_cursor ? '+' : ''}
+                                                </Badge>
+                                            )}
+                                        </span>
+                                        <ChevronDown
+                                            className="size-3.5 shrink-0 text-muted-foreground transition-transform duration-200 group-open:rotate-180"
+                                            aria-hidden="true"
+                                        />
                                     </summary>
-                                    <div className="mt-2 space-y-2">
+                                    <div className="border-t border-border/60">
                                         {historyError && (
-                                            <p role="alert" className="text-sm text-danger-text">
+                                            <p role="alert" className="px-3.5 py-2.5 text-xs text-danger-text">
                                                 {historyError}
                                             </p>
                                         )}
-                                        {!historyLoaded && !historyLoading && (
-                                            <Button
-                                                size="sm"
-                                                variant="outline"
-                                                disabled={!snapshot?.owner || stale}
-                                                onClick={() => void loadHistory()}
-                                            >
-                                                {t('Load history', 'بارگذاری تاریخچه')}
-                                            </Button>
+                                        {!historyLoaded && !historyLoading && (historyError || view !== 'history') && (
+                                            <div className="px-3.5 py-2.5">
+                                                <Button
+                                                    type="button"
+                                                    size="sm"
+                                                    variant="outline"
+                                                    className="h-7 text-xs"
+                                                    disabled={!snapshot?.owner || stale}
+                                                    onClick={() => void loadHistory()}
+                                                >
+                                                    {t('Load history', 'بارگذاری تاریخچه')}
+                                                </Button>
+                                            </div>
                                         )}
-                                        {historyLoading && (
-                                            <p role="status">{t('Loading history…', 'در حال بارگذاری تاریخچه…')}</p>
-                                        )}
-                                        {historyLoaded && history.data.length === 0 && (
-                                            <p className="text-sm">
-                                                {t('No verified transfers yet.', 'هنوز انتقال تأییدشده‌ای نیست.')}
+                                        {historyLoading && !history.data.length && (
+                                            <p role="status" className="px-3.5 py-3 text-xs text-muted-foreground">
+                                                {t('Loading history…', 'در حال بارگذاری تاریخچه…')}
                                             </p>
                                         )}
-                                        {history.data.map((entry) => {
-                                            const completedAt = formatUnixTime(entry.completed_at_unix, locale);
-                                            return (
-                                                <article
-                                                    key={entry.transfer_id}
-                                                    className="space-y-1 rounded border border-border p-2 text-sm"
-                                                >
-                                                    <p className="break-all font-medium">{entry.name}</p>
-                                                    <p className="text-xs">
-                                                        {count(entry.size_bytes)} · {t('Completed', 'تکمیل‌شده')}:{' '}
-                                                        {completedAt ?? t('Unavailable', 'در دسترس نیست')}
-                                                    </p>
-                                                    <p className="break-all text-xs" dir="ltr">
-                                                        {entry.transfer_id}
-                                                    </p>
-                                                </article>
-                                            );
-                                        })}
+                                        {historyLoaded && history.data.length === 0 && (
+                                            <p className="px-3.5 py-3 text-xs text-muted-foreground">
+                                                {t(
+                                                    'No completed transfers yet.',
+                                                    'هنوز انتقال تکمیل‌شده‌ای ثبت نشده است.',
+                                                )}
+                                            </p>
+                                        )}
+                                        {history.data.length > 0 && (
+                                            <div className="divide-y divide-border/60">
+                                                {history.data.map((entry) => {
+                                                    const completedAt = formatUnixTime(entry.completed_at_unix, locale);
+                                                    const copied = copiedHistoryId === entry.transfer_id;
+                                                    return (
+                                                        <article
+                                                            key={entry.transfer_id}
+                                                            className="flex items-center gap-3 px-3.5 py-2.5 transition-colors hover:bg-muted/30"
+                                                        >
+                                                            <span
+                                                                className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-emerald-500/12 text-emerald-600 dark:text-emerald-400"
+                                                                aria-hidden="true"
+                                                            >
+                                                                <CircleCheck className="size-4" />
+                                                            </span>
+                                                            <div className="min-w-0 flex-1 space-y-0.5">
+                                                                <p
+                                                                    className="truncate text-sm font-medium text-foreground"
+                                                                    title={entry.name}
+                                                                >
+                                                                    {entry.name}
+                                                                </p>
+                                                                <p className="truncate text-xs text-muted-foreground tabular-nums">
+                                                                    <bdi dir="ltr">{count(entry.size_bytes)}</bdi> ·{' '}
+                                                                    {completedAt ?? t('Completed', 'تکمیل‌شده')}
+                                                                </p>
+                                                            </div>
+                                                            <div className="flex shrink-0 items-center gap-1.5">
+                                                                <Badge
+                                                                    variant="secondary"
+                                                                    className="border-emerald-500/20 bg-emerald-500/10 text-[11px] font-medium text-emerald-700 dark:text-emerald-300"
+                                                                >
+                                                                    {t('Verified', 'تأییدشده')}
+                                                                </Badge>
+                                                                <Button
+                                                                    type="button"
+                                                                    size="icon"
+                                                                    variant="ghost"
+                                                                    className="size-7 text-muted-foreground hover:text-foreground"
+                                                                    aria-label={t(
+                                                                        'Copy transfer ID',
+                                                                        'کپی شناسه انتقال',
+                                                                    )}
+                                                                    title={
+                                                                        copied
+                                                                            ? t('Copied', 'کپی شد')
+                                                                            : entry.transfer_id
+                                                                    }
+                                                                    onClick={() =>
+                                                                        void copyTransferId(entry.transfer_id)
+                                                                    }
+                                                                >
+                                                                    {copied ? (
+                                                                        <Check
+                                                                            className="size-3.5 text-emerald-600 dark:text-emerald-400"
+                                                                            aria-hidden="true"
+                                                                        />
+                                                                    ) : (
+                                                                        <Copy className="size-3.5" aria-hidden="true" />
+                                                                    )}
+                                                                </Button>
+                                                            </div>
+                                                        </article>
+                                                    );
+                                                })}
+                                            </div>
+                                        )}
                                         {history.next_cursor && (
-                                            <Button
-                                                type="button"
-                                                size="sm"
-                                                variant="outline"
-                                                loading={historyLoading}
-                                                onClick={() => void loadHistory(history.next_cursor ?? undefined)}
-                                            >
-                                                {t('Load older completions', 'بارگذاری تکمیل‌های قدیمی‌تر')}
-                                            </Button>
+                                            <div className="flex justify-center border-t border-border/60 px-3.5 py-2.5">
+                                                <Button
+                                                    type="button"
+                                                    size="sm"
+                                                    variant="outline"
+                                                    className="h-7 text-xs"
+                                                    loading={historyLoading}
+                                                    onClick={() => void loadHistory(history.next_cursor ?? undefined)}
+                                                >
+                                                    {t('Load older completions', 'بارگذاری تکمیل‌های قدیمی‌تر')}
+                                                </Button>
+                                            </div>
                                         )}
                                     </div>
                                 </details>
                             </div>
                             <div hidden={!showDownloads} className="space-y-3">
-                                {snapshot && !downloads.length && !retryCache.length && !detachedDownloads.length && (
-                                    <p className="text-sm text-muted-foreground">
-                                        {t('No download cache activity', 'فعالیتی در کش دانلود وجود ندارد')}
-                                    </p>
-                                )}
+                                {view === 'downloads' &&
+                                    snapshot &&
+                                    !downloads.length &&
+                                    !retryCache.length &&
+                                    !detachedDownloads.length && (
+                                        <div className="flex items-center gap-3 rounded-xl border border-dashed border-border/75 bg-card/70 px-4 py-3.5 text-xs">
+                                            <IconBadge icon={HardDriveDownload} tone="emerald" size="sm" />
+                                            <div className="min-w-0 space-y-0.5">
+                                                <p className="font-medium text-foreground">
+                                                    {t('No active downloads.', 'دانلود فعالی وجود ندارد.')}
+                                                </p>
+                                                <p className="text-muted-foreground">
+                                                    {t(
+                                                        'Downloaded files and prepared offline copies will appear here.',
+                                                        'فایل‌های دانلودشده و آماده‌سازی‌شده اینجا نمایش داده می‌شوند.',
+                                                    )}
+                                                </p>
+                                            </div>
+                                        </div>
+                                    )}
                                 {downloads.length > 0 && (
                                     <section className="space-y-2">
-                                        <h3 className="font-semibold">
+                                        <h3 className="text-xs font-medium text-muted-foreground">
                                             {t('Shared download cache', 'کش مشترک دانلود')}
                                         </h3>
                                         {downloads.map((d) => (
                                             <article
                                                 key={d.object_id}
-                                                className="min-w-0 space-y-2 rounded-xl border border-border/75 bg-card p-3 shadow-2xs"
+                                                className="min-w-0 space-y-2.5 rounded-xl border border-border/75 bg-card p-3 shadow-2xs"
                                             >
-                                                <p className="break-all text-sm">{d.name}</p>
-                                                <p className="text-xs">
+                                                <p className="break-all text-sm font-medium">{d.name}</p>
+                                                <p className="text-xs text-muted-foreground">
                                                     {stateLabel(d.state, locale)}
                                                     {d.invalid_session &&
                                                         ' · ' +
@@ -2295,11 +2527,15 @@ export default memo(function TransferManager({
                                                         />
                                                     )}
                                                 </p>
-                                                <details className="text-xs text-muted-foreground">
-                                                    <summary className="cursor-pointer">
-                                                        {t('Cache details', 'جزئیات کش')}
+                                                <details className="group rounded-lg bg-muted/30 px-2.5 py-1.5 text-xs text-muted-foreground">
+                                                    <summary className="flex cursor-pointer list-none items-center gap-1.5 font-medium select-none hover:text-foreground [&::-webkit-details-marker]:hidden">
+                                                        <ChevronDown
+                                                            className="size-3.5 shrink-0 transition-transform duration-200 group-open:rotate-180"
+                                                            aria-hidden="true"
+                                                        />
+                                                        <span>{t('Cache details', 'جزئیات کش')}</span>
                                                     </summary>
-                                                    <p>
+                                                    <p className="mt-2">
                                                         {t('Storage object', 'آبجکت ذخیره‌سازی')}{' '}
                                                         <bdi>#{d.object_id}</bdi>
                                                     </p>
@@ -2323,18 +2559,21 @@ export default memo(function TransferManager({
                                                 {d.file_id && (
                                                     <div className="flex flex-wrap gap-2">
                                                         {d.state === 'failed' && (
-                                                            <button
-                                                                className={button}
+                                                            <Button
+                                                                type="button"
+                                                                size="sm"
+                                                                variant="outline"
                                                                 disabled={stale}
                                                                 onClick={() => void requestCacheRetry(d)}
                                                             >
                                                                 {t('Recreate cache', 'بازسازی کش')}
-                                                            </button>
+                                                            </Button>
                                                         )}
                                                         {d.state === 'ready' && (
                                                             <>
                                                                 {measured.supported && (
                                                                     <Button
+                                                                        type="button"
                                                                         size="sm"
                                                                         disabled={
                                                                             stale ||
@@ -2397,9 +2636,11 @@ export default memo(function TransferManager({
                                                                     ? ['evict']
                                                                     : []
                                                         ).map((action) => (
-                                                            <button
+                                                            <Button
+                                                                type="button"
+                                                                size="sm"
+                                                                variant="outline"
                                                                 key={action}
-                                                                className={button}
                                                                 disabled={stale}
                                                                 onClick={() => {
                                                                     if (
@@ -2432,7 +2673,7 @@ export default memo(function TransferManager({
                                                                         evict: t('Evict cache', 'حذف کش'),
                                                                     }[action]
                                                                 }
-                                                            </button>
+                                                            </Button>
                                                         ))}
                                                     </div>
                                                 )}
@@ -2448,13 +2689,15 @@ export default memo(function TransferManager({
                                 )}
                                 {detachedDownloads.length > 0 && (
                                     <section className="space-y-2">
-                                        <h3 className="font-semibold">{t('Browser downloads', 'دانلودهای مرورگر')}</h3>
+                                        <h3 className="text-xs font-medium text-muted-foreground">
+                                            {t('Browser downloads', 'دانلودهای مرورگر')}
+                                        </h3>
                                         {detachedDownloads.map((record) => (
                                             <article
                                                 key={record.object_id}
-                                                className="min-w-0 space-y-2 rounded-xl border border-border/75 bg-card p-3 shadow-2xs"
+                                                className="min-w-0 space-y-2.5 rounded-xl border border-border/75 bg-card p-3 shadow-2xs"
                                             >
-                                                <p className="wrap-anywhere text-sm">{record.name}</p>
+                                                <p className="wrap-anywhere text-sm font-medium">{record.name}</p>
                                                 <DualProgress
                                                     first={{
                                                         label: t(
@@ -2474,54 +2717,54 @@ export default memo(function TransferManager({
                                 )}
                                 {retryCache.length > 0 && (
                                     <section className="space-y-2">
-                                        <h3 className="font-semibold">
+                                        <h3 className="text-xs font-medium text-muted-foreground">
                                             {t('Cache retries awaiting removal', 'تلاش مجدد کش پس از حذف')}
                                         </h3>
                                         {retryCache.map((d) => (
-                                            <div key={d.object_id} className="rounded border border-border p-2 text-sm">
-                                                <p>{d.name}</p>
-                                                <button
-                                                    className={button}
-                                                    disabled={
-                                                        stale || downloads.some((row) => row.object_id === d.object_id)
-                                                    }
-                                                    onClick={() => void prepareAgain(d)}
-                                                >
-                                                    {t('Check and prepare again', 'بررسی و آماده‌سازی مجدد')}
-                                                </button>
-                                                <button
-                                                    className={button}
-                                                    onClick={() =>
-                                                        setRetryCache((old) =>
-                                                            old.filter((row) => row.object_id !== d.object_id),
-                                                        )
-                                                    }
-                                                >
-                                                    {t('Dismiss', 'بستن')}
-                                                </button>
+                                            <div
+                                                key={d.object_id}
+                                                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/75 bg-card p-3 text-sm shadow-2xs"
+                                            >
+                                                <p className="min-w-0 wrap-anywhere font-medium">{d.name}</p>
+                                                <div className="flex flex-wrap gap-2">
+                                                    <Button
+                                                        type="button"
+                                                        size="sm"
+                                                        variant="outline"
+                                                        disabled={
+                                                            stale ||
+                                                            downloads.some((row) => row.object_id === d.object_id)
+                                                        }
+                                                        onClick={() => void prepareAgain(d)}
+                                                    >
+                                                        {t('Check and prepare again', 'بررسی و آماده‌سازی مجدد')}
+                                                    </Button>
+                                                    <Button
+                                                        type="button"
+                                                        size="sm"
+                                                        variant="ghost"
+                                                        onClick={() =>
+                                                            setRetryCache((old) =>
+                                                                old.filter((row) => row.object_id !== d.object_id),
+                                                            )
+                                                        }
+                                                    >
+                                                        {t('Dismiss', 'بستن')}
+                                                    </Button>
+                                                </div>
                                             </div>
                                         ))}
                                     </section>
                                 )}
                             </div>
                             {snapshot?.truncated && (
-                                <p className="text-xs">
+                                <p className="text-xs text-muted-foreground">
                                     {t(
                                         'Showing bounded recent history and active transfers.',
                                         'نمایش محدود انتقال‌های فعال و تاریخچه اخیر.',
                                     )}
                                 </p>
                             )}
-                            {snapshot &&
-                                view === 'all' &&
-                                !uploads.length &&
-                                !downloads.length &&
-                                !queue.length &&
-                                !detachedDownloads.length && (
-                                    <p className="text-xs text-muted-foreground">
-                                        {t('No transfers', 'انتقالی وجود ندارد')}
-                                    </p>
-                                )}
                         </div>
                     </div>
                 </div>

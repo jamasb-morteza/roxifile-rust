@@ -23,6 +23,7 @@ pub struct UpdateManagedAccountInput {
     #[validate(one_of(["paused", "pairing"]))]
     state: String,
     allow_channel_drives: Option<bool>,
+    allow_group_drives: Option<bool>,
     allow_inbox: Option<bool>,
 }
 
@@ -71,6 +72,7 @@ pub async fn update(
                 max_users: form.max_users,
                 state: form.state,
                 allow_channel_drives: form.allow_channel_drives,
+                allow_group_drives: form.allow_group_drives,
                 allow_inbox: form.allow_inbox,
             },
         )

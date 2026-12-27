@@ -671,6 +671,7 @@ const proxyFixture = {
     assigned_session_count: 0,
 };
 let managedAllowChannelDrives = false;
+let managedAllowGroupDrives = false;
 let managedAllowInbox = false;
 let inboxDrives = [];
 let inboxReceipts = [];
@@ -682,6 +683,11 @@ let quickState = null;
 const quickCode = 'abc12345'.repeat(4);
 let channelChallengeState = null;
 let channelDrives = [];
+let groupChallengeState = null;
+let groupDrives = [];
+let sharedGroupDrives = [];
+let groupGrants = [];
+const groupCode = 'ROXI-GRP-' + '0123abcd'.repeat(4);
 let telegramDrivesFixture = [];
 let newDriveConnection;
 let botConnected = false;
@@ -1829,6 +1835,7 @@ const server = createServer(async (req, res) => {
                     max_file_mib: 64,
                     max_users: 50,
                     allow_channel_drives: managedAllowChannelDrives,
+                    allow_group_drives: managedAllowGroupDrives,
                     allow_inbox: managedAllowInbox,
                 },
             ]);
@@ -1844,12 +1851,122 @@ const server = createServer(async (req, res) => {
             const parsed = JSON.parse(raw);
             managedMode = parsed.state;
             managedAllowChannelDrives = Boolean(parsed.allow_channel_drives);
+            managedAllowGroupDrives = Boolean(parsed.allow_group_drives);
             managedAllowInbox = Boolean(parsed.allow_inbox);
             return send(res, 200, {
                 state: managedMode,
                 allow_channel_drives: managedAllowChannelDrives,
+                allow_group_drives: managedAllowGroupDrives,
                 allow_inbox: managedAllowInbox,
             });
+        }
+        if (u.pathname === '/account/telegram-group-drives' && req.method === 'GET') {
+            return send(res, 200, {
+                paired: quickState === 'paired',
+                group_drives_allowed: managedAllowGroupDrives,
+                service_username: 'roxi_fixture',
+                active_challenge: groupChallengeState
+                    ? {
+                          id: '44',
+                          label: 'Family Backup',
+                          deletion_policy: 'retain_telegram',
+                          workspace_id: null,
+                          state: groupChallengeState,
+                          group_chat_id: groupChallengeState === 'issued' ? null : '-1008889990001',
+                          group_title: groupChallengeState === 'issued' ? null : 'Family Supergroup',
+                          owner_verified: groupChallengeState === 'observed',
+                          service_rights_verified: groupChallengeState === 'observed',
+                          group_private_verified: groupChallengeState === 'observed',
+                      }
+                    : null,
+                owned_drives: groupDrives.map((d) => ({
+                    ...d,
+                    grants: groupGrants.filter((g) => g.drive_id === d.id),
+                })),
+                shared_drives: sharedGroupDrives,
+            });
+        }
+        if (u.pathname === '/account/telegram-group-drives/challenges' && req.method === 'POST') {
+            if (req.headers.precognition === 'true') {
+                res.writeHead(204, { Precognition: 'true', 'Precognition-Success': 'true' });
+                return res.end();
+            }
+            groupChallengeState = 'issued';
+            return send(res, 201, {
+                id: '44',
+                label: 'Family Backup',
+                deletion_policy: 'retain_telegram',
+                workspace_id: null,
+                service_username: 'roxi_fixture',
+                code: groupCode,
+                quota_mib: 1024,
+                max_file_mib: 64,
+            });
+        }
+        if (u.pathname === '/account/telegram-group-drives/challenges/44/confirm' && req.method === 'POST') {
+            groupChallengeState = null;
+            const drive = {
+                id: '99',
+                label: 'Family Backup',
+                destination_chat_id: '-1008889990001',
+                destination_title: 'Family Supergroup',
+                state: 'active',
+                deletion_policy: 'retain_telegram',
+                workspace_id: null,
+                workspace_name: null,
+                access_role: 'owner',
+                permission_loss_reason: null,
+                recovery_requested: false,
+                rights_verified_at_unix: '1765110200',
+                quota_mib: 1024,
+                max_file_mib: 64,
+                used_bytes: '0',
+                transfers_enabled: true,
+                can_write: true,
+                grants: [],
+            };
+            groupDrives = [drive];
+            return send(res, 200, drive);
+        }
+        if (u.pathname === '/account/telegram-group-drives/99/policy' && req.method === 'PATCH') {
+            let raw = '';
+            for await (const data of req) raw += data;
+            const parsed = JSON.parse(raw);
+            groupDrives = groupDrives.map((d) =>
+                d.id === '99' ? { ...d, deletion_policy: parsed.deletion_policy } : d,
+            );
+            return send(res, 200, { ...groupDrives[0], grants: groupGrants });
+        }
+        if (u.pathname === '/account/telegram-group-drives/99/grants' && req.method === 'POST') {
+            let raw = '';
+            for await (const data of req) raw += data;
+            const parsed = JSON.parse(raw);
+            const grant = {
+                id: '701',
+                drive_id: '99',
+                grantee_email: parsed.email,
+                grantee_name: 'Family Member',
+                scope: parsed.scope,
+                workspace_id: parsed.workspace_id ?? null,
+                workspace_name: null,
+                role: parsed.role,
+                state: 'active',
+                is_self: false,
+                created_at_unix: '1765110250',
+            };
+            groupGrants = [grant, ...groupGrants];
+            return send(res, 201, grant);
+        }
+        if (u.pathname === '/account/telegram-group-drives/99/grants/701' && req.method === 'DELETE') {
+            groupGrants = groupGrants.filter((g) => g.id !== '701');
+            res.writeHead(204);
+            return res.end();
+        }
+        if (u.pathname === '/account/telegram-group-drives/99' && req.method === 'DELETE') {
+            groupDrives = [];
+            groupGrants = [];
+            res.writeHead(204);
+            return res.end();
         }
         if (u.pathname === '/account/telegram-channel-drives' && req.method === 'GET') {
             return send(res, 200, {
@@ -1936,7 +2053,33 @@ const server = createServer(async (req, res) => {
             for await (const data of req) raw += data;
             const parsed = JSON.parse(raw);
             inboxDrives = inboxDrives.map((d) =>
-                d.id === '97' ? { ...d, inbox_enabled: Boolean(parsed.inbox_enabled) } : d,
+                d.id === '97'
+                    ? {
+                          ...d,
+                          inbox_enabled: Boolean(parsed.inbox_enabled),
+                          ...(typeof parsed.inbox_import_documents === 'boolean'
+                              ? { inbox_import_documents: parsed.inbox_import_documents }
+                              : {}),
+                          ...(typeof parsed.inbox_import_audio === 'boolean'
+                              ? { inbox_import_audio: parsed.inbox_import_audio }
+                              : {}),
+                          ...(typeof parsed.inbox_import_video === 'boolean'
+                              ? { inbox_import_video: parsed.inbox_import_video }
+                              : {}),
+                          ...(typeof parsed.inbox_import_photos === 'boolean'
+                              ? { inbox_import_photos: parsed.inbox_import_photos }
+                              : {}),
+                          ...(typeof parsed.inbox_project_music === 'boolean'
+                              ? { inbox_project_music: parsed.inbox_project_music }
+                              : {}),
+                          ...(typeof parsed.inbox_project_gallery === 'boolean'
+                              ? { inbox_project_gallery: parsed.inbox_project_gallery }
+                              : {}),
+                          ...(parsed.inbox_duplicate_policy === 'skip' || parsed.inbox_duplicate_policy === 'keep_both'
+                              ? { inbox_duplicate_policy: parsed.inbox_duplicate_policy }
+                              : {}),
+                      }
+                    : d,
             );
             return send(res, 200, inboxDrives[0]);
         }
@@ -3845,12 +3988,14 @@ try {
     assert.ok(policyPreviews > 0, 'editing the managed account must send a Precognition request');
     await evaluate(managedEditor + '.querySelector("input[type=checkbox]").click()');
     await evaluate(managedEditor + '.querySelector("[data-allow-channel-drives]").click()');
+    await evaluate(managedEditor + '.querySelector("[data-allow-group-drives]").click()');
     await evaluate(managedEditor + '.querySelector("[data-allow-inbox]").click()');
     assert.equal(managedMode, 'paused');
     await button('Save', managedEditor);
     await wait('!' + managedEditor + ' && ' + servicePanel + '?.innerText.includes("Settings saved")');
     assert.equal(managedMode, 'pairing');
     assert.equal(managedAllowChannelDrives, true);
+    assert.equal(managedAllowGroupDrives, true);
     assert.equal(managedAllowInbox, true);
     console.log('PASS: administrator policy preview and pairing opt-in in a modal.');
     telegramRouteStatus = { mode: 'proxy', active_proxies: [{ id: '71', name: proxyFixture.name }] };
@@ -5306,6 +5451,48 @@ try {
     console.log(
         'PASS: Private Channel Drive challenge, confirmation, permission-loss recovery UI, and RTL containment.',
     );
+    const groupPanel = `document.querySelector('[data-managed-group-drives]')`;
+    await wait(groupPanel + '?.innerText.includes("درایوهای گروه خصوصی")');
+    assert.ok(
+        (await evaluate(groupPanel + '.innerText')).includes('به‌تنهایی هیچ دسترسی وبی'),
+        'Group Drive panel must disclose zero implicit web access',
+    );
+    await evaluate(
+        `(() => { const el = ${groupPanel}.querySelector('input'); const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set; setter.call(el, 'Family Backup'); el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); })()`,
+    );
+    await evaluate(
+        `Array.from(${groupPanel}.querySelectorAll('button')).find(b => b.textContent.includes('اتصال گروه خصوصی')).click()`,
+    );
+    await wait(groupPanel + '?.innerText.includes("ROXI-GRP-")');
+    groupChallengeState = 'observed';
+    await evaluate(
+        `Array.from(${groupPanel}.querySelectorAll('button')).find(b => b.textContent.includes('بازخوانی')).click()`,
+    );
+    await wait(groupPanel + '?.innerText.includes("تأیید درایو گروهی")');
+    await evaluate(
+        `Array.from(${groupPanel}.querySelectorAll('button')).find(b => b.textContent.includes('تأیید درایو گروهی')).click()`,
+    );
+    await wait('!!' + groupPanel + '?.querySelector("[data-group-drive=\\"99\\"]")');
+    await evaluate(`${groupPanel}.querySelector('[data-group-deletion-policy="99"]').click()`);
+    await wait(groupPanel + '?.innerText.includes("حذف پیام‌های تلگرام هنگام پاک‌سازی")');
+    assert.equal(groupDrives[0].deletion_policy, 'delete_telegram');
+    await evaluate(`${groupPanel}.querySelector('[data-group-grants-toggle="99"]').click()`);
+    await wait(`!!${groupPanel}.querySelector('[data-group-grants="99"]')`);
+    await evaluate(
+        `(() => { const el = ${groupPanel}.querySelector('[data-grant-email="99"]'); const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set; setter.call(el, 'family@example.test'); el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); })()`,
+    );
+    await evaluate(`${groupPanel}.querySelector('[data-grant-role="uploader"]').click()`);
+    await evaluate(`${groupPanel}.querySelector('[data-grant-submit="99"]').click()`);
+    await wait(
+        groupPanel + '?.querySelector("[data-group-grant=\\"701\\"]")?.innerText.includes("family@example.test")',
+    );
+    await evaluate(`${groupPanel}.querySelector('[data-revoke-grant="701"]').click()`);
+    await wait(`!${groupPanel}.querySelector('[data-group-grant="701"]')`);
+    assert.equal(groupGrants.length, 0);
+    assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true);
+    console.log(
+        'PASS: Private Group Drive challenge, confirmation, deletion policy, family grant/revoke, and 390px RTL containment.',
+    );
     inboxDrives = [
         {
             id: '97',
@@ -5319,6 +5506,13 @@ try {
             inbox_cursor_message_id: 44,
             inbox_last_drained_at_unix: '1765110100',
             inbox_last_error: null,
+            inbox_import_documents: true,
+            inbox_import_audio: true,
+            inbox_import_video: true,
+            inbox_import_photos: true,
+            inbox_project_music: true,
+            inbox_project_gallery: true,
+            inbox_duplicate_policy: 'skip',
             pending_count: 0,
             imported_count: 1,
             missing_count: 1,
@@ -5335,8 +5529,14 @@ try {
             size_bytes: '4096',
             media_kind: 'document',
             is_protected_payload: false,
+            audio_title: null,
+            audio_artist: null,
+            audio_duration_seconds: 0,
             state: 'imported',
             file_id: '881',
+            music_track_id: null,
+            gallery_projected: false,
+            duplicate_of_file_id: null,
             failure_reason: null,
             message_date_unix: '1765110050',
         },
@@ -5350,8 +5550,14 @@ try {
             size_bytes: '8192',
             media_kind: 'document',
             is_protected_payload: false,
+            audio_title: null,
+            audio_artist: null,
+            audio_duration_seconds: 0,
             state: 'quota_exceeded',
             file_id: null,
+            music_track_id: null,
+            gallery_projected: false,
+            duplicate_of_file_id: null,
             failure_reason: 'quota_exceeded',
             message_date_unix: '1765110060',
         },
@@ -5365,8 +5571,14 @@ try {
             size_bytes: '2048',
             media_kind: 'document',
             is_protected_payload: true,
+            audio_title: null,
+            audio_artist: null,
+            audio_duration_seconds: 0,
             state: 'skipped_protected',
             file_id: null,
+            music_track_id: null,
+            gallery_projected: false,
+            duplicate_of_file_id: null,
             failure_reason: 'protected_payload_excluded',
             message_date_unix: '1765110070',
         },
@@ -5380,10 +5592,100 @@ try {
             size_bytes: '1024',
             media_kind: 'audio',
             is_protected_payload: false,
+            audio_title: 'Deleted Track',
+            audio_artist: 'Roxi',
+            audio_duration_seconds: 180,
             state: 'source_missing',
             file_id: null,
+            music_track_id: null,
+            gallery_projected: false,
+            duplicate_of_file_id: null,
             failure_reason: 'source_message_missing',
             message_date_unix: '1765110080',
+        },
+        {
+            id: '505',
+            drive_id: '97',
+            peer_kind: 'direct_user',
+            message_id: 45,
+            filename: 'album-track.flac',
+            mime_type: 'audio/flac',
+            size_bytes: '16384',
+            media_kind: 'audio',
+            is_protected_payload: false,
+            audio_title: 'Album Track',
+            audio_artist: 'Artist',
+            audio_duration_seconds: 210,
+            state: 'imported',
+            file_id: '882',
+            music_track_id: '77',
+            gallery_projected: false,
+            duplicate_of_file_id: null,
+            failure_reason: null,
+            message_date_unix: '1765110090',
+        },
+        {
+            id: '506',
+            drive_id: '97',
+            peer_kind: 'direct_user',
+            message_id: 46,
+            filename: 'sunset.jpg',
+            mime_type: 'image/jpeg',
+            size_bytes: '4096',
+            media_kind: 'photo',
+            is_protected_payload: false,
+            audio_title: null,
+            audio_artist: null,
+            audio_duration_seconds: 0,
+            state: 'imported',
+            file_id: '883',
+            music_track_id: null,
+            gallery_projected: true,
+            duplicate_of_file_id: null,
+            failure_reason: null,
+            message_date_unix: '1765110095',
+        },
+        {
+            id: '507',
+            drive_id: '97',
+            peer_kind: 'direct_user',
+            message_id: 47,
+            filename: 'sunset-dup.jpg',
+            mime_type: 'image/jpeg',
+            size_bytes: '4096',
+            media_kind: 'photo',
+            is_protected_payload: false,
+            audio_title: null,
+            audio_artist: null,
+            audio_duration_seconds: 0,
+            state: 'skipped_duplicate',
+            file_id: null,
+            music_track_id: null,
+            gallery_projected: false,
+            duplicate_of_file_id: '883',
+            failure_reason: 'duplicate_document_skipped',
+            message_date_unix: '1765110096',
+        },
+        {
+            id: '508',
+            drive_id: '97',
+            peer_kind: 'direct_user',
+            message_id: 48,
+            filename: 'clip.mp4',
+            mime_type: 'video/mp4',
+            size_bytes: '8192',
+            media_kind: 'video',
+            is_protected_payload: false,
+            audio_title: null,
+            audio_artist: null,
+            audio_duration_seconds: 0,
+            state: 'skipped_rule',
+            file_id: null,
+            music_track_id: null,
+            gallery_projected: false,
+            duplicate_of_file_id: null,
+            failure_reason: 'media_kind_excluded:video',
+            message_date_unix: '1765110097',
         },
     ];
     await cdp('Page.reload');
@@ -5394,6 +5696,22 @@ try {
     assert.ok(inboxText.includes('رمزنشده'), 'Inbox must disclose plaintext visibility in Persian');
     assert.ok(inboxText.includes('رمزنگاری‌شده (ردشده)'), 'Protected payload must show excluded status');
     assert.ok(inboxText.includes('پیام اصلی در تلگرام دیگر در دسترس نیست'), 'Missing source must be disclosed');
+    assert.ok(inboxText.includes('موسیقی'), 'Audio receipt must show Music projection badge');
+    assert.ok(inboxText.includes('گالری'), 'Photo receipt must show Gallery projection badge');
+    assert.ok(inboxText.includes('تکراری (ردشده)'), 'Duplicate receipt must show skipped duplicate status');
+    assert.ok(inboxText.includes('فیلترشده با قانون'), 'Rule-filtered receipt must show skipped rule status');
+    await evaluate(`${inboxPanel}.querySelector('[data-inbox-rules-toggle="97"]').click()`);
+    await wait(`!!${inboxPanel}.querySelector('[data-inbox-rules="97"]')`);
+    await evaluate(`${inboxPanel}.querySelector('[data-inbox-rule="inbox_import_video"]').click()`);
+    await wait(
+        `document.querySelector('[data-inbox-rule="inbox_import_video"]')?.getAttribute('aria-pressed') === 'false'`,
+    );
+    assert.equal(inboxDrives[0].inbox_import_video, false);
+    await evaluate(`${inboxPanel}.querySelector('[data-inbox-duplicate-policy="keep_both"]').click()`);
+    await wait(
+        `document.querySelector('[data-inbox-duplicate-policy="keep_both"]')?.getAttribute('aria-pressed') === 'true'`,
+    );
+    assert.equal(inboxDrives[0].inbox_duplicate_policy, 'keep_both');
     await evaluate(
         `Array.from(${inboxPanel}.querySelectorAll("button")).find(b => b.textContent.includes("فعال‌سازی صندوق")).click()`,
     );
@@ -5406,7 +5724,7 @@ try {
     assert.equal(inboxReceipts.find((r) => r.id === '502').state, 'pending');
     assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true);
     console.log(
-        'PASS: Opt-in Telegram Inbox toggle, plaintext disclosure, receipt statuses, retry, and 390px RTL containment.',
+        'PASS: Opt-in Telegram Inbox toggle, rules, projections, plaintext disclosure, receipt statuses, retry, and 390px RTL containment.',
     );
     await cdp('Page.navigate', { url: base + '/music' });
     await wait(
@@ -6431,6 +6749,11 @@ try {
     }
     await cdp('Page.navigate', { url: base + '/files' });
     await wait('location.pathname === "/files" && !!document.querySelector("[data-testid=page-size-select]")');
+    const rootScrollOverflow = await evaluate('document.documentElement.scrollHeight - window.innerHeight');
+    assert.ok(
+        rootScrollOverflow <= 1,
+        'Tall paginated page must not create outer document vertical scroll: ' + rootScrollOverflow,
+    );
     await pickSelect('[data-testid="page-size-select"]', '200');
     await wait('document.querySelector("[data-virtualized=true]") !== null');
     const virtualizedDomRows = await evaluate('document.querySelectorAll("tr[data-entry]").length');

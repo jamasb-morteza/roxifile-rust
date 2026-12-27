@@ -105,12 +105,14 @@ pub(crate) struct UpdateDifferenceBatch {
     pub too_long: bool,
     pub pairing_proofs: Vec<(i64, String)>,
     pub channel_proof_candidates: Vec<(i64, String)>,
+    pub group_proof_candidates: Vec<(i64, i64, String)>,
     pub inbox_messages: Vec<IncomingInboxMessage>,
 }
 
 struct ExtractedUpdates {
     pairing_proofs: Vec<(i64, String)>,
     channel_proof_candidates: Vec<(i64, String)>,
+    group_proof_candidates: Vec<(i64, i64, String)>,
     inbox_messages: Vec<IncomingInboxMessage>,
 }
 
@@ -128,6 +130,7 @@ fn extract_updates_batch(
 
     let mut pairing_proofs = Vec::new();
     let mut channel_proof_candidates = Vec::new();
+    let mut group_proof_candidates = Vec::new();
     let mut inbox_messages = Vec::new();
 
     for raw in messages {
@@ -170,16 +173,30 @@ fn extract_updates_batch(
                     pairing_proofs.push((peer.user_id, text.to_owned()));
                 }
                 tl::enums::Peer::Channel(ch) if ch.channel_id > 0 => {
-                    if let Some(hex) = text.strip_prefix("ROXI-CH-").or_else(|| text.strip_prefix("roxi-ch-"))
-                        && hex.len() == 32
-                        && hex.bytes().all(|b| b.is_ascii_hexdigit())
-                        && let Some(bot_chat_id) = ch
-                            .channel_id
-                            .checked_add(1_000_000_000_000)
-                            .and_then(i64::checked_neg)
-                            .filter(|id| *id <= -1_000_000_000_001)
+                    if let Some(bot_chat_id) = ch
+                        .channel_id
+                        .checked_add(1_000_000_000_000)
+                        .and_then(i64::checked_neg)
+                        .filter(|id| *id <= -1_000_000_000_001)
                     {
-                        channel_proof_candidates.push((bot_chat_id, text.to_owned()));
+                        if let Some(hex) = text.strip_prefix("ROXI-CH-").or_else(|| text.strip_prefix("roxi-ch-"))
+                            && hex.len() == 32
+                            && hex.bytes().all(|b| b.is_ascii_hexdigit())
+                        {
+                            channel_proof_candidates.push((bot_chat_id, text.to_owned()));
+                        } else if let Some(hex) = text
+                            .strip_prefix("ROXI-GRP-")
+                            .or_else(|| text.strip_prefix("roxi-grp-"))
+                            && hex.len() == 32
+                            && hex.bytes().all(|b| b.is_ascii_hexdigit())
+                            && let Some(tl::enums::Peer::User(u)) = &msg.from_id
+                            && u.user_id > 0
+                            && u.user_id != self_account_id
+                            && !sender_is_bot
+                            && !user_flags.get(&u.user_id).is_some_and(|(_, bot)| *bot)
+                        {
+                            group_proof_candidates.push((bot_chat_id, u.user_id, text.to_owned()));
+                        }
                     }
                 }
                 _ => {}
@@ -213,12 +230,30 @@ fn extract_updates_batch(
         }
         let mut filename = format!("telegram-{}.bin", doc.id);
         let mut media_kind = "document";
+        let mut audio_title: Option<String> = None;
+        let mut audio_artist: Option<String> = None;
+        let mut audio_duration_seconds: i32 = 0;
         for attr in &doc.attributes {
             match attr {
                 tl::enums::DocumentAttribute::Filename(f) if !f.file_name.trim().is_empty() => {
                     filename = f.file_name.clone();
                 }
-                tl::enums::DocumentAttribute::Audio(_) => media_kind = "audio",
+                tl::enums::DocumentAttribute::Audio(audio) => {
+                    media_kind = "audio";
+                    audio_title = audio
+                        .title
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned);
+                    audio_artist = audio
+                        .performer
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned);
+                    audio_duration_seconds = audio.duration.max(0);
+                }
                 tl::enums::DocumentAttribute::Video(_) if media_kind != "audio" => media_kind = "video",
                 _ => {}
             }
@@ -234,6 +269,8 @@ fn extract_updates_batch(
                 media_kind = "audio";
             } else if lower_mime.starts_with("video/") {
                 media_kind = "video";
+            } else if lower_mime.starts_with("image/") && lower_mime != "image/svg+xml" {
+                media_kind = "photo";
             }
         }
         inbox_messages.push(IncomingInboxMessage {
@@ -250,12 +287,16 @@ fn extract_updates_batch(
             message_date_unix: Some(i64::from(msg.date)),
             outgoing: msg.out,
             sender_is_bot,
+            audio_title,
+            audio_artist,
+            audio_duration_seconds,
         });
     }
 
     ExtractedUpdates {
         pairing_proofs,
         channel_proof_candidates,
+        group_proof_candidates,
         inbox_messages,
     }
 }
@@ -312,6 +353,7 @@ impl Runtime {
                 too_long: false,
                 pairing_proofs: Vec::new(),
                 channel_proof_candidates: Vec::new(),
+                group_proof_candidates: Vec::new(),
                 inbox_messages: Vec::new(),
             }),
             tl::enums::updates::Difference::Difference(d) => {
@@ -337,6 +379,7 @@ impl Runtime {
                     too_long: false,
                     pairing_proofs: extracted.pairing_proofs,
                     channel_proof_candidates: extracted.channel_proof_candidates,
+                    group_proof_candidates: extracted.group_proof_candidates,
                     inbox_messages: extracted.inbox_messages,
                 })
             }
@@ -363,6 +406,7 @@ impl Runtime {
                     too_long: false,
                     pairing_proofs: extracted.pairing_proofs,
                     channel_proof_candidates: extracted.channel_proof_candidates,
+                    group_proof_candidates: extracted.group_proof_candidates,
                     inbox_messages: extracted.inbox_messages,
                 })
             }
@@ -378,6 +422,7 @@ impl Runtime {
                 too_long: true,
                 pairing_proofs: Vec::new(),
                 channel_proof_candidates: Vec::new(),
+                group_proof_candidates: Vec::new(),
                 inbox_messages: Vec::new(),
             }),
         }
@@ -615,6 +660,158 @@ impl Runtime {
                     proofs.push((channel_chat_id, title, peer_id, code));
                     break;
                 }
+            }
+        }
+        Ok(proofs)
+    }
+
+    pub(crate) async fn verify_managed_group_rights(
+        &self,
+        group_chat_id: i64,
+        beneficiary_peer_id: i64,
+    ) -> laravel::Result<Result<String, &'static str>> {
+        use super::provider::UploadDestination;
+        use super::publication::telegram::{check_managed_group_rights, normalize_bot_api_chat_id};
+        use grammers_client::InvocationError;
+
+        self.check_shared_ownership().await?;
+        self.check_flood().await?;
+        let dc_id = self.forwarding_dc()?;
+        let (true, bare_id) = normalize_bot_api_chat_id(UploadDestination::Group(group_chat_id))? else {
+            return Ok(Err("group_inaccessible"));
+        };
+        let Ok(access_hash) = self.resolve_channel_access_hash(group_chat_id, bare_id, dc_id).await else {
+            return Ok(Err("group_inaccessible"));
+        };
+        let Ok(beneficiary_access_hash) = self.resolve_user_access_hash(beneficiary_peer_id).await else {
+            return Ok(Err("owner_not_creator"));
+        };
+        let res = match tokio::time::timeout(
+            RPC_DEADLINE,
+            self.client.invoke_in_dc(
+                dc_id,
+                &tl::functions::channels::GetChannels {
+                    id: vec![
+                        tl::types::InputChannel {
+                            channel_id: bare_id,
+                            access_hash,
+                        }
+                        .into(),
+                    ],
+                },
+            ),
+        )
+        .await
+        {
+            Ok(Ok(res)) => res,
+            Ok(Err(error)) => return Err(self.restore_failure(error).await),
+            Err(_) => return Err(SessionError::Unavailable.into()),
+        };
+        let chats = match res {
+            tl::enums::messages::Chats::Chats(v) => v.chats,
+            tl::enums::messages::Chats::Slice(v) => v.chats,
+        };
+        let [tl::enums::Chat::Channel(ch)] = chats.as_slice() else {
+            return Ok(Err("group_inaccessible"));
+        };
+        if ch.id != bare_id {
+            return Ok(Err("group_inaccessible"));
+        }
+        let participant = match tokio::time::timeout(
+            RPC_DEADLINE,
+            self.client.invoke_in_dc(
+                dc_id,
+                &tl::functions::channels::GetParticipant {
+                    channel: tl::types::InputChannel {
+                        channel_id: bare_id,
+                        access_hash,
+                    }
+                    .into(),
+                    participant: tl::types::InputPeerUser {
+                        user_id: beneficiary_peer_id,
+                        access_hash: beneficiary_access_hash,
+                    }
+                    .into(),
+                },
+            ),
+        )
+        .await
+        {
+            Ok(Ok(tl::enums::channels::ChannelParticipant::Participant(p))) => Some(p.participant),
+            Ok(Err(InvocationError::Rpc(rpc)))
+                if matches!(
+                    rpc.name.as_str(),
+                    "USER_NOT_PARTICIPANT" | "CHAT_ADMIN_REQUIRED" | "CHANNEL_PRIVATE" | "CHANNEL_INVALID"
+                ) =>
+            {
+                None
+            }
+            Ok(Err(error)) => return Err(self.restore_failure(error).await),
+            Err(_) => return Err(SessionError::Unavailable.into()),
+        };
+        Ok(check_managed_group_rights(ch, participant.as_ref(), beneficiary_peer_id).map(|()| ch.title.clone()))
+    }
+
+    pub(crate) async fn recent_group_proofs(
+        &self,
+        pending_peers: &[i64],
+    ) -> laravel::Result<Vec<(i64, String, i64, String)>> {
+        use grammers_session::types::PeerKind;
+
+        if pending_peers.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.check_shared_ownership().await?;
+        self.check_flood().await?;
+        let mut dialogs = self.client.iter_dialogs();
+        let mut candidates = Vec::new();
+        for _ in 0..100 {
+            let dialog = match dialogs.next().await {
+                Ok(Some(dialog)) => dialog,
+                Ok(None) => break,
+                Err(error) => return Err(self.restore_failure(error).await),
+            };
+            let (Peer::Channel(channel), Some(msg)) = (dialog.peer, dialog.last_message) else {
+                continue;
+            };
+            if msg.outgoing()
+                || msg.forward_header().is_some()
+                || msg.edit_date().is_some()
+                || msg.via_bot_id().is_some()
+                || msg.media().is_some()
+                || msg.peer_id() != channel.id()
+            {
+                continue;
+            }
+            let Some(sender_id) = msg.sender_id() else {
+                continue;
+            };
+            if sender_id.kind() != PeerKind::User {
+                continue;
+            }
+            let Some(sender_user_id) = sender_id.bare_id().filter(|id| *id > 0 && pending_peers.contains(id)) else {
+                continue;
+            };
+            let text = msg.text().trim();
+            let Some(hex) = text
+                .strip_prefix("ROXI-GRP-")
+                .or_else(|| text.strip_prefix("roxi-grp-"))
+            else {
+                continue;
+            };
+            if hex.len() == 32
+                && hex.bytes().all(|b| b.is_ascii_hexdigit())
+                && let Some(bot_chat_id) = channel.id().bot_api_dialog_id()
+                && bot_chat_id <= -1_000_000_000_001
+            {
+                candidates.push((bot_chat_id, sender_user_id, text.to_owned()));
+            }
+        }
+        let mut proofs = Vec::new();
+        for (group_chat_id, peer_id, code) in candidates {
+            self.check_shared_ownership().await?;
+            if let Ok(title) = self.verify_managed_group_rights(group_chat_id, peer_id).await? {
+                proofs.push((group_chat_id, title, peer_id, code));
             }
         }
         Ok(proofs)
@@ -1458,9 +1655,12 @@ impl Runtime {
         else {
             return Ok(None);
         };
-        if target.service_session_id != binding.session_id
-            || binding.destination != UploadDestination::Channel(target.destination_chat_id)
-        {
+        let expected_dest = if target.is_group {
+            UploadDestination::Group(target.destination_chat_id)
+        } else {
+            UploadDestination::Channel(target.destination_chat_id)
+        };
+        if target.service_session_id != binding.session_id || binding.destination != expected_dest {
             return Err(ProviderError::ScopeMismatch.into());
         }
         let beneficiary_access_hash = self.resolve_user_access_hash(target.beneficiary_peer_id).await?;
@@ -1469,6 +1669,7 @@ impl Runtime {
             service_session_id: target.service_session_id,
             beneficiary_user_id: target.beneficiary_peer_id,
             beneficiary_access_hash,
+            is_group: target.is_group,
         }))
     }
 
@@ -5506,36 +5707,49 @@ mod tests {
             })
         };
 
-        let make_doc_media = |doc_id: i64, name: &str, mime: &str| {
-            Some(tl::enums::MessageMedia::Document(tl::types::MessageMediaDocument {
-                nopremium: false,
-                spoiler: false,
-                video: false,
-                round: false,
-                voice: false,
-                document: Some(tl::enums::Document::Document(tl::types::Document {
-                    id: doc_id,
-                    access_hash: 1,
-                    file_reference: vec![1, 2, 3],
-                    date: 1_765_000_100,
-                    mime_type: mime.into(),
-                    size: 2048,
-                    thumbs: None,
-                    video_thumbs: None,
-                    dc_id: 4,
-                    attributes: vec![tl::enums::DocumentAttribute::Filename(
-                        tl::types::DocumentAttributeFilename { file_name: name.into() },
-                    )],
-                })),
-                alt_documents: None,
-                video_cover: None,
-                video_timestamp: None,
-                ttl_seconds: None,
-            }))
-        };
+        let make_doc_media_with_attrs =
+            |doc_id: i64, name: &str, mime: &str, mut extra: Vec<tl::enums::DocumentAttribute>| {
+                let mut attrs = vec![tl::enums::DocumentAttribute::Filename(
+                    tl::types::DocumentAttributeFilename { file_name: name.into() },
+                )];
+                attrs.append(&mut extra);
+                Some(tl::enums::MessageMedia::Document(tl::types::MessageMediaDocument {
+                    nopremium: false,
+                    spoiler: false,
+                    video: false,
+                    round: false,
+                    voice: false,
+                    document: Some(tl::enums::Document::Document(tl::types::Document {
+                        id: doc_id,
+                        access_hash: 1,
+                        file_reference: vec![1, 2, 3],
+                        date: 1_765_000_100,
+                        mime_type: mime.into(),
+                        size: 2048,
+                        thumbs: None,
+                        video_thumbs: None,
+                        dc_id: 4,
+                        attributes: attrs,
+                    })),
+                    alt_documents: None,
+                    video_cover: None,
+                    video_timestamp: None,
+                    ttl_seconds: None,
+                }))
+            };
+        let make_doc_media =
+            |doc_id: i64, name: &str, mime: &str| make_doc_media_with_attrs(doc_id, name, mime, vec![]);
 
         let pairing_code = "0123456789abcdef0123456789abcdef";
         let channel_code = "ROXI-CH-abcdef0123456789abcdef0123456789";
+        let group_code = "ROXI-GRP-00112233445566778899aabbccddeeff";
+        let audio_attr = tl::enums::DocumentAttribute::Audio(tl::types::DocumentAttributeAudio {
+            voice: false,
+            duration: 185,
+            title: Some("  Night Drive  ".into()),
+            performer: Some("  Roxi Band  ".into()),
+            waveform: None,
+        });
         let messages = vec![
             make_msg(
                 10,
@@ -5567,7 +5781,7 @@ mod tests {
                 tl::types::PeerUser { user_id: 5001 }.into(),
                 None,
                 "track",
-                make_doc_media(701, "song.mp3", "audio/mpeg"),
+                make_doc_media_with_attrs(701, "song.mp3", "audio/mpeg", vec![audio_attr]),
             ),
             make_msg(
                 14,
@@ -5585,6 +5799,38 @@ mod tests {
                 "secret",
                 make_doc_media(703, "vault.roxif", "application/x-roxifile-encrypted"),
             ),
+            make_msg(
+                16,
+                false,
+                tl::types::PeerUser { user_id: 5001 }.into(),
+                None,
+                "photo",
+                make_doc_media(704, "cover.jpg", "image/jpeg"),
+            ),
+            make_msg(
+                17,
+                false,
+                tl::types::PeerUser { user_id: 5001 }.into(),
+                None,
+                "svg",
+                make_doc_media(705, "diagram.svg", "image/svg+xml"),
+            ),
+            make_msg(
+                18,
+                false,
+                tl::types::PeerChannel { channel_id: 888 }.into(),
+                Some(tl::types::PeerUser { user_id: 5001 }.into()),
+                group_code,
+                None,
+            ),
+            make_msg(
+                19,
+                false,
+                tl::types::PeerChannel { channel_id: 888 }.into(),
+                None,
+                group_code,
+                None,
+            ),
         ];
 
         let extracted = extract_updates_batch(42, &messages, &[user_alice, user_bot]);
@@ -5593,16 +5839,25 @@ mod tests {
             extracted.channel_proof_candidates,
             vec![(-1_000_000_000_777, channel_code.to_owned())]
         );
+        assert_eq!(
+            extracted.group_proof_candidates,
+            vec![(-1_000_000_000_888, 5001, group_code.to_owned())]
+        );
         let inbox = extracted.inbox_messages;
-        assert_eq!(inbox.len(), 3);
+        assert_eq!(inbox.len(), 5);
         assert_eq!(inbox[0].peer_kind, "direct_user");
         assert_eq!(inbox[0].message_id, 13);
         assert_eq!(inbox[0].media_kind, "audio");
+        assert_eq!(inbox[0].audio_title.as_deref(), Some("Night Drive"));
+        assert_eq!(inbox[0].audio_artist.as_deref(), Some("Roxi Band"));
+        assert_eq!(inbox[0].audio_duration_seconds, 185);
         assert!(!inbox[0].outgoing);
         assert!(inbox[1].outgoing);
         assert_eq!(inbox[2].peer_kind, "channel");
         assert_eq!(inbox[2].peer_id, -1_000_000_000_777);
         assert_eq!(inbox[2].filename, "vault.roxif");
+        assert_eq!(inbox[3].media_kind, "photo");
+        assert_eq!(inbox[4].media_kind, "document");
     }
 
     #[test]

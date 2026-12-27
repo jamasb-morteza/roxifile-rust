@@ -125,6 +125,33 @@ const MESSAGE_MAP_FA: ReadonlyArray<readonly [RegExp, string]> = [
     ],
     [/storage quota exceeded|quota exceeded/i, 'سهمیه فضای ذخیره‌سازی پر شده است.'],
     [/invalid(?: [a-z_]+)? identifier/i, 'شناسه واردشده نامعتبر است.'],
+    [/^Invalid inbox duplicate policy/i, 'سیاست مدیریت فایل‌های تکراری صندوق ورودی نامعتبر است.'],
+    [/^Telegram Inbox is not enabled for this drive/i, 'صندوق ورودی تلگرام برای این درایو فعال نیست.'],
+    [
+        /^Private Group Drives are not currently accepting connections/i,
+        'درایوهای گروه خصوصی در حال حاضر اتصال جدید نمی‌پذیرند.',
+    ],
+    [
+        /^User must be a member of the workspace before receiving a workspace drive grant/i,
+        'کاربر باید ابتدا عضو فضای کاری باشد تا دسترسی درایو فضای کاری دریافت کند.',
+    ],
+    [
+        /^This user already has an active grant on this Group Drive/i,
+        'این کاربر هم‌اکنون دسترسی فعال روی این درایو گروهی دارد.',
+    ],
+    [
+        /^Only the Group Drive owner can change the deletion policy/i,
+        'فقط مالک درایو گروهی می‌تواند سیاست حذف را تغییر دهد.',
+    ],
+    [/^Only the Group Drive owner can revoke this drive/i, 'فقط مالک درایو گروهی می‌تواند اتصال آن را قطع کند.'],
+    [
+        /^Only the Group Drive owner can assign the manager role/i,
+        'فقط مالک درایو گروهی می‌تواند نقش مدیر را اختصاص دهد.',
+    ],
+    [
+        /^Only workspace owners or managers can link or grant a Group Drive/i,
+        'فقط مالک یا مدیر فضای کاری می‌تواند درایو گروهی را متصل یا به اشتراک بگذارد.',
+    ],
     [/authentication required/i, 'برای انجام این عملیات باید وارد حساب کاربری شوید.'],
     [
         /invalid telegram proxy selection|include the proxy list when changing/i,

@@ -633,6 +633,7 @@ async fn retirement_audit_preserves_unknown_files_and_rejects_wrong_root(_app: A
     std::fs::write(&unknown, b"preserve")?;
     std::fs::write(dir.path().join("unrecognized"), b"preserve")?;
     let report = s.audit_orphans(None).await?;
+    assert!(report.budget_initialized);
     assert_eq!(report.candidates, vec![unowned.to_owned()]);
     assert_eq!(report.unrecognized, 1);
     assert!(report.next_after.is_none());
@@ -642,6 +643,57 @@ async fn retirement_audit_preserves_unknown_files_and_rejects_wrong_root(_app: A
     let wrong = root();
     assert!(spool(wrong.path(), 100, 100).audit_orphans(None).await.is_err());
     assert!(spool(wrong.path(), 100, 100).retire_spools().await.is_err());
+    Ok(())
+}
+
+#[laravel::test]
+async fn audit_orphans_allows_uninitialized_budget_read_only_and_fails_closed_if_rows_exist(
+    _app: Application,
+) -> laravel::Result<()> {
+    let dir = root();
+    let s = spool(dir.path(), 100, 100);
+    std::fs::write(dir.path().join(".transfer-supervisor.lock"), b"")?;
+
+    let initial = s.audit_orphans(None).await?;
+    assert!(!initial.budget_initialized);
+    assert!(initial.candidates.is_empty());
+    assert_eq!(initial.unrecognized, 0);
+    let budget_count = db::query!("SELECT count(*)::bigint FROM upload_spool_budget")
+        .scalar::<i64>()
+        .await?
+        .unwrap_or(-1);
+    assert_eq!(budget_count, 0);
+
+    let unowned = "00000000-0000-4000-8000-000000000002.data";
+    let unknown = dir.path().join(unowned);
+    let unrecognized = dir.path().join("stray-note");
+    std::fs::write(&unknown, b"preserve")?;
+    std::fs::write(&unrecognized, b"note")?;
+
+    let report = s.audit_orphans(None).await?;
+    assert!(!report.budget_initialized);
+    assert_eq!(report.candidates, vec![unowned.to_owned()]);
+    assert_eq!(report.unrecognized, 1);
+    assert_eq!(std::fs::read(&unknown)?, b"preserve");
+    assert_eq!(std::fs::read(&unrecognized)?, b"note");
+    let budget_count = db::query!("SELECT count(*)::bigint FROM upload_spool_budget")
+        .scalar::<i64>()
+        .await?
+        .unwrap_or(-1);
+    assert_eq!(budget_count, 0);
+
+    let owner = user().await?;
+    let _id = reserve(&s, owner, 8).await?;
+    let initialized = s.audit_orphans(None).await?;
+    assert!(initialized.budget_initialized);
+
+    let wrong = root();
+    assert!(spool(wrong.path(), 100, 100).audit_orphans(None).await.is_err());
+
+    db::query!("DELETE FROM upload_spool_budget WHERE singleton")
+        .delete()
+        .await?;
+    assert!(s.audit_orphans(None).await.is_err());
     Ok(())
 }
 

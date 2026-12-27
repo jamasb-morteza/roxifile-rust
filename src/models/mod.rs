@@ -26,13 +26,15 @@ pub use crate::domains::networking::models::{
 
 pub use crate::domains::telegram::models::{
     ManagedTelegramAccount, ManagedTelegramAccountState, ManagedTelegramChannelChallenge,
-    ManagedTelegramDestinationKind, ManagedTelegramDrive, ManagedTelegramDriveState, ManagedTelegramInboxReceipt,
-    ManagedTelegramInboxReceiptState, ManagedTelegramPairing, ManagedTelegramPairingState, ManagedTelegramUpdateCursor,
-    ManagedTelegramUpload, ManagedTelegramUploadOrigin, TelegramChatDocument, TelegramCircuitState,
-    TelegramConnectionEvent, TelegramConnectionGrant, TelegramConnectionInvite, TelegramDestinationKind, TelegramDrive,
-    TelegramDriveFactory, TelegramDrivePolicy, TelegramEventSeverity, TelegramGrantKind, TelegramRouteMode,
-    TelegramSession, TelegramSessionFactory, TelegramSessionKind, TelegramSessionPolicy, TelegramSessionProxyFallback,
-    TelegramSessionState, TelegramUploadBinding,
+    ManagedTelegramDeletionPolicy, ManagedTelegramDestinationKind, ManagedTelegramDrive, ManagedTelegramDriveState,
+    ManagedTelegramGroupChallenge, ManagedTelegramGroupGrant, ManagedTelegramGroupGrantRole,
+    ManagedTelegramGroupGrantScope, ManagedTelegramGroupGrantState, ManagedTelegramInboxDuplicatePolicy,
+    ManagedTelegramInboxReceipt, ManagedTelegramInboxReceiptState, ManagedTelegramPairing, ManagedTelegramPairingState,
+    ManagedTelegramUpdateCursor, ManagedTelegramUpload, ManagedTelegramUploadOrigin, TelegramChatDocument,
+    TelegramCircuitState, TelegramConnectionEvent, TelegramConnectionGrant, TelegramConnectionInvite,
+    TelegramDestinationKind, TelegramDrive, TelegramDriveFactory, TelegramDrivePolicy, TelegramEventSeverity,
+    TelegramGrantKind, TelegramRouteMode, TelegramSession, TelegramSessionFactory, TelegramSessionKind,
+    TelegramSessionPolicy, TelegramSessionProxyFallback, TelegramSessionState, TelegramUploadBinding,
 };
 
 pub use crate::domains::transfers::models::{

@@ -55,7 +55,7 @@ export function PaginationBar({
             className="flex flex-wrap items-center justify-between gap-2 border-t border-border/75 bg-muted/20 px-3 py-2 text-xs text-muted-foreground"
         >
             <div className="flex flex-wrap items-center gap-2">
-                <div className="flex items-center gap-1.5">
+                <div className="relative flex items-center gap-1.5">
                     <span>{t('Rows', 'تعداد')}</span>
                     <AppSelect
                         data-testid="page-size-select"
