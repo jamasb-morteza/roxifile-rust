@@ -45,3 +45,21 @@ pub async fn update(
     actions::replace_vault(&user, parse_id(&connection_id)?, &envelope_from(&request)?).await?;
     json(serde_json::json!({ "updated": true }), StatusCode::OK)
 }
+
+pub async fn store_managed(
+    user: Authenticated<User>,
+    Params(drive_id): Params<String>,
+    request: Request,
+) -> laravel::Result<Response> {
+    actions::create_managed_vault(&user, parse_id(&drive_id)?, &envelope_from(&request)?).await?;
+    json(serde_json::json!({ "created": true }), StatusCode::CREATED)
+}
+
+pub async fn update_managed(
+    user: Authenticated<User>,
+    Params(drive_id): Params<String>,
+    request: Request,
+) -> laravel::Result<Response> {
+    actions::replace_managed_vault(&user, parse_id(&drive_id)?, &envelope_from(&request)?).await?;
+    json(serde_json::json!({ "updated": true }), StatusCode::OK)
+}

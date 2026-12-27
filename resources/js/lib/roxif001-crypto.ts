@@ -1,12 +1,16 @@
 export const ROXIF001_MAGIC = 'ROXIF001';
 export const ROXIF001_HEADER_SIZE = 64;
 export const ROXIF001_CHUNK_SIZE = 1024 * 1024;
+export const ROXIF001_MIME = 'application/x-roxifile-encrypted';
 export const VAULT_PBKDF2_ITERATIONS = 600_000;
 export const RECOVERY_KIT_MAX_BYTES = 16 * 1024;
+
+export type VaultScope = 'connection' | 'managed_drive';
 
 export type VaultContext = {
     userId: number;
     connectionId: number;
+    scope?: VaultScope;
 };
 
 type KeyWrap = {
@@ -92,6 +96,16 @@ function fromBase64(encoded: string, expectedLength?: number): Uint8Array<ArrayB
     return bytes;
 }
 
+function vaultScope(context: VaultContext): VaultScope {
+    if (context.scope === undefined || context.scope === 'connection') {
+        return 'connection';
+    }
+    if (context.scope === 'managed_drive') {
+        return 'managed_drive';
+    }
+    throw new Error('Invalid vault scope.');
+}
+
 function contextLabel(context: VaultContext): string {
     if (
         !Number.isSafeInteger(context.userId) ||
@@ -101,7 +115,8 @@ function contextLabel(context: VaultContext): string {
     ) {
         throw new Error('Invalid vault identity.');
     }
-    return `roxifile:vault:1:${context.userId}:${context.connectionId}`;
+    const prefix = vaultScope(context) === 'managed_drive' ? 'roxifile:managed-vault:1' : 'roxifile:vault:1';
+    return `${prefix}:${context.userId}:${context.connectionId}`;
 }
 
 function metadataLabel(context: VaultContext, identity: string): string {
@@ -385,6 +400,7 @@ export async function createRecoveryKit(
     context: VaultContext,
     recovery = false,
 ): Promise<RecoveryKit> {
+    const scope = vaultScope(context);
     const label = contextLabel(context);
     const raw = await unwrapVaultSecret(envelope, credential, context, recovery);
     const secret = toExactBufferSource(globalThis.crypto.getRandomValues(new Uint8Array(32)));
@@ -392,7 +408,9 @@ export async function createRecoveryKit(
         const key = await globalThis.crypto.subtle.importKey('raw', secret, 'AES-GCM', false, ['encrypt']);
         return {
             format: 'roxifile-recovery-v1',
-            ...context,
+            userId: context.userId,
+            connectionId: context.connectionId,
+            ...(scope === 'managed_drive' ? { scope } : {}),
             recoverySecret: toBase64(secret),
             envelope: {
                 ...envelope,
@@ -410,11 +428,14 @@ export function readRecoveryKit(contents: string, context: VaultContext): string
         throw new Error('Recovery kit exceeds size limit.');
     }
     const parsed = JSON.parse(contents) as Partial<RecoveryKit>;
+    const expectedScope = vaultScope(context);
+    const kitScope = parsed?.scope ?? 'connection';
     if (
         !parsed ||
         parsed.format !== 'roxifile-recovery-v1' ||
         parsed.userId !== context.userId ||
         parsed.connectionId !== context.connectionId ||
+        kitScope !== expectedScope ||
         typeof parsed.recoverySecret !== 'string'
     ) {
         throw new Error('Invalid recovery kit or context mismatch.');
@@ -640,7 +661,11 @@ function resolveSharedFileScope(scope: SharedFileKeyScope): {
     fingerprint: string;
     encodedHeader: string;
 } {
-    const context = { userId: scope.owner.userId, connectionId: scope.owner.connectionId };
+    const context: VaultContext = {
+        userId: scope.owner.userId,
+        connectionId: scope.owner.connectionId,
+        ...(scope.owner.scope === 'managed_drive' ? { scope: 'managed_drive' as const } : {}),
+    };
     const owner = contextLabel(context);
     if (
         typeof scope.instance !== 'string' ||

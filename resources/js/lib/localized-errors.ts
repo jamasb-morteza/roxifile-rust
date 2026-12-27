@@ -38,6 +38,8 @@ const FIELD_LABELS_FA: Record<string, string> = {
 };
 
 const MESSAGE_MAP_FA: ReadonlyArray<readonly [RegExp, string]> = [
+    [/^Managed Telegram drive not found\.?$/i, 'درایو مدیریت‌شدهٔ تلگرام پیدا نشد.'],
+    [/^A vault already exists for this managed drive\.?$/i, 'برای این درایو مدیریت‌شده قبلاً Vault ساخته شده است.'],
     [
         /^Telegram needs review before this copy can finish/i,
         'برای تکمیل کپی، نتیجهٔ ارسال را در تلگرام بررسی کنید. فایل را دوباره نفرستید.',

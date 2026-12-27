@@ -10,7 +10,7 @@ const keys = new Map<string, CryptoKey>();
 const listeners = new Set<Listener>();
 
 function scope(context: VaultContext): string {
-    return `${context.userId}:${context.connectionId}`;
+    return `${context.scope ?? 'connection'}:${context.userId}:${context.connectionId}`;
 }
 
 function notify() {

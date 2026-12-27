@@ -177,3 +177,47 @@ void test('computeDeviceProofDigest matches server proof-of-possession format', 
     await assert.rejects(() => computeDeviceProofDigest('0', fp, 'nonce-xyz'));
     await assert.rejects(() => computeDeviceProofDigest('42', 'bad', 'nonce-xyz'));
 });
+
+void test('managed_drive vaults are cryptographically domain-separated from personal connections with the same IDs', async () => {
+    const personal: VaultContext = { userId: 42, connectionId: 7 };
+    const managed: VaultContext = { userId: 42, connectionId: 7, scope: 'managed_drive' };
+
+    const personalCreated = await createVault('personal-strong-pass', personal);
+    const managedCreated = await createVault('managed-strong-pass!', managed);
+
+    // Unlocking works inside matching scope and fails across scope even with identical IDs.
+    const managedKey = await unlockVault(managedCreated.envelope, 'managed-strong-pass!', managed);
+    await assert.rejects(() => unlockVault(managedCreated.envelope, 'managed-strong-pass!', personal));
+    await assert.rejects(() => unlockVault(personalCreated.envelope, 'personal-strong-pass', managed));
+
+    // Recovery kits preserve scope and reject cross-scope usage.
+    const personalKit = await createRecoveryKit(personalCreated.envelope, 'personal-strong-pass', personal);
+    assert.equal(personalKit.scope, undefined);
+    const managedKit = await createRecoveryKit(managedCreated.envelope, 'managed-strong-pass!', managed);
+    assert.equal(managedKit.scope, 'managed_drive');
+
+    const managedSecret = readRecoveryKit(JSON.stringify(managedKit), managed);
+    assert.equal(managedSecret, managedKit.recoverySecret);
+    assert.throws(() => readRecoveryKit(JSON.stringify(managedKit), personal));
+    assert.throws(() => readRecoveryKit(JSON.stringify(personalKit), managed));
+    await unlockVault(managedKit.envelope, managedSecret, managed, true);
+
+    // Password change + recovery kit re-creation using the new password succeeds cleanly.
+    const rotated = await changeVaultPassword(
+        managedCreated.envelope,
+        'managed-strong-pass!',
+        'updated-managed-pass!',
+        managed,
+    );
+    const rotatedKit = await createRecoveryKit(rotated, 'updated-managed-pass!', managed);
+    await unlockVault(rotatedKit.envelope, 'updated-managed-pass!', managed);
+    await unlockVault(rotatedKit.envelope, readRecoveryKit(JSON.stringify(rotatedKit), managed), managed, true);
+    await assert.rejects(() => unlockVault(rotatedKit.envelope, 'managed-strong-pass!', managed));
+
+    // Ciphertext sealed under managed scope decrypts under managed scope and fails under personal scope.
+    const payload = new TextEncoder().encode('Managed drive secret payload');
+    const sealed = await encryptContents(payload, managedKey, managed);
+    assert.deepEqual(await decryptContents(sealed.ciphertext, managedKey, managed), payload);
+    await assert.rejects(() => decryptContents(sealed.ciphertext, managedKey, personal));
+    await assert.rejects(() => decryptContents(sealed.ciphertext, personalCreated.key, managed));
+});

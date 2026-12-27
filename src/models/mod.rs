@@ -48,8 +48,8 @@ pub use crate::domains::discovery::models::{
 };
 
 pub use crate::domains::protection::models::{
-    ProtectionDevice, ProtectionDevicePolicy, ProtectionDeviceStatus, ProtectionTrustedRecipient,
-    ProtectionTrustedRecipientPolicy,
+    ManagedProtectionVaultEnvelope, ManagedProtectionVaultEnvelopePolicy, ProtectionDevice, ProtectionDevicePolicy,
+    ProtectionDeviceStatus, ProtectionTrustedRecipient, ProtectionTrustedRecipientPolicy,
 };
 
 pub use crate::domains::sharing::models::{

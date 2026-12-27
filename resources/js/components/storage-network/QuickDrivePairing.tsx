@@ -1,4 +1,4 @@
-import { Zap } from 'lucide-react';
+import { ShieldAlert, Zap } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useAccountText } from '@/components/account/AccountFields';
 import { Badge } from '@/components/ui/badge';
@@ -139,6 +139,19 @@ export function QuickDrivePairing() {
                           'Pair without signing in to Telegram here. The service can read messages you send it. File transfers are not enabled yet.',
                           'بدون ورود به حساب تلگرام در سایت، اتصال را برقرار کنید. حساب سرویس پیام‌هایی را که برایش می‌فرستید می‌بیند. انتقال فایل هنوز فعال نیست.',
                       )}
+            </p>
+            <p className="flex items-start gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 p-2.5 text-xs text-foreground">
+                <ShieldAlert className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+                <span>
+                    {t(
+                        'Standard Quick Drive uploads and Telegram Inbox imports are plaintext and visible to the service account. For browser-encrypted files (.roxif), use ',
+                        'آپلودهای معمولی درایو سریع و فایل‌های واردشده از صندوق ورودی تلگرام به‌صورت رمزنشده برای حساب سرویس قابل مشاهده هستند. برای رمزنگاری سمت مرورگر (‎.roxif)، از ',
+                    )}
+                    <a href="/account?section=vault" className="underline underline-offset-2">
+                        {t('Private Vault', 'Vault رمزنگاری‌شده')}
+                    </a>
+                    {t('.', ' استفاده کنید.')}
+                </span>
             </p>
             <div className="text-sm" role="status">
                 {link && draft && (

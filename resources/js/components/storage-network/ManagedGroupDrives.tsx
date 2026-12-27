@@ -474,6 +474,19 @@ export function ManagedGroupDrives() {
                     'یک سوپرگروه خصوصی تلگرام که خودتان ساخته‌اید را برای خانواده یا فضای کاری متصل کنید. عضویت در گروه تلگرام به‌تنهایی هیچ دسترسی وبی در RoxiFile ایجاد نمی‌کند.',
                 )}
             </p>
+            <p className="flex items-start gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 p-2.5 text-xs text-foreground">
+                <ShieldAlert className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+                <span>
+                    {t(
+                        'Standard group uploads and Telegram Inbox imports are plaintext to the service account and group participants. For browser-encrypted files (.roxif), use ',
+                        'آپلودهای معمولی گروه و فایل‌های واردشده از صندوق ورودی تلگرام برای حساب سرویس و اعضای گروه رمزنشده هستند. برای رمزنگاری سمت مرورگر (‎.roxif)، از ',
+                    )}
+                    <a href="/account?section=vault" className="underline underline-offset-2">
+                        {t('Private Vault', 'Vault رمزنگاری‌شده')}
+                    </a>
+                    {t('.', ' استفاده کنید.')}
+                </span>
+            </p>
 
             {notice && (
                 <p role="status" className="text-xs text-foreground">

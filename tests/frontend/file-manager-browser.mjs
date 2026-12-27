@@ -345,6 +345,26 @@ const send = (res, status, data, headers = {}) => {
 };
 let logoutRequests = 0;
 let catalogLatency = 0;
+let vaultsFixture = [
+    {
+        scope: 'connection',
+        connection_id: '5',
+        label: 'personal #12345',
+        envelope: null,
+        updated_at_unix: null,
+    },
+    {
+        scope: 'managed_drive',
+        connection_id: '5',
+        drive_id: '5',
+        destination_kind: 'direct_user',
+        drive_state: 'active',
+        label: 'Quick Drive Vault',
+        envelope: null,
+        updated_at_unix: null,
+    },
+];
+let managedVaultPuts = 0;
 let protectionDevices = [
     {
         id: '101',
@@ -1218,6 +1238,49 @@ const server = createServer(async (req, res) => {
             const id = u.pathname.split('/')[3];
             trustedRecipients = trustedRecipients.filter((r) => r.id !== id);
             send(res, 200, { revoked: true });
+            return;
+        }
+        if (req.method === 'GET' && u.pathname === '/protection/vaults') {
+            send(res, 200, { data: vaultsFixture });
+            return;
+        }
+        if (req.method === 'POST' && /^\/protection\/(vaults|managed-vaults)\/\d+$/.test(u.pathname)) {
+            assert.equal(req.headers['x-csrf-token'], 'fixture-token');
+            const parts = u.pathname.split('/');
+            const targetScope = parts[2] === 'managed-vaults' ? 'managed_drive' : 'connection';
+            const id = parts[3];
+            const found = vaultsFixture.find((v) => v.scope === targetScope && v.connection_id === id);
+            if (!found) {
+                send(res, 404, {});
+                return;
+            }
+            if (found.envelope) {
+                send(res, 409, {});
+                return;
+            }
+            let raw = '';
+            for await (const chunk of req) raw += chunk;
+            found.envelope = JSON.parse(raw);
+            found.updated_at_unix = '1765111200';
+            send(res, 201, { created: true });
+            return;
+        }
+        if (req.method === 'PUT' && /^\/protection\/(vaults|managed-vaults)\/\d+$/.test(u.pathname)) {
+            assert.equal(req.headers['x-csrf-token'], 'fixture-token');
+            const parts = u.pathname.split('/');
+            const targetScope = parts[2] === 'managed-vaults' ? 'managed_drive' : 'connection';
+            const id = parts[3];
+            const found = vaultsFixture.find((v) => v.scope === targetScope && v.connection_id === id);
+            if (!found || !found.envelope) {
+                send(res, 404, {});
+                return;
+            }
+            let raw = '';
+            for await (const chunk of req) raw += chunk;
+            found.envelope = JSON.parse(raw);
+            found.updated_at_unix = '1765111300';
+            if (targetScope === 'managed_drive') managedVaultPuts += 1;
+            send(res, 200, { updated: true });
             return;
         }
         if (req.method === 'GET' && u.pathname === '/sharing/links') {
@@ -5358,10 +5421,14 @@ try {
     const quickPanel = `document.querySelector('[aria-labelledby="quick-drive-title"]')`;
     await wait('!!' + quickPanel + '?.querySelector("button")');
     await evaluate(quickPanel + '.querySelector("button").click()');
-    await wait('!!' + quickPanel + '?.querySelector("a")');
+    await wait('!!' + quickPanel + '?.querySelector(\'a[href^="https://t.me/"]\')');
     assert.equal(
-        await evaluate(quickPanel + '.querySelector("a").href'),
+        await evaluate(quickPanel + '.querySelector(\'a[href^="https://t.me/"]\').href'),
         'https://t.me/roxi_fixture?text=' + quickCode,
+    );
+    assert.ok(
+        await evaluate(quickPanel + '.querySelector(\'a[href="/account?section=vault"]\') !== null'),
+        'Quick Drive panel must link to Private Vault',
     );
     const quickDetails = await evaluate(quickPanel + '.innerText');
     assert.ok(quickDetails.includes('@roxi_fixture'));
@@ -5372,7 +5439,7 @@ try {
     await cdp('Page.reload');
     await openTelegramTab();
     await wait(quickPanel + '?.innerText.includes("71623")');
-    assert.equal(await evaluate(quickPanel + '.querySelector("a")'), null);
+    assert.equal(await evaluate(quickPanel + '.querySelector(\'a[href^="https://t.me/"]\')'), null);
     await evaluate(quickPanel + '.querySelector("button").click()');
     await wait(quickPanel + '?.innerText.includes("@roxi_fixture")');
     assert.equal(quickState, 'paired');
@@ -5456,6 +5523,14 @@ try {
     assert.ok(
         (await evaluate(groupPanel + '.innerText')).includes('به‌تنهایی هیچ دسترسی وبی'),
         'Group Drive panel must disclose zero implicit web access',
+    );
+    assert.ok(
+        (await evaluate(groupPanel + '.innerText')).includes('رمزنشده'),
+        'Group Drive panel must disclose plaintext Telegram imports',
+    );
+    assert.ok(
+        await evaluate(`!!${groupPanel}.querySelector('a[href="/account?section=vault"]')`),
+        'Group Drive panel must link to Private Vault',
     );
     await evaluate(
         `(() => { const el = ${groupPanel}.querySelector('input'); const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set; setter.call(el, 'Family Backup'); el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); })()`,
@@ -6862,6 +6937,42 @@ try {
     );
     console.log(
         'PASS: desktop resizable sidebar persistence, catalog clipboard Copy/Cut/Paste, and Persian localized validation.',
+    );
+    await cdp('Page.navigate', { url: base + '/account?section=vault' });
+    await wait(
+        '!!document.querySelector(\'[data-vault-card="connection:5"]\') && !!document.querySelector(\'[data-vault-card="managed_drive:5"]\')',
+    );
+    assert.ok(
+        (await evaluate('document.body.innerText')).includes('اطلاعیهٔ شفافیت تلگرام'),
+        'Vault section must show plaintext Telegram disclosure in Persian',
+    );
+    const managedCard = `document.querySelector('[data-vault-card="managed_drive:5"]')`;
+    assert.ok(
+        (await evaluate(managedCard + '.innerText')).includes('درایو سریع مدیریت‌شده'),
+        'Managed drive vault card must show scope badge',
+    );
+    await input('#vault-create-managed_drive\\:5', 'managed-vault-pass-1');
+    await evaluate(`${managedCard}.querySelector('button[type="submit"]').click()`);
+    await wait(`!!document.querySelector('[data-vault-workbench="managed_drive:5"]')`);
+    await evaluate(
+        `Array.from(${managedCard}.querySelectorAll('button')).find(b => b.textContent.includes('قفل کردن')).click()`,
+    );
+    await wait('!!document.querySelector("#vault-unlock-managed_drive\\\\:5")');
+    await input('#vault-unlock-managed_drive\\:5', 'managed-vault-pass-1');
+    await evaluate(`${managedCard}.querySelector('button[type="submit"]').click()`);
+    await wait(`!!document.querySelector('[data-vault-workbench="managed_drive:5"]')`);
+    await evaluate(
+        `Array.from(${managedCard}.querySelectorAll('button')).find(b => b.textContent.includes('تغییر رمز')).click()`,
+    );
+    await wait('!!document.querySelector("#vault-current-managed_drive\\\\:5")');
+    await input('#vault-current-managed_drive\\:5', 'managed-vault-pass-1');
+    await input('#vault-new-managed_drive\\:5', 'managed-vault-pass-2');
+    await evaluate(`${managedCard}.querySelector('button[type="submit"]').click()`);
+    await wait('!document.querySelector("#vault-current-managed_drive\\\\:5")');
+    assert.equal(managedVaultPuts, 1, 'managed vault password rotation should persist updated envelope');
+    assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true);
+    console.log(
+        'PASS: Private Vault managed_drive separation, create/unlock/lock/rotate flow, .roxif workbench, and plaintext disclosure.',
     );
     await cdp('Page.navigate', { url: base + '/files' });
     await wait('location.pathname === "/files" && !!document.querySelector("[data-testid=route-announcer]")');

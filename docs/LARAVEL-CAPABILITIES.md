@@ -1,5 +1,9 @@
 # Laravel Rust capability matrix
 
+## 0.7.0 upgrade · 2026-12-27
+
+Upgraded `laravel-rust` locally (uncommitted above `9abde1b`, alongside `ROXI-MTG.12`) from `0.5.0` to `0.7.0` (`database-postgres`, `redis`, `sqs`; optional `opentelemetry`, `reverb`, `grammers-client`), adding `laravel-rust-inflector v0.7.0`, `laravel-vite-rust v0.1.2`, and `qrcode v0.14.1` (replacing `pluralizer v0.6.0`). Zero application code edits were needed for `v0.6.0`/`v0.7.0` breaking API items. Verified strict all-target Clippy across all 4 feature profiles, `route:list`/`event:list`, and 125/125 executed integration tests (1 ignored Redis socket test). Production notes to verify before deployment: `ASSET_URL`, automatic 5/min login throttling (`429` for JSON), `workflow:recover` 15-minute overdue threshold, and `SQS_REGION`.
+
 ## 0.5.0 modernization · 2026-12-26
 
 Upgraded `laravel-rust` from `0.4.0` to `0.5.0` (`database-postgres`, `redis`, `sqs`; optional `opentelemetry`, `reverb`, `grammers-client`) and completed stages `ROXI-NATIVE-01` through `ROXI-NATIVE-07` (tracked in [LARAVEL-NATIVE-ROADMAP.md](LARAVEL-NATIVE-ROADMAP.md)).

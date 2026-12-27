@@ -24,7 +24,14 @@ pub struct VaultEnvelope {
 
 #[derive(Serialize)]
 pub struct VaultSummary {
+    pub scope: String,
     pub connection_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drive_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub destination_kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drive_state: Option<String>,
     pub label: String,
     pub envelope: Option<VaultEnvelope>,
     pub updated_at_unix: Option<String>,

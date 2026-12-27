@@ -290,9 +290,13 @@ export function ManagedTelegramInbox() {
                 <ShieldAlert className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
                 <span>
                     {t(
-                        'Files received via Telegram Inbox are visible in plaintext to the service account and are imported by reference without re-uploading. Client-encrypted (.roxif / ROXIF001) payloads are excluded from automatic indexing.',
-                        'فایل‌های دریافت‌شده در صندوق ورودی تلگرام به صورت رمزنشده برای حساب سرویس قابل مشاهده هستند و بدون آپلود مجدد (با ارجاع) وارد فایل‌ها می‌شوند. فایل‌های رمزنگاری‌شده سمت کلاینت (‎.roxif / ROXIF001) به صورت خودکار فهرست نمی‌شوند.',
+                        'Files received via Telegram Inbox are visible in plaintext to the service account and are imported by reference without re-uploading. Client-encrypted (.roxif / ROXIF001) payloads are excluded from server search, Music, Gallery, and automatic indexing. Manage keys in ',
+                        'فایل‌های دریافت‌شده در صندوق ورودی تلگرام به صورت رمزنشده برای حساب سرویس قابل مشاهده هستند و بدون آپلود مجدد (با ارجاع) وارد فایل‌ها می‌شوند. فایل‌های رمزنگاری‌شده سمت کلاینت (‎.roxif / ROXIF001) از جستجوی سرور، موزیک، گالری و فهرست‌سازی خودکار خارج هستند. مدیریت کلیدها در ',
                     )}
+                    <a href="/account?section=vault" className="underline underline-offset-2">
+                        {t('Private Vault', 'Vault رمزنگاری‌شده')}
+                    </a>
+                    {t('.', '.')}
                 </span>
             </p>
 

@@ -877,6 +877,19 @@ pub fn routes(route: &mut Router) {
         )
         .middleware(crate::http::middleware::recent_password::require_recent_password)
         .middleware(LimitBody::bytes(4096));
+    route
+        .post(
+            "/protection/managed-vaults/{drive_id}",
+            crate::domains::protection::http::handlers::vaults::store_managed,
+        )
+        .middleware(LimitBody::bytes(4096));
+    route
+        .put(
+            "/protection/managed-vaults/{drive_id}",
+            crate::domains::protection::http::handlers::vaults::update_managed,
+        )
+        .middleware(crate::http::middleware::recent_password::require_recent_password)
+        .middleware(LimitBody::bytes(4096));
     route.get(
         "/protection/trusted-recipients",
         crate::domains::protection::http::handlers::devices::index_trusted_recipients,

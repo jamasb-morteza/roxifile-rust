@@ -39,3 +39,25 @@ void test('vault password and recovery secret both unlock; wrong credential and 
     await assert.rejects(unlockVault(created.envelope, 'wrong password value', context));
     await assert.rejects(unlockVault(created.envelope, 'correct horse battery', { ...context, connectionId: 10 }));
 });
+
+void test('personal and managed_drive vault session keys do not collide for identical IDs', async () => {
+    const personal = { userId: 1, connectionId: 7 };
+    const managed = { userId: 1, connectionId: 7, scope: 'managed_drive' as const };
+    const pCreated = await createVault('personal-session-pass', personal);
+    const mCreated = await createVault('managed-session-pass!', managed);
+
+    rememberVaultKey(personal, pCreated.key);
+    assert.equal(getVaultKey(personal), pCreated.key);
+    assert.equal(getVaultKey(managed), null);
+
+    rememberVaultKey(managed, mCreated.key);
+    assert.equal(getVaultKey(personal), pCreated.key);
+    assert.equal(getVaultKey(managed), mCreated.key);
+
+    lockVault(managed);
+    assert.equal(getVaultKey(personal), pCreated.key);
+    assert.equal(getVaultKey(managed), null);
+
+    lockAllVaults();
+    assert.equal(getVaultKey(personal), null);
+});

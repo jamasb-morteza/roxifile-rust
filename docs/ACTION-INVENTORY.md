@@ -223,6 +223,9 @@ Source: `src/domains/protection/actions/devices.rs`, `src/domains/protection/dto
 | `list_trusted_recipients` | Implemented in `protection/actions/devices.rs`; active trusted recipients joined against verified `active` recipient devices |
 | `trust_recipient_device` | Implemented in `protection/actions/devices.rs`; rejects self-trust, unverified devices, and fingerprint mismatches |
 | `revoke_trusted_recipient` | Implemented in `protection/actions/devices.rs`; owner-locked trusted recipient revocation |
+| `list_vaults` | Implemented in `protection/actions/vaults.rs`; lists personal authorized connections (`scope: "connection"`) and owner-only usable Managed Telegram drives (`scope: "managed_drive"`, zero internal/admin IDs) |
+| `create_vault` / `replace_vault` | Implemented in `protection/actions/vaults.rs`; opaque client-side wrapped envelope CRUD for personal connections (`PUT` requires recent password confirmation) |
+| `create_managed_vault` / `replace_managed_vault` | Implemented in `protection/actions/vaults.rs`; `POST`/`PUT /protection/managed-vaults/{drive_id}` backed by `managed_protection_vault_envelopes` (`ROXI-MTG.12`), owner-only usable drive checks (`404` on foreign/grantee/revoked), duplicate `409`, unknown-field `422`, and `require_recent_password` on `PUT` |
 
 ## Sharing, File Requests & Encrypted Grants — sharing — ROXI-15A / 15C / 15D / 15E
 
