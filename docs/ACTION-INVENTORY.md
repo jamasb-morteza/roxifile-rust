@@ -548,3 +548,15 @@ ROXI-21B.19 secure control plane: storage/actions/mesh_control_session.rs valida
 | --- | --- |
 | `storage/dto/clients.rs` & `storage/actions/clients.rs` (`sanitize_public_origin`, `sanitize_release_base_url`, `resolve_public_origin`, `resolve_client_artifact_in`, `build_client_catalog_in`, `render_posix_install_script`, `render_windows_install_script`) | Strict origin/release-URL validation, allowlisted canonical-contained binary/APK/checksum resolution under `ROXIFILE_CLIENTS_DIR` with optional HTTPS `ROXIFILE_CLIENT_RELEASE_BASE_URL` redirect fallback, and OS-aware `install.sh`/`install.ps1` generators registering the `roxifile://` URI handler |
 | `storage/http/handlers/clients.rs` (`manifest`, `install_sh`, `install_ps1`, `download`, `checksum`) | Public throttled `/clients/manifest.json`, `/clients/{platform}/install.sh`, `/clients/{platform}/install.ps1`, `/clients/{platform}/download`, and `/clients/{platform}/download.sha256` endpoints with `X-Content-Type-Options: nosniff`, plus `clients` prop passed from `storage/http/handlers/mesh.rs::page` |
+
+## Trust, Privacy & Account Control — identity (`ROXI-TRUST.01–.06`)
+
+Domain action module count: `92` top-level / `95` total (excluding `mod.rs`).
+
+| Component / Action | Implementation |
+| --- | --- |
+| `src/http/handlers/privacy.rs` (`show`, `security_txt`) | Public `GET /privacy` (`Privacy/Index` Inertia page, EN/FA RTL/LTR) and RFC 9116 `GET /.well-known/security.txt` (`text/plain; charset=utf-8`, `nosniff`, 1h cache) |
+| `identity/actions/trust.rs` (`security_overview`, `export_account_data`, `hard_delete_account`) & `identity/dto/trust.rs` | Authenticated `GET /account/security-overview` (sessions, Telegram connections, active shares, trusted recipients, protection devices, audit events, deletion blockers), secret-free `GET /account/data-export?download=1` (`roxifile-account-export-v1` + `account_data_exported` event), and password- + `DELETE`-confirmed `DELETE /account` (`3/min`, blocker checks for last admin / other users' managed drives & uploads / active leases, ordered deletes across `RESTRICT` and managed tables, zero-PII `account_hard_deleted` tombstone, best-effort `Spool::remove_deleted_account_spools` & logout) |
+| `identity/http/handlers/trust.rs` (`overview`, `export`, `destroy_account`) | Thin adapter mounted under `authenticated()` in `identity/http/handlers/account.rs` (`30/min`, `6/min`, `3/min` + `LimitBody::bytes(2048)`) |
+| `identity/actions/security.rs` | Records `account_password_changed` and `account_sessions_revoked` entries in `account_security_audit_logs` |
+| `transfers/services/engine/durable/spool.rs` (`remove_deleted_account_spools`) | Post-commit exclusive-locked unlinkat cleanup of `.data`/`.cache`/`.repair` spool files for deleted account keys (retaining `.lock` inodes) |

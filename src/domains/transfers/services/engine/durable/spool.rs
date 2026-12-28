@@ -1429,6 +1429,55 @@ impl Spool {
         })
     }
 
+    /// Best-effort post-commit cleanup for spool payloads belonging to a
+    /// permanently deleted account. Keeps stable `.lock` inodes intact so
+    /// orphan audits stay clean while unlinking `.data`, `.cache`, and `.repair`.
+    pub async fn remove_deleted_account_spools(&self, keys: &[String]) {
+        for key in keys {
+            if key_name(key, "data").is_err() {
+                continue;
+            }
+            let guard = match self.guard(key).await {
+                Ok(guard) => guard,
+                Err(error) => {
+                    tracing::warn!(spool_key = %key, error = %error, "Skipped deleted-account spool cleanup");
+                    continue;
+                }
+            };
+            let root = self.root.clone();
+            let spool = self.clone();
+            let key_owned = key.clone();
+            let result = tokio::task::spawn_blocking(move || -> laravel::Result<()> {
+                let _guard = guard;
+                spool.check_root()?;
+                private_entry(&root, &key_name(&key_owned, "lock")?, &_guard)?;
+                let mut unlinked = false;
+                for suffix in ["data", "cache", "repair"] {
+                    let name = key_name(&key_owned, suffix)?;
+                    match open_private(&root, &name, false) {
+                        Ok(file) => {
+                            fs::unlinkat(&*root, &name, AtFlags::empty())?;
+                            if file.metadata()?.nlink() != 0 {
+                                return Err(SpoolError::UnsafePath.into());
+                            }
+                            unlinked = true;
+                        }
+                        Err(e) if matches!(e.downcast_ref::<SpoolError>(), Some(SpoolError::MissingBytes)) => {}
+                        Err(e) => return Err(e),
+                    }
+                }
+                if unlinked {
+                    root.sync_all()?;
+                }
+                Ok(())
+            })
+            .await;
+            if let Err(error) = result.unwrap_or_else(|e| Err(e.into())) {
+                tracing::warn!(spool_key = %key, error = %error, "Deleted-account spool unlink failed");
+            }
+        }
+    }
+
     pub(crate) async fn deletion_guard(&self, user: i64, object: i64) -> laravel::Result<Arc<File>> {
         let identity = self.root_identity.as_str();
         let global = self.global_limit.to_db();

@@ -16,7 +16,7 @@ type Properties = {
     created_at_unix: string;
     updated_at_unix: string;
     verified_at_unix: string;
-    provider: 'telegram';
+    provider: 'telegram' | 's3' | 'local';
     connection_id: string;
     connection_kind: string;
     connection_state: string;
@@ -167,14 +167,16 @@ export default function FileProperties({
               [t('Extension', 'پسوند'), data.extension ?? '—'],
               [t('MIME type', 'نوع MIME'), data.mime_type],
               [t('MIME evidence', 'شواهد MIME'), data.mime_source],
-              [t('Provider', 'ارائه‌دهنده'), 'Telegram'],
+              [t('Provider', 'ارائه‌دهنده'), data.provider === 's3' ? t('S3-compatible', 'S3 سازگار') : 'Telegram'],
               [t('Storage connection', 'اتصال ذخیره‌سازی'), '#' + data.connection_id + ' · ' + data.connection_kind],
               [t('Connection status', 'وضعیت اتصال'), connectionState(data.connection_state)],
               [
                   t('Encryption', 'رمزنگاری'),
                   data.encryption_status === 'not_managed'
-                      ? t('Not managed by RoxiFile', 'توسط RoxiFile مدیریت نمی‌شود')
-                      : t('Unknown', 'نامشخص'),
+                      ? t('Standard (server-searchable)', 'معمولی (قابل جستجو در سرور)')
+                      : data.encryption_status === 'protected'
+                        ? t('Protected (ROXIF001 E2EE)', 'محافظت‌شده (ROXIF001 E2EE)')
+                        : t('Unknown', 'نامشخص'),
               ],
               [t('SHA-256', 'SHA-256'), data.sha256],
               [t('Created', 'ایجاد'), date(data.created_at_unix)],

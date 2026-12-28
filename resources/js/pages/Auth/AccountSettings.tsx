@@ -1,3 +1,4 @@
+import { SecurityOverviewSection } from '@/components/account/SecurityOverviewSection';
 import { DeviceKeysSection } from '@/components/account/DeviceKeysSection';
 import { VaultSection } from '@/components/account/VaultSection';
 import { PasskeysSection } from '@/components/account/PasskeysSection';
@@ -15,7 +16,7 @@ import { IconBadge, type IconTone } from '@/components/ui/icon-badge';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { AccountField, AccountStatus, useAccountText } from '@/components/account/AccountFields';
 import { Head, Form, Link, usePage } from '@inertiajs/react';
-import { KeyRound, Laptop, LockKeyhole, ShieldCheck, UserRound, HardDrive } from 'lucide-react';
+import { Activity, KeyRound, Laptop, LockKeyhole, ShieldCheck, UserRound, HardDrive } from 'lucide-react';
 import { useState } from 'react';
 import { useLocale } from '../../lib/ui-preferences';
 import { useNavigationGuard } from '../../layouts/navigation-guard';
@@ -58,7 +59,7 @@ interface Props {
     owner_id?: string;
 }
 type Section = 'profile' | 'security' | 'connections' | 'proxies' | 'encryption' | 'storage';
-type SecurityTab = 'password' | 'two_factor' | 'confirmation' | 'sessions';
+type SecurityTab = 'password' | 'two_factor' | 'confirmation' | 'sessions' | 'activity';
 type EncryptionTab = 'device_keys' | 'vault';
 type StorageTab = 'usage' | 'advanced';
 
@@ -89,6 +90,9 @@ function resolveInitialNavigation(url: string): {
             };
         case 'sessions':
             return { section: 'security', securityTab: 'sessions', encryptionTab: 'device_keys', storageTab: 'usage' };
+        case 'activity':
+        case 'privacy':
+            return { section: 'security', securityTab: 'activity', encryptionTab: 'device_keys', storageTab: 'usage' };
         case 'security':
             return { section: 'security', securityTab: 'password', encryptionTab: 'device_keys', storageTab: 'usage' };
         case 'device_keys':
@@ -419,6 +423,10 @@ export default function AccountSettings({
                                             <Laptop className="size-3.5" aria-hidden="true" />
                                             {t('Devices & sessions', 'دستگاه‌ها و نشست‌ها')}
                                         </TabsTrigger>
+                                        <TabsTrigger value="activity">
+                                            <Activity className="size-3.5" aria-hidden="true" />
+                                            {t('Activity & data', 'فعالیت و داده‌ها')}
+                                        </TabsTrigger>
                                     </TabsList>
                                     <TabsContent value="password">
                                         <Form action="/account/password" method="put" resetOnSuccess {...lifecycle}>
@@ -606,6 +614,9 @@ export default function AccountSettings({
                                                 )}
                                             </Form>
                                         </div>
+                                    </TabsContent>
+                                    <TabsContent value="activity">
+                                        <SecurityOverviewSection ownerId={owner_id} onPendingChange={setPending} />
                                     </TabsContent>
                                 </Tabs>
                             )}

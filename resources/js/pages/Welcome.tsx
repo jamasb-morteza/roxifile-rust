@@ -53,8 +53,8 @@ export default function Welcome() {
                         </h1>
                         <p className="max-w-xl text-sm leading-7 text-pretty text-muted-foreground sm:text-base">
                             {t(
-                                'Organize files, stream music, and browse your gallery across Telegram private storage, S3 buckets, and paired devices — with zero-knowledge encryption.',
-                                'فایل‌ها، موسیقی و گالری خود را روی تلگرام شخصی، فضای S3 و دستگاه‌های جفت‌شده مدیریت کنید؛ با رمزنگاری سرتاسری و تجربه کاربری مدرن و یکدست.',
+                                'Organize files, stream music, and browse your gallery across Telegram private storage, S3 buckets, and paired devices — with optional end-to-end encrypted Private Vault.',
+                                'فایل‌ها، موسیقی و گالری خود را روی تلگرام شخصی، فضای S3 و دستگاه‌های جفت‌شده مدیریت کنید؛ همراه با Vault خصوصی رمزنگاری‌شده سرتاسری (اختیاری) و تجربه کاربری یکدست.',
                             )}
                         </p>
 
@@ -97,6 +97,19 @@ export default function Welcome() {
                                 <Sparkles className="size-4 text-primary" aria-hidden="true" />
                                 {t('Try interactive preview', 'پیش‌نمایش تعاملی')}
                             </a>
+                            <Link
+                                href="/privacy"
+                                className={buttonVariants({
+                                    variant: 'ghost',
+                                    className: 'h-10 rounded-xl px-3.5 text-muted-foreground hover:text-foreground',
+                                })}
+                            >
+                                <ShieldCheck
+                                    className="size-4 text-emerald-600 dark:text-emerald-400"
+                                    aria-hidden="true"
+                                />
+                                {t('Security & privacy', 'امنیت و حریم خصوصی')}
+                            </Link>
                         </div>
                     </div>
 

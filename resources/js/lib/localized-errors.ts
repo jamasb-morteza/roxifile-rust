@@ -38,6 +38,22 @@ const FIELD_LABELS_FA: Record<string, string> = {
 };
 
 const MESSAGE_MAP_FA: ReadonlyArray<readonly [RegExp, string]> = [
+    [
+        /^Type DELETE to confirm permanent account deletion\.?$/i,
+        'برای تأیید حذف دائمی حساب، عبارت DELETE را وارد کنید.',
+    ],
+    [
+        /^You are the last administrator; assign another administrator before deleting this account\.?$/i,
+        'شما آخرین مدیر سیستم هستید؛ پیش از حذف حساب، مدیر دیگری تعیین کنید.',
+    ],
+    [
+        /^Active managed Telegram drives for other users depend on this account\.?$/i,
+        'درایوهای مدیریت‌شدهٔ تلگرام سایر کاربران به این حساب وابسته هستند.',
+    ],
+    [
+        /^Finish or cancel active transfers before deleting your account\.?$/i,
+        'پیش از حذف حساب، انتقال‌های فعال را تمام یا لغو کنید.',
+    ],
     [/^Operational alert not found\.?$/i, 'هشدار عملیاتی پیدا نشد.'],
     [/^Local volume storage is disabled\.?$/i, 'فضای ذخیره‌سازی حجم محلی غیرفعال است.'],
     [/^Local volume storage is read-only\.?$/i, 'حجم محلی در حالت فقط‌خواندنی است.'],

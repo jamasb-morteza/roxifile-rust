@@ -169,6 +169,11 @@ pub fn routes(route: &mut Router) {
         .middleware(Throttle::per_minute(15).bucket("managed-inbox-retry"))
         .middleware(LimitBody::bytes(0));
     route.get("/", welcome::show);
+    route.get("/privacy", crate::http::handlers::privacy::show);
+    route.get(
+        "/.well-known/security.txt",
+        crate::http::handlers::privacy::security_txt,
+    );
     route.get("/help", crate::http::handlers::help::show);
     route.get("/offline", crate::http::handlers::offline::show);
     route.get("/offline-shell", crate::http::handlers::offline::shell);

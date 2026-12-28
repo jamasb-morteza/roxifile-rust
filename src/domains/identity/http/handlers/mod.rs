@@ -8,3 +8,4 @@ pub(super) mod passkeys;
 pub(crate) mod plans;
 pub(crate) mod telegram;
 pub(super) mod totp;
+pub(super) mod trust;

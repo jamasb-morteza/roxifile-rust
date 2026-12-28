@@ -19,6 +19,7 @@ import {
     readRecoveryKit,
     unlockVault,
 } from '@/lib/roxif001-crypto';
+import { vaultIrreversibleLossCopy } from '@/lib/trust-privacy';
 import { useLocale } from '@/lib/ui-preferences';
 import { getVaultKey, lockVault, rememberVaultKey, subscribeVaultLock } from '@/lib/vault-session';
 
@@ -181,6 +182,12 @@ export function VaultSection({ ownerId }: { ownerId?: string }) {
                         'اطلاعیهٔ شفافیت تلگرام: آپلودهای معمولی تلگرام و فایل‌های واردشده از صندوق ورودی به‌صورت رمزنشده برای حساب سرویس (و اعضای کانال/گروه) قابل مشاهده هستند. فایل‌های Vault خصوصی که در همین مرورگر رمزنگاری می‌شوند (‎.roxif / ROXIF001) به‌صورت رمزشده نگهداری می‌شوند و از جستجو، پیش‌نمایش، موزیک و گالری سرور خارج هستند.',
                     )}
                 </span>
+            </p>
+            <p
+                data-vault-irreversible-warning
+                className="rounded-md border border-amber-500/35 bg-amber-500/5 p-3 text-xs font-medium text-foreground"
+            >
+                {vaultIrreversibleLossCopy(locale)}
             </p>
             <p className="text-sm text-muted-foreground">
                 {t(

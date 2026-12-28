@@ -114,6 +114,7 @@ import FileProperties from '../../components/file-manager/FileProperties';
 
 import FilePreview from '../../components/file-manager/FilePreview';
 import { isEncryptedCatalogEntry } from '../../lib/protected-transfer';
+import { protectionBadgeCopy } from '../../lib/trust-privacy';
 
 const button = buttonVariants({ variant: 'outline', size: 'sm' });
 type Collection = 'favorites' | 'recent' | 'duplicates';
@@ -1324,27 +1325,50 @@ function FileManager({
                             <CatalogIcon kind={entry.kind} mime={entry.kind === 'file' ? entry.mime_type : null} />
                             <div className="min-w-0 wrap-anywhere">
                                 {entry.kind === 'directory' && !trash ? (
-                                    <Link
-                                        className="text-[13px] font-medium hover:underline"
-                                        href={url('/files', entry.id)}
-                                        onClick={(e) => {
-                                            if (unavailable) e.preventDefault();
-                                        }}
-                                    >
-                                        {entry.name}
-                                    </Link>
+                                    <span className="inline-flex min-w-0 items-center gap-1.5">
+                                        <Link
+                                            className="text-[13px] font-medium hover:underline"
+                                            href={url('/files', entry.id)}
+                                            onClick={(e) => {
+                                                if (unavailable) e.preventDefault();
+                                            }}
+                                        >
+                                            {entry.name}
+                                        </Link>
+                                        <Badge
+                                            variant="outline"
+                                            data-protection-badge="standard-folder"
+                                            title={protectionBadgeCopy('standard-folder', locale).title}
+                                            className="hidden shrink-0 px-1.5 py-0 text-[10px] font-normal text-muted-foreground sm:inline-flex"
+                                        >
+                                            {protectionBadgeCopy('standard-folder', locale).label}
+                                        </Badge>
+                                    </span>
                                 ) : (
                                     <span className="inline-flex min-w-0 items-center gap-1.5 text-[13px] font-medium">
                                         <span>{entry.name}</span>
-                                        {entry.kind === 'file' && isEncryptedCatalogEntry(entry) && (
+                                        {entry.kind === 'file' && isEncryptedCatalogEntry(entry) ? (
                                             <Badge
                                                 variant="outline"
                                                 data-encrypted-badge="true"
-                                                className="inline-flex shrink-0 items-center gap-1 px-1.5 py-0 text-[10px]"
+                                                data-protection-badge="protected"
+                                                title={protectionBadgeCopy('protected', locale).title}
+                                                className="inline-flex shrink-0 items-center gap-1 border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0 text-[10px] text-emerald-700 dark:text-emerald-300"
                                             >
                                                 <LockKeyhole className="size-2.5" aria-hidden="true" />
-                                                {t('Encrypted', 'رمزنگاری‌شده')}
+                                                {protectionBadgeCopy('protected', locale).label}
                                             </Badge>
+                                        ) : (
+                                            entry.kind === 'file' && (
+                                                <Badge
+                                                    variant="outline"
+                                                    data-protection-badge="standard"
+                                                    title={protectionBadgeCopy('standard', locale).title}
+                                                    className="hidden shrink-0 px-1.5 py-0 text-[10px] font-normal text-muted-foreground sm:inline-flex"
+                                                >
+                                                    {protectionBadgeCopy('standard', locale).label}
+                                                </Badge>
+                                            )
                                         )}
                                         {entry.kind === 'file' && !trash && pinnedFileIds.has(entry.id) && (
                                             <HardDriveDownload
@@ -2191,11 +2215,42 @@ function FileManager({
                                                 ) : (
                                                     <p className="truncate text-xs font-medium">{entry.name}</p>
                                                 )}
-                                                <p className="truncate text-[11px] text-muted-foreground" dir="ltr">
-                                                    {entry.kind === 'file'
-                                                        ? sizeLabel(entry.size_bytes)
-                                                        : t('Folder', 'پوشه')}
-                                                </p>
+                                                <div className="flex items-center justify-between gap-1">
+                                                    <p className="truncate text-[11px] text-muted-foreground" dir="ltr">
+                                                        {entry.kind === 'file'
+                                                            ? sizeLabel(entry.size_bytes)
+                                                            : t('Folder', 'پوشه')}
+                                                    </p>
+                                                    {entry.kind === 'file' && isEncryptedCatalogEntry(entry) ? (
+                                                        <Badge
+                                                            variant="outline"
+                                                            data-encrypted-badge="true"
+                                                            data-protection-badge="protected"
+                                                            className="shrink-0 border-emerald-500/30 bg-emerald-500/10 px-1 py-0 text-[9px] text-emerald-700 dark:text-emerald-300"
+                                                        >
+                                                            {protectionBadgeCopy('protected', locale).label}
+                                                        </Badge>
+                                                    ) : (
+                                                        <Badge
+                                                            variant="outline"
+                                                            data-protection-badge={
+                                                                entry.kind === 'directory'
+                                                                    ? 'standard-folder'
+                                                                    : 'standard'
+                                                            }
+                                                            className="shrink-0 px-1 py-0 text-[9px] font-normal text-muted-foreground"
+                                                        >
+                                                            {
+                                                                protectionBadgeCopy(
+                                                                    entry.kind === 'directory'
+                                                                        ? 'standard-folder'
+                                                                        : 'standard',
+                                                                    locale,
+                                                                ).label
+                                                            }
+                                                        </Badge>
+                                                    )}
+                                                </div>
                                             </div>
                                         </div>
                                     );

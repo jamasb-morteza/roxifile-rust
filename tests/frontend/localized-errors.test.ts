@@ -241,4 +241,24 @@ void test('Local volume storage errors map to accurate Persian guidance', () => 
         localizeServerError(409, 'Verified on Telegram, but deleting source S3 object failed; retry settlement.', 'fa'),
         /حذف نسخهٔ مبدأ از S3 ناموفق بود/,
     );
+    assert.match(
+        localizeServerError(422, 'Type DELETE to confirm permanent account deletion.', 'fa'),
+        /عبارت DELETE را وارد کنید/,
+    );
+    assert.match(
+        localizeServerError(
+            409,
+            'You are the last administrator; assign another administrator before deleting this account.',
+            'fa',
+        ),
+        /آخرین مدیر سیستم/,
+    );
+    assert.match(
+        localizeServerError(409, 'Active managed Telegram drives for other users depend on this account.', 'fa'),
+        /درایوهای مدیریت‌شدهٔ تلگرام سایر کاربران/,
+    );
+    assert.match(
+        localizeServerError(409, 'Finish or cancel active transfers before deleting your account.', 'fa'),
+        /انتقال‌های فعال را تمام یا لغو کنید/,
+    );
 });

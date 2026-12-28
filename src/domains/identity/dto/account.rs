@@ -1,5 +1,5 @@
 use crate::models::User;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 pub(crate) struct GetAccountDetailsDto<'a> {
     pub actor: &'a User,
@@ -25,7 +25,7 @@ pub(crate) struct TelegramIdentitySummary {
     pub(crate) first_name: String,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct WebSession {
     pub(crate) current: bool,
     pub(crate) ip_address: Option<String>,
@@ -33,7 +33,7 @@ pub(crate) struct WebSession {
     pub(crate) last_activity_unix: String,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct TelegramConnectionSummary {
     pub(crate) id: String,
     pub(crate) kind: String,

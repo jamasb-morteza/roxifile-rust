@@ -629,13 +629,23 @@ export default function AppShell({
                         aria-current={page.component === 'Help/Index' ? 'page' : undefined}
                         aria-disabled={navigationBlocked || undefined}
                         onClick={guardNavigation}
-                        className="mb-2 flex h-8 w-full items-center gap-2 rounded-xl border border-transparent px-2 text-xs font-medium text-sidebar-foreground/85 transition-all hover:bg-sidebar-accent/75 hover:text-sidebar-foreground focus-visible:outline-2 focus-visible:outline-ring aria-[current=page]:border-primary/25 aria-[current=page]:bg-primary/10 aria-[current=page]:text-foreground aria-disabled:opacity-50"
+                        className="mb-1 flex h-8 w-full items-center gap-2 rounded-xl border border-transparent px-2 text-xs font-medium text-sidebar-foreground/85 transition-all hover:bg-sidebar-accent/75 hover:text-sidebar-foreground focus-visible:outline-2 focus-visible:outline-ring aria-[current=page]:border-primary/25 aria-[current=page]:bg-primary/10 aria-[current=page]:text-foreground aria-disabled:opacity-50"
                     >
                         <IconBadge icon={CircleHelp} tone="indigo" size="xs" />
                         <span className="truncate">{t('Help', 'راهنما')}</span>
                         {pendingHref === '/help' && (
                             <Spinner className="ms-auto size-3.5 shrink-0 text-primary" aria-hidden="true" />
                         )}
+                    </Link>
+                    <Link
+                        href="/privacy"
+                        data-sidebar-privacy
+                        aria-disabled={navigationBlocked || undefined}
+                        onClick={guardNavigation}
+                        className="mb-2 flex h-7 w-full items-center gap-2 rounded-xl border border-transparent px-2 text-[11px] font-medium text-muted-foreground transition-all hover:bg-sidebar-accent/75 hover:text-sidebar-foreground focus-visible:outline-2 focus-visible:outline-ring aria-disabled:opacity-50"
+                    >
+                        <ShieldCheck className="size-3.5 shrink-0" aria-hidden="true" />
+                        <span className="truncate">{t('Security & privacy', 'امنیت و حریم خصوصی')}</span>
                     </Link>
                     {profileMenu()}
                 </div>

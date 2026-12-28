@@ -177,6 +177,16 @@ pub fn routes(route: &mut Router) {
             .post("/account/revoke-other-sessions", revoke)
             .middleware(Throttle::per_minute(5).bucket("account-revoke"))
             .middleware(LimitBody::bytes(8192));
+        route
+            .get("/account/security-overview", super::trust::overview)
+            .middleware(Throttle::per_minute(30).bucket("account-security-overview"));
+        route
+            .get("/account/data-export", super::trust::export)
+            .middleware(Throttle::per_minute(6).bucket("account-data-export"));
+        route
+            .delete("/account", super::trust::destroy_account)
+            .middleware(Throttle::per_minute(3).bucket("account-delete"))
+            .middleware(LimitBody::bytes(2048));
     });
     route.middleware(admin()).group(|route| {
         route.get("/admin", super::administrators::dashboard);

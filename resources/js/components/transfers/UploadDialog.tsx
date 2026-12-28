@@ -35,6 +35,7 @@ import { Input } from '@/components/ui/input';
 import { Spinner } from '@/components/ui/spinner';
 import { Switch } from '@/components/ui/switch';
 import { json, type Locale } from '@/lib/catalog-ui';
+import { protectionBadgeCopy, vaultIrreversibleLossCopy } from '@/lib/trust-privacy';
 import { unlockVault, type VaultContext, type VaultEnvelope, type VaultScope } from '@/lib/roxif001-crypto';
 import { getVaultKey, rememberVaultKey, subscribeVaultLock } from '@/lib/vault-session';
 import { formatUploadDriveCards, isRecipientDrive, type UploadDriveLike } from './upload-drive-options';
@@ -602,8 +603,31 @@ export function UploadDialog({
                                                     </span>
                                                 </label>
                                                 <div className="flex shrink-0 items-center gap-2">
-                                                    <Badge variant={isVaultUnlocked ? 'secondary' : 'outline'}>
-                                                        {isVaultUnlocked ? t('Unlocked', 'باز') : t('Locked', 'قفل')}
+                                                    <Badge
+                                                        data-upload-mode-badge={
+                                                            encryptInBrowser && isVaultUnlocked
+                                                                ? 'protected'
+                                                                : 'standard'
+                                                        }
+                                                        variant={
+                                                            encryptInBrowser && isVaultUnlocked
+                                                                ? 'secondary'
+                                                                : 'outline'
+                                                        }
+                                                        className={
+                                                            encryptInBrowser && isVaultUnlocked
+                                                                ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                                                                : ''
+                                                        }
+                                                    >
+                                                        {
+                                                            protectionBadgeCopy(
+                                                                encryptInBrowser && isVaultUnlocked
+                                                                    ? 'protected'
+                                                                    : 'standard',
+                                                                locale,
+                                                            ).label
+                                                        }
                                                     </Badge>
                                                     <Switch
                                                         data-upload-encrypt-toggle
@@ -625,12 +649,17 @@ export function UploadDialog({
                                                 </div>
                                             </div>
                                             {encryptInBrowser && isVaultUnlocked && (
-                                                <p className="text-[11px] leading-5 text-muted-foreground">
-                                                    {t(
-                                                        'Files up to 64 MiB are encrypted locally as .roxif (ROXIF001) before upload. Encrypted metadata stays in this browser only.',
-                                                        'فایل‌ها تا ۶۴ مگابایت پیش از آپلود به‌صورت محلی با قالب ‎.roxif (ROXIF001) رمزنگاری می‌شوند و فرادادهٔ رمزشده فقط در همین مرورگر نگهداری می‌شود.',
-                                                    )}
-                                                </p>
+                                                <div className="space-y-1 text-[11px] leading-5 text-muted-foreground">
+                                                    <p>
+                                                        {t(
+                                                            'Files up to 64 MiB are encrypted locally as .roxif (ROXIF001) before upload. Encrypted metadata stays in this browser only.',
+                                                            'فایل‌ها تا ۶۴ مگابایت پیش از آپلود به‌صورت محلی با قالب ‎.roxif (ROXIF001) رمزنگاری می‌شوند و فرادادهٔ رمزشده فقط در همین مرورگر نگهداری می‌شود.',
+                                                        )}
+                                                    </p>
+                                                    <p className="text-amber-700 dark:text-amber-300">
+                                                        {vaultIrreversibleLossCopy(locale)}
+                                                    </p>
+                                                </div>
                                             )}
                                             {!isVaultUnlocked && showUnlock && (
                                                 <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border/75 bg-background p-2">

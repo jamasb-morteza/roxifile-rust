@@ -21,6 +21,13 @@
 
 **Notice:** Automated security tests and `scripts/qa-security-audit.sh` establish local control correctness; external cryptographic certification, dependency CVE audit, and independent third-party penetration testing remain open pre-release gates.
 
+## Verifiable Trust, Responsible Disclosure & Source Transparency (`ROXI-TRUST`)
+
+- **Public Security & Privacy Policy:** [`/privacy`](../resources/js/pages/Privacy/Index.tsx) publishes the plain-language EN/FA data-boundary table, honest MTProto session-at-rest disclosure, and open limitations from [KNOWN-LIMITATIONS.md](KNOWN-LIMITATIONS.md).
+- **Responsible Disclosure:** RFC 9116 `/.well-known/security.txt` is served directly by the web application (`src/http/handlers/privacy.rs`).
+- **Self-Hosting:** High-sensitivity operators can audit and run their own instance following [SELF-HOSTING.md](SELF-HOSTING.md).
+- **Core Crypto & Session Source Paths:** Client-side encryption lives in `resources/js/lib/roxif001-crypto.ts`; MTProto session encryption-at-rest and RPC-only runtime boundaries live in `src/domains/telegram/services/{session,runtime}.rs`. Evaluating open/source-available publication of these modules and signed desktop/mobile release artifacts remains tracked alongside the open independent cryptographic review and penetration test (`ROXI-23A`, `ROXI-27A.13`).
+
 ## Trust, Transparency & Consent Center (`ROXI-TRUST` — Post-S3)
 
 Planned user-facing trust UX, honest `ROXIF001` vs. standard boundary disclosures, tiered Telegram connection transparency, opt-in Consent Center, pseudonymized music-taste sharing, ethical badges, and scoped AI/MCP access controls are specified in [TRUST-AND-PRIVACY.md](TRUST-AND-PRIVACY.md) and scheduled after S3 in [ROADMAP.md](ROADMAP.md#post-s3-track--trust-privacy-telegram-transparency--consent-center-roxi-trust).

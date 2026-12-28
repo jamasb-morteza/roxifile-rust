@@ -2149,12 +2149,21 @@ export default memo(function TransferManager({
                                                                         : 'text-xs text-muted-foreground'
                                                                 }
                                                             >
-                                                                {u.protected && (
+                                                                {u.protected ? (
                                                                     <Badge
                                                                         variant="outline"
-                                                                        className="me-1.5 text-[10px]"
+                                                                        data-transfer-protection="protected"
+                                                                        className="me-1.5 border-emerald-500/30 bg-emerald-500/10 text-[10px] text-emerald-700 dark:text-emerald-300"
                                                                     >
-                                                                        {t('Protected', 'محافظت‌شده')}
+                                                                        {t('Protected (E2EE)', 'محافظت‌شده (E2EE)')}
+                                                                    </Badge>
+                                                                ) : (
+                                                                    <Badge
+                                                                        variant="outline"
+                                                                        data-transfer-protection="standard"
+                                                                        className="me-1.5 text-[10px] text-muted-foreground"
+                                                                    >
+                                                                        {t('Standard', 'معمولی')}
                                                                     </Badge>
                                                                 )}
                                                                 {stateLabel(
