@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
     ROXIF001_CHUNK_SIZE,
     ROXIF001_HEADER_SIZE,
+    buildEncryptedGrantScope,
     changeVaultPassword,
     computeDeviceProofDigest,
     createRecoveryKit,
@@ -10,12 +11,14 @@ import {
     createVault,
     decryptContents,
     decryptMetadata,
+    encodeRoxif001HeaderBase64,
     encryptContents,
     encryptMetadata,
     encryptedSize,
     exportPublicKeySpkiBase64,
     importPublicKeySpkiBase64,
     parseRoxif001Header,
+    peekRoxif001Header,
     readRecoveryKit,
     sharingDeviceFingerprint,
     unlockVault,
@@ -220,4 +223,61 @@ void test('managed_drive vaults are cryptographically domain-separated from pers
     assert.deepEqual(await decryptContents(sealed.ciphertext, managedKey, managed), payload);
     await assert.rejects(() => decryptContents(sealed.ciphertext, managedKey, personal));
     await assert.rejects(() => decryptContents(sealed.ciphertext, personalCreated.key, managed));
+});
+
+void test('peekRoxif001Header, encodeRoxif001HeaderBase64, and buildEncryptedGrantScope match personal and managed domains', async () => {
+    const personalCtx: VaultContext = { userId: 10, connectionId: 25 };
+    const managedCtx: VaultContext = { userId: 10, connectionId: 25, scope: 'managed_drive' };
+    const { key: personalKey } = await createVault('personal-pass-123', personalCtx);
+    const { key: managedKey } = await createVault('managed-pass-1234', managedCtx);
+    const sealedPersonal = await encryptContents(new TextEncoder().encode('hello'), personalKey, personalCtx);
+    const sealedManaged = await encryptContents(new TextEncoder().encode('world'), managedKey, managedCtx);
+
+    assert.deepEqual(peekRoxif001Header(sealedPersonal.header), {
+        plaintextSize: 5,
+        connectionId: 25,
+        chunkSize: ROXIF001_CHUNK_SIZE,
+    });
+    const encoded = encodeRoxif001HeaderBase64(sealedPersonal.header);
+    assert.equal(encoded.length, 88);
+    assert.throws(() => peekRoxif001Header(sealedPersonal.header.subarray(0, 32)));
+    assert.throws(() => encodeRoxif001HeaderBase64(new Uint8Array(10)));
+
+    const bob = await createSharingDeviceKey();
+    const bobFp = await sharingDeviceFingerprint(bob.publicKey);
+    const pScope = buildEncryptedGrantScope({
+        instance: 'roxi-test',
+        ownerId: 10,
+        connectionId: 25,
+        fileId: 77,
+        recipientId: 99,
+        recipientDeviceId: 5,
+        recipientFingerprint: bobFp,
+        header: encoded,
+    });
+    const mHeader = encodeRoxif001HeaderBase64(sealedManaged.header);
+    const mScope = buildEncryptedGrantScope({
+        instance: 'roxi-test',
+        ownerId: 10,
+        connectionId: 25,
+        scope: 'managed_drive',
+        fileId: 77,
+        recipientId: 99,
+        recipientDeviceId: 5,
+        recipientFingerprint: bobFp,
+        header: mHeader,
+    });
+    assert.equal(pScope.grantId, 'device-5');
+    assert.equal(mScope.grantId, 'managed-device-5');
+    const pEnv = await wrapSharedFileKey(personalKey, bob.publicKey, pScope);
+    const mEnv = await wrapSharedFileKey(managedKey, bob.publicKey, mScope);
+    assert.deepEqual(
+        await unwrapAndDecryptSharedFile(sealedPersonal.ciphertext, bob.privateKey, pScope, pEnv),
+        new TextEncoder().encode('hello'),
+    );
+    assert.deepEqual(
+        await unwrapAndDecryptSharedFile(sealedManaged.ciphertext, bob.privateKey, mScope, mEnv),
+        new TextEncoder().encode('world'),
+    );
+    await assert.rejects(() => unwrapAndDecryptSharedFile(sealedManaged.ciphertext, bob.privateKey, pScope, mEnv));
 });

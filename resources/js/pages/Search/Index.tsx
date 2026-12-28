@@ -17,6 +17,7 @@ import {
     Folder,
     FolderSearch,
     Image as ImageIcon,
+    LockKeyhole,
     Music as MusicIcon,
     RotateCcw,
     Search as SearchIcon,
@@ -28,9 +29,19 @@ import {
 import CatalogIcon from '../../components/file-manager/CatalogIcon';
 import { useNavigationGuard } from '../../layouts/navigation-guard';
 import { useLocale } from '../../lib/ui-preferences';
-import { Head, Link } from '@inertiajs/react';
-import { useEffect, useRef, useState } from 'react';
+import { Head, Link, usePage } from '@inertiajs/react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { json, mutate, type Page } from '../../lib/catalog-ui';
+import {
+    filterProtectedItems,
+    stripProtectedPredicatesForServer,
+    type ProtectedCatalogItem,
+    type ProtectedRule,
+    type ProtectedSearchQuery,
+} from '../../lib/protected-metadata-search';
+import { decryptProtectedIndex, listProtectedIndexEntries } from '../../lib/protected-transfer';
+import { unlockVault, type VaultContext, type VaultEnvelope, type VaultScope } from '../../lib/roxif001-crypto';
+import { getVaultKey, rememberVaultKey, subscribeVaultLock } from '../../lib/vault-session';
 import ConditionEditor, { type Rule } from '../../components/search/ConditionEditor';
 import AiOrganizationPanel from '../../components/search/AiOrganizationPanel';
 
@@ -114,7 +125,45 @@ function initialTagQuery(): string | undefined {
 
 export default function Search() {
     const locale = useLocale();
+    const pageProps = usePage<{ auth?: { user?: { id?: string | number } | null } }>().props;
+    const ownerId = pageProps.auth?.user?.id != null ? String(pageProps.auth.user.id) : null;
     const [initialTag] = useState<string | undefined>(() => initialTagQuery());
+    const [vaultSearchOpen, setVaultSearchOpen] = useState(false);
+    const [vaultOnlyMode, setVaultOnlyMode] = useState(false);
+    const [protectedItems, setProtectedItems] = useState<ProtectedCatalogItem[]>([]);
+    const [lockedVaultContexts, setLockedVaultContexts] = useState<Array<{ scope: VaultScope; connectionId: number }>>(
+        [],
+    );
+    const [vaultList, setVaultList] = useState<
+        Array<{
+            scope?: VaultScope;
+            connection_id: string;
+            drive_id?: string;
+            label: string;
+            envelope: VaultEnvelope | null;
+        }>
+    >([]);
+    const [vaultUnlockPassword, setVaultUnlockPassword] = useState('');
+    const [vaultUnlockError, setVaultUnlockError] = useState('');
+    const [vaultUnlockBusy, setVaultUnlockBusy] = useState(false);
+    const [vaultRevision, setVaultRevision] = useState(0);
+    const localIndexCount = useMemo(
+        () => (ownerId ? listProtectedIndexEntries(ownerId).length : 0),
+        [ownerId, vaultRevision],
+    );
+    const lockVersion = useSyncExternalStore(subscribeVaultLock, () =>
+        lockedVaultContexts
+            .map((ctx) =>
+                getVaultKey({
+                    userId: Number(ownerId ?? 0),
+                    connectionId: ctx.connectionId,
+                    ...(ctx.scope === 'managed_drive' ? { scope: 'managed_drive' as const } : {}),
+                })
+                    ? '1'
+                    : '0',
+            )
+            .join(''),
+    );
     const [definition, setDefinition] = useState<Definition>(() =>
         initialTag ? { ...initial, tags: [initialTag], tag_mode: 'all' } : initial,
     );
@@ -181,10 +230,127 @@ export default function Search() {
         change({ ...definition, [key]: value });
     }
     useEffect(() => {
+        if (!ownerId || (!vaultSearchOpen && localIndexCount === 0)) return;
+        let cancelled = false;
+        void decryptProtectedIndex(ownerId, getVaultKey).then((res) => {
+            if (!cancelled) {
+                setProtectedItems(res.items);
+                setLockedVaultContexts(res.lockedContexts);
+            }
+        });
+        if (vaultSearchOpen && vaultList.length === 0) {
+            void json<{
+                data?: Array<{
+                    scope?: VaultScope;
+                    connection_id: string;
+                    drive_id?: string;
+                    label: string;
+                    envelope: VaultEnvelope | null;
+                }>;
+            }>('/protection/vaults')
+                .then((res) => {
+                    if (!cancelled && Array.isArray(res?.data)) setVaultList(res.data);
+                })
+                .catch(() => {
+                    /* Fail soft in lightweight fixtures. */
+                });
+        }
+        return () => {
+            cancelled = true;
+        };
+    }, [ownerId, vaultSearchOpen, localIndexCount, vaultRevision, lockVersion, vaultList.length]);
+
+    const filteredProtectedItems = useMemo(() => {
+        if (!vaultSearchOpen && protectedItems.length === 0) return [];
+        const query: ProtectedSearchQuery = {
+            q: definition.q,
+            mode: (definition.mode as ProtectedSearchQuery['mode']) ?? 'contains',
+            kind: definition.kind as ProtectedSearchQuery['kind'],
+            mime: definition.mime,
+            extension: definition.extension,
+            min_size: definition.min_size,
+            max_size: definition.max_size,
+            created_after: definition.created_after,
+            created_before: definition.created_before,
+            updated_after: definition.updated_after,
+            updated_before: definition.updated_before,
+            favorite: definition.favorite,
+            description: definition.description,
+            metadata_key: definition.metadata_key,
+            metadata_value: definition.metadata_value,
+            tags: definition.tags,
+            tag_mode: definition.tag_mode,
+            exclude_tags: definition.exclude_tags,
+            sort: (definition.sort as ProtectedSearchQuery['sort']) ?? 'updated',
+            direction: (definition.direction as ProtectedSearchQuery['direction']) ?? 'desc',
+            conditions: definition.conditions as ProtectedRule | undefined,
+        };
+        return filterProtectedItems(protectedItems, query);
+    }, [vaultSearchOpen, protectedItems, definition]);
+
+    async function handleUnlockSearchVault(ctx: { scope: VaultScope; connectionId: number }) {
+        if (!ownerId || !vaultUnlockPassword) return;
+        setVaultUnlockBusy(true);
+        setVaultUnlockError('');
+        let candidates = vaultList;
+        if (candidates.length === 0) {
+            try {
+                const res = await json<{
+                    data?: Array<{
+                        scope?: VaultScope;
+                        connection_id: string;
+                        drive_id?: string;
+                        label: string;
+                        envelope: VaultEnvelope | null;
+                    }>;
+                }>('/protection/vaults');
+                if (Array.isArray(res?.data)) {
+                    candidates = res.data;
+                    setVaultList(res.data);
+                }
+            } catch {
+                /* Handled by missing match below. */
+            }
+        }
+        const match = candidates.find((v) => {
+            const s: VaultScope = v.scope === 'managed_drive' ? 'managed_drive' : 'connection';
+            const id = Number(s === 'managed_drive' ? (v.drive_id ?? v.connection_id) : v.connection_id);
+            return s === ctx.scope && id === ctx.connectionId;
+        });
+        if (!match?.envelope) {
+            setVaultUnlockBusy(false);
+            setVaultUnlockError(t('Vault envelope unavailable.', 'پوشش Vault در دسترس نیست.'));
+            return;
+        }
+        try {
+            const fullContext: VaultContext = {
+                userId: Number(ownerId),
+                connectionId: ctx.connectionId,
+                ...(ctx.scope === 'managed_drive' ? { scope: 'managed_drive' as const } : {}),
+            };
+            const key = await unlockVault(match.envelope, vaultUnlockPassword, fullContext);
+            rememberVaultKey(fullContext, key);
+            setVaultUnlockPassword('');
+            setVaultRevision((v) => v + 1);
+        } catch {
+            setVaultUnlockError(t('Incorrect vault password.', 'رمز Vault نادرست است.'));
+        } finally {
+            setVaultUnlockBusy(false);
+        }
+    }
+
+    useEffect(() => {
+        if (vaultOnlyMode) {
+            setPage(emptyPage);
+            setError(false);
+            setBusy(false);
+            return;
+        }
         const controller = new AbortController();
         const timer = window.setTimeout(async () => {
             try {
-                const params = new URLSearchParams({ spec: JSON.stringify(definition) });
+                const safeSpec = vaultSearchOpen ? stripProtectedPredicatesForServer(definition) : definition;
+                const params = new URLSearchParams({ spec: JSON.stringify(safeSpec) });
                 if (cursor) params.set('cursor', cursor);
                 const result = await json<Page<Entry>>('/search/results?' + params, { signal: controller.signal });
                 if (!controller.signal.aborted) {
@@ -204,7 +370,7 @@ export default function Search() {
             controller.abort();
             window.clearTimeout(timer);
         };
-    }, [definition, cursor, revision]);
+    }, [definition, cursor, revision, vaultOnlyMode, vaultSearchOpen]);
     useEffect(() => {
         const controller = new AbortController();
         setSavedLoading(true);
@@ -542,7 +708,131 @@ export default function Search() {
                             <Star className={`size-3.5 ${iconToneClass('amber')}`} aria-hidden="true" />
                             {t('Favorites', 'علاقه‌مندی‌ها')}
                         </Button>
+                        <Button
+                            type="button"
+                            size="sm"
+                            data-protected-search-toggle
+                            variant={vaultSearchOpen ? 'secondary' : 'outline'}
+                            aria-pressed={vaultSearchOpen}
+                            onClick={() => {
+                                const next = !vaultSearchOpen;
+                                setVaultSearchOpen(next);
+                                if (!next) setVaultOnlyMode(false);
+                            }}
+                        >
+                            <LockKeyhole className={`size-3.5 ${iconToneClass('emerald')}`} aria-hidden="true" />
+                            {t('Private Vault (local)', 'Vault خصوصی (محلی)')}
+                            {localIndexCount > 0 && (
+                                <Badge variant="outline" className="h-4 min-w-4 px-1 text-[10px] tabular-nums">
+                                    {localIndexCount}
+                                </Badge>
+                            )}
+                        </Button>
                     </div>
+                    {vaultSearchOpen && (
+                        <section
+                            data-protected-search-panel
+                            className="space-y-2.5 rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-3 text-xs"
+                        >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="flex items-center gap-1.5 font-medium">
+                                    <LockKeyhole
+                                        className="size-3.5 text-emerald-600 dark:text-emerald-400"
+                                        aria-hidden="true"
+                                    />
+                                    {t(
+                                        'Local encrypted index — plaintext queries stay in this browser.',
+                                        'نمایهٔ رمزشدهٔ محلی — عبارت جستجو در همین مرورگر می‌ماند.',
+                                    )}
+                                </span>
+                                <label className="inline-flex cursor-pointer items-center gap-2">
+                                    <Switch
+                                        data-vault-only-toggle
+                                        checked={vaultOnlyMode}
+                                        onCheckedChange={setVaultOnlyMode}
+                                    />
+                                    <span>
+                                        {t(
+                                            'Vault only (do not send query to server)',
+                                            'فقط Vault (عدم ارسال جستجو به سرور)',
+                                        )}
+                                    </span>
+                                </label>
+                            </div>
+                            {lockedVaultContexts.length > 0 && (
+                                <div className="flex flex-wrap items-center gap-2 rounded-md border border-border/75 bg-background p-2">
+                                    <Input
+                                        type="password"
+                                        autoComplete="off"
+                                        placeholder={t('Unlock Vault password', 'رمز باز کردن Vault')}
+                                        value={vaultUnlockPassword}
+                                        onChange={(e) => setVaultUnlockPassword(e.target.value)}
+                                        className="h-8 min-w-[160px] flex-1 text-xs"
+                                    />
+                                    <Button
+                                        type="button"
+                                        size="sm"
+                                        loading={vaultUnlockBusy}
+                                        disabled={!vaultUnlockPassword}
+                                        onClick={() => void handleUnlockSearchVault(lockedVaultContexts[0])}
+                                    >
+                                        {t('Unlock', 'باز کردن')}
+                                    </Button>
+                                    {vaultUnlockError && (
+                                        <p role="alert" className="w-full text-[11px] text-danger-text">
+                                            {vaultUnlockError}
+                                        </p>
+                                    )}
+                                </div>
+                            )}
+                            {filteredProtectedItems.length === 0 ? (
+                                <p className="text-muted-foreground">
+                                    {localIndexCount === 0
+                                        ? t(
+                                              'No encrypted files indexed in this browser yet.',
+                                              'هنوز فایل رمزنگاری‌شده‌ای در این مرورگر فهرست نشده است.',
+                                          )
+                                        : lockedVaultContexts.length > 0 && protectedItems.length === 0
+                                          ? t(
+                                                'Unlock your Vault to search encrypted metadata locally.',
+                                                'برای جستجوی محلی فرادادهٔ رمزشده، Vault را باز کنید.',
+                                            )
+                                          : t(
+                                                'No encrypted items match the current query.',
+                                                'هیچ آیتم رمزنگاری‌شده‌ای با جستجوی فعلی مطابقت ندارد.',
+                                            )}
+                                </p>
+                            ) : (
+                                <ul data-protected-search-results className="divide-y rounded-md border bg-background">
+                                    {filteredProtectedItems.map((item) => (
+                                        <li
+                                            key={item.id}
+                                            className="flex flex-wrap items-center justify-between gap-2 px-3 py-2"
+                                        >
+                                            <div className="min-w-0">
+                                                <p className="break-all font-medium">{item.name}</p>
+                                                {item.description && (
+                                                    <p className="truncate text-[11px] text-muted-foreground">
+                                                        {item.description}
+                                                    </p>
+                                                )}
+                                            </div>
+                                            <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                                                {(item.tags ?? []).map((tag) => (
+                                                    <Badge key={tag} variant="outline" className="text-[10px]">
+                                                        {tag}
+                                                    </Badge>
+                                                ))}
+                                                <Badge variant="secondary" className="text-[10px]">
+                                                    {t('Private Vault (local)', 'Vault خصوصی (محلی)')}
+                                                </Badge>
+                                            </div>
+                                        </li>
+                                    ))}
+                                </ul>
+                            )}
+                        </section>
+                    )}
                     {(activeFilterCount > 0 || definition.q) && (
                         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2.5">
                             <div className="flex flex-wrap gap-1">

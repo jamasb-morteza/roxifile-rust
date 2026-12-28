@@ -37,6 +37,7 @@ export type TrustedRecipientSummary = {
     recipient_user_id: string;
     recipient_device_id: string;
     verified_fingerprint: string;
+    public_key_spki?: string;
     label: string | null;
     device_status: string;
 };

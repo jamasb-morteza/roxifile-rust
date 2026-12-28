@@ -8,7 +8,7 @@ import {
 // Local Chromium smoke test using the real production-built Inertia page.
 // No application database, live sessions, Telegram or external network.
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, generateKeyPairSync } from 'node:crypto';
 import { createServer } from 'node:http';
 import { spawn, spawnSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -269,6 +269,7 @@ const page = (u) => ({
                                   : 'Files/Index',
     props: {
         playbackOwner: u.pathname === '/' || authModes.has(u.pathname) ? undefined : '7',
+        auth: u.pathname === '/' || authModes.has(u.pathname) ? undefined : { user: { id: '7', name: 'Fixture' } },
         ...(u.pathname === '/'
             ? { laravelVersion: 'fixture' }
             : u.pathname === '/missing-page'
@@ -379,16 +380,48 @@ let protectionDevices = [
         rotated_from_device_id: null,
     },
 ];
+const aliceRecipientKeys = generateKeyPairSync('rsa', {
+    modulusLength: 3072,
+    publicExponent: 0x10001,
+});
+const aliceRecipientSpkiDer = aliceRecipientKeys.publicKey.export({ type: 'spki', format: 'der' });
+const aliceRecipientSpkiB64 = aliceRecipientSpkiDer.toString('base64');
+const aliceRecipientFingerprint = createHash('sha256').update(aliceRecipientSpkiDer).digest('hex');
+
 let trustedRecipients = [
     {
         id: '201',
         recipient_user_id: '9',
         recipient_device_id: '301',
-        verified_fingerprint: 'c'.repeat(64),
+        verified_fingerprint: aliceRecipientFingerprint,
+        public_key_spki: aliceRecipientSpkiB64,
         label: 'Alice laptop',
         device_status: 'active',
     },
 ];
+let encryptedGrantsOutgoing = [];
+let encryptedGrantsIncoming = [
+    {
+        id: '600',
+        owner_id: '9',
+        file_id: '77',
+        recipient_user_id: '7',
+        recipient_device_id: '101',
+        recipient_fingerprint: 'a'.repeat(64),
+        header_b64: Buffer.alloc(64, 9).toString('base64'),
+        wrapped_key_envelope: {
+            version: 1,
+            algorithm: 'RSA-OAEP-256',
+            wrappedKey: Buffer.alloc(384, 4).toString('base64'),
+        },
+        replay_nonce: '1'.repeat(64),
+        expires_at_unix: null,
+        revoked_at_unix: null,
+        access_count: 0,
+    },
+];
+let nextEncryptedGrantId = 601;
+let encryptedGrantConsumeCount = 0;
 let nextDeviceId = 102;
 let shareLinks = [
     {
@@ -1308,6 +1341,68 @@ const server = createServer(async (req, res) => {
             found.updated_at_unix = '1765111300';
             if (targetScope === 'managed_drive') managedVaultPuts += 1;
             send(res, 200, { updated: true });
+            return;
+        }
+        if (req.method === 'GET' && u.pathname === '/sharing/encrypted-grants') {
+            send(res, 200, { outgoing: encryptedGrantsOutgoing, incoming: encryptedGrantsIncoming });
+            return;
+        }
+        if (req.method === 'POST' && u.pathname === '/sharing/encrypted-grants') {
+            assert.equal(req.headers['x-csrf-token'], 'fixture-token');
+            let raw = '';
+            for await (const chunk of req) raw += chunk;
+            const body = JSON.parse(raw);
+            assert.equal(body.wrapped_key_envelope?.algorithm, 'RSA-OAEP-256');
+            assert.equal(body.wrapped_key_envelope?.wrappedKey?.length, 512);
+            const created = {
+                id: String(nextEncryptedGrantId++),
+                owner_id: '7',
+                file_id: String(body.file_id),
+                recipient_user_id: String(body.recipient_user_id),
+                recipient_device_id: String(body.recipient_device_id),
+                recipient_fingerprint: String(body.recipient_fingerprint),
+                header_b64: String(body.header_b64),
+                wrapped_key_envelope: body.wrapped_key_envelope,
+                replay_nonce: '2'.repeat(64),
+                expires_at_unix: body.expires_in_seconds
+                    ? String(Math.floor(Date.now() / 1000) + Number(body.expires_in_seconds))
+                    : null,
+                revoked_at_unix: null,
+                access_count: 0,
+            };
+            encryptedGrantsOutgoing = [created, ...encryptedGrantsOutgoing];
+            send(res, 201, created);
+            return;
+        }
+        if (req.method === 'POST' && /^\/sharing\/encrypted-grants\/\d+\/consume$/.test(u.pathname)) {
+            assert.equal(req.headers['x-csrf-token'], 'fixture-token');
+            const id = u.pathname.split('/')[3];
+            const found = encryptedGrantsIncoming.find((g) => g.id === id);
+            if (!found) {
+                send(res, 404, {});
+                return;
+            }
+            let raw = '';
+            for await (const chunk of req) raw += chunk;
+            const body = JSON.parse(raw);
+            assert.equal(body.replay_nonce, found.replay_nonce);
+            encryptedGrantConsumeCount += 1;
+            const nextNonce = String((encryptedGrantConsumeCount + 2) % 10).repeat(64);
+            found.replay_nonce = nextNonce;
+            found.access_count += 1;
+            send(res, 200, { grant: found, next_replay_nonce: nextNonce });
+            return;
+        }
+        if (req.method === 'DELETE' && /^\/sharing\/encrypted-grants\/\d+$/.test(u.pathname)) {
+            assert.equal(req.headers['x-csrf-token'], 'fixture-token');
+            const id = u.pathname.split('/')[3];
+            const found = encryptedGrantsOutgoing.find((g) => g.id === id);
+            if (!found) {
+                send(res, 404, {});
+                return;
+            }
+            found.revoked_at_unix = String(Math.floor(Date.now() / 1000));
+            send(res, 200, found);
             return;
         }
         if (req.method === 'GET' && u.pathname === '/sharing/links') {
@@ -3583,6 +3678,9 @@ try {
     await cdp('Page.enable');
     await cdp('Page.navigate', { url: base + '/files' });
     await wait(row('file:9007199254740993') + '!==null');
+    await wait(
+        'Boolean(Array.from(document.querySelectorAll("button")).find(b => b.textContent.trim() === "Upload" && !b.disabled))',
+    );
     await button('Upload');
     await wait('!!document.querySelector("[data-upload-dialog]")');
     assert.equal(
@@ -7091,6 +7189,207 @@ try {
     assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true);
     console.log(
         'PASS: Private Vault managed_drive separation, create/unlock/lock/rotate flow, .roxif workbench, and plaintext disclosure.',
+    );
+    // Priority 2.1 E2E: Encrypted .roxif preview/decrypt, local Vault-only Search, and Encrypted Grants UI (EN + 390px FA RTL).
+    const e2eVaultEnvelope = vaultsFixture.find(
+        (v) => v.scope === 'managed_drive' && v.connection_id === '5',
+    )?.envelope;
+    assert.ok(e2eVaultEnvelope, 'expected managed_drive:5 vault envelope created above');
+    const sealedInfo = await evaluate(`(async () => {
+        const env = ${JSON.stringify(e2eVaultEnvelope)};
+        const fromB64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+        const toB64 = (u8) => btoa(String.fromCharCode(...u8));
+        const toHex = (ab) => Array.from(new Uint8Array(ab), (b) => b.toString(16).padStart(2, '0')).join('');
+        const enc = new TextEncoder();
+        const salt = fromB64(env.salt);
+        const passKey = await crypto.subtle.importKey('raw', enc.encode('managed-vault-pass-2'), 'PBKDF2', false, ['deriveKey']);
+        const wrapKey = await crypto.subtle.deriveKey(
+            { name: 'PBKDF2', salt, iterations: 600000, hash: 'SHA-256' },
+            passKey,
+            { name: 'AES-GCM', length: 256 },
+            false,
+            ['unwrapKey'],
+        );
+        const ctxLabel = 'roxifile:managed-vault:1:7:5';
+        const vaultKey = await crypto.subtle.unwrapKey(
+            'raw',
+            fromB64(env.password.ciphertext),
+            wrapKey,
+            { name: 'AES-GCM', iv: fromB64(env.password.iv), additionalData: enc.encode(ctxLabel + ':password'), tagLength: 128 },
+            { name: 'HKDF', hash: 'SHA-256' },
+            false,
+            ['deriveKey'],
+        );
+        const plain = enc.encode('Confidential Vault Preview!');
+        const header = new Uint8Array(64);
+        header.set(enc.encode('ROXIF001'), 0);
+        crypto.getRandomValues(header.subarray(8, 40));
+        const view = new DataView(header.buffer);
+        view.setBigUint64(40, BigInt(plain.byteLength));
+        view.setBigUint64(48, 5n);
+        view.setUint32(56, 1048576);
+        view.setUint32(60, 0);
+        const info = enc.encode(ctxLabel + ':contents:1');
+        const fileKey = await crypto.subtle.deriveKey(
+            { name: 'HKDF', hash: 'SHA-256', salt: header.subarray(8, 40), info },
+            vaultKey,
+            { name: 'AES-GCM', length: 256 },
+            false,
+            ['encrypt'],
+        );
+        const iv = new Uint8Array(12);
+        const aad = new Uint8Array(68);
+        aad.set(header, 0);
+        const sealedChunk = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: aad, tagLength: 128 }, fileKey, plain));
+        const cipher = new Uint8Array(64 + sealedChunk.byteLength);
+        cipher.set(header, 0);
+        cipher.set(sealedChunk, 64);
+        const identity = toHex(await crypto.subtle.digest('SHA-256', cipher));
+        const metaSalt = crypto.getRandomValues(new Uint8Array(32));
+        const metaIv = crypto.getRandomValues(new Uint8Array(12));
+        const metaLabel = ctxLabel + ':metadata:1:' + identity;
+        const metaKey = await crypto.subtle.deriveKey(
+            { name: 'HKDF', hash: 'SHA-256', salt: metaSalt, info: enc.encode(metaLabel) },
+            vaultKey,
+            { name: 'AES-GCM', length: 256 },
+            false,
+            ['encrypt'],
+        );
+        const metaPlain = enc.encode(JSON.stringify({ name: 'board-secret-memo.txt', mime: 'text/plain', tags: ['board'], description: 'Private memo' }));
+        const metaSealed = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv: metaIv, additionalData: enc.encode(metaLabel), tagLength: 128 }, metaKey, metaPlain));
+        return {
+            cipherB64: toB64(cipher),
+            headerB64: toB64(header),
+            identity,
+            metaEnvelope: { version: 1, salt: toB64(metaSalt), iv: toB64(metaIv), ciphertext: toB64(metaSealed) },
+        };
+    })()`);
+    const sealedBytes = Buffer.from(sealedInfo.cipherB64, 'base64');
+    files.push({
+        ...file('99', 'secret-note.txt.roxif'),
+        extension: 'roxif',
+        mime_type: 'application/x-roxifile-encrypted',
+        size_bytes: String(sealedBytes.length),
+    });
+    previews.set('99', { mime: 'application/x-roxifile-encrypted', bytes: sealedBytes, name: 'secret-note.txt.roxif' });
+    prepared.add('99');
+
+    const previousOfflineOwner = offlineOwner;
+    offlineOwner = '7';
+    await cdp('Page.navigate', { url: base + '/files' });
+    await wait('!!document.querySelector(\'[data-encrypted-badge="true"]\')');
+    await evaluate(
+        `Array.from(document.querySelectorAll('tr[data-entry]')).find(r => r.innerText.includes('secret-note.txt.roxif')).querySelector('button[aria-label^="عملیات "]').click()`,
+    );
+    await wait('!!document.querySelector("[role=menu]")');
+    await evaluate(
+        `Array.from(document.querySelectorAll('[role=menu] [role=menuitem]')).find(m => m.textContent.includes('پیش‌نمایش')).click()`,
+    );
+    await wait('!!document.querySelector("[data-preview-vault-unlock]")');
+    await evaluate(`(() => {
+        const form = document.querySelector('[data-preview-vault-unlock]');
+        const input = form.querySelector('input[type="password"]');
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'managed-vault-pass-2');
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        form.querySelector('button[type="submit"]').click();
+    })()`);
+    await wait(
+        'document.body.innerText.includes("Confidential Vault Preview!") && !!document.querySelector("[data-preview-decrypted-download]")',
+    );
+    await evaluate('document.querySelector("dialog[open]")?.dispatchEvent(new Event("cancel", { cancelable: true }))');
+    await wait('!document.querySelector("dialog[open]")');
+
+    // Local Vault-only Search check (never sends plaintext query to /search/results).
+    await cdp('Page.navigate', { url: base + '/search' });
+    await wait('!!document.querySelector("[data-protected-search-toggle]")');
+    await evaluate(`localStorage.setItem('roxifile.protected-index.v1.7', JSON.stringify([{
+        id: 'idx-99',
+        fileId: '99',
+        scope: 'managed_drive',
+        connectionId: 5,
+        identity: ${JSON.stringify(sealedInfo.identity)},
+        sizeBytes: 27,
+        updatedAtUnix: 1765111400,
+        envelope: ${JSON.stringify(sealedInfo.metaEnvelope)},
+    }]))`);
+    await cdp('Page.navigate', { url: base + '/search' });
+    await wait('!!document.querySelector("[data-protected-search-toggle]")');
+    await evaluate('document.querySelector("[data-protected-search-toggle]").click()');
+    await wait('!!document.querySelector("[data-protected-search-panel] input[type=\\"password\\"]")');
+    await evaluate(`(() => {
+        const el = document.querySelector('[data-protected-search-panel] input[type="password"]');
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, 'managed-vault-pass-2');
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        Array.from(document.querySelectorAll('[data-protected-search-panel] button')).find(b => b.textContent.includes('باز کردن')).click();
+    })()`);
+    await wait('!!document.querySelector("[data-protected-search-results]")');
+    await evaluate('document.querySelector("[data-vault-only-toggle]").click()');
+    await wait('document.querySelector("[data-vault-only-toggle]")?.getAttribute("aria-checked") === "true"');
+    const beforeVaultOnlySearch = searchRequests.length;
+    await evaluate(`(() => {
+        const el = document.querySelector('input[type="search"]');
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, 'board-secret');
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    await wait(
+        'document.querySelector("[data-protected-search-results]")?.innerText.includes("board-secret-memo.txt")',
+    );
+    await sleep(400);
+    assert.equal(
+        searchRequests.length,
+        beforeVaultOnlySearch,
+        'vault-only search must not send plaintext query to server',
+    );
+
+    // Sharing Encrypted Grants tab: create RSA-OAEP-3072 grant, revoke outgoing, consume incoming, and verify 390px FA RTL.
+    await cdp('Page.navigate', { url: base + '/sharing?view=encrypted' });
+    await wait(
+        '!!document.querySelector("[data-encrypted-grants-panel]") && !!document.querySelector(\'[data-incoming-encrypted-grant-id="600"]\')',
+    );
+    await evaluate(
+        `Array.from(document.querySelectorAll('[data-encrypted-grants-panel] button')).find(b => b.textContent.includes('دسترسی رمزنگاری‌شده جدید')).click()`,
+    );
+    await wait('!!document.querySelector("[data-encrypted-grant-form]")');
+    await evaluate(`(() => {
+        const f = document.querySelector('#encrypted-grant-file');
+        f.value = '99';
+        f.dispatchEvent(new Event('change', { bubbles: true }));
+        const r = document.querySelector('#encrypted-grant-recipient');
+        r.value = '201';
+        r.dispatchEvent(new Event('change', { bubbles: true }));
+        const pw = document.querySelector('#encrypted-grant-vault-password');
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(pw, 'managed-vault-pass-2');
+        pw.dispatchEvent(new Event('input', { bubbles: true }));
+        document.querySelector('[data-encrypted-grant-form] button[type="submit"]').click();
+    })()`);
+    await wait('!!document.querySelector(\'[data-encrypted-grant-id="601"]\')');
+    await evaluate(`document.querySelector('[data-encrypted-grant-id="601"] button').click()`);
+    await wait('document.querySelector(\'[data-encrypted-grant-id="601"]\')?.innerText?.includes("تأیید لغو")');
+    await evaluate(
+        `Array.from(document.querySelectorAll('[data-encrypted-grant-id="601"] button')).find(b => b.textContent.includes('تأیید لغو')).click()`,
+    );
+    await wait('document.querySelector(\'[data-encrypted-grant-id="601"]\')?.innerText?.includes("لغوشده")');
+    await evaluate(
+        `Array.from(document.querySelectorAll('[data-incoming-encrypted-grant-id="600"] button')).find(b => b.textContent.includes('مصرف و چرخش کد')).click()`,
+    );
+    await wait('document.querySelector(\'[data-incoming-encrypted-grant-id="600"]\')?.innerText?.includes("1")');
+    assert.equal(encryptedGrantConsumeCount, 1);
+    await cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+    await sleep(100);
+    assert.equal(
+        await evaluate('document.documentElement.scrollWidth <= window.innerWidth'),
+        true,
+        'Encrypted Grants panel overflowed 390px FA RTL',
+    );
+    await cdp('Emulation.clearDeviceMetricsOverride');
+    // Clean up temporary .roxif file fixture so downstream UX audit sees the original baseline.
+    offlineOwner = previousOfflineOwner;
+    files = files.filter((f) => f.id !== '99');
+    previews.delete('99');
+    prepared.delete('99');
+    await evaluate(`localStorage.removeItem('roxifile.protected-index.v1.7')`);
+    console.log(
+        'PASS: Priority 2.1 E2EE FilePreview decryption, local Vault-only Search, and Encrypted Grants UI (390px FA RTL).',
     );
     await cdp('Page.navigate', { url: base + '/files' });
     await wait('location.pathname === "/files" && !!document.querySelector("[data-testid=route-announcer]")');

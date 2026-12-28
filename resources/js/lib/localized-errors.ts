@@ -326,6 +326,19 @@ const MESSAGE_MAP_FA: ReadonlyArray<readonly [RegExp, string]> = [
         'حساب RoxiFile شما قبلاً به یک حساب تلگرام دیگر متصل شده است.',
     ],
     [/email verification is disabled/i, 'تأیید ایمیل فعلاً غیرفعال است. لطفاً از طریق بات تلگرام حساب خود را تأیید کنید.'],
+    [/cannot issue an encrypted grant to yourself/i, 'امکان ایجاد دسترسی رمزنگاری‌شده برای خودتان وجود ندارد.'],
+    [/encrypted grant not found/i, 'دسترسی رمزنگاری‌شده یافت نشد.'],
+    [/encrypted grant has been revoked/i, 'این دسترسی رمزنگاری‌شده لغو شده است.'],
+    [/encrypted grant has expired/i, 'مهلت این دسترسی رمزنگاری‌شده به پایان رسیده است.'],
+    [/encrypted grant replay nonce rejected/i, 'کد یک‌بارمصرف دسترسی نامعتبر است. صفحه را تازه کنید و دوباره تلاش کنید.'],
+    [
+        /recipient device must be explicitly verified and trusted before granting access/i,
+        'دستگاه گیرنده باید ابتدا تأیید و به‌عنوان دستگاه مورد اعتماد ثبت شود.',
+    ],
+    [/recipient device is not active/i, 'دستگاه گیرنده دیگر فعال نیست.'],
+    [/recipient device is no longer active/i, 'دستگاه گیرنده دیگر فعال نیست.'],
+    [/recipient device fingerprint mismatch/i, 'اثر انگشت دستگاه گیرنده مطابقت ندارد.'],
+    [/owned file not found/i, 'فایل متعلق به شما یافت نشد.'],
 ];
 
 function fieldLabelFa(rawField: string): string {

@@ -260,6 +260,7 @@ pub async fn list_trusted_recipients(user: &User) -> laravel::Result<Vec<Trusted
             recipient_user_id: row.recipient_user_id.to_string(),
             recipient_device_id: row.recipient_device_id.to_string(),
             verified_fingerprint: row.verified_fingerprint.trim().to_owned(),
+            public_key_spki: row.recipient_device.public_key_spki.clone(),
             label: row.label,
             device_status: status_as_str(row.recipient_device.status).to_owned(),
         })
@@ -331,6 +332,7 @@ pub async fn trust_recipient_device(
             recipient_user_id: input.recipient_user_id.to_string(),
             recipient_device_id: input.recipient_device_id.to_string(),
             verified_fingerprint: verified_fp,
+            public_key_spki: target.public_key_spki.clone(),
             label,
             device_status: status_as_str(target.status).to_owned(),
         })

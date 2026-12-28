@@ -52,6 +52,16 @@ import {
 } from '../../lib/tus-client';
 import { TransferStagingController } from '../../lib/transfer-staging';
 import type { TusRecoveryRecord } from '../../lib/tus-offline-recovery';
+import { resumeProtectedUpload, type ProtectedResumeReceipt } from '../../lib/protected-tus-resume';
+import { sha256OfflineFile } from '../../lib/offlineSha256';
+import {
+    encryptFileForVault,
+    getProtectedTusReceipt,
+    removeProtectedTusReceipt,
+    saveProtectedIndexEntry,
+} from '../../lib/protected-transfer';
+import type { VaultContext } from '../../lib/roxif001-crypto';
+import { getVaultKey } from '../../lib/vault-session';
 import { RealtimeSubscriptionClient, readBrowserCsrfToken, readBrowserReverbConfig } from '../../lib/realtime';
 import { UploadDialog } from './UploadDialog';
 
@@ -64,6 +74,8 @@ type TransferView = 'all' | 'uploads' | 'downloads' | 'history';
 type Upload = {
     id: string;
     name: string;
+    protected?: boolean;
+    metadata_protected?: boolean;
     fingerprint: string | null;
     client_id: string | null;
     state: string;
@@ -138,6 +150,8 @@ type QueueItem = {
     folders: string[];
     fingerprint: string | null;
     path: string | null;
+    encryptInBrowser?: boolean;
+    protectedReceipt?: ProtectedResumeReceipt | null;
     state: 'queued' | 'paused' | 'reselect' | 'failed' | 'review';
     error?: string;
     retryable?: boolean;
@@ -162,6 +176,7 @@ const states: Record<string, [string, string]> = {
     removing: ['Removal pending', 'در انتظار حذف کش'],
     expired: ['Expired', 'منقضی شده'],
     fingerprint: ['Checking exact source', 'بررسی محتوای فایل'],
+    encrypt: ['Encrypting in browser', 'در حال رمزنگاری در مرورگر'],
     create: ['Creating upload', 'ایجاد آپلود'],
     ingress: ['Uploading to RoxiFile', 'در حال آپلود به روکسی‌فایل'],
     offline: ['Waiting for network', 'در انتظار اتصال شبکه'],
@@ -445,6 +460,7 @@ export default memo(function TransferManager({
     const [driveId, setDriveId] = useState('');
     const [manualDrive, setManualDrive] = useState<UploadDriveLike>();
     const [managedDriveId, setManagedDriveId] = useState('');
+    const [encryptInBrowser, setEncryptInBrowser] = useState(false);
     const [destination, setDestination] = useState<{ id: string | null; name: string } | null>(null);
     const [picking, setPicking] = useState(false);
     const [error, setError] = useState('');
@@ -595,8 +611,10 @@ export default memo(function TransferManager({
     async function resumeStagedUpload(upload: Upload, record: TusRecoveryRecord) {
         const scope = owner.current;
         const staging = stagingRef.current;
-        if (!scope || !staging || !upload.fingerprint) return;
+        if (!scope || !staging) return;
         const path = '/tus/' + upload.id;
+        const protectedReceipt = upload.protected ? getProtectedTusReceipt(scope, path) : null;
+        if (!upload.fingerprint && !protectedReceipt) return;
         const existingBefore = queueRef.current.find((q) => q.path === path);
         if (existingBefore && !(existingBefore.state === 'reselect' && !files.current.has(existingBefore.key))) return;
         setBusyAction(`resume-staged:${upload.id}`);
@@ -614,11 +632,15 @@ export default memo(function TransferManager({
                     );
                     return;
                 }
-                const hash = await sourceFingerprint(hydrated, new AbortController().signal);
+                const expectedHash = protectedReceipt?.sha256 ?? upload.fingerprint;
+                const hash = protectedReceipt
+                    ? await sha256OfflineFile(hydrated, () => {})
+                    : await sourceFingerprint(hydrated, new AbortController().signal);
                 if (
                     owner.current !== scope ||
                     blobSize(hydrated).toString() !== upload.total_bytes ||
-                    hash !== upload.fingerprint
+                    !expectedHash ||
+                    hash !== expectedHash
                 ) {
                     await staging.markCompletedOrCancelled(scope, path);
                     syncStagedIndex(scope);
@@ -635,7 +657,11 @@ export default memo(function TransferManager({
                     if (currentItem.state !== 'reselect' || files.current.has(currentItem.key)) return;
                     staging.updateRecord(scope, record.id, { state: 'uploading', tusUrl: path });
                     files.current.set(currentItem.key, hydrated);
-                    change(currentItem.key, { state: 'queued', error: undefined });
+                    change(currentItem.key, {
+                        state: 'queued',
+                        error: undefined,
+                        ...(protectedReceipt ? { protectedReceipt } : {}),
+                    });
                     syncStagedIndex(scope);
                     return;
                 }
@@ -652,8 +678,9 @@ export default memo(function TransferManager({
                         connection: '',
                         directory: upload.directory,
                         folders: [],
-                        fingerprint: upload.fingerprint,
+                        fingerprint: expectedHash,
                         path,
+                        protectedReceipt,
                         state: 'queued',
                     },
                 ]);
@@ -758,6 +785,7 @@ export default memo(function TransferManager({
                             u.terminated ||
                             u.expired
                         ) {
+                            removeProtectedTusReceipt(next.owner, tusPath);
                             if (recoverable.some((r) => r.tusUrl === tusPath)) {
                                 void staging.markCompletedOrCancelled(next.owner, tusPath).then(() => {
                                     if (alive.current && owner.current === next.owner) syncStagedIndex(next.owner);
@@ -769,9 +797,10 @@ export default memo(function TransferManager({
                         const needsHydration =
                             !existingItem ||
                             (existingItem.state === 'reselect' && !files.current.has(existingItem.key));
+                        const protectedReceipt = u.protected ? getProtectedTusReceipt(next.owner, tusPath) : null;
                         if (
                             navigator.onLine &&
-                            u.fingerprint &&
+                            (u.fingerprint || protectedReceipt) &&
                             u.ingress_bytes !== u.total_bytes &&
                             u.state !== 'paused' &&
                             needsHydration &&
@@ -1087,11 +1116,12 @@ export default memo(function TransferManager({
                 setError('Invalid folder path');
                 continue;
             }
+            const isEncrypted = Boolean(fromComposer && encryptInBrowser);
             files.current.set(key, file);
             additions.push({
                 key,
                 batch,
-                name: file.name,
+                name: isEncrypted ? 'protected-upload.roxif' : file.name,
                 size: blobSize(file).toString(),
                 directory: target,
                 folders,
@@ -1099,6 +1129,7 @@ export default memo(function TransferManager({
                 driveId: selectedDriveId || null,
                 recipientId: activeRecipient?.recipient_id,
                 managedDriveId: selectedManagedDrive ? managedDriveId : null,
+                encryptInBrowser: isEncrypted,
                 fingerprint: null,
                 path: null,
                 state: 'queued',
@@ -1110,6 +1141,7 @@ export default memo(function TransferManager({
         setView((current) => (current === 'all' ? 'all' : 'uploads'));
         setUploadFilter('all');
         setManualDrive(undefined);
+        setEncryptInBrowser(false);
         setUploadComposerOpen(false);
         toast.success(
             additions.length === 1
@@ -1202,14 +1234,59 @@ export default memo(function TransferManager({
         setActive({ key: item.key, path, phase: 'fingerprint' });
         try {
             await withTransferLock(scope + ':queue', signal, async () => {
-                const hash = await sourceFingerprint(file, signal);
-                if (blobSize(file).toString() !== item.size || (item.fingerprint && hash !== item.fingerprint))
+                let effectiveFile = file;
+                if (item.encryptInBrowser && !path) {
+                    const context: VaultContext = item.managedDriveId
+                        ? { userId: Number(scope), connectionId: Number(item.managedDriveId), scope: 'managed_drive' }
+                        : { userId: Number(scope), connectionId: Number(item.connection) };
+                    const vaultKey = getVaultKey(context);
+                    if (!vaultKey) {
+                        throw new Error(
+                            t(
+                                'Unlock the Private Vault before uploading encrypted files.',
+                                'پیش از آپلود فایل رمزنگاری‌شده، Vault خصوصی را باز کنید.',
+                            ),
+                        );
+                    }
+                    setActive({ key: item.key, path, phase: 'encrypt' });
+                    const bundle = await encryptFileForVault(file, vaultKey, context);
+                    signal.throwIfAborted();
+                    if (owner.current !== scope) throw new Error('Account changed');
+                    saveProtectedIndexEntry(scope, {
+                        id: item.key,
+                        scope: context.scope ?? 'connection',
+                        connectionId: context.connectionId,
+                        identity: bundle.identity,
+                        sizeBytes: bundle.originalSize,
+                        updatedAtUnix: Math.floor(Date.now() / 1000),
+                        envelope: bundle.metadataEnvelope,
+                    });
+                    effectiveFile = bundle.encryptedFile;
+                    const encryptedFingerprint = await sourceFingerprint(effectiveFile, signal);
+                    files.current.set(item.key, effectiveFile);
+                    change(item.key, {
+                        name: effectiveFile.name,
+                        size: blobSize(effectiveFile).toString(),
+                        encryptInBrowser: false,
+                        fingerprint: encryptedFingerprint,
+                    });
+                }
+                const earlyReceipt = item.protectedReceipt ?? (path ? getProtectedTusReceipt(scope, path) : null);
+                const hash = earlyReceipt
+                    ? await sha256OfflineFile(effectiveFile, () => signal.throwIfAborted())
+                    : await sourceFingerprint(effectiveFile, signal);
+                const expectedSize = item.encryptInBrowser && !path ? blobSize(effectiveFile).toString() : item.size;
+                const expectedItemFingerprint = item.encryptInBrowser && !path ? null : item.fingerprint;
+                if (
+                    blobSize(effectiveFile).toString() !== expectedSize ||
+                    (expectedItemFingerprint && hash !== expectedItemFingerprint)
+                )
                     throw new Error('Selected file does not match the original source');
                 if (owner.current !== scope) throw new Error('Account changed');
                 change(item.key, { fingerprint: hash });
                 if (stagingRef.current && !signal.aborted) {
                     const staged = await stagingRef.current
-                        .stageUploadFile(scope, item.key, file, {
+                        .stageUploadFile(scope, item.key, effectiveFile, {
                             tusUrl: path ?? '',
                             sha256Prefix: hash.slice(0, 16),
                         })
@@ -1238,7 +1315,7 @@ export default memo(function TransferManager({
                     change(item.key, { state: 'review', directory: folder, folders: [] });
                     setActive({ key: item.key, path, phase: 'create' });
                     path = await createUpload(
-                        file,
+                        effectiveFile,
                         hash,
                         item.connection,
                         folder,
@@ -1262,34 +1339,65 @@ export default memo(function TransferManager({
                 }
                 setActive({ key: item.key, path, phase: 'ingress' });
                 ingressStarted = true;
+                const activeReceipt = item.protectedReceipt ?? getProtectedTusReceipt(scope, path!);
                 await withTransferLock(scope + ':' + path, signal, () =>
-                    uploadBytes(
-                        path!,
-                        file,
-                        signal,
-                        () => {
-                            if (alive.current)
-                                setActive((a) =>
-                                    a?.phase === 'retry_waiting' || a?.phase === 'offline'
-                                        ? { key: item.key, path, phase: 'ingress' }
-                                        : a,
-                                );
-                        },
-                        (ms) => {
-                            if (alive.current)
-                                setActive({ key: item.key, path, phase: 'retry_waiting', retry: Math.ceil(ms / 1000) });
-                        },
-                        browserRequest,
-                        undefined,
-                        hash,
-                        {
-                            onOffline: () => {
-                                if (alive.current && owner.current === scope)
-                                    setActive({ key: item.key, path, phase: 'offline' });
-                            },
-                        },
-                    ),
+                    activeReceipt
+                        ? resumeProtectedUpload(
+                              activeReceipt,
+                              effectiveFile,
+                              signal,
+                              () => {
+                                  if (alive.current)
+                                      setActive((a) =>
+                                          a?.phase === 'retry_waiting' || a?.phase === 'offline'
+                                              ? { key: item.key, path, phase: 'ingress' }
+                                              : a,
+                                      );
+                              },
+                              (ms) => {
+                                  if (alive.current)
+                                      setActive({
+                                          key: item.key,
+                                          path,
+                                          phase: 'retry_waiting',
+                                          retry: Math.ceil(ms / 1000),
+                                      });
+                              },
+                              browserRequest,
+                          )
+                        : uploadBytes(
+                              path!,
+                              effectiveFile,
+                              signal,
+                              () => {
+                                  if (alive.current)
+                                      setActive((a) =>
+                                          a?.phase === 'retry_waiting' || a?.phase === 'offline'
+                                              ? { key: item.key, path, phase: 'ingress' }
+                                              : a,
+                                      );
+                              },
+                              (ms) => {
+                                  if (alive.current)
+                                      setActive({
+                                          key: item.key,
+                                          path,
+                                          phase: 'retry_waiting',
+                                          retry: Math.ceil(ms / 1000),
+                                      });
+                              },
+                              browserRequest,
+                              undefined,
+                              hash,
+                              {
+                                  onOffline: () => {
+                                      if (alive.current && owner.current === scope)
+                                          setActive({ key: item.key, path, phase: 'offline' });
+                                  },
+                              },
+                          ),
                 );
+                if (activeReceipt) removeProtectedTusReceipt(scope, path!);
                 if (alive.current && owner.current === scope) remove(item.key);
             });
         } catch (e) {
@@ -1336,7 +1444,10 @@ export default memo(function TransferManager({
     }, [queue, active, snapshot, stale]);
     function reselect(item: QueueItem, file: File | undefined) {
         if (!file || item.state === 'review') return;
-        if (blobSize(file).toString() !== item.size || (!item.fingerprint && file.name !== item.name)) {
+        if (
+            blobSize(file).toString() !== item.size ||
+            (!item.encryptInBrowser && !item.fingerprint && file.name !== item.name)
+        ) {
             setError(t('Selected file does not match.', 'فایل انتخاب‌شده مطابقت ندارد.'));
             return;
         }
@@ -1344,7 +1455,10 @@ export default memo(function TransferManager({
         change(item.key, { state: 'queued', error: undefined });
     }
     function resumeRemote(upload: Upload, file: File | undefined) {
-        if (!file || !upload.fingerprint || queueRef.current.length >= 100) return;
+        const scope = owner.current;
+        const protectedReceipt = scope && upload.protected ? getProtectedTusReceipt(scope, '/tus/' + upload.id) : null;
+        const expectedFingerprint = protectedReceipt?.sha256 ?? upload.fingerprint;
+        if (!file || !expectedFingerprint || queueRef.current.length >= 100) return;
         if (queueRef.current.some((q) => q.path === '/tus/' + upload.id)) {
             setError('Upload already in this queue');
             return;
@@ -1361,8 +1475,9 @@ export default memo(function TransferManager({
                 connection: '',
                 directory: upload.directory,
                 folders: [],
-                fingerprint: upload.fingerprint,
+                fingerprint: expectedFingerprint,
                 path: '/tus/' + upload.id,
+                protectedReceipt,
                 state: 'queued',
             },
         ]);
@@ -2034,6 +2149,14 @@ export default memo(function TransferManager({
                                                                         : 'text-xs text-muted-foreground'
                                                                 }
                                                             >
+                                                                {u.protected && (
+                                                                    <Badge
+                                                                        variant="outline"
+                                                                        className="me-1.5 text-[10px]"
+                                                                    >
+                                                                        {t('Protected', 'محافظت‌شده')}
+                                                                    </Badge>
+                                                                )}
                                                                 {stateLabel(
                                                                     u.expired && !terminal.has(u.state)
                                                                         ? 'expired'
@@ -2182,7 +2305,15 @@ export default memo(function TransferManager({
                                                                             )}
                                                                         </Button>
                                                                     )}
-                                                                    {u.fingerprint &&
+                                                                    {(u.fingerprint ||
+                                                                        (u.protected &&
+                                                                            Boolean(
+                                                                                owner.current &&
+                                                                                getProtectedTusReceipt(
+                                                                                    owner.current,
+                                                                                    '/tus/' + u.id,
+                                                                                ),
+                                                                            ))) &&
                                                                         u.ingress_bytes !== u.total_bytes &&
                                                                         !queue.some(
                                                                             (q) => q.path === '/tus/' + u.id,
@@ -2776,8 +2907,10 @@ export default memo(function TransferManager({
                     if (!next) {
                         setPicking(false);
                         setManualDrive(undefined);
+                        setEncryptInBrowser(false);
                     }
                 }}
+                ownerId={snapshot?.owner ?? null}
                 connections={snapshot?.connections ?? []}
                 drives={snapshot?.drives ?? []}
                 snapshotReady={Boolean(snapshot)}
@@ -2825,6 +2958,8 @@ export default memo(function TransferManager({
                     setPicking(false);
                 }}
                 onResetDestination={() => setDestination(null)}
+                encryptInBrowser={encryptInBrowser}
+                onEncryptInBrowserChange={setEncryptInBrowser}
                 stale={stale}
                 error={error}
                 locale={locale}

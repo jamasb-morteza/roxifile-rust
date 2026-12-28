@@ -173,6 +173,77 @@ function buildHeader(plaintextSize: number, context: VaultContext): Uint8Array<A
     return header;
 }
 
+export function peekRoxif001Header(header: Uint8Array): {
+    plaintextSize: number;
+    connectionId: number;
+    chunkSize: number;
+} {
+    if (header.byteLength !== ROXIF001_HEADER_SIZE) {
+        throw new Error('Unsupported encrypted file header length.');
+    }
+    for (let i = 0; i < magicBytes.byteLength; i++) {
+        if (header[i] !== magicBytes[i]) {
+            throw new Error('Unsupported encrypted file format.');
+        }
+    }
+    const exact = toExactBufferSource(header);
+    const view = new DataView(exact.buffer);
+    const sizeBig = view.getBigUint64(40);
+    const connBig = view.getBigUint64(48);
+    if (sizeBig > BigInt(Number.MAX_SAFE_INTEGER) || connBig > BigInt(Number.MAX_SAFE_INTEGER) || connBig < 1n) {
+        throw new Error('Encrypted header metadata exceeds safe range.');
+    }
+    const plaintextSize = Number(sizeBig);
+    encryptedSize(plaintextSize);
+    if (view.getUint32(56) !== ROXIF001_CHUNK_SIZE || view.getUint32(60) !== 0) {
+        throw new Error('Invalid encrypted file header metadata.');
+    }
+    return {
+        plaintextSize,
+        connectionId: Number(connBig),
+        chunkSize: ROXIF001_CHUNK_SIZE,
+    };
+}
+
+export function encodeRoxif001HeaderBase64(header: Uint8Array): string {
+    if (header.byteLength !== ROXIF001_HEADER_SIZE) {
+        throw new Error('Unsupported encrypted file header length.');
+    }
+    return toBase64(header);
+}
+
+export function buildEncryptedGrantScope(params: {
+    instance: string;
+    ownerId: number;
+    connectionId: number;
+    scope?: VaultScope;
+    fileId: number;
+    recipientId: number;
+    recipientDeviceId: number;
+    recipientFingerprint: string;
+    header: string;
+}): SharedFileKeyScope {
+    if (!Number.isSafeInteger(params.recipientDeviceId) || params.recipientDeviceId < 1) {
+        throw new Error('Invalid recipient device identifier.');
+    }
+    const scope: VaultScope = params.scope === 'managed_drive' ? 'managed_drive' : 'connection';
+    const grantId =
+        scope === 'managed_drive' ? `managed-device-${params.recipientDeviceId}` : `device-${params.recipientDeviceId}`;
+    return {
+        instance: params.instance,
+        grantId,
+        owner: {
+            userId: params.ownerId,
+            connectionId: params.connectionId,
+            ...(scope === 'managed_drive' ? { scope: 'managed_drive' as const } : {}),
+        },
+        fileId: params.fileId,
+        recipientId: params.recipientId,
+        recipientFingerprint: params.recipientFingerprint,
+        header: params.header,
+    };
+}
+
 export function parseRoxif001Header(
     header: Uint8Array,
     context: VaultContext,

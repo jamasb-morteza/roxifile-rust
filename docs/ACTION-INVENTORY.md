@@ -222,8 +222,8 @@ Source: `src/domains/protection/actions/devices.rs`, `src/domains/protection/dto
 | `verify_device_proof` | Implemented in `protection/actions/devices.rs`; unexpired challenge check, constant-time proof-of-possession verification, promotes to `active` |
 | `rotate_device` | Implemented in `protection/actions/devices.rs`; atomic active-to-rotated transition linking `rotated_from_device_id` |
 | `revoke_device` | Implemented in `protection/actions/devices.rs`; owner-locked device revocation cascading to active `protection_trusted_recipients` |
-| `list_trusted_recipients` | Implemented in `protection/actions/devices.rs`; active trusted recipients joined against verified `active` recipient devices |
-| `trust_recipient_device` | Implemented in `protection/actions/devices.rs`; rejects self-trust, unverified devices, and fingerprint mismatches |
+| `list_trusted_recipients` | Implemented in `protection/actions/devices.rs`; active trusted recipients joined against verified `active` recipient devices (includes `public_key_spki` for browser RSA-OAEP-3072 key wrapping) |
+| `trust_recipient_device` | Implemented in `protection/actions/devices.rs`; rejects self-trust, unverified devices, and fingerprint mismatches (returns `public_key_spki`) |
 | `revoke_trusted_recipient` | Implemented in `protection/actions/devices.rs`; owner-locked trusted recipient revocation |
 | `list_vaults` | Implemented in `protection/actions/vaults.rs`; lists personal authorized connections (`scope: "connection"`) and owner-only usable Managed Telegram drives (`scope: "managed_drive"`, zero internal/admin IDs) |
 | `create_vault` / `replace_vault` | Implemented in `protection/actions/vaults.rs`; opaque client-side wrapped envelope CRUD for personal connections (`PUT` requires recent password confirmation) |
@@ -249,7 +249,8 @@ Source: `src/domains/sharing/actions/{links.rs,requests.rs,encrypted_grants.rs}`
 | `create_encrypted_grant` | Implemented in `sharing/actions/encrypted_grants.rs`; pins verified active recipient device + trusted fingerprint, validates RSA-OAEP-256 envelope |
 | `list_encrypted_grants` | Implemented in `sharing/actions/encrypted_grants.rs`; outgoing and active-device incoming encrypted grants |
 | `consume_encrypted_grant` | Implemented in `sharing/actions/encrypted_grants.rs`; single-use replay-nonce check and atomic nonce rotation |
-| `revoke_encrypted_grant` | Implemented in `sharing/actions/encrypted_grants.rs`; owner-locked immediate encrypted grant revocation |
+| `revoke_encrypted_grant` | Implemented in `sharing/actions/encrypted_grants.rs`; owner-locked immediate encrypted grant revocation (UI wired via `Sharing/Index.tsx?view=encrypted` & `EncryptedGrantsPanel.tsx`) |
+| Browser E2EE & local metadata bridge | `resources/js/lib/{roxif001-crypto.ts,protected-transfer.ts,protected-tus-resume.ts,protected-metadata-search.ts}` wired into `UploadDialog.tsx`, `TransferManager.tsx`, `FilePreview.tsx`, `Files/Index.tsx`, `Search/Index.tsx`, and `EncryptedGrantsPanel.tsx` | Opt-in browser `.roxif` encryption (opaque filenames, zero plaintext in `sessionStorage`/`localStorage`), OPFS-backed `resumeProtectedUpload` using `sha256OfflineFile`, inline Vault unlock & in-memory decryption preview, local Vault-only search stripping server predicates, and RSA-OAEP-3072 encrypted grant create/revoke/consume/decrypt (`ROXI-14F.10`/`.11` verified locally). |
 | `create_workspace` | Implemented in `sharing/actions/workspaces.rs`; creates workspace + owner membership, enforces active verified device when `encrypted = true` |
 | `list_workspaces` | Implemented in `sharing/actions/workspaces.rs`; member-scoped summaries with unread activity counts |
 | `get_workspace` | Implemented in `sharing/actions/workspaces.rs`; membership-gated details (members, manager invitations, items, comments, activity log) |

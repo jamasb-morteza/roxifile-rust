@@ -223,6 +223,7 @@ async fn trusted_recipients_pin_exact_fingerprint_and_cascade_on_device_revocati
         }))
         .await;
     trust.assert_created();
+    assert_eq!(trust.json()["public_key_spki"], bob_spki);
     let trust_id = trust.json()["id"].as_str().unwrap().to_owned();
 
     app.get("/protection/trusted-recipients")
@@ -230,7 +231,8 @@ async fn trusted_recipients_pin_exact_fingerprint_and_cascade_on_device_revocati
         .await
         .assert_ok()
         .assert_json_count_at("data", 1)
-        .assert_json_path("data.0.verified_fingerprint", &bob_fp);
+        .assert_json_path("data.0.verified_fingerprint", &bob_fp)
+        .assert_json_path("data.0.public_key_spki", &bob_spki);
 
     // Bob revokes his device -> Alice's active trusted list drops to 0.
     app.delete(format!("/protection/devices/{bob_dev_id}"))

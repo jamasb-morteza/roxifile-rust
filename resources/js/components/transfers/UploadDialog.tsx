@@ -6,6 +6,7 @@ import {
     Folder,
     FolderOpen,
     HardDrive,
+    LockKeyhole,
     PlayCircle,
     Radio,
     Send,
@@ -14,10 +15,11 @@ import {
     UploadCloud,
     Users,
 } from 'lucide-react';
-import { useState, type ChangeEvent, type DragEvent } from 'react';
+import { useEffect, useState, useSyncExternalStore, type ChangeEvent, type DragEvent } from 'react';
 import DestinationPicker from '@/components/file-manager/DestinationPicker';
 import { OnboardingTutorialClip } from '@/components/onboarding/OnboardingTutorialClip';
 import { OPEN_ONBOARDING_EVENT } from '@/components/onboarding/onboarding-state';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { ChoiceCard, ChoiceCardGroup } from '@/components/ui/choice-card';
 import {
@@ -29,9 +31,20 @@ import {
     DialogTitle,
 } from '@/components/ui/dialog';
 import { IconBadge } from '@/components/ui/icon-badge';
+import { Input } from '@/components/ui/input';
 import { Spinner } from '@/components/ui/spinner';
-import type { Locale } from '@/lib/catalog-ui';
+import { Switch } from '@/components/ui/switch';
+import { json, type Locale } from '@/lib/catalog-ui';
+import { unlockVault, type VaultContext, type VaultEnvelope, type VaultScope } from '@/lib/roxif001-crypto';
+import { getVaultKey, rememberVaultKey, subscribeVaultLock } from '@/lib/vault-session';
 import { formatUploadDriveCards, isRecipientDrive, type UploadDriveLike } from './upload-drive-options';
+
+type DialogVaultSummary = {
+    scope?: VaultScope;
+    connection_id: string;
+    drive_id?: string;
+    envelope: VaultEnvelope | null;
+};
 
 export type UploadDriveOption = UploadDriveLike;
 
@@ -45,6 +58,7 @@ export type UploadManagedDriveOption = {
 export function UploadDialog({
     open,
     onOpenChange,
+    ownerId,
     connections,
     drives,
     snapshotReady,
@@ -62,6 +76,8 @@ export function UploadDialog({
     onTogglePicking,
     onPickDestination,
     onResetDestination,
+    encryptInBrowser,
+    onEncryptInBrowserChange,
     stale,
     error,
     locale,
@@ -70,6 +86,7 @@ export function UploadDialog({
 }: {
     open: boolean;
     onOpenChange: (open: boolean) => void;
+    ownerId?: string | null;
     connections: string[];
     drives: UploadDriveOption[];
     snapshotReady: boolean;
@@ -87,6 +104,8 @@ export function UploadDialog({
     onTogglePicking: () => void;
     onPickDestination: (id: string | null, name: string) => void;
     onResetDestination: () => void;
+    encryptInBrowser: boolean;
+    onEncryptInBrowserChange: (next: boolean) => void;
     stale: boolean;
     error: string;
     locale: Locale;
@@ -97,6 +116,70 @@ export function UploadDialog({
     const [dragDepth, setDragDepth] = useState(0);
     const [readingFiles, setReadingFiles] = useState(false);
     const [showWalkthrough, setShowWalkthrough] = useState(false);
+    const [vaults, setVaults] = useState<DialogVaultSummary[] | null>(null);
+    const [vaultPassword, setVaultPassword] = useState('');
+    const [vaultUnlocking, setVaultUnlocking] = useState(false);
+    const [vaultError, setVaultError] = useState('');
+    const [showUnlock, setShowUnlock] = useState(false);
+
+    useEffect(() => {
+        if (!open || !ownerId) return;
+        let cancelled = false;
+        void json<{ data?: DialogVaultSummary[] }>('/protection/vaults')
+            .then((res) => {
+                if (!cancelled && Array.isArray(res?.data)) setVaults(res.data);
+            })
+            .catch(() => {
+                /* Fail soft when vaults endpoint is unavailable in lightweight contexts. */
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [open, ownerId]);
+
+    const userIdNum = ownerId ? Number(ownerId) : NaN;
+    const targetScope: VaultScope = selectedManagedDrive ? 'managed_drive' : 'connection';
+    const targetConnRaw = selectedManagedDrive ? selectedManagedDrive.id : connection;
+    const targetConnNum = Number(targetConnRaw);
+    const matchingVault = vaults?.find((v) => {
+        const s: VaultScope = v.scope === 'managed_drive' ? 'managed_drive' : 'connection';
+        const id = s === 'managed_drive' ? (v.drive_id ?? v.connection_id) : v.connection_id;
+        return s === targetScope && id === targetConnRaw;
+    });
+    const vaultContext: VaultContext | null =
+        Number.isSafeInteger(userIdNum) && userIdNum > 0 && Number.isSafeInteger(targetConnNum) && targetConnNum > 0
+            ? {
+                  userId: userIdNum,
+                  connectionId: targetConnNum,
+                  ...(targetScope === 'managed_drive' ? { scope: 'managed_drive' as const } : {}),
+              }
+            : null;
+    const isVaultUnlocked = useSyncExternalStore(subscribeVaultLock, () =>
+        vaultContext ? getVaultKey(vaultContext) !== null : false,
+    );
+
+    useEffect(() => {
+        if (encryptInBrowser && (!matchingVault?.envelope || !isVaultUnlocked)) {
+            onEncryptInBrowserChange(false);
+        }
+    }, [encryptInBrowser, matchingVault?.envelope, isVaultUnlocked, onEncryptInBrowserChange]);
+
+    async function handleUnlockVault() {
+        if (!vaultContext || !matchingVault?.envelope || !vaultPassword) return;
+        setVaultUnlocking(true);
+        setVaultError('');
+        try {
+            const key = await unlockVault(matchingVault.envelope, vaultPassword, vaultContext);
+            rememberVaultKey(vaultContext, key);
+            setVaultPassword('');
+            setShowUnlock(false);
+            onEncryptInBrowserChange(true);
+        } catch {
+            setVaultError(t('Incorrect vault password.', 'رمز Vault نادرست است.'));
+        } finally {
+            setVaultUnlocking(false);
+        }
+    }
 
     const hasAnyDestination = connections.length > 0 || availableManagedDrives.length > 0;
     const driveCards = formatUploadDriveCards(drives, locale);
@@ -498,6 +581,104 @@ export function UploadDialog({
                                         onChoose={(id, name) => onPickDestination(id, name)}
                                         onCancel={onTogglePicking}
                                     />
+                                </div>
+                            )}
+
+                            {vaults !== null && vaultContext && (
+                                <div className="space-y-2 border-t border-border/55 pt-2.5">
+                                    {matchingVault?.envelope ? (
+                                        <>
+                                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                                <label className="inline-flex min-w-0 cursor-pointer items-center gap-2 text-xs font-medium text-foreground">
+                                                    <LockKeyhole
+                                                        className="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400"
+                                                        aria-hidden="true"
+                                                    />
+                                                    <span>
+                                                        {t(
+                                                            'Encrypt in browser (Private Vault)',
+                                                            'رمزنگاری در مرورگر (Vault خصوصی)',
+                                                        )}
+                                                    </span>
+                                                </label>
+                                                <div className="flex shrink-0 items-center gap-2">
+                                                    <Badge variant={isVaultUnlocked ? 'secondary' : 'outline'}>
+                                                        {isVaultUnlocked ? t('Unlocked', 'باز') : t('Locked', 'قفل')}
+                                                    </Badge>
+                                                    <Switch
+                                                        data-upload-encrypt-toggle
+                                                        aria-label={t(
+                                                            'Encrypt in browser (Private Vault)',
+                                                            'رمزنگاری در مرورگر (Vault خصوصی)',
+                                                        )}
+                                                        checked={encryptInBrowser && isVaultUnlocked}
+                                                        onCheckedChange={(checked) => {
+                                                            if (checked && !isVaultUnlocked) {
+                                                                setShowUnlock(true);
+                                                                setVaultError('');
+                                                                return;
+                                                            }
+                                                            setShowUnlock(false);
+                                                            onEncryptInBrowserChange(checked);
+                                                        }}
+                                                    />
+                                                </div>
+                                            </div>
+                                            {encryptInBrowser && isVaultUnlocked && (
+                                                <p className="text-[11px] leading-5 text-muted-foreground">
+                                                    {t(
+                                                        'Files up to 64 MiB are encrypted locally as .roxif (ROXIF001) before upload. Encrypted metadata stays in this browser only.',
+                                                        'فایل‌ها تا ۶۴ مگابایت پیش از آپلود به‌صورت محلی با قالب ‎.roxif (ROXIF001) رمزنگاری می‌شوند و فرادادهٔ رمزشده فقط در همین مرورگر نگهداری می‌شود.',
+                                                    )}
+                                                </p>
+                                            )}
+                                            {!isVaultUnlocked && showUnlock && (
+                                                <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border/75 bg-background p-2">
+                                                    <Input
+                                                        type="password"
+                                                        data-upload-vault-password
+                                                        autoComplete="off"
+                                                        placeholder={t('Vault password', 'رمز Vault')}
+                                                        value={vaultPassword}
+                                                        onChange={(e) => setVaultPassword(e.target.value)}
+                                                        className="h-8 min-w-[140px] flex-1 text-xs"
+                                                    />
+                                                    <Button
+                                                        type="button"
+                                                        size="sm"
+                                                        className="h-8 text-xs"
+                                                        loading={vaultUnlocking}
+                                                        disabled={!vaultPassword}
+                                                        onClick={() => void handleUnlockVault()}
+                                                    >
+                                                        {t('Unlock', 'باز کردن')}
+                                                    </Button>
+                                                    {vaultError && (
+                                                        <p role="alert" className="w-full text-[11px] text-danger-text">
+                                                            {vaultError}
+                                                        </p>
+                                                    )}
+                                                </div>
+                                            )}
+                                        </>
+                                    ) : (
+                                        <p className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                                            <LockKeyhole className="size-3 shrink-0" aria-hidden="true" />
+                                            <span>
+                                                {t(
+                                                    'Standard upload is visible to Telegram.',
+                                                    'آپلود معمولی برای تلگرام قابل مشاهده است.',
+                                                )}{' '}
+                                                <Link
+                                                    href="/account?section=vault"
+                                                    onClick={() => onOpenChange(false)}
+                                                    className="font-medium text-foreground underline underline-offset-2"
+                                                >
+                                                    {t('Set up Private Vault', 'راه‌اندازی Vault خصوصی')}
+                                                </Link>
+                                            </span>
+                                        </p>
+                                    )}
                                 </div>
                             )}
                         </div>

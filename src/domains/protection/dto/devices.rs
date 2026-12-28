@@ -22,6 +22,7 @@ pub struct TrustedRecipientSummary {
     pub recipient_user_id: String,
     pub recipient_device_id: String,
     pub verified_fingerprint: String,
+    pub public_key_spki: String,
     pub label: Option<String>,
     pub device_status: String,
 }

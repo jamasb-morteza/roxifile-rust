@@ -1,4 +1,4 @@
-import { Head } from '@inertiajs/react';
+import { Head, usePage } from '@inertiajs/react';
 import {
     Check,
     Copy,
@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AccountField, useAccountText } from '@/components/account/AccountFields';
+import { EncryptedGrantsPanel } from '@/components/sharing/EncryptedGrantsPanel';
 import DestinationPicker from '@/components/file-manager/DestinationPicker';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -102,7 +103,14 @@ export type FileRequestSubmissionSummary = {
     created_at_unix: string;
 };
 
-type SharingView = 'outgoing' | 'incoming' | 'requests';
+type SharingView = 'outgoing' | 'incoming' | 'requests' | 'encrypted';
+
+function initialSharingView(): SharingView {
+    if (typeof window === 'undefined') return 'outgoing';
+    const raw = new URLSearchParams(window.location.search).get('view');
+    if (raw === 'incoming' || raw === 'requests' || raw === 'encrypted') return raw;
+    return 'outgoing';
+}
 
 const EMPTY_FORBIDDEN = new Set<string>();
 
@@ -124,7 +132,9 @@ function formatBytesString(raw: string): string {
 export default function SharingIndex() {
     const t = useAccountText();
     const locale = useLocale();
-    const [view, setView] = useState<SharingView>('outgoing');
+    const pageProps = usePage<{ auth?: { user?: { id?: string | number } | null } }>().props;
+    const ownerId = pageProps.auth?.user?.id != null ? String(pageProps.auth.user.id) : null;
+    const [view, setView] = useState<SharingView>(() => initialSharingView());
     const [links, setLinks] = useState<ShareLinkSummary[]>([]);
     const [incoming, setIncoming] = useState<IncomingShareSummary[]>([]);
     const [requests, setRequests] = useState<FileRequestSummary[]>([]);
@@ -503,6 +513,17 @@ export default function SharingIndex() {
                         <Badge variant="outline" className="tabular-nums">
                             {requests.length}
                         </Badge>
+                    </Button>
+                    <Button
+                        type="button"
+                        size="sm"
+                        data-sharing-tab-encrypted
+                        variant={view === 'encrypted' ? 'secondary' : 'outline'}
+                        aria-pressed={view === 'encrypted'}
+                        onClick={() => setView('encrypted')}
+                    >
+                        <LockKeyhole className={`size-3.5 ${iconToneClass('emerald')}`} aria-hidden="true" />
+                        {t('Encrypted grants', 'دسترسی‌های رمزنگاری‌شده')}
                     </Button>
                 </nav>
 
@@ -979,259 +1000,277 @@ export default function SharingIndex() {
                     </form>
                 )}
 
-                <Input
-                    type="search"
-                    aria-label={t('Filter shares and requests', 'فیلتر اشتراک‌ها و درخواست‌ها')}
-                    placeholder={t('Filter by name or ID…', 'فیلتر بر اساس نام یا شناسه…')}
-                    value={query}
-                    onChange={(e) => setQuery(e.target.value)}
-                />
+                {view === 'encrypted' ? (
+                    <EncryptedGrantsPanel ownerId={ownerId} files={files} />
+                ) : (
+                    <>
+                        <Input
+                            type="search"
+                            aria-label={t('Filter shares and requests', 'فیلتر اشتراک‌ها و درخواست‌ها')}
+                            placeholder={t('Filter by name or ID…', 'فیلتر بر اساس نام یا شناسه…')}
+                            value={query}
+                            onChange={(e) => setQuery(e.target.value)}
+                        />
 
-                <section aria-label={t('Sharing records', 'فهرست اشتراک‌ها')} className="space-y-2">
-                    {loading && links.length === 0 && incoming.length === 0 && requests.length === 0 ? (
-                        <p role="status" className="text-sm text-muted-foreground">
-                            {t('Loading sharing records…', 'در حال بارگذاری اشتراک‌ها…')}
-                        </p>
-                    ) : view === 'outgoing' ? (
-                        filteredLinks.length === 0 ? (
-                            <div className="rounded-xl border border-border/75 bg-card p-6 text-center text-sm text-muted-foreground shadow-xs">
-                                <IconBadge icon={Link2} tone="sky" size="lg" className="mx-auto mb-2.5" />
-                                <p>{t('No outgoing share links yet.', 'هنوز لینک اشتراکی ایجاد نکرده‌اید.')}</p>
-                            </div>
-                        ) : (
-                            <div className="divide-y rounded-xl border border-border/75 bg-card shadow-xs">
-                                {filteredLinks.map((link) => {
-                                    const st = linkStatus(link);
-                                    const exp = formatUnix(link.expires_at_unix, locale);
-                                    return (
-                                        <article key={link.id} className="workspace-heading p-3.5">
-                                            <div className="flex min-w-0 flex-1 items-start gap-3">
-                                                <IconBadge
-                                                    icon={link.target_kind === 'directory' ? FolderIcon : Link2}
-                                                    tone={link.target_kind === 'directory' ? 'amber' : 'sky'}
-                                                    size="sm"
-                                                />
-                                                <div className="min-w-0 space-y-1">
-                                                    <h2 className="break-all text-sm font-medium">
-                                                        {resolveTargetLabel(link.target_kind, link.target_id)}
-                                                    </h2>
-                                                    <p className="text-xs text-muted-foreground">
-                                                        {audienceLabel(link.audience)}
-                                                        {link.recipient_user_id ? ` (#${link.recipient_user_id})` : ''}
-                                                        {exp ? ` · ${exp}` : ''}
-                                                    </p>
-                                                    <p className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                                                        {link.has_password && (
-                                                            <span className="inline-flex items-center gap-1">
-                                                                <LockKeyhole className="size-3" aria-hidden="true" />
-                                                                {t('Password protected', 'رمزدار')}
-                                                            </span>
-                                                        )}
-                                                        <span dir="ltr" className="tabular-nums">
-                                                            {link.download_count} / {link.max_downloads ?? '∞'}
-                                                        </span>
-                                                        <span>{t('downloads', 'دانلود')}</span>
-                                                    </p>
-                                                </div>
-                                            </div>
-                                            <div className="flex flex-wrap items-center gap-2">
-                                                <Badge variant={st.variant}>{st.text}</Badge>
-                                                {!link.revoked_at_unix && (
-                                                    <Button
-                                                        type="button"
-                                                        size="sm"
-                                                        variant="outline"
-                                                        disabled={busy}
-                                                        onClick={() =>
-                                                            setConfirmRevoke({
-                                                                kind: 'link',
-                                                                id: link.id,
-                                                                label: resolveTargetLabel(
-                                                                    link.target_kind,
-                                                                    link.target_id,
-                                                                ),
-                                                            })
-                                                        }
-                                                    >
-                                                        {t('Revoke', 'لغو دسترسی')}
-                                                    </Button>
-                                                )}
-                                            </div>
-                                        </article>
-                                    );
-                                })}
-                            </div>
-                        )
-                    ) : view === 'incoming' ? (
-                        filteredIncoming.length === 0 ? (
-                            <div className="rounded-xl border border-border/75 bg-card p-6 text-center text-sm text-muted-foreground shadow-xs">
-                                <IconBadge icon={Users} tone="emerald" size="lg" className="mx-auto mb-2.5" />
-                                <p>
-                                    {t(
-                                        'No files shared with your account.',
-                                        'هنوز فایلی با حساب شما به اشتراک گذاشته نشده است.',
-                                    )}
+                        <section aria-label={t('Sharing records', 'فهرست اشتراک‌ها')} className="space-y-2">
+                            {loading && links.length === 0 && incoming.length === 0 && requests.length === 0 ? (
+                                <p role="status" className="text-sm text-muted-foreground">
+                                    {t('Loading sharing records…', 'در حال بارگذاری اشتراک‌ها…')}
                                 </p>
-                            </div>
-                        ) : (
-                            <div className="divide-y rounded-xl border border-border/75 bg-card shadow-xs">
-                                {filteredIncoming.map((item) => {
-                                    const exp = formatUnix(item.expires_at_unix, locale);
-                                    return (
-                                        <article key={item.id} className="workspace-heading p-3.5">
-                                            <div className="flex min-w-0 flex-1 items-start gap-3">
-                                                <IconBadge
-                                                    icon={item.target_kind === 'directory' ? FolderIcon : FileText}
-                                                    tone={item.target_kind === 'directory' ? 'amber' : 'emerald'}
-                                                    size="sm"
-                                                />
-                                                <div className="min-w-0 flex-1 space-y-1">
-                                                    <h2 className="break-all text-sm font-medium">
-                                                        {resolveTargetLabel(item.target_kind, item.target_id)}
-                                                    </h2>
-                                                    <p className="text-xs text-muted-foreground">
-                                                        {t(`Owner #${item.owner_id}`, `مالک #${item.owner_id}`)}
-                                                        {exp ? ` · ${exp}` : ''}
-                                                    </p>
-                                                </div>
-                                            </div>
-                                            <div className="flex flex-wrap items-center gap-2">
-                                                <Badge variant="outline">
-                                                    {item.allow_download
-                                                        ? t('Download allowed', 'دانلود مجاز')
-                                                        : t('View only', 'فقط مشاهده')}
-                                                </Badge>
-                                                {item.target_kind === 'file' && item.allow_download && (
-                                                    <Button
-                                                        type="button"
-                                                        size="sm"
-                                                        variant="outline"
-                                                        disabled={busy}
-                                                        onClick={() => {
-                                                            setSavingIncoming(item);
-                                                            setSaveName(`shared-${item.target_id}`);
-                                                            setSaveDir({ id: null, name: '' });
-                                                            setSavePickingDir(false);
-                                                        }}
-                                                    >
-                                                        {t('Save to library', 'ذخیره در کتابخانه')}
-                                                    </Button>
-                                                )}
-                                            </div>
-                                        </article>
-                                    );
-                                })}
-                            </div>
-                        )
-                    ) : filteredRequests.length === 0 ? (
-                        <div className="rounded-xl border border-border/75 bg-card p-6 text-center text-sm text-muted-foreground shadow-xs">
-                            <IconBadge icon={Upload} tone="violet" size="lg" className="mx-auto mb-2.5" />
-                            <p>{t('No file requests yet.', 'هنوز درخواست فایلی ایجاد نکرده‌اید.')}</p>
-                        </div>
-                    ) : (
-                        <div className="divide-y rounded-xl border border-border/75 bg-card shadow-xs">
-                            {filteredRequests.map((req) => {
-                                const st = requestStatus(req);
-                                const exp = formatUnix(req.expires_at_unix, locale);
-                                const subs = submissionsByRequest[req.id] ?? [];
-                                return (
-                                    <article key={req.id} className="space-y-2 p-3.5">
-                                        <div className="workspace-heading">
-                                            <div className="flex min-w-0 flex-1 items-start gap-3">
-                                                <IconBadge icon={Upload} tone="violet" size="sm" />
-                                                <div className="min-w-0 space-y-1">
-                                                    <h2 className="break-all text-sm font-medium">{req.name}</h2>
-                                                    <p className="text-xs text-muted-foreground">
-                                                        {req.directory_id
-                                                            ? `${t('Folder', 'پوشه')} #${req.directory_id}`
-                                                            : t('My files (root)', 'فایل‌های من (ریشه)')}
-                                                        {exp ? ` · ${exp}` : ''}
-                                                    </p>
-                                                    <p className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                                                        <span dir="ltr" className="tabular-nums">
-                                                            {req.submission_count} / {req.max_submissions ?? '∞'}
-                                                        </span>
-                                                        <span>{t('submissions', 'ارسال')}</span>
-                                                        <span>·</span>
-                                                        <span dir="ltr" className="tabular-nums">
-                                                            {formatBytesString(req.used_bytes)}
-                                                            {req.max_total_bytes
-                                                                ? ` / ${formatBytesString(req.max_total_bytes)}`
-                                                                : ''}
-                                                        </span>
-                                                        {req.has_password && (
-                                                            <span>· {t('Password protected', 'رمزدار')}</span>
-                                                        )}
-                                                    </p>
-                                                </div>
-                                            </div>
-                                            <div className="flex flex-wrap items-center gap-2">
-                                                <Badge variant={st.variant}>{st.text}</Badge>
-                                                <Button
-                                                    type="button"
-                                                    size="sm"
-                                                    variant="outline"
-                                                    disabled={busy}
-                                                    onClick={() => void toggleSubmissions(req.id)}
-                                                >
-                                                    {openSubmissionsId === req.id
-                                                        ? t('Hide submissions', 'بستن ارسال‌ها')
-                                                        : t('Submissions', 'ارسال‌ها')}
-                                                </Button>
-                                                {!req.revoked_at_unix && (
-                                                    <Button
-                                                        type="button"
-                                                        size="sm"
-                                                        variant="outline"
-                                                        disabled={busy}
-                                                        onClick={() =>
-                                                            setConfirmRevoke({
-                                                                kind: 'request',
-                                                                id: req.id,
-                                                                label: req.name,
-                                                            })
-                                                        }
-                                                    >
-                                                        {t('Revoke', 'لغو دسترسی')}
-                                                    </Button>
-                                                )}
-                                            </div>
-                                        </div>
-                                        {openSubmissionsId === req.id && (
-                                            <div className="rounded-md border bg-muted/30 p-2.5 text-xs">
-                                                {subs.length === 0 ? (
-                                                    <p className="text-muted-foreground">
-                                                        {t('No submissions yet.', 'هنوز فایلی ارسال نشده است.')}
-                                                    </p>
-                                                ) : (
-                                                    <ul className="divide-y">
-                                                        {subs.map((sub) => (
-                                                            <li
-                                                                key={sub.id}
-                                                                className="flex flex-wrap items-center justify-between gap-2 py-1.5"
+                            ) : view === 'outgoing' ? (
+                                filteredLinks.length === 0 ? (
+                                    <div className="rounded-xl border border-border/75 bg-card p-6 text-center text-sm text-muted-foreground shadow-xs">
+                                        <IconBadge icon={Link2} tone="sky" size="lg" className="mx-auto mb-2.5" />
+                                        <p>{t('No outgoing share links yet.', 'هنوز لینک اشتراکی ایجاد نکرده‌اید.')}</p>
+                                    </div>
+                                ) : (
+                                    <div className="divide-y rounded-xl border border-border/75 bg-card shadow-xs">
+                                        {filteredLinks.map((link) => {
+                                            const st = linkStatus(link);
+                                            const exp = formatUnix(link.expires_at_unix, locale);
+                                            return (
+                                                <article key={link.id} className="workspace-heading p-3.5">
+                                                    <div className="flex min-w-0 flex-1 items-start gap-3">
+                                                        <IconBadge
+                                                            icon={link.target_kind === 'directory' ? FolderIcon : Link2}
+                                                            tone={link.target_kind === 'directory' ? 'amber' : 'sky'}
+                                                            size="sm"
+                                                        />
+                                                        <div className="min-w-0 space-y-1">
+                                                            <h2 className="break-all text-sm font-medium">
+                                                                {resolveTargetLabel(link.target_kind, link.target_id)}
+                                                            </h2>
+                                                            <p className="text-xs text-muted-foreground">
+                                                                {audienceLabel(link.audience)}
+                                                                {link.recipient_user_id
+                                                                    ? ` (#${link.recipient_user_id})`
+                                                                    : ''}
+                                                                {exp ? ` · ${exp}` : ''}
+                                                            </p>
+                                                            <p className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                                                                {link.has_password && (
+                                                                    <span className="inline-flex items-center gap-1">
+                                                                        <LockKeyhole
+                                                                            className="size-3"
+                                                                            aria-hidden="true"
+                                                                        />
+                                                                        {t('Password protected', 'رمزدار')}
+                                                                    </span>
+                                                                )}
+                                                                <span dir="ltr" className="tabular-nums">
+                                                                    {link.download_count} / {link.max_downloads ?? '∞'}
+                                                                </span>
+                                                                <span>{t('downloads', 'دانلود')}</span>
+                                                            </p>
+                                                        </div>
+                                                    </div>
+                                                    <div className="flex flex-wrap items-center gap-2">
+                                                        <Badge variant={st.variant}>{st.text}</Badge>
+                                                        {!link.revoked_at_unix && (
+                                                            <Button
+                                                                type="button"
+                                                                size="sm"
+                                                                variant="outline"
+                                                                disabled={busy}
+                                                                onClick={() =>
+                                                                    setConfirmRevoke({
+                                                                        kind: 'link',
+                                                                        id: link.id,
+                                                                        label: resolveTargetLabel(
+                                                                            link.target_kind,
+                                                                            link.target_id,
+                                                                        ),
+                                                                    })
+                                                                }
                                                             >
-                                                                <span className="font-medium break-all">
-                                                                    {sub.filename}
+                                                                {t('Revoke', 'لغو دسترسی')}
+                                                            </Button>
+                                                        )}
+                                                    </div>
+                                                </article>
+                                            );
+                                        })}
+                                    </div>
+                                )
+                            ) : view === 'incoming' ? (
+                                filteredIncoming.length === 0 ? (
+                                    <div className="rounded-xl border border-border/75 bg-card p-6 text-center text-sm text-muted-foreground shadow-xs">
+                                        <IconBadge icon={Users} tone="emerald" size="lg" className="mx-auto mb-2.5" />
+                                        <p>
+                                            {t(
+                                                'No files shared with your account.',
+                                                'هنوز فایلی با حساب شما به اشتراک گذاشته نشده است.',
+                                            )}
+                                        </p>
+                                    </div>
+                                ) : (
+                                    <div className="divide-y rounded-xl border border-border/75 bg-card shadow-xs">
+                                        {filteredIncoming.map((item) => {
+                                            const exp = formatUnix(item.expires_at_unix, locale);
+                                            return (
+                                                <article key={item.id} className="workspace-heading p-3.5">
+                                                    <div className="flex min-w-0 flex-1 items-start gap-3">
+                                                        <IconBadge
+                                                            icon={
+                                                                item.target_kind === 'directory' ? FolderIcon : FileText
+                                                            }
+                                                            tone={
+                                                                item.target_kind === 'directory' ? 'amber' : 'emerald'
+                                                            }
+                                                            size="sm"
+                                                        />
+                                                        <div className="min-w-0 flex-1 space-y-1">
+                                                            <h2 className="break-all text-sm font-medium">
+                                                                {resolveTargetLabel(item.target_kind, item.target_id)}
+                                                            </h2>
+                                                            <p className="text-xs text-muted-foreground">
+                                                                {t(`Owner #${item.owner_id}`, `مالک #${item.owner_id}`)}
+                                                                {exp ? ` · ${exp}` : ''}
+                                                            </p>
+                                                        </div>
+                                                    </div>
+                                                    <div className="flex flex-wrap items-center gap-2">
+                                                        <Badge variant="outline">
+                                                            {item.allow_download
+                                                                ? t('Download allowed', 'دانلود مجاز')
+                                                                : t('View only', 'فقط مشاهده')}
+                                                        </Badge>
+                                                        {item.target_kind === 'file' && item.allow_download && (
+                                                            <Button
+                                                                type="button"
+                                                                size="sm"
+                                                                variant="outline"
+                                                                disabled={busy}
+                                                                onClick={() => {
+                                                                    setSavingIncoming(item);
+                                                                    setSaveName(`shared-${item.target_id}`);
+                                                                    setSaveDir({ id: null, name: '' });
+                                                                    setSavePickingDir(false);
+                                                                }}
+                                                            >
+                                                                {t('Save to library', 'ذخیره در کتابخانه')}
+                                                            </Button>
+                                                        )}
+                                                    </div>
+                                                </article>
+                                            );
+                                        })}
+                                    </div>
+                                )
+                            ) : filteredRequests.length === 0 ? (
+                                <div className="rounded-xl border border-border/75 bg-card p-6 text-center text-sm text-muted-foreground shadow-xs">
+                                    <IconBadge icon={Upload} tone="violet" size="lg" className="mx-auto mb-2.5" />
+                                    <p>{t('No file requests yet.', 'هنوز درخواست فایلی ایجاد نکرده‌اید.')}</p>
+                                </div>
+                            ) : (
+                                <div className="divide-y rounded-xl border border-border/75 bg-card shadow-xs">
+                                    {filteredRequests.map((req) => {
+                                        const st = requestStatus(req);
+                                        const exp = formatUnix(req.expires_at_unix, locale);
+                                        const subs = submissionsByRequest[req.id] ?? [];
+                                        return (
+                                            <article key={req.id} className="space-y-2 p-3.5">
+                                                <div className="workspace-heading">
+                                                    <div className="flex min-w-0 flex-1 items-start gap-3">
+                                                        <IconBadge icon={Upload} tone="violet" size="sm" />
+                                                        <div className="min-w-0 space-y-1">
+                                                            <h2 className="break-all text-sm font-medium">
+                                                                {req.name}
+                                                            </h2>
+                                                            <p className="text-xs text-muted-foreground">
+                                                                {req.directory_id
+                                                                    ? `${t('Folder', 'پوشه')} #${req.directory_id}`
+                                                                    : t('My files (root)', 'فایل‌های من (ریشه)')}
+                                                                {exp ? ` · ${exp}` : ''}
+                                                            </p>
+                                                            <p className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                                                                <span dir="ltr" className="tabular-nums">
+                                                                    {req.submission_count} /{' '}
+                                                                    {req.max_submissions ?? '∞'}
                                                                 </span>
-                                                                <span
-                                                                    dir="ltr"
-                                                                    className="font-mono text-muted-foreground"
-                                                                >
-                                                                    {formatBytesString(sub.size_bytes)} ·{' '}
-                                                                    {sub.sha256.slice(0, 12)}…
+                                                                <span>{t('submissions', 'ارسال')}</span>
+                                                                <span>·</span>
+                                                                <span dir="ltr" className="tabular-nums">
+                                                                    {formatBytesString(req.used_bytes)}
+                                                                    {req.max_total_bytes
+                                                                        ? ` / ${formatBytesString(req.max_total_bytes)}`
+                                                                        : ''}
                                                                 </span>
-                                                            </li>
-                                                        ))}
-                                                    </ul>
+                                                                {req.has_password && (
+                                                                    <span>· {t('Password protected', 'رمزدار')}</span>
+                                                                )}
+                                                            </p>
+                                                        </div>
+                                                    </div>
+                                                    <div className="flex flex-wrap items-center gap-2">
+                                                        <Badge variant={st.variant}>{st.text}</Badge>
+                                                        <Button
+                                                            type="button"
+                                                            size="sm"
+                                                            variant="outline"
+                                                            disabled={busy}
+                                                            onClick={() => void toggleSubmissions(req.id)}
+                                                        >
+                                                            {openSubmissionsId === req.id
+                                                                ? t('Hide submissions', 'بستن ارسال‌ها')
+                                                                : t('Submissions', 'ارسال‌ها')}
+                                                        </Button>
+                                                        {!req.revoked_at_unix && (
+                                                            <Button
+                                                                type="button"
+                                                                size="sm"
+                                                                variant="outline"
+                                                                disabled={busy}
+                                                                onClick={() =>
+                                                                    setConfirmRevoke({
+                                                                        kind: 'request',
+                                                                        id: req.id,
+                                                                        label: req.name,
+                                                                    })
+                                                                }
+                                                            >
+                                                                {t('Revoke', 'لغو دسترسی')}
+                                                            </Button>
+                                                        )}
+                                                    </div>
+                                                </div>
+                                                {openSubmissionsId === req.id && (
+                                                    <div className="rounded-md border bg-muted/30 p-2.5 text-xs">
+                                                        {subs.length === 0 ? (
+                                                            <p className="text-muted-foreground">
+                                                                {t('No submissions yet.', 'هنوز فایلی ارسال نشده است.')}
+                                                            </p>
+                                                        ) : (
+                                                            <ul className="divide-y">
+                                                                {subs.map((sub) => (
+                                                                    <li
+                                                                        key={sub.id}
+                                                                        className="flex flex-wrap items-center justify-between gap-2 py-1.5"
+                                                                    >
+                                                                        <span className="font-medium break-all">
+                                                                            {sub.filename}
+                                                                        </span>
+                                                                        <span
+                                                                            dir="ltr"
+                                                                            className="font-mono text-muted-foreground"
+                                                                        >
+                                                                            {formatBytesString(sub.size_bytes)} ·{' '}
+                                                                            {sub.sha256.slice(0, 12)}…
+                                                                        </span>
+                                                                    </li>
+                                                                ))}
+                                                            </ul>
+                                                        )}
+                                                    </div>
                                                 )}
-                                            </div>
-                                        )}
-                                    </article>
-                                );
-                            })}
-                        </div>
-                    )}
-                </section>
+                                            </article>
+                                        );
+                                    })}
+                                </div>
+                            )}
+                        </section>
+                    </>
+                )}
             </div>
         </main>
     );

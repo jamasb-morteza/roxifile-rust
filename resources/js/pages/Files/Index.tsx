@@ -38,6 +38,7 @@ import {
     X,
     Eye,
     Info,
+    LockKeyhole,
     History,
     HardDriveDownload,
     Tags,
@@ -112,6 +113,7 @@ import DeletionRequests from '../../components/file-manager/DeletionRequests';
 import FileProperties from '../../components/file-manager/FileProperties';
 
 import FilePreview from '../../components/file-manager/FilePreview';
+import { isEncryptedCatalogEntry } from '../../lib/protected-transfer';
 
 const button = buttonVariants({ variant: 'outline', size: 'sm' });
 type Collection = 'favorites' | 'recent' | 'duplicates';
@@ -1334,6 +1336,16 @@ function FileManager({
                                 ) : (
                                     <span className="inline-flex min-w-0 items-center gap-1.5 text-[13px] font-medium">
                                         <span>{entry.name}</span>
+                                        {entry.kind === 'file' && isEncryptedCatalogEntry(entry) && (
+                                            <Badge
+                                                variant="outline"
+                                                data-encrypted-badge="true"
+                                                className="inline-flex shrink-0 items-center gap-1 px-1.5 py-0 text-[10px]"
+                                            >
+                                                <LockKeyhole className="size-2.5" aria-hidden="true" />
+                                                {t('Encrypted', 'رمزنگاری‌شده')}
+                                            </Badge>
+                                        )}
                                         {entry.kind === 'file' && !trash && pinnedFileIds.has(entry.id) && (
                                             <HardDriveDownload
                                                 data-offline-pinned="true"
@@ -2681,6 +2693,7 @@ function FileManager({
                         <FilePreview
                             key={action.item.id}
                             file={action.item}
+                            ownerId={offline_owner}
                             locale={locale}
                             busy={busy}
                             onBusy={(v) => {

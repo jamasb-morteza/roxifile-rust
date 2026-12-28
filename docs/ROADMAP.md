@@ -2822,13 +2822,20 @@ Preserve and validate:
 
 **Task priority:** P0 security / P1 feature delivery.
 
-**Implementation:** Local unit & backend security tests complete (`9/11`; browser restart & live interrupted encrypted transfer open) · **Validation:** Rust + WebCrypto tests pass · **Release:** Not ready
+**Implementation:** Local unit, backend security, and real Chromium browser restart / interrupted encrypted upload validation complete (`11/11`; external crypto audit remains open under Phase 23 / release gate) · **Validation:** Rust + WebCrypto + Chromium restart/resume E2E pass · **Release:** Not ready
 
 **Dependencies:** Phases 02, 06, 13; audit existing crypto first (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** `tests/frontend/roxif001-crypto.test.ts`, `tests/protection_devices.rs`, `tests/protected_metadata_discovery.rs`. Browser restart persistence (`ROXI-14F.10`) and live interrupted encrypted transfer E2E (`ROXI-14F.11`) remain open.
+**Evidence / limitations / commits:** `tests/frontend/roxif001-crypto.test.ts`, `tests/frontend/protected-transfer.test.ts`, `tests/frontend/offline-restart-browser.mjs`, `tests/frontend/file-manager-browser.mjs`, `tests/protection_devices.rs`, `tests/protection_vaults.rs`, `tests/sharing_grants.rs`, `tests/protected_metadata_discovery.rs`, `tests/tus_http.rs`.
+
+2026-12-28 (above `c226e58`, uncommitted local) — Priority 2.1 Browser E2EE & Encrypted Sharing UI + `ROXI-14F.10`/`14F.11` completion:
+- Added `public_key_spki` to `TrustedRecipientSummary` (`src/domains/protection/{dto,actions}/devices.rs`) so verified active recipient keys can be imported directly for browser RSA-OAEP-3072 wrapping.
+- Added `peekRoxif001Header`, `encodeRoxif001HeaderBase64`, and `buildEncryptedGrantScope` (`device-{id}` / `managed-device-{id}`) in `resources/js/lib/roxif001-crypto.ts`, and created `resources/js/lib/protected-transfer.ts` (`MAX_BROWSER_E2EE_UPLOAD_BYTES`, `isEncryptedCatalogEntry`, `decryptedFilename`, `encryptFileForVault`, `registerProtectedTusUpload`, `ProtectedIndexStore`, `ProtectedResumeReceiptStore`).
+- Wired opt-in Private Vault encryption (`data-upload-encrypt-toggle` + inline unlock) into `UploadDialog.tsx` and `TransferManager.tsx` (opaque `protected-upload.roxif` / `protected-<hex16>.roxif` upload names, zero plaintext in `sessionStorage`/`localStorage`, OPFS staging + `resumeProtectedUpload` integration using `sha256OfflineFile` vs `sourceFingerprint`), `Encrypted` lock badge + `FilePreview.tsx` inline unlock/in-memory decryption/download for `.roxif` files (`<= 64 MiB`), `Search/Index.tsx` opt-in local Vault-only metadata search (`filterProtectedItems` + `stripProtectedPredicatesForServer`, on-demand `/protection/vaults` fetch), and `Sharing/Index.tsx` `'encrypted'` tab (`?view=encrypted`) with `EncryptedGrantsPanel.tsx` (`/sharing/encrypted-grants` create/revoke/consume/local-device decrypt) + Persian error mappings in `localized-errors.ts`.
+- Real bugs caught and fixed by the new E2E tests: `EncryptedGrantsPanel` `<AccountField>` wrapper dropped children (replaced with `<Label>`) + `instanceId()` regex + `RequestError` handling; plaintext filename leak into `sessionStorage`/`localStorage` prior to/after browser encryption; `Search/Index.tsx` fast-click `Unlock` race before `/protection/vaults` completed; `TransferManager.tsx` `sourceFingerprint` vs `sha256OfflineFile` mismatch on protected OPFS resume and post-encryption fingerprint updates.
+- Verified sequentially: `check-domain-layout.sh` OK, `cargo fmt --all -- --check` OK, strict Clippy (`-D warnings`) OK, Rust integration (`protected_metadata_discovery` 1/1, `protection_devices` 2/2, `protection_vaults` 2/2, `sharing_grants` 5/5, `tus_http` 33/33 + 1 ignored), `vp check` (264/246, 0 warnings/errors), `tsc --noEmit` OK, `npm run test:frontend` (**189/189**), `npm run build` OK (`1.50s`), `node tests/frontend/offline-restart-browser.mjs` (incl. `ROXI-14F.10` real browser process restart & `ROXI-14F.11` interrupted protected TUS resume), `node tests/frontend/transfer-manager-browser.mjs`, and `npm run test:browser` (incl. `FilePreview` `.roxif` decryption, local Vault-only `Search`, `Sharing` Encrypted Grants UI at 390px FA RTL, 92 UX combinations, and 19 Persian reviews). External cryptographic audit & live dedicated-account E2E remain open.
 
 - [x] **ROXI-14F.01** Existing test vectors.
 - [x] **ROXI-14F.02** Cross-implementation compatibility.
@@ -2839,8 +2846,8 @@ Preserve and validate:
 - [x] **ROXI-14F.07** Wrong keys.
 - [x] **ROXI-14F.08** Wrong recipients.
 - [x] **ROXI-14F.09** Cross-account isolation.
-- [ ] **ROXI-14F.10** Browser restart.
-- [ ] **ROXI-14F.11** Interrupted encrypted transfer.
+- [x] **ROXI-14F.10** Browser restart.
+- [x] **ROXI-14F.11** Interrupted encrypted transfer.
 
 Do not design a new cryptographic protocol merely because the backend language changes.
 
