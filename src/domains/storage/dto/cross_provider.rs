@@ -1,6 +1,6 @@
 use crate::domains::storage::{
     dto::{mesh::MeshDeviceSummary, s3::S3ConnectionSummary},
-    services::providers::ProviderCapabilities,
+    services::providers::{ProviderCapabilities, ProviderExtensionPoint},
 };
 use serde::{Deserialize, Serialize};
 
@@ -19,6 +19,7 @@ pub struct TelegramTargetSummary {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ProviderCapabilitiesOverview {
     pub capabilities: Vec<ProviderCapabilities>,
+    pub extension_points: Vec<ProviderExtensionPoint>,
     pub telegram_connections: Vec<TelegramTargetSummary>,
     pub s3_connections: Vec<S3ConnectionSummary>,
     pub mesh_devices: Vec<MeshDeviceSummary>,

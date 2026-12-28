@@ -69,6 +69,16 @@ for path in [*Path("src").rglob("*.rs"), *Path("tests").rglob("*.rs")]:
         fail(path, "obsolete support namespace; use domains::<owner>")
 if Path("src/support").exists():
     fail(Path("src/support"), "retired compatibility namespace must not return")
+
+core_dir = Path("crates/roxifile-core")
+forbidden_core = re.compile(r"\b(?:laravel(?:[-_]rust)?|tokio[-_]postgres|redis|axum|grammers)\b")
+core_manifest = core_dir / "Cargo.toml"
+if core_manifest.is_file() and forbidden_core.search(core_manifest.read_text()):
+    fail(core_manifest, "roxifile-core must stay framework- and provider-independent")
+for path in (core_dir / "src").rglob("*.rs"):
+    if forbidden_core.search(path.read_text()):
+        fail(path, "roxifile-core must not import framework, database, cache, HTTP, or Telegram crates")
+
 if errors:
     print("\n".join(errors), file=sys.stderr)
     sys.exit(1)

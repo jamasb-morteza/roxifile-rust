@@ -39,6 +39,20 @@ const FIELD_LABELS_FA: Record<string, string> = {
 
 const MESSAGE_MAP_FA: ReadonlyArray<readonly [RegExp, string]> = [
     [/^Operational alert not found\.?$/i, 'هشدار عملیاتی پیدا نشد.'],
+    [/^Local volume storage is disabled\.?$/i, 'فضای ذخیره‌سازی حجم محلی غیرفعال است.'],
+    [/^Local volume storage is read-only\.?$/i, 'حجم محلی در حالت فقط‌خواندنی است.'],
+    [
+        /^Persistent volume marker missing; mount not verified\.?$/i,
+        'نشانگر حجم پایدار پیدا نشد؛ اتصال دیسک تأیید نشده است.',
+    ],
+    [/^Persistent volume marker does not match this object\.?$/i, 'نشانگر حجم پایدار فعلی با این فایل همخوانی ندارد.'],
+    [/^Local volume storage quota exceeded\.?$/i, 'سهمیهٔ حجم ذخیره‌سازی محلی پر شده است.'],
+    [/^Local volume object not found\.?$/i, 'فایل در حجم ذخیره‌سازی محلی پیدا نشد.'],
+    [
+        /^Only verified unprotected catalog files can be stored on the local volume\.?$/i,
+        'فقط فایل‌های تأییدشده و رمزنشدهٔ کاتالوگ را می‌توان روی حجم محلی ذخیره کرد.',
+    ],
+    [/^Local volume integrity verification failed\.?$/i, 'تأیید یکپارچگی فایل روی حجم محلی ناموفق بود.'],
     [/^Gallery album unavailable\.?$/i, 'آلبوم گالری در دسترس نیست.'],
     [/^An album with this name already exists\.?$/i, 'آلبومی با این نام از قبل وجود دارد.'],
     [/^Invalid album name\.?$/i, 'نام آلبوم نامعتبر است.'],

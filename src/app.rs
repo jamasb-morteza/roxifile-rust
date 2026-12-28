@@ -2,8 +2,8 @@ use laravel::foundation::ApplicationBuilder;
 use laravel::{Application, inertia, model};
 
 use crate::config::{
-    ClientDownloads, GoogleOneTapConfig, MaintenanceQueue, MeshSecurity, ResourceBudgets, SpoolStorage, StorageQuota,
-    TelegramAuth, TelegramLogin, TelegramSystemMessaging, TusProtocol,
+    ClientDownloads, GoogleOneTapConfig, LocalVolumeStorage, MaintenanceQueue, MeshSecurity, ResourceBudgets,
+    SpoolStorage, StorageQuota, TelegramAuth, TelegramLogin, TelegramSystemMessaging, TusProtocol,
 };
 use crate::http::middleware::{HandleInertiaRequests, request_correlation_id};
 use crate::models::User;
@@ -15,6 +15,7 @@ pub fn configure() -> ApplicationBuilder {
     Application::configure()
         .with_config(|config, env| {
             config.set(SpoolStorage::from_env(env));
+            config.set(LocalVolumeStorage::from_env(env));
             config.set(StorageQuota::from_env(env));
             config.set(TusProtocol::from_env(env));
             config.set(TelegramLogin::from_env(env));

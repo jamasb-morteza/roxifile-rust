@@ -8,13 +8,13 @@ pub use crate::domains::identity::models::{
 
 pub use crate::domains::catalog::models::{Directory, DirectoryFactory, DirectoryPolicy, File, FilePolicy};
 pub use crate::domains::storage::models::{
-    MeshClipboardContentKind, MeshClipboardItem, MeshConnectionType, MeshDevice, MeshDeviceFactory, MeshDevicePolicy,
-    MeshIndexedEntry, MeshMobileBackupPolicy, MeshPairingToken, MeshPlatform, MeshQosPolicy, MeshSharedRoot,
-    MeshSharedRootPolicy, MeshSignal, MeshTransfer, MeshTransferPriority, MeshTransferStatus, S3ObjectReplica,
-    S3StorageConnection, S3StorageConnectionFactory, S3StorageConnectionPolicy, StorageAuditIncident,
-    StorageAuditIncidentState, StorageAuditRun, StorageAuditRunState, StorageDeletionState, StorageObject,
-    StorageObjectDeletionRequest, StorageObjectPolicy, StoragePool, StoragePoolFactory, StoragePoolMember,
-    StoragePoolMemberRole, StoragePoolPlacementPolicy, StoragePoolPolicy, StorageProviderKind,
+    LocalVolumeObject, LocalVolumeObjectPolicy, MeshClipboardContentKind, MeshClipboardItem, MeshConnectionType,
+    MeshDevice, MeshDeviceFactory, MeshDevicePolicy, MeshIndexedEntry, MeshMobileBackupPolicy, MeshPairingToken,
+    MeshPlatform, MeshQosPolicy, MeshSharedRoot, MeshSharedRootPolicy, MeshSignal, MeshTransfer, MeshTransferPriority,
+    MeshTransferStatus, S3ObjectReplica, S3StorageConnection, S3StorageConnectionFactory, S3StorageConnectionPolicy,
+    StorageAuditIncident, StorageAuditIncidentState, StorageAuditRun, StorageAuditRunState, StorageDeletionState,
+    StorageObject, StorageObjectDeletionRequest, StorageObjectPolicy, StoragePool, StoragePoolFactory,
+    StoragePoolMember, StoragePoolMemberRole, StoragePoolPlacementPolicy, StoragePoolPolicy, StorageProviderKind,
     StorageProviderPreference, StorageProviderTransfer, StorageProviderTransferOperation,
     StorageProviderTransferStatus, StorageQuotaLimit,
 };

@@ -61,8 +61,20 @@ export type S3ConnectionOption = {
     enabled: boolean;
 };
 
+export type ProviderExtensionPoint = {
+    kind: string;
+    label: string;
+    status: string;
+    auth_model: string;
+    integrity_contract: string;
+    transport_guard: string;
+    config_contract: string;
+    docs_anchor: string;
+};
+
 export type ProviderCapabilitiesOverview = {
     capabilities: ProviderCapabilities[];
+    extension_points?: ProviderExtensionPoint[];
     telegram_connections: TelegramTargetSummary[];
     s3_connections: S3ConnectionOption[];
     mesh_devices: MeshDeviceOption[];
@@ -371,7 +383,7 @@ export function CrossProviderTransferPanel({ s3Count, deviceCount }: Props) {
             </div>
 
             {overview && overview.capabilities.length > 0 && (
-                <div className="grid gap-2.5 sm:grid-cols-3">
+                <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
                     {overview.capabilities.map((cap) => (
                         <div key={cap.provider_kind} className="space-y-1.5 rounded-lg border border-border/60 p-3">
                             <div className="flex items-center justify-between gap-2">

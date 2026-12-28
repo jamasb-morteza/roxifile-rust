@@ -213,3 +213,23 @@ void test('Telegram bot verification errors map to accurate Persian guidance', (
     );
     assert.match(localizeServerError(503, 'Email verification is disabled.', 'fa'), /تأیید ایمیل فعلاً غیرفعال است/);
 });
+
+void test('Local volume storage errors map to accurate Persian guidance', () => {
+    assert.match(localizeServerError(409, 'Local volume storage is disabled.', 'fa'), /حجم محلی غیرفعال است/);
+    assert.match(localizeServerError(409, 'Local volume storage is read-only.', 'fa'), /فقط‌خواندنی/);
+    assert.match(
+        localizeServerError(503, 'Persistent volume marker missing; mount not verified.', 'fa'),
+        /نشانگر حجم پایدار پیدا نشد/,
+    );
+    assert.match(
+        localizeServerError(409, 'Persistent volume marker does not match this object.', 'fa'),
+        /همخوانی ندارد/,
+    );
+    assert.match(localizeServerError(507, 'Local volume storage quota exceeded.', 'fa'), /سهمیهٔ حجم ذخیره‌سازی محلی/);
+    assert.match(localizeServerError(404, 'Local volume object not found.', 'fa'), /حجم ذخیره‌سازی محلی پیدا نشد/);
+    assert.match(
+        localizeServerError(422, 'Only verified unprotected catalog files can be stored on the local volume.', 'fa'),
+        /تأییدشده و رمزنشدهٔ کاتالوگ/,
+    );
+    assert.match(localizeServerError(409, 'Local volume integrity verification failed.', 'fa'), /تأیید یکپارچگی فایل/);
+});

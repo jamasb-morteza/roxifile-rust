@@ -421,6 +421,28 @@ pub fn routes(route: &mut Router) {
         .middleware(Throttle::per_minute(20).bucket("cross-transfer-execute"))
         .middleware(LimitBody::bytes(0));
     route.get(
+        "/storage-network/local-volume",
+        crate::domains::storage::http::handlers::local_volume::index,
+    );
+    route
+        .post(
+            "/storage-network/local-volume/objects",
+            crate::domains::storage::http::handlers::local_volume::store,
+        )
+        .middleware(LimitBody::bytes(4096));
+    route
+        .get(
+            "/storage-network/local-volume/objects/{id}/download",
+            crate::domains::storage::http::handlers::local_volume::show,
+        )
+        .middleware(LimitBody::bytes(0));
+    route
+        .delete(
+            "/storage-network/local-volume/objects/{id}",
+            crate::domains::storage::http::handlers::local_volume::destroy,
+        )
+        .middleware(LimitBody::bytes(0));
+    route.get(
         "/storage-network/transfers",
         crate::domains::storage::http::handlers::mesh::list_transfers,
     );

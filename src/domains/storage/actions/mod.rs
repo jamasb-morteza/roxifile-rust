@@ -2,6 +2,7 @@ pub mod audit_history;
 pub(crate) mod clients;
 pub mod cross_provider;
 pub mod deletion;
+pub mod local_volume;
 pub(crate) mod mesh;
 mod mesh_admission;
 mod mesh_bandwidth;

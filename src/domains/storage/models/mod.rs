@@ -1,7 +1,10 @@
+pub mod local_volume;
 pub mod mesh;
 pub mod policy;
 pub mod s3;
 pub mod storage_object;
+
+pub use local_volume::{LocalVolumeObject, LocalVolumeObjectPolicy};
 
 pub use mesh::{
     MeshClipboardContentKind, MeshClipboardItem, MeshConnectionType, MeshDevice, MeshDeviceFactory, MeshDevicePolicy,

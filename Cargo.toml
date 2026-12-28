@@ -1,5 +1,11 @@
 [workspace]
-members = [".", "crates/roxifile-mesh-core", "crates/roxifile-mesh-agent", "crates/roxifile-mesh-android"]
+members = [
+    ".",
+    "crates/roxifile-core",
+    "crates/roxifile-mesh-core",
+    "crates/roxifile-mesh-agent",
+    "crates/roxifile-mesh-android",
+]
 resolver = "3"
 
 [package]
@@ -14,6 +20,7 @@ publish = false
 name = "app"
 
 [dependencies]
+roxifile-core = { path = "crates/roxifile-core" }
 laravel-rust = { version = "0.7", features = ["database-postgres", "redis", "sqs"] }
 mimalloc = "0.1"
 serde = { version = "1", features = ["derive"] }

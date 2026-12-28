@@ -1,10 +1,12 @@
 mod budgets;
 mod cors;
 mod database;
+mod filesystems;
 pub mod services;
 mod spool;
 mod tus;
 pub use budgets::ResourceBudgets;
+pub use filesystems::LocalVolumeStorage;
 pub use services::GoogleOneTapConfig;
 pub use spool::SpoolStorage;
 pub use tus::TusProtocol;

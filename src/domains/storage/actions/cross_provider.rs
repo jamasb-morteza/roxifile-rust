@@ -4,7 +4,7 @@ use super::super::{
         S3ReplicaSummary, TelegramTargetSummary,
     },
     services::{
-        providers::capability_matrix,
+        providers::{capability_matrix, provider_extension_points},
         s3::{self as s3_svc, S3_MULTIPART_PART_BYTES, S3ClientConfig},
     },
 };
@@ -19,7 +19,7 @@ use sha2::{Digest, Sha256};
 const MAX_STREAM_OBJECT_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 pub(super) const PART_SIZE: i64 = 512 * 1024;
 
-pub(super) fn hex_lower(bytes: &[u8]) -> String {
+pub(in crate::domains::storage) fn hex_lower(bytes: &[u8]) -> String {
     let mut s = String::with_capacity(bytes.len() * 2);
     for b in bytes {
         use std::fmt::Write as _;
@@ -279,6 +279,7 @@ pub async fn capabilities_overview(user: &User) -> laravel::Result<ProviderCapab
 
             Ok(ProviderCapabilitiesOverview {
                 capabilities: capability_matrix(),
+                extension_points: provider_extension_points(),
                 telegram_connections,
                 s3_connections,
                 mesh_devices: network.devices,

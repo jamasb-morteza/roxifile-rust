@@ -371,7 +371,17 @@ async fn cross_provider_capabilities_telegram_s3_mesh_and_migrations_work(app: A
         .iter()
         .filter_map(|c| c["provider_kind"].as_str())
         .collect();
-    assert_eq!(cap_kinds, vec!["telegram", "s3", "mesh"]);
+    assert_eq!(cap_kinds, vec!["telegram", "s3", "mesh", "local"]);
+    let ext_kinds: Vec<&str> = caps_json["extension_points"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["kind"].as_str())
+        .collect();
+    assert_eq!(
+        ext_kinds,
+        vec!["web_dav", "sftp", "remote_device", "mesh", "additional_cloud"]
+    );
     assert_eq!(caps.json()["telegram_connections"].as_array().unwrap().len(), 2);
     assert_eq!(caps.json()["s3_connections"].as_array().unwrap().len(), 1);
 

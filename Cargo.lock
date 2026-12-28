@@ -6043,6 +6043,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "roxifile-core"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "roxifile-mesh-agent"
 version = "0.1.0"
 dependencies = [
@@ -6110,6 +6117,7 @@ dependencies = [
  "mimalloc",
  "reqwest",
  "ring",
+ "roxifile-core",
  "rustix",
  "rustls",
  "serde",

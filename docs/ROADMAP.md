@@ -131,6 +131,8 @@ Current working tree above `efbe5cb`. Historical snapshots below retain their or
 - [ ] **ROXI-MTG.14** P1 Capacity planning, independent backups, export, reconciliation, signed hooks and operational alerts.
 - [ ] **ROXI-MTG.15** Release gate. Review Telegram terms, privacy, abuse handling, independent security and external acceptance before public enrollment.
 
+Live deployment on `Roxi` (2026-12-28, commit `284b5ef` above `b2b0580`). Shipped Priority 2.3 (persistent Gallery albums, pure-Rust EXIF parser, auto-capture on verified upload completion, viewer EXIF drawer, and on-demand extraction). Release binary built with `--features grammers-client` (`136M`, max `GLIBC_2.39`, SHA-256 `23d0dde5f7a07e9b6ec2755d71895757dd3c0c097d6e834be351efc1ed261407`), installed atomically at `/usr/local/bin/roxifile-rust`, previous binary and `public/` backed up under `/opt/roxifile-releases/284b5ef/previous/`. Migration #125 (`2026_12_28_000001_create_gallery_albums_and_exif`) applied (`1 migration ran.`; `migrate:status`: `total=125 ran=125 pending=0`), `spool:audit-orphans` exit `0` (`Unrecognized directory entries: 0`). All 6/6 supervisor processes `RUNNING` (`altr-tunnel` and `valkey-tls-proxy` untouched); `df -h /opt`: `620G / 570G / 50G` free (`92%`). Local (`127.0.0.1:8000` with `Host: t-k4zdyjcy.go.altare.global` and `X-Forwarded-Proto: https`) and public HTTPS (`https://t-k4zdyjcy.go.altare.global`) returned HTTP `200` on `/up`, `/api/ready` (`{"status":"ready"}`), `/api/version` (`{"laravel":"0.7.0"}`), `/login`, and HTTP `401` on `/media/gallery/albums`; public SHA-256 matched local build on `build/manifest.json` (`ec520c9df1f04bb5f47b74faf540308b5d70572dd9b823bfac303cbe352dd5fc`), `sw.js` (`79534801095241af03025a07590d0dbac9f659fb185b197ec466994de40317fb`), `build/assets/app-XQo1Obpx.js` (`9817c75e1f36a63e1a1e9eb040817e231e4b4ed951740122a65866f37273ca4d`), and `build/assets/app-C_kPrW1N.css` (`3ecd76f01c94b92d9365a21ae98130a33ee71d0769b3276271f08cd009f15f3a`).
+
 Live deployment on `Roxi` (2026-12-28, commit `b2b0580` above `c226e58`). Shipped Priority 2.1 (browser E2EE upload/preview/local Vault-only Search, `EncryptedGrantsPanel` UI, and `ROXI-14F.10`/`.11` restart/resume verification). Release binary built with `--features grammers-client` (`136M`, max `GLIBC_2.39`, SHA-256 `0aed1ea887d956abf7cf6dae42d9c416cc6538f469d6b89e8442c57d8a01a9f4`), installed atomically at `/usr/local/bin/roxifile-rust`, previous binary and `public/` backed up under `/opt/roxifile-releases/b2b0580/previous/`. No new migrations (`migrate:status`: `total=124 ran=124 pending=0`), `spool:audit-orphans` exit `0` (`Unrecognized directory entries: 0`). All 6/6 supervisor processes `RUNNING` (`altr-tunnel` and `valkey-tls-proxy` untouched); `df -h /opt`: `620G / 572G / 49G` free (`93%`). Local (`127.0.0.1:8000` with `Host: t-k4zdyjcy.go.altare.global` and `X-Forwarded-Proto: https`) and public HTTPS (`https://t-k4zdyjcy.go.altare.global`) returned HTTP `200` on `/up`, `/api/ready` (`{"status":"ready"}`), `/api/version` (`{"laravel":"0.7.0"}`), and `/login`; public SHA-256 matched local build on `build/manifest.json` (`a4d165bef4bdaad94a6ff30eccbd1ec98b12232f115d488dd5cd04fa94ea5b32`), `sw.js` (`79534801095241af03025a07590d0dbac9f659fb185b197ec466994de40317fb`), `build/assets/app-Dh18begM.js` (`5667b4bc954f373e3bb2162608b2ea0ba791f2c5cd79d51c2b22cd0f85e5aecb`), and `build/assets/app-DR-wDPlK.css` (`e91df3e2f8f5f1d167a27eb8eaff7f5f6cf7393431d8f43092c30ac89f89e9bb`).
 
 Live deployment on `Roxi` (2026-12-27, commit `e90f1ec` above `a5e726d`). Shipped **ROXI-MTG.14** (capacity planning, independent backups, export, reconciliation, signed hooks, and operational alerts). Release binary built with `--features grammers-client` (`136M`, max `GLIBC_2.39`, SHA-256 `260ee89454ed384045e09a94b4498c276f6ed464c5998f68d8f653069c8e5792`), installed atomically at `/usr/local/bin/roxifile-rust` via `/usr/local/bin/roxifile-run`, previous binary and `public/` backed up under `/opt/roxifile-releases/e90f1ec/previous/`. Migration `2026_12_27_000004_managed_telegram_ops_and_outbox` applied in batch 8 (`migrate:status`: `total=124 ran=124 pending=0`). CLI checks confirmed `telegram:managed-outbox` and `telegram:managed-reconcile` registered, `spool:audit-orphans` exit `0` (`Unrecognized directory entries: 0`), and `telegram:managed-outbox --limit 10` exit `0` (`claimed=0 processed=0 retrying=0 failed=0`). All 6/6 supervisor processes are `RUNNING` (`altr-tunnel` and `valkey-tls-proxy` untouched). Local (`127.0.0.1:8000` with `Host: t-k4zdyjcy.go.altare.global`) and public HTTPS (`https://t-k4zdyjcy.go.altare.global`) returned HTTP `200` on `/up`, `/api/ready` (`{"status":"ready"}`), `/api/version` (`{"laravel":"0.7.0"}`), and `/login`; public SHA-256 matched local build on `build/manifest.json` (`898ac68e87f9bfc8777a0118dfcaeacb55910ecdf84e99e0143201ced892f544`), `sw.js` (`79534801095241af03025a07590d0dbac9f659fb185b197ec466994de40317fb`), `build/assets/app-CLmBJSEM.js` (`78eec0ff9579b56e1a5413382f407e154538d7fb2f497f08ca364c43e4060312`), and `build/assets/app-D8BJ5Z3g.css` (`46fb1d3d9cc3095782b179c097e2f9f9624d098055259ea2daf8d9ce9d2a0688`). Note: `df -h /opt` reported the host overlay at `620G / 618G` (`100%`, `2.0G` free).
@@ -1145,20 +1147,20 @@ Keep Telegram-specific message identifiers, file references, DC information, and
 
 **Task priority:** Local storage remains available to active work. S3-compatible storage is the [final stage](#current-delivery-order) after all other features.
 
-**Implementation:** Partial (Wave 3B landed `s3_storage_connections` migration `2026_12_08_000001`, pure-Rust AWS SigV4 `src/domains/storage/services/s3.rs` client, CRUD + probe actions/handlers `/storage-network/s3`, `/storage-network` UI section, and enabled-bucket projection into `StorageNetworkOverview.providers`; end-to-end file chunk upload/download routing against live S3/MinIO remains open) · **Validation:** `cargo test --lib s3` (2/2), `tests/s3_storage.rs` (1/1), `cargo clippy --workspace --all-targets -- -D warnings`, `tsc --noEmit`, `vp check` & `vp build` passed · **Release:** Not ready
+**Implementation:** Partial (Priority 2.4 landed standalone local filesystem & persistent application volume storage using native `laravel::storage`: `src/config/filesystems.rs` private disk `roxifile_volume` + `LocalVolumeStorage` defaulting to `enabled = false`, migration #126 `2026_12_28_000002_create_local_volume_objects`, `LocalVolumeObject`/`LocalVolumeObjectPolicy`, `LocalVolumeProvider` with `.roxifile-volume.json` mount marker verification, `rustix::fs::statvfs` space telemetry, streaming SHA-256 readback verification, symlink-safe byte ranges, `StorageProviderAdapter` trait in `src/domains/storage/services/providers.rs`, `/storage-network/local-volume*` endpoints, Persian error mappings in `localized-errors.ts`, and `CrossProviderTransferPanel.tsx` 4-column capability grid. Wave 3B previously landed `s3_storage_connections` migration `2026_12_08_000001`, SigV4 `s3.rs` client, `/storage-network/s3` API & UI; live S3/MinIO transfer routing remains deferred to the final S3 stage) · **Validation:** `bash scripts/check-domain-layout.sh` OK, `cargo fmt --all -- --check` OK, strict `cargo clippy --locked --workspace --all-targets -- -D warnings` (`5.14s`) & `--features grammers-client` (`2m 10s`) OK, `roxifile-core` **10/10**, `tests/local_volume_storage.rs` **5/5**, `tests/cross_provider_transfers.rs` **4/4**, `tests/multi_provider_storage.rs` **2/2**, `vp check` (267 formatted / 248 checked, 0 errors/warnings), `tsc --noEmit`, `npm run test:frontend` **193/193** (including local-volume Persian errors), `npm run build` (`7.95s`) passed; `npm run test:browser` passed `/storage-network`, cross-transfers, Sharing, Workspaces, Telegram, Managed drives, Music, Gallery & Priority 2.3 across runs, but timed out on 3 unrelated click/dialog steps under external host CPU load (`~6.2–8.7`) and should be re-run on an idle host before release · **Release:** Not ready (uncommitted local candidate; migration #126 not yet deployed; `ROXIFILE_LOCAL_STORAGE_ENABLED` remains `false` by default; S3/MinIO deferred to final stage)
 
 **Dependencies:** ROXI-00C; Phase 03 Telegram provider gate (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** Wave 3B landed encrypted-at-rest schema placeholder / masked key preview (`mask_access_key`), SSRF-checked endpoint validation, SigV4 `HEAD`/`PUT`/`GET`/`DELETE` client, loopback mock S3 integration tests, and cross-account 404 isolation; live MinIO/S3 endpoint test and upload-transfer destination routing remain pending.
+**Evidence / limitations / commits:** Priority 2.4 (`local_volume.rs`, migration #126, `StorageProviderAdapter`) verified fail-closed disabled `409`, missing marker `503`, readonly `healthy: false`, owner quota `507`, range `200`/`206`/`416`, traversal `422`, cross-owner `404`, non-leaking overview paths, and non-destructive delete; Wave 3B SigV4 client & loopback mock S3 integration tests remain locally verified while live MinIO/S3 endpoint test and upload-transfer destination routing remain pending for the final S3 stage.
 
 Use native Laravel Storage where suitable.
 
 Support:
 
-- [ ] **ROXI-04D.01** Local filesystem storage.
-- [ ] **ROXI-04D.02** Persistent application volumes.
+- [x] **ROXI-04D.01** Local filesystem storage (`src/config/filesystems.rs` private `laravel::storage` disk `roxifile_volume`, `LocalVolumeProvider`, `StorageProviderAdapter`, `/storage-network/local-volume*`, `tests/local_volume_storage.rs` 5/5).
+- [x] **ROXI-04D.02** Persistent application volumes (`.roxifile-volume.json` marker verification with `require_existing_marker`, `volume_key` binding check, `readonly` guard, `statvfs` space reporting, migration #126 `local_volume_objects`, `enabled = false` default).
 - [x] **ROXI-04D.03** S3-compatible storage (Wave 3B: connection registry, SSRF guard, SigV4 client, probe API & UI; upload/download pipeline integration open).
 - [ ] **ROXI-04D.04** Future MinIO compatibility.
 
@@ -1168,21 +1170,21 @@ Retain a unified application storage-provider interface.
 
 **Task priority:** P0.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Complete locally (documented, validated extension contracts only — no speculative WebDAV/SFTP network clients implemented before Telegram/Mesh live stabilization): `docs/STORAGE-PROVIDERS.md` defines auth, integrity, transport guard, and config contracts alongside `roxifile_core::storage_contracts::{ProviderExtensionPoint, ProviderExtensionKind, ProviderLifecycleStatus, provider_extension_points, WebDavExtensionConfig, SftpExtensionConfig, CloudStorageExtensionConfig}`, exposed via `extension_points` on `/storage-network/capabilities` and `/storage-network/local-volume` · **Validation:** `cargo test --locked -p roxifile-core` **10/10** (including fail-closed `validate_confined_object_key` & extension config validator tests), `tests/cross_provider_transfers.rs` **4/4** (verifying capability matrix `["telegram", "s3", "mesh", "local"]` and `extension_points` `["web_dav", "sftp", "remote_device", "mesh", "additional_cloud"]`), strict Clippy (workspace & `grammers-client`) and `check-domain-layout.sh` passed · **Release:** Not ready (extension contracts documented; speculative WebDAV/SFTP/additional-cloud runtime clients intentionally deferred)
 
 **Dependencies:** ROXI-00C; Phase 03 Telegram provider gate (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** `docs/STORAGE-PROVIDERS.md`, `crates/roxifile-core/src/storage_contracts.rs`, `src/domains/storage/services/providers.rs`, `/storage-network/capabilities`, and `/storage-network/local-volume` `extension_points`. Live WAN/NAT Mesh & remote-device gates remain tracked under `ROXI-21B`.
 
 Create documented extension points for:
 
-- [ ] **ROXI-04E.01** WebDAV.
-- [ ] **ROXI-04E.02** SFTP.
-- [ ] **ROXI-04E.03** Remote devices.
-- [ ] **ROXI-04E.04** RoxiFile Mesh.
-- [ ] **ROXI-04E.05** Additional cloud storage.
+- [x] **ROXI-04E.01** WebDAV (documented contract + `WebDavExtensionConfig` validator; no speculative network client).
+- [x] **ROXI-04E.02** SFTP (documented contract + `SftpExtensionConfig` validator; no speculative network client).
+- [x] **ROXI-04E.03** Remote devices (documented contract linked to `ROXI-21B` control plane & agent model).
+- [x] **ROXI-04E.04** RoxiFile Mesh (documented contract linked to `ROXI-21B` Storage Mesh & `capability_matrix()`).
+- [x] **ROXI-04E.05** Additional cloud storage (documented contract + `CloudStorageExtensionConfig` validator; no speculative network client).
 
 Do not implement speculative providers before core Telegram storage is stable.
 
@@ -3881,20 +3883,20 @@ Preserve encrypted-data boundaries.
 
 **Task priority:** P2/P3.
 
-**Implementation:** Planned · **Validation:** Not run · **Release:** Not ready
+**Implementation:** Complete locally (Priority 2.4 extracted shared framework-independent workspace crate `crates/roxifile-core` with `content_type`, `exif`, `range`, and `storage_contracts`, keeping only `serde` as a dependency and enforcing zero `laravel`/`laravel-rust`/`tokio-postgres`/`redis`/`axum`/`grammers` coupling via `scripts/check-domain-layout.sh`; monolith deployment preserved with extraction boundaries documented in `docs/PRODUCT-EXTRACTION.md`) · **Validation:** `bash scripts/check-domain-layout.sh` OK, `cargo fmt --all -- --check` OK, strict `cargo clippy --locked --workspace --all-targets -- -D warnings` & `--features grammers-client` OK, `cargo test --locked -p roxifile-core` **10/10**, `tests/media_gallery.rs` **4/4**, `tests/media_streaming_range.rs` **1/1**, `tests/cross_provider_transfers.rs` **4/4**, `tests/local_volume_storage.rs` **5/5** passed · **Release:** Not ready (uncommitted local candidate; no premature service split)
 
 **Dependencies:** Phases 04, 20; Telegram stabilization; mesh requires device security (refine task-level prerequisites during discovery).
 **Acceptance:** All applicable checklist items below implemented, tested and evidenced; satisfy phase gates and the global definition of done.
 **Security:** Apply relevant Phase 23 controls; fail closed at authorization/secret boundaries.
 **Performance:** Apply Phase 18 budgets and Phase 25 measured baselines where relevant; N/A requires justification.
-**Evidence / limitations / commits:** None recorded; pending discovery.
+**Evidence / limitations / commits:** `crates/roxifile-core/` (`src/{lib,content_type,exif,range,storage_contracts}.rs`), re-exports in `catalog/actions/entries.rs`, `media/services/exif.rs`, `transfers/services/range.rs`, and `storage/services/providers.rs`, plus boundary guidance in `docs/PRODUCT-EXTRACTION.md`.
 
 Keep appropriate shared modules reusable by:
 
-- [ ] **ROXI-21D.01** RoxiMedia.
-- [ ] **ROXI-21D.02** RoxiGallery.
-- [ ] **ROXI-21D.03** RoxiChat.
-- [ ] **ROXI-21D.04** Future RoxiTel services.
+- [x] **ROXI-21D.01** RoxiMedia (`roxifile_core::{content_type, range, storage_contracts}` + extraction contract in `docs/PRODUCT-EXTRACTION.md`).
+- [x] **ROXI-21D.02** RoxiGallery (`roxifile_core::{exif, content_type, range, storage_contracts}` + extraction contract in `docs/PRODUCT-EXTRACTION.md`).
+- [x] **ROXI-21D.03** RoxiChat (`roxifile_core::{content_type, storage_contracts}` + extraction contract in `docs/PRODUCT-EXTRACTION.md`).
+- [x] **ROXI-21D.04** Future RoxiTel services (`roxifile_core::{content_type, range, storage_contracts}` + extraction contract in `docs/PRODUCT-EXTRACTION.md`).
 
 Do not prematurely split the application into independent deployments.
 

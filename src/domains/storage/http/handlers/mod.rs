@@ -1,5 +1,6 @@
 pub mod clients;
 pub mod cross_provider;
+pub mod local_volume;
 pub mod mesh;
 pub mod mesh_index;
 pub mod mesh_pools;
