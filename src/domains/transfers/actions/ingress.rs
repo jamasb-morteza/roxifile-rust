@@ -55,6 +55,7 @@ pub(in crate::domains::transfers) struct TusCreation<'a> {
     pub(in crate::domains::transfers) drive_id: Option<i64>,
     pub(in crate::domains::transfers) recipient_id: Option<i64>,
     pub(in crate::domains::transfers) managed_drive_id: Option<i64>,
+    pub(in crate::domains::transfers) s3_connection_id: Option<i64>,
     pub(in crate::domains::transfers) directory: Option<i64>,
 }
 
@@ -74,6 +75,7 @@ pub(in crate::domains::transfers) async fn create_tus_upload(
         drive_id,
         recipient_id,
         managed_drive_id,
+        s3_connection_id,
         directory,
     } = input;
     let owner = crate::domains::catalog::owner(actor)?;
@@ -81,6 +83,12 @@ pub(in crate::domains::transfers) async fn create_tus_upload(
         return Err(laravel::abort_with(
             400,
             "Managed Telegram placement cannot be combined with personal storage options.",
+        ));
+    }
+    if s3_connection_id.is_some() && (session_id.is_some() || drive_id.is_some() || managed_drive_id.is_some()) {
+        return Err(laravel::abort_with(
+            400,
+            "Direct S3 placement cannot be combined with Telegram or managed storage options.",
         ));
     }
     // Creation and owner-scoped binding are atomic: a failed selection leaves no orphan upload.
@@ -113,6 +121,18 @@ pub(in crate::domains::transfers) async fn create_tus_upload(
         if let Some(drive_id) = managed_drive_id {
             let info = durable::tus_info(owner, &reservation.0).await?;
             crate::domains::telegram::actions::managed_uploads::reserve(actor, info.id, drive_id).await?;
+            catalog::set_upload_directory(owner, info.id.get(), directory).await?;
+        }
+        if let Some(s3_conn_id) = s3_connection_id {
+            let info = durable::tus_info(owner, &reservation.0).await?;
+            crate::domains::storage::actions::s3_uploads::bind_tus_upload(
+                owner,
+                info.id.get(),
+                s3_conn_id,
+                FileSize::new(size.get())?.to_db(),
+                metadata,
+            )
+            .await?;
             catalog::set_upload_directory(owner, info.id.get(), directory).await?;
         }
         Ok::<_, laravel::Error>(reservation)

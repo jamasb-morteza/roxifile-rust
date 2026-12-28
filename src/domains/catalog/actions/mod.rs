@@ -17,7 +17,9 @@ pub use entries::{
 use entries::{
     copy_file_locked, edit_directory_locked, edit_file_locked, folder, placement, unique_name, validate_name,
 };
-pub(crate) use entries::{file, lock_owner, materialize_verified_with_exif, set_upload_directory};
+pub(crate) use entries::{
+    file, lock_owner, materialize_verified_s3_with_exif, materialize_verified_with_exif, set_upload_directory,
+};
 use laravel::db;
 pub(crate) use listing::{breadcrumbs, list_directories, list_files};
 pub use properties::{Metadata, Properties, bulk_metadata, parse_tags, properties, replace_metadata, set_favorite};

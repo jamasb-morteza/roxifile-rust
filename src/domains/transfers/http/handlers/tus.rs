@@ -38,6 +38,13 @@ pub(super) fn response(status: StatusCode, message: &'static str) -> Response {
         .with_header("Cache-Control", "no-store")
 }
 
+fn response_owned(status: StatusCode, message: String) -> Response {
+    Response::new(message)
+        .with_status(status)
+        .with_header("Tus-Resumable", VERSION)
+        .with_header("Cache-Control", "no-store")
+}
+
 pub(super) fn version_error() -> Response {
     Response::new("The requested TUS version is not supported.")
         .with_status(StatusCode::PRECONDITION_FAILED)
@@ -146,6 +153,7 @@ pub(super) fn duplicate_header(request: &Request) -> bool {
         "roxifile-telegram-drive",
         "roxifile-telegram-recipient",
         "roxifile-managed-drive",
+        "roxifile-s3-connection",
         "roxifile-directory",
         "content-type",
         "content-encoding",
@@ -431,6 +439,31 @@ pub async fn create(
             ));
         }
     }
+    let s3_connection_id = match request.header("roxifile-s3-connection") {
+        Some(value) => match parse_decimal(Some(value))
+            .map(|bytes| bytes.to_db())
+            .filter(|id| *id > 0)
+        {
+            Some(id) => Some(id),
+            None => {
+                return Ok(response(StatusCode::BAD_REQUEST, "Invalid S3 connection identifier."));
+            }
+        },
+        None => None,
+    };
+    if s3_connection_id.is_some()
+        && (session_id.is_some()
+            || drive_id.is_some()
+            || recipient_id.is_some()
+            || managed_drive_id.is_some()
+            || request.header(SOURCE_SHA256_HEADER).is_some()
+            || request.header(PREFIX_SHA256_HEADER).is_some())
+    {
+        return Ok(response(
+            StatusCode::BAD_REQUEST,
+            "Direct S3 upload cannot be combined with another destination or protected mode.",
+        ));
+    }
     if drive_id.is_some() && session_id.is_none() {
         return Ok(response(
             StatusCode::BAD_REQUEST,
@@ -444,7 +477,7 @@ pub async fn create(
             None => return Ok(response(StatusCode::BAD_REQUEST, "Invalid destination directory.")),
         },
     };
-    if directory.is_some() && session_id.is_none() && managed_drive_id.is_none() {
+    if directory.is_some() && session_id.is_none() && managed_drive_id.is_none() && s3_connection_id.is_none() {
         return Ok(response(
             StatusCode::BAD_REQUEST,
             "A storage connection is required for directory placement.",
@@ -468,6 +501,7 @@ pub async fn create(
             drive_id,
             recipient_id,
             managed_drive_id,
+            s3_connection_id,
             directory,
         },
     )
@@ -497,6 +531,20 @@ pub async fn create(
                         response(StatusCode::CONFLICT, "Telegram storage connection does not match.")
                     }
                 });
+            }
+            if s3_connection_id.is_some()
+                && error.downcast_ref::<laravel::db::DatabaseError>().is_none()
+                && matches!(
+                    error.status(),
+                    StatusCode::BAD_REQUEST
+                        | StatusCode::NOT_FOUND
+                        | StatusCode::CONFLICT
+                        | StatusCode::PAYLOAD_TOO_LARGE
+                        | StatusCode::UNPROCESSABLE_ENTITY
+                        | StatusCode::INSUFFICIENT_STORAGE
+                )
+            {
+                return Ok(response_owned(error.status(), error.to_string()));
             }
             return Ok(storage_error(&error));
         }
@@ -796,6 +844,18 @@ pub async fn patch(
     let appended = actions::append_tus_chunk(owner, &path.id, &spool, &info, expected, data).await;
     match appended {
         Ok(progress) => {
+            if progress.ingress == progress.total
+                && crate::domains::storage::actions::s3_uploads::is_s3_upload(owner, info.id.get())
+                    .await
+                    .unwrap_or(false)
+            {
+                let _ = crate::domains::storage::actions::s3_uploads::finalize_s3_upload(
+                    owner,
+                    info.id.get(),
+                    &spool_config,
+                )
+                .await;
+            }
             let mut result =
                 response(StatusCode::NO_CONTENT, "").with_header("Upload-Offset", progress.ingress.get().to_string());
             if progress.ingress < progress.total || info.protected_registration {

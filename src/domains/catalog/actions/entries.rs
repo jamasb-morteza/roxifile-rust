@@ -318,8 +318,11 @@ pub(super) async fn copy_file_locked(
             SELECT {owner},o.id,{directory},{name},f.custom_metadata FROM storage_objects o
             JOIN files f ON f.object_id=o.id AND f.user_id=o.user_id AND f.id={id}
             JOIN upload_transfers t ON t.id=o.id AND t.user_id=o.user_id
-            JOIN telegram_transfer_routes b ON b.transfer_id=t.id AND b.user_id=t.user_id AND b.available
             WHERE o.id={object} AND o.user_id={owner} AND t.state='completed'
+            AND (
+                EXISTS(SELECT 1 FROM telegram_transfer_routes b WHERE b.transfer_id=t.id AND b.user_id=t.user_id AND b.available)
+                OR EXISTS(SELECT 1 FROM s3_upload_bindings sb JOIN s3_storage_connections sc ON sc.id=sb.s3_connection_id AND sc.user_id=sb.user_id AND sc.enabled WHERE sb.transfer_id=t.id AND sb.user_id=t.user_id)
+            )
             AND t.total_bytes=o.size_bytes AND t.verified_bytes=o.size_bytes AND t.verified_digest=o.sha256 AND t.source_digest=o.sha256 AND t.destination_verified_at=o.verified_at AND t.file_identifier IS NOT NULL
             AND NOT EXISTS(SELECT 1 FROM storage_object_deletion_requests r WHERE r.object_id=o.id AND r.user_id=o.user_id)
             RETURNING id").insert_returning().await?.ok_or_else(||laravel::abort_with(404,"Verified object unavailable."))?;
@@ -393,4 +396,88 @@ pub(crate) async fn materialize_verified_with_exif(
     }
     crate::observability::cache::bump_catalog_epoch(user).await;
     Ok(())
+}
+
+/// Runs inside the verified direct-S3 completion transaction, returning the materialized catalog file ID.
+pub(crate) async fn materialize_verified_s3_with_exif(
+    user: i64,
+    id: i64,
+    content: ContentType,
+    exif: Option<&crate::domains::media::services::exif::ExtractedMediaMetadata>,
+) -> laravel::Result<i64> {
+    let metadata = db::query!(
+        "SELECT t.tus_metadata
+         FROM upload_transfers t
+         JOIN s3_upload_bindings b ON b.transfer_id = t.id AND b.user_id = t.user_id
+         WHERE t.id = {id} AND t.user_id = {user}
+           AND t.state = 'completed'
+           AND t.verified_bytes = t.total_bytes
+           AND t.verified_digest = t.source_digest
+           AND t.destination_verified_at IS NOT NULL
+           AND t.file_identifier IS NOT NULL"
+    )
+    .scalar::<String>()
+    .await?
+    .ok_or_else(|| laravel::abort_with(500, "Verified S3 upload missing metadata."))?;
+    let name = display_name(id, &metadata);
+    let mime = content.mime();
+    let source = content.source();
+    let count = db::query!(
+        "INSERT INTO storage_objects(id,user_id,original_name,size_bytes,sha256,verified_at,mime_type,mime_source)
+         SELECT id,user_id,{name},total_bytes,verified_digest,destination_verified_at,{mime},{source}
+         FROM upload_transfers WHERE id={id} AND user_id={user} AND state='completed'"
+    )
+    .insert()
+    .await?;
+    if count.rows_affected() != 1 {
+        return Err(laravel::abort_with(500, "Storage object materialization failed."));
+    }
+    let file_id = db::query!(
+        "INSERT INTO files(user_id,object_id,directory_id,name)
+         SELECT user_id,id,target_directory_id,{name}
+         FROM upload_transfers WHERE id={id} AND user_id={user} AND state='completed'
+         RETURNING id"
+    )
+    .scalar::<i64>()
+    .await?
+    .ok_or_else(|| laravel::abort_with(500, "Catalog materialization failed."))?;
+    if let Some(meta) = exif
+        && !meta.is_empty()
+        && mime.starts_with("image/")
+    {
+        let width = meta.width;
+        let height = meta.height;
+        let orientation = meta.orientation;
+        let taken_at = meta.taken_at.as_deref();
+        let camera_make = meta.camera_make.as_deref();
+        let camera_model = meta.camera_model.as_deref();
+        let lens_model = meta.lens_model.as_deref();
+        let iso = meta.iso;
+        let f_number = meta.f_number;
+        let exposure_time = meta.exposure_time.as_deref();
+        let focal_length_mm = meta.focal_length_mm;
+        let gps_latitude = meta.gps_latitude;
+        let gps_longitude = meta.gps_longitude;
+        db::query!(
+            "INSERT INTO media_object_exif (
+                object_id, user_id, width, height, orientation, taken_at,
+                camera_make, camera_model, lens_model, iso, f_number,
+                exposure_time, focal_length_mm, gps_latitude, gps_longitude
+             )
+             SELECT t.id, t.user_id, {width}, {height}, {orientation}, CAST({taken_at} AS timestamptz),
+                    {camera_make}, {camera_model}, {lens_model}, {iso}, {f_number},
+                    {exposure_time}, {focal_length_mm}, {gps_latitude}, {gps_longitude}
+             FROM upload_transfers t
+             WHERE t.id = {id}
+               AND t.user_id = {user}
+               AND t.state = 'completed'
+               AND t.protected_header IS NULL
+               AND t.protected_metadata IS NULL
+             ON CONFLICT (object_id) DO NOTHING"
+        )
+        .insert()
+        .await?;
+    }
+    crate::observability::cache::bump_catalog_epoch(user).await;
+    Ok(file_id)
 }

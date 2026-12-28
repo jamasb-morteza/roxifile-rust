@@ -1,14 +1,16 @@
 //! Owner-scoped download admission, cache controls and playback feedback.
 use super::super::{
-    dto::{OpenDownload, ReadRequest, VersionPin, file_id},
+    dto::{DownloadStream, OpenDownload, ReadRequest, S3DownloadSource, VersionPin, file_id},
     services::range::range,
 };
+use crate::domains::storage::actions::s3_uploads;
 use crate::domains::transfers::{
     durable::spool::{CacheAction, CacheProgress, SpoolError},
     qos,
 };
 use crate::{config::SpoolStorage, domains::catalog, models::User};
 use laravel::db;
+use std::sync::Arc;
 
 /// Must run within the caller's transaction so version and visibility
 /// cannot change between authorization and source/cache admission.
@@ -154,16 +156,31 @@ pub(in crate::domains::transfers) async fn open_download(
         } else {
             class
         };
-        let source = spool
-            .open()?
-            .verified_source_for(owner, file.object_id, class)
-            .await
-            .map_err(|_| {
-                laravel::abort_with(
-                    503,
-                    "Verified source unavailable. Prepare download and retry when ready.",
-                )
-            })?;
+        let source = match spool.open()?.verified_source_for(owner, file.object_id, class).await {
+            Ok(verified) => DownloadStream::Spool(verified),
+            Err(spool_err) => {
+                if let Some((size, cfg, object_key)) =
+                    s3_uploads::open_s3_object_for_download(owner, file.object_id).await?
+                {
+                    let permit = Arc::new(
+                        qos::admit_read(owner, class)
+                            .ok_or_else(|| laravel::abort_with(503, "Download read capacity busy."))?,
+                    );
+                    DownloadStream::S3(S3DownloadSource {
+                        cfg,
+                        object_key,
+                        size,
+                        _permit: permit,
+                    })
+                } else {
+                    let _ = spool_err;
+                    return Err(laravel::abort_with(
+                        503,
+                        "Verified source unavailable. Prepare download and retry when ready.",
+                    ));
+                }
+            }
+        };
         Ok::<_, laravel::Error>((file.name, source, mime))
     })
     .await?;
@@ -187,24 +204,42 @@ pub(in crate::domains::transfers) async fn get_text_preview(
         if size < 0 || size as u64 > MAX_TEXT {
             return Err(laravel::abort_with(415, "Text preview limited to 1 MiB."));
         }
-        spool
+        match spool
             .open()?
             .verified_source_for(owner, object, qos::ReadClass::Interactive)
             .await
-            .map_err(|_| {
-                laravel::abort_with(
-                    503,
-                    "Verified source unavailable. Prepare download and retry when ready.",
-                )
-            })
+        {
+            Ok(verified) => Ok::<_, laravel::Error>(DownloadStream::Spool(verified)),
+            Err(_) => {
+                if let Some((s3_size, cfg, object_key)) = s3_uploads::open_s3_object_for_download(owner, object).await?
+                {
+                    let permit = Arc::new(
+                        qos::admit_read(owner, qos::ReadClass::Interactive)
+                            .ok_or_else(|| laravel::abort_with(503, "Download read capacity busy."))?,
+                    );
+                    Ok(DownloadStream::S3(S3DownloadSource {
+                        cfg,
+                        object_key,
+                        size: s3_size,
+                        _permit: permit,
+                    }))
+                } else {
+                    Err(laravel::abort_with(
+                        503,
+                        "Verified source unavailable. Prepare download and retry when ready.",
+                    ))
+                }
+            }
+        }
     })
     .await?;
-    if source.size > MAX_TEXT {
+    let total_size = source.size();
+    if total_size > MAX_TEXT {
         return Err(laravel::abort_with(415, "Text preview limited to 1 MiB."));
     }
-    let mut bytes = Vec::with_capacity(source.size as usize);
-    while (bytes.len() as u64) < source.size {
-        bytes.extend(source.read_next(bytes.len() as u64, source.size).await?);
+    let mut bytes = Vec::with_capacity(total_size as usize);
+    while (bytes.len() as u64) < total_size {
+        bytes.extend(source.read_next(bytes.len() as u64, total_size).await?);
     }
     let text = String::from_utf8(bytes)
         .ok()
@@ -223,6 +258,13 @@ pub(in crate::domains::transfers) async fn prepare_download(
     let owner = catalog::owner(user)?;
     db::transaction(async |_| {
         let file = authorized_file_locked(user, owner, id, pin).await?;
+        if let Some((size, _, _)) = s3_uploads::open_s3_object_for_download(owner, file.object_id).await? {
+            return Ok(CacheProgress {
+                state: "ready".into(),
+                confirmed_bytes: size.to_string(),
+                total_bytes: size.to_string(),
+            });
+        }
         let spool = spool.open()?;
         if enqueue {
             spool.request_cache(owner, file.object_id).await.map_err(|e| {

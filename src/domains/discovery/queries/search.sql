@@ -31,13 +31,18 @@ WITH RECURSIVE opts AS NOT MATERIALIZED (
 ), entries AS (
     SELECT f.id,'file'::text AS kind,f.name,o.original_name,f.directory_id,o.size_bytes,o.mime_type,
         f.created_at,f.updated_at,f.deleted_at IS NOT NULL AS trashed,f.custom_metadata,
-        CASE WHEN b.managed_generation IS NULL THEN b.session_id ELSE NULL END AS session_id,f.favorite
+        CASE WHEN b.transfer_id IS NOT NULL AND b.managed_generation IS NULL THEN b.session_id ELSE NULL END AS session_id,
+        f.favorite,
+        CASE WHEN sb.transfer_id IS NOT NULL THEN 's3'::text ELSE 'telegram'::text END AS provider
     FROM files f JOIN storage_objects o ON o.id=f.object_id AND o.user_id=f.user_id
     JOIN upload_transfers t ON t.id=o.id AND t.user_id=o.user_id
-    JOIN telegram_transfer_routes b ON b.transfer_id=t.id AND b.user_id=t.user_id
-    JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.service_owner_id AND s.telegram_account_id=b.account_id
+    LEFT JOIN telegram_transfer_routes b ON b.transfer_id=t.id AND b.user_id=t.user_id
+    LEFT JOIN telegram_sessions s ON s.id=b.session_id AND s.user_id=b.service_owner_id AND s.telegram_account_id=b.account_id
+    LEFT JOIN s3_upload_bindings sb ON sb.transfer_id=t.id AND sb.user_id=t.user_id
+    LEFT JOIN s3_storage_connections sc ON sc.id=sb.s3_connection_id AND sc.user_id=sb.user_id
     CROSS JOIN opts
     WHERE f.user_id=$2 AND (opts.j->>'kind' IS NULL OR opts.j->>'kind'='file')
+      AND ((b.transfer_id IS NOT NULL AND s.id IS NOT NULL) OR (sb.transfer_id IS NOT NULL AND sc.id IS NOT NULL))
       AND (opts.j->>'q' IS NULL OR f.id IN (SELECT id FROM file_hits))
       AND t.protected_header IS NULL AND t.protected_metadata IS NULL
       AND t.state='completed' AND t.total_bytes=o.size_bytes
@@ -46,7 +51,7 @@ WITH RECURSIVE opts AS NOT MATERIALIZED (
       AND NOT EXISTS(SELECT 1 FROM storage_object_deletion_requests r WHERE r.object_id=o.id AND r.user_id=o.user_id)
     UNION ALL
     SELECT d.id,'directory'::text,d.name,NULL::text,d.parent_id,NULL::bigint,NULL::text,
-        d.created_at,d.updated_at,d.deleted_at IS NOT NULL,NULL::jsonb,NULL::bigint,NULL::boolean
+        d.created_at,d.updated_at,d.deleted_at IS NOT NULL,NULL::jsonb,NULL::bigint,NULL::boolean,NULL::text
     FROM directories d CROSS JOIN opts
     WHERE d.user_id=$2 AND (opts.j->>'kind' IS NULL OR opts.j->>'kind'='directory')
       AND (opts.j->>'q' IS NULL OR (opts.q<>'' AND CASE opts.mode
@@ -100,7 +105,7 @@ WITH RECURSIVE opts AS NOT MATERIALIZED (
         AND (opts.j->>'created_before' IS NULL OR e.created_at<to_timestamp(CAST(opts.j->>'created_before' AS bigint)+1))
         AND (opts.j->>'updated_after' IS NULL OR e.updated_at>=to_timestamp(CAST(opts.j->>'updated_after' AS bigint)))
         AND (opts.j->>'updated_before' IS NULL OR e.updated_at<to_timestamp(CAST(opts.j->>'updated_before' AS bigint)+1))
-        AND (opts.j->>'provider' IS NULL OR e.kind='file')
+        AND (opts.j->>'provider' IS NULL OR (e.kind='file' AND e.provider=opts.j->>'provider'))
         AND (opts.j->>'encryption' IS NULL OR e.kind='file')
         AND (opts.j->>'connection' IS NULL OR e.session_id=CAST(opts.j->>'connection' AS bigint))
         AND (opts.j->>'favorite' IS NULL OR e.favorite=CAST(opts.j->>'favorite' AS boolean))
@@ -113,7 +118,7 @@ WITH RECURSIVE opts AS NOT MATERIALIZED (
         AND (opts.j->'conditions' IS NULL OR opts.j->'conditions'='null'::jsonb OR roxi_search_rule(opts.j->'conditions',jsonb_build_object(
             'name',e.name,'original_name',e.original_name,'kind',e.kind,'mime',e.mime_type,
             'description',e.custom_metadata->>'description','metadata',e.custom_metadata,'tags',e.tags,
-            'provider',CASE WHEN e.kind='file' THEN 'telegram' END,
+            'provider',e.provider,
             'extension',CASE WHEN e.kind='file' AND e.name ~ '.+[.][^.]+$' THEN regexp_replace(e.name,'^.*[.]','') END,
             'size',e.size_bytes,'created',floor(extract(epoch FROM e.created_at))::bigint,
             'updated',floor(extract(epoch FROM e.updated_at))::bigint

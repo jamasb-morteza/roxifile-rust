@@ -1350,7 +1350,85 @@ pub struct VerifiedSource {
     permit: Arc<crate::domains::transfers::qos::ReadPermit>,
 }
 
+pub struct CommittedIngressReader {
+    file: Arc<File>,
+    guard: Arc<File>,
+    pub size: u64,
+}
+
+impl CommittedIngressReader {
+    pub async fn read_range(&self, offset: u64, len: usize) -> laravel::Result<Vec<u8>> {
+        use std::os::unix::fs::FileExt;
+        if len == 0 || offset.checked_add(len as u64).is_none_or(|end| end > self.size) {
+            return Err(SpoolError::Chunk.into());
+        }
+        let file = self.file.clone();
+        let guard = self.guard.clone();
+        tokio::task::spawn_blocking(move || -> laravel::Result<Vec<u8>> {
+            let _guard = guard;
+            let mut data = vec![0; len];
+            file.read_exact_at(&mut data, offset)?;
+            Ok(data)
+        })
+        .await?
+    }
+}
+
 impl Spool {
+    pub async fn open_committed_ingress_reader(
+        &self,
+        user: i64,
+        transfer_id: i64,
+    ) -> laravel::Result<CommittedIngressReader> {
+        let identity = self.root_identity.as_str();
+        let row = db::query!(
+            "SELECT spool_key::text AS key, total_bytes
+             FROM upload_transfers
+             WHERE id = {transfer_id} AND user_id = {user}
+               AND tus_terminated_at IS NULL
+               AND spool_key IS NOT NULL AND spool_state = 'retained'
+               AND ingress_bytes = total_bytes AND total_bytes > 0
+               AND EXISTS (SELECT 1 FROM upload_spool_budget WHERE singleton AND root_identity = {identity})"
+        )
+        .select_one()
+        .await?
+        .ok_or(SpoolError::MissingBytes)?;
+        let key: String = row.try_get("key")?;
+        let size = u64::try_from(row.try_get::<i64>("total_bytes")?).map_err(|_| DurableError::CorruptCheckpoint)?;
+        let guard = self.guard_with(&key, FlockOperation::NonBlockingLockShared).await?;
+        let still_retained = db::query!(
+            "SELECT EXISTS (
+                SELECT 1 FROM upload_transfers
+                WHERE id = {transfer_id} AND user_id = {user}
+                  AND spool_key::text = {key} AND spool_state = 'retained'
+                  AND tus_terminated_at IS NULL
+                  AND ingress_bytes = total_bytes AND total_bytes > 0
+             )"
+        )
+        .scalar::<bool>()
+        .await?
+        .unwrap_or(false);
+        if !still_retained {
+            return Err(SpoolError::MissingBytes.into());
+        }
+        let root = self.root.clone();
+        let io_guard = guard.clone();
+        let file = tokio::task::spawn_blocking(move || -> laravel::Result<File> {
+            let _guard = io_guard;
+            let file = open_private(&root, &key_name(&key, "data")?, false)?;
+            if file.metadata()?.len() != size {
+                return Err(SpoolError::MissingBytes.into());
+            }
+            Ok(file)
+        })
+        .await??;
+        Ok(CommittedIngressReader {
+            file: Arc::new(file),
+            guard,
+            size,
+        })
+    }
+
     pub(crate) async fn deletion_guard(&self, user: i64, object: i64) -> laravel::Result<Arc<File>> {
         let identity = self.root_identity.as_str();
         let global = self.global_limit.to_db();

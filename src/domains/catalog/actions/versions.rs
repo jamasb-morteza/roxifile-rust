@@ -100,8 +100,12 @@ pub async fn append(user: &User, id: i64, expected: i32, source: Source) -> lara
         let next=current+1;
         let inserted=db::query!("INSERT INTO file_versions(file_id,user_id,version_number,object_id)
             SELECT {id},{owner},{next},o.id FROM storage_objects o JOIN upload_transfers t ON t.id=o.id AND t.user_id=o.user_id
-            JOIN telegram_transfer_routes b ON b.transfer_id=t.id AND b.user_id=t.user_id AND b.available
-            WHERE o.id={object} AND o.user_id={owner} AND t.state='completed' AND t.total_bytes=o.size_bytes
+            WHERE o.id={object} AND o.user_id={owner} AND t.state='completed'
+            AND (
+                EXISTS(SELECT 1 FROM telegram_transfer_routes b WHERE b.transfer_id=t.id AND b.user_id=t.user_id AND b.available)
+                OR EXISTS(SELECT 1 FROM s3_upload_bindings sb JOIN s3_storage_connections sc ON sc.id=sb.s3_connection_id AND sc.user_id=sb.user_id AND sc.enabled WHERE sb.transfer_id=t.id AND sb.user_id=t.user_id)
+            )
+            AND t.total_bytes=o.size_bytes
             AND t.verified_bytes=o.size_bytes AND t.verified_digest=o.sha256 AND t.source_digest=o.sha256 AND t.destination_verified_at=o.verified_at
             AND t.file_identifier IS NOT NULL AND NOT EXISTS(SELECT 1 FROM storage_object_deletion_requests r WHERE r.object_id=o.id AND r.user_id=o.user_id)").insert().await?;
         if inserted.rows_affected()!=1{return Err(laravel::abort_with(409,"Verified version unavailable."));}

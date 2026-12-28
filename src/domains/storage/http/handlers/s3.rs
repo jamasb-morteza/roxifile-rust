@@ -33,7 +33,8 @@ pub struct CreateS3ConnectionInput {
     #[validate(required, max_length(128))]
     bucket: String,
     #[serde(default)]
-    key_prefix: String,
+    #[validate(max_length(255))]
+    key_prefix: Option<String>,
     #[validate(required, max_length(255))]
     access_key_id: String,
     #[validate(required, max_length(512))]
@@ -75,7 +76,7 @@ pub async fn store(
             endpoint_url: form.endpoint_url,
             region: form.region,
             bucket: form.bucket,
-            key_prefix: form.key_prefix,
+            key_prefix: form.key_prefix.unwrap_or_default(),
             access_key_id: form.access_key_id,
             secret_access_key: form.secret_access_key,
             path_style: form.path_style,

@@ -99,7 +99,7 @@ async fn stream(
         },
     )
     .await?;
-    let size = source.size;
+    let size = source.size();
     let header = if request.header("if-range").is_some() {
         None
     } else {

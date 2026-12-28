@@ -42,24 +42,42 @@ pub fn validate_s3_endpoint(raw: &str) -> laravel::Result<Url> {
     Ok(parsed)
 }
 
+fn aws_uri_encode(input: &str, encode_slash: bool) -> String {
+    let mut out = String::with_capacity(input.len());
+    for byte in input.bytes() {
+        let unreserved = byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~');
+        if unreserved || (!encode_slash && byte == b'/') {
+            out.push(byte as char);
+        } else {
+            use std::fmt::Write as _;
+            let _ = write!(out, "%{byte:02X}");
+        }
+    }
+    out
+}
+
 pub fn build_target_url(cfg: &S3ClientConfig, object_key: Option<&str>) -> laravel::Result<Url> {
     let base = validate_s3_endpoint(&cfg.endpoint_url)?;
     let prefix = cfg.key_prefix.trim_matches('/');
     let key = object_key.map(|k| k.trim_matches('/')).filter(|k| !k.is_empty());
 
-    let mut path_parts: Vec<String> = Vec::new();
-    let base_path = base.path().trim_matches('/');
-    if !base_path.is_empty() {
-        path_parts.push(base_path.to_owned());
-    }
+    let mut path_segments: Vec<String> = Vec::new();
+    let push_encoded = |segments: &mut Vec<String>, raw: &str| {
+        for seg in raw.split('/') {
+            if !seg.is_empty() {
+                segments.push(aws_uri_encode(seg, true));
+            }
+        }
+    };
+    push_encoded(&mut path_segments, base.path());
     if cfg.path_style {
-        path_parts.push(cfg.bucket.clone());
+        push_encoded(&mut path_segments, &cfg.bucket);
     }
     if !prefix.is_empty() {
-        path_parts.push(prefix.to_owned());
+        push_encoded(&mut path_segments, prefix);
     }
     if let Some(k) = key {
-        path_parts.push(k.to_owned());
+        push_encoded(&mut path_segments, k);
     }
 
     let mut target = base;
@@ -71,7 +89,7 @@ pub fn build_target_url(cfg: &S3ClientConfig, object_key: Option<&str>) -> larav
             .set_host(Some(&bucket_host))
             .map_err(|_| laravel::abort_with(422, "Invalid bucket hostname."))?;
     }
-    let joined = format!("/{}", path_parts.join("/"));
+    let joined = format!("/{}", path_segments.join("/"));
     target.set_path(&joined);
     Ok(target)
 }
@@ -171,17 +189,27 @@ pub fn sign_v4_headers(
     }
 }
 
-fn s3_http_client(url: &Url) -> Client {
+fn s3_http_client(url: &Url, timeout_secs: i64) -> Client {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let is_loopback = url
         .host_str()
         .map(str::to_ascii_lowercase)
         .is_some_and(|h| h == "127.0.0.1" || h == "localhost" || h == "[::1]");
-    let client = Client::new().timeout(10.seconds());
+    let client = Client::new().timeout(timeout_secs.seconds());
     if is_loopback {
         return client.configure_transport(|transport| transport.no_proxy());
     }
     client
+}
+
+fn encode_canonical_query(query: &[(&str, &str)]) -> String {
+    let mut sorted: Vec<(&str, &str)> = query.to_vec();
+    sorted.sort_by(|a, b| a.0.cmp(b.0).then_with(|| a.1.cmp(b.1)));
+    sorted
+        .into_iter()
+        .map(|(k, v)| format!("{}={}", aws_uri_encode(k, true), aws_uri_encode(v, true)))
+        .collect::<Vec<_>>()
+        .join("&")
 }
 
 async fn signed_request(
@@ -192,14 +220,11 @@ async fn signed_request(
     range: Option<&str>,
     body: Vec<u8>,
 ) -> laravel::Result<Response> {
+    let is_probe = method == Method::HEAD && object_key.is_none();
     let mut url = build_target_url(cfg, object_key)?;
     if !query.is_empty() {
-        let mut sorted: Vec<(&str, &str)> = query.to_vec();
-        sorted.sort_by(|a, b| a.0.cmp(b.0).then_with(|| a.1.cmp(b.1)));
-        let mut pairs = url.query_pairs_mut();
-        for (k, v) in sorted {
-            pairs.append_pair(k, v);
-        }
+        let encoded_query = encode_canonical_query(query);
+        url.set_query(Some(&encoded_query));
     }
     let sig = sign_v4_headers(
         method.as_str(),
@@ -210,7 +235,8 @@ async fn signed_request(
         &body,
         SystemTime::now(),
     );
-    let client = s3_http_client(&url);
+    let timeout_secs = if is_probe { 10 } else { 60 };
+    let client = s3_http_client(&url, timeout_secs);
     let mut req = client
         .request(method, url.as_str())
         .header("Authorization", sig.authorization)
@@ -547,5 +573,43 @@ mod tests {
                 .authorization
                 .contains("SignedHeaders=host;x-amz-content-sha256;x-amz-date")
         );
+    }
+
+    #[test]
+    fn path_style_and_query_use_rfc3986_aws_encoding_without_double_encoding() {
+        let cfg = S3ClientConfig {
+            endpoint_url: "http://127.0.0.1:9000".to_owned(),
+            region: "us-east-1".to_owned(),
+            bucket: "minio-bucket".to_owned(),
+            key_prefix: String::new(),
+            access_key_id: "AKIA_MINIO".to_owned(),
+            secret_access_key: "secret-minio".to_owned(),
+            path_style: true,
+        };
+        let url = build_target_url(&cfg, Some("uploads/7/my report (1)+گزارش.txt")).unwrap();
+        assert_eq!(
+            url.path(),
+            "/minio-bucket/uploads/7/my%20report%20%281%29%2B%DA%AF%D8%B2%D8%A7%D8%B1%D8%B4.txt"
+        );
+        assert!(!url.path().contains("%25"));
+        let headers = sign_v4_headers(
+            "PUT",
+            &url,
+            "us-east-1",
+            "AKIA_MINIO",
+            "secret-minio",
+            b"ok",
+            UNIX_EPOCH + Duration::from_secs(1_700_000_000),
+        );
+        assert!(headers.authorization.starts_with("AWS4-HMAC-SHA256 "));
+
+        assert_eq!(encode_canonical_query(&[("uploads", "")]), "uploads=");
+        assert_eq!(
+            encode_canonical_query(&[("uploadId", "a b+c"), ("partNumber", "2")]),
+            "partNumber=2&uploadId=a%20b%2Bc"
+        );
+        let mut qurl = url.clone();
+        qurl.set_query(Some(&encode_canonical_query(&[("uploads", ""), ("x", "a b")])));
+        assert_eq!(qurl.query(), Some("uploads=&x=a%20b"));
     }
 }

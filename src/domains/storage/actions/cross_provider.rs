@@ -1258,5 +1258,10 @@ pub async fn process_pending_cross_transfers(
             Err(_) => report.failed += 1,
         }
     }
+
+    let (s3_processed, s3_completed, s3_failed) = super::s3_uploads::process_pending_s3_uploads(spool, limit).await?;
+    report.processed += s3_processed;
+    report.completed += s3_completed;
+    report.failed += s3_failed;
     Ok(report)
 }

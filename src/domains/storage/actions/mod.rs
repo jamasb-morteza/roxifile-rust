@@ -20,4 +20,5 @@ pub mod quota;
 pub mod reconciliation;
 pub(crate) mod repair;
 pub(crate) mod s3;
+pub mod s3_uploads;
 pub(crate) mod telegram_handoff;

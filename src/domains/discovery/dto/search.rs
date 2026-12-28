@@ -153,7 +153,7 @@ impl Definition {
             || !allowed(&self.kind, &["file", "directory"])
             || !allowed(&self.sort, &["name", "created", "updated", "size", "id"])
             || !allowed(&self.direction, &["asc", "desc"])
-            || !allowed(&self.provider, &["telegram"])
+            || !allowed(&self.provider, &["telegram", "s3"])
             || !allowed(&self.encryption, &["not_managed"])
             || !allowed(&self.tag_mode, &["all", "any"])
             || !tag_list_ok(&self.tags)
