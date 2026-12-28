@@ -73,6 +73,10 @@ jobs:
               if: matrix.features == ''
               run: cargo test --locked -p roxifile-mesh-core -p roxifile-mesh-agent -p roxifile-mesh-android
 
+            - name: Test roxifile-core crate
+              if: matrix.features == ''
+              run: cargo test --locked -p roxifile-core
+
             - name: Test opt-in direct QUIC probe
               if: matrix.features == ''
               run: cargo test --locked -p roxifile-mesh-agent --features iroh-poc --example iroh_probe
@@ -109,6 +113,9 @@ jobs:
 
             - name: Install dependencies
               run: npm ci
+
+            - name: Dependency security audit
+              run: npm audit --audit-level=high
 
             - name: Typecheck
               run: npm run types:check

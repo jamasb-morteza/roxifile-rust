@@ -340,3 +340,125 @@ async fn feature_flags_evaluate_per_user_and_support_fakes(app: Application) -> 
 
     Ok(())
 }
+
+#[laravel::test]
+async fn lost_and_duplicate_events_reconcile_and_stay_idempotent(app: Application) -> laravel::Result<()> {
+    let owner = User::factory().create().await?;
+    let owner_id = i64::try_from(owner.id)?;
+
+    // Scope token for authoritative sync catch-up and webhook subscription.
+    let token_res = app
+        .post("/account/api-tokens")
+        .acting_as(&owner)
+        .json(json!({
+            "name": "Fault Injection Token",
+            "scopes": ["sync:read", "workspaces:read", "webhooks:write"]
+        }))
+        .await;
+    token_res.assert_created();
+    let bearer = format!("Bearer {}", token_res.json()["plain_text_token"].as_str().unwrap());
+
+    let hook_res = app
+        .post("/api/v1/webhooks")
+        .header("authorization", &bearer)
+        .json(json!({
+            "name": "Idempotency Hook",
+            "target_url": "https://hooks.example.org/idempotent",
+            "events": ["managed.pairing.observed"]
+        }))
+        .await;
+    hook_res.assert_created();
+    let sub_id: i64 = hook_res.json()["subscription"]["id"].as_str().unwrap().parse()?;
+
+    // ROXI-24C.12 (Lost events): absorb all broadcasts and verify authoritative PostgreSQL read endpoints catch up.
+    let _lost_broadcasts = broadcast::fake();
+
+    let ws_res = app
+        .post("/workspaces")
+        .acting_as(&owner)
+        .json(json!({ "name": "Reconciled Space", "description": "Survives lost WS events" }))
+        .await;
+    ws_res.assert_created();
+    let ws_id = ws_res.json()["id"].as_str().unwrap().to_owned();
+
+    let dir_res = app
+        .post("/directories")
+        .acting_as(&owner)
+        .json(json!({ "name": "Reconciled Folder" }))
+        .await;
+    dir_res.assert_created();
+    let dir_id = dir_res.json()["id"].as_str().unwrap().to_owned();
+
+    let ws_show = app.get(format!("/workspaces/{ws_id}")).acting_as(&owner).await;
+    ws_show.assert_ok();
+    assert_eq!(ws_show.json()["name"].as_str(), Some("Reconciled Space"));
+
+    let sync_res = app
+        .get("/api/v1/sync/changes?since=0")
+        .header("authorization", &bearer)
+        .await;
+    sync_res.assert_ok();
+    let has_dir = sync_res.json()["changes"].as_array().is_some_and(|rows| {
+        rows.iter()
+            .any(|row| row["kind"].as_str() == Some("directory") && row["id"].as_str() == Some(dir_id.as_str()))
+    });
+    assert!(
+        has_dir,
+        "authoritative sync feed must reconcile created directory after lost broadcast"
+    );
+
+    // ROXI-24C.13 (Duplicate events): repeated cache invalidations stay monotonic and duplicate outbox/webhook events enqueue once.
+    let epoch_before = cache::admin_dashboard_epoch();
+    cache::request_invalidation(CacheInvalidationScope::AdminDashboard).await;
+    let epoch_mid = cache::admin_dashboard_epoch();
+    cache::request_invalidation(CacheInvalidationScope::AdminDashboard).await;
+    let epoch_after = cache::admin_dashboard_epoch();
+    assert!(epoch_mid > epoch_before && epoch_after >= epoch_mid);
+
+    let event_key = format!("pairing_observed:dup-{owner_id}");
+    for _ in 0..2 {
+        app::domains::telegram::actions::managed_ops::record_outbox_event(
+            &event_key,
+            app::domains::telegram::dto::managed_ops::ManagedHookKind::PairingObserved,
+            owner_id,
+            None,
+            None,
+            42,
+            json!({ "status": "observed" }),
+        )
+        .await?;
+    }
+    let outbox_count = db::query!(
+        "SELECT count(*)::bigint FROM managed_telegram_outbox_events WHERE user_id = {owner_id} AND event_key = {event_key}"
+    )
+    .scalar::<i64>()
+    .await?
+    .unwrap_or(0);
+    assert_eq!(outbox_count, 1, "duplicate outbox event_key must persist exactly once");
+
+    app::domains::telegram::actions::managed_ops::process_due_outbox(25).await?;
+    // Simulate duplicate webhook consumer retry on the already-recorded event.
+    db::query!(
+        "UPDATE managed_telegram_outbox_events
+         SET state='pending', available_at=clock_timestamp(),
+             audit_done=TRUE, cache_done=TRUE, broadcast_done=TRUE, webhooks_done=FALSE
+         WHERE user_id = {owner_id} AND event_key = {event_key}"
+    )
+    .update()
+    .await?;
+    app::domains::telegram::actions::managed_ops::process_due_outbox(25).await?;
+
+    let delivery_count = db::query!(
+        "SELECT count(*)::bigint FROM webhook_deliveries
+         WHERE subscription_id = {sub_id} AND event_type = 'managed.pairing.observed'"
+    )
+    .scalar::<i64>()
+    .await?
+    .unwrap_or(0);
+    assert_eq!(
+        delivery_count, 1,
+        "replayed managed webhook consumer must deduplicate on event_id"
+    );
+
+    Ok(())
+}

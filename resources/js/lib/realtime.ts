@@ -117,7 +117,10 @@ export class RealtimeSubscriptionClient {
     private fallbackTimer: ReturnType<typeof setInterval> | null = null;
     private stopped = false;
     private mode: RealtimeMode = 'disconnected';
+    private hasCompletedInitialSync = false;
     private readonly lastTransferRevision = new Map<number, number>();
+    private readonly seenEventKeys = new Set<string>();
+    private static readonly MAX_SEEN_EVENT_KEYS = 512;
 
     constructor(options: RealtimeClientOptions) {
         this.options = options;
@@ -125,6 +128,12 @@ export class RealtimeSubscriptionClient {
 
     public currentMode(): RealtimeMode {
         return this.mode;
+    }
+
+    public reconcileNow(): void {
+        if (!this.stopped) {
+            void this.options.onSnapshotResync();
+        }
     }
 
     public start(): void {
@@ -186,8 +195,23 @@ export class RealtimeSubscriptionClient {
         }
     }
 
+    private recordSeenEventKey(key: string): boolean {
+        if (this.seenEventKeys.has(key)) {
+            return false;
+        }
+        if (this.seenEventKeys.size >= RealtimeSubscriptionClient.MAX_SEEN_EVENT_KEYS) {
+            const oldest = this.seenEventKeys.values().next().value;
+            if (oldest !== undefined) {
+                this.seenEventKeys.delete(oldest);
+            }
+        }
+        this.seenEventKeys.add(key);
+        return true;
+    }
+
     private enterFallbackResync(): void {
         if (this.stopped) return;
+        this.hasCompletedInitialSync = true;
         this.setMode('fallback_polling');
         void this.options.onSnapshotResync();
         if (this.fallbackTimer === null) {
@@ -229,7 +253,12 @@ export class RealtimeSubscriptionClient {
                 clearInterval(this.fallbackTimer);
                 this.fallbackTimer = null;
             }
+            const needsCatchUp = this.hasCompletedInitialSync;
+            this.hasCompletedInitialSync = true;
             this.setMode('connected');
+            if (needsCatchUp) {
+                void this.options.onSnapshotResync();
+            }
             return;
         }
 
@@ -249,7 +278,38 @@ export class RealtimeSubscriptionClient {
                 if (!isNewerRevision(prev, payload.revision)) {
                     return;
                 }
+                const sawGap = prev !== undefined && payload.revision > prev + 1;
                 this.lastTransferRevision.set(payload.transfer_id, payload.revision);
+                this.options.onEvent(eventName, data);
+                if (sawGap) {
+                    void this.options.onSnapshotResync();
+                }
+                return;
+            }
+        }
+
+        if (eventName === 'WorkspaceActivityCreated' && data && typeof data === 'object') {
+            const payload = data as Partial<WorkspaceActivityCreatedPayload>;
+            if (typeof payload.activity_id === 'number' && Number.isFinite(payload.activity_id)) {
+                const wsPart =
+                    typeof payload.workspace_id === 'number' && Number.isFinite(payload.workspace_id)
+                        ? String(payload.workspace_id)
+                        : 'global';
+                if (!this.recordSeenEventKey(`workspace_activity:${wsPart}:${payload.activity_id}`)) {
+                    return;
+                }
+            }
+        }
+
+        if (data && typeof data === 'object' && 'event_id' in data) {
+            const rawEventId = (data as { event_id?: unknown }).event_id;
+            if (
+                (typeof rawEventId === 'string' && rawEventId.length > 0) ||
+                (typeof rawEventId === 'number' && Number.isFinite(rawEventId))
+            ) {
+                if (!this.recordSeenEventKey(`event_id:${eventName}:${String(rawEventId)}`)) {
+                    return;
+                }
             }
         }
 

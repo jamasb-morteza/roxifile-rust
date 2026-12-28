@@ -62,7 +62,7 @@ Minimum sampled contrast against background: foreground 18.97:1, muted text 4.74
 
 ## Final refinements
 
-- Replace stock animated WebGPU landing with simple product entry using existing routes; old terrain source/dependencies remain for separate cleanup, but assets are no longer in the production build.
+- Replace stock animated WebGPU landing with simple product entry using existing routes; unused `resources/js/welcome/terrain.*` files and `vgpu`/`@vgpu/wgsl` dependencies were removed on 2026-12-28 (`ROXI-23A.33` npm audit remediation).
 - Error page respects shared theme/locale, localized status headings and unmodified server-provided error details.
 - One shared AppearanceControls and root locale synchronization; initialized once, also responds to storage changes. Retained existing auth form names, CSRF, routes and theme preferences.
 - Stronger neutral input/focus token contrast and separate danger-text color; preserve error background/border tokens.
