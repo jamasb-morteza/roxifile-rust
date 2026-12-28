@@ -53,6 +53,15 @@ const MESSAGE_MAP_FA: ReadonlyArray<readonly [RegExp, string]> = [
         'فقط فایل‌های تأییدشده و رمزنشدهٔ کاتالوگ را می‌توان روی حجم محلی ذخیره کرد.',
     ],
     [/^Local volume integrity verification failed\.?$/i, 'تأیید یکپارچگی فایل روی حجم محلی ناموفق بود.'],
+    [/^Empty objects cannot be uploaded to Telegram\.?$/i, 'فایل‌های خالی را نمی‌توان در تلگرام بارگذاری کرد.'],
+    [
+        /^Source S3 object changed during transfer\.?$/i,
+        'محتوای فایل مبدأ در S3 هنگام انتقال تغییر کرد؛ انتقال متوقف شد.',
+    ],
+    [
+        /^Verified on Telegram, but deleting source S3 object failed; retry settlement\.?$/i,
+        'فایل در تلگرام تأیید شد، اما حذف نسخهٔ مبدأ از S3 ناموفق بود؛ تکمیل انتقال را دوباره امتحان کنید.',
+    ],
     [/^Gallery album unavailable\.?$/i, 'آلبوم گالری در دسترس نیست.'],
     [/^An album with this name already exists\.?$/i, 'آلبومی با این نام از قبل وجود دارد.'],
     [/^Invalid album name\.?$/i, 'نام آلبوم نامعتبر است.'],

@@ -434,7 +434,7 @@ pub async fn create_cross_transfer(
 
     match (src_kind.as_str(), dst_kind.as_str()) {
         ("telegram", "s3") => transfer_telegram_to_s3(user, owner, spool, &request_id, &op, &dto).await,
-        ("s3", "telegram") => transfer_s3_to_telegram(owner, &request_id, &op, &dto).await,
+        ("s3", "telegram") => transfer_s3_to_telegram(owner, spool, &request_id, &op, &dto).await,
         ("telegram", "mesh") => stage_telegram_to_mesh(user, owner, &request_id, &op, &dto).await,
         ("mesh", "telegram") => stage_mesh_to_telegram(owner, &request_id, &op, &dto).await,
         ("telegram", "telegram") => stage_telegram_migration(user, owner, &request_id, &op, &dto).await,
@@ -740,15 +740,17 @@ async fn transfer_telegram_to_s3(
 
 async fn transfer_s3_to_telegram(
     owner: i64,
+    spool: &SpoolStorage,
     request_id: &str,
     op: &str,
     dto: &CreateCrossTransferDto,
 ) -> laravel::Result<CrossProviderTransferSummary> {
-    import_s3_object_to_telegram(owner, request_id, op, dto, None, None).await
+    import_s3_object_to_telegram(owner, spool, request_id, op, dto, None, None).await
 }
 
 pub(super) async fn import_s3_object_to_telegram(
     owner: i64,
+    spool: &SpoolStorage,
     request_id: &str,
     op: &str,
     dto: &CreateCrossTransferDto,
@@ -769,6 +771,12 @@ pub(super) async fn import_s3_object_to_telegram(
     let remote_size = s3_svc::head_object(&s3_cfg, &object_key)
         .await?
         .ok_or_else(|| laravel::abort_with(404, "Source object not found in S3 bucket."))?;
+    if remote_size == 0 {
+        return Err(laravel::abort_with(
+            422,
+            "Empty objects cannot be uploaded to Telegram.",
+        ));
+    }
     if remote_size > MAX_STREAM_OBJECT_BYTES {
         return Err(laravel::abort_with(
             413,
@@ -785,18 +793,20 @@ pub(super) async fn import_s3_object_to_telegram(
             "Remote S3 replica size verification failed; recovery aborted.",
         ));
     }
-    let (account_id, home_dc) = enforce_telegram_session_limits(owner, session_id, actual_size).await?;
+    let (account_id, _home_dc) = enforce_telegram_session_limits(owner, session_id, actual_size).await?;
+    if let Some(dir_id) = dto.destination_directory_id {
+        catalog::require_visible(owner, Some(dir_id)).await?;
+    }
 
     let mut hasher = Sha256::new();
-    let mut head_sample: Vec<u8> = Vec::new();
     let chunk_cap = S3_MULTIPART_PART_BYTES as u64;
     let mut pos: u64 = 0;
     while pos < remote_size {
         let end_inclusive = (pos + chunk_cap - 1).min(remote_size - 1);
         let slice = s3_svc::get_object_range(&s3_cfg, &object_key, pos, end_inclusive).await?;
-        if head_sample.len() < 8192 {
-            let take = (8192 - head_sample.len()).min(slice.len());
-            head_sample.extend_from_slice(&slice[..take]);
+        let expected_len = end_inclusive - pos + 1;
+        if slice.len() as u64 != expected_len {
+            return Err(laravel::abort_with(409, "Source S3 object changed during transfer."));
         }
         hasher.update(&slice);
         pos = end_inclusive + 1;
@@ -812,117 +822,45 @@ pub(super) async fn import_s3_object_to_telegram(
         ));
     }
     let digest_hex = hex_lower(&digest);
-    let digest_vec = digest.to_vec();
-    let detected = catalog::ContentType::detect(&head_sample);
-    let mime_type = detected.mime().to_owned();
-    let mime_source = detected.source();
     let file_name = sanitize_filename(
         dto.destination_name.as_deref().unwrap_or(&object_key),
         &format!("s3-object-{s3_conn_id}.bin"),
     );
 
-    let transfer_id = db::transaction(async |_| {
-        catalog::lock_owner(owner).await?;
-        if let Some(dir_id) = dto.destination_directory_id {
-            catalog::require_visible(owner, Some(dir_id)).await?;
-        }
-        let dir_id = dto.destination_directory_id;
-        let part_size = PART_SIZE;
-        let part_count = actual_size / part_size + i64::from(actual_size % part_size != 0);
-        let file_identifier = format!("s3:{s3_conn_id}:{object_key}");
-        let destination_key = format!("telegram:s3_import:{s3_conn_id}");
-        let pub_hex: String = digest.iter().take(12).map(|b| format!("{b:02x}")).collect();
-        let req_short: String = request_id.chars().filter(|c| *c != '-').take(12).collect();
-        let publication_key = format!("telegram:s3_import:{pub_hex}:{req_short}");
+    let source_ref = format!("s3:{s3_conn_id}:{object_key}");
+    let source_ref_bounded: String = source_ref.chars().take(255).collect();
+    let dst_ref = format!("telegram:{session_id}");
+    let dir_id = dto.destination_directory_id;
 
-        let ut_id = db::query!(
-            "INSERT INTO upload_transfers (
-                user_id, target_directory_id, total_bytes, ingress_bytes, confirmed_bytes,
-                part_size, part_count, window_width, generation, fence,
-                state, file_identifier, publication_key, destination_key,
-                source_digest, verified_digest, verified_bytes,
-                destination_verified_at, spool_state, cleanup_requested_at, cleaned_at
-             )
-             VALUES (
-                {owner}, {dir_id}, {actual_size}, {actual_size}, {actual_size},
-                {part_size}, {part_count}, 1, 1, 0,
-                'completed', {file_identifier}, {publication_key}, {destination_key},
-                {digest_vec}, {digest_vec}, {actual_size},
-                clock_timestamp(), 'cleaned', clock_timestamp(), clock_timestamp()
-             )
-             RETURNING id"
-        )
-        .scalar::<i64>()
-        .await?
-        .ok_or_else(|| laravel::abort_with(500, "Failed to materialize import transfer."))?;
+    let transfer_id = db::query!(
+        "INSERT INTO storage_provider_transfers (
+            user_id, request_id, operation, source_kind, source_ref,
+            source_s3_connection_id, source_object_key,
+            destination_kind, destination_ref, destination_object_key, destination_directory_id,
+            telegram_account_id, bytes_total, bytes_transferred, source_sha256,
+            verified, status
+         )
+         VALUES (
+            {owner}, CAST({request_id} AS uuid), {op}, 's3', {source_ref_bounded},
+            {s3_conn_id}, {object_key},
+            'telegram', {dst_ref}, {file_name}, {dir_id},
+            {account_id}, {actual_size}, 0, {digest_hex},
+            false, 'pending'
+         )
+         ON CONFLICT (user_id, request_id) DO UPDATE SET request_id = EXCLUDED.request_id
+         WHERE storage_provider_transfers.source_kind = 's3'
+           AND storage_provider_transfers.destination_kind = 'telegram'
+           AND storage_provider_transfers.operation = EXCLUDED.operation
+           AND storage_provider_transfers.source_s3_connection_id = EXCLUDED.source_s3_connection_id
+           AND storage_provider_transfers.source_object_key = EXCLUDED.source_object_key
+           AND split_part(storage_provider_transfers.destination_ref, ':transfer:', 1) = EXCLUDED.destination_ref
+         RETURNING id"
+    )
+    .scalar::<i64>()
+    .await?
+    .ok_or_else(|| laravel::abort_with(409, "Request ID already used for a different transfer."))?;
 
-        db::query!(
-            "INSERT INTO telegram_upload_bindings (transfer_id, user_id, session_id, account_id, dc_id, destination)
-             VALUES ({ut_id}, {owner}, {session_id}, {account_id}, {home_dc}, 's3_import')"
-        )
-        .insert()
-        .await?;
-
-        db::query!(
-            "INSERT INTO storage_objects (id, user_id, original_name, size_bytes, sha256, mime_type, mime_source, verified_at)
-             SELECT id, user_id, {file_name}, total_bytes, verified_digest, {mime_type}, {mime_source}, destination_verified_at
-             FROM upload_transfers
-             WHERE id = {ut_id} AND user_id = {owner} AND state = 'completed'"
-        )
-        .insert()
-        .await?;
-
-        let new_file_id = db::query!(
-            "INSERT INTO files (user_id, object_id, directory_id, name)
-             VALUES ({owner}, {ut_id}, {dir_id}, {file_name})
-             RETURNING id"
-        )
-        .scalar::<i64>()
-        .await?
-        .ok_or_else(|| laravel::abort_with(500, "Failed to insert imported file."))?;
-
-        if op != "move" {
-            db::query!(
-                "INSERT INTO s3_object_replicas (user_id, s3_connection_id, file_id, object_key, size_bytes, sha256, verified_at)
-                 VALUES ({owner}, {s3_conn_id}, {new_file_id}, {object_key}, {actual_size}, {digest_vec}, clock_timestamp())
-                 ON CONFLICT (user_id, s3_connection_id, object_key) DO UPDATE
-                   SET file_id = EXCLUDED.file_id, size_bytes = EXCLUDED.size_bytes,
-                       sha256 = EXCLUDED.sha256, verified_at = clock_timestamp()"
-            )
-            .insert()
-            .await?;
-        }
-
-        let source_ref = format!("s3:{s3_conn_id}:{object_key}");
-        let source_ref_bounded: String = source_ref.chars().take(255).collect();
-        let dst_ref = format!("telegram:{session_id}");
-        let row_id = db::query!(
-            "INSERT INTO storage_provider_transfers (
-                user_id, request_id, operation, source_kind, source_ref,
-                destination_kind, destination_ref, destination_file_id,
-                bytes_total, bytes_transferred, source_sha256, destination_sha256,
-                verified, status, completed_at
-             )
-             VALUES (
-                {owner}, CAST({request_id} AS uuid), {op}, 's3', {source_ref_bounded},
-                'telegram', {dst_ref}, {new_file_id},
-                {actual_size}, {actual_size}, {digest_hex}, {digest_hex},
-                true, 'completed', clock_timestamp()
-             )
-             RETURNING id"
-        )
-        .scalar::<i64>()
-        .await?
-        .ok_or_else(|| laravel::abort_with(500, "Failed to store cross-provider transfer record."))?;
-
-        Ok::<_, laravel::Error>(row_id)
-    })
-    .await?;
-
-    if op == "move" {
-        let _ = s3_svc::delete_object(&s3_cfg, &object_key).await;
-    }
-
+    telegram_handoff::pump_s3_to_telegram(owner, transfer_id, spool).await?;
     load_transfer_for_owner(owner, transfer_id).await
 }
 
@@ -1218,11 +1156,21 @@ pub async fn execute_cross_transfer(
 ) -> laravel::Result<CrossProviderTransferSummary> {
     let owner = identity::owner(user)?;
     let transfer = load_transfer_for_owner(owner, transfer_id).await?;
-    if !matches!(transfer.status.as_str(), "pending" | "in_progress") {
+    let is_verified_s3_move = transfer.status == "verified"
+        && transfer.source_kind == "s3"
+        && transfer.destination_kind == "telegram"
+        && transfer.operation == "move";
+    if !matches!(transfer.status.as_str(), "pending" | "in_progress") && !is_verified_s3_move {
         return Err(laravel::abort_with(409, "Only unfinished transfers can be executed."));
     }
     if transfer.source_kind == "telegram" && transfer.destination_kind == "telegram" {
         telegram_handoff::copy_account(owner, transfer_id, spool).await?;
+    } else if transfer.source_kind == "s3" && transfer.destination_kind == "telegram" {
+        if is_verified_s3_move {
+            telegram_handoff::settle_verified_s3_move(owner, transfer_id).await?;
+        } else {
+            telegram_handoff::pump_s3_to_telegram(owner, transfer_id, spool).await?;
+        }
     } else if transfer.source_kind == "mesh" || transfer.destination_kind == "mesh" {
         // The authenticated device drives both directions, including after a browser disconnect.
         db::query!(
@@ -1248,9 +1196,9 @@ pub async fn process_pending_cross_transfers(
     let (settled, failed) = telegram_handoff::reconcile(limit).await?;
     let backlog = crate::domains::transfers::durable::spool::MAX_FORWARD_BACKLOG as i64;
     let rows = db::query!(
-        "SELECT t.id,t.user_id FROM storage_provider_transfers t
+        "SELECT t.id,t.user_id,t.source_kind FROM storage_provider_transfers t
          JOIN users u ON u.id=t.user_id AND u.suspended_at IS NULL
-         WHERE t.status IN ('pending','in_progress') AND t.source_kind='telegram'
+         WHERE t.status IN ('pending','in_progress') AND t.source_kind IN ('telegram','s3')
             AND t.destination_kind='telegram' AND t.bytes_transferred<t.bytes_total
             AND (t.telegram_upload_id IS NULL OR EXISTS(
                 SELECT 1 FROM upload_transfers child WHERE child.id=t.telegram_upload_id AND child.user_id=t.user_id
@@ -1269,8 +1217,14 @@ pub async fn process_pending_cross_transfers(
     for row in rows {
         let id = row.try_get("id")?;
         let owner = row.try_get("user_id")?;
+        let source_kind: String = row.try_get("source_kind")?;
         report.processed += 1;
-        if let Err(error) = telegram_handoff::copy_account(owner, id, spool).await {
+        let res = if source_kind == "s3" {
+            telegram_handoff::pump_s3_to_telegram(owner, id, spool).await
+        } else {
+            telegram_handoff::copy_account(owner, id, spool).await
+        };
+        if let Err(error) = res {
             if error.status().as_u16() == 429 {
                 continue;
             }
@@ -1282,6 +1236,26 @@ pub async fn process_pending_cross_transfers(
             )
             .update()
             .await?;
+        }
+    }
+
+    let verified_moves = db::query!(
+        "SELECT t.id, t.user_id FROM storage_provider_transfers t
+         JOIN users u ON u.id = t.user_id AND u.suspended_at IS NULL
+         WHERE t.status = 'verified' AND t.source_kind = 's3'
+           AND t.destination_kind = 'telegram' AND t.operation = 'move'
+         ORDER BY t.updated_at, t.id LIMIT {limit}"
+    )
+    .select()
+    .await?;
+    for row in verified_moves {
+        let id: i64 = row.try_get("id")?;
+        let owner: i64 = row.try_get("user_id")?;
+        report.processed += 1;
+        match telegram_handoff::settle_verified_s3_move(owner, id).await {
+            Ok(true) => report.completed += 1,
+            Ok(false) => {}
+            Err(_) => report.failed += 1,
         }
     }
     Ok(report)

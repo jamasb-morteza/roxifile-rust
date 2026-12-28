@@ -877,6 +877,7 @@ async fn resolve_recovery_telegram_session(owner: i64, requested: Option<i64>) -
 
 pub async fn recover_s3_replica(
     user: &User,
+    spool: &crate::config::SpoolStorage,
     replica_id: i64,
     dto: RecoverReplicaDto,
 ) -> laravel::Result<CrossProviderTransferSummary> {
@@ -935,6 +936,7 @@ pub async fn recover_s3_replica(
 
     cross_provider::import_s3_object_to_telegram(
         owner,
+        spool,
         &request_id,
         "copy",
         &transfer_dto,

@@ -327,7 +327,7 @@ async fn cross_provider_capabilities_telegram_s3_mesh_and_migrations_work(app: A
     let owner_id = i64::try_from(owner.id)?;
 
     let session_a = registry::create(owner_id, ConnectionKind::Personal).await?;
-    let session_b = registry::create(owner_id, ConnectionKind::Bot).await?;
+    let session_b = registry::create(owner_id, ConnectionKind::Personal).await?;
     db::query!(
         "UPDATE telegram_sessions
          SET state='authorized', telegram_account_id=700001, verified_home_dc=2, encrypted_snapshot='sim-a'
@@ -498,7 +498,41 @@ async fn cross_provider_capabilities_telegram_s3_mesh_and_migrations_work(app: A
         .await
         .assert_not_found();
 
-    // 4) S3 -> Telegram move imports object into verified catalog (/files/verified) and deletes source S3 key.
+    // 4) S3 -> Telegram move stages real durable Telegram upload, refuses premature deletion on cancel/before verify,
+    //    transitions to 'verified' on Telegram SHA-256 readback, and deletes source S3 key only during settlement.
+    let s3_cancel_move = app
+        .post("/storage-network/cross-transfers")
+        .acting_as(&owner)
+        .json(json!({
+            "request_id": "55555555-5555-4555-8555-555555555556",
+            "operation": "move",
+            "source_kind": "s3",
+            "source_connection_id": s3_id,
+            "source_object_key": "verified-alpha.txt",
+            "destination_kind": "telegram",
+            "destination_connection_id": session_b,
+            "destination_name": "cancelled-alpha.txt",
+        }))
+        .await;
+    s3_cancel_move.assert_status(202);
+    let cancel_move_id = s3_cancel_move.json()["id"].as_str().unwrap().to_owned();
+    assert_eq!(s3_cancel_move.json()["status"].as_str(), Some("in_progress"));
+    assert_eq!(s3_cancel_move.json()["verified"].as_bool(), Some(false));
+    app.post(format!("/storage-network/cross-transfers/{cancel_move_id}/cancel"))
+        .acting_as(&owner)
+        .await
+        .assert_ok();
+    app::domains::storage::cross_provider::process_pending_cross_transfers(app.config().section::<SpoolStorage>(), 20)
+        .await?;
+    assert!(
+        s3_state
+            .lock()
+            .unwrap()
+            .objects
+            .contains_key("roxi-bridge/sync/verified-alpha.txt"),
+        "cancelled S3 -> Telegram move must preserve source S3 object"
+    );
+
     let s3_import = app
         .post("/storage-network/cross-transfers")
         .acting_as(&owner)
@@ -513,15 +547,99 @@ async fn cross_provider_capabilities_telegram_s3_mesh_and_migrations_work(app: A
             "destination_name": "reimported-beta.txt",
         }))
         .await;
-    s3_import.assert_created();
-    assert_eq!(s3_import.json()["verified"].as_bool(), Some(true));
-    let imported_file_id = s3_import.json()["destination_file_id"].as_str().unwrap().to_owned();
+    s3_import.assert_status(202);
+    let s3_import_id: i64 = s3_import.json()["id"].as_str().unwrap().parse()?;
+    assert_eq!(s3_import.json()["status"].as_str(), Some("in_progress"));
+    assert_eq!(s3_import.json()["verified"].as_bool(), Some(false));
+    assert!(s3_import.json()["destination_file_id"].is_null());
+    assert!(
+        s3_state
+            .lock()
+            .unwrap()
+            .objects
+            .contains_key("roxi-bridge/sync/moved-beta.txt"),
+        "source S3 object must remain intact before Telegram verification"
+    );
+
+    let child_upload_id = db::query!(
+        "SELECT telegram_upload_id FROM storage_provider_transfers WHERE id = {s3_import_id} AND user_id = {owner_id}"
+    )
+    .scalar::<i64>()
+    .await?
+    .unwrap();
+    let child_dest = db::query!(
+        "SELECT destination FROM telegram_upload_bindings WHERE transfer_id = {child_upload_id} AND user_id = {owner_id}"
+    )
+    .scalar::<String>()
+    .await?;
+    assert_eq!(child_dest.as_deref(), Some("saved_messages"));
+
+    let child_binding = provider::read(owner_id, durable::UploadId::from_db(child_upload_id)?)
+        .await?
+        .unwrap();
+    let spool = app.config().section::<SpoolStorage>().open()?;
+    let child_sim = Simulator::start(child_binding, Duration::from_millis(5), Fault::None).await?;
+    let mut child_ready = false;
+    for _ in 0..64 {
+        if pipeline::tick(
+            &spool,
+            &child_sim,
+            child_binding.user_id,
+            child_binding.transfer,
+            "s3-import-test",
+            NonZeroU32::new(2).unwrap(),
+        )
+        .await?
+        .outcome
+            == TickOutcome::ReadyToPublish
+        {
+            child_ready = true;
+            break;
+        }
+    }
+    assert!(child_ready, "S3 -> Telegram child upload reached ReadyToPublish");
+    publication::publish_and_verify(&spool, &child_sim, child_binding).await?;
+
+    let after_verify = db::query!(
+        "SELECT status, verified, destination_file_id FROM storage_provider_transfers WHERE id = {s3_import_id}"
+    )
+    .select_one()
+    .await?
+    .unwrap();
+    assert_eq!(after_verify.try_get::<String>("status")?, "verified");
+    assert!(after_verify.try_get::<bool>("verified")?);
+    let imported_file_id = after_verify.try_get::<i64>("destination_file_id")?.to_string();
+    let tg_msg_id = db::query!("SELECT telegram_message_id FROM upload_transfers WHERE id = {child_upload_id}")
+        .scalar::<Option<i64>>()
+        .await?
+        .flatten();
+    assert!(
+        tg_msg_id.is_some(),
+        "Telegram message ID must be persisted after verification"
+    );
+    assert!(
+        s3_state
+            .lock()
+            .unwrap()
+            .objects
+            .contains_key("roxi-bridge/sync/moved-beta.txt"),
+        "source S3 object remains until move settlement runs"
+    );
+
+    let settled = app
+        .post(format!("/storage-network/cross-transfers/{s3_import_id}/execute"))
+        .acting_as(&owner)
+        .await;
+    settled.assert_ok();
+    assert_eq!(settled.json()["status"].as_str(), Some("completed"));
+    assert_eq!(settled.json()["verified"].as_bool(), Some(true));
     assert!(
         !s3_state
             .lock()
             .unwrap()
             .objects
-            .contains_key("roxi-bridge/sync/moved-beta.txt")
+            .contains_key("roxi-bridge/sync/moved-beta.txt"),
+        "source S3 object is deleted only after verified Telegram settlement"
     );
 
     let verified_listing = app.get("/files/verified").acting_as(&owner).await;
@@ -737,7 +855,7 @@ async fn s3_multipart_streaming_over_5mib_and_cross_transfer_worker_execution_wo
         );
     }
 
-    // Stream back > 5 MiB object from S3 -> Telegram via bounded ranged reads.
+    // Stream back > 5 MiB object from S3 -> Telegram via bounded ranged reads into a real durable Telegram upload.
     let reimport = app
         .post("/storage-network/cross-transfers")
         .acting_as(&owner)
@@ -752,9 +870,62 @@ async fn s3_multipart_streaming_over_5mib_and_cross_transfer_worker_execution_wo
             "destination_name": "streamed-back-6m.bin",
         }))
         .await;
-    reimport.assert_created();
-    assert_eq!(reimport.json()["verified"].as_bool(), Some(true));
-    let imported_id = reimport.json()["destination_file_id"].as_str().unwrap().to_owned();
+    reimport.assert_status(202);
+    assert_eq!(reimport.json()["verified"].as_bool(), Some(false));
+    assert_eq!(reimport.json()["status"].as_str(), Some("in_progress"));
+    let reimport_id: i64 = reimport.json()["id"].as_str().unwrap().parse()?;
+    let reimport_upload_id = db::query!(
+        "SELECT telegram_upload_id FROM storage_provider_transfers WHERE id = {reimport_id} AND user_id = {owner_id}"
+    )
+    .scalar::<i64>()
+    .await?
+    .unwrap();
+    let reimport_binding = provider::read(owner_id, durable::UploadId::from_db(reimport_upload_id)?)
+        .await?
+        .unwrap();
+    let spool = app.config().section::<SpoolStorage>().open()?;
+    let reimport_sim = Simulator::start(reimport_binding, Duration::from_millis(5), Fault::None).await?;
+    let mut reimport_ready = false;
+    for _ in 0..64 {
+        if pipeline::tick(
+            &spool,
+            &reimport_sim,
+            reimport_binding.user_id,
+            reimport_binding.transfer,
+            "s3-mp-reimport-test",
+            NonZeroU32::new(2).unwrap(),
+        )
+        .await?
+        .outcome
+            == TickOutcome::ReadyToPublish
+        {
+            reimport_ready = true;
+            break;
+        }
+    }
+    assert!(
+        reimport_ready,
+        "6 MiB S3 -> Telegram child upload reached ReadyToPublish"
+    );
+    publication::publish_and_verify(&spool, &reimport_sim, reimport_binding).await?;
+
+    let reimport_done = db::query!(
+        "SELECT status, verified, destination_file_id FROM storage_provider_transfers WHERE id = {reimport_id}"
+    )
+    .select_one()
+    .await?
+    .unwrap();
+    assert_eq!(reimport_done.try_get::<String>("status")?, "completed");
+    assert!(reimport_done.try_get::<bool>("verified")?);
+    let imported_id = reimport_done.try_get::<i64>("destination_file_id")?.to_string();
+    let replica_linked = db::query!(
+        "SELECT file_id FROM s3_object_replicas
+         WHERE user_id = {owner_id} AND s3_connection_id = {s3_id} AND object_key = 'multipart-6m.bin'"
+    )
+    .scalar::<Option<i64>>()
+    .await?
+    .flatten();
+    assert_eq!(replica_linked.map(|v| v.to_string()), Some(imported_id.clone()));
     let verified_files = app.get("/files/verified").acting_as(&owner).await;
     verified_files.assert_ok();
     assert!(

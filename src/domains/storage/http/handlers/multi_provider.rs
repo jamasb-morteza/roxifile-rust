@@ -2,8 +2,8 @@ use crate::domains::storage::{
     actions::multi_provider as actions,
     dto::multi_provider::{RecoverReplicaDto, UpdateStorageSelectionDto},
 };
-use crate::models::User;
-use laravel::prelude::*;
+use crate::{config::SpoolStorage, models::User};
+use laravel::{config::Section, prelude::*};
 use serde::Serialize;
 
 fn json_response(value: impl Serialize, status: StatusCode) -> laravel::Result<Response> {
@@ -97,11 +97,13 @@ pub async fn verify_replica(user: Authenticated<User>, Params(id): Params<String
 
 pub async fn recover_replica(
     user: Authenticated<User>,
+    spool: Section<SpoolStorage>,
     Params(id): Params<String>,
     Valid(input): Valid<RecoverReplicaPayload>,
 ) -> laravel::Result<Response> {
     let transfer = actions::recover_s3_replica(
         &user,
+        &spool,
         parse_id(&id)?,
         RecoverReplicaDto {
             request_id: input.request_id,
@@ -111,5 +113,10 @@ pub async fn recover_replica(
         },
     )
     .await?;
-    json_response(transfer, StatusCode::CREATED)
+    let status = if transfer.status == "completed" {
+        StatusCode::CREATED
+    } else {
+        StatusCode::ACCEPTED
+    };
+    json_response(transfer, status)
 }

@@ -716,7 +716,7 @@ async fn multi_provider_verification_reconciliation_backup_manifest_and_recovery
         Some("critical/bucket.txt")
     );
 
-    // 4) Verified S3 replica recovery restores catalog entry + idempotent replay.
+    // 4) Verified S3 replica recovery stages real durable Telegram upload + idempotent replay before completing.
     let recover_req = json!({
         "request_id": "ffffffff-ffff-4fff-8fff-ffffffffffff",
         "destination_name": "recovered-from-s3.txt",
@@ -726,26 +726,69 @@ async fn multi_provider_verification_reconciliation_backup_manifest_and_recovery
         .acting_as(&owner)
         .json(recover_req.clone())
         .await;
-    recovered.assert_created();
-    assert_eq!(recovered.json()["verified"].as_bool(), Some(true));
-    assert_eq!(recovered.json()["status"].as_str(), Some("completed"));
-    let restored_file_id: i64 = recovered.json()["destination_file_id"]
-        .as_str()
-        .unwrap()
-        .parse()
-        .unwrap();
-    assert_ne!(restored_file_id, file_id);
+    recovered.assert_status(202);
+    assert_eq!(recovered.json()["verified"].as_bool(), Some(false));
+    assert_eq!(recovered.json()["status"].as_str(), Some("in_progress"));
+    let recover_transfer_id: i64 = recovered.json()["id"].as_str().unwrap().parse()?;
 
-    // Idempotent replay with the same request_id returns identical destination_file_id.
+    // Idempotent replay with the same request_id returns identical transfer & child upload without duplicating work.
     let replayed = app
         .post(format!("/storage-network/providers/replicas/{replica_id}/recover"))
         .acting_as(&owner)
         .json(recover_req)
         .await;
-    replayed.assert_created();
-    assert_eq!(
-        replayed.json()["destination_file_id"].as_str(),
-        Some(restored_file_id.to_string().as_str())
+    replayed.assert_status(202);
+    assert_eq!(replayed.json()["id"].as_str(), recovered.json()["id"].as_str());
+
+    let child_upload_id = db::query!(
+        "SELECT telegram_upload_id FROM storage_provider_transfers WHERE id = {recover_transfer_id} AND user_id = {owner_id}"
+    )
+    .scalar::<i64>()
+    .await?
+    .unwrap();
+    let child_binding = provider::read(owner_id, durable::UploadId::from_db(child_upload_id)?)
+        .await?
+        .unwrap();
+    let spool = app.config().section::<SpoolStorage>().open()?;
+    let child_sim = Simulator::start(child_binding, Duration::from_millis(5), Fault::None).await?;
+    let mut child_ready = false;
+    for _ in 0..64 {
+        if pipeline::tick(
+            &spool,
+            &child_sim,
+            child_binding.user_id,
+            child_binding.transfer,
+            "replica-recover-test",
+            NonZeroU32::new(2).unwrap(),
+        )
+        .await?
+        .outcome
+            == TickOutcome::ReadyToPublish
+        {
+            child_ready = true;
+            break;
+        }
+    }
+    assert!(child_ready, "replica recovery upload reached ReadyToPublish");
+    publication::publish_and_verify(&spool, &child_sim, child_binding).await?;
+
+    let completed = db::query!(
+        "SELECT status, verified, destination_file_id FROM storage_provider_transfers WHERE id = {recover_transfer_id}"
+    )
+    .select_one()
+    .await?
+    .unwrap();
+    assert_eq!(completed.try_get::<String>("status")?, "completed");
+    assert!(completed.try_get::<bool>("verified")?);
+    let restored_file_id: i64 = completed.try_get("destination_file_id")?;
+    assert_ne!(restored_file_id, file_id);
+    assert!(
+        s3_state
+            .lock()
+            .unwrap()
+            .objects
+            .contains_key("roxi-backup/vault/critical/bucket.txt"),
+        "copy recovery must preserve S3 replica"
     );
 
     // Trashing the replica-linked restored file + recording a failed transfer triggers read-only reconciliation findings.

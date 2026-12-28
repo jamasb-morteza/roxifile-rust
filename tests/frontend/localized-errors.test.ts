@@ -232,4 +232,13 @@ void test('Local volume storage errors map to accurate Persian guidance', () => 
         /تأییدشده و رمزنشدهٔ کاتالوگ/,
     );
     assert.match(localizeServerError(409, 'Local volume integrity verification failed.', 'fa'), /تأیید یکپارچگی فایل/);
+    assert.match(
+        localizeServerError(422, 'Empty objects cannot be uploaded to Telegram.', 'fa'),
+        /فایل‌های خالی را نمی‌توان/,
+    );
+    assert.match(localizeServerError(409, 'Source S3 object changed during transfer.', 'fa'), /محتوای فایل مبدأ در S3/);
+    assert.match(
+        localizeServerError(409, 'Verified on Telegram, but deleting source S3 object failed; retry settlement.', 'fa'),
+        /حذف نسخهٔ مبدأ از S3 ناموفق بود/,
+    );
 });
