@@ -399,7 +399,18 @@ pub(super) async fn copy_file_locked(
 }
 
 /// Runs inside the verified-completion transaction, never from browser input.
+#[allow(dead_code)]
 pub(crate) async fn materialize_verified(user: i64, id: i64, content: ContentType) -> laravel::Result<()> {
+    materialize_verified_with_exif(user, id, content, None).await
+}
+
+/// Runs inside the verified-completion transaction, persisting verified EXIF only for ordinary images.
+pub(crate) async fn materialize_verified_with_exif(
+    user: i64,
+    id: i64,
+    content: ContentType,
+    exif: Option<&crate::domains::media::services::exif::ExtractedMediaMetadata>,
+) -> laravel::Result<()> {
     let metadata=db::query!("SELECT t.tus_metadata FROM upload_transfers t JOIN telegram_transfer_routes b ON b.transfer_id=t.id AND b.user_id=t.user_id AND b.available WHERE t.id={id} AND t.user_id={user} AND t.state='completed' AND t.verified_bytes=t.total_bytes AND t.verified_digest=t.source_digest AND t.destination_verified_at IS NOT NULL AND t.file_identifier IS NOT NULL").scalar::<String>().await?;
     let Some(metadata) = metadata else { return Ok(()) };
     let name = display_name(id, &metadata);
@@ -414,6 +425,43 @@ pub(crate) async fn materialize_verified(user: i64, id: i64, content: ContentTyp
         SELECT user_id,id,target_directory_id,{name} FROM upload_transfers WHERE id={id} AND user_id={user} AND state='completed'").insert().await?;
     if count.rows_affected() != 1 {
         return Err(laravel::abort_with(500, "Catalog materialization failed."));
+    }
+    if let Some(meta) = exif
+        && !meta.is_empty()
+        && mime.starts_with("image/")
+    {
+        let width = meta.width;
+        let height = meta.height;
+        let orientation = meta.orientation;
+        let taken_at = meta.taken_at.as_deref();
+        let camera_make = meta.camera_make.as_deref();
+        let camera_model = meta.camera_model.as_deref();
+        let lens_model = meta.lens_model.as_deref();
+        let iso = meta.iso;
+        let f_number = meta.f_number;
+        let exposure_time = meta.exposure_time.as_deref();
+        let focal_length_mm = meta.focal_length_mm;
+        let gps_latitude = meta.gps_latitude;
+        let gps_longitude = meta.gps_longitude;
+        db::query!(
+            "INSERT INTO media_object_exif (
+                object_id, user_id, width, height, orientation, taken_at,
+                camera_make, camera_model, lens_model, iso, f_number,
+                exposure_time, focal_length_mm, gps_latitude, gps_longitude
+             )
+             SELECT t.id, t.user_id, {width}, {height}, {orientation}, CAST({taken_at} AS timestamptz),
+                    {camera_make}, {camera_model}, {lens_model}, {iso}, {f_number},
+                    {exposure_time}, {focal_length_mm}, {gps_latitude}, {gps_longitude}
+             FROM upload_transfers t
+             WHERE t.id = {id}
+               AND t.user_id = {user}
+               AND t.state = 'completed'
+               AND t.protected_header IS NULL
+               AND t.protected_metadata IS NULL
+             ON CONFLICT (object_id) DO NOTHING"
+        )
+        .insert()
+        .await?;
     }
     crate::observability::cache::bump_catalog_epoch(user).await;
     Ok(())

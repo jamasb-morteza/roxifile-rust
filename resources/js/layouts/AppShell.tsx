@@ -277,13 +277,27 @@ export default function AppShell({
     const galleryKind = galleryParams.get('kind');
     const galleryFav = galleryParams.get('favorite') === '1';
     const galleryView = galleryParams.get('view');
+    const galleryAlbum = galleryParams.get('album');
     const galleryLinks: ShellLink[] = [
         {
             href: '/gallery',
             label: t('All media', 'همه رسانه‌ها'),
             icon: Images,
             tone: 'emerald',
-            active: page.component === 'Gallery/Index' && !galleryKind && !galleryFav && galleryView !== 'offline',
+            active:
+                page.component === 'Gallery/Index' &&
+                !galleryKind &&
+                !galleryFav &&
+                galleryView !== 'offline' &&
+                galleryView !== 'albums' &&
+                !galleryAlbum,
+        },
+        {
+            href: '/gallery?view=albums',
+            label: t('Albums', 'آلبوم‌ها'),
+            icon: Folder,
+            tone: 'amber',
+            active: page.component === 'Gallery/Index' && (galleryView === 'albums' || Boolean(galleryAlbum)),
         },
         {
             href: '/gallery?kind=image',

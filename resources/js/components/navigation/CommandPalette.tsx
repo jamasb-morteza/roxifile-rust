@@ -230,6 +230,12 @@ export function CommandPalette({
             icon: Images,
         },
         {
+            value: '/gallery?view=albums',
+            label: t('Gallery albums', 'آلبوم‌های گالری'),
+            keywords: ['albums', 'gallery', 'photos', 'آلبوم', 'گالری'],
+            icon: Folder,
+        },
+        {
             value: '/gallery?view=offline',
             label: t('Offline gallery', 'گالری آفلاین'),
             keywords: ['offline', 'gallery', 'photos', 'آفلاین', 'گالری', 'عکس'],

@@ -39,6 +39,18 @@ const FIELD_LABELS_FA: Record<string, string> = {
 
 const MESSAGE_MAP_FA: ReadonlyArray<readonly [RegExp, string]> = [
     [/^Operational alert not found\.?$/i, 'هشدار عملیاتی پیدا نشد.'],
+    [/^Gallery album unavailable\.?$/i, 'آلبوم گالری در دسترس نیست.'],
+    [/^An album with this name already exists\.?$/i, 'آلبومی با این نام از قبل وجود دارد.'],
+    [/^Invalid album name\.?$/i, 'نام آلبوم نامعتبر است.'],
+    [/^Invalid album description\.?$/i, 'توضیحات آلبوم نامعتبر است.'],
+    [/^Invalid gallery month filter\.?$/i, 'فیلتر ماه گالری نامعتبر است.'],
+    [/^EXIF extraction is only supported for images\.?$/i, 'استخراج اطلاعات EXIF فقط برای تصاویر پشتیبانی می‌شود.'],
+    [
+        /^Only verified photos and videos can be added to a gallery album\.?$/i,
+        'فقط عکس‌ها و ویدیوهای تأییدشده را می‌توان به آلبوم اضافه کرد.',
+    ],
+    [/^Select at least one media item\.?$/i, 'حداقل یک رسانه را انتخاب کنید.'],
+    [/^Too many gallery items in one request\.?$/i, 'تعداد موارد انتخاب‌شده بیش از حد مجاز است.'],
     [/^Managed Telegram drive not found\.?$/i, 'درایو مدیریت‌شدهٔ تلگرام پیدا نشد.'],
     [/^A vault already exists for this managed drive\.?$/i, 'برای این درایو مدیریت‌شده قبلاً Vault ساخته شده است.'],
     [

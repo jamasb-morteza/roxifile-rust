@@ -63,7 +63,7 @@ pub use crate::domains::sharing::models::{
 };
 
 pub use crate::domains::media::models::{
-    MediaChat, MediaChatPolicy, MediaListeningEvent, MediaPlaylist, MediaPlaylistFolder, MediaPlaylistFolderPolicy,
-    MediaPlaylistMember, MediaPlaylistPolicy, MediaPlaylistSnapshot, MediaPlaylistTrack, MediaTrack, MediaTrackPolicy,
-    PlaylistMemberRole,
+    GalleryAlbum, GalleryAlbumItem, GalleryAlbumPolicy, MediaChat, MediaChatPolicy, MediaListeningEvent,
+    MediaObjectExif, MediaPlaylist, MediaPlaylistFolder, MediaPlaylistFolderPolicy, MediaPlaylistMember,
+    MediaPlaylistPolicy, MediaPlaylistSnapshot, MediaPlaylistTrack, MediaTrack, MediaTrackPolicy, PlaylistMemberRole,
 };

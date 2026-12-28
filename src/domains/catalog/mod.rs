@@ -13,5 +13,5 @@ pub use actions::{
     require_visible, valid_name,
 };
 pub use actions::{copy_workflow, versions};
-pub(crate) use actions::{file, lock_owner, materialize_verified, set_upload_directory};
+pub(crate) use actions::{file, lock_owner, materialize_verified_with_exif, set_upload_directory};
 pub(crate) mod workflows;

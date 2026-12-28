@@ -286,6 +286,15 @@ pub(crate) async fn commit_verification_with_content(
     evidence: DestinationEvidence<'_>,
     content: crate::domains::catalog::ContentType,
 ) -> laravel::Result<()> {
+    commit_verification_with_content_and_exif(lease, evidence, content, None).await
+}
+
+pub(crate) async fn commit_verification_with_content_and_exif(
+    lease: &UploadLease,
+    evidence: DestinationEvidence<'_>,
+    content: crate::domains::catalog::ContentType,
+    exif: Option<&crate::domains::media::services::exif::ExtractedMediaMetadata>,
+) -> laravel::Result<()> {
     let id = lease.id.0;
     let user = lease.user_id;
     let fence = lease.fence;
@@ -303,7 +312,7 @@ pub(crate) async fn commit_verification_with_content(
     AND (NOT EXISTS(SELECT 1 FROM telegram_transfer_routes b WHERE b.transfer_id={id})
         OR (telegram_message_id IS NOT NULL AND split_part(file_identifier,':',4)=telegram_message_id::text))").update().await?;
     ensure_one(changed)?;
-        crate::domains::catalog::materialize_verified(user,id,content).await?;
+        crate::domains::catalog::materialize_verified_with_exif(user,id,content,exif).await?;
         crate::domains::storage::actions::telegram_handoff::verified(user,id).await?;
         crate::domains::telegram::actions::managed_ops::record_transfer_verified_if_managed(user,id,size).await
     }).await?;

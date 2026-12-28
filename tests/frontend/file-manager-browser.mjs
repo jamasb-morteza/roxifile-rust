@@ -665,6 +665,8 @@ const syncRequests = [];
 let syncBusyOnce = true;
 let syncMode = 'normal';
 const syncedMediaChatIds = [];
+let galleryAlbums = [];
+let nextGalleryAlbumId = 1;
 let galleryItems = [
     {
         id: '13',
@@ -673,10 +675,13 @@ let galleryItems = [
         size_bytes: String(png.length),
         favorite: false,
         created_at_unix: '1765110000',
+        taken_at_unix: null,
         current_version: 1,
         sha256: createHash('sha256').update(png).digest('hex'),
         preview_url: '/files/13/preview',
         download_url: '/files/13/download',
+        exif: null,
+        album_ids: [],
     },
     {
         id: '16',
@@ -685,10 +690,13 @@ let galleryItems = [
         size_bytes: String(videoFixture.stdout.length),
         favorite: true,
         created_at_unix: '1765110100',
+        taken_at_unix: null,
         current_version: 1,
         sha256: createHash('sha256').update(videoFixture.stdout).digest('hex'),
         preview_url: '/files/16/preview',
         download_url: '/files/16/download',
+        exif: null,
+        album_ids: [],
     },
 ];
 let managedMode = 'paused';
@@ -1996,13 +2004,146 @@ const server = createServer(async (req, res) => {
         if (req.method === 'GET' && u.pathname === '/media/gallery') {
             const k = u.searchParams.get('kind');
             const fav = u.searchParams.get('favorite') === 'true';
+            const albumId = u.searchParams.get('album_id');
             const q = (u.searchParams.get('q') ?? '').trim().toLowerCase();
             let rows = galleryItems;
             if (k === 'image') rows = rows.filter((x) => x.mime_type.startsWith('image/'));
             if (k === 'video') rows = rows.filter((x) => x.mime_type.startsWith('video/'));
             if (fav) rows = rows.filter((x) => x.favorite);
+            if (albumId) rows = rows.filter((x) => (x.album_ids ?? []).includes(albumId));
             if (q) rows = rows.filter((x) => x.name.toLowerCase().includes(q));
             send(res, 200, { data: rows, total: rows.length, page: 1, per_page: 48, has_more: false });
+            return;
+        }
+        if (u.pathname === '/media/gallery/albums' && req.method === 'GET') {
+            const data = galleryAlbums.map((a) => {
+                const members = galleryItems.filter((item) => (item.album_ids ?? []).includes(a.id));
+                const cover = a.cover_file_id ?? members[0]?.id ?? null;
+                return {
+                    ...a,
+                    cover_file_id: cover,
+                    cover_preview_url: cover ? `/files/${cover}/preview` : null,
+                    item_count: members.length,
+                };
+            });
+            send(res, 200, { data });
+            return;
+        }
+        if (u.pathname === '/media/gallery/albums' && req.method === 'POST') {
+            let raw = '';
+            for await (const chunk of req) raw += chunk;
+            const parsed = raw ? JSON.parse(raw) : {};
+            const id = String(nextGalleryAlbumId++);
+            const now = String(Math.floor(Date.now() / 1000));
+            const album = {
+                id,
+                name: String(parsed.name ?? '').trim(),
+                description: String(parsed.description ?? '').trim(),
+                cover_file_id: parsed.cover_file_id ? String(parsed.cover_file_id) : null,
+                cover_preview_url: null,
+                item_count: 0,
+                created_at_unix: now,
+                updated_at_unix: now,
+            };
+            galleryAlbums.push(album);
+            send(res, 201, album);
+            return;
+        }
+        const galleryAlbumPatch = u.pathname.match(/^\/media\/gallery\/albums\/(\d+)$/);
+        if (galleryAlbumPatch && req.method === 'PATCH') {
+            let raw = '';
+            for await (const chunk of req) raw += chunk;
+            const parsed = raw ? JSON.parse(raw) : {};
+            const album = galleryAlbums.find((a) => a.id === galleryAlbumPatch[1]);
+            if (!album) return send(res, 404, { message: 'Gallery album unavailable.' });
+            if (typeof parsed.name === 'string') album.name = parsed.name.trim();
+            if (typeof parsed.description === 'string') album.description = parsed.description.trim();
+            if ('cover_file_id' in parsed)
+                album.cover_file_id = parsed.cover_file_id ? String(parsed.cover_file_id) : null;
+            const members = galleryItems.filter((item) => (item.album_ids ?? []).includes(album.id));
+            const cover = album.cover_file_id ?? members[0]?.id ?? null;
+            send(res, 200, {
+                ...album,
+                cover_file_id: cover,
+                cover_preview_url: cover ? `/files/${cover}/preview` : null,
+                item_count: members.length,
+            });
+            return;
+        }
+        if (galleryAlbumPatch && req.method === 'DELETE') {
+            const id = galleryAlbumPatch[1];
+            galleryAlbums = galleryAlbums.filter((a) => a.id !== id);
+            galleryItems = galleryItems.map((item) => ({
+                ...item,
+                album_ids: (item.album_ids ?? []).filter((aid) => aid !== id),
+            }));
+            res.writeHead(204);
+            res.end();
+            return;
+        }
+        const galleryAlbumItemsAdd = u.pathname.match(/^\/media\/gallery\/albums\/(\d+)\/items$/);
+        if (galleryAlbumItemsAdd && req.method === 'POST') {
+            const id = galleryAlbumItemsAdd[1];
+            const album = galleryAlbums.find((a) => a.id === id);
+            if (!album) return send(res, 404, { message: 'Gallery album unavailable.' });
+            let raw = '';
+            for await (const chunk of req) raw += chunk;
+            const parsed = raw ? JSON.parse(raw) : {};
+            const ids = Array.isArray(parsed.file_ids) ? parsed.file_ids.map(String) : [];
+            let added = 0;
+            for (const fid of ids) {
+                const item = galleryItems.find((x) => x.id === fid);
+                if (item && !(item.album_ids ?? []).includes(id)) {
+                    item.album_ids = [...(item.album_ids ?? []), id];
+                    added++;
+                }
+            }
+            const members = galleryItems.filter((item) => (item.album_ids ?? []).includes(id));
+            const cover = album.cover_file_id ?? members[0]?.id ?? null;
+            send(res, 200, {
+                album: {
+                    ...album,
+                    cover_file_id: cover,
+                    cover_preview_url: cover ? `/files/${cover}/preview` : null,
+                    item_count: members.length,
+                },
+                added,
+            });
+            return;
+        }
+        const galleryAlbumItemDel = u.pathname.match(/^\/media\/gallery\/albums\/(\d+)\/items\/(\d+)$/);
+        if (galleryAlbumItemDel && req.method === 'DELETE') {
+            const [, albumId, fileId] = galleryAlbumItemDel;
+            const item = galleryItems.find((x) => x.id === fileId);
+            if (item) item.album_ids = (item.album_ids ?? []).filter((aid) => aid !== albumId);
+            const album = galleryAlbums.find((a) => a.id === albumId);
+            if (album && album.cover_file_id === fileId) album.cover_file_id = null;
+            res.writeHead(204);
+            res.end();
+            return;
+        }
+        const galleryExifMatch = u.pathname.match(/^\/media\/gallery\/items\/(\d+)\/exif\/extract$/);
+        if (galleryExifMatch && req.method === 'POST') {
+            const item = galleryItems.find((x) => x.id === galleryExifMatch[1]);
+            if (!item) return send(res, 404, { message: 'Not found.' });
+            const exif = {
+                width: 4000,
+                height: 3000,
+                orientation: 1,
+                taken_at_unix: '1765110000',
+                camera_make: 'Canon',
+                camera_model: 'EOS R6',
+                lens_model: 'RF 24-70mm',
+                iso: 400,
+                f_number: 2.8,
+                exposure_time: '1/250s',
+                focal_length_mm: 50,
+                gps_latitude: 35.688889,
+                gps_longitude: 51.388889,
+            };
+            item.exif = exif;
+            item.taken_at_unix = exif.taken_at_unix;
+            send(res, 200, { file_id: item.id, exif, extracted: true });
             return;
         }
         if (u.pathname === '/admin/managed-telegram-accounts/ops' && req.method === 'GET') {
@@ -7031,6 +7172,63 @@ try {
     await evaluate('document.querySelector("[data-gallery-offline-btn=\\"13\\"]").click()');
     await wait('!document.querySelector("[data-gallery-item=\\"13\\"]")');
     console.log('PASS: Package 2 Offline Gallery (save, offline viewer blob/badge, 390px RTL, remove).');
+    // Priority 2.3 Persistent Gallery Albums, Timeline Date Groups & EXIF extraction E2E (390px FA RTL).
+    await cdp('Page.navigate', { url: base + '/gallery' });
+    await wait('location.pathname === "/gallery" && !!document.querySelector("[data-gallery-date-group]")');
+    await evaluate('document.querySelector(\'[data-gallery-item="13"] button\').click()');
+    await wait('!!document.querySelector("[role=dialog]")');
+    await evaluate('document.querySelector(\'[role="dialog"] button[aria-label="نمایش مشخصات"]\').click()');
+    await wait('!!document.querySelector("[data-gallery-extract-exif]")');
+    await evaluate('document.querySelector("[data-gallery-extract-exif]").click()');
+    await wait('document.querySelector("[data-gallery-metadata-panel]")?.innerText.includes("Canon EOS R6")');
+    const exifText = await evaluate('document.querySelector("[data-gallery-metadata-panel]").innerText');
+    assert.ok(exifText.includes('4000 × 3000'), 'Extracted dimensions must render');
+    assert.ok(exifText.includes('f/2.8'), 'Extracted exposure must render');
+    await evaluate('document.querySelector(\'[role="dialog"] button[aria-label="بستن نمایشگر"]\').click()');
+    await wait('!document.querySelector("[role=dialog]")');
+    await evaluate('document.querySelector("[data-gallery-tab=\\"albums\\"]").click()');
+    await wait('location.search.includes("view=albums") && !!document.querySelector("[data-gallery-new-album-btn]")');
+    await evaluate('document.querySelector("[data-gallery-new-album-btn]").click()');
+    await wait('!!document.querySelector("[data-gallery-album-form]")');
+    await evaluate(
+        `(() => {
+            const el = document.querySelector('#new-album-name');
+            const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+            setter.call(el, 'سفر شمال');
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+            document.querySelector('[data-gallery-album-form] button[type="submit"]').click();
+        })()`,
+    );
+    await wait('!!document.querySelector("[data-gallery-album-card=\\"1\\"]")');
+    await evaluate(
+        'Array.from(document.querySelectorAll("main nav button")).find(b => b.textContent.includes("همه رسانه‌ها")).click()',
+    );
+    await wait(
+        'location.pathname === "/gallery" && !location.search && !!document.querySelector("[data-gallery-select=\\"13\\"]")',
+    );
+    await evaluate('document.querySelector("[data-gallery-select=\\"13\\"]").click()');
+    await wait('!!document.querySelector("[data-gallery-selection-bar]")');
+    await evaluate('document.querySelector("[data-gallery-add-to-album-btn]").click()');
+    await wait('!document.querySelector("[data-gallery-selection-bar]")');
+    await evaluate('document.querySelector("[data-gallery-tab=\\"albums\\"]").click()');
+    await wait('!!document.querySelector("[data-gallery-album-card=\\"1\\"]")');
+    await evaluate('document.querySelector("[data-gallery-album-card=\\"1\\"]").click()');
+    await wait('location.search.includes("album=1") && !!document.querySelector("[data-gallery-item=\\"13\\"]")');
+    await evaluate('document.querySelector("[data-album-cover-btn=\\"13\\"]").click()');
+    await wait('document.querySelector("[data-album-cover-btn=\\"13\\"]")?.disabled === true');
+    await evaluate('document.querySelector("[data-album-remove-btn=\\"13\\"]").click()');
+    await wait('!document.querySelector("[data-gallery-item=\\"13\\"]")');
+    await evaluate('document.querySelector("[data-gallery-album-delete-btn]").click()');
+    await wait('!!document.querySelector("[data-gallery-album-delete-confirm-btn]")');
+    await evaluate('document.querySelector("[data-gallery-album-delete-confirm-btn]").click()');
+    await wait(
+        'location.search.includes("view=albums") && !document.querySelector("[data-gallery-album-card=\\"1\\"]")',
+    );
+    await cdp('Page.navigate', { url: base + '/gallery' });
+    await wait('location.pathname === "/gallery" && !!document.querySelector("[data-gallery-item=\\"13\\"]")');
+    assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true);
+    assert.deepEqual(runtimeErrors, []);
+    console.log('PASS: Priority 2.3 Gallery Albums, Timeline date groups, and EXIF extraction (390px FA RTL).');
     const savedFiles = files.slice();
     files.length = 0;
     for (let i = 0; i < 150; i++) {

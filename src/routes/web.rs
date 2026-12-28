@@ -1088,6 +1088,46 @@ pub fn routes(route: &mut Router) {
     route.get("/gallery", crate::domains::media::http::handlers::pages::gallery);
     route.get("/media/gallery", crate::domains::media::http::handlers::gallery::index);
     route.get(
+        "/media/gallery/albums",
+        crate::domains::media::http::handlers::gallery_albums::index,
+    );
+    route
+        .post(
+            "/media/gallery/albums",
+            crate::domains::media::http::handlers::gallery_albums::store,
+        )
+        .middleware(LimitBody::bytes(4096));
+    route
+        .patch(
+            "/media/gallery/albums/{id}",
+            crate::domains::media::http::handlers::gallery_albums::update,
+        )
+        .middleware(LimitBody::bytes(4096));
+    route
+        .delete(
+            "/media/gallery/albums/{id}",
+            crate::domains::media::http::handlers::gallery_albums::destroy,
+        )
+        .middleware(LimitBody::bytes(0));
+    route
+        .post(
+            "/media/gallery/albums/{id}/items",
+            crate::domains::media::http::handlers::gallery_album_items::store,
+        )
+        .middleware(LimitBody::bytes(16384));
+    route
+        .delete(
+            "/media/gallery/albums/{id}/items/{file_id}",
+            crate::domains::media::http::handlers::gallery_album_items::destroy,
+        )
+        .middleware(LimitBody::bytes(0));
+    route
+        .post(
+            "/media/gallery/items/{id}/exif/extract",
+            crate::domains::media::http::handlers::gallery_exif::store,
+        )
+        .middleware(LimitBody::bytes(0));
+    route.get(
         "/media/chats",
         crate::domains::media::http::handlers::library::list_chats,
     );

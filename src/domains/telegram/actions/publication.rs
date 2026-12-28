@@ -380,6 +380,7 @@ async fn verify_message(
     let mut hash = Sha256::new();
     let mut offset = 0_u64;
     let mut content = crate::domains::catalog::ContentType::Unknown;
+    let mut exif = None;
     let mut refreshes = 0;
     while offset < size.get() {
         durable::renew(lease, 300).await?;
@@ -413,6 +414,12 @@ async fn verify_message(
         }
         if offset == 0 {
             content = crate::domains::catalog::ContentType::detect(&bytes);
+            if content.mime().starts_with("image/") {
+                let parsed = crate::domains::media::services::exif::extract_image_metadata(&bytes, content.mime());
+                if !parsed.is_empty() {
+                    exif = Some(parsed);
+                }
+            }
         }
         hash.update(&bytes);
         offset += bytes.len() as u64;
@@ -431,7 +438,7 @@ async fn verify_message(
     })
     .await?;
     check_document(&final_document, binding, message_id, size, random_id, Some(locator))?;
-    durable::commit_verification_with_content(
+    durable::commit_verification_with_content_and_exif(
         lease,
         DestinationEvidence {
             publication_key: key,
@@ -441,6 +448,7 @@ async fn verify_message(
             digest,
         },
         content,
+        exif.as_ref(),
     )
     .await?;
     Ok(locator)
