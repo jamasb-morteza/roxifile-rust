@@ -29,7 +29,13 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Badge } from '@/components/ui/badge';
 import { TelegramInlineAuthForm } from '@/components/telegram/TelegramInlineAuthForm';
 import { TelegramConnectionDetailsDialog } from '@/components/telegram/TelegramConnectionDetailsDialog';
+import {
+    TelegramDisconnectGuidance,
+    TelegramManagedTierBanner,
+    TelegramMtprotoDisclosureCard,
+} from '@/components/telegram/TelegramTrustDisclosures';
 import { activeTelegramConnection } from '@/components/telegram/telegram-warning-helpers';
+import { TELEGRAM_SESSION_DEVICE_NAME, disconnectStatusPresentation } from '@/lib/trust-privacy';
 import { TelegramLoginQr, telegramQrToken, type TelegramQrToken } from '@/components/telegram/TelegramLoginQr';
 import { Button } from '@/components/ui/button';
 import { ChoiceCard, ChoiceCardGroup } from '@/components/ui/choice-card';
@@ -192,6 +198,7 @@ export interface UserLimitsSummary {
 interface TelegramConnectionsPayload {
     live_auth_enabled: boolean;
     direct_login_allowed?: boolean;
+    telegram_session_name?: string;
     is_admin: boolean;
     connections: TelegramConnectionItem[];
     drives?: TelegramDriveItem[];
@@ -199,6 +206,15 @@ interface TelegramConnectionsPayload {
     invites: TelegramConnectionInviteItem[];
     grants: TelegramConnectionGrantItem[];
     limits?: UserLimitsSummary;
+}
+
+interface DisconnectConnectionResponse {
+    disconnected: boolean;
+    remote_sign_out_status: 'confirmed' | 'unconfirmed' | 'not_applicable';
+    disconnect_reason_code: string;
+    disconnect_reason_detail: string;
+    local_snapshot_cleared: boolean;
+    telegram_session_name: string;
 }
 
 interface BrowserAuthStep {
@@ -467,6 +483,12 @@ export function TelegramConnectionsSection({
     const [dialogsByConn, setDialogsByConn] = useState<Record<string, DiscoveredDialogOption[]>>({});
 
     const [disconnectPassword, setDisconnectPassword] = useState('');
+    const [telegramSessionName, setTelegramSessionName] = useState<string>(TELEGRAM_SESSION_DEVICE_NAME);
+    const [lastDisconnectNotice, setLastDisconnectNotice] = useState<{
+        connectionId: string;
+        reasonCode: string;
+        sessionName: string;
+    } | null>(null);
 
     const [showSharingPanel, setShowSharingPanel] = useState(false);
     const [inviteSessionId, setInviteSessionId] = useState('');
@@ -512,6 +534,7 @@ export function TelegramConnectionsSection({
             setGrants(data.grants);
             setLiveAuthEnabled(data.live_auth_enabled);
             setDirectLoginAllowed(data.direct_login_allowed);
+            if (data.telegram_session_name) setTelegramSessionName(data.telegram_session_name);
             setLimitsSummary(data.limits ?? null);
 
             if (!data.is_admin) setTab((active) => (active === 'managed' ? 'accounts' : active));
@@ -964,14 +987,37 @@ export function TelegramConnectionsSection({
         setStatusMessage(null);
         setBusyKey(`disconnect-${id}`);
         try {
-            await mutate(`/account/telegram-connections/${id}/disconnect`, 'POST', {
-                password: disconnectPassword,
-            });
+            const result = await mutate<DisconnectConnectionResponse>(
+                `/account/telegram-connections/${id}/disconnect`,
+                'POST',
+                {
+                    password: disconnectPassword,
+                },
+            );
 
             setPanel(null);
-            const msg = t('Telegram connection disconnected.', 'اتصال تلگرام با موفقیت قطع شد.');
+            const reasonCode = result?.disconnect_reason_code ?? 'user_disconnected';
+            const sessionName = result?.telegram_session_name ?? telegramSessionName;
+            setLastDisconnectNotice({ connectionId: id, reasonCode, sessionName });
+            const info = disconnectStatusPresentation(reasonCode, locale, sessionName);
+            const msg =
+                result?.remote_sign_out_status === 'unconfirmed'
+                    ? t(
+                          'Disconnected locally. Remote Telegram sign-out could not be confirmed — end the session in Telegram → Devices.',
+                          'اتصال به‌صورت محلی قطع شد. خروج از سمت تلگرام تأیید نشد — نشست را در Telegram → Devices پایان دهید.',
+                      )
+                    : result?.remote_sign_out_status === 'confirmed'
+                      ? t(
+                            'Remotely signed out in Telegram and local encrypted session cleared.',
+                            'خروج در تلگرام تأیید و نسخهٔ رمزنگاری‌شدهٔ محلی پاک شد.',
+                        )
+                      : t('Telegram connection disconnected.', 'اتصال تلگرام با موفقیت قطع شد.');
             setStatusMessage(msg);
-            toast.success(msg);
+            if (info.tone === 'warning') {
+                toast.warning(msg);
+            } else {
+                toast.success(msg);
+            }
             await loadConnections();
             notifyConnectionsChanged();
         } catch (err) {
@@ -1499,6 +1545,7 @@ export function TelegramConnectionsSection({
 
                 {isPersonalAccount ? (
                     <div className="space-y-3">
+                        <TelegramMtprotoDisclosureCard locale={locale} />
                         {w.step === 'phone' && (
                             <ChoiceCardGroup label={t('Sign-in method', 'روش ورود')} columns={2}>
                                 <ChoiceCard
@@ -1516,6 +1563,7 @@ export function TelegramConnectionsSection({
                                     selected={w.method === 'qr'}
                                     onSelect={() => patchWizard(connId, { method: 'qr' })}
                                     title={t('Telegram login link', 'لینک ورود سریع تلگرام')}
+                                    badge={t('Preferred', 'پیشنهادی')}
                                     description={t(
                                         'Sign in by opening a quick tg://login link.',
                                         'ورود با باز کردن لینک سریع در تلگرام.',
@@ -2406,10 +2454,10 @@ export function TelegramConnectionsSection({
 
                     {view === 'disconnect' && connection.state !== 'invalidated' && (
                         <form onSubmit={(e) => handleDisconnect(e, connection.id)} className="space-y-4">
-                            <p className="text-xs text-muted-foreground">
+                            <p className="text-xs leading-5 text-muted-foreground">
                                 {t(
-                                    'Disconnecting signs out this Telegram session and revokes its invites. Existing uploaded files stay intact, and you can reconnect anytime.',
-                                    'با قطع اتصال، این نشست تلگرام بسته و دعوت‌های آن لغو می‌شود. فایل‌های قبلی شما حفظ می‌شوند و هر زمان می‌توانید دوباره متصل شوید.',
+                                    `Disconnecting erases the local encrypted session snapshot, revokes active invites/grants, and attempts remote sign-out in Telegram. Existing uploaded files stay intact. If remote sign-out cannot be confirmed, end "${telegramSessionName}" under Telegram → Settings → Devices → Terminate Session.`,
+                                    `با قطع اتصال، نسخهٔ رمزنگاری‌شدهٔ نشست روی سرور پاک، دعوت‌ها و مجوزهای فعال لغو و خروج از تلگرام نیز تلاش می‌شود. فایل‌های قبلی حفظ می‌شوند. اگر خروج از سمت تلگرام تأیید نشود، نشست «${telegramSessionName}» را از مسیر Telegram → Settings → Devices → Terminate Session پایان دهید.`,
                                 )}
                             </p>
                             <div className="space-y-1">
@@ -2672,6 +2720,26 @@ export function TelegramConnectionsSection({
                 )}
 
                 {!showCreateForm && !showSharingPanel && !panel && feedback}
+                {lastDisconnectNotice && (
+                    <div data-telegram-disconnect-result className="space-y-2">
+                        <TelegramDisconnectGuidance
+                            locale={locale}
+                            reasonCode={lastDisconnectNotice.reasonCode}
+                            sessionName={lastDisconnectNotice.sessionName}
+                        />
+                        <div className="flex justify-end">
+                            <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                className="h-7 text-xs"
+                                onClick={() => setLastDisconnectNotice(null)}
+                            >
+                                {t('Dismiss notice', 'بستن پیام')}
+                            </Button>
+                        </div>
+                    </div>
+                )}
                 {limitsSummary && (
                     <div
                         data-telegram-plan-limits
@@ -2802,33 +2870,40 @@ export function TelegramConnectionsSection({
 
                         {createStep === 1 && (
                             <form onSubmit={handleCreateConnection} className="space-y-4 text-sm tab-panel-arrive">
-                                <div className="space-y-1.5">
+                                <div className="space-y-2.5" data-telegram-access-picker>
                                     <Label className="text-xs font-medium text-muted-foreground">
-                                        {t('Choose account type', 'نوع اکانت تلگرام')}
+                                        {t(
+                                            'Choose connection method (lowest access first)',
+                                            'روش اتصال را انتخاب کنید (از کمترین دسترسی به بیشتر)',
+                                        )}
                                     </Label>
+                                    <TelegramManagedTierBanner locale={locale} />
                                     <ChoiceCardGroup label={t('Account type', 'نوع اکانت')} columns={1}>
-                                        <ChoiceCard
-                                            selected={createKind === 'personal'}
-                                            onSelect={() => setCreateKind('personal')}
-                                            title={t('Personal Telegram account', 'اکانت شخصی تلگرام')}
-                                            badge={t('Recommended', 'پیشنهادی')}
-                                            description={t(
-                                                'Supports multiple Drives on one account: auto-created private channels/groups, picking from your chats, and Saved Messages.',
-                                                'پشتیبانی از چندین درایو روی یک اکانت: ساخت خودکار کانال و گروه خصوصی، انتخاب از لیست چت‌ها و پیام‌های ذخیره‌شده.',
-                                            )}
-                                            icon={UserRound}
-                                            tone="sky"
-                                        />
                                         <ChoiceCard
                                             selected={createKind === 'bot'}
                                             onSelect={() => setCreateKind('bot')}
+                                            data-telegram-tier="bot"
                                             title={t('Telegram Bot', 'ربات تلگرام (Bot)')}
+                                            badge={t('Tier 2 · Channel/group only', 'سطح ۲ · محدود به کانال یا گروه')}
                                             description={t(
-                                                'Uses a @BotFather token with an existing channel or group chat ID where the bot is administrator.',
-                                                'اتصال با توکن ربات به یک کانال یا گروه از پیش ساخته‌شده.',
+                                                'Uses a @BotFather token scoped only to private channels or groups where you add the bot. Zero access to personal chats or contacts.',
+                                                'با توکن ربات فقط به کانال یا گروهی که خودتان اضافه می‌کنید دسترسی دارد؛ هیچ دسترسی به چت‌های شخصی یا مخاطبین ندارد.',
                                             )}
                                             icon={Bot}
                                             tone="violet"
+                                        />
+                                        <ChoiceCard
+                                            selected={createKind === 'personal'}
+                                            onSelect={() => setCreateKind('personal')}
+                                            data-telegram-tier="personal"
+                                            title={t('Personal Telegram account', 'اکانت شخصی تلگرام')}
+                                            badge={t('Tier 3 · Full account access', 'سطح ۳ · دسترسی کامل حساب')}
+                                            description={t(
+                                                'Supports Saved Messages, zero-reupload import, and Music sync. Prefer QR login, consider a secondary account, and use ROXIF001 Vault for confidential files.',
+                                                'پشتیبانی از پیام‌های ذخیره‌شده، افزودن بدون آپلود مجدد و همگام‌سازی موزیک. ورود با QR، حساب دوم و Vault خصوصی (ROXIF001) پیشنهاد می‌شود.',
+                                            )}
+                                            icon={UserRound}
+                                            tone="sky"
                                         />
                                     </ChoiceCardGroup>
                                 </div>

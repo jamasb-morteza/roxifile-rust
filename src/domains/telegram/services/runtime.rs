@@ -1002,20 +1002,22 @@ impl Runtime {
         }
     }
 
+    pub(crate) fn connection_params(proxy_url: Option<String>) -> ConnectionParams {
+        ConnectionParams {
+            device_model: super::privacy::TELEGRAM_CLIENT_DEVICE_MODEL.to_owned(),
+            app_version: env!("CARGO_PKG_VERSION").to_owned(),
+            proxy_url,
+            retry_policy: Box::new(NoRetries),
+            ..Default::default()
+        }
+    }
+
     fn sender(
         session: &Arc<PostgresSession>,
         api_id: i32,
         proxy_url: Option<String>,
     ) -> (Client, JoinHandle<()>, Arc<tokio::sync::Notify>) {
-        let pool = SenderPool::with_configuration(
-            session.clone(),
-            api_id,
-            ConnectionParams {
-                proxy_url,
-                retry_policy: Box::new(NoRetries),
-                ..Default::default()
-            },
-        );
+        let pool = SenderPool::with_configuration(session.clone(), api_id, Self::connection_params(proxy_url));
         let client = Client::new(pool.handle);
         let cancel_connect = Arc::new(tokio::sync::Notify::new());
         let cancelled = cancel_connect.clone();
@@ -2710,7 +2712,10 @@ impl Runtime {
         if !infos.is_empty()
             && let Err(err) = grammers_client::session::Session::cache_peers(self.session.as_ref(), infos).await
         {
-            tracing::debug!("Failed to cache discovered Telegram peers: {err}");
+            tracing::debug!(
+                detail = %super::privacy::redact_log_text(&err.to_string()),
+                "Failed to cache discovered Telegram peers"
+            );
         }
     }
 
@@ -2994,7 +2999,8 @@ impl Runtime {
         if let Err(err) = grammers_client::session::Session::cache_peer(self.session.as_ref(), peer_info).await {
             tracing::warn!(
                 bare_id,
-                "Failed to cache newly created Telegram destination peer: {err}"
+                detail = %super::privacy::redact_log_text(&err.to_string()),
+                "Failed to cache newly created Telegram destination peer"
             );
         }
 
@@ -3969,6 +3975,19 @@ fn valid_hash(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn connection_params_sets_recognizable_device_model_and_preserves_proxy() {
+        let direct = Runtime::connection_params(None);
+        assert_eq!(direct.device_model, "RoxiFile Web");
+        assert_eq!(direct.app_version, env!("CARGO_PKG_VERSION"));
+        assert!(direct.proxy_url.is_none());
+
+        let proxied = Runtime::connection_params(Some("socks5://127.0.0.1:1080".to_owned()));
+        assert_eq!(proxied.device_model, "RoxiFile Web");
+        assert_eq!(proxied.proxy_url.as_deref(), Some("socks5://127.0.0.1:1080"));
+    }
+
     fn runtime_test_app() -> laravel::Application {
         crate::testing::configure()
             .with_config(|config, _| {

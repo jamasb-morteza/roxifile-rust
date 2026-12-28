@@ -10,6 +10,7 @@ import { Label } from '@/components/ui/label';
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
 import { errorLabel, mutate, RequestError, type Locale } from '@/lib/catalog-ui';
 import { TelegramLoginQr, telegramQrToken, type TelegramQrToken } from './TelegramLoginQr';
+import { TelegramMtprotoDisclosureCard } from './TelegramTrustDisclosures';
 import { TELEGRAM_CONNECTIONS_CHANGED_EVENT } from './telegram-warning-helpers';
 
 type BrowserAuthStep = {
@@ -537,6 +538,7 @@ export function TelegramInlineAuthForm({
                 </form>
             ) : (
                 <div className="space-y-3">
+                    {!useExisting && <TelegramMtprotoDisclosureCard locale={locale} compact />}
                     {bound && (
                         <div className="space-y-2">
                             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -653,7 +655,7 @@ export function TelegramInlineAuthForm({
                                 className="flex-1 gap-1.5 text-xs"
                             >
                                 <Link2 className="size-3.5" aria-hidden="true" />
-                                {t('QR & link', 'QR و لینک ورود')}
+                                {t('QR & link (Preferred)', 'QR و لینک (پیشنهادی)')}
                             </SegmentedControlItem>
                         </SegmentedControl>
                     )}

@@ -404,3 +404,208 @@ async fn account_hard_deletion_blocks_dependencies_then_erases_all_data_and_spoo
 
     Ok(())
 }
+
+#[laravel::test(app = isolated_tus_app)]
+async fn telegram_disconnect_distinguishes_remote_signed_out_vs_local_only_and_erases_snapshot(
+    app: Application,
+) -> laravel::Result<()> {
+    use app::domains::telegram::{actions::connections, actions::registry};
+    use laravel::hash::Password;
+
+    let owner = User::factory().create().await?;
+    let recipient = User::factory().create().await?;
+    let oid = i64::try_from(owner.id).unwrap();
+    let rid = i64::try_from(recipient.id).unwrap();
+
+    let tag1 = format!("secret-phone-tag-1-{}", "a".repeat(24)); // 43 chars
+    let tag2 = format!("secret-phone-tag-2-{}", "b".repeat(24)); // 43 chars
+
+    // Case 1: authorized session with confirmed remote sign-out.
+    let confirmed_id: i64 = db::query!(
+        "INSERT INTO telegram_sessions (user_id, kind, label, state, telegram_account_id, verified_home_dc, encrypted_snapshot, verified_phone_tag, is_default)
+         VALUES ({oid}, 'personal', 'Confirmed TG', 'authorized', 810001, 2, 'super-secret-confirmed-snapshot', {tag1}, true)
+         RETURNING id"
+    )
+    .scalar::<i64>()
+    .await?
+    .unwrap();
+
+    let pw = Password::from("password".to_owned());
+    let confirmed =
+        connections::disconnect_connection_with_remote_logout(&owner, confirmed_id, &pw, |_, _| async { Ok(true) })
+            .await?;
+    assert!(confirmed.disconnected);
+    assert_eq!(confirmed.remote_sign_out_status, "confirmed");
+    assert_eq!(confirmed.disconnect_reason_code, "user_disconnected_remote_signed_out");
+    assert!(confirmed.local_snapshot_cleared);
+    assert_eq!(confirmed.telegram_session_name, "RoxiFile Web");
+
+    let row1 = db::query!(
+        "SELECT state, encrypted_snapshot, verified_home_dc, owner_token, disconnect_reason_code
+         FROM telegram_sessions WHERE id = {confirmed_id}"
+    )
+    .select_one()
+    .await?
+    .unwrap();
+    assert_eq!(row1.try_get::<String>("state")?, "invalidated");
+    assert!(row1.try_get::<Option<String>>("encrypted_snapshot")?.is_none());
+    assert!(row1.try_get::<Option<i32>>("verified_home_dc")?.is_none());
+    assert!(row1.try_get::<Option<String>>("owner_token")?.is_none());
+    assert_eq!(
+        row1.try_get::<Option<String>>("disconnect_reason_code")?.as_deref(),
+        Some("user_disconnected_remote_signed_out")
+    );
+    assert!(registry::acquire(oid, confirmed_id).await.is_err());
+
+    let d1 = app
+        .get(format!("/account/telegram-connections/{confirmed_id}/details"))
+        .acting_as(&owner)
+        .await;
+    d1.assert_ok();
+    assert_eq!(
+        d1.json()["connection"]["disconnect_reason_code"].as_str(),
+        Some("user_disconnected_remote_signed_out")
+    );
+    assert!(!d1.text().contains("super-secret-confirmed-snapshot"));
+    assert!(!d1.text().contains("secret-phone-tag-1"));
+
+    // Case 2: authorized session where remote sign-out fails / cannot be confirmed.
+    let local_only_id: i64 = db::query!(
+        "INSERT INTO telegram_sessions (user_id, kind, label, state, telegram_account_id, verified_home_dc, encrypted_snapshot, verified_phone_tag, shared_enabled)
+         VALUES ({oid}, 'personal', 'Local Only TG', 'authorized', 810002, 2, 'super-secret-local-snapshot', {tag2}, true)
+         RETURNING id"
+    )
+    .scalar::<i64>()
+    .await?
+    .unwrap();
+    db::query!(
+        "INSERT INTO telegram_connection_grants (session_id, owner_user_id, grantee_user_id, grant_kind)
+         VALUES ({local_only_id}, {oid}, {rid}, 'shared')"
+    )
+    .insert()
+    .await?;
+
+    let unconfirmed = connections::disconnect_connection_with_remote_logout(&owner, local_only_id, &pw, |_, _| async {
+        Err(laravel::abort_with(
+            504,
+            "telegram timeout password=My2FA code=12345 socks5://user:pass@127.0.0.1:1080",
+        ))
+    })
+    .await?;
+    assert!(unconfirmed.disconnected);
+    assert_eq!(unconfirmed.remote_sign_out_status, "unconfirmed");
+    assert_eq!(unconfirmed.disconnect_reason_code, "user_disconnected_local_only");
+    assert!(unconfirmed.local_snapshot_cleared);
+    assert_eq!(unconfirmed.telegram_session_name, "RoxiFile Web");
+
+    let row2 = db::query!(
+        "SELECT state, encrypted_snapshot, verified_home_dc, owner_token, disconnect_reason_code
+         FROM telegram_sessions WHERE id = {local_only_id}"
+    )
+    .select_one()
+    .await?
+    .unwrap();
+    assert_eq!(row2.try_get::<String>("state")?, "invalidated");
+    assert!(row2.try_get::<Option<String>>("encrypted_snapshot")?.is_none());
+    assert!(row2.try_get::<Option<i32>>("verified_home_dc")?.is_none());
+    assert!(row2.try_get::<Option<String>>("owner_token")?.is_none());
+    assert_eq!(
+        row2.try_get::<Option<String>>("disconnect_reason_code")?.as_deref(),
+        Some("user_disconnected_local_only")
+    );
+    assert_eq!(
+        db::query!(
+            "SELECT count(*)::bigint FROM telegram_connection_grants
+             WHERE session_id = {local_only_id} AND revoked_at IS NULL"
+        )
+        .scalar::<i64>()
+        .await?,
+        Some(0)
+    );
+    assert!(registry::acquire(oid, local_only_id).await.is_err());
+
+    let d2 = app
+        .get(format!("/account/telegram-connections/{local_only_id}/details"))
+        .acting_as(&owner)
+        .await;
+    d2.assert_ok();
+    assert_eq!(
+        d2.json()["connection"]["disconnect_reason_code"].as_str(),
+        Some("user_disconnected_local_only")
+    );
+    let d2_text = d2.text();
+    assert!(!d2_text.contains("super-secret-local-snapshot"));
+    assert!(!d2_text.contains("secret-phone-tag-2"));
+    assert!(!d2_text.contains("My2FA"));
+
+    // Case 2b: authorized session disconnected over HTTP without live remote sign-out returns unconfirmed.
+    let auth_http_id: i64 = db::query!(
+        "INSERT INTO telegram_sessions (user_id, kind, label, state, telegram_account_id, verified_home_dc, encrypted_snapshot)
+         VALUES ({oid}, 'personal', 'HTTP Local Only TG', 'authorized', 810003, 2, 'super-secret-http-local-snapshot')
+         RETURNING id"
+    )
+    .scalar::<i64>()
+    .await?
+    .unwrap();
+    let http_auth_disc = app
+        .post(format!("/account/telegram-connections/{auth_http_id}/disconnect"))
+        .acting_as(&owner)
+        .json(json!({ "password": "password" }))
+        .await;
+    http_auth_disc.assert_ok();
+    assert_eq!(http_auth_disc.json()["disconnected"], true);
+    assert_eq!(http_auth_disc.json()["remote_sign_out_status"], "unconfirmed");
+    assert_eq!(
+        http_auth_disc.json()["disconnect_reason_code"],
+        "user_disconnected_local_only"
+    );
+    assert_eq!(http_auth_disc.json()["local_snapshot_cleared"], true);
+    assert_eq!(http_auth_disc.json()["telegram_session_name"], "RoxiFile Web");
+    assert!(
+        db::query!("SELECT encrypted_snapshot FROM telegram_sessions WHERE id = {auth_http_id}")
+            .scalar::<Option<String>>()
+            .await?
+            .flatten()
+            .is_none()
+    );
+
+    // Case 3: pending session disconnected over HTTP returns not_applicable and clears checkpoint.
+    let pending_id: i64 = db::query!(
+        "INSERT INTO telegram_sessions (user_id, kind, label, state, encrypted_snapshot)
+         VALUES ({oid}, 'personal', 'Pending TG', 'pending', 'super-secret-pending-snapshot')
+         RETURNING id"
+    )
+    .scalar::<i64>()
+    .await?
+    .unwrap();
+    let http_disc = app
+        .post(format!("/account/telegram-connections/{pending_id}/disconnect"))
+        .acting_as(&owner)
+        .json(json!({ "password": "password" }))
+        .await;
+    http_disc.assert_ok();
+    assert_eq!(http_disc.json()["disconnected"], true);
+    assert_eq!(http_disc.json()["remote_sign_out_status"], "not_applicable");
+    assert_eq!(http_disc.json()["disconnect_reason_code"], "user_disconnected");
+    assert_eq!(http_disc.json()["local_snapshot_cleared"], true);
+    assert_eq!(http_disc.json()["telegram_session_name"], "RoxiFile Web");
+
+    assert!(
+        db::query!("SELECT encrypted_snapshot FROM telegram_sessions WHERE id = {pending_id}")
+            .scalar::<Option<String>>()
+            .await?
+            .flatten()
+            .is_none()
+    );
+
+    // Listing exposes recognizable session name and never leaks secrets.
+    let list = app.get("/account/telegram-connections").acting_as(&owner).await;
+    list.assert_ok();
+    assert_eq!(list.json()["telegram_session_name"], "RoxiFile Web");
+    let list_text = list.text();
+    assert!(!list_text.contains("super-secret-"));
+    assert!(!list_text.contains("secret-phone-tag-"));
+    assert!(!list_text.contains("owner_token"));
+
+    Ok(())
+}

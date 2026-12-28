@@ -115,6 +115,20 @@ pub struct SessionLease {
     account_id: Option<i64>,
 }
 
+impl std::fmt::Debug for SessionLease {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionLease")
+            .field("id", &self.id)
+            .field("user_id", &self.user_id)
+            .field("token", &"[REDACTED]")
+            .field("fence", &self.fence)
+            .field("kind", &self.kind)
+            .field("state", &self.state)
+            .field("account_id", &self.account_id)
+            .finish()
+    }
+}
+
 impl SessionLease {
     pub fn id(&self) -> i64 {
         self.id

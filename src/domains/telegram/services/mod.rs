@@ -7,6 +7,7 @@ pub mod browser_auth;
 pub mod circuit;
 pub mod discovery;
 pub mod flood;
+pub mod privacy;
 pub mod rpc;
 #[cfg(feature = "grammers-client")]
 pub mod runtime;

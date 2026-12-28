@@ -25,6 +25,8 @@ import {
     DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { IconBadge } from '@/components/ui/icon-badge';
+import { disconnectStatusPresentation } from '@/lib/trust-privacy';
+import { useLocale } from '@/lib/ui-preferences';
 
 export type ConnectionView = 'details' | 'edit' | 'sign-in' | 'disconnect' | 'delete' | 'drives' | 'add-drive';
 
@@ -52,6 +54,7 @@ export function TelegramConnectionCard({
     onReconnect,
 }: Props) {
     const t = useAccountText();
+    const locale = useLocale();
     const { id, state } = connection;
     const inUse = routeStatus?.in_use ?? connection.in_use;
     const proxyCount = connection.proxy_ids?.length ?? (connection.proxy_id ? 1 : 0);
@@ -64,6 +67,9 @@ export function TelegramConnectionCard({
     const delay = Math.ceil((connection.cooldown_remaining_ms ?? 0) / 1000);
     const flood = Math.ceil((connection.flood_remaining_ms ?? 0) / 1000);
     const disconnected = state === 'invalidated';
+    const disconnectInfo = disconnected
+        ? disconnectStatusPresentation(connection.disconnect_reason_code, locale)
+        : null;
     const needsReauth = state === 'invalid_session' || (state === 'authorized' && connection.authentication_required);
     const connected = state === 'authorized' && !connection.authentication_required;
     const mode = routeStatus?.mode ?? 'unknown';
@@ -79,9 +85,18 @@ export function TelegramConnectionCard({
         ? t('Signed in', 'ورود تأیید شده')
         : state === 'pending'
           ? t('Sign-in required', 'در انتظار ورود')
-          : disconnected
-            ? t('Disconnected', 'قطع‌شده')
+          : disconnected && disconnectInfo
+            ? disconnectInfo.shortLabel
             : t('Needs re-auth', 'نیاز به ورود مجدد');
+    const dotClass = connected
+        ? 'bg-emerald-500'
+        : disconnected
+          ? disconnectInfo?.tone === 'warning'
+              ? 'bg-amber-500'
+              : disconnectInfo?.tone === 'positive'
+                ? 'bg-emerald-500/70'
+                : 'bg-muted-foreground'
+          : 'bg-amber-500';
 
     return (
         <li
@@ -171,10 +186,12 @@ export function TelegramConnectionCard({
             </div>
             <div className="space-y-1 text-xs text-muted-foreground">
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                    <span className="inline-flex items-center gap-1.5 text-foreground">
-                        <span
-                            className={`size-2 rounded-full ${connected ? 'bg-emerald-500' : disconnected ? 'bg-muted-foreground' : 'bg-amber-500'}`}
-                        />
+                    <span
+                        data-telegram-disconnect-status={disconnectInfo?.kind}
+                        title={disconnectInfo?.summary}
+                        className="inline-flex items-center gap-1.5 text-foreground"
+                    >
+                        <span className={`size-2 rounded-full ${dotClass}`} />
                         {status}
                     </span>
                     {proxyCount > 0 && (

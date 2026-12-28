@@ -97,8 +97,8 @@ export default function PrivacyIndex({ security_txt_url = '/.well-known/security
                         </div>
                         <p className="text-sm leading-6 text-muted-foreground">
                             {t(
-                                'Connected personal Telegram sessions are encrypted at rest with the server APP_KEY—not zero-knowledge while active—so the runtime can execute Telegram RPCs on your behalf. 2FA passwords are never stored.',
-                                'نشست‌های متصل تلگرام شخصی در حالت سکون با APP_KEY سرور رمزنگاری می‌شوند — در زمان فعالیت zero-knowledge نیستند — تا سرور درخواست‌های شما را به تلگرام ارسال کند. رمز دومرحله‌ای هرگز ذخیره نمی‌شود.',
+                                'Connected personal Telegram sessions are encrypted at rest with the server APP_KEY—not zero-knowledge while active—so the runtime can execute Telegram RPCs on your behalf. 2FA passwords are never stored. Connect with the lowest access you need: (1) Managed Quick Drive/Channel, (2) Bot Token, or (3) Personal MTProto (appears as "RoxiFile Web" in Telegram → Settings → Devices). Disconnecting erases the local snapshot and clearly shows whether remote Telegram sign-out was confirmed.',
+                                'نشست‌های متصل تلگرام شخصی در حالت سکون با APP_KEY سرور رمزنگاری می‌شوند — در زمان فعالیت zero-knowledge نیستند — تا سرور درخواست‌های شما را به تلگرام ارسال کند. رمز دومرحله‌ای هرگز ذخیره نمی‌شود. می‌توانید با کمترین دسترسی متصل شوید: (۱) درایو سریع/کانال مدیریت‌شده، (۲) توکن ربات یا (۳) MTProto شخصی (با نام «RoxiFile Web» در Telegram → Settings → Devices). قطع اتصال، نسخهٔ محلی را پاک می‌کند و صریحاً نشان می‌دهد آیا خروج از سمت تلگرام تأیید شده است یا نه.',
                             )}
                         </p>
                     </article>

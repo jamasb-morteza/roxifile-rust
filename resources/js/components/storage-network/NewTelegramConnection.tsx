@@ -4,6 +4,7 @@ import { Bot, LogIn, UserRound } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useAccountText } from '@/components/account/AccountFields';
 import type { TelegramConnectionItem } from '@/components/account/TelegramConnectionsSection';
+import { TelegramManagedTierBanner } from '@/components/telegram/TelegramTrustDisclosures';
 import { Button } from '@/components/ui/button';
 import { ChoiceCard, ChoiceCardGroup } from '@/components/ui/choice-card';
 import { Input } from '@/components/ui/input';
@@ -17,11 +18,13 @@ type ProxyOption = { id: string; name: string; scheme: string; host: string; por
 export function NewTelegramConnection({
     first,
     directLoginAllowed,
+    onUseManaged,
     onBusy,
     onCreated,
 }: {
     first: boolean;
     directLoginAllowed?: boolean;
+    onUseManaged?: () => void;
     onBusy: (busy: boolean) => void;
     onCreated: (connection: TelegramConnectionItem) => void;
 }) {
@@ -75,24 +78,31 @@ export function NewTelegramConnection({
 
     return (
         <div className="space-y-4">
-            <ChoiceCardGroup label={t('Connection type', 'نوع اتصال')}>
-                <ChoiceCard
-                    selected={!bot}
-                    onSelect={() => setBot(false)}
-                    title={t('Personal account', 'حساب شخصی')}
-                    description={t('Phone or QR code', 'شماره تلفن یا کد QR')}
-                    icon={UserRound}
-                    tone="sky"
-                />
-                <ChoiceCard
-                    selected={bot}
-                    onSelect={() => setBot(true)}
-                    title={t('Telegram bot', 'ربات تلگرام')}
-                    description={t('Token from @BotFather', 'با توکن ربات از BotFather')}
-                    icon={Bot}
-                    tone="violet"
-                />
-            </ChoiceCardGroup>
+            <div className="space-y-2.5" data-telegram-access-picker>
+                <TelegramManagedTierBanner locale={locale} onSelectManaged={onUseManaged} />
+                <ChoiceCardGroup label={t('Connection type', 'نوع اتصال')}>
+                    <ChoiceCard
+                        selected={bot}
+                        onSelect={() => setBot(true)}
+                        data-telegram-tier="bot"
+                        title={t('Telegram bot', 'ربات تلگرام')}
+                        badge={t('Tier 2 · Scoped', 'سطح ۲ · محدود')}
+                        description={t('Channel/group token from @BotFather', 'توکن کانال/گروه از BotFather')}
+                        icon={Bot}
+                        tone="violet"
+                    />
+                    <ChoiceCard
+                        selected={!bot}
+                        onSelect={() => setBot(false)}
+                        data-telegram-tier="personal"
+                        title={t('Personal account', 'حساب شخصی')}
+                        badge={t('Tier 3 · Full access', 'سطح ۳ · کامل')}
+                        description={t('MTProto · QR preferred', 'MTProto · ورود با QR پیشنهاد می‌شود')}
+                        icon={UserRound}
+                        tone="sky"
+                    />
+                </ChoiceCardGroup>
+            </div>
             <div className="space-y-1.5">
                 <Label htmlFor="sn-tg-new-label">{t('Connection name (optional)', 'نام اتصال (اختیاری)')}</Label>
                 <Input

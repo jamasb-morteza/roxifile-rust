@@ -151,3 +151,173 @@ export function vaultIrreversibleLossCopy(locale: Locale): string {
         ? 'هشدار بازیابی‌ناپذیری: اگر هم رمز Vault و هم کیت بازیابی (roxifile-recovery-v1) را از دست بدهید، حتی RoxiFile هم نمی‌تواند فایل‌های محافظت‌شده را بازیابی کند.'
         : 'Irreversible loss warning: if you lose both your Vault password and Recovery Kit (roxifile-recovery-v1), even RoxiFile cannot recover your Protected files.';
 }
+
+export const TELEGRAM_SESSION_DEVICE_NAME = 'RoxiFile Web';
+
+export type TelegramConnectionTierId = 'managed' | 'bot' | 'personal';
+
+export interface TelegramConnectionTier {
+    id: TelegramConnectionTierId;
+    order: 1 | 2 | 3;
+    title: BilingualText;
+    badge: BilingualText;
+    description: BilingualText;
+}
+
+export const TELEGRAM_CONNECTION_TIERS: readonly TelegramConnectionTier[] = [
+    {
+        id: 'managed',
+        order: 1,
+        title: {
+            en: 'Managed Telegram (Quick Drive / Private Channel Drive)',
+            fa: 'تلگرام مدیریت‌شده (درایو سریع / کانال خصوصی)',
+        },
+        badge: {
+            en: 'Tier 1 · Lowest access',
+            fa: 'سطح ۱ · کمترین دسترسی',
+        },
+        description: {
+            en: 'No phone number, OTP code, or 2FA password required. Uses ROXI-MTG service storage instead of logging into your personal Telegram account.',
+            fa: 'نیازی به شماره تلفن، کد تأیید یا رمز دومرحله‌ای ندارد. به‌جای ورود به حساب شخصی شما از سرویس ROXI-MTG استفاده می‌کند.',
+        },
+    },
+    {
+        id: 'bot',
+        order: 2,
+        title: {
+            en: 'Personal Bot Token (@BotFather)',
+            fa: 'توکن ربات شخصی (@BotFather)',
+        },
+        badge: {
+            en: 'Tier 2 · Channel/group only',
+            fa: 'سطح ۲ · محدود به کانال یا گروه',
+        },
+        description: {
+            en: 'Scoped strictly to private channels or groups where you add your own bot. Zero access to your personal chats or contacts.',
+            fa: 'فقط به کانال‌ها یا گروه‌های خصوصی‌ای محدود است که خودتان ربات را به آن‌ها اضافه می‌کنید. هیچ دسترسی به چت‌های شخصی یا مخاطبین ندارد.',
+        },
+    },
+    {
+        id: 'personal',
+        order: 3,
+        title: {
+            en: 'Personal Account Login (MTProto)',
+            fa: 'ورود با حساب شخصی (MTProto)',
+        },
+        badge: {
+            en: 'Tier 3 · Full account access',
+            fa: 'سطح ۳ · دسترسی کامل حساب',
+        },
+        description: {
+            en: 'Enables Saved Messages, zero-reupload import, and Music sync. Prefer QR login, consider a secondary account, and pair sensitive files with ROXIF001 encryption.',
+            fa: 'امکان استفاده از پیام‌های ذخیره‌شده، افزودن بدون آپلود مجدد و همگام‌سازی موزیک را می‌دهد. ورود با QR، استفاده از حساب دوم و رمزنگاری ROXIF001 برای فایل‌های حساس پیشنهاد می‌شود.',
+        },
+    },
+];
+
+export const TELEGRAM_MTPROTO_DISCLOSURES: readonly BilingualText[] = [
+    {
+        en: 'Server-side encryption at rest (not zero-knowledge while active): your encrypted session key is protected with APP_KEY in PostgreSQL, because the server runtime must hold it in memory to run Telegram RPCs for you.',
+        fa: 'رمزنگاری سمت سرور در حالت سکون (در حین فعالیت zero-knowledge نیست): کلید نشست شما با APP_KEY در PostgreSQL رمزنگاری می‌شود، زیرا سرور برای اجرای درخواست‌های تلگرام باید آن را در حافظه داشته باشد.',
+    },
+    {
+        en: 'Your two-step verification (2FA) password is never stored — it is used only in memory for the active login challenge and cleared immediately afterward.',
+        fa: 'رمز تأیید دومرحله‌ای (2FA) شما هرگز ذخیره نمی‌شود و فقط برای همان چالش ورود در حافظه استفاده و بلافاصله پاک می‌شود.',
+    },
+    {
+        en: 'RPC-only mode: no background chat monitoring, no unsolicited messages, and no contact or chat dumping. Requests run only for chats you pick and actions you trigger.',
+        fa: 'حالت فقط RPC: بدون پایش پس‌زمینهٔ چت‌ها، بدون ارسال پیام ناخواسته و بدون استخراج مخاطبین. درخواست‌ها فقط برای چت‌ها و عملیات انتخاب‌شدهٔ شما اجرا می‌شوند.',
+    },
+    {
+        en: `QR login is preferred over phone codes. This session appears as "${TELEGRAM_SESSION_DEVICE_NAME}" under Telegram → Settings → Devices so you can revoke it anytime.`,
+        fa: `ورود با QR بر کد پیامکی ارجحیت دارد. این نشست با نام «${TELEGRAM_SESSION_DEVICE_NAME}» در Telegram → Settings → Devices نمایش داده می‌شود تا هر زمان خواستید آن را قطع کنید.`,
+    },
+    {
+        en: 'For sensitive setups, use a secondary Telegram account, a Bot Token, Managed Quick Drive, or pair uploads with Private Vault (ROXIF001) end-to-end encryption.',
+        fa: 'برای داده‌های حساس، از حساب تلگرام دوم، توکن ربات، درایو سریع مدیریت‌شده یا رمزنگاری سرتاسری Vault خصوصی (ROXIF001) استفاده کنید.',
+    },
+];
+
+export type DisconnectStatusKind = 'remote_signed_out' | 'local_only' | 'disconnected';
+
+export interface DisconnectStatusPresentation {
+    kind: DisconnectStatusKind;
+    shortLabel: string;
+    badgeLabel: string;
+    summary: string;
+    tone: 'positive' | 'warning' | 'neutral';
+    requiresManualDeviceCheck: boolean;
+    deviceSteps: string;
+}
+
+export function disconnectStatusPresentation(
+    reasonCode: string | null | undefined,
+    locale: Locale,
+    sessionName: string = TELEGRAM_SESSION_DEVICE_NAME,
+): DisconnectStatusPresentation {
+    if (reasonCode === 'user_disconnected_remote_signed_out') {
+        return locale === 'fa'
+            ? {
+                  kind: 'remote_signed_out',
+                  shortLabel: 'خروج از تلگرام تأیید شد',
+                  badgeLabel: 'خروج از تلگرام تأیید شد',
+                  summary: 'نشست در تلگرام نیز بسته شد و نسخهٔ رمزنگاری‌شدهٔ محلی روی سرور پاک گردید.',
+                  tone: 'positive',
+                  requiresManualDeviceCheck: false,
+                  deviceSteps: `برای اطمینان نهایی می‌توانید در مسیر Telegram → Settings → Devices بررسی کنید که نشست «${sessionName}» دیگر در فهرست نیست.`,
+              }
+            : {
+                  kind: 'remote_signed_out',
+                  shortLabel: 'Remotely signed out',
+                  badgeLabel: 'Remotely signed out',
+                  summary:
+                      'The session was signed out remotely in Telegram and its local encrypted snapshot was erased.',
+                  tone: 'positive',
+                  requiresManualDeviceCheck: false,
+                  deviceSteps: `You can confirm under Telegram → Settings → Devices that "${sessionName}" is no longer listed.`,
+              };
+    }
+    if (reasonCode === 'user_disconnected_local_only') {
+        return locale === 'fa'
+            ? {
+                  kind: 'local_only',
+                  shortLabel: 'قطع محلی (خروج تأیید نشد)',
+                  badgeLabel: 'قطع اتصال محلی (خروج از تلگرام تأیید نشد)',
+                  summary:
+                      'نسخهٔ رمزنگاری‌شدهٔ نشست روی سرور پاک و همهٔ درخواست‌ها متوقف شدند، اما خروج از سمت تلگرام قابل تأیید نبود.',
+                  tone: 'warning',
+                  requiresManualDeviceCheck: true,
+                  deviceSteps: `برای بستن کامل دسترسی در تلگرام، به مسیر Telegram → Settings → Devices → Terminate Session بروید و نشست «${sessionName}» را پایان دهید.`,
+              }
+            : {
+                  kind: 'local_only',
+                  shortLabel: 'Disconnected locally (unconfirmed)',
+                  badgeLabel: 'Disconnected locally (remote sign-out unconfirmed)',
+                  summary:
+                      'The local encrypted session snapshot was erased and all future requests are blocked, but remote Telegram sign-out could not be confirmed.',
+                  tone: 'warning',
+                  requiresManualDeviceCheck: true,
+                  deviceSteps: `Open Telegram → Settings → Devices → Terminate Session and end "${sessionName}" to revoke it directly in Telegram.`,
+              };
+    }
+    return locale === 'fa'
+        ? {
+              kind: 'disconnected',
+              shortLabel: 'قطع‌شده',
+              badgeLabel: 'قطع‌شده',
+              summary: 'نسخهٔ محلی نشست غیرفعال و پاک شده است. تا ورود دوباره، هیچ درخواستی به تلگرام ارسال نمی‌شود.',
+              tone: 'neutral',
+              requiresManualDeviceCheck: false,
+              deviceSteps: `در صورت نیاز می‌توانید از مسیر Telegram → Settings → Devices → Terminate Session نشست «${sessionName}» را در تلگرام بررسی یا حذف کنید.`,
+          }
+        : {
+              kind: 'disconnected',
+              shortLabel: 'Disconnected',
+              badgeLabel: 'Disconnected',
+              summary:
+                  'The local session checkpoint is cleared and invalidated. No requests will be sent to Telegram until you sign in again.',
+              tone: 'neutral',
+              requiresManualDeviceCheck: false,
+              deviceSteps: `If needed, review or end "${sessionName}" via Telegram → Settings → Devices → Terminate Session.`,
+          };
+}

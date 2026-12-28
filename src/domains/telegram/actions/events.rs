@@ -77,7 +77,11 @@ pub(crate) async fn record(
     .insert()
     .await
     {
-        tracing::warn!(session_id, user_id, event_kind = %kind, "Failed to record telegram connection event: {err}");
+        tracing::warn!(
+            event_kind = %kind,
+            detail = %crate::domains::telegram::services::privacy::redact_log_text(&err.to_string()),
+            "Failed to record telegram connection event"
+        );
     }
 }
 

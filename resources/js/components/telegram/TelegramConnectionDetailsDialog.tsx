@@ -24,8 +24,10 @@ import { IconBadge } from '@/components/ui/icon-badge';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { errorLabel, json, mutate } from '@/lib/catalog-ui';
+import { disconnectStatusPresentation } from '@/lib/trust-privacy';
 import { useLocale } from '@/lib/ui-preferences';
 import { toast } from '@ui-sdk/react/toast';
+import { TelegramDisconnectGuidance } from './TelegramTrustDisclosures';
 
 export type TelegramConnectionEventItem = {
     id: string;
@@ -240,17 +242,21 @@ export function TelegramConnectionDetailsDialog({
     const displayTitle =
         current.label || (isPersonal ? t('Personal account', 'حساب شخصی') : t('Bot account', 'حساب ربات'));
 
+    const disconnectInfo = isDisconnected ? disconnectStatusPresentation(current.disconnect_reason_code, locale) : null;
     const statusText = isConnected
         ? t('Connected', 'متصل')
         : isPending
           ? t('Sign-in required', 'در انتظار ورود')
-          : isDisconnected
-            ? t('Disconnected', 'قطع‌شده')
+          : isDisconnected && disconnectInfo
+            ? disconnectInfo.shortLabel
             : t('Needs re-auth', 'نیاز به ورود مجدد');
 
     function reasonLabel(code: string | null | undefined, detail: string | null | undefined): string | null {
         if (!code && !detail) return null;
         switch (code) {
+            case 'user_disconnected_remote_signed_out':
+            case 'user_disconnected_local_only':
+                return disconnectStatusPresentation(code, locale).summary;
             case 'user_disconnected':
                 return t('Disconnected by account owner.', 'این اتصال توسط مالک حساب قطع شده است.');
             case 'session_invalidated':
@@ -545,7 +551,7 @@ export function TelegramConnectionDetailsDialog({
                                 >
                                     <span
                                         aria-hidden="true"
-                                        className={`size-1.5 rounded-full ${isConnected ? 'bg-emerald-500' : isDisconnected ? 'bg-muted-foreground' : 'bg-amber-500'}`}
+                                        className={`size-1.5 rounded-full ${isConnected ? 'bg-emerald-500' : isDisconnected ? (disconnectInfo?.tone === 'warning' ? 'bg-amber-500' : disconnectInfo?.tone === 'positive' ? 'bg-emerald-500/70' : 'bg-muted-foreground') : 'bg-amber-500'}`}
                                     />
                                     {statusText}
                                 </Badge>
@@ -559,6 +565,10 @@ export function TelegramConnectionDetailsDialog({
                         </div>
                     </div>
                 </DialogHeader>
+
+                {isDisconnected && (
+                    <TelegramDisconnectGuidance locale={locale} reasonCode={current.disconnect_reason_code} compact />
+                )}
 
                 {actionError && (
                     <p
@@ -578,7 +588,7 @@ export function TelegramConnectionDetailsDialog({
                     </div>
                 )}
 
-                {(reasonText || floodSeconds > 0 || cooldownSeconds > 0) && (
+                {(reasonText || floodSeconds > 0 || cooldownSeconds > 0) && !isDisconnected && (
                     <section
                         data-connection-reason
                         className="flex items-start gap-2.5 rounded-lg border border-amber-500/35 bg-amber-500/10 p-3 text-xs text-amber-900 dark:text-amber-100"

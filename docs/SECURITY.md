@@ -27,6 +27,7 @@
 - **Responsible Disclosure:** RFC 9116 `/.well-known/security.txt` is served directly by the web application (`src/http/handlers/privacy.rs`).
 - **Self-Hosting:** High-sensitivity operators can audit and run their own instance following [SELF-HOSTING.md](SELF-HOSTING.md).
 - **Core Crypto & Session Source Paths:** Client-side encryption lives in `resources/js/lib/roxif001-crypto.ts`; MTProto session encryption-at-rest and RPC-only runtime boundaries live in `src/domains/telegram/services/{session,runtime}.rs`. Evaluating open/source-available publication of these modules and signed desktop/mobile release artifacts remains tracked alongside the open independent cryptographic review and penetration test (`ROXI-23A`, `ROXI-27A.13`).
+- **Telegram Transparency & Runtime Privacy (`ROXI-TRUST.07–.10`):** Tiered least-privilege connection picker (`Managed Quick Drive / Channel` → `Bot Token` → `Personal MTProto`), honest pre-login MTProto disclosure, recognizable `RoxiFile Web` device label, strict credential/log redaction (`src/domains/telegram/services/privacy.rs`), and honest remote-vs-local disconnect status with full local snapshot erasure are tracked in the [session & runtime privacy verification checklist](TELEGRAM-SESSIONS.md#session--runtime-privacy-verification-checklist-roxi-trust10).
 
 ## Trust, Transparency & Consent Center (`ROXI-TRUST` — Post-S3)
 

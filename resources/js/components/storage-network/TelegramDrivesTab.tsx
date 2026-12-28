@@ -42,6 +42,7 @@ import {
 import { IconBadge } from '@/components/ui/icon-badge';
 import { errorLabel, json, mutate } from '@/lib/catalog-ui';
 import { storageSize } from '@/lib/storage-usage';
+import { disconnectStatusPresentation } from '@/lib/trust-privacy';
 import { useLocale } from '@/lib/ui-preferences';
 import type { StorageProviderDescriptor } from '@/pages/StorageNetwork/Index';
 import { ManagedBackupExport } from './ManagedBackupExport';
@@ -89,14 +90,19 @@ function isConnectionOnline(conn: TelegramConnectionItem): boolean {
 
 function ConnectionName({ connection }: Pick<ConnectionGroup, 'connection'>) {
     const t = useAccountText();
+    const locale = useLocale();
     const online = isConnectionOnline(connection);
+    const disconnected = connection.state === 'invalidated';
+    const disconnectInfo = disconnected
+        ? disconnectStatusPresentation(connection.disconnect_reason_code, locale)
+        : null;
     const name = connection.label || t(`Connection #${connection.id}`, `اتصال شمارهٔ ${connection.id}`);
     const status = online
         ? t('Connected', 'متصل')
         : connection.state === 'pending'
           ? t('Sign in required', 'نیاز به ورود')
-          : connection.state === 'invalidated'
-            ? t('Disconnected', 'قطع‌شده')
+          : disconnected && disconnectInfo
+            ? disconnectInfo.shortLabel
             : t('Reconnect', 'نیاز به اتصال مجدد');
     return (
         <span data-drive-connection={connection.id} className="flex min-w-0 items-center gap-1.5">
@@ -104,6 +110,8 @@ function ConnectionName({ connection }: Pick<ConnectionGroup, 'connection'>) {
                 {name}
             </bdi>
             <span
+                data-telegram-disconnect-status={disconnectInfo?.kind}
+                title={disconnectInfo?.summary}
                 className={`inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-[11px] leading-4 ${online ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300' : 'bg-amber-500/10 text-amber-800 dark:text-amber-300'}`}
             >
                 <span
@@ -657,6 +665,10 @@ export function TelegramDrivesTab({
                         <NewTelegramConnection
                             first={!setup.separate && !groups.some(({ connection }) => isConnectionOnline(connection))}
                             directLoginAllowed={snapshot?.direct_login_allowed}
+                            onUseManaged={() => {
+                                closeSetup();
+                                document.getElementById('quick-drive-title')?.scrollIntoView({ block: 'center' });
+                            }}
                             onBusy={setBusy}
                             onCreated={(connection) => {
                                 setSetup({ step: 'signin', connection, adding: true });

@@ -1,10 +1,56 @@
 use super::drives::TelegramDriveItem;
 use serde::Serialize;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemoteSignOutOutcome {
+    Confirmed,
+    Unconfirmed,
+    NotApplicable,
+}
+
+impl RemoteSignOutOutcome {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Confirmed => "confirmed",
+            Self::Unconfirmed => "unconfirmed",
+            Self::NotApplicable => "not_applicable",
+        }
+    }
+
+    pub const fn reason_code(self) -> &'static str {
+        match self {
+            Self::Confirmed => "user_disconnected_remote_signed_out",
+            Self::Unconfirmed => "user_disconnected_local_only",
+            Self::NotApplicable => "user_disconnected",
+        }
+    }
+
+    pub const fn reason_detail(self) -> &'static str {
+        match self {
+            Self::Confirmed => "Signed out remotely in Telegram and cleared local encrypted session snapshot.",
+            Self::Unconfirmed => {
+                "Disconnected locally and cleared local encrypted session snapshot; remote Telegram sign-out could not be confirmed."
+            }
+            Self::NotApplicable => "Disconnected locally by account owner; local session checkpoint cleared.",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DisconnectTelegramConnectionResult {
+    pub disconnected: bool,
+    pub remote_sign_out_status: &'static str,
+    pub disconnect_reason_code: &'static str,
+    pub disconnect_reason_detail: &'static str,
+    pub local_snapshot_cleared: bool,
+    pub telegram_session_name: &'static str,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct TelegramConnectionsPayload {
     pub live_auth_enabled: bool,
     pub direct_login_allowed: bool,
+    pub telegram_session_name: &'static str,
     pub is_admin: bool,
     pub connections: Vec<TelegramConnectionItem>,
     pub drives: Vec<TelegramDriveItem>,

@@ -1,8 +1,9 @@
+use super::privacy::RedactedSecret;
 use crate::domains::telegram::dto::connections::{BrowserAuthStep, PhoneLoginIntent};
 
 #[cfg(feature = "grammers-client")]
 mod live {
-    use super::{BrowserAuthStep, PhoneLoginIntent};
+    use super::{BrowserAuthStep, PhoneLoginIntent, RedactedSecret};
     use crate::config::{TelegramLogin, TelegramSystemMessaging};
     use crate::domains::networking::{proxy::ProxyRoute, proxy_registry};
     use crate::domains::telegram::services::runtime::{AuthOutcome, QrLoginOutcome, Runtime};
@@ -21,11 +22,11 @@ mod live {
 
     pub(crate) enum AuthCommand {
         SubmitCode {
-            code: String,
+            code: RedactedSecret,
             reply: oneshot::Sender<laravel::Result<AuthOutcome>>,
         },
         SubmitPassword {
-            password: Vec<u8>,
+            password: RedactedSecret,
             reply: oneshot::Sender<laravel::Result<AuthOutcome>>,
         },
         PollQr {
@@ -201,7 +202,12 @@ mod live {
         Ok(())
     }
 
-    async fn teardown_runtime(runtime_slot: &mut Option<Runtime>, discard_pending: bool, session_id: i64, label: &str) {
+    async fn teardown_runtime(
+        runtime_slot: &mut Option<Runtime>,
+        discard_pending: bool,
+        _session_id: i64,
+        label: &str,
+    ) {
         let Some(runtime) = runtime_slot.take() else {
             return;
         };
@@ -211,7 +217,10 @@ mod live {
             runtime.shutdown_browser_auth().await
         };
         if let Err(error) = res {
-            tracing::warn!(session_id, "{label} runtime shutdown error: {error}");
+            tracing::warn!(
+                detail = %super::super::privacy::redact_log_text(&error.to_string()),
+                "{label} runtime shutdown error"
+            );
         }
     }
 
@@ -299,8 +308,8 @@ mod live {
                         Ok(other) => Ok(other),
                         Err(error) if is_rejected_account_error(&error) => {
                             tracing::warn!(
-                                session_id,
-                                "Discarding stale rejected pending Telegram checkpoint before phone login: {error}"
+                                detail = %super::super::privacy::redact_log_text(&error.to_string()),
+                                "Discarding stale rejected pending Telegram checkpoint before phone login"
                             );
                             replace_rejected_pending_runtime(
                                 &mut runtime_slot,
@@ -359,9 +368,13 @@ mod live {
                         cmd = rx.recv() => {
                             match cmd {
                                 Some(AuthCommand::SubmitCode { code, reply }) => {
-                                    let outcome = match runtime_slot.as_mut() {
-                                        Some(rt) => rt.submit_code(&code).await,
-                                        None => Err(laravel::abort_with(500, "Telegram auth runtime unavailable.")),
+                                    let outcome = match (runtime_slot.as_mut(), code.as_str()) {
+                                        (Some(rt), Some(clean)) => rt.submit_code(clean).await,
+                                        (Some(_), None) => Err(laravel::abort_with(
+                                            422,
+                                            "Verification code must be valid UTF-8 digits.",
+                                        )),
+                                        (None, _) => Err(laravel::abort_with(500, "Telegram auth runtime unavailable.")),
                                     };
                                     let terminal = !matches!(
                                         outcome,
@@ -376,7 +389,7 @@ mod live {
                                 }
                                 Some(AuthCommand::SubmitPassword { password, reply }) => {
                                     let outcome = match runtime_slot.as_mut() {
-                                        Some(rt) => rt.submit_password(&password).await,
+                                        Some(rt) => rt.submit_password(password.as_bytes()).await,
                                         None => Err(laravel::abort_with(500, "Telegram auth runtime unavailable.")),
                                     };
                                     let terminal = !matches!(outcome, Ok(AuthOutcome::InvalidPassword));
@@ -533,8 +546,8 @@ mod live {
                         Ok(_) => Err(laravel::abort_with(409, "Unexpected Telegram session restore outcome.")),
                         Err(error) if is_rejected_account_error(&error) => {
                             tracing::warn!(
-                                session_id,
-                                "Discarding stale rejected pending Telegram checkpoint before QR login: {error}"
+                                detail = %super::super::privacy::redact_log_text(&error.to_string()),
+                                "Discarding stale rejected pending Telegram checkpoint before QR login"
                             );
                             replace_rejected_pending_runtime(
                                 &mut runtime_slot,
@@ -613,7 +626,7 @@ mod live {
                                 }
                                 Some(AuthCommand::SubmitPassword { password, reply }) => {
                                     let outcome = match runtime_slot.as_mut() {
-                                        Some(rt) => rt.submit_password(&password).await,
+                                        Some(rt) => rt.submit_password(password.as_bytes()).await,
                                         None => Err(laravel::abort_with(500, "Telegram auth runtime unavailable.")),
                                     };
                                     let terminal = !matches!(outcome, Ok(AuthOutcome::InvalidPassword));
@@ -703,7 +716,7 @@ mod live {
         owner: i64,
         session_id: i64,
         challenge_id: &str,
-        code: String,
+        code: RedactedSecret,
     ) -> laravel::Result<BrowserAuthStep> {
         let tx = lookup_sender(owner, session_id, challenge_id)?;
         let (reply_tx, reply_rx) = oneshot::channel();
@@ -720,7 +733,7 @@ mod live {
         owner: i64,
         session_id: i64,
         challenge_id: &str,
-        password: Vec<u8>,
+        password: RedactedSecret,
     ) -> laravel::Result<BrowserAuthStep> {
         let tx = lookup_sender(owner, session_id, challenge_id)?;
         let (reply_tx, reply_rx) = oneshot::channel();
@@ -783,7 +796,7 @@ mod live {
         Ok(())
     }
 
-    pub async fn sign_in_bot(owner: i64, session_id: i64, token: String) -> laravel::Result<BrowserAuthStep> {
+    pub async fn sign_in_bot(owner: i64, session_id: i64, token: RedactedSecret) -> laravel::Result<BrowserAuthStep> {
         let (api_id, api_hash, proxy_url, allow_direct) = resolve_runtime_params(owner, session_id).await?;
         let (done_tx, done_rx) = oneshot::channel::<laravel::Result<AuthOutcome>>();
         let (abort_tx, abort_rx) = oneshot::channel::<()>();
@@ -811,15 +824,16 @@ mod live {
                         };
                         match restore_res {
                             Ok(AuthOutcome::Authorized(account)) => Ok(AuthOutcome::Authorized(account)),
-                            Ok(AuthOutcome::NotAuthorized) => match runtime_slot.as_mut() {
-                                Some(rt) => rt.sign_in_bot(&token, &api_hash).await,
-                                None => Err(laravel::abort_with(500, "Telegram auth runtime unavailable.")),
+                            Ok(AuthOutcome::NotAuthorized) => match (runtime_slot.as_mut(), token.as_str()) {
+                                (Some(rt), Some(clean)) => rt.sign_in_bot(clean, &api_hash).await,
+                                (Some(_), None) => Err(laravel::abort_with(422, "Bot token format is invalid.")),
+                                (None, _) => Err(laravel::abort_with(500, "Telegram auth runtime unavailable.")),
                             },
                             Ok(other) => Ok(other),
                             Err(error) if is_rejected_account_error(&error) => {
                                 tracing::warn!(
-                                    session_id,
-                                    "Discarding stale rejected pending Telegram checkpoint before bot login: {error}"
+                                    detail = %super::super::privacy::redact_log_text(&error.to_string()),
+                                    "Discarding stale rejected pending Telegram checkpoint before bot login"
                                 );
                                 replace_rejected_pending_runtime(
                                     &mut runtime_slot,
@@ -830,17 +844,19 @@ mod live {
                                     allow_direct,
                                 )
                                 .await?;
-                                match runtime_slot.as_mut() {
-                                    Some(rt) => rt.sign_in_bot(&token, &api_hash).await,
-                                    None => Err(laravel::abort_with(500, "Telegram auth runtime unavailable.")),
+                                match (runtime_slot.as_mut(), token.as_str()) {
+                                    (Some(rt), Some(clean)) => rt.sign_in_bot(clean, &api_hash).await,
+                                    (Some(_), None) => Err(laravel::abort_with(422, "Bot token format is invalid.")),
+                                    (None, _) => Err(laravel::abort_with(500, "Telegram auth runtime unavailable.")),
                                 }
                             }
                             Err(error) => Err(error),
                         }
                     } else {
-                        match runtime_slot.as_mut() {
-                            Some(rt) => rt.sign_in_bot(&token, &api_hash).await,
-                            None => Err(laravel::abort_with(500, "Telegram auth runtime unavailable.")),
+                        match (runtime_slot.as_mut(), token.as_str()) {
+                            (Some(rt), Some(clean)) => rt.sign_in_bot(clean, &api_hash).await,
+                            (Some(_), None) => Err(laravel::abort_with(422, "Bot token format is invalid.")),
+                            (None, _) => Err(laravel::abort_with(500, "Telegram auth runtime unavailable.")),
                         }
                     }
                 } => Some(res),
@@ -970,7 +986,7 @@ mod live {
 
 #[cfg(not(feature = "grammers-client"))]
 mod stub {
-    use super::BrowserAuthStep;
+    use super::{BrowserAuthStep, RedactedSecret};
 
     pub async fn start_phone_login(_owner: i64, _session_id: i64, _phone: String) -> laravel::Result<BrowserAuthStep> {
         Err(laravel::abort_with(
@@ -983,7 +999,7 @@ mod stub {
         _owner: i64,
         _session_id: i64,
         _challenge_id: &str,
-        _code: String,
+        _code: RedactedSecret,
     ) -> laravel::Result<BrowserAuthStep> {
         Err(laravel::abort_with(
             503,
@@ -995,7 +1011,7 @@ mod stub {
         _owner: i64,
         _session_id: i64,
         _challenge_id: &str,
-        _password: Vec<u8>,
+        _password: RedactedSecret,
     ) -> laravel::Result<BrowserAuthStep> {
         Err(laravel::abort_with(
             503,
@@ -1003,7 +1019,11 @@ mod stub {
         ))
     }
 
-    pub async fn sign_in_bot(_owner: i64, _session_id: i64, _token: String) -> laravel::Result<BrowserAuthStep> {
+    pub async fn sign_in_bot(
+        _owner: i64,
+        _session_id: i64,
+        _token: RedactedSecret,
+    ) -> laravel::Result<BrowserAuthStep> {
         Err(laravel::abort_with(
             503,
             "Live MTProto authentication requires compiling with the `grammers-client` feature.",
@@ -1103,13 +1123,14 @@ pub async fn submit_code(
     if challenge_id.trim().is_empty() {
         return Err(laravel::abort_with(422, "Challenge identifier is required."));
     }
+    let secret = RedactedSecret::from_string(clean_code);
     #[cfg(feature = "grammers-client")]
     {
-        live::submit_code(owner, session_id, challenge_id.trim(), clean_code).await
+        live::submit_code(owner, session_id, challenge_id.trim(), secret).await
     }
     #[cfg(not(feature = "grammers-client"))]
     {
-        stub::submit_code(owner, session_id, challenge_id.trim(), clean_code).await
+        stub::submit_code(owner, session_id, challenge_id.trim(), secret).await
     }
 }
 
@@ -1125,13 +1146,14 @@ pub async fn submit_password(
     if challenge_id.trim().is_empty() {
         return Err(laravel::abort_with(422, "Challenge identifier is required."));
     }
+    let secret = RedactedSecret::from_bytes(password);
     #[cfg(feature = "grammers-client")]
     {
-        live::submit_password(owner, session_id, challenge_id.trim(), password).await
+        live::submit_password(owner, session_id, challenge_id.trim(), secret).await
     }
     #[cfg(not(feature = "grammers-client"))]
     {
-        stub::submit_password(owner, session_id, challenge_id.trim(), password).await
+        stub::submit_password(owner, session_id, challenge_id.trim(), secret).await
     }
 }
 
@@ -1140,13 +1162,14 @@ pub async fn sign_in_bot(owner: i64, session_id: i64, token: String) -> laravel:
     if !valid_bot_token_format(&clean) {
         return Err(laravel::abort_with(422, "Bot token format is invalid."));
     }
+    let secret = RedactedSecret::from_string(clean);
     #[cfg(feature = "grammers-client")]
     {
-        live::sign_in_bot(owner, session_id, clean).await
+        live::sign_in_bot(owner, session_id, secret).await
     }
     #[cfg(not(feature = "grammers-client"))]
     {
-        stub::sign_in_bot(owner, session_id, clean).await
+        stub::sign_in_bot(owner, session_id, secret).await
     }
 }
 

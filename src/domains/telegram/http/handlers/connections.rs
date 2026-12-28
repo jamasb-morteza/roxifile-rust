@@ -282,8 +282,8 @@ pub async fn disconnect(
     Params(id): Params<String>,
     Valid(form): Valid<DisconnectConnectionInput>,
 ) -> laravel::Result<Response> {
-    connections::disconnect_connection(&actor, parse_id(&id)?, &form.password).await?;
-    json_response(serde_json::json!({ "disconnected": true }), StatusCode::OK)
+    let result = connections::disconnect_connection(&actor, parse_id(&id)?, &form.password).await?;
+    json_response(result, StatusCode::OK)
 }
 
 pub async fn reconnect(actor: Authenticated<User>, Params(id): Params<String>) -> laravel::Result<Response> {

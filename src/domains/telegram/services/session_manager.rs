@@ -341,7 +341,7 @@ fn spawn_runtime_shutdown(
         let result = runtime.shutdown_shared().await;
         if let Err(err) = &result {
             tracing::warn!(
-                error = %err,
+                detail = %super::privacy::redact_log_text(&err.to_string()),
                 "Failed to cleanly release Telegram discovery session"
             );
         }

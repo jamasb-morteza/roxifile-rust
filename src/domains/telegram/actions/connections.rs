@@ -9,13 +9,14 @@ use crate::domains::{
         dto::connections::{
             BrowserAuthStep, ConnectionRoute, CreateInviteDto, CreateTelegramConnectionDto,
             CreateTelegramDestinationDto, CreateTelegramDestinationResult, CreatedTelegramDestination,
-            CreatedTelegramInvite, PhoneLoginIntent, SharedTelegramConnectionItem, TelegramConnectionGrantItem,
-            TelegramConnectionInviteItem, TelegramConnectionItem, TelegramConnectionsPayload,
-            UpdateTelegramConnectionDto,
+            CreatedTelegramInvite, DisconnectTelegramConnectionResult, PhoneLoginIntent, RemoteSignOutOutcome,
+            SharedTelegramConnectionItem, TelegramConnectionGrantItem, TelegramConnectionInviteItem,
+            TelegramConnectionItem, TelegramConnectionsPayload, UpdateTelegramConnectionDto,
         },
         services::{
             browser_auth,
             discovery::{LiveDestinationCreator, TelegramDestinationCreator},
+            privacy,
             rpc::DcMigrationRequired,
         },
     },
@@ -426,6 +427,7 @@ pub async fn list_connections(actor: &User) -> laravel::Result<TelegramConnectio
         direct_login_allowed: laravel::config()
             .section::<crate::config::TelegramSystemMessaging>()
             .allow_direct,
+        telegram_session_name: privacy::TELEGRAM_CLIENT_DEVICE_MODEL,
         is_admin,
         connections,
         drives,
@@ -778,7 +780,24 @@ async fn reclaim_stale_session_lock(owner: i64, session_id: i64) -> laravel::Res
     Ok(changed > 0)
 }
 
-pub async fn disconnect_connection(actor: &User, session_id: i64, password: &Password) -> laravel::Result<()> {
+pub async fn disconnect_connection(
+    actor: &User,
+    session_id: i64,
+    password: &Password,
+) -> laravel::Result<DisconnectTelegramConnectionResult> {
+    disconnect_connection_with_remote_logout(actor, session_id, password, browser_auth::logout_session).await
+}
+
+pub async fn disconnect_connection_with_remote_logout<F, Fut>(
+    actor: &User,
+    session_id: i64,
+    password: &Password,
+    remote_logout: F,
+) -> laravel::Result<DisconnectTelegramConnectionResult>
+where
+    F: FnOnce(i64, i64) -> Fut,
+    Fut: std::future::Future<Output = laravel::Result<bool>>,
+{
     let owner = identity::owner(actor)?;
     if session_id <= 0 {
         return Err(laravel::abort_with(422, "Invalid connection identifier."));
@@ -819,24 +838,43 @@ pub async fn disconnect_connection(actor: &User, session_id: i64, password: &Pas
     })
     .await?;
 
-    if state == "authorized"
-        && let Err(error) = browser_auth::logout_session(owner, session_id).await
-    {
-        tracing::warn!(
-            session_id,
-            "Best-effort remote Telegram sign_out skipped during disconnect: {error}"
-        );
-    }
+    let outcome = if state == "authorized" {
+        match remote_logout(owner, session_id).await {
+            Ok(true) => RemoteSignOutOutcome::Confirmed,
+            Ok(false) => RemoteSignOutOutcome::Unconfirmed,
+            Err(error) => {
+                tracing::warn!(
+                    status = error.status().as_u16(),
+                    detail = %privacy::redact_log_text(&error.to_string()),
+                    "Best-effort remote Telegram sign_out unconfirmed during disconnect"
+                );
+                RemoteSignOutOutcome::Unconfirmed
+            }
+        }
+    } else {
+        let _ = browser_auth::cancel_session_challenges(owner, session_id).await;
+        RemoteSignOutOutcome::NotApplicable
+    };
+
+    let reason_code = outcome.reason_code();
+    let reason_detail = outcome.reason_detail();
+    let severity = if outcome == RemoteSignOutOutcome::Unconfirmed {
+        "warning"
+    } else {
+        "info"
+    };
+    let status_str = outcome.as_str();
 
     db::transaction(async |_| {
         db::query!(
             "UPDATE telegram_sessions
              SET state='invalidated', encrypted_snapshot=NULL, verified_home_dc=NULL,
+                 authentication_required_at=NULL, dc_migration_required_at=NULL, migration_target_dc=NULL,
                  is_default=FALSE, shared_enabled=FALSE, owner_token=NULL, route_mode=NULL, active_proxy_ids=NULL,
                  owner_guard_identity=NULL, acquired_at=NULL, last_heartbeat_at=NULL,
                  disconnected_at=clock_timestamp(),
-                 disconnect_reason_code='user_disconnected',
-                 disconnect_reason_detail='Disconnected by account owner.',
+                 disconnect_reason_code={reason_code},
+                 disconnect_reason_detail={reason_detail},
                  fence=fence+1, updated_at=clock_timestamp()
              WHERE id={session_id} AND user_id={owner}"
         )
@@ -864,24 +902,38 @@ pub async fn disconnect_connection(actor: &User, session_id: i64, password: &Pas
             Some(owner),
             "telegram_connection_disconnected",
             "Telegram storage connection disconnected",
-            json!({ "session_id": session_id }),
+            json!({
+                "session_id": session_id,
+                "remote_sign_out_status": status_str,
+                "local_snapshot_cleared": true,
+            }),
         )
         .await?;
         events::record(
             owner,
             session_id,
             "disconnected",
-            "warning",
-            Some("user_disconnected"),
-            "Disconnected by account owner.",
-            json!({}),
+            severity,
+            Some(reason_code),
+            reason_detail,
+            json!({
+                "remote_sign_out_status": status_str,
+                "local_snapshot_cleared": true,
+            }),
         )
         .await;
         Ok(())
     })
     .await?;
     crate::observability::cache::invalidate_storage_capabilities(owner).await;
-    Ok(())
+    Ok(DisconnectTelegramConnectionResult {
+        disconnected: true,
+        remote_sign_out_status: status_str,
+        disconnect_reason_code: reason_code,
+        disconnect_reason_detail: reason_detail,
+        local_snapshot_cleared: true,
+        telegram_session_name: privacy::TELEGRAM_CLIENT_DEVICE_MODEL,
+    })
 }
 
 pub async fn reconnect_connection(actor: &User, session_id: i64) -> laravel::Result<TelegramConnectionItem> {
