@@ -15,6 +15,7 @@ import {
     Menu,
     Music,
     Plus,
+    Radio,
     RefreshCw,
     Search,
     Settings,
@@ -460,6 +461,51 @@ export default function AppShell({
                         </SidebarMenu>
                     </SidebarGroup>
                 ))}
+                {workspace.id === 'music' && (
+                    <SidebarGroup className="p-0">
+                        <SidebarGroupLabel className="h-6 px-2 text-[11px] font-medium tracking-wide text-muted-foreground/85">
+                            {t('Quick actions', 'عملیات سریع')}
+                        </SidebarGroupLabel>
+                        <SidebarMenu className="gap-0.5">
+                            <SidebarMenuItem>
+                                <button
+                                    type="button"
+                                    disabled={navigationBlocked}
+                                    onClick={() => {
+                                        if (mobile) nav.current?.close();
+                                        if (page.component === 'Music/Index') {
+                                            window.dispatchEvent(new Event('roxifile:music-add-audio'));
+                                        } else {
+                                            router.visit('/music?action=add-audio');
+                                        }
+                                    }}
+                                    className="flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-start text-[13px] font-medium text-sidebar-foreground/85 transition-all hover:bg-sidebar-accent/75 hover:text-sidebar-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
+                                >
+                                    <IconBadge icon={Plus} tone="violet" size="xs" />
+                                    <span className="min-w-0 truncate">{t('Add audio file', 'افزودن فایل صوتی')}</span>
+                                </button>
+                            </SidebarMenuItem>
+                            <SidebarMenuItem>
+                                <button
+                                    type="button"
+                                    disabled={navigationBlocked}
+                                    onClick={() => {
+                                        if (mobile) nav.current?.close();
+                                        if (page.component === 'Music/Index') {
+                                            window.dispatchEvent(new Event('roxifile:music-sync'));
+                                        } else {
+                                            router.visit('/music?action=sync');
+                                        }
+                                    }}
+                                    className="flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-start text-[13px] font-medium text-sidebar-foreground/85 transition-all hover:bg-sidebar-accent/75 hover:text-sidebar-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
+                                >
+                                    <IconBadge icon={Radio} tone="sky" size="xs" />
+                                    <span className="min-w-0 truncate">{t('Telegram sync', 'همگام‌سازی تلگرام')}</span>
+                                </button>
+                            </SidebarMenuItem>
+                        </SidebarMenu>
+                    </SidebarGroup>
+                )}
             </nav>
         );
     }

@@ -3,6 +3,8 @@ import { test } from 'node:test';
 import {
     PAGE_SIZE_OPTIONS,
     VIRTUALIZE_THRESHOLD,
+    appendUniqueById,
+    buildPageWindow,
     computePagination,
     normalizePageSize,
     parsePageInput,
@@ -62,4 +64,28 @@ void test('url encodes per_page and page cleanly without colliding with before c
         '/files/verified?directory=12&page=3&per_page=25',
     );
     assert.equal(url('/files/verified', null, false, '44', false, 200, 3), '/files/verified?before=44&per_page=200');
+});
+
+void test('appendUniqueById merges pages without duplicates and buildPageWindow stays compact', () => {
+    const merged = appendUniqueById(
+        [
+            { id: '1', name: 'a' },
+            { id: '2', name: 'b' },
+        ],
+        [
+            { id: '2', name: 'b-dup' },
+            { id: '3', name: 'c' },
+        ],
+    );
+    assert.deepEqual(merged, [
+        { id: '1', name: 'a' },
+        { id: '2', name: 'b' },
+        { id: '3', name: 'c' },
+    ]);
+
+    assert.deepEqual(buildPageWindow(1, 1), []);
+    assert.deepEqual(buildPageWindow(2, 4), [1, 2, 3, 4]);
+    assert.deepEqual(buildPageWindow(1, 10), [1, 2, 'ellipsis', 10]);
+    assert.deepEqual(buildPageWindow(5, 10), [1, 'ellipsis', 4, 5, 6, 'ellipsis', 10]);
+    assert.deepEqual(buildPageWindow(10, 10), [1, 'ellipsis', 9, 10]);
 });

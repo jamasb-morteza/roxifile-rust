@@ -483,6 +483,20 @@ export default function MusicPlayerBar({
                             </Button>
                         </>
                     )}
+                    {onFocusCurrent && (
+                        <Button
+                            size="icon"
+                            variant="ghost"
+                            className={icon}
+                            data-focus-current-track
+                            aria-label={t('Current track', 'قطعه فعلی')}
+                            title={t('Current track', 'قطعه فعلی')}
+                            disabled={!track}
+                            onClick={onFocusCurrent}
+                        >
+                            <LocateFixed className="size-4" />
+                        </Button>
+                    )}
                     <Button
                         ref={queueButton}
                         size="icon"
@@ -647,24 +661,11 @@ export default function MusicPlayerBar({
                                     </label>
                                 </div>
                             )}
-                            <div className="flex flex-wrap items-center justify-between gap-1 border-t pt-2">
+                            <div className="flex flex-wrap items-center justify-end gap-1 border-t pt-2">
                                 <Button size="sm" variant="ghost" onClick={p.reset}>
                                     <X />
                                     {t('Stop and close', 'توقف و بستن')}
                                 </Button>
-                                {onFocusCurrent && (
-                                    <Button
-                                        size="sm"
-                                        variant="outline"
-                                        onClick={() => {
-                                            setPanel(null);
-                                            onFocusCurrent();
-                                        }}
-                                    >
-                                        <LocateFixed />
-                                        {t('Focus current track', 'رفتن به قطعه فعلی')}
-                                    </Button>
-                                )}
                             </div>
                         </>
                     )}

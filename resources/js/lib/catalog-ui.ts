@@ -67,6 +67,34 @@ export function parsePageInput(raw: string, totalPages: number): number | null {
     return parsed;
 }
 
+export function appendUniqueById<T extends { id: string }>(existing: readonly T[], incoming: readonly T[]): T[] {
+    if (incoming.length === 0) return existing.slice();
+    const seen = new Set(existing.map((item) => item.id));
+    const merged = existing.slice();
+    for (const item of incoming) {
+        if (!seen.has(item.id)) {
+            seen.add(item.id);
+            merged.push(item);
+        }
+    }
+    return merged;
+}
+
+export function buildPageWindow(currentPage: number, totalPages: number): Array<number | 'ellipsis'> {
+    if (totalPages <= 1) return [];
+    const safeCurrent = Math.min(totalPages, Math.max(1, Math.floor(currentPage)));
+    const keep = new Set<number>([1, totalPages, safeCurrent]);
+    if (safeCurrent - 1 >= 1) keep.add(safeCurrent - 1);
+    if (safeCurrent + 1 <= totalPages) keep.add(safeCurrent + 1);
+    const sorted = Array.from(keep).sort((a, b) => a - b);
+    const out: Array<number | 'ellipsis'> = [];
+    for (let i = 0; i < sorted.length; i++) {
+        if (i > 0 && sorted[i] - sorted[i - 1] > 1) out.push('ellipsis');
+        out.push(sorted[i]);
+    }
+    return out;
+}
+
 export type Crumb = Pick<Folder, 'id' | 'name'>;
 export type DownloadStatus = {
     state: 'local' | 'missing' | 'queued' | 'retry_waiting' | 'paused' | 'removing' | 'ready' | 'failed';

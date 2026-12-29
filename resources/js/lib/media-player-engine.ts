@@ -357,15 +357,27 @@ export function syncMediaSession(
     return true;
 }
 
+function normalizeDocumentTitlePart(value: string | undefined | null): string {
+    return (value ?? '').replace(/[\t\n\f\r ]+/g, ' ').trim();
+}
+
+export function isPlaybackFormattedTitle(title: string): boolean {
+    return /^(?:▶|❚❚)\s/.test(normalizeDocumentTitlePart(title));
+}
+
 export function formatPlaybackDocumentTitle(
     baseTitle: string,
     track: { title: string; artist?: string } | null,
     playing: boolean,
 ): string {
-    if (!track) return baseTitle;
+    const base = normalizeDocumentTitlePart(baseTitle);
+    if (!track) return base;
+    const title = normalizeDocumentTitlePart(track.title);
+    if (!title) return base;
+    const artist = normalizeDocumentTitlePart(track.artist);
     const prefix = playing ? '▶ ' : '❚❚ ';
-    const artist = track.artist?.trim() ? ` — ${track.artist.trim()}` : '';
-    return `${prefix}${track.title}${artist} · ${baseTitle}`;
+    const label = artist ? `${title} — ${artist}` : title;
+    return base ? `${prefix}${label} · ${base}` : `${prefix}${label}`;
 }
 
 export function buildPlaybackFaviconDataUrl(playing: boolean): string {

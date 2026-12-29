@@ -9,6 +9,7 @@ import {
     computeCrossfadeGains,
     EQUALIZER_PRESETS,
     formatPlaybackDocumentTitle,
+    isPlaybackFormattedTitle,
     loadEqualizerPreset,
     loadPlaybackResume,
     loadVisualizerPreferences,
@@ -174,6 +175,15 @@ void test('media session, dynamic document title, and playback favicon update de
         '▶ Dawn — Kiasmos · RoxiFile',
     );
     assert.equal(formatPlaybackDocumentTitle('RoxiFile', { title: 'Dawn' }, false), '❚❚ Dawn · RoxiFile');
+    assert.equal(
+        formatPlaybackDocumentTitle('  RoxiFile  ', { title: 'Test  Song ', artist: '  A \n B  ' }, false),
+        '❚❚ Test Song — A B · RoxiFile',
+    );
+    assert.equal(formatPlaybackDocumentTitle('', { title: 'Song', artist: 'Artist' }, true), '▶ Song — Artist');
+    assert.equal(formatPlaybackDocumentTitle('  Files — RoxiFile  ', { title: '   \t\n ' }, true), 'Files — RoxiFile');
+    assert.equal(isPlaybackFormattedTitle('▶ Dawn — Kiasmos · RoxiFile'), true);
+    assert.equal(isPlaybackFormattedTitle('❚❚ Dawn · RoxiFile'), true);
+    assert.equal(isPlaybackFormattedTitle('Files — RoxiFile'), false);
     assert.ok(buildPlaybackFaviconDataUrl(true).startsWith('data:image/svg+xml;utf8,'));
     assert.notEqual(buildPlaybackFaviconDataUrl(true), buildPlaybackFaviconDataUrl(false));
 });

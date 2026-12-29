@@ -7237,7 +7237,9 @@ try {
         files.push(file(fid, fname, null, false));
     }
     await cdp('Page.navigate', { url: base + '/files' });
-    await wait('location.pathname === "/files" && !!document.querySelector("[data-testid=page-size-select]")');
+    await wait('location.pathname === "/files" && !!document.querySelector("[data-testid=pagination-caret]")');
+    await evaluate('document.querySelector("[data-testid=pagination-caret]").click()');
+    await wait('!!document.querySelector("[data-testid=page-size-select]")');
     const rootScrollOverflow = await evaluate('document.documentElement.scrollHeight - window.innerHeight');
     assert.ok(
         rootScrollOverflow <= 1,

@@ -56,7 +56,7 @@ import {
 import CatalogIcon from '../../components/file-manager/CatalogIcon';
 import { FileGridView } from '../../components/file-manager/FileGridView';
 import { FileInspectorSheet } from '../../components/file-manager/FileInspectorSheet';
-import { usePlayback } from '../../components/music/MusicPlayback';
+import { FOCUS_CURRENT_TRACK_EVENT, usePlayback } from '../../components/music/MusicPlayback';
 import {
     availableKindFilters,
     buildAudioQueueFromFiles,
@@ -98,6 +98,7 @@ import {
     type Item,
 } from '../../lib/file-selection';
 import {
+    appendUniqueById,
     empty,
     errorLabel,
     json,
@@ -401,6 +402,10 @@ function FileManager({
     const [sortDir, setSortDir] = useState<SortDirection>('asc');
     const player = usePlayback();
     const [filePage, setFilePage] = useState(1);
+    const [loadedToPage, setLoadedToPage] = useState(1);
+    const [loadingMore, setLoadingMore] = useState(false);
+    const [autoLoadPaused, setAutoLoadPaused] = useState(false);
+    const loadMoreAbortRef = useRef<AbortController | null>(null);
     const [folders, setFolders] = useState<Page<Folder>>(empty);
     const [files, setFiles] = useState<Page<FileEntry>>(empty);
     const [crumbs, setCrumbs] = useState<Crumb[]>([]);
@@ -561,6 +566,10 @@ function FileManager({
 
     useEffect(() => {
         const controller = new AbortController();
+        loadMoreAbortRef.current?.abort();
+        setLoadingMore(false);
+        setAutoLoadPaused(false);
+        setLoadedToPage(filePage);
         const init = { signal: controller.signal };
         setLoading(true);
         setError('');
@@ -597,6 +606,81 @@ function FileManager({
             });
         return () => controller.abort();
     }, [directory, trash, global_trash, collection, revision, locale, perPage, filePage]);
+
+    useEffect(() => {
+        return () => {
+            loadMoreAbortRef.current?.abort();
+        };
+    }, []);
+
+    useEffect(() => {
+        const handleFocusCurrent = () => {
+            const tid = player.track?.id;
+            if (!tid || !tid.startsWith('file:')) return;
+            const node = document.querySelector<HTMLElement>(`[data-entry="${tid}"]`);
+            if (node) {
+                node.scrollIntoView({ block: 'nearest' });
+                node.focus();
+            }
+        };
+        window.addEventListener(FOCUS_CURRENT_TRACK_EVENT, handleFocusCurrent);
+        return () => window.removeEventListener(FOCUS_CURRENT_TRACK_EVENT, handleFocusCurrent);
+    }, [player.track?.id]);
+
+    const hasMoreFiles = files.total !== undefined ? loadedToPage * perPage < files.total : Boolean(files.next_cursor);
+
+    const loadMoreFiles = useCallback(async () => {
+        if (loading || loadingMore || !hasMoreFiles) return;
+        loadMoreAbortRef.current?.abort();
+        const controller = new AbortController();
+        loadMoreAbortRef.current = controller;
+        setLoadingMore(true);
+        setAutoLoadPaused(false);
+        try {
+            const nextPage = loadedToPage + 1;
+            const basePath = url('/files/verified', directory, trash, undefined, global_trash, perPage, nextPage);
+            const nextPath = collection
+                ? basePath + (basePath.includes('?') ? '&' : '?') + 'collection=' + collection
+                : basePath;
+            const next = await json<Page<FileEntry>>(nextPath, { signal: controller.signal });
+            if (controller.signal.aborted) return;
+            if (next.data.length === 0) {
+                setAutoLoadPaused(true);
+                setFiles((old) => ({
+                    ...old,
+                    next_cursor: null,
+                    total: filePage === 1 ? old.data.length : old.total,
+                }));
+                return;
+            }
+            setFiles((old) => ({
+                ...old,
+                data: appendUniqueById(old.data, next.data),
+                next_cursor: next.next_cursor,
+                total: next.total ?? old.total,
+            }));
+            setLoadedToPage(nextPage);
+        } catch (e: unknown) {
+            if (!controller.signal.aborted) {
+                setAutoLoadPaused(true);
+                setError(errorLabel(e, locale));
+            }
+        } finally {
+            if (!controller.signal.aborted) setLoadingMore(false);
+        }
+    }, [
+        collection,
+        directory,
+        filePage,
+        global_trash,
+        hasMoreFiles,
+        loadedToPage,
+        loading,
+        loadingMore,
+        locale,
+        perPage,
+        trash,
+    ]);
     useEffect(() => {
         if (headerCheck.current) headerCheck.current.indeterminate = selection.length > 0 && !allChecked;
     }, [selection.length, allChecked]);
@@ -2839,12 +2923,22 @@ function FileManager({
                         )}
                         {(entries.length > 0 || filePage > 1) && (
                             <PaginationBar
+                                collapsible
                                 total={files.total ?? files.data.length}
                                 page={filePage}
                                 perPage={perPage}
+                                loadedCount={files.data.length}
+                                loadedToPage={loadedToPage}
+                                hasMore={hasMoreFiles}
+                                loadingMore={loadingMore}
+                                autoLoadPaused={autoLoadPaused}
                                 disabled={unavailable}
                                 locale={locale}
-                                onPageChange={(next) => setFilePage(next)}
+                                onLoadMore={() => void loadMoreFiles()}
+                                onPageChange={(next) => {
+                                    setFilePage(next);
+                                    scrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+                                }}
                                 onPerPageChange={handlePerPageChange}
                             />
                         )}

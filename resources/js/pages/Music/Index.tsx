@@ -19,7 +19,6 @@ import {
     X,
     Clock,
     ListMusic,
-    LocateFixed,
     Music,
     Pause,
     Play,
@@ -57,12 +56,13 @@ import { TrackManageModal, type MusicTagOption } from '@/components/music/TrackM
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { IconBadge } from '@/components/ui/icon-badge';
+import { IconButton } from '@/components/ui/icon-button';
 import { Input } from '@/components/ui/input';
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
 import { AppSelect } from '@/components/ui/select';
 import { PaginationBar } from '@/components/ui/PaginationBar';
 import { useNavigationGuard } from '@/layouts/navigation-guard';
-import { errorLabel, json, mutate, type PageSizeOption } from '@/lib/catalog-ui';
+import { errorLabel, json, mutate, appendUniqueById, type PageSizeOption } from '@/lib/catalog-ui';
 import { getConfiguredOfflineBudget } from '@/lib/offline-files';
 import { useLocale } from '@/lib/ui-preferences';
 
@@ -274,6 +274,11 @@ export default function MusicIndex() {
     }
     const [tracks, setTracks] = useState<TrackSummary[]>([]);
     const [totalTracks, setTotalTracks] = useState(0);
+    const [loadedToPage, setLoadedToPage] = useState(1);
+    const [hasMoreTracks, setHasMoreTracks] = useState(false);
+    const [loadingMore, setLoadingMore] = useState(false);
+    const [autoLoadPaused, setAutoLoadPaused] = useState(false);
+    const loadMoreAbortRef = useRef<AbortController | null>(null);
     const [playlists, setPlaylists] = useState<PlaylistSummary[]>([]);
     const [selectedPlaylist, setSelectedPlaylist] = useState<PlaylistDetail | null>(null);
     const [stats, setStats] = useState<ListeningStatsSummary | null>(null);
@@ -442,6 +447,26 @@ export default function MusicIndex() {
     }, [focusCurrentTrack]);
 
     useEffect(() => {
+        const onAddAudio = () => setRegisterOpen(true);
+        const onSync = () => {
+            setSyncDefaultPlaylistId(playlistId);
+            setTelegramSyncOpen(true);
+        };
+        window.addEventListener('roxifile:music-add-audio', onAddAudio);
+        window.addEventListener('roxifile:music-sync', onSync);
+        return () => {
+            window.removeEventListener('roxifile:music-add-audio', onAddAudio);
+            window.removeEventListener('roxifile:music-sync', onSync);
+        };
+    }, [playlistId]);
+
+    useEffect(() => {
+        return () => {
+            loadMoreAbortRef.current?.abort();
+        };
+    }, []);
+
+    useEffect(() => {
         const onMetaUpdated = (event: Event) => {
             const detail = (event as CustomEvent<{ trackId: string; patch: TrackMetaPatch }>).detail;
             if (!detail?.trackId || !detail.patch) return;
@@ -470,6 +495,9 @@ export default function MusicIndex() {
 
     const loadData = useCallback(async () => {
         request.current?.abort();
+        loadMoreAbortRef.current?.abort();
+        setLoadingMore(false);
+        setAutoLoadPaused(false);
         const controller = new AbortController();
         request.current = controller;
         const { signal } = controller;
@@ -539,6 +567,8 @@ export default function MusicIndex() {
             if (signal.aborted) return;
             setTracks(tracksRes.data);
             setTotalTracks(tracksRes.total);
+            setHasMoreTracks(tracksRes.has_more);
+            setLoadedToPage(tracksRes.page);
         } catch (err) {
             if (!signal.aborted) setError(errorLabel(err, locale));
         } finally {
@@ -564,6 +594,41 @@ export default function MusicIndex() {
         void loadData();
         return () => request.current?.abort();
     }, [loadData]);
+
+    const loadMoreTracks = useCallback(async () => {
+        if (loading || loadingMore || !hasMoreTracks || !isLibrary) return;
+        loadMoreAbortRef.current?.abort();
+        const controller = new AbortController();
+        loadMoreAbortRef.current = controller;
+        const { signal } = controller;
+        setLoadingMore(true);
+        setAutoLoadPaused(false);
+        try {
+            const nextPage = loadedToPage + 1;
+            const params = new URLSearchParams({ sort, page: String(nextPage), per_page: String(perPage) });
+            if (query) params.set('q', query);
+            if (view === 'favorites') params.set('favorite', 'true');
+            for (const [key, value] of Object.entries(filters)) if (value.trim()) params.set(key, value.trim());
+            const tracksRes = await json<TrackListResponse>(`/media/tracks?${params}`, { signal });
+            if (signal.aborted) return;
+            if (tracksRes.data.length === 0) {
+                setHasMoreTracks(false);
+                setAutoLoadPaused(true);
+                return;
+            }
+            setTracks((prev) => appendUniqueById(prev, tracksRes.data));
+            setTotalTracks(tracksRes.total);
+            setHasMoreTracks(tracksRes.has_more);
+            setLoadedToPage(tracksRes.page);
+        } catch (err) {
+            if (!signal.aborted) {
+                setAutoLoadPaused(true);
+                setError(errorLabel(err, locale));
+            }
+        } finally {
+            if (!signal.aborted) setLoadingMore(false);
+        }
+    }, [filters, hasMoreTracks, isLibrary, loadedToPage, loading, loadingMore, locale, perPage, query, sort, view]);
 
     function startTrack(track: TrackSummary, list = tracks, playlistId?: string | null) {
         if (
@@ -996,54 +1061,35 @@ export default function MusicIndex() {
                             </Badge>
                         )}
                     </div>
-                    <div className="flex shrink-0 items-center gap-1 sm:gap-2">
-                        {isLibrary && player.track && (
-                            <Button
-                                size="icon"
-                                variant="ghost"
-                                className="size-8 text-muted-foreground"
-                                data-focus-current-track
-                                aria-label={t('Current track', 'قطعه فعلی')}
-                                title={t('Current track', 'قطعه فعلی')}
-                                onClick={focusCurrentTrack}
-                            >
-                                <LocateFixed />
-                            </Button>
-                        )}
-                        <Button
-                            size="icon"
-                            variant="ghost"
-                            className="size-8 text-muted-foreground"
+                    <div className="flex shrink-0 items-center gap-1">
+                        <IconButton
+                            icon={RefreshCw}
+                            label={t('Refresh', 'تازه‌سازی')}
+                            className={`size-8 text-muted-foreground ${loading ? '[&_svg]:animate-spin motion-reduce:[&_svg]:animate-none' : ''}`}
                             disabled={loading || busy}
-                            aria-label={t('Refresh', 'تازه‌سازی')}
-                            title={t('Refresh', 'تازه‌سازی')}
                             onClick={() => void loadData()}
-                        >
-                            <RefreshCw className={loading ? 'animate-spin motion-reduce:animate-none' : ''} />
-                        </Button>
+                        />
                         {(isLibrary ||
                             (view === 'playlists' &&
                                 ((!playlistId && playlistsMode === 'mine') || (playlistId && editable)))) && (
                             <>
-                                <Button
-                                    size="sm"
+                                <IconButton
+                                    icon={Radio}
                                     variant="outline"
-                                    className="max-sm:size-8 max-sm:px-0"
-                                    title={syncLabel}
+                                    label={syncLabel}
+                                    className="size-8 text-sky-600 dark:text-sky-400"
                                     disabled={busy}
                                     onClick={() => {
                                         setSyncDefaultPlaylistId(playlistId);
                                         setTelegramSyncOpen(true);
                                     }}
-                                >
-                                    <Radio className="text-sky-600 dark:text-sky-400" />
-                                    <span className="max-sm:sr-only">{syncLabel}</span>
-                                </Button>
-                                <Button
-                                    size="sm"
-                                    className="max-sm:size-8 max-sm:px-0"
+                                />
+                                <IconButton
+                                    icon={Plus}
+                                    variant="default"
+                                    label={addLabel}
                                     data-playlist-add={playlistId || undefined}
-                                    title={addLabel}
+                                    className="size-8"
                                     disabled={busy}
                                     onClick={() => {
                                         if (isLibrary) setRegisterOpen(true);
@@ -1054,10 +1100,7 @@ export default function MusicIndex() {
                                             setPlaylistFormOpen(true);
                                         }
                                     }}
-                                >
-                                    <Plus />
-                                    <span className="max-sm:sr-only">{addLabel}</span>
-                                </Button>
+                                />
                             </>
                         )}
                     </div>
@@ -1418,12 +1461,22 @@ export default function MusicIndex() {
                         {(totalTracks > 25 || page > 1) && (
                             <div className="overflow-hidden rounded-lg border">
                                 <PaginationBar
+                                    collapsible
                                     total={totalTracks}
                                     page={page}
                                     perPage={perPage}
+                                    loadedCount={tracks.length}
+                                    loadedToPage={loadedToPage}
+                                    hasMore={hasMoreTracks}
+                                    loadingMore={loadingMore}
+                                    autoLoadPaused={autoLoadPaused}
                                     disabled={loading || busy}
                                     locale={locale}
-                                    onPageChange={(next) => setPage(next)}
+                                    onLoadMore={() => void loadMoreTracks()}
+                                    onPageChange={(next) => {
+                                        setPage(next);
+                                        window.scrollTo({ top: 0, behavior: 'smooth' });
+                                    }}
                                     onPerPageChange={(next) => {
                                         setPerPage(next);
                                         setPage(1);

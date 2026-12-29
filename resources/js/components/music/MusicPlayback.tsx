@@ -3,6 +3,7 @@ import { mutate, type Locale } from '../../lib/catalog-ui';
 import {
     buildPlaybackFaviconDataUrl,
     formatPlaybackDocumentTitle,
+    isPlaybackFormattedTitle,
     resolvePlayerKeyboardAction,
 } from '../../lib/media-player-engine';
 import MusicPlayerBar from './MusicPlayerBar';
@@ -114,8 +115,10 @@ export function MusicPlayback({
         ],
     );
 
-    const baseTitleRef = useRef<string>(typeof document !== 'undefined' ? document.title : 'RoxiFile');
+    const baseTitleRef = useRef<string>(typeof document !== 'undefined' ? document.title.trim() : 'RoxiFile');
     const lastAppliedTitleRef = useRef<string | null>(null);
+    const observerRef = useRef<MutationObserver | null>(null);
+    const applyingTitleRef = useRef(false);
     const originalFaviconsRef = useRef<Array<{ el: HTMLLinkElement; href: string | null; type: string | null }> | null>(
         null,
     );
@@ -125,34 +128,54 @@ export function MusicPlayback({
     trackRef.current = track;
     playingRef.current = playing;
 
+    const applyDocumentTitle = useCallback((nextTitle: string) => {
+        if (typeof document === 'undefined') return;
+        applyingTitleRef.current = true;
+        try {
+            if (document.title !== nextTitle) {
+                document.title = nextTitle;
+            }
+            // Store the browser's canonical getter value so whitespace normalization cannot re-trigger the observer.
+            lastAppliedTitleRef.current = document.title;
+        } finally {
+            observerRef.current?.takeRecords();
+            applyingTitleRef.current = false;
+        }
+    }, []);
+
     useEffect(() => {
         if (!document.head) return;
         const observer = new MutationObserver(() => {
-            const current = document.title;
-            if (current === lastAppliedTitleRef.current) return;
+            if (applyingTitleRef.current) return;
+            const current = document.title.trim();
+            if (!current || current === lastAppliedTitleRef.current) return;
+            if (isPlaybackFormattedTitle(current)) {
+                lastAppliedTitleRef.current = document.title;
+                return;
+            }
             baseTitleRef.current = current;
             if (trackRef.current) {
-                const nextTitle = formatPlaybackDocumentTitle(current, trackRef.current, playingRef.current);
-                lastAppliedTitleRef.current = nextTitle;
-                document.title = nextTitle;
+                applyDocumentTitle(formatPlaybackDocumentTitle(current, trackRef.current, playingRef.current));
             }
         });
+        observerRef.current = observer;
         observer.observe(document.head, { childList: true, characterData: true, subtree: true });
-        return () => observer.disconnect();
-    }, []);
+        return () => {
+            observer.disconnect();
+            if (observerRef.current === observer) observerRef.current = null;
+        };
+    }, [applyDocumentTitle]);
 
     useEffect(() => {
         if (!track) {
             if (lastAppliedTitleRef.current !== null && document.title === lastAppliedTitleRef.current) {
-                document.title = baseTitleRef.current;
+                applyDocumentTitle(baseTitleRef.current);
             }
             lastAppliedTitleRef.current = null;
             return;
         }
-        const nextTitle = formatPlaybackDocumentTitle(baseTitleRef.current, track, playing);
-        lastAppliedTitleRef.current = nextTitle;
-        document.title = nextTitle;
-    }, [track, playing]);
+        applyDocumentTitle(formatPlaybackDocumentTitle(baseTitleRef.current, track, playing));
+    }, [track, playing, applyDocumentTitle]);
 
     useEffect(() => {
         if (!document.head) return;
