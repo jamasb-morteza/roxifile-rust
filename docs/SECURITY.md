@@ -32,7 +32,7 @@
 
 ## Trust, Transparency & Consent Center (`ROXI-TRUST`)
 
-Packages A (`ROXI-TRUST.01–.06`, `91d89e5`) and B (`ROXI-TRUST.07–.10`, `2f84d33`) are deployed live on `Roxi`; Package C (`ROXI-TRUST.11–.15`) is implemented and locally verified (migration #129 `2026_12_29_000001_create_consent_center_and_scoped_ai_mcp` pending deploy). Full product requirements live in [TRUST-AND-PRIVACY.md](TRUST-AND-PRIVACY.md) and tracking in [ROADMAP.md](ROADMAP.md#post-s3-track--trust-privacy-telegram-transparency--consent-center-roxi-trust). Live browser/Telegram QA, independent third-party cryptographic review/penetration testing (`ROXI-23A`, `ROXI-27A.13`), and signed native client releases remain open release gates.
+Packages A (`ROXI-TRUST.01–.06`, `91d89e5`), B (`ROXI-TRUST.07–.10`, `2f84d33`), and C (`ROXI-TRUST.11–.15`, `946ccdd`, migration #129 `2026_12_29_000001_create_consent_center_and_scoped_ai_mcp`) are deployed live on `Roxi` (`ran=129 pending=0`). Full product requirements live in [TRUST-AND-PRIVACY.md](TRUST-AND-PRIVACY.md) and tracking in [ROADMAP.md](ROADMAP.md#post-s3-track--trust-privacy-telegram-transparency--consent-center-roxi-trust). Live browser/Telegram QA, independent third-party cryptographic review/penetration testing (`ROXI-23A`, `ROXI-27A.13`), and signed native client releases remain open release gates.
 
 ## Mobile Local-First Boundaries (`ROXI-MOBILE` — Final Stage)
 
